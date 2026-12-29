@@ -87,3 +87,26 @@ fn merge_error_round_trip_keeps_control_variants_and_database_context() {
         error => panic!("the database context changed: {error:?}"),
     }
 }
+
+/// An index update that failed for a reason of its own is not a unique
+/// violation, whatever the update was of; only one whose source is is.
+#[test]
+fn an_index_update_is_a_unique_violation_only_when_its_source_is() {
+    let update = |source: Error| Error::UpdateIndex {
+        index: "idx".to_owned(),
+        source: Box::new(source),
+    };
+    let unique = Error::UniqueViolation {
+        doc_id: "doc".to_owned(),
+        fields: ", a: 1".to_owned(),
+    };
+    assert!(matches!(
+        index(update(unique)),
+        QueryError::UniqueViolation(_)
+    ));
+    let closed = index(update(Error::Storage(storage::Error::DBClosed)));
+    assert!(
+        !matches!(closed, QueryError::UniqueViolation(_)),
+        "{closed:?}"
+    );
+}

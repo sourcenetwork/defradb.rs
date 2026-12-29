@@ -104,3 +104,20 @@ impl From<QueryError> for RestError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write that left a required column without a value answers over REST
+    /// as the failure it was before it had a kind of its own.
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.table_rules")]
+    fn a_null_violation_answers_as_an_execution_failure_did() {
+        let words =
+            "create error: invalid document: null value provided for non-nillable field. Name: a";
+        let before = RestError::from(QueryError::Execution(words.to_owned()));
+        let now = RestError::from(QueryError::NotNullViolation(words.to_owned()));
+        assert_eq!(format!("{before:?}"), format!("{now:?}"));
+    }
+}

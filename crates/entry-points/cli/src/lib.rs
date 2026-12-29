@@ -12,5 +12,3 @@ pub mod logging;
 #[cfg(test)]
 #[path = "nac_adapter_tests.rs"]
 mod nac_adapter_tests;
-#[cfg(feature = "postgres")]
-pub(crate) mod pg_schema;

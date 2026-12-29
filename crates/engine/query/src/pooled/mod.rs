@@ -326,6 +326,17 @@ impl QueryExecutor for PooledExecutor {
             .await
     }
 
+    async fn drop_failed_index_in_txn_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        name: &str,
+    ) -> crate::Result<()> {
+        self.inner
+            .drop_failed_index_in_txn_as(context, collection, name)
+            .await
+    }
+
     async fn indexes_in_txn_as(
         &self,
         context: &RequestContext,
@@ -335,6 +346,19 @@ impl QueryExecutor for PooledExecutor {
         rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
     )> {
         self.inner.indexes_in_txn_as(context, collection).await
+    }
+
+    async fn catalog_in_txn_as(
+        &self,
+        context: &RequestContext,
+        validated: bool,
+    ) -> crate::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        self.inner.catalog_in_txn_as(context, validated).await
     }
 
     async fn all_indexes_in_txn_as(

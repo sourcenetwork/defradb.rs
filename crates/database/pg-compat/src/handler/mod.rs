@@ -8,6 +8,7 @@ mod query_aggregate;
 mod query_distinct;
 mod query_join;
 mod query_set_ops;
+mod references;
 #[cfg(test)]
 mod test_client;
 
@@ -38,21 +39,6 @@ fn session_context(caller: Option<&Caller>) -> defra_core::RequestContext {
     request_context(caller.map(|c| &c.did), None, caller.map(|c| c.expires_at))
 }
 
-/// Trait for creating DefraDB schemas from SQL DDL.
-#[async_trait::async_trait]
-pub trait SchemaManager: Send + Sync {
-    /// Add a schema from a GraphQL SDL string, as the identity acting in
-    /// `context`: the session that sent the statement. A node that refuses
-    /// the identity fails with [`PgCompatError::NotAuthorized`].
-    ///
-    /// [`PgCompatError::NotAuthorized`]: crate::PgCompatError::NotAuthorized
-    async fn add_collection(
-        &self,
-        context: &defra_core::RequestContext,
-        sdl: &str,
-    ) -> crate::Result<()>;
-}
-
 /// Handler for Postgres wire protocol queries.
 ///
 /// Translates SQL to GraphQL, executes via QueryExecutor, and encodes results.
@@ -61,9 +47,8 @@ pub struct DefraQueryHandler {
     executor: Arc<dyn QueryExecutor>,
     collections: Arc<dyn CollectionProvider>,
     parser: Arc<DefraQueryParser>,
-    schema_manager: Option<Arc<dyn SchemaManager>>,
     ddl_metadata: Arc<Atom<DdlMetadata>>,
-    handed_over: Arc<ddl::HandedOverChanges>,
+    handed_over: Arc<references::HandedOverChanges>,
     pub(super) join_memory_bytes: usize,
     #[cfg(test)]
     join_visits: std::sync::atomic::AtomicUsize,
@@ -72,17 +57,12 @@ pub struct DefraQueryHandler {
 }
 
 impl DefraQueryHandler {
-    pub fn new(
-        executor: Arc<dyn QueryExecutor>,
-        collections: Arc<dyn CollectionProvider>,
-        schema_manager: Option<Arc<dyn SchemaManager>>,
-    ) -> Self {
+    pub fn new(executor: Arc<dyn QueryExecutor>, collections: Arc<dyn CollectionProvider>) -> Self {
         let parser = Arc::new(DefraQueryParser);
         Self {
             executor,
             collections,
             parser,
-            schema_manager,
             ddl_metadata: Arc::new(Atom::new(DdlMetadata::default())),
             handed_over: Arc::new(Atom::new(RapidHashMap::new())),
             join_memory_bytes: crate::DEFAULT_JOIN_MEMORY_BYTES,
@@ -165,7 +145,7 @@ impl DefraQueryHandler {
 // A failed guard commit abandons the handle, unlike a direct QueryExecutor call.
 fn commit_error(error: query::QueryError) -> PgWireError {
     pg_error(
-        "XX000",
+        error_code(&error, "XX000"),
         format!("transaction closed after failed commit: {error}"),
     )
 }
@@ -178,6 +158,44 @@ struct Mutation<'a> {
 }
 
 impl DefraQueryHandler {
+    /// The collections a statement of the session reads: the open
+    /// transaction's own, which hold what it created, altered and dropped,
+    /// and the committed ones outside a transaction.
+    pub(super) fn collections_for(
+        &self,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Arc<dyn CollectionProvider>> {
+        let Some(id) = txn_id else {
+            return Ok(Arc::clone(&self.collections));
+        };
+        let handle = id
+            .parse::<TransactionHandle>()
+            .map_err(|error| pg_error("XX000", error.to_string()))?;
+        self.executor
+            .collections_in_txn(session_context(caller), &handle)
+            .map_err(|error| PgWireError::ApiError(Box::new(error)))
+    }
+
+    /// What a failed query of `table` answers: `42P01` when the session's
+    /// collections have no such table, and the response's own error otherwise.
+    async fn missing_table_or(
+        &self,
+        table: &str,
+        response: &query::QueryResponse,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireError {
+        let known = match self.collections_for(txn_id, caller) {
+            Ok(collections) => collections.get_collection(table).await,
+            Err(error) => return error,
+        };
+        match known {
+            Ok(None) => pg_error("42P01", format!("relation \"{table}\" does not exist")),
+            _ => response_error(&response.errors),
+        }
+    }
+
     async fn handle_query_single(
         &self,
         graphql: &str,
@@ -190,7 +208,9 @@ impl DefraQueryHandler {
         let response = self.execute_graphql(graphql, txn_id, caller).await?;
 
         if response.has_errors() {
-            return Err(pg_error("XX000", format_errors(&response.errors)));
+            return Err(self
+                .missing_table_or(&table_name, &response, txn_id, caller)
+                .await);
         }
 
         let data = match &response.data {
@@ -204,7 +224,7 @@ impl DefraQueryHandler {
         };
 
         let collection = self
-            .collections
+            .collections_for(txn_id, caller)?
             .get_collection(&table_name)
             .await
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
@@ -238,7 +258,7 @@ impl DefraQueryHandler {
         let response = self.execute_request(request, txn_id, caller).await?;
 
         if response.has_errors() {
-            return Err(pg_error("XX000", format_errors(&response.errors)));
+            return Err(response_error(&response.errors));
         }
 
         let docs = response
@@ -255,12 +275,14 @@ impl DefraQueryHandler {
         &self,
         table_name: &str,
         returning: Option<&'a str>,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Option<(Arc<schema::CollectionVersion>, &'a str)>> {
         let Some(fields) = returning else {
             return Ok(None);
         };
         let collection = self
-            .collections
+            .collections_for(txn_id, caller)?
             .get_collection(table_name)
             .await
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?
@@ -447,7 +469,10 @@ fn translation_error(err: crate::error::PgCompatError) -> PgWireError {
         crate::error::PgCompatError::MissingFromEntry(_)
         | crate::error::PgCompatError::MissingRelation(_) => "42P01",
         crate::error::PgCompatError::AmbiguousColumn(_) => "42702",
-        crate::error::PgCompatError::UnsupportedSetOperand => "0A000",
+        crate::error::PgCompatError::UnsupportedSetOperand
+        | crate::error::PgCompatError::NotSupported(_) => "0A000",
+        crate::error::PgCompatError::UndefinedColumn(_) => "42703",
+        crate::error::PgCompatError::MultiplePrimaryKeys(_) => "42P16",
         _ => "42601",
     };
     pg_error(code, err.to_string())
@@ -461,17 +486,52 @@ fn pg_error(code: &str, message: String) -> PgWireError {
     )))
 }
 
+/// What a refused or failed operation of the executor answers, by the kind
+/// the executor reports it as: a duplicate key is `23505`, a refusal `42501`
+/// and a lost conflict `40001`. Any other failure is `fallback`.
+fn query_error(error: query::QueryError, fallback: &str) -> PgWireError {
+    pg_error(error_code(&error, fallback), error.to_string())
+}
+
+fn error_code<'a>(error: &query::QueryError, fallback: &'a str) -> &'a str {
+    match error {
+        query::QueryError::UniqueViolation(_) => "23505",
+        query::QueryError::AccessRefused(_) | query::QueryError::PermissionDenied(_) => "42501",
+        query::QueryError::TransactionConflict(_)
+        | query::QueryError::TransactionRetryExhausted(_)
+        | query::QueryError::Transaction(query::TransactionError::Conflict(_)) => "40001",
+        _ => fallback,
+    }
+}
+
 /// What a node access check that did not pass answers: a refusal is
 /// `insufficient_privilege`, a failure to decide an error of the node.
 fn access_error(error: query::QueryError) -> PgWireError {
-    match error {
-        query::QueryError::Transaction(query::TransactionError::Operation(message))
-            if message.starts_with("not authorized to perform operation") =>
-        {
-            pg_error("42501", message)
+    query_error(error, "XX000")
+}
+
+/// What a request's errors answer, by the code of the first: the same codes
+/// [`query_error`] gives the executor's own refusals.
+fn response_error(errors: &[query::QueryResponseError]) -> PgWireError {
+    use query::executor::{
+        DOCUMENT_ALREADY_EXISTS_ERROR_CODE, NOT_NULL_VIOLATION_ERROR_CODE,
+        PERMISSION_DENIED_ERROR_CODE, TXN_CONFLICT_ERROR_CODE, TXN_RETRY_EXHAUSTED_ERROR_CODE,
+        UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE, UNKNOWN_MUTATION_COLLECTION_ERROR_CODE,
+    };
+
+    let first = errors.first();
+    let code = match first.and_then(query::QueryResponseError::code) {
+        Some(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE | DOCUMENT_ALREADY_EXISTS_ERROR_CODE) => {
+            "23505"
         }
-        other => pg_error("XX000", other.to_string()),
-    }
+        Some(NOT_NULL_VIOLATION_ERROR_CODE) => "23502",
+        Some(PERMISSION_DENIED_ERROR_CODE) => "42501",
+        Some(UNKNOWN_MUTATION_COLLECTION_ERROR_CODE) => "42P01",
+        Some(TXN_CONFLICT_ERROR_CODE | TXN_RETRY_EXHAUSTED_ERROR_CODE) => "40001",
+        None if first.is_some_and(query::QueryResponseError::is_access_refused) => "42501",
+        _ => "XX000",
+    };
+    pg_error(code, format_errors(errors))
 }
 
 fn format_errors(errors: &[query::QueryResponseError]) -> String {
@@ -551,7 +611,7 @@ mod tests {
     use storage::corekv::{OnAbort, OnCommit};
 
     use super::test_client::Client;
-    use crate::metadata::{DdlChange, ForeignKeyInfo};
+    use crate::metadata::ForeignKeyInfo;
 
     /// An executor that takes the callbacks a transaction registers and runs
     /// them as the database does. A commit it is asked for never returns to
@@ -667,8 +727,8 @@ mod tests {
         }
     }
 
-    fn a_reference() -> DdlChange {
-        DdlChange::ForeignKey(ForeignKeyInfo {
+    fn a_reference() -> ForeignKeyInfo {
+        ForeignKeyInfo {
             constraint_name: "posts_author".into(),
             from_table: "Posts".into(),
             from_column: "author".into(),
@@ -677,14 +737,13 @@ mod tests {
             on_delete_cascade: true,
             from_collection: Some("posts".into()),
             to_collection: Some("users".into()),
-        })
+        }
     }
 
     fn handler_over(executor: &Arc<DetachedCommit>) -> DefraQueryHandler {
         DefraQueryHandler::new(
             executor.clone(),
             Arc::new(StaticCollectionProvider::new(vec![])),
-            None,
         )
     }
 
@@ -704,7 +763,9 @@ mod tests {
             let handler = handler_over(&executor);
             let mut client = Client::named("anonymous");
             handler.handle_begin_single(&mut client).await.unwrap();
-            handler.register_ddl(&mut client, &[a_reference()]).unwrap();
+            handler
+                .stage_references(&mut client, &[a_reference()])
+                .unwrap();
 
             {
                 let mut commit = Box::pin(handler.handle_commit_single(&mut client));
@@ -738,7 +799,9 @@ mod tests {
                 let handler = handler_over(&executor);
                 let mut client = Client::named("anonymous");
                 handler.handle_begin_single(&mut client).await.unwrap();
-                handler.register_ddl(&mut client, &[a_reference()]).unwrap();
+                handler
+                    .stage_references(&mut client, &[a_reference()])
+                    .unwrap();
                 assert!(handler.handle_commit_single(&mut client).await.is_err());
                 assert!(handler.handed_over.peek(|handed| handed.is_empty()));
                 assert_eq!(published_references(&handler), 0);

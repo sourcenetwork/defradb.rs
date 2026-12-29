@@ -1,9 +1,10 @@
+use identity::auth::Caller;
 use pgwire::api::results::Response;
 use pgwire::error::{PgWireError, PgWireResult};
 
 use crate::bridge::{CatalogQuery, Cell};
 use crate::encode;
-use crate::metadata::{DdlChange, ForeignKeyInfo, PrimaryKeyInfo};
+use crate::metadata::ForeignKeyInfo;
 
 use super::DefraQueryHandler;
 
@@ -16,7 +17,9 @@ impl DefraQueryHandler {
     pub(super) async fn handle_catalog_plan(
         &self,
         plan: crate::bridge::CatalogPlan,
-        staged: &[DdlChange],
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+        staged: &[ForeignKeyInfo],
     ) -> PgWireResult<Response> {
         let rows = match plan.kind {
             // The scalar has one row; the plan's own schema and window decide
@@ -25,33 +28,36 @@ impl DefraQueryHandler {
                 "current_schema".to_string(),
                 Cell::Text("public".to_string()),
             )]],
-            CatalogQuery::InfoSchemaTables => self.info_schema_table_rows().await?,
-            CatalogQuery::InfoSchemaColumns => self.info_schema_column_rows().await?,
-            CatalogQuery::PgIndexes => self.pg_index_rows(staged),
-            CatalogQuery::Relations => self.relation_rows().await?,
+            CatalogQuery::InfoSchemaTables => self.info_schema_table_rows(txn_id, caller).await?,
+            CatalogQuery::InfoSchemaColumns => self.info_schema_column_rows(txn_id, caller).await?,
+            CatalogQuery::PgIndexes => self.pg_index_rows(txn_id, caller).await?,
+            CatalogQuery::Relations => self.relation_rows(txn_id, caller).await?,
             CatalogQuery::Namespaces => vec![vec![(
                 "pg_namespace.nspname".into(),
                 Cell::Text("public".into()),
             )]],
             CatalogQuery::EmptyRegistry => Vec::new(),
             CatalogQuery::ForeignKeys => self.ddl_view(staged, |meta| fk_rows(&meta.foreign_keys)),
-            CatalogQuery::PkColumns => self.pk_column_rows(plan.table(), staged),
+            CatalogQuery::PkColumns => self.pk_column_rows(plan.table(), txn_id, caller).await?,
             CatalogQuery::PgTypes => encode::pg_type_rows(),
             CatalogQuery::PgTypeArrayTypes => encode::pg_type_array_rows(),
         };
         encode::encode_planned_rows(&plan, rows)
     }
 
-    async fn relation_rows(&self) -> PgWireResult<Vec<Vec<(String, Cell)>>> {
-        let names = self
-            .collections
+    async fn relation_rows(
+        &self,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Vec<Vec<(String, Cell)>>> {
+        let collections = self.collections_for(txn_id, caller)?;
+        let names = collections
             .list_collections()
             .await
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
         let mut rows = Vec::with_capacity(names.len());
         for name in names {
-            let Some(version) = self
-                .collections
+            let Some(version) = collections
                 .get_collection(&name)
                 .await
                 .map_err(|e| PgWireError::ApiError(Box::new(e)))?
@@ -76,9 +82,13 @@ impl DefraQueryHandler {
         Ok(rows)
     }
 
-    async fn info_schema_table_rows(&self) -> PgWireResult<Vec<Vec<(String, Cell)>>> {
+    async fn info_schema_table_rows(
+        &self,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Vec<Vec<(String, Cell)>>> {
         let names = self
-            .collections
+            .collections_for(txn_id, caller)?
             .list_collections()
             .await
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
@@ -100,15 +110,19 @@ impl DefraQueryHandler {
             .collect())
     }
 
-    async fn info_schema_column_rows(&self) -> PgWireResult<Vec<Vec<(String, Cell)>>> {
-        let names = self
-            .collections
+    async fn info_schema_column_rows(
+        &self,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Vec<Vec<(String, Cell)>>> {
+        let collections = self.collections_for(txn_id, caller)?;
+        let names = collections
             .list_collections()
             .await
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
         let mut rows = Vec::new();
         for name in &names {
-            if let Ok(Some(col)) = self.collections.get_collection(name).await {
+            if let Ok(Some(col)) = collections.get_collection(name).await {
                 for (pos, field) in col.fields.iter().enumerate() {
                     if !field.kind.is_scalar() {
                         continue;
@@ -133,7 +147,13 @@ impl DefraQueryHandler {
                         ),
                         (
                             "columns.is_nullable".to_string(),
-                            Cell::Text("YES".to_string()),
+                            Cell::Text(
+                                match field.kind.is_nillable() {
+                                    true => "YES",
+                                    false => "NO",
+                                }
+                                .to_string(),
+                            ),
                         ),
                     ]);
                 }
@@ -142,39 +162,58 @@ impl DefraQueryHandler {
         Ok(rows)
     }
 
-    fn pg_index_rows(&self, staged: &[DdlChange]) -> Vec<Vec<(String, Cell)>> {
-        self.ddl_view(staged, |meta| {
-            meta.indexes
-                .iter()
-                .map(|idx| {
-                    vec![
-                        (
-                            "pg_indexes.schemaname".to_string(),
-                            Cell::Text("public".to_string()),
-                        ),
-                        (
-                            "pg_indexes.tablename".to_string(),
-                            Cell::Text(idx.table_name.clone()),
-                        ),
-                        (
-                            "pg_indexes.indexname".to_string(),
-                            Cell::Text(idx.index_name.clone()),
-                        ),
-                    ]
-                })
-                .collect()
-        })
+    /// Every table's indexes, as the collection definitions hold them: the
+    /// keys of a table are indexes of it, so they are listed here and a key
+    /// that was dropped is not, nor an index whose build failed.
+    async fn pg_index_rows(
+        &self,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Vec<Vec<(String, Cell)>>> {
+        let mut rows = Vec::new();
+        for table in self
+            .catalog_relations(txn_id, caller)
+            .await?
+            .iter()
+            .filter(|relation| relation.is_table())
+        {
+            for index in table.built_indexes() {
+                rows.push(vec![
+                    (
+                        "pg_indexes.schemaname".to_string(),
+                        Cell::Text("public".to_string()),
+                    ),
+                    (
+                        "pg_indexes.tablename".to_string(),
+                        Cell::Text(table.version.name.clone()),
+                    ),
+                    (
+                        "pg_indexes.indexname".to_string(),
+                        Cell::Text(index.name.clone()),
+                    ),
+                ]);
+            }
+        }
+        Ok(rows)
     }
 
-    fn pk_column_rows(
+    /// The columns of `table`'s primary key: those of its unique index named
+    /// `<table>_pkey`, in the order the key lists them.
+    async fn pk_column_rows(
         &self,
         table: Option<&str>,
-        staged: &[DdlChange],
-    ) -> Vec<Vec<(String, Cell)>> {
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Vec<Vec<(String, Cell)>>> {
         let Some(table_name) = table else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        self.ddl_view(staged, |meta| pk_rows(meta.primary_key_for(table_name)))
+        let relations = self.catalog_relations(txn_id, caller).await?;
+        Ok(relations
+            .iter()
+            .find(|relation| relation.version.name == table_name && relation.is_table())
+            .map(|table| pk_rows(&table.version.name, table.built_indexes()))
+            .unwrap_or_default())
     }
 }
 
@@ -223,16 +262,27 @@ pub(crate) fn fk_rows(foreign_keys: &[ForeignKeyInfo]) -> Vec<Vec<(String, Cell)
     rows
 }
 
-/// The primary-key rows: one per key column, carrying the `indisprimary`
-/// predicate the probe filters on.
-pub(crate) fn pk_rows(primary_key: Option<&PrimaryKeyInfo>) -> Vec<Vec<(String, Cell)>> {
-    primary_key
-        .map(|pk| {
-            pk.columns
+/// The primary-key rows: one per column of the table's key, carrying the
+/// `indisprimary` predicate the probe filters on. The key is the unique index
+/// named `<table>_pkey`; an index of that name that is not unique is no key.
+pub(crate) fn pk_rows<'a>(
+    table: &str,
+    indexes: impl IntoIterator<Item = &'a schema::IndexDescription>,
+) -> Vec<Vec<(String, Cell)>> {
+    let key = format!("{table}_pkey");
+    indexes
+        .into_iter()
+        .find(|index| index.name == key && index.unique)
+        .map(|index| {
+            index
+                .fields
                 .iter()
-                .map(|col| {
+                .map(|field| {
                     vec![
-                        ("pg_attribute.attname".to_string(), Cell::Text(col.clone())),
+                        (
+                            "pg_attribute.attname".to_string(),
+                            Cell::Text(field.name.clone()),
+                        ),
                         ("pg_index.indisprimary".to_string(), Cell::Bool(true)),
                     ]
                 })

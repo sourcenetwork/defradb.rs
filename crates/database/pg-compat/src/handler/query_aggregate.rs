@@ -51,10 +51,9 @@ impl DefraQueryHandler {
             let response = self.execute_graphql(&graphql, txn_id, caller).await?;
 
             if response.has_errors() {
-                return Err(super::pg_error(
-                    "XX000",
-                    super::format_errors(&response.errors),
-                ));
+                return Err(self
+                    .missing_table_or(table_name, &response, txn_id, caller)
+                    .await);
             }
 
             let mut value = response
@@ -94,10 +93,9 @@ impl DefraQueryHandler {
         let response = self.execute_graphql(&graphql, txn_id, caller).await?;
 
         if response.has_errors() {
-            return Err(super::pg_error(
-                "XX000",
-                super::format_errors(&response.errors),
-            ));
+            return Err(self
+                .missing_table_or(table_name, &response, txn_id, caller)
+                .await);
         }
 
         let docs = response
@@ -178,10 +176,9 @@ impl DefraQueryHandler {
         let response = self.execute_graphql(&graphql, txn_id, caller).await?;
 
         if response.has_errors() {
-            return Err(super::pg_error(
-                "XX000",
-                super::format_errors(&response.errors),
-            ));
+            return Err(self
+                .missing_table_or(table_name, &response, txn_id, caller)
+                .await);
         }
 
         let data = match &response.data {

@@ -15,8 +15,8 @@ use super::{
 };
 
 /// The identity that owns the node's access control, and one it grants nothing.
-const OWNER: u64 = 1;
-const OUTSIDER: u64 = 2;
+pub(super) const OWNER: u64 = 1;
+pub(super) const OUTSIDER: u64 = 2;
 
 const NOT_AUTHORIZED: &str = "not authorized to perform operation. Permission: patch-collection";
 

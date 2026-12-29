@@ -62,6 +62,16 @@ pub enum TransactionError {
     #[error("{0}")]
     Invalid(String),
 
+    /// A collection to delete still holds documents; the message is the
+    /// reason, in Go's words, as for [`Self::Operation`].
+    #[error("{0}")]
+    NotEmpty(String),
+
+    /// A collection to delete is still the target of another field; the
+    /// message is the reason, in Go's words, as for [`Self::Operation`].
+    #[error("{0}")]
+    Referenced(String),
+
     /// A field type declaration inside the transaction was refused, in Go's
     /// words, with the code it reaches a client with.
     #[error(transparent)]
@@ -156,7 +166,11 @@ impl TransactionError {
             Self::NotFound(_) => false,
             Self::AlreadyFinalized(_) => false,
             Self::NotSupported(_) => false,
-            Self::Operation(_) | Self::Invalid(_) | Self::UnsupportedFieldType(_) => false,
+            Self::Operation(_)
+            | Self::Invalid(_)
+            | Self::NotEmpty(_)
+            | Self::Referenced(_)
+            | Self::UnsupportedFieldType(_) => false,
             Self::Execution(_) | Self::CommitRefused(_) => true,
             Self::Storage(source) => source.is_retriable(),
             Self::Conflict(_) => true,
@@ -335,6 +349,11 @@ pub enum QueryError {
     /// The message is the index's, unchanged.
     #[error("{0}")]
     UniqueViolation(String),
+
+    /// A write gave a field that cannot be null a null value, or none at all.
+    /// The write changed nothing. The message names the field.
+    #[error("{0}")]
+    NotNullViolation(String),
 
     /// A write a deferred vector index refused at its `pendingLimit`. The
     /// write changed nothing; the same write can succeed once the drain has
@@ -532,6 +551,7 @@ impl QueryError {
             | Self::FullTextIndexNotReady { .. }
             | Self::Execution(_)
             | Self::UniqueViolation(_)
+            | Self::NotNullViolation(_)
             | Self::VectorPendingLimit(_)
             | Self::DocumentNotFound(_)
             | Self::Internal(_)
@@ -553,6 +573,7 @@ impl QueryError {
             }
             Self::DocumentDeleted(_) => Some(crate::executor::DOCUMENT_DELETED_ERROR_CODE),
             Self::VectorPendingLimit(_) => Some(crate::executor::VECTOR_PENDING_LIMIT_ERROR_CODE),
+            Self::NotNullViolation(_) => Some(crate::executor::NOT_NULL_VIOLATION_ERROR_CODE),
             Self::ResultMemoryExceeded => Some(crate::limits::RESULT_MEMORY_EXCEEDED),
             _ => None,
         }

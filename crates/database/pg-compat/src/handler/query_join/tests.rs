@@ -80,7 +80,7 @@ fn a_join_binds_the_schema_visible_at_begin() {
             // The node exposes the runner through its worker pool. Both
             // Describe and Execute must bind using that transaction's catalog.
             let executor = Arc::new(PooledExecutor::new(runner, pool.clone()));
-            let handler = DefraQueryHandler::new(executor.clone(), provider, None);
+            let handler = DefraQueryHandler::new(executor.clone(), provider);
             let handle = executor.begin_txn(false).await.unwrap();
             let txn = Some(handle.as_str());
             let sql = r#"SELECT u.name FROM Users u JOIN Users v ON u."_docID" = v."_docID""#;

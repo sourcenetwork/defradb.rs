@@ -708,7 +708,6 @@ fn the_real_pg_server_with_tls_serves_an_upgraded_and_a_direct_session() {
                     )],
                 ),
             ])),
-            None,
             scope.edge().clone(),
         )
         .with_tls_config(server_config);
@@ -923,12 +922,28 @@ struct GatedExecutor {
     release: Arc<Event>,
     abandoned: AtomicBool,
     cascade: Option<(CascadeCase, AtomicUsize)>,
+    /// The transactions of schema changes that come before the cascade's own.
+    schema_changes: AtomicUsize,
     dispatched: SegQueue<(Option<String>, Option<u64>)>,
+    hooks: SegQueue<storage::corekv::OnCommit>,
+}
+
+/// Run the hooks a transaction was given, as its commit does once it is
+/// durable.
+async fn run_commit_hooks(hooks: &SegQueue<storage::corekv::OnCommit>) {
+    while let Some(hook) = hooks.pop() {
+        match hook {
+            storage::corekv::OnCommit::OrderedAsync(hook) => hook().await.unwrap(),
+            _ => unreachable!("only the hook that publishes is registered"),
+        }
+    }
 }
 
 enum CascadeCase {
     Returning,
     CommitConflict,
+    ChildFails,
+    DiscoveryFails,
 }
 
 impl GatedExecutor {
@@ -938,7 +953,9 @@ impl GatedExecutor {
             release,
             abandoned: AtomicBool::new(false),
             cascade: None,
+            schema_changes: AtomicUsize::new(0),
             dispatched: SegQueue::new(),
+            hooks: SegQueue::new(),
         }
     }
 
@@ -969,7 +986,7 @@ impl QueryExecutor for GatedExecutor {
         handle: &TransactionHandle,
     ) -> QueryResponse {
         if let Some((case, step)) = &self.cascade {
-            assert_eq!(handle.as_str(), "txn");
+            assert_eq!(handle.as_str(), "17");
             let data = match (case, step.fetch_add(1, Ordering::SeqCst)) {
                 (CascadeCase::Returning, 1) => {
                     assert!(request.query.contains("Users(filter: $filter) { name }"));
@@ -995,6 +1012,19 @@ impl QueryExecutor for GatedExecutor {
                         Some(serde_json::json!({"filter": {"author": {"_in": ["Ada"]}}}))
                     );
                     serde_json::json!({"delete_Posts": [{"_docID": "child"}]})
+                }
+                (CascadeCase::DiscoveryFails, 1) => {
+                    return QueryResponse::error("Cannot query field \"Users\"");
+                }
+                (CascadeCase::ChildFails, 1) => {
+                    serde_json::json!({"Users": [{"name": "Ada"}]})
+                }
+                (CascadeCase::ChildFails, 2) => {
+                    serde_json::json!({"delete_Users": [{"_docID": "parent"}]})
+                }
+                (CascadeCase::ChildFails, 3) => {
+                    assert!(request.query.contains("delete_Posts(filter: $filter)"));
+                    return QueryResponse::error("Cannot query field \"delete_Posts\"");
                 }
                 (CascadeCase::CommitConflict, 1) => {
                     assert!(request.query.contains("Users(filter: $filter) { name }"));
@@ -1043,30 +1073,50 @@ impl QueryExecutor for GatedExecutor {
         Ok(())
     }
 
-    async fn on_commit_in_txn(
-        &self,
-        _context: &defra_core::RequestContext,
-        _handle: &TransactionHandle,
-        _callback: storage::corekv::OnCommit,
-    ) -> query::Result<()> {
-        Ok(())
-    }
-
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        let schema_change = self
+            .schema_changes
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if schema_change {
+            return Ok(TransactionHandle::new("18".to_owned()));
+        }
         if let Some((_, step)) = &self.cascade {
             assert_eq!(step.fetch_add(1, Ordering::SeqCst), 0, "cascade retried");
         }
-        Ok(TransactionHandle::new("txn".to_owned()))
+        Ok(TransactionHandle::new("17".to_owned()))
+    }
+
+    async fn on_commit_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnCommit,
+    ) -> query::Result<()> {
+        // A block's own hook is registered by `BEGIN`, on another handle.
+        if handle.as_str() == "18" {
+            self.hooks.push(callback);
+        }
+        Ok(())
     }
 
     async fn commit_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
-        assert_eq!(handle.as_str(), "txn");
+        if handle.as_str() == "18" {
+            run_commit_hooks(&self.hooks).await;
+            return Ok(());
+        }
+        assert_eq!(handle.as_str(), "17");
         let (case, step) = self.cascade.as_ref().expect("unexpected commit");
         assert_eq!(
             step.fetch_add(1, Ordering::SeqCst),
             match case {
                 CascadeCase::Returning => 4,
                 CascadeCase::CommitConflict => 5,
+                CascadeCase::ChildFails | CascadeCase::DiscoveryFails => {
+                    unreachable!("a failed cascade commits nothing")
+                }
             }
         );
         match case {
@@ -1074,16 +1124,41 @@ impl QueryExecutor for GatedExecutor {
             CascadeCase::CommitConflict => {
                 Err(query::TransactionError::conflict("concurrent parent write").into())
             }
+            CascadeCase::ChildFails | CascadeCase::DiscoveryFails => {
+                unreachable!("a failed cascade commits nothing")
+            }
         }
     }
 
-    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
-        unreachable!("no test rolls back")
+    async fn discard_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
+        assert_eq!(handle.as_str(), "17");
+        assert!(
+            matches!(
+                &self.cascade,
+                Some((CascadeCase::ChildFails | CascadeCase::DiscoveryFails, _))
+            ),
+            "no other test rolls back"
+        );
+        self.abandoned.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
     fn abandon_txn(&self, handle: &TransactionHandle) {
-        assert_eq!(handle.as_str(), "txn");
+        assert_eq!(handle.as_str(), "17");
         self.abandoned.store(true, Ordering::SeqCst);
+    }
+
+    async fn catalog_in_txn_as(
+        &self,
+        _context: &defra_core::RequestContext,
+        _validated: bool,
+    ) -> query::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        catalog_of(&users_schema()).await
     }
 
     fn collections_in_txn(
@@ -1128,7 +1203,6 @@ fn the_real_pg_server_drains_an_in_flight_query() {
                     )],
                 ),
             ])),
-            None,
             scope.edge().clone(),
         );
         let finished = Arc::new(AtomicBool::new(false));
@@ -1187,6 +1261,25 @@ async fn real_server(
     executor: Arc<dyn QueryExecutor>,
 ) -> (std::net::SocketAddr, Task<Result<(), String>>) {
     server_with_schema(edge, scope, executor, Arc::new(users_schema())).await
+}
+
+/// The definitions of `provider` as a node reports its catalog: no index has
+/// an execution record.
+async fn catalog_of(
+    provider: &dyn query::CollectionProvider,
+) -> query::Result<
+    Vec<(
+        schema::CollectionVersion,
+        rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+    )>,
+> {
+    let mut found = Vec::new();
+    for name in provider.list_collections().await? {
+        if let Some(version) = provider.get_collection(&name).await? {
+            found.push(((*version).clone(), Default::default()));
+        }
+    }
+    Ok(found)
 }
 
 fn users_schema() -> StaticCollectionProvider {
@@ -1251,26 +1344,10 @@ async fn server_with_schema(
     executor: Arc<dyn QueryExecutor>,
     collections: Arc<dyn query::CollectionProvider>,
 ) -> (std::net::SocketAddr, Task<Result<(), String>>) {
-    server_with_manager(edge, scope, executor, collections, None).await
-}
-
-async fn server_with_manager(
-    edge: &Edge,
-    scope: &edge::Scope,
-    executor: Arc<dyn QueryExecutor>,
-    collections: Arc<dyn query::CollectionProvider>,
-    manager: Option<Arc<dyn pg_compat::SchemaManager>>,
-) -> (std::net::SocketAddr, Task<Result<(), String>>) {
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
     drop(reservation);
-    let server = pg_compat::PgServer::new(
-        address,
-        executor,
-        collections,
-        manager,
-        scope.edge().clone(),
-    );
+    let server = pg_compat::PgServer::new(address, executor, collections, scope.edge().clone());
     let task = scope
         .edge()
         .spawn(async move { server.run().await.map_err(|error| error.to_string()) });
@@ -1601,6 +1678,7 @@ fn delete_returning_survives_collection_removal_after_dispatch() {
         let scope = edge.scope();
         let executor = Arc::new(GatedExecutor {
             cascade: Some((CascadeCase::Returning, AtomicUsize::new(0))),
+            schema_changes: AtomicUsize::new(1),
             ..GatedExecutor::released()
         });
         let collections = Arc::new(UntilDispatch(executor.clone(), users_schema()));
@@ -1908,6 +1986,7 @@ fn cascade_commit_conflict_is_reported_without_retry() {
         let scope = edge.scope();
         let executor = Arc::new(GatedExecutor {
             cascade: Some((CascadeCase::CommitConflict, AtomicUsize::new(0))),
+            schema_changes: AtomicUsize::new(2),
             ..GatedExecutor::released()
         });
         let (address, server) = real_server(&edge, &scope, executor.clone()).await;
@@ -1938,6 +2017,94 @@ fn cascade_commit_conflict_is_reported_without_retry() {
     .unwrap();
 }
 
+/// A child delete that fails after the parent delete succeeded fails the
+/// statement and rolls the transaction back, which commits nothing.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.cascade.walk", "defra.pg_compat.cascade.parents")]
+fn a_cascade_whose_child_delete_fails_fails_the_statement_and_rolls_it_back() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor {
+            cascade: Some((CascadeCase::ChildFails, AtomicUsize::new(0))),
+            schema_changes: AtomicUsize::new(1),
+            ..GatedExecutor::released()
+        });
+        let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+        let (signer, did, now) = alice();
+        let token = token_expiring_at(&signer, &address.to_string(), now + 300);
+        let (mut client, _, _) = login(address, &did, &token).await;
+        let alter =
+            "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+        assert_eq!(statement(&mut client, alter).await.0, b"CZ");
+        let (tags, error) = statement(&mut client, "DELETE FROM Users WHERE name = 'Ada'").await;
+        assert_eq!(tags, b"EZ");
+        let mut fields = error.split(|b| *b == 0);
+        assert!(fields.clone().any(|field| field == b"CXX000"));
+        assert!(
+            fields.any(|field| String::from_utf8_lossy(field)
+                .starts_with("MCASCADE delete on Posts failed after the root DELETE succeeded: ")),
+            "{error:?}"
+        );
+        let (_, step) = executor.cascade.as_ref().unwrap();
+        assert_eq!(step.load(Ordering::SeqCst), 4);
+        assert!(executor.abandoned.load(Ordering::SeqCst));
+        drop(client);
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// In an explicit transaction a failed discovery aborts the block, and a
+/// failed child delete leaves it open with the earlier deletes staged.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.cascade.walk")]
+fn a_failed_cascade_aborts_or_keeps_open_the_transaction_it_runs_in() {
+    for (case, status, steps) in [
+        (CascadeCase::DiscoveryFails, b'E', 2),
+        (CascadeCase::ChildFails, b'T', 4),
+    ] {
+        let edge = edge::testing::edge();
+        edge.block_on(async {
+            let scope = edge.scope();
+            let executor = Arc::new(GatedExecutor {
+                cascade: Some((case, AtomicUsize::new(0))),
+                schema_changes: AtomicUsize::new(1),
+                ..GatedExecutor::released()
+            });
+            let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+            let (signer, did, now) = alice();
+            let token = token_expiring_at(&signer, &address.to_string(), now + 300);
+            let (mut client, _, _) = login(address, &did, &token).await;
+            let alter = "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+            assert_eq!(statement(&mut client, alter).await.0, b"CZ");
+            assert_eq!(statement(&mut client, "BEGIN").await.0, b"CZ");
+            send(
+                &mut client,
+                &message(b'Q', b"DELETE FROM Users WHERE name = 'Ada'\0"),
+            )
+            .await;
+            let (tag, error) = receive(&mut client).await;
+            assert_eq!(tag, b'E');
+            assert!(error.split(|b| *b == 0).any(|field| field == b"CXX000"));
+            assert_eq!(receive(&mut client).await, (b'Z', vec![status]));
+            assert_eq!(statement(&mut client, "ROLLBACK").await.0, b"CZ");
+            let (_, step) = executor.cascade.as_ref().unwrap();
+            assert_eq!(step.load(Ordering::SeqCst), steps);
+            drop(client);
+            scope.close();
+            assert!(scope.drain(LIMIT).await.is_complete());
+            assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+        })
+        .unwrap();
+    }
+}
+
+/// What runs once a table has been added.
+type OnAdd = Box<dyn Fn(&PatchGate) + Send + Sync>;
+
 /// An executor that answers a cascade with one parent row and one child row,
 /// records what it was asked, and refuses `patch-collection` on one
 /// collection to one identity, and to everyone on `withdrawn_on` once
@@ -1949,6 +2116,10 @@ struct PatchGate {
     queries: SegQueue<String>,
     /// The collections a transaction sees.
     snapshot: Arc<dyn query::CollectionProvider>,
+    /// The tables made, and what making one changes.
+    added: AtomicUsize,
+    on_add: Option<OnAdd>,
+    hooks: SegQueue<storage::corekv::OnCommit>,
 }
 
 impl PatchGate {
@@ -1959,7 +2130,16 @@ impl PatchGate {
             withdrawn_on: "none",
             queries: SegQueue::new(),
             snapshot: Arc::new(users_schema()),
+            added: AtomicUsize::new(0),
+            on_add: None,
+            hooks: SegQueue::new(),
         }
+    }
+
+    /// What making a table does to the node.
+    fn on_add(mut self, change: impl Fn(&PatchGate) + Send + Sync + 'static) -> Self {
+        self.on_add = Some(Box::new(change));
+        self
     }
 
     /// The collection whose `patch-collection` permission `withdrawn` takes
@@ -2021,20 +2201,22 @@ impl QueryExecutor for PatchGate {
         Ok(())
     }
 
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        Ok(TransactionHandle::new("42".to_owned()))
+    }
+
     async fn on_commit_in_txn(
         &self,
         _context: &defra_core::RequestContext,
         _handle: &TransactionHandle,
-        _callback: storage::corekv::OnCommit,
+        callback: storage::corekv::OnCommit,
     ) -> query::Result<()> {
+        self.hooks.push(callback);
         Ok(())
     }
 
-    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
-        Ok(TransactionHandle::new("txn".to_owned()))
-    }
-
     async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        run_commit_hooks(&self.hooks).await;
         Ok(())
     }
 
@@ -2056,6 +2238,46 @@ impl QueryExecutor for PatchGate {
         Ok(String::new())
     }
 
+    async fn get_collections_as(
+        &self,
+        _context: &defra_core::RequestContext,
+        _selector: &schema::CollectionSelector,
+    ) -> query::Result<Vec<schema::CollectionVersion>> {
+        let mut found = Vec::new();
+        for name in self.snapshot.list_collections().await? {
+            if let Some(version) = self.snapshot.get_collection(&name).await? {
+                found.push((*version).clone());
+            }
+        }
+        Ok(found)
+    }
+
+    async fn add_collection_as(
+        &self,
+        _context: &defra_core::RequestContext,
+        _sdl: &str,
+        _if_exists: schema::IfExists,
+    ) -> query::Result<Vec<schema::CollectionVersion>> {
+        self.added.fetch_add(1, Ordering::SeqCst);
+        if let Some(change) = &self.on_add {
+            change(self);
+        }
+        Ok(Vec::new())
+    }
+
+    async fn catalog_in_txn_as(
+        &self,
+        _context: &defra_core::RequestContext,
+        _validated: bool,
+    ) -> query::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        catalog_of(self.snapshot.as_ref()).await
+    }
+
     async fn check_node_access_as(
         &self,
         context: &defra_core::RequestContext,
@@ -2067,10 +2289,9 @@ impl QueryExecutor for PatchGate {
             && (withdrawn && self.withdrawn_on == "node"
                 || context.identity() == Some(identity.as_str()) && *collection == "node")
         {
-            return Err(query::TransactionError::Operation(
-                "not authorized to perform operation. Permission: patch-collection".to_owned(),
-            )
-            .into());
+            return Err(query::QueryError::access_refused(
+                "not authorized to perform operation. Permission: patch-collection",
+            ));
         }
         Ok(())
     }
@@ -2087,64 +2308,46 @@ impl QueryExecutor for PatchGate {
             && (withdrawn && collection_id == self.withdrawn_on
                 || context.identity() == Some(identity.as_str()) && collection_id == *collection)
         {
-            return Err(query::TransactionError::Operation(
-                "not authorized to perform operation. Permission: patch-collection".to_owned(),
-            )
-            .into());
+            return Err(query::QueryError::access_refused(
+                "not authorized to perform operation. Permission: patch-collection",
+            ));
         }
         Ok(())
     }
 }
 
-/// A schema manager whose every `CREATE TABLE` fails as a table that exists
-/// does, and that counts what it was asked.
-struct ExistingTables(AtomicUsize);
-
-#[async_trait]
-impl pg_compat::SchemaManager for ExistingTables {
-    async fn add_collection(
-        &self,
-        _context: &defra_core::RequestContext,
-        _sdl: &str,
-    ) -> pg_compat::Result<()> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Err(pg_compat::PgCompatError::Schema(
-            "collection already exists".to_owned(),
-        ))
-    }
-}
-
-/// A schema manager whose `CREATE TABLE` succeeds: the collection it made is
-/// then in the set `Rebinding` holds after it, and its `patch-collection`
-/// permission is withdrawn.
-struct WithdrawingTables(Arc<PatchGate>, Arc<Rebinding>);
-
-#[async_trait]
-impl pg_compat::SchemaManager for WithdrawingTables {
-    async fn add_collection(
-        &self,
-        _context: &defra_core::RequestContext,
-        _sdl: &str,
-    ) -> pg_compat::Result<()> {
-        self.1.rebound.store(true, Ordering::SeqCst);
-        self.0.withdrawn.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
-/// A collection set in which the table `Posts` is one collection until
-/// `rebound`, and another after it.
+/// A collection set that is `before` until it is rebound, `after` until it is
+/// settled, and the set where `Posts` is the collection `posts` once it is.
 struct Rebinding {
     before: StaticCollectionProvider,
     after: StaticCollectionProvider,
-    rebound: AtomicBool,
+    settled: StaticCollectionProvider,
+    state: AtomicUsize,
 }
 
 impl Rebinding {
+    fn new(before: StaticCollectionProvider, after: StaticCollectionProvider) -> Self {
+        Self {
+            before,
+            after,
+            settled: tables_with_posts("posts"),
+            state: AtomicUsize::new(0),
+        }
+    }
+
+    fn rebind(&self) {
+        self.state.store(1, Ordering::SeqCst);
+    }
+
+    fn settle(&self) {
+        self.state.store(2, Ordering::SeqCst);
+    }
+
     fn current(&self) -> &StaticCollectionProvider {
-        match self.rebound.load(Ordering::SeqCst) {
-            true => &self.after,
-            false => &self.before,
+        match self.state.load(Ordering::SeqCst) {
+            0 => &self.before,
+            1 => &self.after,
+            _ => &self.settled,
         }
     }
 }
@@ -2175,6 +2378,8 @@ fn a_cascading_reference_needs_the_permission_that_changes_both_tables() {
         "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
     const CREATE: &str =
         "CREATE TABLE Posts (title TEXT, author TEXT REFERENCES Users(name) ON DELETE CASCADE)";
+    const CREATE_NEW: &str =
+        "CREATE TABLE Reviews (title TEXT, author TEXT REFERENCES Users(name) ON DELETE CASCADE)";
     const DELETE: &str = "DELETE FROM Users WHERE name = 'Ada'";
 
     let edge = edge::testing::edge();
@@ -2184,15 +2389,8 @@ fn a_cascading_reference_needs_the_permission_that_changes_both_tables() {
             let (author_key, author, now) = alice();
             let (deleter_key, deleter, _) = alice();
             let executor = Arc::new(PatchGate::new(&author, refused_on));
-            let manager = Arc::new(ExistingTables(AtomicUsize::new(0)));
-            let (address, server) = server_with_manager(
-                &edge,
-                &scope,
-                executor.clone(),
-                Arc::new(users_schema()),
-                Some(manager.clone()),
-            )
-            .await;
+            let (address, server) =
+                server_with_schema(&edge, &scope, executor.clone(), Arc::new(users_schema())).await;
             let audience = address.to_string();
             let (mut author_client, _, _) = login(
                 address,
@@ -2211,7 +2409,7 @@ fn a_cascading_reference_needs_the_permission_that_changes_both_tables() {
             // a table that exists is checked in a `CREATE TABLE`.
             let attempts: &[&str] = match refused_on {
                 "posts" => &[ALTER],
-                _ => &[ALTER, CREATE],
+                _ => &[ALTER, CREATE_NEW],
             };
             for sql in attempts.iter().copied() {
                 let (kinds, error) = statement(&mut author_client, sql).await;
@@ -2219,13 +2417,14 @@ fn a_cascading_reference_needs_the_permission_that_changes_both_tables() {
                 let (code, message) = error_fields(&error);
                 assert_eq!(code, "42501", "{refused_on}: {message}");
             }
-            assert_eq!(manager.0.load(Ordering::SeqCst), 0, "{refused_on}");
+            assert_eq!(executor.added.load(Ordering::SeqCst), 0, "{refused_on}");
 
             // A table that exists is not created again, and its statement
             // registers no reference.
-            let (kinds, _) = statement(&mut deleter_client, CREATE).await;
+            let (kinds, error) = statement(&mut deleter_client, CREATE).await;
             assert_eq!(kinds, b"EZ", "{refused_on}");
-            assert_eq!(manager.0.load(Ordering::SeqCst), 1, "{refused_on}");
+            assert_eq!(error_fields(&error).0, "42P07", "{refused_on}");
+            assert_eq!(executor.added.load(Ordering::SeqCst), 0, "{refused_on}");
 
             assert_eq!(statement(&mut deleter_client, DELETE).await.0, b"CZ");
             assert!(
@@ -2498,78 +2697,129 @@ fn a_session_its_token_ends_publishes_nothing_it_staged() {
     .unwrap();
 }
 
-/// A schema manager whose `CREATE TABLE` succeeds once the clock passes
-/// `exp`, and leaves the node with the collections `Rebinding` holds after
-/// it: a login that ends while the table is made, and a table that is gone.
+/// An executor whose `CREATE TABLE` makes its table once the clock passes
+/// `exp`: a login that ends while the table is made. The table is gone when
+/// its references are checked again.
 struct TablesAfterExpiry {
     edge: Edge,
     exp: u64,
-    collections: Arc<Rebinding>,
+    made: AtomicBool,
+    committed: AtomicBool,
+    discarded: AtomicBool,
 }
 
 #[async_trait]
-impl pg_compat::SchemaManager for TablesAfterExpiry {
-    async fn add_collection(
+impl QueryExecutor for TablesAfterExpiry {
+    async fn execute(&self, _: QueryRequest) -> QueryResponse {
+        QueryResponse::success(serde_json::json!({}))
+    }
+
+    async fn execute_in_txn(&self, request: QueryRequest, _: &TransactionHandle) -> QueryResponse {
+        self.execute(request).await
+    }
+
+    async fn begin_txn(&self, _: bool) -> query::Result<TransactionHandle> {
+        Ok(TransactionHandle::new("17".to_owned()))
+    }
+
+    async fn commit_txn(&self, _: &TransactionHandle) -> query::Result<()> {
+        self.committed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn discard_txn(&self, _: &TransactionHandle) -> query::Result<()> {
+        self.discarded.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn abandon_txn(&self, _: &TransactionHandle) {}
+
+    fn collections_in_txn(
         &self,
-        _context: &defra_core::RequestContext,
-        _sdl: &str,
-    ) -> pg_compat::Result<()> {
+        _: defra_core::RequestContext,
+        _: &TransactionHandle,
+    ) -> query::Result<Arc<dyn query::CollectionProvider>> {
+        Ok(Arc::new(only_users()))
+    }
+
+    async fn schema(&self) -> query::Result<String> {
+        Ok(String::new())
+    }
+
+    async fn catalog_in_txn_as(
+        &self,
+        _: &defra_core::RequestContext,
+        _: bool,
+    ) -> query::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        Ok(Vec::new())
+    }
+
+    async fn add_collection_as(
+        &self,
+        _: &defra_core::RequestContext,
+        _: &str,
+        _: schema::IfExists,
+    ) -> query::Result<Vec<schema::CollectionVersion>> {
         while unix_now() < self.exp {
             self.edge.sleep(Duration::from_millis(100)).await;
         }
-        self.collections.rebound.store(true, Ordering::SeqCst);
-        Ok(())
+        self.made.store(true, Ordering::SeqCst);
+        Ok(Vec::new())
     }
 }
 
 /// A login that ends while a `CREATE TABLE` makes its table ends the session
-/// before the table's references are checked again: the session is refused as
-/// an expired login, not told that the table it made is gone.
+/// as an expired login, not with what became of the table, and the
+/// statement's transaction is discarded.
 #[test]
 #[mantra_macros::req_test("defra.auth.pg_session")]
 fn a_login_that_ends_while_a_table_is_made_ends_the_session() {
     let edge = edge::testing::edge();
-    edge.block_on(async {
-        let scope = edge.scope();
-        let executor = Arc::new(GatedExecutor::released());
-        let (signer, did, now) = alice();
-        let exp = now + 2;
-        let collections = Arc::new(Rebinding {
-            before: users_schema(),
-            after: only_users(),
-            rebound: AtomicBool::new(false),
-        });
-        let manager = Arc::new(TablesAfterExpiry {
-            edge: edge.clone(),
-            exp,
-            collections: collections.clone(),
-        });
-        let (address, server) =
-            server_with_manager(&edge, &scope, executor, collections.clone(), Some(manager)).await;
-        let token = token_expiring_at(&signer, &address.to_string(), exp);
+    for sql in [
+        "CREATE TABLE Posts (title TEXT, author TEXT REFERENCES Users(name) ON DELETE CASCADE)",
+        "CREATE TABLE Posts (title TEXT)",
+    ] {
+        edge.block_on(async {
+            let scope = edge.scope();
+            let (signer, did, now) = alice();
+            let exp = now + 2;
+            let executor = Arc::new(TablesAfterExpiry {
+                edge: edge.clone(),
+                exp,
+                made: AtomicBool::new(false),
+                committed: AtomicBool::new(false),
+                discarded: AtomicBool::new(false),
+            });
+            let (address, server) =
+                server_with_schema(&edge, &scope, executor.clone(), Arc::new(only_users())).await;
+            let token = token_expiring_at(&signer, &address.to_string(), exp);
 
-        let (mut client, kinds, _) = login(address, &did, &token).await;
-        assert_eq!(kinds.first(), Some(&b'R'), "the login is accepted");
-        let (kinds, error) = statement(
-            &mut client,
-            "CREATE TABLE Posts (title TEXT, author TEXT REFERENCES Users(name) ON DELETE CASCADE)",
-        )
-        .await;
-        assert_eq!(kinds.first(), Some(&b'E'), "{kinds:?}");
-        let error = String::from_utf8_lossy(&error);
-        assert!(error.contains("FATAL"), "{error}");
-        assert!(error.contains("auth token has expired"), "{error}");
-        assert!(
-            collections.rebound.load(Ordering::SeqCst),
-            "the table was made, and is gone, by the time the login is checked"
-        );
+            let (mut client, kinds, _) = login(address, &did, &token).await;
+            assert_eq!(kinds.first(), Some(&b'R'), "the login is accepted");
+            let (kinds, error) = statement(&mut client, sql).await;
+            assert_eq!(kinds.first(), Some(&b'E'), "{kinds:?}");
+            let error = String::from_utf8_lossy(&error);
+            assert!(executor.made.load(Ordering::SeqCst), "{error}");
+            assert!(error.contains("FATAL"), "{error}");
+            assert!(error.contains("auth token has expired"), "{error}");
+            assert!(executor.discarded.load(Ordering::SeqCst), "nothing is kept");
+            assert!(
+                !executor.committed.load(Ordering::SeqCst),
+                "nothing is kept"
+            );
 
-        drop(client);
-        scope.close();
-        assert!(scope.drain(LIMIT).await.is_complete());
-        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
-    })
-    .unwrap();
+            drop(client);
+            scope.close();
+            assert!(scope.drain(LIMIT).await.is_complete());
+            assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+        })
+        .unwrap();
+    }
 }
 
 /// A login whose token is refused ends with the reason every surface gives
@@ -2953,14 +3203,13 @@ fn a_reference_is_not_followed_into_a_collection_that_took_a_tables_name() {
     edge.block_on(async {
         let scope = edge.scope();
         let (key, did, now) = alice();
-        let collections = Arc::new(Rebinding {
-            before: tables_with_posts("posts"),
-            after: tables_with_posts("posts-again"),
-            rebound: AtomicBool::new(false),
-        });
+        let collections = Arc::new(Rebinding::new(
+            tables_with_posts("posts"),
+            tables_with_posts("posts-again"),
+        ));
         let executor = Arc::new(PatchGate::new(&did, "none").with_snapshot(collections.clone()));
         let (address, server) =
-            server_with_manager(&edge, &scope, executor.clone(), collections.clone(), None).await;
+            server_with_schema(&edge, &scope, executor.clone(), collections.clone()).await;
         let token = token_expiring_at(&key, &address.to_string(), now + 300);
         let (mut client, _, _) = login(address, &did, &token).await;
 
@@ -2968,7 +3217,7 @@ fn a_reference_is_not_followed_into_a_collection_that_took_a_tables_name() {
         assert_eq!(statement(&mut client, DELETE).await.0, b"CZ");
         assert!(executor.deleted_posts(), "the reference is followed");
 
-        collections.rebound.store(true, Ordering::SeqCst);
+        collections.rebind();
         assert_eq!(statement(&mut client, DELETE).await.0, b"CZ");
         assert!(
             !executor.deleted_posts(),
@@ -2999,20 +3248,22 @@ fn a_reference_is_checked_again_after_the_table_it_belongs_to_is_made() {
         for withdrawn_on in ["posts-made", "collection"] {
             let scope = edge.scope();
             let (key, did, now) = alice();
-            let collections = Arc::new(Rebinding {
-                before: only_users(),
-                after: tables_with_posts("posts-made"),
-                rebound: AtomicBool::new(false),
-            });
+            let collections = Arc::new(Rebinding::new(
+                only_users(),
+                tables_with_posts("posts-made"),
+            ));
+            let made = collections.clone();
             let executor = Arc::new(
                 PatchGate::new(&did, "none")
                     .withdrawing(withdrawn_on)
-                    .with_snapshot(collections.clone()),
+                    .with_snapshot(collections.clone())
+                    .on_add(move |gate| {
+                        made.rebind();
+                        gate.withdrawn.store(true, Ordering::SeqCst);
+                    }),
             );
-            let manager = Arc::new(WithdrawingTables(executor.clone(), collections.clone()));
             let (address, server) =
-                server_with_manager(&edge, &scope, executor.clone(), collections, Some(manager))
-                    .await;
+                server_with_schema(&edge, &scope, executor.clone(), collections).await;
             let token = token_expiring_at(&key, &address.to_string(), now + 300);
             let (mut client, _, _) = login(address, &did, &token).await;
 
@@ -3091,23 +3342,25 @@ fn a_cascade_resolves_its_tables_in_the_snapshot_of_its_transaction() {
     edge.block_on(async {
         let scope = edge.scope();
         let (key, did, now) = alice();
-        // `Posts` is `posts-again` on the node, as it was registered, and
-        // `posts` in the snapshot the transaction began with.
-        let executor = Arc::new(
-            PatchGate::new(&did, "none").with_snapshot(Arc::new(tables_with_posts("posts"))),
-        );
-        let (address, server) = server_with_manager(
+        // `Posts` is `posts-again` when the reference is registered, and
+        // `posts` in the snapshot the transaction of the delete began with.
+        let snapshot = Arc::new(Rebinding::new(
+            tables_with_posts("posts-again"),
+            tables_with_posts("posts-again"),
+        ));
+        let executor = Arc::new(PatchGate::new(&did, "none").with_snapshot(snapshot.clone()));
+        let (address, server) = server_with_schema(
             &edge,
             &scope,
             executor.clone(),
             Arc::new(tables_with_posts("posts-again")),
-            None,
         )
         .await;
         let token = token_expiring_at(&key, &address.to_string(), now + 300);
         let (mut client, _, _) = login(address, &did, &token).await;
 
         assert_eq!(statement(&mut client, ALTER).await.0, b"CZ");
+        snapshot.settle();
         assert_eq!(statement(&mut client, DELETE).await.0, b"CZ");
         assert!(
             !executor.deleted_posts(),
@@ -3120,22 +3373,6 @@ fn a_cascade_resolves_its_tables_in_the_snapshot_of_its_transaction() {
         assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
     })
     .unwrap();
-}
-
-/// A schema manager whose `CREATE TABLE` succeeds, and then leaves the node
-/// with the collections `Rebinding` holds after it.
-struct RebindingTables(Arc<Rebinding>);
-
-#[async_trait]
-impl pg_compat::SchemaManager for RebindingTables {
-    async fn add_collection(
-        &self,
-        _context: &defra_core::RequestContext,
-        _sdl: &str,
-    ) -> pg_compat::Result<()> {
-        self.0.rebound.store(true, Ordering::SeqCst);
-        Ok(())
-    }
 }
 
 /// The table a `CREATE TABLE` made is authorized as the collection it binds,
@@ -3169,21 +3406,15 @@ fn a_reference_of_the_table_a_create_table_made_binds_the_collection_it_is_now()
         ] {
             let scope = edge.scope();
             let (key, did, now) = alice();
-            let collections = Arc::new(Rebinding {
-                before: users_schema(),
-                after,
-                rebound: AtomicBool::new(false),
-            });
-            let executor =
-                Arc::new(PatchGate::new(&did, refused_on).with_snapshot(collections.clone()));
-            let (address, server) = server_with_manager(
-                &edge,
-                &scope,
-                executor.clone(),
-                collections.clone(),
-                Some(Arc::new(RebindingTables(collections.clone()))),
-            )
-            .await;
+            let collections = Arc::new(Rebinding::new(only_users(), after));
+            let made = collections.clone();
+            let executor = Arc::new(
+                PatchGate::new(&did, refused_on)
+                    .with_snapshot(collections.clone())
+                    .on_add(move |_| made.rebind()),
+            );
+            let (address, server) =
+                server_with_schema(&edge, &scope, executor.clone(), collections.clone()).await;
             let token = token_expiring_at(&key, &address.to_string(), now + 300);
             let (mut client, _, _) = login(address, &did, &token).await;
 
@@ -3192,7 +3423,7 @@ fn a_reference_of_the_table_a_create_table_made_binds_the_collection_it_is_now()
             assert_eq!(error_fields(&error).0, code, "{refused_on}");
 
             if named_again {
-                collections.rebound.store(false, Ordering::SeqCst);
+                collections.settle();
             }
             assert_eq!(statement(&mut client, DELETE).await.0, b"CZ");
             assert!(
@@ -3209,12 +3440,435 @@ fn a_reference_of_the_table_a_create_table_made_binds_the_collection_it_is_now()
     .unwrap();
 }
 
+/// What a schema change finds in the node.
+#[derive(Clone, Copy, PartialEq)]
+enum Finds {
+    /// An index whose build failed, as a row the caller cannot read makes it.
+    FailedBuild,
+    /// Rows the caller cannot read, which keep the table from being deleted.
+    HiddenRows,
+    /// A purge that the node refuses.
+    RefusedPurge,
+    /// A purge that conflicts with another transaction.
+    ConflictedPurge,
+    /// Rows the caller reads, which the node deletes the table of only once
+    /// they are purged.
+    ReadableRows,
+    /// A table another collection still refers to, which the node refuses
+    /// to delete.
+    Referenced,
+    /// A node that fails to delete a table for a reason of its own.
+    BrokenDelete,
+    /// An index of the table whose build failed before the statement.
+    FailedBefore,
+    /// A table the statement finds free whose name another session has
+    /// committed since, and a node that refuses to make a table.
+    TakenMeanwhile,
+}
+
+/// An executor of one table, `Data`, with the column `k`, that finds what it is told.
+struct SchemaNode {
+    finds: Finds,
+    made: AtomicBool,
+    purged: AtomicBool,
+    dropped: SegQueue<String>,
+}
+
+impl SchemaNode {
+    fn new(finds: Finds) -> Self {
+        Self {
+            finds,
+            made: AtomicBool::new(false),
+            purged: AtomicBool::new(false),
+            dropped: SegQueue::new(),
+        }
+    }
+
+    fn data() -> schema::CollectionVersion {
+        schema::CollectionVersion::new(
+            "Data",
+            "data-version",
+            "data",
+            vec![schema::FieldDescription::new(
+                "data-k",
+                "k",
+                schema::FieldKind::Scalar(schema::ScalarKind::String),
+                schema::CType::LwwRegister,
+            )],
+        )
+    }
+
+    fn answer(&self, request: &QueryRequest) -> QueryResponse {
+        match (self.finds, request.query.contains("showDeleted")) {
+            (Finds::RefusedPurge | Finds::ConflictedPurge, true) => QueryResponse::success(
+                serde_json::json!({"Data": [{"_docID": "bae-c94acbfa-dd53-40d0-97f3-29ce16c333fc"}]}),
+            ),
+            (Finds::ReadableRows, true) if !self.purged.load(Ordering::SeqCst) => {
+                QueryResponse::success(
+                    serde_json::json!({"Data": [{"_docID": "bae-c94acbfa-dd53-40d0-97f3-29ce16c333fc"}]}),
+                )
+            }
+            _ => QueryResponse::success(serde_json::json!({"Data": []})),
+        }
+    }
+}
+
+#[async_trait]
+impl QueryExecutor for SchemaNode {
+    async fn execute(&self, request: QueryRequest) -> QueryResponse {
+        self.answer(&request)
+    }
+
+    async fn execute_in_txn(&self, request: QueryRequest, _: &TransactionHandle) -> QueryResponse {
+        self.answer(&request)
+    }
+
+    async fn begin_txn(&self, _: bool) -> query::Result<TransactionHandle> {
+        Ok(TransactionHandle::new("17".to_owned()))
+    }
+
+    async fn commit_txn(&self, _: &TransactionHandle) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn discard_txn(&self, _: &TransactionHandle) -> query::Result<()> {
+        Ok(())
+    }
+
+    fn abandon_txn(&self, _: &TransactionHandle) {}
+
+    fn collections_in_txn(
+        &self,
+        _: defra_core::RequestContext,
+        _: &TransactionHandle,
+    ) -> query::Result<Arc<dyn query::CollectionProvider>> {
+        Ok(Arc::new(StaticCollectionProvider::new(vec![Self::data()])))
+    }
+
+    async fn schema(&self) -> query::Result<String> {
+        Ok(String::new())
+    }
+
+    async fn catalog_in_txn_as(
+        &self,
+        _: &defra_core::RequestContext,
+        _: bool,
+    ) -> query::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let mut table = Self::data();
+        let mut executions = rapidhash::RapidHashMap::default();
+        if self.made.load(Ordering::SeqCst) || self.finds == Finds::FailedBefore {
+            table.indexes.push(schema::IndexDescription {
+                name: "data_k_idx".to_owned(),
+                id: 1,
+                fields: vec![schema::IndexedFieldDescription {
+                    name: "k".to_owned(),
+                    descending: false,
+                }],
+                unique: true,
+                kind: Some(schema::IndexKind::Ordered(
+                    schema::OrderedIndexDescription { unique: true },
+                )),
+                auto_generated: false,
+            });
+            executions.insert(
+                1,
+                defra_core::ActionExecution {
+                    collection_id: "data".to_owned(),
+                    action: defra_core::Action::BACKFILL_INDEX,
+                    subject: "data_k_idx".to_owned(),
+                    status: defra_core::ActionStatus::ERRORED,
+                    reason: "key (k)=(a) is duplicated".to_owned(),
+                    pending: None,
+                },
+            );
+        }
+        if self.finds == Finds::TakenMeanwhile {
+            // Free when the statement looks, taken once the node has refused.
+            return Ok(match self.made.load(Ordering::SeqCst) {
+                true => vec![(Self::data(), rapidhash::RapidHashMap::default())],
+                false => Vec::new(),
+            });
+        }
+        Ok(vec![(table, executions)])
+    }
+
+    async fn add_collection_as(
+        &self,
+        _: &defra_core::RequestContext,
+        _: &str,
+        _: schema::IfExists,
+    ) -> query::Result<Vec<schema::CollectionVersion>> {
+        self.made.store(true, Ordering::SeqCst);
+        Err(query::QueryError::access_refused(
+            "not authorized to perform operation. Permission: create-collection",
+        ))
+    }
+
+    async fn create_index_in_txn_as(
+        &self,
+        _: &defra_core::RequestContext,
+        _: &str,
+        _: Option<&str>,
+        _: Vec<schema::IndexedFieldDescription>,
+        _: schema::IndexKind,
+    ) -> query::Result<schema::IndexDescription> {
+        self.made.store(true, Ordering::SeqCst);
+        Ok(schema::IndexDescription {
+            name: "data_k_idx".to_owned(),
+            id: 1,
+            fields: Vec::new(),
+            unique: true,
+            kind: None,
+            auto_generated: false,
+        })
+    }
+
+    /// A caller without `delete-index` cannot drop an index, as it can
+    /// create one.
+    async fn drop_index_in_txn_as(
+        &self,
+        _: &defra_core::RequestContext,
+        _: &str,
+        _: &str,
+    ) -> query::Result<()> {
+        Err(query::QueryError::access_refused(
+            "not authorized to perform operation. Permission: delete-index",
+        ))
+    }
+
+    async fn drop_failed_index_in_txn_as(
+        &self,
+        _: &defra_core::RequestContext,
+        _: &str,
+        name: &str,
+    ) -> query::Result<()> {
+        self.made.store(false, Ordering::SeqCst);
+        self.dropped.push(name.to_owned());
+        Ok(())
+    }
+
+    async fn purge_by_doc_ids_as(
+        &self,
+        _: &defra_core::RequestContext,
+        _: &str,
+        _: &[document::DocID],
+    ) -> query::Result<usize> {
+        match self.finds {
+            Finds::RefusedPurge => Err(query::QueryError::access_refused(
+                "not authorized to perform operation. Permission: delete-document",
+            )),
+            Finds::ReadableRows => {
+                self.purged.store(true, Ordering::SeqCst);
+                Ok(1)
+            }
+            _ => Err(query::QueryError::transaction_conflict("purge conflicted")),
+        }
+    }
+
+    async fn delete_collections_as(
+        &self,
+        _: &defra_core::RequestContext,
+        _: Vec<String>,
+        _: bool,
+    ) -> query::Result<()> {
+        let words = "invalid patch: cannot delete a collection that has documents, first delete the documents and then delete the version";
+        match self.finds {
+            Finds::ReadableRows if self.purged.load(Ordering::SeqCst) => Ok(()),
+            Finds::Referenced => Err(query::TransactionError::Referenced(
+                "invalid patch: cannot remove a collection while another field references it"
+                    .into(),
+            )
+            .into()),
+            Finds::BrokenDelete => {
+                Err(query::TransactionError::operation("the store is unavailable").into())
+            }
+            _ => Err(query::TransactionError::NotEmpty(words.into()).into()),
+        }
+    }
+}
+
+/// Run `statements` against a node that finds `finds`, and answer each one's
+/// code and message, with the node.
+async fn schema_node(
+    edge: &Edge,
+    finds: Finds,
+    statements: &[&str],
+) -> (Vec<(String, String)>, Arc<SchemaNode>) {
+    let scope = edge.scope();
+    let node = Arc::new(SchemaNode::new(finds));
+    let (address, server) = server_with_schema(
+        edge,
+        &scope,
+        node.clone(),
+        Arc::new(StaticCollectionProvider::new(vec![SchemaNode::data()])),
+    )
+    .await;
+    let mut client = TcpStream::connect(address).await.unwrap();
+    anonymous_startup(&mut client).await;
+    let mut answers = Vec::new();
+    for sql in statements {
+        let (kinds, body) = statement(&mut client, sql).await;
+        answers.push(match kinds.first() {
+            Some(b'E') => error_fields(&body),
+            _ => (String::new(), String::new()),
+        });
+    }
+    drop(client);
+    scope.close();
+    assert!(scope.drain(LIMIT).await.is_complete());
+    assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    (answers, node)
+}
+
+/// A unique index the build could not fill is dropped and the statement is
+/// refused, as one that enforces nothing would be a silent failure.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.schema_changes")]
+fn a_unique_index_the_build_cannot_fill_is_dropped_and_refused() {
+    let edge = edge::testing::edge();
+    let (answers, node) = edge
+        .block_on(schema_node(
+            &edge,
+            Finds::FailedBuild,
+            &["CREATE UNIQUE INDEX data_k_idx ON Data (k)"],
+        ))
+        .unwrap();
+    assert_eq!(answers[0].0, "23505");
+    assert_eq!(
+        answers[0].1,
+        "could not create unique index \"data_k_idx\": key (k)=(a) is duplicated"
+    );
+    assert_eq!(node.dropped.pop().as_deref(), Some("data_k_idx"));
+}
+
+/// Rows the caller cannot read are no reason to say how many there are.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.schema_changes")]
+fn a_table_holding_rows_the_caller_cannot_read_is_refused_without_a_count() {
+    let edge = edge::testing::edge();
+    let (answers, _) = edge
+        .block_on(schema_node(&edge, Finds::HiddenRows, &["DROP TABLE Data"]))
+        .unwrap();
+    assert_eq!(answers[0].0, "42501");
+    assert_eq!(
+        answers[0].1,
+        "permission denied: the table holds rows the caller may not remove"
+    );
+}
+
+/// A purge that is refused or conflicts keeps its kind, not a generic failure.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.schema_changes")]
+fn a_purge_that_is_refused_or_conflicts_keeps_its_code() {
+    let edge = edge::testing::edge();
+    for (finds, code) in [
+        (Finds::RefusedPurge, "42501"),
+        (Finds::ConflictedPurge, "40001"),
+    ] {
+        let (answers, _) = edge
+            .block_on(schema_node(&edge, finds, &["DROP TABLE Data"]))
+            .unwrap();
+        assert_eq!(answers[0].0, code);
+    }
+}
+
+/// A table the caller reads the rows of is emptied before it is deleted: the
+/// node refuses to delete one that still holds them.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.schema_changes")]
+fn a_table_is_emptied_before_it_is_deleted() {
+    let edge = edge::testing::edge();
+    let (answers, _) = edge
+        .block_on(schema_node(
+            &edge,
+            Finds::ReadableRows,
+            &["DROP TABLE Data"],
+        ))
+        .unwrap();
+    assert_eq!(answers[0].0, "", "{}", answers[0].1);
+}
+
+/// A table another collection still names is `2BP01`, or `0A000` with
+/// `CASCADE`, wherever the node finds the reference; any other failure to
+/// delete keeps its message and is no refusal of permission.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.schema_changes")]
+fn a_refused_delete_is_told_by_its_kind() {
+    let edge = edge::testing::edge();
+    let (answers, _) = edge
+        .block_on(schema_node(
+            &edge,
+            Finds::Referenced,
+            &["DROP TABLE Data", "DROP TABLE Data CASCADE"],
+        ))
+        .unwrap();
+    assert_eq!(answers[0].0, "2BP01");
+    assert_eq!(answers[1].0, "0A000");
+    let (answers, _) = edge
+        .block_on(schema_node(
+            &edge,
+            Finds::BrokenDelete,
+            &["DROP TABLE Data"],
+        ))
+        .unwrap();
+    assert_ne!(answers[0].0, "42501");
+    assert!(
+        answers[0].1.contains("the store is unavailable"),
+        "{}",
+        answers[0].1
+    );
+}
+
+/// An index that failed before a statement is left alone by one that makes
+/// none: it is neither dropped nor refused.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.schema_changes")]
+fn an_index_that_failed_before_is_not_the_statements_to_drop() {
+    let edge = edge::testing::edge();
+    let (answers, node) = edge
+        .block_on(schema_node(
+            &edge,
+            Finds::FailedBefore,
+            &[
+                "CREATE UNIQUE INDEX IF NOT EXISTS data_k_idx ON Data (k)",
+                "ALTER TABLE Data ADD COLUMN IF NOT EXISTS k TEXT UNIQUE",
+            ],
+        ))
+        .unwrap();
+    assert_eq!(answers[0].0, "", "{}", answers[0].1);
+    assert_eq!(answers[1].0, "", "{}", answers[1].1);
+    assert!(node.dropped.pop().is_none());
+}
+
+/// A table that fails to be made for a reason of its own is told by that
+/// reason, though a table of the name has been committed since: nothing is read
+/// outside the transaction to say it lost a race.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.schema_changes")]
+fn a_refused_create_table_keeps_its_code_when_the_name_has_been_taken() {
+    let edge = edge::testing::edge();
+    let (answers, _) = edge
+        .block_on(schema_node(
+            &edge,
+            Finds::TakenMeanwhile,
+            &["CREATE TABLE Data (a INT)"],
+        ))
+        .unwrap();
+    assert_eq!(answers[0].0, "42501", "{}", answers[0].1);
+}
+
 /// An executor that commits as the database does: once the commit is durable
 /// it runs the commit hooks in the order they were registered, and a statement
 /// run in the transaction registers a hook of its own that waits for
 /// `release`, as one that settles an access-control registration does.
 /// `reached` is set when that hook starts, which is after the commit is
-/// durable and before the hooks after it have run.
+/// durable and before the hooks after it have run; a commit no statement
+/// registered a hook on waits the same way before it returns.
 struct HooksInOrder {
     hooks: SegQueue<storage::corekv::OnCommit>,
     reached: Arc<Event>,
@@ -3228,7 +3882,7 @@ impl QueryExecutor for HooksInOrder {
     }
 
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
-        Ok(TransactionHandle::new("txn".to_owned()))
+        Ok(TransactionHandle::new("17".to_owned()))
     }
 
     async fn on_abort_in_txn(
@@ -3257,6 +3911,8 @@ impl QueryExecutor for HooksInOrder {
                 _ => unreachable!("only asynchronous hooks are registered"),
             }
         }
+        self.reached.set();
+        self.release.wait().await;
         Ok(())
     }
 
@@ -3285,6 +3941,19 @@ impl QueryExecutor for HooksInOrder {
 
     fn abandon_txn(&self, _handle: &TransactionHandle) {}
 
+    async fn catalog_in_txn_as(
+        &self,
+        _context: &defra_core::RequestContext,
+        _validated: bool,
+    ) -> query::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        catalog_of(&users_schema()).await
+    }
+
     fn collections_in_txn(
         &self,
         _context: defra_core::RequestContext,
@@ -3298,16 +3967,17 @@ impl QueryExecutor for HooksInOrder {
     }
 }
 
-/// What a block registered is public as the first thing its commit does once
-/// it is durable, ahead of the hooks its statements registered: a session that
+/// What a commit registered is public as the first thing it does once it is
+/// durable, ahead of the hooks a block's statements registered: a session that
 /// reads while one of those hooks is still running finds the reference the
-/// committed rows came with.
-#[test]
-#[mantra_macros::req_test("defra.pg_compat.ddl_transaction")]
-fn a_commit_publishes_what_its_block_registered_when_it_is_durable() {
+/// committed rows came with. `explicit` is the commit of a `BEGIN` block,
+/// otherwise the statement's own.
+fn a_commit_window_shows_the_references_of_what_it_committed(explicit: bool) {
     const REFERENCES: &str = "SELECT tc.table_name FROM information_schema.table_constraints tc \
         JOIN information_schema.constraint_column_usage ccu \
         ON (tc.constraint_name = ccu.constraint_name) WHERE (tc.constraint_type = 'FOREIGN KEY')";
+    const ALTER: &str =
+        "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
 
     let edge = edge::testing::edge();
     edge.block_on(async {
@@ -3325,21 +3995,23 @@ fn a_commit_publishes_what_its_block_registered_when_it_is_durable() {
         let mut reader = TcpStream::connect(address).await.unwrap();
         anonymous_startup(&mut reader).await;
 
-        assert_eq!(statement(&mut writer, "BEGIN").await.0, b"CZ");
-        assert_eq!(
-            statement(&mut writer, "SELECT name FROM Users").await.0,
-            b"TCZ"
-        );
-        let alter =
-            "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
-        assert_eq!(statement(&mut writer, alter).await.0, b"CZ");
-        assert_eq!(
-            statement(&mut reader, REFERENCES).await.0,
-            b"TCZ",
-            "nothing is public before the commit"
-        );
-
-        send(&mut writer, &message(b'Q', b"COMMIT\0")).await;
+        if explicit {
+            assert_eq!(statement(&mut writer, "BEGIN").await.0, b"CZ");
+            assert_eq!(
+                statement(&mut writer, "SELECT name FROM Users").await.0,
+                b"TCZ"
+            );
+            let (kinds, error) = statement(&mut writer, ALTER).await;
+            assert_eq!(kinds, b"CZ", "{}", String::from_utf8_lossy(&error));
+            assert_eq!(
+                statement(&mut reader, REFERENCES).await.0,
+                b"TCZ",
+                "nothing is public before the commit"
+            );
+            send(&mut writer, &message(b'Q', b"COMMIT\0")).await;
+        } else {
+            send(&mut writer, &message(b'Q', format!("{ALTER}\0").as_bytes())).await;
+        }
         timeout(LIMIT, reached.wait())
             .await
             .expect("the commit is durable and runs the statement's hook");
@@ -3360,4 +4032,20 @@ fn a_commit_publishes_what_its_block_registered_when_it_is_durable() {
         assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
     })
     .unwrap();
+}
+
+/// What a block registered is public before the hooks its statements
+/// registered have run.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.ddl_transaction")]
+fn a_commit_publishes_what_its_block_registered_when_it_is_durable() {
+    a_commit_window_shows_the_references_of_what_it_committed(true);
+}
+
+/// What a statement outside a block registered is public the same way: it is
+/// a hook of the statement's own commit, not a step after it.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.ddl_transaction")]
+fn a_statement_publishes_what_it_registered_when_its_commit_is_durable() {
+    a_commit_window_shows_the_references_of_what_it_committed(false);
 }

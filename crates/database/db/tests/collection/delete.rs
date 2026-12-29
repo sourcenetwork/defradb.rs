@@ -24,8 +24,7 @@ const RELATED: &str = r#"
 fn assert_populated(result: db::Result<()>) {
     let error = result.unwrap_err();
     assert!(
-        matches!(&error, db::Error::InvalidPatch(message)
-        if message == "cannot delete a collection that has documents, first delete the documents and then delete the version"),
+        matches!(&error, db::Error::CollectionHasDocuments),
         "{error}"
     );
 }

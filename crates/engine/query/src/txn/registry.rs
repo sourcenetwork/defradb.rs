@@ -391,6 +391,23 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         .into())
     }
 
+    /// Drop index `name` of collection `collection` in the transaction
+    /// `context` carries, as the node's own repair of an index whose build
+    /// failed: no permission is checked, and an index that did not fail is
+    /// refused.
+    async fn drop_failed_index_in_txn_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        name: &str,
+    ) -> crate::Result<()> {
+        let _ = (context, collection, name);
+        Err(TransactionError::not_supported(
+            "index changes inside a transaction are not supported in this configuration",
+        )
+        .into())
+    }
+
     /// Collection `collection` and its index actions by index ID, as the
     /// transaction `context` carries sees them.
     async fn indexes_in_txn_as(
@@ -404,6 +421,29 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         let _ = (context, collection);
         Err(TransactionError::not_supported(
             "index reads inside a transaction are not supported in this configuration",
+        )
+        .into())
+    }
+
+    /// The definition of every active collection with every index it
+    /// declares and the build state of those that have one, as the
+    /// transaction `context` carries sees them, its own uncommitted changes
+    /// included. No caller's permissions are applied. A `validated` read
+    /// conflicts with the transaction's commit when a definition changes
+    /// before it.
+    async fn catalog_in_txn_as(
+        &self,
+        context: &RequestContext,
+        validated: bool,
+    ) -> crate::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let _ = (context, validated);
+        Err(TransactionError::not_supported(
+            "catalog reads inside a transaction are not supported in this configuration",
         )
         .into())
     }

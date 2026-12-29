@@ -524,182 +524,53 @@ fn a_cascade_follows_only_the_requested_rows() {
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
-struct Failures;
+struct Dropped;
 
-struct FailureResult {
-    discovery: super::Response,
-    first_roots: Vec<String>,
-    staged_error: super::Response,
-    staged_roots: Vec<String>,
-    rolled_back: Vec<String>,
-    restored_leaves: Vec<String>,
-    commit_error: super::Response,
-    commit_tag: Vec<u8>,
-    after_commit: super::Response,
-    committed_roots: Vec<String>,
-    deletion: super::Response,
-    second_roots: Vec<String>,
-    earlier_leaves: Vec<String>,
-    later_leaves: Vec<String>,
-}
-
-impl Action for Failures {
+impl Action for Dropped {
     type TState = State;
 
     fn execute(&self, state: &mut State) {
         let edge = edge::testing::edge();
-        let result = state
+        let left = state
             .block_on(edge.spawn(run_session(edge.clone(), *self)))
             .unwrap();
-        let Err(WireError::Server(discovery)) = result.discovery else {
-            panic!("expected discovery to fail on the missing intermediate table");
-        };
-        let mut fields = discovery.split(|b| *b == 0);
-        assert!(fields.clone().any(|field| field == b"CXX000"));
-        assert!(
-            fields.any(|field| field.starts_with(b"M")
-                && String::from_utf8_lossy(field).contains("AbsentBranch")),
-            "{discovery:?}"
-        );
-        assert_eq!(result.first_roots, ["keep"]);
-        for response in [result.staged_error, result.commit_error, result.deletion] {
-            let Err(WireError::Server(deletion)) = response else {
-                panic!("expected the missing leaf delete to report an error");
-            };
-            let mut fields = deletion.split(|b| *b == 0);
-            assert!(fields.clone().any(|field| field == b"CXX000"));
-            assert!(
-                fields.any(|field| field
-                    .strip_prefix(
-                        b"MCASCADE delete on AbsentLeaf failed after the root DELETE succeeded: "
-                    )
-                    .is_some_and(
-                        |detail| String::from_utf8_lossy(detail).contains("delete_AbsentLeaf")
-                    )),
-                "{deletion:?}"
-            );
-        }
-        assert!(result.staged_roots.is_empty());
-        assert_eq!(result.rolled_back, ["gone"]);
-        assert_eq!(result.restored_leaves, ["gone"]);
-        assert_eq!(result.commit_tag, b"COMMIT\0");
-        let Err(WireError::Server(error)) = result.after_commit else {
-            panic!("expected ROLLBACK after COMMIT to find no open transaction");
-        };
-        assert!(error.split(|b| *b == 0).any(|field| field == b"C25P01"));
-        assert!(result.committed_roots.is_empty());
-        assert_eq!(result.second_roots, ["auto", "more"]);
-        assert_eq!(result.earlier_leaves, ["auto", "more"]);
-        assert_eq!(result.later_leaves, ["auto", "gone", "more"]);
+        assert!(left.is_empty(), "{left:?}");
     }
 }
 
-async fn failed_delete(
-    client: &mut TcpStream,
-    query: &str,
-    expected_status: u8,
-) -> Result<Vec<u8>, WireError> {
-    send_query(client, query).await?;
-    let mut error = Vec::new();
-    assert_eq!(read_message(client, &mut error).await?, b'E', "{query}");
-    let mut status = Vec::new();
-    assert_eq!(read_message(client, &mut status).await?, b'Z', "{query}");
-    assert_eq!(status, [expected_status], "{query}");
-    Ok(error)
-}
-
-impl Session for Failures {
-    type Output = FailureResult;
+impl Session for Dropped {
+    type Output = Vec<String>;
 
     async fn exchange(
         self,
         mut client: TcpStream,
         _: std::net::SocketAddr,
     ) -> Result<Self::Output, WireError> {
-        // ALTER records the foreign keys even when the named table is absent.
-        // Only an intermediate table needs a discovery read of its own.
         for statement in [
-            "CREATE TABLE FirstRoot (name TEXT)",
-            "INSERT INTO FirstRoot (name) VALUES ('keep')",
-            "ALTER TABLE AbsentBranch ADD FOREIGN KEY (owner) REFERENCES FirstRoot(name) ON DELETE CASCADE",
-            "ALTER TABLE Tip ADD FOREIGN KEY (owner) REFERENCES AbsentBranch(owner) ON DELETE CASCADE",
-            "CREATE TABLE SecondRoot (name TEXT)",
-            "INSERT INTO SecondRoot (name) VALUES ('gone')",
-            // This child is deleted before AbsentLeaf fails. Autocommit
-            // must restore it together with its parent.
-            "CREATE TABLE EarlierLeaf (owner TEXT REFERENCES SecondRoot(name) ON DELETE CASCADE)",
-            "INSERT INTO EarlierLeaf (owner) VALUES ('gone')",
-            "ALTER TABLE AbsentLeaf ADD FOREIGN KEY (owner) REFERENCES SecondRoot(name) ON DELETE CASCADE",
-            // Children run in registration order. A walk that continues after
-            // AbsentLeaf fails would delete this matching sibling.
-            "CREATE TABLE LaterLeaf (owner TEXT REFERENCES SecondRoot(name) ON DELETE CASCADE)",
-            "INSERT INTO LaterLeaf (owner) VALUES ('gone')",
+            "CREATE TABLE Root (name TEXT)",
+            "CREATE TABLE Gone (owner TEXT REFERENCES Root(name) ON DELETE CASCADE)",
+            "CREATE TABLE Kept (owner TEXT REFERENCES Root(name) ON DELETE CASCADE)",
+            "INSERT INTO Root (name) VALUES ('a')",
+            "INSERT INTO Kept (owner) VALUES ('a')",
+            "DROP TABLE Gone",
         ] {
             sql(&mut client, statement).await?;
         }
-        let discovery = sql(&mut client, "DELETE FROM FirstRoot").await;
-        sql(&mut client, "BEGIN").await?;
-        let failed = failed_delete(&mut client, "DELETE FROM FirstRoot", b'E').await?;
-        assert!(failed.split(|b| *b == 0).any(|field| field == b"CXX000"));
-        let Err(WireError::Server(aborted)) = sql(&mut client, "SELECT name FROM FirstRoot").await
-        else {
-            panic!("discovery failure must abort the transaction");
-        };
-        assert!(aborted.split(|b| *b == 0).any(|field| field == b"C25P02"));
-        sql(&mut client, "ROLLBACK").await?;
-        let first_roots = sql(&mut client, "SELECT name FROM FirstRoot").await?;
-        sql(&mut client, "BEGIN").await?;
-        let staged_error = Err(WireError::Server(
-            failed_delete(&mut client, "DELETE FROM SecondRoot", b'T').await?,
-        ));
-        let staged_roots = sql(&mut client, "SELECT name FROM SecondRoot").await?;
-        sql(&mut client, "ROLLBACK").await?;
-        let rolled_back = sql(&mut client, "SELECT name FROM SecondRoot").await?;
-        let restored_leaves = sql(&mut client, "SELECT owner FROM EarlierLeaf").await?;
-        sql(&mut client, "BEGIN").await?;
-        let commit_error = sql(&mut client, "DELETE FROM SecondRoot").await;
-        let (_, commit_tag) = sql_with_tag(&mut client, "COMMIT").await?;
-        let after_commit = sql(&mut client, "ROLLBACK").await;
-        let committed_roots = sql(&mut client, "SELECT name FROM SecondRoot").await?;
-        // Both families have staged child deletes before AbsentLeaf fails.
-        for query in [
-            "INSERT INTO SecondRoot (name) VALUES ('auto'), ('more')",
-            "INSERT INTO EarlierLeaf (owner) VALUES ('auto'), ('more')",
-            "INSERT INTO LaterLeaf (owner) VALUES ('auto'), ('more')",
-        ] {
-            sql(&mut client, query).await?;
-        }
-        let deletion = sql(&mut client, "DELETE FROM SecondRoot").await;
-        Ok(FailureResult {
-            discovery,
-            first_roots: first_roots.column(),
-            staged_error,
-            staged_roots: staged_roots.column(),
-            rolled_back: rolled_back.column(),
-            restored_leaves: restored_leaves.column(),
-            commit_error,
-            commit_tag,
-            after_commit,
-            committed_roots: committed_roots.column(),
-            deletion,
-            second_roots: sql(&mut client, "SELECT name FROM SecondRoot ORDER BY name")
-                .await?
-                .column(),
-            earlier_leaves: sql(&mut client, "SELECT owner FROM EarlierLeaf ORDER BY owner")
-                .await?
-                .column(),
-            later_leaves: sql(&mut client, "SELECT owner FROM LaterLeaf ORDER BY owner")
-                .await?
-                .column(),
-        })
+        // A reference of a table that no longer exists is not followed: the
+        // walk neither reads nor deletes it, and the rest of the walk runs.
+        let (_, tag) = sql_with_tag(&mut client, "DELETE FROM Root").await?;
+        assert_eq!(tag, b"DELETE 1\0");
+        let mut left = sql(&mut client, "SELECT name FROM Root").await?.column();
+        left.extend(sql(&mut client, "SELECT owner FROM Kept").await?.column());
+        Ok(left)
     }
 }
 
 #[test]
-#[mantra_macros::req_test("defra.pg_compat.cascade.walk", "defra.pg_compat.cascade.parents")]
-fn a_cascade_reports_discovery_and_child_errors() {
-    testo::action::execute::<State, Failures, Failures>(
+#[mantra_macros::req_test("defra.pg_compat.cascade.walk")]
+fn a_cascade_does_not_follow_a_reference_of_a_dropped_table() {
+    testo::action::execute::<State, Dropped, Dropped>(
         State::default(),
-        &[ActionInstance::Sync(Failures)],
+        &[ActionInstance::Sync(Dropped)],
     );
 }

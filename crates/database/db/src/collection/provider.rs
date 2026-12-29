@@ -197,6 +197,9 @@ impl CollectionProvider for TxnCollectionProvider {
             return Ok(Some(schema));
         }
 
+        if txn.collection_deleted(name) {
+            return Ok(None);
+        }
         Ok(self.db.query_schema(name))
     }
 
@@ -280,6 +283,9 @@ impl CollectionProvider for TxnCollectionProvider {
                 .map_err(|e| QueryError::execution(e.to_string()))?;
         }
 
+        for name in self.txn()?.deleted_collection_names() {
+            names.remove(&name);
+        }
         Ok(names.into_iter().collect())
     }
 

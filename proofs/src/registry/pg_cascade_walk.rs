@@ -4,8 +4,9 @@ pub(super) const CRATES: &str = "pg-compat";
 
 const CASES: &str = concat!(
     "tools/integration-test/tests/testo/pg_compat/cascade.rs a_cyclic_cascade_preserves_the_requested_delete, ",
-    "a_cascade_follows_only_the_requested_rows, a_cascade_reports_discovery_and_child_errors; ",
-    "crates/database/pg-compat/src/handler/cascade.rs shared_predicates_run_once_but_distinct_keys_survive",
+    "a_cascade_follows_only_the_requested_rows, a_cascade_does_not_follow_a_reference_of_a_dropped_table; ",
+    "crates/database/pg-compat/src/handler/cascade.rs shared_predicates_run_once_but_distinct_keys_survive; ",
+    "crates/database/pg-compat/tests/wire.rs a_cascade_whose_child_delete_fails_fails_the_statement_and_rolls_it_back, a_failed_cascade_aborts_or_keeps_open_the_transaction_it_runs_in",
 );
 
 pub(super) const PROPERTIES: &[Property] = &[

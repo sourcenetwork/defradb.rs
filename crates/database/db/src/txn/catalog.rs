@@ -35,6 +35,9 @@ struct Collections {
     /// absent until the transaction creates one, which is what lets a write
     /// skip the search for them.
     created_downsamples: Option<Arc<RapidHashMap<String, Collection>>>,
+    /// The names the transaction deleted and has not given to a collection
+    /// since, which the committed definitions must not answer for.
+    deleted: Option<Arc<RapidHashSet<String>>>,
 }
 
 pub(super) struct Catalog {
@@ -144,6 +147,7 @@ impl Catalog {
 
     pub(super) fn add(&self, collection: Collection) {
         self.update(|collections| {
+            collections.undelete(collection.name());
             collections.follow_created_definition(&collection);
             collections.cache.add(collection.clone());
         });
@@ -151,6 +155,7 @@ impl Catalog {
 
     pub(super) fn add_named(&self, name: &str, collection: Collection) {
         self.update(|collections| {
+            collections.undelete(name);
             collections.follow_created_definition(&collection);
             collections.cache.add_named(name, collection.clone());
         });
@@ -171,6 +176,7 @@ impl Catalog {
     pub(super) fn remove(&self, name: &str, collection_id: &str) {
         self.update(|collections| {
             collections.cache.remove(name);
+            Arc::make_mut(collections.deleted.get_or_insert_default()).insert(name.to_owned());
             if let Some(downsamples) = collections.created_downsamples.as_mut() {
                 Arc::make_mut(downsamples).remove(collection_id);
                 if downsamples.is_empty() {
@@ -210,10 +216,32 @@ impl Catalog {
     pub(super) fn mark_created(&self, collection: &Collection) {
         let collection_id = collection.collection_id();
         self.update(|collections| {
+            collections.undelete(collection.name());
             Arc::make_mut(collections.created.get_or_insert_default())
                 .insert(collection_id.to_owned());
             collections.follow_created_definition(collection);
         });
+    }
+
+    /// Whether the transaction deleted the collection named `name` and has
+    /// not made one of that name since.
+    pub(super) fn was_deleted(&self, name: &str) -> bool {
+        self.collections.peek(|collections| {
+            collections
+                .deleted
+                .as_ref()
+                .is_some_and(|deleted| deleted.contains(name))
+        })
+    }
+
+    pub(super) fn deleted_names(&self) -> Vec<String> {
+        self.collections.peek(|collections| {
+            collections
+                .deleted
+                .as_ref()
+                .map(|deleted| deleted.iter().cloned().collect())
+                .unwrap_or_default()
+        })
     }
 
     pub(super) fn was_created(&self, collection_id: &str) -> bool {
@@ -285,6 +313,19 @@ impl<CallbackImplementation> UpdateCallback for CallbackImplementation where
 }
 
 impl Collections {
+    fn undelete(&mut self, name: &str) {
+        let Some(deleted) = self.deleted.as_mut() else {
+            return;
+        };
+        if !deleted.contains(name) {
+            return;
+        }
+        Arc::make_mut(deleted).remove(name);
+        if deleted.is_empty() {
+            self.deleted = None;
+        }
+    }
+
     fn follow_created_definition(&mut self, collection: &Collection) {
         let Some(created) = &self.created else {
             return;

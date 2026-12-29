@@ -22,7 +22,6 @@ use handler::{DefraHandlerFactory, DefraQueryHandler};
 pub const POSTGRES_ALPN: &[u8] = b"postgresql";
 
 pub use error::{PgCompatError, Result};
-pub use handler::SchemaManager;
 
 /// Working memory available to one SQL join, in bytes.
 pub const DEFAULT_JOIN_MEMORY_BYTES: usize = 64 * 1024 * 1024;
@@ -48,12 +47,11 @@ impl PgServer {
         address: SocketAddr,
         executor: Arc<dyn QueryExecutor>,
         collections: Arc<dyn CollectionProvider>,
-        schema_manager: Option<Arc<dyn SchemaManager>>,
         edge: Edge,
     ) -> Self {
         Self {
             address,
-            handler: DefraQueryHandler::new(executor, collections, schema_manager),
+            handler: DefraQueryHandler::new(executor, collections),
             edge,
             tls: None,
             require_tls: false,

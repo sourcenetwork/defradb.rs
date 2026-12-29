@@ -468,6 +468,7 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
         }
         QueryError::TransactionConflict(_) => HttpError::TransactionConflict,
         QueryError::UniqueViolation(_) => HttpError::UniqueViolation(message()),
+        QueryError::NotNullViolation(_) => HttpError::UnprocessableEntity(message()),
         QueryError::PermissionDenied(_)
         | QueryError::AcpRegistrationFailed { .. }
         | QueryError::AcpCheckFailed { .. }
@@ -560,8 +561,12 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         DbError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
         error if error.is_unique_constraint_violation() => HttpError::UniqueViolation(message),
         DbError::InvalidPatch(_)
+        | DbError::CollectionHasDocuments
+        | DbError::CollectionReferenced
         | DbError::InvalidSchemaPatch(_)
         | DbError::InvalidDocument(_)
+        | DbError::NullForNonNillable { .. }
+        | DbError::MissingForNonNillable { .. }
         | DbError::VectorDimensionMismatch(_)
         | DbError::InvalidCollectionName(_)
         | DbError::CollectionVersionIDEmpty
@@ -697,7 +702,9 @@ fn http_error_from_transaction_error(err: &TransactionError) -> HttpError {
         | TransactionError::CommitRefused(message)
         | TransactionError::CommitUncertain(message)
         | TransactionError::Operation(message) => http_error_from_backend_message(message.clone()),
-        TransactionError::Invalid(message) => HttpError::UnprocessableEntity(message.clone()),
+        TransactionError::Invalid(message)
+        | TransactionError::NotEmpty(message)
+        | TransactionError::Referenced(message) => HttpError::UnprocessableEntity(message.clone()),
         TransactionError::Storage(cause) if cause.is_storage_full() => {
             HttpError::StorageFull(message())
         }
@@ -872,6 +879,30 @@ mod tests {
         let backstop = http_error_from_query_error(&QueryError::access_refused(words));
         assert_eq!(status(walk.clone()), StatusCode::UNAUTHORIZED);
         assert_eq!(status(walk), status(backstop));
+    }
+
+    /// A write that left a required column without a value was an invalid
+    /// document before it had a kind of its own, and answers as one.
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.table_rules")]
+    fn a_null_violation_answers_as_the_invalid_document_it_was() {
+        let words =
+            "create error: invalid document: null value provided for non-nillable field. Name: a";
+        let before = http_error_from_query_error(&QueryError::Execution(words.to_owned()));
+        let now = http_error_from_query_error(&QueryError::NotNullViolation(words.to_owned()));
+        assert_eq!(status(before.clone()), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(status(before), status(now));
+        for error in [
+            DbError::NullForNonNillable { name: "a".into() },
+            DbError::MissingForNonNillable { name: "a".into() },
+        ] {
+            let invalid = http_status_from_db_error(&DbError::InvalidDocument(error.to_string()));
+            assert_eq!(
+                status(http_status_from_db_error(&error)),
+                status(invalid),
+                "{error}"
+            );
+        }
     }
 
     #[test]

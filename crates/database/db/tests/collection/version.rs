@@ -56,11 +56,7 @@ async fn assert_held(db: &DB, version: &CollectionVersion, key: &[u8]) {
         .delete_collection_version(&version.version_id, &[])
         .await
         .unwrap_err();
-    assert!(
-        matches!(&error, Error::InvalidPatch(message)
-        if message.contains("cannot delete a collection that has documents")),
-        "{error}"
-    );
+    assert!(matches!(&error, Error::CollectionHasDocuments), "{error}");
     let reader = db.new_txn(true).await.unwrap();
     assert_eq!(
         reader

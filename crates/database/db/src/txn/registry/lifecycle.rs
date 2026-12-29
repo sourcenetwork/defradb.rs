@@ -663,6 +663,18 @@ impl TransactionRegistry for DbTransactionRegistry {
             .map_err(operation_error)
     }
 
+    async fn drop_failed_index_in_txn_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        name: &str,
+    ) -> query::Result<()> {
+        let id = context_txn(context)?;
+        self.drop_failed_index_in_txn(context, &id, collection, name)
+            .await
+            .map_err(operation_error)
+    }
+
     async fn indexes_in_txn_as(
         &self,
         context: &RequestContext,
@@ -673,6 +685,22 @@ impl TransactionRegistry for DbTransactionRegistry {
     )> {
         let id = context_txn(context)?;
         self.indexes_in_txn(context, &id, collection)
+            .await
+            .map_err(operation_error)
+    }
+
+    async fn catalog_in_txn_as(
+        &self,
+        context: &RequestContext,
+        validated: bool,
+    ) -> query::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let id = context_txn(context)?;
+        self.catalog_in_txn(context, &id, validated)
             .await
             .map_err(operation_error)
     }
@@ -714,9 +742,7 @@ impl TransactionRegistry for DbTransactionRegistry {
     ) -> query::Result<usize> {
         DbTransactionRegistry::purge_by_doc_ids_as(self, context, name, doc_ids)
             .await
-            .map_err(|error| {
-                query::QueryError::from(TransactionError::operation(error.to_string()))
-            })
+            .map_err(operation_error)
     }
 
     async fn add_dac_policy_as(
@@ -1165,6 +1191,27 @@ fn operation_error(error: crate::error::Error) -> query::QueryError {
             TransactionError::invalid(invalid.to_string())
         }
         crate::Error::QueryBoundary(source) | crate::Error::Transaction(source) => return source,
+        // A refusal keeps its kind, so a caller tells it from a failure by
+        // the variant, not by the words.
+        error if error.is_unique_constraint_violation() => {
+            return query::QueryError::UniqueViolation(error.to_string())
+        }
+        crate::Error::NotAuthorized { .. }
+        | crate::Error::AddCollection(crate::AddCollectionError::NotAuthorized(_)) => {
+            return query::QueryError::AccessRefused(error.to_string())
+        }
+        error if error.is_txn_retry_exhausted() => {
+            return query::QueryError::transaction_retry_exhausted(error.to_string())
+        }
+        error if error.is_txn_conflict() => {
+            return query::QueryError::transaction_conflict(error.to_string())
+        }
+        error @ crate::Error::CollectionHasDocuments => {
+            TransactionError::NotEmpty(error.to_string())
+        }
+        error @ crate::Error::CollectionReferenced => {
+            TransactionError::Referenced(error.to_string())
+        }
         crate::error::Error::TransactionNotFound(message) => TransactionError::not_found(message),
         crate::error::Error::AddCollection(crate::AddCollectionError::UnsupportedFieldType(
             refusals,
@@ -1203,6 +1250,39 @@ mod operation_error_tests {
                 }
             }
         }
+    }
+
+    /// A refused or conflicting operation keeps its kind, so a caller tells it
+    /// from a failure by the variant, not by the words.
+    #[test]
+    fn a_refused_or_conflicting_operation_keeps_its_kind() {
+        let refused = operation_error(crate::error::Error::NotAuthorized {
+            permission: "delete-document".to_owned(),
+        });
+        assert!(
+            matches!(refused, QueryError::AccessRefused(_)),
+            "{refused:?}"
+        );
+        let conflict = operation_error(crate::error::Error::Storage(storage::Error::TxnConflict));
+        assert!(
+            matches!(conflict, QueryError::TransactionConflict(_)),
+            "{conflict:?}"
+        );
+        let other = operation_error(crate::error::Error::InvalidPatch("x".to_owned()));
+        assert!(matches!(other, QueryError::Transaction(_)), "{other:?}");
+        let full = operation_error(crate::error::Error::CollectionHasDocuments);
+        assert!(
+            matches!(full, QueryError::Transaction(TransactionError::NotEmpty(_))),
+            "{full:?}"
+        );
+        let referenced = operation_error(crate::error::Error::CollectionReferenced);
+        assert!(
+            matches!(
+                referenced,
+                QueryError::Transaction(TransactionError::Referenced(_))
+            ),
+            "{referenced:?}"
+        );
     }
 }
 

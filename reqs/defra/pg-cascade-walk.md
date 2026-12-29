@@ -1,7 +1,7 @@
 # `defra.pg_compat.cascade.walk`: A cyclic cascade visits each predicate once
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["pg_compat::cascade::a_cyclic_cascade_preserves_the_requested_delete", "pg_compat::cascade::a_cascade_follows_only_the_requested_rows", "pg_compat::cascade::a_cascade_reports_discovery_and_child_errors", "handler::cascade::tests::shared_predicates_run_once_but_distinct_keys_survive", "wire::cascade_commit_conflict_is_reported_without_retry"]
+- **Scenarios:** ["pg_compat::cascade::a_cyclic_cascade_preserves_the_requested_delete", "pg_compat::cascade::a_cascade_follows_only_the_requested_rows", "pg_compat::cascade::a_cascade_does_not_follow_a_reference_of_a_dropped_table", "handler::cascade::tests::shared_predicates_run_once_but_distinct_keys_survive", "wire::cascade_commit_conflict_is_reported_without_retry", "wire::a_cascade_whose_child_delete_fails_fails_the_statement_and_rolls_it_back", "wire::a_failed_cascade_aborts_or_keeps_open_the_transaction_it_runs_in"]
 
 A PostgreSQL `DELETE` following `ON DELETE CASCADE` visits each distinct table, column and key combination at most once per statement. A self-reference, a cycle between tables, or a shared descendant does not restart the walk. Two different keys in one column remain different visits. The result count and `RETURNING` rows describe the original delete, not the descendants. A later statement starts its own walk.
 

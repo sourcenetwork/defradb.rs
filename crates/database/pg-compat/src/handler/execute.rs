@@ -14,13 +14,11 @@ use tracing::{debug, warn};
 
 use crate::bridge::{self, FieldTypeMap, MutationKind, SqlStatement, UpsertRow};
 use crate::encode;
-use crate::error::PgCompatError;
-use crate::metadata::{DdlChange, IndexInfo, ParsedForeignKey, PrimaryKeyInfo};
+use crate::metadata::{ForeignKeyInfo, ParsedForeignKey};
 
 use super::auth;
 use super::{
-    access_error, cascade, format_errors, pg_error, session_context, DefraQueryHandler, Mutation,
-    TXN_ID_KEY,
+    access_error, cascade, pg_error, response_error, DefraQueryHandler, Mutation, TXN_ID_KEY,
 };
 
 /// What the rows of one `INSERT ... ON CONFLICT` produced.
@@ -28,21 +26,6 @@ struct UpsertOutcome {
     /// The documents the mutations returned, in row order.
     docs: Vec<serde_json::Value>,
     row_count: usize,
-}
-
-fn upsert_error(errors: &[query::QueryResponseError]) -> PgWireError {
-    use query::executor::{
-        PERMISSION_DENIED_ERROR_CODE, TXN_CONFLICT_ERROR_CODE, TXN_RETRY_EXHAUSTED_ERROR_CODE,
-    };
-
-    let first = errors.first();
-    let code = match first.and_then(query::QueryResponseError::code) {
-        Some(PERMISSION_DENIED_ERROR_CODE) => "42501",
-        Some(TXN_CONFLICT_ERROR_CODE | TXN_RETRY_EXHAUSTED_ERROR_CODE) => "40001",
-        None if first.is_some_and(query::QueryResponseError::is_access_refused) => "42501",
-        _ => "XX000",
-    };
-    pg_error(code, format_errors(errors))
 }
 
 impl DefraQueryHandler {
@@ -70,6 +53,8 @@ impl DefraQueryHandler {
                 _ => Err(Self::aborted_transaction()),
             };
         }
+        let txn_id = client.metadata().get(TXN_ID_KEY).cloned();
+        let caller = auth::session_caller(client);
         // Classify once, with the values this statement actually has, and
         // dispatch on that answer: a prepared statement's shape is not an
         // executable plan, and catalog SQL this surface cannot execute has no
@@ -78,7 +63,9 @@ impl DefraQueryHandler {
             crate::bridge::CatalogStatement::Planned(plan) => {
                 debug!(sql, "Handling system catalog query");
                 let staged = Self::staged_ddl(client)?;
-                return self.handle_catalog_plan(*plan, &staged).await;
+                return self
+                    .handle_catalog_plan(*plan, txn_id.as_deref(), caller.as_ref(), &staged)
+                    .await;
             }
             crate::bridge::CatalogStatement::Unsupported => {
                 return Err(pg_error(
@@ -93,16 +80,16 @@ impl DefraQueryHandler {
         let Some(parsed) = bridge::parse_statement(sql).map_err(super::translation_error)? else {
             return Ok(Response::EmptyQuery);
         };
-        let statement = match self.translate_sql(parsed).await {
+        let statement = match self
+            .translate_sql(parsed, txn_id.as_deref(), caller.as_ref())
+            .await
+        {
             Ok(stmt) => stmt,
             Err(e) => {
                 warn!(error = %e, sql, "SQL translation failed");
                 return Err(e);
             }
         };
-
-        let txn_id = client.metadata().get(TXN_ID_KEY).cloned();
-        let caller = auth::session_caller(client);
 
         match statement {
             SqlStatement::Query(graphql) => {
@@ -122,7 +109,12 @@ impl DefraQueryHandler {
                     graphql: &graphql,
                     name: &mutation_name,
                     returning: self
-                        .returning_collection(&table_name, returning.as_deref())
+                        .returning_collection(
+                            &table_name,
+                            returning.as_deref(),
+                            txn_id.as_deref(),
+                            caller.as_ref(),
+                        )
                         .await?,
                 };
                 match kind {
@@ -186,109 +178,108 @@ impl DefraQueryHandler {
             SqlStatement::Commit => self.handle_commit_single(client).await,
             SqlStatement::Rollback => self.handle_discard_single(client).await,
             SqlStatement::CreateTable {
-                sdl,
+                body,
                 table_name,
-                primary_key_columns,
+                if_not_exists,
+                indexes,
                 inline_foreign_keys,
             } => {
-                self.authorize_foreign_keys(
-                    &table_name,
-                    Referencing::NotYet,
-                    &inline_foreign_keys,
-                    caller.as_ref(),
-                )
-                .await?;
-                // The login may have ended while the references were checked.
+                // The login may have ended while the caller waited.
                 self.check_session(client)?;
-                let created = self.handle_create_table(&sdl, caller.as_ref()).await?;
-                // The permission may have been withdrawn, or the table dropped,
-                // while the table was made: the reference is registered on what
-                // holds now, for the collections the names mean now, the table
-                // made among them.
-                let bound = match inline_foreign_keys.is_empty() {
-                    true => Vec::new(),
-                    false => {
-                        // The login may have ended while the table was made.
-                        self.check_session(client)?;
-                        self.authorize_foreign_keys(
-                            &table_name,
-                            Referencing::Made,
-                            &inline_foreign_keys,
-                            caller.as_ref(),
-                        )
-                        .await?
-                    }
-                };
-                // Nothing waits between this and the registration but the
-                // session's own end.
-                self.check_session(client)?;
-                let mut changes = Vec::with_capacity(1 + inline_foreign_keys.len());
-                if !primary_key_columns.is_empty() {
-                    changes.push(DdlChange::PrimaryKey(PrimaryKeyInfo {
-                        table_name: table_name.clone(),
-                        columns: primary_key_columns,
-                    }));
-                }
-                changes.extend(inline_foreign_keys.iter().map(|fk| {
-                    DdlChange::foreign_key(
+                let scope = self.ddl_scope(txn_id.as_deref(), caller.as_ref()).await?;
+                let made = self
+                    .create_table_in(
+                        &scope,
                         &table_name,
-                        bound_to(&bound, &table_name),
-                        fk,
-                        bound_to(&bound, &fk.to_table),
+                        &body,
+                        indexes,
+                        if_not_exists,
+                        &inline_foreign_keys,
                     )
-                }));
-                self.register_ddl(client, &changes)?;
-                Ok(created)
+                    .await
+                    .map(|bound| {
+                        bound.map(|bound| references_of(&table_name, &bound, &inline_foreign_keys))
+                    });
+                // The login may have ended while the table was made: the
+                // session ends as an expired one, and keeps nothing.
+                let made = self.check_session(client).and(made);
+                let made = self
+                    .publish_on_commit(&scope, made, |made| made.as_deref().unwrap_or_default())
+                    .await;
+                let Some(references) = scope.finish(made).await? else {
+                    return Ok(encode::encode_empty_response("CREATE TABLE"));
+                };
+                self.stage_references(client, &references)?;
+                Ok(encode::encode_empty_response("CREATE TABLE"))
             }
             SqlStatement::CreateIndex {
-                index_name,
                 table_name,
-                columns,
+                index,
+                if_not_exists,
             } => {
-                if let Some(index_name) = index_name {
-                    let index = DdlChange::Index(IndexInfo {
-                        index_name,
-                        table_name,
-                        columns,
-                    });
-                    self.register_ddl(client, &[index])?;
+                let scope = self.ddl_scope(txn_id.as_deref(), caller.as_ref()).await?;
+                let made = self
+                    .create_index_in(&scope, &table_name, &index, if_not_exists, caller.as_ref())
+                    .await;
+                let made = scope.finish(made).await?;
+                if txn_id.is_none() && index.unique {
+                    let made: Vec<String> = made.into_iter().collect();
+                    self.refuse_unbuilt(&table_name, &made, caller.as_ref())
+                        .await?;
                 }
-                debug!(sql, "DDL CREATE INDEX accepted");
                 Ok(encode::encode_empty_response("CREATE INDEX"))
             }
             SqlStatement::AlterTable {
                 table_name,
+                if_exists,
                 foreign_keys,
+                steps,
             } => {
-                let bound = self
-                    .authorize_foreign_keys(
+                let scope = self.ddl_scope(txn_id.as_deref(), caller.as_ref()).await?;
+                let altered = self
+                    .alter_table_with_references(
+                        &scope,
                         &table_name,
-                        Referencing::Named,
+                        if_exists,
+                        &steps,
                         &foreign_keys,
                         caller.as_ref(),
                     )
-                    .await?;
-                // Nothing waits between this and the registration but the
-                // session's own end.
-                self.check_session(client)?;
-                let changes: Vec<_> = foreign_keys
-                    .iter()
-                    .map(|fk| {
-                        DdlChange::foreign_key(
-                            &table_name,
-                            bound_to(&bound, &table_name),
-                            fk,
-                            bound_to(&bound, &fk.to_table),
-                        )
+                    .await;
+                let altered = self
+                    .publish_on_commit(&scope, altered, |altered| {
+                        altered
+                            .as_ref()
+                            .map_or(&[][..], |(references, _)| references)
                     })
-                    .collect();
-                self.register_ddl(client, &changes)?;
-                debug!(sql, "DDL ALTER TABLE accepted");
+                    .await;
+                let Some((references, created)) = scope.finish(altered).await? else {
+                    return Ok(encode::encode_empty_response("ALTER TABLE"));
+                };
+                if txn_id.is_none() {
+                    self.refuse_unbuilt(&table_name, &created, caller.as_ref())
+                        .await?;
+                }
+                self.stage_references(client, &references)?;
                 Ok(encode::encode_empty_response("ALTER TABLE"))
             }
-            SqlStatement::DropTable => {
-                debug!(sql, "DDL DROP TABLE accepted");
+            SqlStatement::DropTable {
+                names,
+                if_exists,
+                cascade,
+            } => {
+                let scope = self.ddl_scope(txn_id.as_deref(), caller.as_ref()).await?;
+                let dropped = self
+                    .drop_tables_in(&scope, &names, if_exists, cascade, caller.as_ref())
+                    .await;
+                scope.finish(dropped).await?;
                 Ok(encode::encode_empty_response("DROP TABLE"))
+            }
+            SqlStatement::DropIndex { names, if_exists } => {
+                let scope = self.ddl_scope(txn_id.as_deref(), caller.as_ref()).await?;
+                let dropped = self.drop_indexes_in(&scope, &names, if_exists).await;
+                scope.finish(dropped).await?;
+                Ok(encode::encode_empty_response("DROP INDEX"))
             }
             SqlStatement::Aggregate {
                 table_name,
@@ -373,6 +364,8 @@ impl DefraQueryHandler {
     async fn translate_sql(
         &self,
         statement: sqlparser::ast::Statement,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<SqlStatement> {
         use sqlparser::ast::{SetExpr, Statement};
 
@@ -390,16 +383,22 @@ impl DefraQueryHandler {
             }
         }
         let primary = match bridge::statement_table(&statement) {
-            Some(name) => self.field_types_for(&name).await,
+            Some(name) => self.field_types_for(&name, txn_id, caller).await,
             None => None,
         };
         bridge::translate_statement(&statement, primary.as_ref()).map_err(super::translation_error)
     }
 
-    pub(super) async fn field_types_for(&self, table: &str) -> Option<FieldTypeMap> {
+    pub(super) async fn field_types_for(
+        &self,
+        table: &str,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> Option<FieldTypeMap> {
         use schema::FieldKind;
 
-        let collection = self.collections.get_collection(table).await.ok()??;
+        let collections = self.collections_for(txn_id, caller).ok()?;
+        let collection = collections.get_collection(table).await.ok()??;
         let mut types = FieldTypeMap::with_capacity(collection.fields.len());
         for field in &collection.fields {
             if let FieldKind::Scalar(scalar) = &field.kind {
@@ -418,7 +417,7 @@ impl DefraQueryHandler {
         caller: Option<Caller>,
     ) -> PgWireResult<Response> {
         let collection = self
-            .returning_collection(&table_name, returning.as_deref())
+            .returning_collection(&table_name, returning.as_deref(), txn_id, caller.as_ref())
             .await?
             .map(|(schema, _)| schema);
         if let Some(id) = txn_id {
@@ -489,7 +488,7 @@ impl DefraQueryHandler {
             {
                 Err(error)
             }
-            (Err(error), _) => Err(upsert_error(&[
+            (Err(error), _) => Err(response_error(&[
                 query::QueryResponseError::from_query_error(error),
             ])),
             (Ok(_), Some(Ok(response))) => Ok(response),
@@ -522,7 +521,7 @@ impl DefraQueryHandler {
                 if check_response.has_errors() {
                     // A failed existence check is not a miss: inserting on it
                     // would turn a failed statement into an apparent success.
-                    return Err(upsert_error(&check_response.errors));
+                    return Err(response_error(&check_response.errors));
                 }
                 check_response
                     .data
@@ -551,7 +550,7 @@ impl DefraQueryHandler {
 
             let mut response = Self::execute_on(executor, graphql, txn_id, caller).await?;
             if response.has_errors() {
-                return Err(upsert_error(&response.errors));
+                return Err(response_error(&response.errors));
             }
             if let Some(docs) = response
                 .data
@@ -573,30 +572,38 @@ impl DefraQueryHandler {
         Ok(outcome)
     }
 
-    /// Create the collection `sdl` defines as the session that sent the
-    /// statement, so a node with access control on decides by that session's
-    /// identity and records it as the collection's creator.
-    pub(crate) async fn handle_create_table(
+    async fn alter_table_with_references(
         &self,
-        sdl: &str,
+        scope: &super::ddl::DdlScope<'_>,
+        table: &str,
+        if_exists: bool,
+        steps: &[crate::bridge::AlterStep],
+        foreign_keys: &[ParsedForeignKey],
         caller: Option<&Caller>,
-    ) -> PgWireResult<Response> {
-        let mgr = self.schema_manager.as_ref().ok_or_else(|| {
-            pg_error(
-                "0A000",
-                "CREATE TABLE not supported: no schema manager configured".to_string(),
+    ) -> PgWireResult<Option<(Vec<ForeignKeyInfo>, Vec<String>)>> {
+        let Some(created) = self
+            .alter_table_in(
+                scope,
+                table,
+                if_exists,
+                steps,
+                !foreign_keys.is_empty(),
+                caller,
             )
-        })?;
-
-        debug!(sdl, "Creating collection from DDL");
-        mgr.add_collection(&session_context(caller), sdl)
-            .await
-            .map_err(|e| match e {
-                PgCompatError::NotAuthorized(message) => pg_error("42501", message),
-                e => pg_error("42000", e.to_string()),
-            })?;
-
-        Ok(encode::encode_empty_response("CREATE TABLE"))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let collections = self.scope_collections(scope)?;
+        self.authorize_foreign_keys(
+            collections.as_ref(),
+            &scope.context,
+            table,
+            Referencing::Named,
+            foreign_keys,
+        )
+        .await
+        .map(|bound| Some((references_of(table, &bound, foreign_keys), created)))
     }
 
     /// A reference between two tables makes a delete of one remove rows of
@@ -607,12 +614,13 @@ impl DefraQueryHandler {
     /// belongs to, checked as `state` says. Returns the collection each table
     /// checked is, or `None` for one that is not yet: the reference is
     /// registered for those and no others.
-    async fn authorize_foreign_keys(
+    pub(super) async fn authorize_foreign_keys(
         &self,
+        collections: &dyn query::CollectionProvider,
+        context: &defra_core::RequestContext,
         referencing: &str,
         state: Referencing,
         foreign_keys: &[ParsedForeignKey],
-        caller: Option<&Caller>,
     ) -> PgWireResult<Vec<(String, Option<String>)>> {
         let mut tables = Vec::new();
         if state != Referencing::NotYet && !foreign_keys.is_empty() {
@@ -624,12 +632,10 @@ impl DefraQueryHandler {
                 tables.push(table);
             }
         }
-        let context = session_context(caller);
         let permission = acp::nac::NodePermission::CollectionPatch;
         let mut bound = Vec::with_capacity(tables.len());
         for table in tables {
-            let collection = self
-                .collections
+            let collection = collections
                 .get_collection(table)
                 .await
                 .map_err(|e| pg_error("XX000", e.to_string()))?;
@@ -642,12 +648,12 @@ impl DefraQueryHandler {
             match &collection {
                 Some(collection) => {
                     self.executor
-                        .check_collection_access_as(&context, &collection.collection_id, permission)
+                        .check_collection_access_as(context, &collection.collection_id, permission)
                         .await
                 }
                 None => {
                     self.executor
-                        .check_node_access_as(&context, permission)
+                        .check_node_access_as(context, permission)
                         .await
                 }
             }
@@ -664,7 +670,7 @@ impl DefraQueryHandler {
 /// Where the table a reference belongs to stands when the reference is
 /// checked.
 #[derive(Clone, Copy, PartialEq)]
-enum Referencing {
+pub(super) enum Referencing {
     /// A `CREATE TABLE` is about to make it, so it is not checked yet.
     NotYet,
     /// An `ALTER TABLE` names it, as a reference names a table that may not
@@ -673,6 +679,26 @@ enum Referencing {
     /// A `CREATE TABLE` made it: it is checked, and one that is gone by then
     /// is no table, to every caller whatever they may do node-wide.
     Made,
+}
+
+/// The references a statement declared, each bound to the collections its
+/// tables were when it was checked.
+fn references_of(
+    table: &str,
+    bound: &[(String, Option<String>)],
+    foreign_keys: &[ParsedForeignKey],
+) -> Vec<ForeignKeyInfo> {
+    foreign_keys
+        .iter()
+        .map(|fk| {
+            ForeignKeyInfo::new(
+                table,
+                bound_to(bound, table),
+                fk,
+                bound_to(bound, &fk.to_table),
+            )
+        })
+        .collect()
 }
 
 /// The collection `table` was in `bound`, if it was one.

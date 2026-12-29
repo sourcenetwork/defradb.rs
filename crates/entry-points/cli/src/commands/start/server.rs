@@ -340,8 +340,7 @@ impl Node {
         #[cfg(feature = "postgres")]
         let (pg_scope, pg_server) = {
             let pg_scope = edge.scope();
-            let pg_server =
-                Self::build_pg_server(client, config, &query_setup, pg_scope.edge()).await?;
+            let pg_server = Self::build_pg_server(config, &query_setup, pg_scope.edge()).await?;
             (pg_scope, pg_server)
         };
 

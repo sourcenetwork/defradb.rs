@@ -1,8 +1,9 @@
 ---------------------- MODULE PgDdlTransaction ----------------------
-\* The story. A Postgres client declares things with DDL statements: a
-\* reference between two tables, a primary key, an index. The server keeps what
-\* was declared in one shared record that every session reads, and a later
-\* DELETE follows the references in it. Inside BEGIN ... COMMIT a declaration
+\* The story. A Postgres client declares references between tables with DDL
+\* statements. The server keeps what was declared in one shared record that
+\* every session reads, and a later DELETE follows the references in it. Keys
+\* and indexes are not in it: they are in the table's collection definition,
+\* which is part of the transaction. Inside BEGIN ... COMMIT a declaration
 \* must stay private to its block, because the block can still be rolled back.
 \* So each statement in a block writes to a private list that lives with the
 \* session's transaction (the staged set). BEGIN also registers, on the
@@ -21,16 +22,17 @@
 \* throw the list away. A session that ends or whose login expires with a block
 \* open just stops: its private list stays in the dead connection, where nothing
 \* can read it, and nothing is published. Outside a block a statement publishes
-\* at once.
+\* by a hook of its own commit, so its declaration is public once it is made.
 \* What must never happen: a rolled-back declaration still in the shared record;
 \* another session seeing a declaration before its block commits; a block that
 \* cannot see its own declarations; a commit that shows only some of its
 \* declarations; a committed block whose declarations are missing while a slow
 \* hook runs (the committed rows would be readable without them); a refused
 \* commit's hand-over left behind; leftovers of one block surfacing in the next.
-\* Rust: crates/database/pg-compat/src/handler/ddl.rs register_ddl, staged_ddl,
-\* publication, withdrawal, hand_over, take_back, publish_ddl, ddl_view; crates/database/pg-compat/src/handler/execute.rs
-\* execute_sql; crates/database/pg-compat/src/handler/mod.rs handle_begin_single,
+\* Rust: crates/database/pg-compat/src/handler/references.rs stage_references,
+\* staged_ddl, publication, withdrawal, hand_over, take_back, publish_on_commit, publication_of,
+\* ddl_view; crates/database/pg-compat/src/handler/execute.rs execute_sql;
+\* crates/database/pg-compat/src/handler/mod.rs handle_begin_single,
 \* handle_commit_single, handle_discard_single, abandon_open_txn;
 \* crates/engine/query/src/executor.rs on_commit_in_txn, on_abort_in_txn;
 \* that the abort callback runs on every end but a commit is TxnAbortCallbacks.tla.

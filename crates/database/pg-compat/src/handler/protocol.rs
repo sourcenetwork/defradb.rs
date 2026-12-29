@@ -229,18 +229,19 @@ impl DefraQueryHandler {
             return Ok(encode::describe_system_catalog(sql));
         }
 
+        let txn_id = client.metadata().get(super::TXN_ID_KEY).map(String::as_str);
+        let caller = super::auth::session_caller(client);
         let table_name = match describe_target(sql).map_err(super::translation_error)? {
             DescribeTarget::NoData => return Ok(vec![]),
             DescribeTarget::Synthetic => return Ok(encode::describe_synthetic_query(sql)),
             DescribeTarget::Table(name) => name,
             DescribeTarget::Join(plan) => {
-                let txn_id = client.metadata().get(super::TXN_ID_KEY).map(String::as_str);
-                let caller = super::auth::session_caller(client);
                 return self.describe_join(plan, txn_id, caller.as_ref()).await;
             }
         };
 
-        let collection = match self.collections.get_collection(&table_name).await {
+        let collections = self.collections_for(txn_id, caller.as_ref())?;
+        let collection = match collections.get_collection(&table_name).await {
             Ok(Some(col)) => col,
             _ => return Ok(vec![]),
         };

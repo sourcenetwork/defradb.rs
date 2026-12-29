@@ -23,7 +23,12 @@ mod jsonb;
 mod predicate_depth;
 mod prepared;
 mod regclass;
+mod relations;
+mod schema_changes;
+mod script;
+mod table_rules;
 mod tls;
+mod transactions;
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -274,6 +279,11 @@ trait Session {
     fn node_owner(&self) -> Option<String> {
         None
     }
+    /// The directory the node keeps its data in on disk, which outlives it. A
+    /// node of a session without one keeps its data in memory.
+    fn rootdir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     async fn exchange(self, client: TcpStream, http: SocketAddr)
         -> Result<Self::Output, WireError>;
 }
@@ -291,11 +301,14 @@ where
     S: Session,
 {
     let root = tempfile::tempdir().unwrap();
+    let rootdir = session.rootdir();
     let mut config = cli::config::Config {
-        rootdir: root.path().to_path_buf(),
+        rootdir: rootdir.clone().unwrap_or_else(|| root.path().to_path_buf()),
         ..Default::default()
     };
-    config.datastore.store = cli::config::DatastoreType::Memory;
+    if rootdir.is_none() {
+        config.datastore.store = cli::config::DatastoreType::Memory;
+    }
     config.net.p2p_disabled = true;
     config.keyring.disabled = true;
     let http_address = http_listener.local_addr().unwrap();

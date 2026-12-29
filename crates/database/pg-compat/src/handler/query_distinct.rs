@@ -38,7 +38,9 @@ impl DefraQueryHandler {
             .await?;
 
         if response.has_errors() {
-            return Err(pg_error("XX000", super::format_errors(&response.errors)));
+            return Err(self
+                .missing_table_or(&table_name, &response, txn_id.as_deref(), caller.as_ref())
+                .await);
         }
 
         let data = match &response.data {
@@ -63,7 +65,7 @@ impl DefraQueryHandler {
             .collect();
 
         let collection = self
-            .collections
+            .collections_for(txn_id.as_deref(), caller.as_ref())?
             .get_collection(&table_name)
             .await
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;

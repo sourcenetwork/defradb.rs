@@ -64,6 +64,54 @@ impl DbTransactionRegistry {
         .await
     }
 
+    /// [`Self::drop_index_in_txn`] for an index whose build failed, as the
+    /// node's own repair of what a statement left: no permission is checked,
+    /// and an index that did not fail is not dropped.
+    pub async fn drop_failed_index_in_txn(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        collection: &str,
+        name: &str,
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let (collection, name) = (collection.to_owned(), name.to_owned());
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let txn = owned.alone()?;
+                let found = txn
+                    .get_collection(&collection)
+                    .await?
+                    .ok_or_else(|| Error::CollectionNotFound(collection.clone()))?;
+                let not_found = || Error::IndexNotFound {
+                    collection: collection.clone(),
+                    index: name.clone(),
+                };
+                let index = found
+                    .schema()
+                    .indexes
+                    .iter()
+                    .find(|index| index.name == name)
+                    .ok_or_else(not_found)?;
+                let actions = crate::database::action::index_listing_executions(
+                    &txn.systemstore()?,
+                    found.collection_id(),
+                )
+                .await?;
+                if actions.get(&index.id).map(|action| action.status)
+                    != Some(defra_core::ActionStatus::ERRORED)
+                {
+                    return Err(not_found());
+                }
+                owned.begin_operation_statement()?;
+                let txn = owned.alone()?;
+                let dropped = db.drop_index_in(txn, &collection, &name).await;
+                finish_statement(owned, dropped)
+            })
+        })
+        .await
+    }
+
     /// Collection `collection` and its index actions by index ID, as
     /// transaction `txn_id` sees them, its own uncommitted changes included.
     pub async fn indexes_in_txn(
@@ -121,6 +169,30 @@ impl DbTransactionRegistry {
                 db.check_node_access_in_txn(&acting, txn.acpstore()?, NodePermission::IndexList)
                     .await?;
                 db.all_indexes_in(txn).await
+            })
+        })
+        .await
+    }
+
+    /// [`DB::catalog_in`] for transaction `txn_id`: the definitions of every
+    /// active collection, with every index and its build state, and no
+    /// caller's permissions applied.
+    pub async fn catalog_in_txn(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        validated: bool,
+    ) -> Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let db = self.db.clone();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let txn = owned.alone()?;
+                db.catalog_in(txn, validated).await
             })
         })
         .await

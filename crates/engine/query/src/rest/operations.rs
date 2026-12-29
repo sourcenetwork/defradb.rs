@@ -467,6 +467,7 @@ mod tests {
             Box::new(|| QueryError::SubscriptionNeedsSse),
             Box::new(|| QueryError::TransactionConflict("x".into())),
             Box::new(|| QueryError::UniqueViolation("x".into())),
+            Box::new(|| QueryError::NotNullViolation("x".into())),
             Box::new(|| QueryError::VectorPendingLimit("x".into())),
             Box::new(|| QueryError::TransactionRetryExhausted("x".into())),
             Box::new(|| QueryError::AcpProviderUnavailable("x".into())),

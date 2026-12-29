@@ -10,9 +10,14 @@ use crate::encode;
 use super::{pg_error, DefraQueryHandler};
 
 impl DefraQueryHandler {
-    async fn translate_set_arm(&self, query: &sqlparser::ast::Query) -> PgWireResult<String> {
+    async fn translate_set_arm(
+        &self,
+        query: &sqlparser::ast::Query,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<String> {
         let types = match bridge::extract_table_from_set_expr(&query.body) {
-            Some(name) => self.field_types_for(&name).await,
+            Some(name) => self.field_types_for(&name, txn_id, caller).await,
             None => None,
         };
         match bridge::dml::translate_query(query, types.as_ref())
@@ -38,8 +43,8 @@ impl DefraQueryHandler {
                 crate::error::PgCompatError::UnsupportedSetOperand,
             ));
         }
-        let left_graphql = self.translate_set_arm(left_query).await?;
-        let right_graphql = self.translate_set_arm(right_query).await?;
+        let left_graphql = self.translate_set_arm(left_query, txn_id, caller).await?;
+        let right_graphql = self.translate_set_arm(right_query, txn_id, caller).await?;
         debug!(left = %left_graphql, right = %right_graphql, "Executing set operation");
 
         // Execute both
@@ -48,6 +53,15 @@ impl DefraQueryHandler {
 
         let left_table = super::extract_table_name_from_graphql(&left_graphql);
         let right_table = super::extract_table_name_from_graphql(&right_graphql);
+
+        for (table, response) in [
+            (&left_table, &left_response),
+            (&right_table, &right_response),
+        ] {
+            if response.has_errors() {
+                return Err(self.missing_table_or(table, response, txn_id, caller).await);
+            }
+        }
 
         let left_docs = left_response
             .data
@@ -67,7 +81,7 @@ impl DefraQueryHandler {
 
         // Get collection for encoding
         let collection = self
-            .collections
+            .collections_for(txn_id, caller)?
             .get_collection(&left_table)
             .await
             .ok()
