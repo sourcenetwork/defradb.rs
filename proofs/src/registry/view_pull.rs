@@ -8,10 +8,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // A policy or a scope that commits while a pull runs stops it at that
         // commit: each page reads the definitions in its own transaction.
         family: "View pull and staging",
-        name: "INV_NothingTakenRefused: no page of a pull is saved once this node's own definitions refuse the view",
+        name: "INV_NothingTakenRefused / INV_StagedKept: no page of a pull and no staged version is saved once this node's own definitions refuse the view, and a staged version refused meanwhile is kept until it can be saved",
         axis: Tla,
-        anchor: "crates/database/db/src/view/pull.rs DB::view_pull_local, DB::admit_view_versions; crates/database/db/src/view/sync_eligibility.rs DB::view_take_refusal_in",
-        model_ref: "MC_ViewPageCheck_{Green,Red_LookAtStart,Red_NoValidation}.cfg",
+        anchor: "crates/database/db/src/view/pull.rs DB::view_pull_local, DB::admit_view_versions; crates/database/db/src/view/sync_eligibility.rs DB::view_take_refusal_in; crates/surfaces/p2p-adapter/src/view_push/intake.rs PushIntake::fetch_step",
+        model_ref: "MC_ViewPageCheck_{Green,Green_Staged,Red_LookAtStart,Red_NoValidation,Red_Forgotten}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
