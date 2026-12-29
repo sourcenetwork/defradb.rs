@@ -29,7 +29,7 @@ Rust this stands for:
   reads the composite's and each read field's head blocks and answers `Encrypted` when any
   is; `crates/database/views/src/single/sources.rs` `source_groups` then leaves the document
   out, before membership and before the leaf hash (`ViewMemberLeaf.lean`);
-- planned: the same skip in the source read of an `OnDemand` view and of a view of any
+- planned (#5100): the same skip in the source read of an `OnDemand` view and of a view of any
   other scope.
 -/
 namespace ViewEncryptedSkip
