@@ -479,6 +479,16 @@ pub async fn set_list_named(
     systemstore.set(&key, &[]).await.map_err(Error::from)
 }
 
+/// Whether the field block `block` is recorded as naming the Blob list `root`.
+pub async fn is_list_named(
+    systemstore: &NamespaceView,
+    root: &defra_core::ListRoot,
+    block: &cid::Cid,
+) -> Result<bool> {
+    let key = PieceUseKey::named_by(&root.to_cid().to_string(), &block.to_string());
+    Ok(systemstore.get(&key).await?.is_some())
+}
+
 /// Whether `doc_id` owns the pieces of the Blob list `root` here.
 pub async fn owns_pieces(
     systemstore: &NamespaceView,

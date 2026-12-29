@@ -782,6 +782,15 @@ async fn a_connected_reader_is_served_a_values_pieces_over_its_own_stream() {
         .expect("the composite links its audio block")
         .link;
     let doc_id = created.doc_id.to_string();
+    let stored = db::AutoCommitMutator::new(Arc::clone(&database))
+        .get_for_update("Recording", &created.doc_id)
+        .await
+        .expect("read recording")
+        .expect("the recording is stored");
+    let Some(NormalValue::Blob(audio)) = stored.get("audio") else {
+        panic!("audio is not a blob");
+    };
+    let root = audio.pieces_root().expect("the audio is cut").to_cid();
 
     let server =
         start_peer_with_database(store, database, false, Arc::new(events::ChannelBus::new())).await;
@@ -793,7 +802,7 @@ async fn a_connected_reader_is_served_a_values_pieces_over_its_own_stream() {
         .expect("server addresses");
     let server_id = server.transport.local_peer_id().clone();
 
-    let list_request = PieceRequest::new(doc_id.clone(), "audio", audio_block, Want::List);
+    let list_request = PieceRequest::new(doc_id.clone(), audio_block, root, Want::List);
     let (_send, mut recv) = reader
         .transport
         .open_stream(
@@ -814,8 +823,8 @@ async fn a_connected_reader_is_served_a_values_pieces_over_its_own_stream() {
 
     let range_request = PieceRequest::new(
         doc_id,
-        "audio",
         audio_block,
+        root,
         Want::Stored {
             start: 0,
             end: RANGE,

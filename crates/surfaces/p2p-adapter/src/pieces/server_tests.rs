@@ -61,6 +61,8 @@ pub(crate) async fn node(sdl: &str) -> (Arc<DB>, Arc<blockstore::DefraBlockstore
 pub(crate) struct Created {
     pub(crate) doc_id: String,
     pub(crate) audio_block: cid::Cid,
+    /// The value's list, or one nothing names when the value is inline.
+    pub(crate) root: ListRoot,
 }
 
 pub(crate) async fn create_recording(db: &Arc<DB>, title: &str, audio: &[u8]) -> Created {
@@ -96,9 +98,19 @@ pub(crate) async fn create_as(
         .find(|candidate| candidate.name == link)
         .expect("the composite links its audio field block")
         .link;
+    let stored = AutoCommitMutator::new(Arc::clone(db))
+        .get_for_update("Recording", &created.doc_id)
+        .await
+        .unwrap()
+        .expect("the document is stored");
+    let root = match stored.get("audio") {
+        Some(NormalValue::Blob(blob)) => blob.pieces_root(),
+        other => panic!("audio is not a blob: {other:?}"),
+    };
     Created {
         doc_id: created.doc_id.to_string(),
         audio_block,
+        root: root.unwrap_or_else(|| ListRoot::of(b"an inline value has no list")),
     }
 }
 
@@ -243,12 +255,8 @@ fn refused_text(doc_id: &str) -> PieceReply {
     PieceReply::Refused(format!("document not found or not authorized: {doc_id}"))
 }
 
-fn request(doc_id: &str, block: cid::Cid, want: Want) -> PieceRequest {
-    PieceRequest::new(doc_id, "audio", block, want)
-}
-
-fn field_request(doc_id: &str, field: &str, block: cid::Cid, want: Want) -> PieceRequest {
-    PieceRequest::new(doc_id, field, block, want)
+fn request(doc_id: &str, value: &Created, want: Want) -> PieceRequest {
+    PieceRequest::new(doc_id, value.audio_block, value.root.to_cid(), want)
 }
 
 async fn collection_id(db: &Arc<DB>) -> String {
@@ -269,7 +277,7 @@ async fn a_reader_gets_the_list_and_every_range_joins_to_the_value() {
 
     let reply = h
         .server
-        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .answer(&peer(), request(doc_id, &created, Want::List))
         .await;
     let PieceReply::Bytes(list_bytes) = reply else {
         panic!("the reader is served the list, got {reply:?}");
@@ -287,7 +295,7 @@ async fn a_reader_gets_the_list_and_every_range_joins_to_the_value() {
             .server
             .answer(
                 &peer(),
-                request(doc_id, created.audio_block, Want::Stored { start, end }),
+                request(doc_id, &created, Want::Stored { start, end }),
             )
             .await;
         let PieceReply::Bytes(chunk) = reply else {
@@ -310,16 +318,13 @@ async fn a_peer_without_access_is_refused_with_the_same_text() {
 
     let denied = h
         .server
-        .answer(&peer, request(doc_id, created.audio_block, Want::List))
+        .answer(&peer, request(doc_id, &created, Want::List))
         .await;
     assert_eq!(denied, refused_text(doc_id));
 
     let unknown_doc = h
         .server
-        .answer(
-            &peer,
-            request("no-such-doc", created.audio_block, Want::List),
-        )
+        .answer(&peer, request("no-such-doc", &created, Want::List))
         .await;
     assert_eq!(unknown_doc, refused_text("no-such-doc"));
     assert_eq!(
@@ -331,14 +336,17 @@ async fn a_peer_without_access_is_refused_with_the_same_text() {
     let missing_block = defra_core::block::generate_cid_from_bytes(b"not a stored block").unwrap();
     let unknown_block = h
         .server
-        .answer(&peer, request(doc_id, missing_block, Want::List))
+        .answer(
+            &peer,
+            PieceRequest::new(doc_id, missing_block, created.root.to_cid(), Want::List),
+        )
         .await;
     assert_eq!(unknown_block, refused_text(doc_id));
 
     h.gate.allow(doc_id).await;
     let foreign_block = h
         .server
-        .answer(&peer, request(doc_id, other.audio_block, Want::List))
+        .answer(&peer, request(doc_id, &other, Want::List))
         .await;
     assert_eq!(foreign_block, refused_text(doc_id));
 }
@@ -355,10 +363,7 @@ async fn a_shared_block_asks_the_gate_about_the_named_document_only() {
 
     let other = h
         .server
-        .answer(
-            &peer,
-            request(&second.doc_id, first.audio_block, Want::List),
-        )
+        .answer(&peer, request(&second.doc_id, &first, Want::List))
         .await;
     assert_eq!(other, refused_text(&second.doc_id));
     assert_eq!(
@@ -369,7 +374,7 @@ async fn a_shared_block_asks_the_gate_about_the_named_document_only() {
 
     let mine = h
         .server
-        .answer(&peer, request(&first.doc_id, first.audio_block, Want::List))
+        .answer(&peer, request(&first.doc_id, &first, Want::List))
         .await;
     assert!(matches!(mine, PieceReply::Bytes(_)), "got {mine:?}");
     assert_eq!(
@@ -392,14 +397,14 @@ async fn access_revoked_between_two_requests_refuses_the_second() {
 
     let first = h
         .server
-        .answer(&peer, request(doc_id, created.audio_block, want))
+        .answer(&peer, request(doc_id, &created, want))
         .await;
     assert!(matches!(first, PieceReply::Bytes(_)), "got {first:?}");
 
     h.gate.revoke_all().await;
     let second = h
         .server
-        .answer(&peer, request(doc_id, created.audio_block, want))
+        .answer(&peer, request(doc_id, &created, want))
         .await;
     assert_eq!(second, refused_text(doc_id));
 }
@@ -426,7 +431,7 @@ async fn an_allowed_document_without_an_ownership_record_is_missing() {
 
     let reply = h
         .server
-        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .answer(&peer(), request(doc_id, &created, Want::List))
         .await;
     assert_eq!(reply, PieceReply::Missing);
 }
@@ -456,13 +461,13 @@ async fn a_value_held_in_part_is_served_in_part() {
     store.put_list_for(doc_id, &list).await.unwrap();
     let list_reply = h
         .server
-        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .answer(&peer(), request(doc_id, &created, Want::List))
         .await;
     assert_eq!(list_reply, PieceReply::Bytes(list.encode()));
     let head = Want::Stored { start: 0, end: 10 };
     let reply = h
         .server
-        .answer(&peer(), request(doc_id, created.audio_block, head))
+        .answer(&peer(), request(doc_id, &created, head))
         .await;
     assert_eq!(reply, PieceReply::Missing);
 
@@ -474,7 +479,7 @@ async fn a_value_held_in_part_is_served_in_part() {
         .unwrap();
     let reply = h
         .server
-        .answer(&peer(), request(doc_id, created.audio_block, head))
+        .answer(&peer(), request(doc_id, &created, head))
         .await;
     let expected = storage::stores::piece_range::ValueRange::new(store.clone(), list.clone())
         .read(0, 10)
@@ -488,14 +493,14 @@ async fn a_value_held_in_part_is_served_in_part() {
     };
     let reply = h
         .server
-        .answer(&peer(), request(doc_id, created.audio_block, tail))
+        .answer(&peer(), request(doc_id, &created, tail))
         .await;
     assert_eq!(reply, PieceReply::Missing);
 
     let empty = Want::Stored { start: 5, end: 5 };
     let reply = h
         .server
-        .answer(&peer(), request(doc_id, created.audio_block, empty))
+        .answer(&peer(), request(doc_id, &created, empty))
         .await;
     assert_eq!(
         reply,
@@ -520,7 +525,7 @@ async fn a_node_that_is_still_starting_does_not_refuse() {
     let reply = server
         .answer(
             &peer(),
-            request(created.doc_id.as_str(), created.audio_block, Want::List),
+            request(created.doc_id.as_str(), &created, Want::List),
         )
         .await;
     assert_eq!(reply, PieceReply::Missing);
@@ -541,7 +546,7 @@ async fn a_full_replicator_is_served_without_an_identity_and_a_filtered_one_is_n
     let doc_id = created.doc_id.as_str();
     let reply = full
         .server
-        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .answer(&peer(), request(doc_id, &created, Want::List))
         .await;
     assert!(matches!(reply, PieceReply::Bytes(_)), "got {reply:?}");
     assert!(
@@ -565,7 +570,7 @@ async fn a_full_replicator_is_served_without_an_identity_and_a_filtered_one_is_n
     let doc_id = created.doc_id.as_str();
     let denied = filtered
         .server
-        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .answer(&peer(), request(doc_id, &created, Want::List))
         .await;
     assert_eq!(denied, refused_text(doc_id));
     assert_eq!(filtered.gate.asked().await.len(), 1);
@@ -573,7 +578,7 @@ async fn a_full_replicator_is_served_without_an_identity_and_a_filtered_one_is_n
     filtered.gate.allow(doc_id).await;
     let allowed = filtered
         .server
-        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .answer(&peer(), request(doc_id, &created, Want::List))
         .await;
     assert!(matches!(allowed, PieceReply::Bytes(_)), "got {allowed:?}");
 }
@@ -586,10 +591,7 @@ async fn an_inline_value_is_missing_and_bad_ranges_are_refused() {
     let peer = peer();
     let reply = h
         .server
-        .answer(
-            &peer,
-            request(&inline.doc_id, inline.audio_block, Want::List),
-        )
+        .answer(&peer, request(&inline.doc_id, &inline, Want::List))
         .await;
     assert_eq!(reply, PieceReply::Missing);
 
@@ -609,7 +611,7 @@ async fn an_inline_value_is_missing_and_bad_ranges_are_refused() {
             .server
             .answer(
                 &peer,
-                request(doc_id, created.audio_block, Want::Stored { start, end }),
+                request(doc_id, &created, Want::Stored { start, end }),
             )
             .await;
         assert_eq!(
@@ -630,7 +632,7 @@ fn each_message_survives_a_round_trip_and_garbage_is_refused() {
             end: 4096,
         },
     ] {
-        let request = PieceRequest::new("doc-1", "audio", block, want);
+        let request = PieceRequest::new("doc-1", block, block, want);
         let bytes = request.encode().unwrap();
         assert_eq!(PieceRequest::decode(&bytes).unwrap(), request);
         assert!(PieceRequest::decode(&[0xff; 8]).is_err());
@@ -679,10 +681,7 @@ async fn an_encrypted_value_is_served_as_its_stored_bytes_only() {
 
     let reply = h
         .server
-        .answer(
-            &peer,
-            field_request(doc_id, "audio", created.audio_block, Want::List),
-        )
+        .answer(&peer, request(doc_id, &created, Want::List))
         .await;
     let PieceReply::Bytes(list_bytes) = reply else {
         panic!("the reader is served the list, got {reply:?}");
@@ -697,12 +696,7 @@ async fn an_encrypted_value_is_served_as_its_stored_bytes_only() {
             .server
             .answer(
                 &peer,
-                field_request(
-                    doc_id,
-                    "audio",
-                    created.audio_block,
-                    Want::Stored { start, end },
-                ),
+                request(doc_id, &created, Want::Stored { start, end }),
             )
             .await;
         let PieceReply::Bytes(chunk) = reply else {
@@ -736,16 +730,13 @@ async fn a_peer_without_access_to_an_encrypted_value_gets_the_same_refusal() {
 
     let denied = h
         .server
-        .answer(
-            &peer(),
-            field_request(doc_id, "audio", created.audio_block, Want::List),
-        )
+        .answer(&peer(), request(doc_id, &created, Want::List))
         .await;
     assert_eq!(denied, refused_text(doc_id));
 }
 
 #[nuclei::test]
-async fn an_encrypted_value_without_its_field_key_is_missing() {
+async fn an_encrypted_value_is_served_by_a_node_that_cannot_open_it() {
     let h = harness(Some(OWNER), None).await;
     let created = create_as(&h.db, SDL, "audio", &encrypted_doc(), "talk", &bytes(LARGE)).await;
     let doc_id = created.doc_id.as_str();
@@ -764,16 +755,13 @@ async fn an_encrypted_value_without_its_field_key_is_missing() {
 
     let reply = h
         .server
-        .answer(
-            &peer(),
-            field_request(doc_id, "audio", created.audio_block, Want::List),
-        )
+        .answer(&peer(), request(doc_id, &created, Want::List))
         .await;
-    assert_eq!(reply, PieceReply::Missing);
+    assert!(matches!(reply, PieceReply::Bytes(_)), "got {reply:?}");
 }
 
 #[nuclei::test]
-async fn an_immutable_value_is_served_by_its_field_name() {
+async fn an_immutable_value_is_served_and_a_list_its_commit_never_named_is_not() {
     const IMMUTABLE_SDL: &str = "type Recording { title: String audio: Blob @immutable }";
     let h = harness_with(IMMUTABLE_SDL, Some(OWNER), None).await;
     let created = create_as(
@@ -791,19 +779,21 @@ async fn an_immutable_value_is_served_by_its_field_name() {
 
     let audio = h
         .server
-        .answer(
-            &peer,
-            field_request(doc_id, "audio", created.audio_block, Want::List),
-        )
+        .answer(&peer, request(doc_id, &created, Want::List))
         .await;
     assert!(matches!(audio, PieceReply::Bytes(_)), "got {audio:?}");
 
-    let title = h
+    let never = h
         .server
         .answer(
             &peer,
-            field_request(doc_id, "title", created.audio_block, Want::List),
+            PieceRequest::new(
+                doc_id,
+                created.audio_block,
+                ListRoot::of(b"never a list").to_cid(),
+                Want::List,
+            ),
         )
         .await;
-    assert_eq!(title, PieceReply::Missing);
+    assert_eq!(never, PieceReply::Missing);
 }
