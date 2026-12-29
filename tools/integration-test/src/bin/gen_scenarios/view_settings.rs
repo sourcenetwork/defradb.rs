@@ -74,7 +74,9 @@ fn translate_patch_paths(text: &str) -> String {
         out.push_str(&rest[..at]);
         out.push_str("/ViewStorage\"");
         rest = &rest[at + GO_PATH.len()..];
-        let Some(value) = rest.find("\"value\"") else {
+        // The value of this operation, which holds no object, and not of a later one.
+        let operation = &rest[..rest.find('}').unwrap_or(rest.len())];
+        let Some(value) = operation.find("\"value\"") else {
             continue;
         };
         let after_key = value + "\"value\"".len();
@@ -123,6 +125,18 @@ mod tests {
         assert_eq!(
             steps[0]["args"]["patch"],
             "[{\"op\": \"replace\", \"path\": \"/V/ViewStorage\",\n\t\"value\": \"OnDemand\"}]"
+        );
+    }
+
+    #[test]
+    fn a_removed_flag_leaves_the_next_operation_its_value() {
+        let mut steps = vec![json!({
+            "args": { "patch": "[{\"op\":\"remove\",\"path\":\"/A/IsMaterialized\"},{\"op\":\"replace\",\"path\":\"/B/IsMaterialized\",\"value\":false}]" },
+        })];
+        translate(&mut steps);
+        assert_eq!(
+            steps[0]["args"]["patch"],
+            "[{\"op\":\"remove\",\"path\":\"/A/ViewStorage\"},{\"op\":\"replace\",\"path\":\"/B/ViewStorage\",\"value\":\"OnDemand\"}]"
         );
     }
 
