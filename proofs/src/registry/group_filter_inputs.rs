@@ -10,7 +10,8 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "Grouped predicates independent of output projection",
         axis: Axis::Lean,
         anchor: PLAN,
-        model_ref: "GroupFilterInputs.predicate_preserved / reductions / missing_loses_match",
+        model_ref:
+            "GroupFilterInputs.covered / predicate_preserved / reductions / missing_loses_match",
         tiers: &[Tier::Behavioral],
         bound_by: CASE,
     },
@@ -19,7 +20,8 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_Projection",
         axis: Axis::Tla,
         anchor: PLAN,
-        model_ref: "MC_GroupFilterInputs_{Green,Red_Count,Red_Average,Red_Logical,Red_Leak}.cfg",
+        model_ref:
+            "MC_GroupFilterInputs_{Green,Red_Count,Red_Average,Red_Logical,Red_Right,Red_Leak}.cfg",
         tiers: &[Tier::Behavioral],
         bound_by: CASE,
     },

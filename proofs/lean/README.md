@@ -164,8 +164,9 @@ Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
-Group predicate inputs (`GroupFilterInputs`): `GroupFilterInputs.predicate_preserved`,
-`reductions` and `missing_loses_match` use no axioms.
+Group predicate inputs (`GroupFilterInputs`):
+
+- `GroupFilterInputs.covered`, `predicate_preserved`, `reductions`, `missing_loses_match`: `[propext, Quot.sound]`. The scan includes every predicate field and preserves the sequence of matching scores.
 
 Piece list (`PieceList`):
 
