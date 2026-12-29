@@ -92,6 +92,7 @@ pub(crate) async fn write_blocks(
     cut_roots: &[defra_core::ListRoot],
 ) -> query::error::Result<Updated> {
     let collection = target.collection;
+    register_piece_owners(stores.systemstore, cut_roots, target.doc_id).await?;
     if collection.schema().is_dagless {
         if context
             .encryption()
@@ -142,7 +143,6 @@ pub(crate) async fn write_blocks(
         ))
     })?;
     register_block_doc_id_mappings(stores.systemstore, &built.block_result, target.doc_id).await?;
-    register_piece_owners(stores.systemstore, cut_roots, target.doc_id).await?;
     crate::event::updates::record(
         stores.systemstore,
         collection.resolved_root_id(),
