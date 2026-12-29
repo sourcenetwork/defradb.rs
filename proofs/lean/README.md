@@ -141,11 +141,6 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
-Commit link and head counts (`CommitArrayCounts`):
-
-- `CommitArrayCounts.no_sibling`: *(no axioms)*
-- `array_blocks_summary`, `count_rows`: `[propext, Quot.sound]`
-
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):
@@ -224,6 +219,8 @@ Field instantiations:
 - `MixedField.mixed_three_converge`: `[propext, Classical.choice, Quot.sound]`
 - `MixedField.mixed_not_idempotent`: `[propext, Classical.choice, Quot.sound]`
 - `MixedField.mixed_lww_component_dup_safe`: `[propext, Classical.choice, Quot.sound]`
+- `CommitArrayCounts.no_sibling`: *(no axioms)*
+- `CommitArrayCounts.array_blocks_summary`, `CommitArrayCounts.count_rows`: `[propext, Quot.sound]`
 - `DocumentMaterialization.active_age_after_delete_keeps_deleted`: *(no axioms)*
 - `DocumentMaterialization.delete_active_age_converge`: *(no axioms)*
 - `DiskAnnCodes.get_returns_inserted`: `[propext, Quot.sound]`
