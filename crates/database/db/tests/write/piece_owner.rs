@@ -377,6 +377,7 @@ fn a_retried_create_leaves_one_owner_record() {
 }
 
 #[test]
+<<<<<<< HEAD
 fn the_same_bytes_written_to_a_document_without_its_pieces_are_a_real_write() {
     workers::block_on(async {
         let db = node(SDL).await;
@@ -464,10 +465,22 @@ fn the_same_bytes_written_in_a_transaction_to_a_document_without_its_pieces_are_
 
         let txn = db.new_txn(false).await.unwrap();
         let mutator = DbDocMutator::new(Arc::clone(&db), txn);
+=======
+fn a_document_without_history_owns_the_values_it_is_created_and_updated_with() {
+    workers::block_on(async {
+        let sdl = "type Recording @dagless { title: String audio: Blob }";
+        let db = node(sdl).await;
+        let doc_id = create_recording(&db, sdl, "talk", &bytes(LARGE)).await;
+        let created = audio_root(&db, &doc_id).await;
+        assert!(owns(&db, &created, &doc_id).await);
+
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+>>>>>>> feat/3922-encrypted-blob-pieces
         let mut doc = mutator
             .get_for_update("Recording", &doc_id)
             .await
             .unwrap()
+<<<<<<< HEAD
             .unwrap();
         doc.set("audio", NormalValue::Blob(BlobValue::inline(audio.clone())))
             .unwrap();
@@ -483,6 +496,25 @@ fn the_same_bytes_written_in_a_transaction_to_a_document_without_its_pieces_are_
 
         assert_eq!(written.fields_modified, 1);
         assert!(owns(&db, &audio_root(&db, &doc_id).await, &doc_id).await);
+=======
+            .expect("the document is stored");
+        doc.set(
+            "audio",
+            NormalValue::Blob(BlobValue::inline(bytes(LARGE + 1))),
+        )
+        .unwrap();
+        mutator
+            .update(
+                "Recording",
+                doc,
+                RapidHashSet::from_iter(["audio".to_owned()]),
+            )
+            .await
+            .unwrap();
+        let root = audio_root(&db, &doc_id).await;
+        assert_ne!(root, created);
+        assert!(owns(&db, &root, &doc_id).await);
+>>>>>>> feat/3922-encrypted-blob-pieces
     })
     .unwrap();
 }

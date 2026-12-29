@@ -6,6 +6,7 @@ pub mod blob_stream;
 pub mod blob_upload;
 pub mod blob_writer;
 pub(crate) mod create;
+pub(crate) mod dagless;
 pub mod doc;
 pub(crate) mod genesis_reader;
 pub(crate) mod prepare;

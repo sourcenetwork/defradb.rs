@@ -9,8 +9,9 @@
 //! absent with the record is public, absent without it waits for a
 //! registration ([`crate::DocumentRegistration`]).
 //!
-//! A record is never removed: a document that has no owner cannot be given
-//! one later.
+//! A document that has no owner cannot be given one later, so its record
+//! stays, except when a `@dagless` document is deleted: nothing of it remains,
+//! and the same content created again is another document.
 
 use datastore::{NamespaceView, WeakNamespaceView};
 
@@ -59,6 +60,17 @@ impl UnownedDocuments {
             .upgrade()
             .ok_or_else(|| Error::Storage("the transaction is no longer active".into()))?
             .set(&unowned_key(policy_id, resource_name, doc_id), &[1])
+            .await
+            .map_err(|error| Error::Storage(error.to_string()))
+    }
+
+    /// Remove, in this transaction, the record of a document it deletes with
+    /// everything the node held of it.
+    pub async fn forget(&self, policy_id: &str, resource_name: &str, doc_id: &str) -> Result<()> {
+        self.view
+            .upgrade()
+            .ok_or_else(|| Error::Storage("the transaction is no longer active".into()))?
+            .delete(&unowned_key(policy_id, resource_name, doc_id))
             .await
             .map_err(|error| Error::Storage(error.to_string()))
     }

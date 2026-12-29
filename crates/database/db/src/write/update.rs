@@ -92,6 +92,22 @@ pub(crate) async fn write_blocks(
     cut_roots: &[defra_core::ListRoot],
 ) -> query::error::Result<Updated> {
     let collection = target.collection;
+    register_piece_owners(stores.systemstore, cut_roots, target.doc_id).await?;
+    if collection.schema().is_dagless {
+        if context
+            .encryption()
+            .is_some_and(|config| config.is_enabled())
+        {
+            collection.schema().require_history("field encryption")?;
+        }
+        let written = crate::write::dagless::changed(target.doc_id, heads.max_priority() + 1)?;
+        collection.resolve_update_fields(doc, modified_fields);
+        return Ok(Updated {
+            cid: written.cid,
+            block: written.block,
+            collection_block: None,
+        });
+    }
     let built = build_document_blocks(
         stores.blockstore,
         stores.headstore,
@@ -127,7 +143,6 @@ pub(crate) async fn write_blocks(
         ))
     })?;
     register_block_doc_id_mappings(stores.systemstore, &built.block_result, target.doc_id).await?;
-    register_piece_owners(stores.systemstore, cut_roots, target.doc_id).await?;
     crate::event::updates::record(
         stores.systemstore,
         collection.resolved_root_id(),
