@@ -166,19 +166,26 @@ fn entry(pair: &KvPair) -> Result<(Vec<u8>, Vec<u8>)> {
     ))
 }
 
-/// Makes the generations of the view `view` keep a tree or not as `storage`
-/// says, when the active version's storage changes between the two stored
-/// variants: each generation the record names, serving or building, gets
-/// its tree built from its positions or its root key removed. Nothing is
-/// rebuilt and no query result changes.
+/// Makes the generations of the view `view` that hold output of its active
+/// definition `version_id` keep a tree or not as `storage` says: when that
+/// version's storage changes between the two stored variants, and when it is
+/// activated, as it may have changed while it was inactive. Each such
+/// generation the record names, serving or building, gets its tree built from
+/// its positions or its root key removed. Nothing is rebuilt and no query
+/// result changes.
 pub async fn change_storage(
     headstore: &NamespaceView,
     datastore: &NamespaceView,
     view: u32,
+    version_id: &str,
     storage: schema::ViewStorage,
 ) -> Result<()> {
     let record = crate::generation::read_record(headstore, view).await?;
-    for generation in [record.serving, record.building].into_iter().flatten() {
+    let own = [record.serving, record.building]
+        .into_iter()
+        .flatten()
+        .filter(|generation| generation.version_id == version_id);
+    for generation in own {
         let kept = persisted_root(headstore, view, generation.id).await? != PersistedRoot::None;
         match storage {
             schema::ViewStorage::Materialized if !kept => {

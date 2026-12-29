@@ -343,6 +343,12 @@ impl QueryRunner {
             Some(collection) => estimate_select(fetcher, collection, &filter_select).await?,
             None => None,
         };
+        let live_views = super::super::live_views::live_views(
+            fetcher,
+            &filter_select.collection_name,
+            &collections_map,
+        )
+        .await?;
         let fetcher_arc = FetcherWrapper::new(fetcher);
         let collections: Vec<CollectionVersion> =
             collections_map.values().map(|c| (**c).clone()).collect();
@@ -358,7 +364,8 @@ impl QueryRunner {
             .with_retry_inputs(self.retry_inputs.clone())
             .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_cutters(self.cutters.clone())
-            .with_index_estimates(index_estimates);
+            .with_index_estimates(index_estimates)
+            .with_live_views(live_views);
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
         }
