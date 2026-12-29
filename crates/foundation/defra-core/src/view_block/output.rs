@@ -12,7 +12,46 @@ use ipld_core::ipld::Ipld;
 use serde_json::{Map, Number, Value};
 
 use super::error::ViewBlockError;
+use crate::json_crdt::value_depth;
 use crate::Result;
+
+/// The most containers (objects and arrays) an output document may hold one
+/// inside the other, the document's own map included.
+///
+/// 126 is the deepest output every node can read back, whatever it holds.
+/// `serde_ipld_dagcbor` decodes with a budget of 256 steps (`cbor4ii`'s
+/// recursion limit, which it gives no way to raise) and spends:
+///
+/// - 2 steps on the view item's own map;
+/// - 2 steps on each container of the output, one to see what the value is
+///   and one to enter it: 252 for 126 of them;
+/// - 1 step on the value inside the innermost container.
+///
+/// That is 255 of 256; a 127th container makes it 257. Writing has no such
+/// limit, so without this one a node could store and send a view item that no
+/// node, backup or standard DAG-CBOR tool could decode.
+///
+/// The limit decides which blocks are valid, so every node must use the same
+/// one: a node that raised it would write blocks its peers refuse. The
+/// arithmetic is proved in `proofs/lean/ViewOutputDepth.lean`.
+pub const MAX_OUTPUT_DEPTH: usize = 126;
+
+/// Refuses an output document nested deeper than [`MAX_OUTPUT_DEPTH`]. It
+/// walks `output` without recursion, so any depth is safe to check.
+pub fn check_output_depth(output: &Value) -> Result<()> {
+    check_depth(value_depth(output))
+}
+
+fn check_depth(depth: usize) -> Result<()> {
+    if depth > MAX_OUTPUT_DEPTH {
+        return Err(ViewBlockError::OutputTooDeep {
+            depth,
+            limit: MAX_OUTPUT_DEPTH,
+        }
+        .into());
+    }
+    Ok(())
+}
 
 /// The output document a view item holds: a DAG-CBOR map.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -21,8 +60,10 @@ pub struct OutputDocument {
 }
 
 impl OutputDocument {
-    pub(crate) fn from_entries(entries: BTreeMap<String, Ipld>) -> Self {
-        Self { entries }
+    /// Takes a decoded map, unless it nests deeper than [`MAX_OUTPUT_DEPTH`].
+    pub(crate) fn from_entries(entries: BTreeMap<String, Ipld>) -> Result<Self> {
+        check_depth(1 + deepest(entries.values()))?;
+        Ok(Self { entries })
     }
 
     /// The map's entries.
@@ -30,8 +71,10 @@ impl OutputDocument {
         &self.entries
     }
 
-    /// Maps a JSON object, one to one. Anything but an object is refused.
+    /// Maps a JSON object, one to one. Anything but an object is refused, and
+    /// so is one nested deeper than [`MAX_OUTPUT_DEPTH`].
     pub fn from_json(json: &Value) -> Result<Self> {
+        check_output_depth(json)?;
         match json {
             Value::Object(object) => Ok(Self {
                 entries: object_to_map(object),
@@ -45,6 +88,22 @@ impl OutputDocument {
     pub fn to_json(&self) -> Result<Value> {
         map_to_object(&self.entries).map(Value::Object)
     }
+}
+
+/// The depth of the deepest of `values`. The decoder has bounded it already,
+/// so recursion is safe.
+fn deepest<'values, V>(values: V) -> usize
+where
+    V: Iterator<Item = &'values Ipld>,
+{
+    values
+        .map(|value| match value {
+            Ipld::List(items) => 1 + deepest(items.iter()),
+            Ipld::Map(entries) => 1 + deepest(entries.values()),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 fn object_to_map(object: &Map<String, Value>) -> BTreeMap<String, Ipld> {
