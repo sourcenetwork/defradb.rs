@@ -17,12 +17,7 @@ mod generation {
     mod truncate;
 }
 mod sync {
-    mod eligibility;
-    mod large_items;
-    mod pull;
-    mod push;
-    mod push_admission;
-    mod switch;
+    mod role_in_a_set;
     mod view_only;
 }
 mod settings {
