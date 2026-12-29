@@ -1273,6 +1273,8 @@ def acceptItem (b : Bytes) : Option ViewItem :=
   | none => none
 
 -- What the DAG-CBOR codec gives, first: reading back what was written, for a canonical value.
+-- The real decoder does so only for a value that is not nested too deep; `ViewOutputDepth`
+-- proves that every item whose output is within `MAX_OUTPUT_DEPTH` is one it reads back.
 variable (hser : ∀ v, Canonical v = true → deser (ser v) = some v)
 
 -- And second: it writes canonical bytes only. Whatever value with no map key twice it is
