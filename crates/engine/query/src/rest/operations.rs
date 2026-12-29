@@ -197,7 +197,7 @@ impl RestOperationsImpl {
             .map_err(|e| RestError::internal(e.to_string()))?;
         let fields: Vec<&str> = std::iter::once("_docID")
             .chain(coll.fields.iter().filter_map(|f| {
-                if f.name == "_docID" || !f.kind.is_scalar() {
+                if f.name == "_docID" || f.kind.is_relation() {
                     None
                 } else {
                     Some(f.name.as_str())
