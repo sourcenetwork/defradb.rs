@@ -8,4 +8,5 @@ mod ops;
 mod positions;
 mod pull;
 mod single_blocks;
+mod switch_ends;
 mod view_tree;

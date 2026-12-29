@@ -270,13 +270,15 @@ impl DbTransactionRegistry {
                 drop(systemstore);
 
                 if was_active {
-                    let collection_id = target.collection_id.clone();
+                    let deactivated = target.clone();
                     txn.on_commit(OnCommit::Ordered(Box::new(move || {
                         db.collections.rcu(|old| {
                             let mut cache = old.clone();
-                            cache.remove_id(&collection_id);
+                            cache.remove_id(&deactivated.collection_id);
                             cache
                         });
+                        db.view_switches
+                            .end_latest(&deactivated, ::views::AbandonReason::Deactivated);
                     })))?;
                     caches.invalidate();
                 }
