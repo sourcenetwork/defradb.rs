@@ -325,6 +325,18 @@ impl PieceStore {
         }
     }
 
+    /// Records that a stored `list` uses its pieces, for one stored without.
+    pub async fn record_list(&self, list: &PieceList) -> crate::Result<()> {
+        Ok(self.put_records(&use_records(list)).await?)
+    }
+
+    async fn put_records(&self, records: &[Vec<u8>]) -> PieceResult<()> {
+        for records in records.chunks(COMMIT_RECORDS) {
+            self.commit(PutRecords(records.to_vec())).await?;
+        }
+        Ok(())
+    }
+
     /// The put of `list`. A long list's records go ahead of it in commits of
     /// their own, after the hold on the list: a sweep of an older copy of the
     /// list would take them otherwise.
@@ -334,24 +346,12 @@ impl PieceStore {
         record: Option<(Vec<u8>, Vec<u8>)>,
     ) -> crate::Result<PutList> {
         let hold = self.hold_key(&list.root_cid());
-        let root = list.root_cid().to_string();
-        let mut seen = RapidHashSet::default();
-        let mut uses: Vec<Vec<u8>> = list
-            .entries()
-            .iter()
-            .filter(|entry| seen.insert(entry.hash()))
-            .map(|entry| {
-                let piece = entry.hash().to_cid().to_string();
-                held_key(PieceUseKey::in_list(&piece, &root))
-            })
-            .collect();
+        let mut uses = use_records(list);
         if uses.len() > COMMIT_RECORDS {
             if let Some(hold) = &hold {
                 self.commit(PutRecords(vec![hold.clone()])).await?;
             }
-            for records in uses.chunks(COMMIT_RECORDS) {
-                self.commit(PutRecords(records.to_vec())).await?;
-            }
+            self.put_records(&uses).await?;
             uses.clear();
         }
         Ok(PutList {
@@ -800,6 +800,20 @@ impl RetryAttemptFn for HoldList {
             Ok(Box::new(stored) as RetryAttemptValue)
         })
     }
+}
+
+/// The keys that record each piece of `list` as used by it.
+fn use_records(list: &PieceList) -> Vec<Vec<u8>> {
+    let root = list.root_cid().to_string();
+    let mut seen = RapidHashSet::default();
+    list.entries()
+        .iter()
+        .filter(|entry| seen.insert(entry.hash()))
+        .map(|entry| {
+            let piece = entry.hash().to_cid().to_string();
+            held_key(PieceUseKey::in_list(&piece, &root))
+        })
+        .collect()
 }
 
 /// One commit of empty records.

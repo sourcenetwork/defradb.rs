@@ -818,6 +818,8 @@ impl DB {
         // Before the backfills resume, so one a crash stopped under the other way of
         // keeping its index is rebuilt whole (`proofs/tla/DeferredIndexMode.tla`).
         self.migrate_index_format().await?;
+        // Before anything can ask for a sweep.
+        self.record_piece_uses().await?;
         self.resume_index_drops().await?;
         // Interrupted backfills resume once the database is up
         // (DB::start_resumed_index_backfills): an open that waited for them

@@ -21,6 +21,7 @@ mod blob_seek;
 mod blob_stream;
 mod blob_sweep;
 mod blob_upload;
+mod blob_uses;
 mod blob_writer;
 mod collision_code;
 mod conflict_reasons;
