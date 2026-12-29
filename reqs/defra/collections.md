@@ -99,9 +99,13 @@ Adding a field to a `@branchable` collection updates its definition and document
 # `go.collection_version.patch.add_field.crdt.valid`: Supported CRDT types
 
 - **Parents:** ["go.collection_version.patch.add_field.crdt"]
-- **Scenarios:** ["collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-default", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-none", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-typ-as-string-no-error", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtlww", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtp-counter-no-error", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtpn-counter-no-error"]
+- **Scenarios:** ["collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-default", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-none", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-typ-as-string-no-error", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtlww", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtp-counter-no-error", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtpn-counter-no-error", "collection_version_counter::a_counter_added_to_existing_documents_accumulates_from_zero"]
 
 An added field with no `Typ`, `Typ` 0 (none), LWW, `pcounter` or `pncounter` on a numeric kind is accepted and queryable; `Typ` may also be given as its string name (e.g. `"lww"`).
+
+On existing documents a newly added integer `pncounter` stays null until written.
+The first increment starts at zero; later increments add to that document’s total.
+Neither the patch nor these writes change the documents’ IDs.
 
 # `go.collection_version.patch.add_field.crdt.invalid`: Rejected CRDT types
 
