@@ -104,7 +104,7 @@ mantra-macros = "0.9"
 # The store the recovery tests put a gate over.
 storage = { path = "../../engine/storage" }
 # Certified state a test home proves its operator policy and device list with.
-vera-backend = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
+vera-backend = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
 commonware-glue = "=2026.12.0"
 commonware-runtime = "=2026.12.0"
 commonware-utils = "=2026.12.0"

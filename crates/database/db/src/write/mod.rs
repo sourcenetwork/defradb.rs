@@ -2,6 +2,7 @@
 pub mod autocommit;
 pub(crate) mod blob_cut;
 pub(crate) mod create;
+pub(crate) mod dagless;
 pub mod doc;
 pub(crate) mod genesis_reader;
 pub(crate) mod prepare;
