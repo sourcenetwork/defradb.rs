@@ -212,6 +212,15 @@ pub fn eval_op(actual: &JsonValue, op: FilterOp, expected: &JsonValue) -> Result
                 .ok_or_else(|| QueryError::invalid_filter("_has_key requires object field"))?;
             Ok(obj.contains_key(key))
         }
+        FilterOp::Count => {
+            let Some(items) = actual.as_array() else {
+                return Ok(false);
+            };
+            let comparisons = expected
+                .as_object()
+                .ok_or_else(|| QueryError::invalid_filter("_count requires object condition"))?;
+            eval_conditions_on_value(&JsonValue::from(items.len()), comparisons)
+        }
         FilterOp::Any => {
             // Return true if ANY element matches the nested condition
             // Null or non-array field → no match (matches Go DefraDB behavior for JSON fields)
@@ -282,7 +291,7 @@ pub fn eval_op(actual: &JsonValue, op: FilterOp, expected: &JsonValue) -> Result
     }
 }
 
-/// Evaluate a filter condition against a single JSON value (used by array element operators).
+/// Evaluate all comparisons on one array element or on the list's length.
 ///
 /// For example, when evaluating `{_gt: 70}` against `85`, this method checks if 85 > 70.
 pub fn eval_conditions_on_value(

@@ -227,6 +227,9 @@ impl FieldCondition {
                 }
 
                 let condition_value = match op {
+                    // A list index stores elements, not lengths. Leave `_count`
+                    // to the row filter even when `_any` supplies candidates.
+                    FilterOp::Count => continue,
                     FilterOp::In | FilterOp::Nin => {
                         if let Some(arr) = value.as_array() {
                             let members: Vec<_> =

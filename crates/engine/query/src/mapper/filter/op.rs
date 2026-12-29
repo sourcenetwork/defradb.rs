@@ -69,6 +69,9 @@ pub enum FilterOp {
     /// No array elements match condition (_none)
     #[serde(rename = "_none")]
     None,
+    /// Number of positions in a scalar list (_count)
+    #[serde(rename = "_count")]
+    Count,
 }
 
 impl FilterOp {
@@ -97,6 +100,7 @@ impl FilterOp {
             "_any" => Some(Self::Any),
             "_all" => Some(Self::All),
             "_none" => Some(Self::None),
+            "_count" => Some(Self::Count),
             _ => Option::None,
         }
     }
@@ -125,6 +129,7 @@ impl FilterOp {
             Self::Any => "_any",
             Self::All => "_all",
             Self::None => "_none",
+            Self::Count => "_count",
         }
     }
 
@@ -137,6 +142,24 @@ impl FilterOp {
     pub fn is_array_element_op(&self) -> bool {
         matches!(self, Self::Any | Self::All | Self::None)
     }
+}
+
+/// `_count` is a length operator on scalar lists, but remains a property
+/// name on JSON objects, including objects reached through an array.
+pub(super) fn has_nested_fields(
+    ops: &serde_json::Map<String, serde_json::Value>,
+    actual: &serde_json::Value,
+) -> bool {
+    ops.keys().any(|key| match FilterOp::parse(key) {
+        None => true,
+        Some(FilterOp::Count) => {
+            actual.is_object()
+                || actual.as_array().is_some_and(|items| {
+                    items.iter().any(|item| item.is_object() || item.is_array())
+                })
+        }
+        Some(_) => false,
+    })
 }
 
 /// A field condition with a bare scalar normalized to `{_eq: value}`.

@@ -83,17 +83,14 @@ impl Filter {
             // Track whether the field actually exists vs defaulting to null,
             // because Go treats missing JSON sub-fields differently from explicit nulls.
             let field_missing = !obj.contains_key(key);
-            let field_value = obj.get(key).cloned().unwrap_or(JsonValue::Null);
+            let field_value = obj.get(key).unwrap_or(&JsonValue::Null);
 
             let value = super::op::normalize_field_condition(value);
             let ops = value
                 .as_object()
                 .ok_or_else(|| QueryError::invalid_filter("field condition must be object"))?;
 
-            // Check if this is another level of nesting
-            let is_nested = ops.keys().any(|k| FilterOp::parse(k).is_none());
-
-            if is_nested {
+            if super::op::has_nested_fields(ops, field_value) {
                 // Another level of relation nesting
                 // Handle null, array (one-to-many), or object (one-to-one)
                 if field_value.is_null() {
@@ -142,7 +139,7 @@ impl Filter {
                             return Ok(false);
                         }
                     }
-                    if !eval_op(&field_value, op, expected)? {
+                    if !eval_op(field_value, op, expected)? {
                         return Ok(false);
                     }
                 }

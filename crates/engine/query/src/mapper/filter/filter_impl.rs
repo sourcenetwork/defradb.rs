@@ -343,12 +343,11 @@ impl Filter {
             let field_value = fields
                 .get(field_index)
                 .and_then(|v| v.as_ref())
-                .cloned()
-                .unwrap_or(JsonValue::Null);
+                .unwrap_or(&JsonValue::Null);
 
             // Handle null field conditions: {Name: null} is equivalent to {Name: {_eq: null}}
             if value.is_null() {
-                if !values_equal(&field_value, &JsonValue::Null) {
+                if !values_equal(field_value, &JsonValue::Null) {
                     return Ok(false);
                 }
                 continue;
@@ -371,10 +370,7 @@ impl Filter {
                 )));
             }
 
-            // Check if this is a relation filter (nested field conditions) or operator conditions
-            let is_relation_filter = ops.keys().any(|k| FilterOp::parse(k).is_none());
-
-            if is_relation_filter {
+            if super::op::has_nested_fields(ops, field_value) {
                 // This is a nested field filter like {Custom: {age: {_ge: null}}}
                 // or a relation filter like {author: {verified: {_eq: true}}}
                 // The field_value can be:
@@ -425,7 +421,7 @@ impl Filter {
                         QueryError::invalid_filter(format!("unknown operator: {}", op_str))
                     })?;
 
-                    if !eval_op(&field_value, op, expected)? {
+                    if !eval_op(field_value, op, expected)? {
                         return Ok(false);
                     }
                 }

@@ -240,6 +240,13 @@ For `DateTime!`, `Blob!` and `JSON!` fields a create with an explicit null fails
 
 `_any` returns docs with at least one matching element (`_any: {_eq: null}` matches `[null, "second"]`, `_any: {_gt: 70}` matches `[50, 80]`) for String, Int, Float and Boolean arrays; a null array does not match `_any: {_eq: null}`.
 
+# `defra.query.inline_array.filter.count`: Filter a scalar list by its length
+
+- **Parents:** ["go.query.inline_array.filter"]
+- **Scenarios:** ["query::inline_array::with_filter_count::count_compares_the_length_of_a_scalar_list", "query::inline_array::with_filter_count::indexed_count_includes_null_elements_but_not_null_lists"]
+
+As a Rust extension, `{tags: {_count: {_eq: 2}}}` matches a scalar list with two positions, including a null or repeated element. An empty list has length zero; a missing or null list never matches `_count`. All comparisons in the `IntOperatorBlock` must hold for that length. An `_any` in the same block still tests elements, not the length. An index on the list does not change the answer.
+
 # `go.query.inline_array.filter.none`: `_none` on inline arrays
 
 - **Parents:** ["go.query.inline_array.filter"]

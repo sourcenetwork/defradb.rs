@@ -881,6 +881,26 @@ fn test_any_with_multiple_conditions() {
 }
 
 #[test]
+fn scalar_list_count_preserves_object_properties() {
+    let mapping = make_extended_mapping();
+    let mut fields = make_extended_fields();
+    let filter = Filter::from_conditions(map([(
+        "metadata".to_string(),
+        json!({"_count": {"_eq": 7}}),
+    )]));
+    fields[5] = Some(json!({"_count": 7}));
+    assert!(filter.matches(&fields, &mapping).unwrap());
+    fields[5] = Some(json!([{"_count": 8}, {"_count": 7}]));
+    assert!(filter.matches(&fields, &mapping).unwrap());
+
+    let length = Filter::from_conditions(map([(
+        "metadata".to_string(),
+        json!({"_count": {"_eq": 2}}),
+    )]));
+    assert!(!length.matches(&fields, &mapping).unwrap());
+}
+
+#[test]
 fn test_filter_op_parse_array_ops() {
     assert_eq!(FilterOp::parse("_any"), Some(FilterOp::Any));
     assert_eq!(FilterOp::parse("_all"), Some(FilterOp::All));
