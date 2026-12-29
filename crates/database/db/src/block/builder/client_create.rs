@@ -1,4 +1,4 @@
-use super::{client_waves::ClientWaves, compute_document_blocks, DocRef};
+use super::{client_waves::ClientWaves, compute_document_blocks, DocRef, CLIENT_SIGNING};
 use defra_core::block::{Block, Signature};
 use defra_core::cid_encoding::cid_bytes;
 use defra_core::signing::{SigningConfig, SigningKeyType};
@@ -21,6 +21,8 @@ pub struct ClientCreateSignatures {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientCreateError {
+    #[error(transparent)]
+    NoHistory(#[from] schema::SchemaError),
     #[error("client signing requires a new unencrypted document without generated fields")]
     UnsupportedDocument,
     #[error("client signing currently requires a local Ed25519 key")]
@@ -98,6 +100,7 @@ impl ClientCreateSignatures {
         signer: &SigningConfig,
     ) -> Result<Self, ClientCreateError> {
         let schema = doc.collection();
+        schema.require_history(CLIENT_SIGNING)?;
         if doc.id().is_some()
             || doc.head().is_some()
             || doc.is_deleted()

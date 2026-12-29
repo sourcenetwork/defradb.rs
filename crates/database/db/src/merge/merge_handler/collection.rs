@@ -331,6 +331,30 @@ impl DbMergeHandler {
         Ok(judged)
     }
 
+    /// The refusal of a peer's collection block that names a `@dagless`
+    /// collection, which has no head set. Both IDs are checked: the head goes to
+    /// the carrier's collection when it names one, not to the block's.
+    async fn refuse_dagless_collection_block(
+        &self,
+        cid: &Cid,
+        payload: &defra_core::block::CollectionDeltaPayload,
+        metadata: &BlockMetadata<'_>,
+    ) -> std::result::Result<Option<MergeOutcome>, MergeError> {
+        let block_id = payload.collection_version_id.as_str();
+        for id in
+            std::iter::once(block_id).chain(metadata.collection_id.filter(|id| *id != block_id))
+        {
+            let Some(collection) = self.block_collection(id, None).await? else {
+                continue;
+            };
+            if let Err(error) = collection.schema().require_history("a merge") {
+                tracing::warn!(%cid, %error, "Refusing a peer's collection block");
+                return Ok(Some(MergeOutcome::rejected(error.to_string())));
+            }
+        }
+        Ok(None)
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn process_collection_delta_body(
         &self,
@@ -341,6 +365,12 @@ impl DbMergeHandler {
         depth: usize,
         is_root: bool,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        if let Some(refused) = self
+            .refuse_dagless_collection_block(cid, payload, metadata)
+            .await?
+        {
+            return Ok(refused);
+        }
         let JudgedLinks {
             blocks,
             bytes,
@@ -708,6 +738,12 @@ impl DbMergeHandler {
         depth: usize,
         is_root: bool,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        if let Some(refused) = self
+            .refuse_dagless_collection_block(cid, payload, metadata)
+            .await?
+        {
+            return Ok(refused);
+        }
         let JudgedLinks {
             blocks,
             bytes,
