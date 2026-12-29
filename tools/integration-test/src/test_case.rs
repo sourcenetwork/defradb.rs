@@ -430,8 +430,8 @@ impl State {
         match (node.process(), crashed) {
             (Some(process), true) => process.killed(),
             (Some(process), false) => process.kill(),
-            // Dropping a Go node's process kills it with SIGKILL.
-            (None, false) if node.is_go() => Ok(()),
+            // Dropping a `defradb start` process kills it with SIGKILL.
+            (None, false) if node.started().is_some() => Ok(()),
             _ => {
                 return Err(Failure::unsupported(format!(
                     "killing node {name}: it does not run in a process of its own (NewNode \

@@ -4,10 +4,11 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddDoc, BlobGet, ConnectPeers, Request, Restart,
-    UpdateDoc,
+    Actions, AddCollection, AddDACPolicy, AddDoc, BlobGet, ConnectPeers, Kill, NewNode, Request,
+    Restart, UpdateDoc,
 };
 use integration_test::m;
+use integration_test::nodes::ProcessBinary;
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -427,6 +428,57 @@ fn a_restarted_node_keeps_what_it_fetched_and_brings_the_rest() {
             ..get(None, whole(&value))
         }
         .into(),
+    ]);
+    over_http(actions);
+}
+
+/// A port nothing listens on, for a node that must come back on it.
+fn free_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .and_then(|socket| socket.local_addr())
+        .expect("a free port")
+        .port()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.fetch.retry")]
+fn a_peer_killed_and_back_at_once_still_serves_the_rest() {
+    let value = bytes_of(LARGE);
+    let port = free_port().to_string();
+    let mut actions = subscribed_peers(Some((4, 4, 4)), false);
+    for action in &mut actions {
+        if let Actions::NewNode(node) = action {
+            if node.common.node() == WRITER {
+                *node = NewNode {
+                    start_args: ["--no-p2p=false", "--pinc-bind-port", port.as_str()]
+                        .map(Into::into)
+                        .into(),
+                    process: Some(ProcessBinary::Rust),
+                    database_dir: Some(String::new()),
+                    // It keeps its identity here, so it comes back as the same peer.
+                    keyring: true,
+                    common: on(WRITER),
+                    ..Default::default()
+                };
+            }
+        }
+    }
+    actions.extend([
+        added_by_writer(&value),
+        reader_sees_hash(&value),
+        reader_gets("bytes=0-8191", partial(&value, 0, 8191)),
+        Kill {
+            common: on(WRITER),
+            ..Default::default()
+        }
+        .into(),
+        Restart {
+            common: on(WRITER),
+            ..Default::default()
+        }
+        .into(),
+        // The reader was never told that its link is dead.
+        reader_gets("bytes=8192-16383", partial(&value, 8192, 16383)),
     ]);
     over_http(actions);
 }

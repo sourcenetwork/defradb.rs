@@ -6,7 +6,7 @@ use testo::prelude::*;
 
 /// Kills a node's process with SIGKILL, keeping its data for a later
 /// `Restart`. The node must run in a process of its own (`NewNode
-/// { own_process }`).
+/// { own_process }` or `NewNode { process }`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Kill {
