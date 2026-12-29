@@ -56,14 +56,18 @@ pub trait ViewSetting: Copy + Eq + Default + 'static {
     }
 }
 
-/// How this node holds a view's output.
+/// How this node holds a view's output. For what changing it costs, see
+/// [`CollectionVersion::view_storage`](crate::CollectionVersion::view_storage).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ViewStorage {
-    /// Nothing stored: each query runs the view live.
+    /// Nothing is stored: each query runs the view live, and the view does not
+    /// sync with peers.
     OnDemand,
-    /// Items stored; the view-level tree built per pull.
+    /// The output is stored. The tree peers sync from is built in memory each
+    /// time a peer pulls the view, so writes do less work and pulls more.
     MaterializedPerPull,
-    /// Items stored; the view-level tree kept and edited.
+    /// The output is stored, and so is the tree peers sync from, which is
+    /// updated as the output is written.
     #[default]
     Materialized,
 }
