@@ -263,7 +263,7 @@ impl PlanNode for AverageNode {
                     }
                 };
                 if let Some(ref target) = self.child_target {
-                    for item in select_target_items(items, target) {
+                    for item in select_target_items(items, target)? {
                         add(item);
                     }
                 } else {
