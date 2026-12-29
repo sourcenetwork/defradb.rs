@@ -4,7 +4,7 @@ use ipld_core::ipld::Ipld;
 use serde_json::json;
 
 use super::{cid, view_block_error};
-use crate::view_block::{OutputDocument, ViewBlockError};
+use crate::view_block::{OutputDocument, ViewBlockError, MAX_OUTPUT_DEPTH};
 
 #[test]
 fn keeps_integers_and_floats_apart() {
@@ -46,10 +46,33 @@ fn refuses_to_map_back_what_json_cannot_carry() {
         (Ipld::Bytes(vec![1]), "a byte string"),
         (Ipld::Link(cid(1)), "a CID link"),
     ] {
-        let output = OutputDocument::from_entries(BTreeMap::from([("x".to_owned(), value)]));
+        let output = OutputDocument::from_entries(BTreeMap::from([("x".to_owned(), value)]))
+            .expect("within the depth limit");
         assert!(matches!(
             view_block_error(output.to_json().expect_err("refused")),
             ViewBlockError::OutputNotJson(w) if w == what
         ));
+    }
+}
+
+/// An object holding arrays one inside the other, `depth` containers in all.
+fn nested(depth: usize) -> serde_json::Value {
+    let arrays = (1..depth).fold(json!(null), |inner, _| {
+        serde_json::Value::Array(vec![inner])
+    });
+    json!({ "x": arrays })
+}
+
+#[test]
+fn takes_an_output_at_the_depth_limit_and_none_deeper() {
+    OutputDocument::from_json(&nested(MAX_OUTPUT_DEPTH)).expect("at the limit");
+    for depth in [MAX_OUTPUT_DEPTH + 1, 1_000] {
+        let error = view_block_error(
+            OutputDocument::from_json(&nested(depth)).expect_err("past the limit"),
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("view output nests {depth} levels; maximum is 126")
+        );
     }
 }

@@ -41,6 +41,9 @@ pub enum ViewBlockError {
     #[error("view output is not a JSON object")]
     OutputNotObject,
 
+    #[error("view output nests {depth} levels; maximum is {limit}")]
+    OutputTooDeep { depth: usize, limit: usize },
+
     #[error("view output holds {0}, which JSON cannot carry")]
     OutputNotJson(&'static str),
 

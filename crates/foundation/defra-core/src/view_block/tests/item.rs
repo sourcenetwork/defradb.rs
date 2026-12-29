@@ -6,7 +6,7 @@ use serde_json::json;
 use super::{cid, cid_v0, view_block_error};
 use crate::block_encode::{Sink, NEGATIVE};
 use crate::view_block::cbor;
-use crate::view_block::{GroupHeader, OutputDocument, ViewBlockError, ViewItem};
+use crate::view_block::{GroupHeader, OutputDocument, ViewBlockError, ViewItem, MAX_OUTPUT_DEPTH};
 
 fn item(output: serde_json::Value) -> ViewItem {
     ViewItem {
@@ -227,5 +227,45 @@ fn belongs_only_to_its_own_version() {
                 .expect_err("refused")
         ),
         ViewBlockError::ItemIndexOutOfRange { index: 1, count: 1 }
+    ));
+}
+
+/// An item's bytes whose output is `depth` maps one inside the other, the
+/// innermost holding a null, or nothing when `empty`.
+fn nested_maps(depth: usize, empty: bool) -> Vec<u8> {
+    with_output(|out| {
+        for _ in 1..depth {
+            cbor::map_head(out, 1);
+            cbor::text(out, "x");
+        }
+        cbor::map_head(out, usize::from(!empty));
+        if !empty {
+            cbor::text(out, "x");
+            out.put(&[0xf6]);
+        }
+    })
+}
+
+#[test]
+fn reads_back_an_output_at_the_depth_limit() {
+    for empty in [false, true] {
+        let bytes = nested_maps(MAX_OUTPUT_DEPTH, empty);
+        let item = ViewItem::accept(&bytes).expect("at the limit");
+        assert_eq!(item.encode().expect("encodes"), bytes);
+    }
+}
+
+/// One level past the limit the decoder's budget is spent, unless the
+/// innermost map is empty; then the limit itself refuses the item.
+#[test]
+fn refuses_an_output_past_the_depth_limit() {
+    let deeper = MAX_OUTPUT_DEPTH + 1;
+    assert!(matches!(
+        refused(&nested_maps(deeper, false)),
+        ViewBlockError::Decode(serde_ipld_dagcbor::DecodeError::DepthOverflow { .. })
+    ));
+    assert!(matches!(
+        refused(&nested_maps(deeper, true)),
+        ViewBlockError::OutputTooDeep { depth, limit: MAX_OUTPUT_DEPTH } if depth == deeper
     ));
 }
