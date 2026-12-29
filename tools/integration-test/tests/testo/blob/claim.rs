@@ -357,3 +357,60 @@ fn a_value_held_in_part_is_named_with_the_pieces_that_are_here() {
     ]);
     TestCase::from_actions(actions).execute();
 }
+
+/// The re-cut needs every piece of the source, and the reader holds only some.
+#[test]
+#[mantra_macros::req_test("defra.blob.write.claim")]
+fn a_value_stored_another_way_and_held_in_part_is_refused() {
+    let value = bytes_of(LARGE);
+    let reads = |request: &str, expected_data: Value| -> Actions {
+        Request {
+            request: request.into(),
+            expected_data,
+            common: Common {
+                compare: Some(true),
+                ..on(READER)
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut actions = subscribed_peers(Some((4, 4, 4)), false);
+    actions.extend([
+        AddCollection {
+            sdl: "type Clip { title: String audio: Blob @pieces(min: 8, avg: 8, max: 8) }"
+                .to_owned()
+                .into(),
+            common: on(READER),
+            ..Default::default()
+        }
+        .into(),
+        added_by_writer(&value),
+        reader_sees_hash(&value),
+        reads(
+            r#"query { Recording(filter: {title: {_eq: "talk"}}) { audio { bytes(offset: 0, length: 1024) } } }"#,
+            json!({ "Recording": [{ "audio": { "bytes": STANDARD.encode(&value[..1024]) } }] }),
+        ),
+        AddDoc {
+            expected_error: Some(format!(
+                "cannot claim a value stored differently whose pieces are not local. Hash: {}",
+                blob_hash(&value)
+            )),
+            common: on(READER),
+            ..names("Clip", &value)
+        }
+        .into(),
+        reads("query { Clip { title } }", json!({ "Clip": [] })),
+        reads(
+            r#"query { Recording(filter: {title: {_eq: "talk"}}) { audio { bytes } } }"#,
+            json!({ "Recording": [{ "audio": { "bytes": STANDARD.encode(&value) } }] }),
+        ),
+        AddDoc {
+            common: on(READER),
+            ..names("Clip", &value)
+        }
+        .into(),
+        reads_named("Clip", &value, on(READER)),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
