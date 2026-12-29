@@ -1,14 +1,15 @@
 //! A view whose output embeds another type, `books: [BookView]`, reaches a
 //! view-only peer whole: the peer that only received the view's definition
 //! holds the embedded type, embedded only and the field a list, so it serves
-//! the view and resolves its types as the producer does, also when the view
-//! reads its embedded output through a relation to a collection the peer does
-//! not hold.
+//! the view and resolves its types as the producer does. A view that reads its
+//! embedded output through a relation does not sync yet: the peer resolves its
+//! types all the same, and serves nothing of it.
 
 use integration_test::actions::{
-    AddCollection, AddDoc, AddView, ConnectPeers, NewNode, ReceiveView, Request,
+    AddCollection, AddDoc, AddView, ConnectPeers, NewNode, ReceiveView, Request, ViewBuildStatus,
+    WaitForViewBuild,
 };
-use integration_test::scenario::{captures, m, Common, Eventually};
+use integration_test::scenario::{captures, m, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -205,11 +206,15 @@ fn author_view_types(node: &str) -> [Request; 2] {
     ]
 }
 
+/// `AuthorView` is grouped by its root document, so it does not sync: db1's
+/// switch to it stays unfinished and its queries return nothing, while its
+/// types resolve as on db0.
 #[test]
 #[mantra_macros::req_test("defra.view.sync.view_only")]
 #[mantra_macros::req_test("defra.view.sync.view_only.role")]
 #[mantra_macros::req_test("defra.view.sync.view_only.embedded_types")]
 #[mantra_macros::req_test("defra.view.sync.view_only.list_fields")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
 fn a_view_only_peer_resolves_a_view_embedding_a_related_collection_it_lacks() {
     let [db0_author, db0_book] = author_view_types("db0");
     let [db1_author, db1_book] = author_view_types("db1");
@@ -265,20 +270,8 @@ fn a_view_only_peer_resolves_a_view_embedding_a_related_collection_it_lacks() {
             ReceiveView {
                 from: "db0".into(),
                 view: "AuthorView".into(),
-                common: on("db1"),
-                ..Default::default()
-            }
-            .into(),
-            Request {
-                request: "query { AuthorView { name books { name } } }".into(),
-                expected_data: json!({
-                    "AuthorView": [{"name": "John", "books": [{"name": "Gents"}]}]
-                }),
                 common: Common {
-                    eventually: Some(Eventually {
-                        timeout_millis: Some(SWITCH_MILLIS),
-                        ..Default::default()
-                    }),
+                    capture: captures([("cid", "/versionID")]),
                     ..on("db1")
                 },
                 ..Default::default()
@@ -286,6 +279,23 @@ fn a_view_only_peer_resolves_a_view_embedding_a_related_collection_it_lacks() {
             .into(),
             db1_author.into(),
             db1_book.into(),
+            // A first version's collection ID is its version ID.
+            WaitForViewBuild {
+                collection_id: Text::reference("cid"),
+                subject: Some(Text::reference("cid")),
+                status: ViewBuildStatus::InProgress,
+                pending: Some(0),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { AuthorView { name books { name } } }".into(),
+                expected_data: json!({"AuthorView": []}),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
             Request {
                 request: "query { Author { name } }".into(),
                 expected_error: Some("Cannot query field \"Author\" on type \"Query\"".into()),
