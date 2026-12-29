@@ -217,6 +217,50 @@ fn append_sample(millis: u16, value: i64) -> Request {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.downsample.refresh.commit_prefix")]
+fn a_reverse_bucket_history_is_refused_before_publication() {
+    let backfill = || AddView {
+        query: METRIC_QUERY.into(),
+        sdl: ROLLUP_SDL.into(),
+        expected_error: Some(
+            "downsample source 'Metric' moves back to an earlier window at commit height 2".into(),
+        ),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: METRIC_SDL.into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Metric".into(),
+                doc_map: Some(json!({
+                    "label":"cpu", "ts":"2020-01-01T00:00:01.250Z", "value":8
+                })),
+                ..Default::default()
+            }
+            .into(),
+            append_sample(250, 3).into(),
+            backfill().into(),
+            // A failed attempt must not leave a half-populated view or cursor.
+            backfill().into(),
+            Request {
+                request: "{ Metric { label value } }".into(),
+                expected_data: json!({"Metric":[{"label":"cpu","value":3}]}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(CLIENTS),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.downsample.sum.integer_window")]
 fn integer_window_sum_is_exact_after_an_out_of_range_prefix() {
     TestCase {

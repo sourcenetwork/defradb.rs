@@ -815,3 +815,10 @@ When the completed total is outside the signed 64-bit range, a `Float`
 target stores that total rounded to its floating-point precision. Creating
 an `Int` target over an existing such window fails with
 `downsample field '<view>.sum' can not store floating-point values`.
+
+# `defra.downsample.refresh.commit_prefix`: A refresh cannot skip an earlier commit
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::a_reverse_bucket_history_is_refused_before_publication"]
+
+If a later commit falls in an earlier window than its predecessor, the refresh refuses that series before publishing any of its pending windows, even if only one has closed. For example, a second reading that moves back by one window reports `downsample source 'Metric' moves back to an earlier window at commit height 2`. Backfilling the same history again reports the same error. Readings within one window may arrive in any order.
