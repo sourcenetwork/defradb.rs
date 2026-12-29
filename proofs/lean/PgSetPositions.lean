@@ -1,8 +1,9 @@
 -- The two SELECT lists can call the same value by different names. Read each
 -- source in its own order, then compare complete rows without their labels.
 -- Rust: crates/database/pg-compat/src/handler/query_set_ops.rs
--- bind_set_operation, translate_set_arm and apply_set_op. A cell here is a
--- typed equality key, not a model of the database's individual scalar codecs.
+-- bind_set_operation, common_type, translate_set_arm, row_key and apply_set_op.
+-- If the first list returns integer 2 and the other double 2.0, UNION must
+-- return just one double. Keeping the original type tags would return two.
 namespace PgSetPositions -- Keep these SQL names separate from other model families.
 
 -- A slot tells us where to look and what to print above the result.
@@ -41,6 +42,36 @@ variable [DecidableEq α]
 def unique : List (Row α) → List (Row α)
   | [] => [] -- No input gives no rows.
   | x :: xs => if x ∈ xs then unique xs else x :: unique xs -- One representative per key.
+
+-- Bind each numeric position before comparing rows. Model the type decision
+-- separately from rounding: the payload here is the already converted value.
+inductive Numeric where -- PostgreSQL numeric types supported in this path.
+  | int8 | float4 | float8 -- Integer, real and double precision.
+  deriving DecidableEq -- Different type tags distinguish otherwise equal keys.
+
+def common : Numeric → Numeric → Numeric -- The widest type of the pair.
+  | .float8, _ | _, .float8 => .float8 -- A double on either side wins.
+  | .float4, _ | _, .float4 => .float4 -- Otherwise a real wins over integer.
+  | .int8, .int8 => .int8 -- Two integers stay integers.
+
+def keyed (own peer : Numeric) (value : α) : Row (Numeric × α) :=
+  [some (common own peer, value)] -- One position, typed by the whole operation.
+
+-- Swapping the arms cannot change the key of an equal converted value.
+omit [DecidableEq α] in
+theorem common_key (a b : Numeric) (value : α) :
+    keyed a b value = keyed b a value := by -- Both use the same result field.
+  cases a <;> cases b <;> rfl -- Check every numeric pair, including equal types.
+
+-- The two copies collapse and the surviving key is double, not integer.
+theorem mixed_union :
+    unique [keyed .int8 .float8 2, keyed .float8 .int8 2] = [[some (Numeric.float8, 2)]] := by
+  simp [keyed, common, unique] -- Both representations of two give the same row.
+
+-- With arm-local tags the very same operation would see two different rows.
+theorem local_miss :
+    keyed .int8 .int8 2 ≠ keyed .float8 .float8 2 := by
+  decide -- The source types really do differ.
 
 -- Removing copies preserves exactly the values that occurred.
 @[simp] theorem unique_mem (x : Row α) (xs : List (Row α)) : x ∈ unique xs ↔ x ∈ xs := by

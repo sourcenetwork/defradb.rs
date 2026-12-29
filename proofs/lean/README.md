@@ -133,7 +133,8 @@ DAG fetch arbitration (`Arbitration`, 48 theorems):
 
 PostgreSQL set positions (`PgSetPositions`):
 
-- `PgSetPositions.header`: *(no axioms)*
+- `PgSetPositions.header`, `common_key`, `local_miss`: *(no axioms)*
+- `PgSetPositions.mixed_union`: `[propext]`
 - `PgSetPositions.position`, `width`, `unique_mem`, `no_copies`, `union_mem`, `intersect_mem`: `[propext]`
 - `PgSetPositions.except_mem`: `[propext, Quot.sound]`
 
