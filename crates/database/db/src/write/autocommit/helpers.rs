@@ -122,9 +122,13 @@ pub(crate) async fn write_local_create(
 /// The heads of the document an update writes, read once for both its value
 /// operands and its blocks.
 pub(crate) async fn load_update_heads(
+    collection: &Collection,
     datastore: &NamespaceView,
     doc_short_id: u64,
 ) -> query::error::Result<crate::block::builder::DocHeadsSnapshot> {
+    if collection.schema().is_dagless {
+        return crate::write::dagless::load_update_heads(collection, datastore, doc_short_id).await;
+    }
     crate::block::builder::DocHeadsSnapshot::load(
         &datastore.sibling(storage::namespace::Namespace::Headstore),
         doc_short_id,
@@ -191,13 +195,14 @@ pub(crate) async fn register_created_doc(
         ));
     }
 
-    crate::docid::map::set_doc_id_mapping(
-        systemstore,
-        collection.resolved_root_id(),
-        doc_short_id,
-        doc_id_str,
-    )
-    .await
+    let root_id = collection.resolved_root_id();
+    if collection.schema().is_dagless {
+        // No merge adds an alias, so the canonical pair is the whole mapping.
+        crate::docid::map::set_canonical_doc_id(systemstore, root_id, doc_short_id, doc_id_str)
+            .await
+    } else {
+        crate::docid::map::set_doc_id_mapping(systemstore, root_id, doc_short_id, doc_id_str).await
+    }
     .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
 
     // A document added without an identity on a node in Vera mode says so
@@ -206,10 +211,14 @@ pub(crate) async fn register_created_doc(
     // makes the statement for a document somebody creates would tell every
     // peer a document with an owner is public: it is never committed.
     if let (Some(provider), Some(policy)) = (acp, collection.schema().policy.as_ref()) {
-        if provider.vera_mode()
-            && defra_core::Block::from_dag_cbor(&block_result.block)
+        // A dagless document has no block to say so, and no peer to tell.
+        let no_owner = if collection.schema().is_dagless {
+            context.creator().is_none()
+        } else {
+            defra_core::Block::from_dag_cbor(&block_result.block)
                 .is_ok_and(|block| block.states_no_owner())
-        {
+        };
+        if provider.vera_mode() && no_owner {
             if let Some(creator) = context.creator() {
                 return Err(query::error::QueryError::execution(format!(
                     "the first block of document {doc_id_str} states it has no owner, but {creator} creates it"
@@ -321,10 +330,12 @@ pub(crate) async fn register_created_doc(
         }
     }
 
-    register_block_doc_id_mappings(systemstore, block_result, doc_id_str).await?;
-    crate::event::arrivals::record(systemstore, collection.resolved_root_id(), doc_id_str)
-        .await
-        .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+    if !collection.schema().is_dagless {
+        register_block_doc_id_mappings(systemstore, block_result, doc_id_str).await?;
+        crate::event::arrivals::record(systemstore, collection.resolved_root_id(), doc_id_str)
+            .await
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+    }
 
     DocID::from_string(doc_id_str)
         .map_err(|e| query::error::QueryError::execution(format!("invalid derived DocID: {}", e)))
@@ -666,6 +677,9 @@ impl AutoCommitMutator {
 /// object too: its registration, owed or held, stays, so the delete and
 /// every earlier change replicate to nodes that wait for the provider to
 /// hold the document.
+/// A `@dagless` document leaves no history to decide about: a provider that
+/// joins the transaction drops its object and grants, so the same content
+/// created again takes no earlier owner or reader.
 pub(crate) async fn archive_deleted_doc(
     provider: Option<&Arc<dyn acp::DocumentACP>>,
     systemstore: &NamespaceView,
@@ -677,6 +691,29 @@ pub(crate) async fn archive_deleted_doc(
     let (Some(provider), Some(policy)) = (provider, collection.schema().policy.as_ref()) else {
         return Ok(());
     };
+    if collection.schema().is_dagless {
+        let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
+        let doc_id = doc_id.to_string();
+        let unowned = acp::UnownedDocuments::new(&acpstore);
+        if unowned
+            .contains(&policy.id, &policy.resource_name, &doc_id)
+            .await
+            .map_err(query::error::QueryError::from_acp)?
+        {
+            return unowned
+                .forget(&policy.id, &policy.resource_name, &doc_id)
+                .await
+                .map_err(query::error::QueryError::from_acp);
+        }
+        crate::collection::acp::release_purged_doc_objects(
+            Some(provider),
+            acpstore,
+            collection.schema(),
+            [doc_id.as_str()],
+        )
+        .await
+        .map_err(query::error::QueryError::from_acp)?;
+    }
     // A foreign policy's registration stays on its home deployment.
     if !provider.stages_archive_on_delete() || provider.is_foreign_policy(&policy.id) {
         return Ok(());
