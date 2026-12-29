@@ -95,6 +95,11 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 `#print axioms` status checked with Lean 4.18:
 
+Document ID restrictions (`ScanDocIds`):
+
+- `ScanDocIds.empty_stops`: *(no axioms)*. An empty list stops before reading a stream or a buffer.
+- `exact_filter`, `singleton_visible`, `unrestricted`: `[propext, Classical.choice, Quot.sound]`. Deletion visibility and the ID list are independent restrictions.
+
 - `CliRootdir.same_destination`, `CliRootdir.external_unchanged`: *(no axioms)*. Relative and absolute spellings of the root agree, and an absolute child keeps its own destination.
 
 - `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
@@ -148,11 +153,6 @@ Collection cache (`CollectionCacheLayers`):
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
-
-Document ID restrictions (`ScanDocIds`):
-
-- `ScanDocIds.empty_stops`: *(no axioms)*. An empty list stops before reading a stream or a buffer.
-- `exact_filter`, `singleton_visible`, `unrestricted`: `[propext, Classical.choice, Quot.sound]`. Deletion visibility and the ID list are independent restrictions.
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
