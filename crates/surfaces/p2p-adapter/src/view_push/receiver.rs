@@ -5,12 +5,15 @@
 //! as never received (`defra.view.sync.messages_signed`): no answer, nothing
 //! taken. A taken version goes to the intake (`view_push/intake.rs`), which
 //! admits it, or stages it and starts its fetch, before the push is answered.
+//! A push is answered as taken only when the intake did one of the two: one
+//! it could not save is judged again, or not answered, which the sender takes
+//! for a transient failure (`proofs/tla/ViewPush.tla`'s `INV_TakenIsSaved`).
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use defra_pinc::{verify_signed, InboundStream, MessageSigner, StreamHandler};
-use p2p::message::{decode_signed, encode_signed, ViewPush, ViewPushReply};
+use p2p::message::{decode_signed, encode_signed, ViewPush, ViewPushReply, ViewRef};
 use p2p::sync::receive_gate::ArrivalRefusal;
 use p2p::transport::PeerId;
 use views::sync::{PushedBlocks, Verdict};
@@ -55,6 +58,11 @@ impl ViewPushReceiver {
             deferred,
             ..
         } = push;
+        let again = PushedBlocks {
+            header: header.clone(),
+            items: Vec::new(),
+            deferred: true,
+        };
         let pushed = PushedBlocks {
             header,
             items: items
@@ -63,32 +71,40 @@ impl ViewPushReceiver {
                 .collect(),
             deferred,
         };
-        let db = Arc::clone(&self.db);
-        let collection = view.collection.clone();
-        let pool = db.pool().cloned();
-        let arrival = workers::run_on(pool.as_ref(), Target::LeastLoaded, move || async move {
-            db.view_push_arrival(&collection, view.definition, pushed)
-                .await
-        })
-        .await??;
-        if let (Some(version), Some(short_id)) = (arrival.version, arrival.view) {
-            match self.intake.get() {
-                Some(intake) => {
-                    Box::pin(intake.take(
-                        peer,
-                        &view.collection,
-                        short_id,
-                        version,
-                        arrival.building,
-                    ))
-                    .await;
-                }
-                None => {
-                    tracing::debug!(%peer, collection = %view.collection, "a view push taken before the peer started was not admitted");
-                }
-            }
+        let arrival = self.judge(&view, pushed).await?;
+        let (Some(version), Some(short_id)) = (arrival.version, arrival.view) else {
+            return Ok(arrival.verdict);
+        };
+        let Some(intake) = self.intake.get() else {
+            return Err(P2PError::transport(
+                "the peer has not started taking view versions yet",
+            ));
+        };
+        let taken =
+            Box::pin(intake.take(peer, &view.collection, short_id, version, arrival.building))
+                .await?;
+        if taken {
+            return Ok(Verdict::Take);
         }
-        Ok(arrival.verdict)
+        match self.judge(&view, again).await?.verdict {
+            Verdict::Take => Err(P2PError::transport(
+                "the view's definitions changed while a pushed version was taken",
+            )),
+            refused => Ok(refused),
+        }
+    }
+
+    /// The gate's verdict on `pushed`, a version of `view`.
+    async fn judge(&self, view: &ViewRef, pushed: PushedBlocks) -> P2PResult<db::PushArrival> {
+        let db = Arc::clone(&self.db);
+        let (collection, definition) = (view.collection.clone(), view.definition);
+        let pool = db.pool().cloned();
+        Ok(
+            workers::run_on(pool.as_ref(), Target::LeastLoaded, move || async move {
+                db.view_push_arrival(&collection, definition, pushed).await
+            })
+            .await??,
+        )
     }
 }
 

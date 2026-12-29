@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use db::{AutoCommitMutator, CollectionSelector, DB};
+use db::{AutoCommitMutator, CollectionSelector, TakenVersion, DB};
 use document::Document;
 use query::mutator::DocMutator;
 use schema::CollectionVersion;
@@ -20,6 +20,12 @@ use super::pull::{fetch, served, Untouched, USERS};
 /// view's first build and refreshed, so its group's version follows the
 /// first one.
 async fn producer(name: &str) -> (Arc<DB>, CollectionVersion) {
+    let (db, view, _) = producer_of(name).await;
+    (db, view)
+}
+
+/// [`producer`] with the document it holds.
+async fn producer_of(name: &str) -> (Arc<DB>, CollectionVersion, Document) {
     let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS)
         .await
@@ -40,15 +46,8 @@ async fn producer(name: &str) -> (Arc<DB>, CollectionVersion) {
         .await
         .unwrap()
         .remove(0);
-    doc.set("name", name).unwrap();
-    mutator
-        .update("Users", doc, ["name".to_string()].into_iter().collect())
-        .await
-        .unwrap();
-    db.refresh_views(CollectionSelector::default())
-        .await
-        .unwrap();
-    (db, view)
+    rename(&db, &mut doc, name).await;
+    (db, view, doc)
 }
 
 /// A view-only peer whose switch completed: the generation it filled is
@@ -147,15 +146,18 @@ fn a_staged_version_is_not_served_until_every_item_is_local() {
             peer: "pusher".into(),
             header: version.header_bytes.clone(),
         };
-        assert!(peer
-            .stage_view_version(
+        assert_eq!(
+            peer.stage_view_version(
                 view.root_id,
                 version.header_cid,
                 version.header.clone(),
-                marker.clone()
+                marker.clone(),
+                Vec::new(),
             )
             .await
-            .unwrap());
+            .unwrap(),
+            TakenVersion::Staged
+        );
         let staged = peer
             .view_staged(view.root_id, version.header_cid)
             .await
@@ -210,18 +212,124 @@ fn a_staged_version_is_not_served_until_every_item_is_local() {
             peer.view_staged_markers().await.unwrap().is_empty(),
             "admission deletes the marker and its items"
         );
-        assert!(
-            !peer
-                .stage_view_version(
-                    view.root_id,
-                    version.header_cid,
-                    version.header.clone(),
-                    marker
-                )
-                .await
-                .unwrap(),
+        assert_eq!(
+            peer.stage_view_version(
+                view.root_id,
+                version.header_cid,
+                version.header.clone(),
+                marker,
+                Vec::new(),
+            )
+            .await
+            .unwrap(),
+            TakenVersion::Held,
             "a version held already is not staged again"
         );
+    })
+    .unwrap();
+}
+
+fn marker_of(view: &CollectionVersion, version: &ReceivedVersion) -> StagedMarker {
+    StagedMarker {
+        collection: view.collection_id.clone(),
+        peer: "pusher".into(),
+        header: version.header_bytes.clone(),
+    }
+}
+
+async fn take(peer: &Arc<DB>, view: &CollectionVersion, version: &ReceivedVersion) -> TakenVersion {
+    peer.take_pushed_version(view.root_id, version.clone(), marker_of(view, version))
+        .await
+        .unwrap()
+}
+
+/// `db` renames its user `doc` to `name` and refreshes, writing the group's
+/// next version.
+async fn rename(db: &Arc<DB>, doc: &mut Document, name: &str) {
+    doc.set("name", name).unwrap();
+    *doc = AutoCommitMutator::new(Arc::clone(db))
+        .update(
+            "Users",
+            doc.clone(),
+            ["name".to_string()].into_iter().collect(),
+        )
+        .await
+        .unwrap()
+        .document;
+    db.refresh_views(CollectionSelector::default())
+        .await
+        .unwrap();
+}
+
+/// A version pushed whole is admitted at once when the version it follows is
+/// held; when one between them is missing it is staged with every item, not
+/// served, and nothing needs fetching for it but that history.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.push.large_version")]
+#[mantra_macros::req_test("defra.view.sync.admission.ancestry_fetch")]
+fn a_whole_push_is_staged_only_when_its_history_is_missing() {
+    workers::block_on(async {
+        let (producer, view, mut doc) = producer_of("Jon").await;
+        let first = pushed(&producer, &view).await;
+        rename(&producer, &mut doc, "Jonny").await;
+        let second = pushed(&producer, &view).await;
+        rename(&producer, &mut doc, "Jonathan").await;
+        let third = pushed(&producer, &view).await;
+
+        let (follows, _) = view_only_peer().await;
+        assert_eq!(take(&follows, &view, &first).await, TakenVersion::Held);
+        assert_eq!(take(&follows, &view, &second).await, TakenVersion::Held);
+        assert_eq!(take(&follows, &view, &third).await, TakenVersion::Held);
+        assert_eq!(served(&follows, &view).await, ["Jonathan"]);
+        assert!(follows.view_staged_markers().await.unwrap().is_empty());
+
+        let (lags, _) = view_only_peer().await;
+        assert_eq!(take(&lags, &view, &first).await, TakenVersion::Held);
+        assert_eq!(take(&lags, &view, &third).await, TakenVersion::Staged);
+        assert_eq!(served(&lags, &view).await, ["Jon"]);
+        let staged = lags
+            .view_staged(view.root_id, third.header_cid)
+            .await
+            .unwrap()
+            .expect("the version is staged");
+        assert_eq!(staged.whole().as_ref(), Some(&third));
+
+        let history = vec![(second.header_cid, second.header_bytes.clone())];
+        assert_eq!(
+            lags.admit_view_staged(view.root_id, third.clone(), history)
+                .await
+                .unwrap(),
+            Admitted::New
+        );
+        assert_eq!(served(&lags, &view).await, ["Jonathan"]);
+        assert!(lags.view_staged_markers().await.unwrap().is_empty());
+    })
+    .unwrap();
+}
+
+/// A push judged before the source gained a policy, and taken after it, is
+/// neither admitted nor staged, and is not reported as taken.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.push.refusal")]
+fn a_version_a_policy_refuses_meanwhile_is_not_reported_as_taken() {
+    workers::block_on(async {
+        let (producer, view, mut doc) = producer_of("Jon").await;
+        let first = pushed(&producer, &view).await;
+        rename(&producer, &mut doc, "Jonny").await;
+        rename(&producer, &mut doc, "Jonathan").await;
+        let third = pushed(&producer, &view).await;
+
+        let (peer, _) = view_only_peer().await;
+        assert_eq!(take(&peer, &view, &first).await, TakenVersion::Held);
+        replace_users(
+            &peer,
+            r#"type Users @policy(id: "policy", resource: "users") { name: String }"#,
+        )
+        .await;
+        for version in [&first, &third] {
+            assert_eq!(take(&peer, &view, version).await, TakenVersion::NotTaken);
+        }
+        assert!(peer.view_staged_markers().await.unwrap().is_empty());
     })
     .unwrap();
 }
@@ -255,6 +363,7 @@ fn a_staged_version_refused_by_a_policy_is_kept_until_it_is_taken() {
             version.header_cid,
             version.header.clone(),
             marker,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -293,6 +402,7 @@ fn a_dropped_staged_version_leaves_nothing_and_records_no_more_items() {
             version.header_cid,
             version.header.clone(),
             marker,
+            Vec::new(),
         )
         .await
         .unwrap();
