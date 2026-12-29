@@ -13,10 +13,10 @@ pub(super) const PROPERTIES: &[Property] = &[Property {
     family: "Piece sweep",
     name: "KeptVersionsRead / KeptPiecesCounted / AllIsRemoved — a kept version never loses its list or a piece, its pieces stay counted as used, and once no version is kept and every writer has ended all of it is removed",
     axis: Tla,
-    anchor: "crates/database/db/src/write/piece_sweep.rs DB::sweep_list, DB::sweep_piece, DB::list_is_used, DB::is_held, DB::stale; crates/engine/storage/src/stores/piece_store.rs PieceStore::write_cut, PieceStore::list_put, PieceStore::hold_list; crates/engine/storage/src/stores/piece_holds.rs PieceWriters::runs",
-    model_ref: "MC_PieceSweep_{Green,Red_HoldLate,Red_CountBeforeHold,Red_BlindDelete,Red_AliveFirst,Red_DeadHoldsCount}.cfg",
+    anchor: "crates/database/db/src/write/piece_sweep.rs DB::sweep_list, DB::sweep_piece, DB::list_is_used, DB::document_holds, DB::is_held, DB::stale; crates/engine/storage/src/stores/piece_store.rs PieceStore::write_cut, PieceStore::list_put, PieceStore::hold_list; crates/engine/storage/src/stores/piece_holds.rs PieceWriters::runs",
+    model_ref: "MC_PieceSweep_{Green,Red_HoldLate,Red_CountBeforeHold,Red_BlindDelete,Red_AliveFirst,Red_DeadHoldsCount,Red_CommitsOnly}.cfg",
     tiers: &[Boundary],
-    bound_by: "crates/database/db/tests/write/blob_sweep.rs a_dropped_value_goes_whole_and_only_once, a_replaced_value_goes_once_its_version_is_pruned, sweeps_beside_writers_of_the_same_value_lose_nothing; crates/database/db/tests/write/blob_hold.rs a_create_holds_its_pieces_until_its_transaction_commits",
+    bound_by: "crates/database/db/tests/write/blob_sweep.rs a_dropped_value_goes_whole_and_only_once, a_replaced_value_goes_once_its_version_is_pruned, sweeps_beside_writers_of_the_same_value_lose_nothing, a_document_without_history_keeps_the_value_it_holds_and_no_other; crates/database/db/tests/write/blob_hold.rs a_create_holds_its_pieces_until_its_transaction_commits",
 }, Property {
     // A database written before the records existed: its open writes them, and
     // only then can a sweep run. A version nobody can read keeps its values.
@@ -26,5 +26,5 @@ pub(super) const PROPERTIES: &[Property] = &[Property {
     anchor: "crates/database/db/src/definition/migration/piece_uses.rs DB::record_piece_uses, DB::record_uses_of, DB::record_naming_blocks, may_name; crates/engine/storage/src/stores/piece_store.rs PieceStore::record_list",
     model_ref: "MC_PieceUseUpgrade_{Green,Red_MarkFirst,Red_SkipUnreadable,Red_SweepEarly}.cfg",
     tiers: &[Boundary],
-    bound_by: "crates/database/db/tests/write/piece_uses.rs values_stored_without_records_stay_until_their_versions_go, an_encrypted_value_stored_without_records_stays",
+    bound_by: "crates/database/db/tests/write/blob_uses.rs values_stored_without_records_stay_until_their_versions_go, an_encrypted_value_stored_without_records_stays",
 }];

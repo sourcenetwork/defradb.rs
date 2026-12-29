@@ -312,11 +312,21 @@ impl Collection {
 
         self.release_series(datastore, &doc).await?;
 
-        // Set deletion marker (logical delete, keep document data)
-        datastore
-            .set(&deleted_key, &[DELETED_MARKER])
-            .await
-            .map_err(Error::from)?;
+        if self.def.is_dagless {
+            // No peer can merge into this document again, so nothing needs a
+            // marker: the value and the identity go with it. A writer that
+            // resolved the DocID read its mapping validated, and conflicts.
+            datastore.delete(&key).await.map_err(Error::from)?;
+            self.delete_version(datastore, doc_short_id).await?;
+            let systemstore = datastore.sibling(storage::namespace::Namespace::Systemstore);
+            crate::docid::map::delete_doc_id_mappings(&systemstore, doc_short_id).await?;
+        } else {
+            // Set deletion marker (logical delete, keep document data)
+            datastore
+                .set(&deleted_key, &[DELETED_MARKER])
+                .await
+                .map_err(Error::from)?;
+        }
 
         // Update indexes (remove from indexes since doc is now "deleted")
         index_manager
@@ -338,14 +348,23 @@ impl Collection {
         datastore: &NamespaceView,
         doc_short_id: u64,
     ) -> Result<()> {
+        if self.def.is_dagless {
+            // What a dagless writer reads to tell a deleted document.
+            self.delete_version(datastore, doc_short_id).await?;
+        }
         datastore
             .set(&self.deleted_key(doc_short_id), &[DELETED_MARKER])
             .await
             .map_err(Error::from)
     }
 
-    /// Check if a document is marked as deleted.
+    /// Check if a document is deleted, in a read the commit validates.
     pub async fn is_deleted(&self, datastore: &NamespaceView, doc_short_id: u64) -> Result<bool> {
+        if self.def.is_dagless {
+            // A dagless delete leaves no marker: it removes the version.
+            let version_key = self.version_key(doc_short_id);
+            return Ok(!datastore.has(&version_key).await.map_err(Error::from)?);
+        }
         let deleted_key = self.deleted_key(doc_short_id);
         datastore.has(&deleted_key).await.map_err(Error::from)
     }

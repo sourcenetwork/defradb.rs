@@ -3,7 +3,7 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use integration_test::actions::{
-    Actions, AddDoc, BlobGet, BlobUpload, PieceGc, PruneHistory, UpdateDoc, UploadStep,
+    Actions, AddDoc, BlobGet, BlobUpload, DeleteDoc, PieceGc, PruneHistory, UpdateDoc, UploadStep,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -17,9 +17,13 @@ const SIZE: usize = 128 * 1024;
 const SDL: &str = "type Recording @retention(maxDepth: 1) { title: String audio: Blob @pieces(min: 4, avg: 4, max: 4) }";
 
 fn over_http(actions: Vec<Actions>) {
+    over_http_with(SDL.into(), actions);
+}
+
+fn over_http_with(sdl: String, actions: Vec<Actions>) {
     TestCase {
         client_types: HTTP,
-        ..TestCase::from_actions([vec![add(SDL.into())], actions].concat())
+        ..TestCase::from_actions([vec![add(sdl)], actions].concat())
     }
     .execute();
 }
@@ -185,4 +189,28 @@ fn a_value_two_documents_share_stays_while_one_names_it() {
         sweep(0),
         still_reads("second", &shared),
     ]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.gc.dagless")]
+fn a_document_without_history_keeps_only_the_value_it_holds() {
+    let (first, second) = (bytes_of(SIZE), other());
+    over_http_with(
+        SDL.replace("@retention(maxDepth: 1)", "@dagless"),
+        vec![
+            adds("talk", inline(&first)),
+            sweep(0),
+            still_reads("talk", &first),
+            replaces("talk", &second),
+            sweep(33),
+            still_reads("talk", &second),
+            DeleteDoc {
+                collection: "Recording".into(),
+                doc_id: Text::reference("talk"),
+                ..Default::default()
+            }
+            .into(),
+            sweep(33),
+        ],
+    );
 }
