@@ -665,8 +665,9 @@ impl QueryRunner {
         };
 
         let top_k_start = Instant::now();
-        let scores =
-            Self::compute_scoped_fulltext_scores(items, ranked_fts, profile, Some(keep_count));
+        // A child outside every field's top k can still win on the sum.
+        let field_limit = (ranked_fts.target_fields.len() == 1).then_some(keep_count);
+        let scores = Self::compute_scoped_fulltext_scores(items, ranked_fts, profile, field_limit);
         Self::retain_relation_top_k_by_score(items, order_field.as_str(), &scores, keep_count);
 
         for fts in scoped_fulltext {
