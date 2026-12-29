@@ -23,7 +23,11 @@ In a single-table `SELECT`, `UPDATE` or `DELETE`, or a `SELECT` with a join, a `
 
 In `WHERE`, `VALUES` and `SET`, `CAST` and `::` must not silently discard a conversion. For example, `CAST(1.9 AS INTEGER)` would round to 2, even for a floating-point column. The bridge does not implement that rounding and refuses the statement with SQLSTATE `42601` and `unsupported SQL: unsupported literal cast` before executing it. No row of a rejected batch is written. An uncast `1.9` still matches `1.9`, and `CAST(2 AS INTEGER)` matches `2.0`.
 
-A single cast can preserve an integer within its `smallint`, `integer` or `bigint` range, quoted text as unbounded text, a Boolean as Boolean, or `NULL` as a supported scalar. An outer sign cannot make an out-of-range cast valid. Quoted integers require an integer destination. Other conversions, including chained casts, are unsupported.
+A single cast can preserve an integer within its `smallint`, `integer` or `bigint` range, quoted text, a Boolean as Boolean, or `NULL` as a supported scalar. An outer sign cannot make an out-of-range cast valid. Quoted integers require an integer destination. Other conversions, including chained casts, are unsupported.
+
+A `DOUBLE PRECISION` column accepts `2::float8`, `CAST(2 AS DOUBLE PRECISION)` and a decimal already read as a double. An integer must fit the double significand exactly: `9007199254740993` would round, but `9007199254740994` fits. Overflow and nonzero values that underflow to zero are refused. `VARCHAR(n)` and `CHARACTER VARYING(n)` accept text that fits without truncation. Widths from 1 through 10485760 count characters, not bytes: `'é水'::varchar(2)` fits and `'é水'::varchar(1)` fails. The same error and no-partial-write rule apply.
+
+A prepared JOIN with `WHERE l.label = ($1)::varchar(1)` describes the selected column before a value is supplied. Binding `x` matches that label; binding `whole` fails with the unsupported literal cast error rather than using the original or truncated value.
 
 # `defra.pg_compat.signed_literals`: Unary signs on SQL literals
 
