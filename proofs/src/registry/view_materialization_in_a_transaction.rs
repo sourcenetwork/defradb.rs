@@ -79,7 +79,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View materialization in a transaction",
         name: "INV_LandedIsKept / INV_UnlandedSettles / LIVE_OutcomeSettles: a transient failed outcome read neither fails landed work nor abandons unlanded work",
         axis: Tla,
-        anchor: "crates/database/db/src/database/action/view_outcome.rs DB::reconcile_view_actions; crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections; crates/database/db/src/view/ops.rs DB::refresh_views_as",
+        anchor: "crates/database/db/src/database/action/view_outcome.rs DB::reconcile_view_actions; crates/database/db/src/view/builds.rs DB::run_view_builds",
         model_ref: "MC_ViewActionOutcome_{Green_ReadError,Green_ReadOk,Red_AssumeFailure,Red_AbandonPending,Red_RecreateCompleted,Red_StaleDecision,Red_NoCompletion,Red_NoReconciledCompletion,Red_ForgetOwed}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/access/external_view_outcome.rs a_landed_add_view_is_not_failed_when_its_action_read_fails, an_unlanded_add_view_settles_when_its_action_read_fails, a_landed_refresh_is_not_failed_when_its_action_read_fails, an_unlanded_refresh_settles_when_its_action_read_fails; crates/database/db/tests/access/view_checkpoint_failure.rs a_failed_initial_refresh_checkpoint_settles_the_action, a_failed_registration_plan_cancellation_settles_the_action",
