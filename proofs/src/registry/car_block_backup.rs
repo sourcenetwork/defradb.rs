@@ -274,6 +274,6 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/backup/car_import/awaited.rs write; crates/database/db/src/backup/car_import/restore.rs Restore::created, Restore::flush, Restore::end, Restore::stopped; crates/database/db/src/backup/car_import/restore/batch.rs Restore::stage_created",
         model_ref: "MC_BackupRestorePrivateRuns_{Green,Red_DecideOutside}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs a_stalled_run_records_nothing_on_what_a_finished_run_merged",
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs a_stalled_run_records_nothing_on_what_a_finished_run_merged, a_stopped_import_keeps_closed_what_a_branchable_purge_removed",
     },
 ];

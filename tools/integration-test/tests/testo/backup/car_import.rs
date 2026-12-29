@@ -3025,6 +3025,83 @@ fn an_import_restores_the_owner_of_a_document_purged_from_a_branchable_collectio
     ]);
 }
 
+/// A document purged from a `@branchable` collection keeps its blocks merged
+/// with no owner, so the import that creates it again records that it
+/// awaits its owner: the write that records it reads it as not held, since
+/// no document of the node owns its genesis. The collection's owner, who
+/// reads none of the documents another identity owns, reads none of them
+/// after an upload stopped before the relationships either: with no record
+/// the collection's policy would judge them, unregistered, and let it read
+/// them. The whole file then gives their owner them back.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_stopped_import_keeps_closed_what_a_branchable_purge_removed() {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut actions: Vec<Actions> = vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @branchable @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for name in ["Ada", "Grace"] {
+        let mut added = as_seed("db0", 3);
+        added.capture = captures([(name, "/docID")]);
+        actions.push(
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": name })),
+                common: added,
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
+        users_read_by("db0", 1, json!([])).into(),
+        export("db0", ""),
+        DamageBackup {
+            frame_each_section: true,
+            ..Default::default()
+        }
+        .into(),
+        PurgeDocs {
+            collection: "Users".into(),
+            doc_ids: vec![Text::reference("Ada"), Text::reference("Grace")],
+            expected_count: Some(2),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_by("db0", 1, json!([])).into(),
+        users_read_by("db0", 2, json!([])).into(),
+        import("db0", ""),
+        users_read_by("db0", 1, json!([])).into(),
+        users_read_by("db0", 3, json!([{ "name": "Ada" }, { "name": "Grace" }])).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
 /// A full-text index comes back on an empty node and scores as it did.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.faithful")]
