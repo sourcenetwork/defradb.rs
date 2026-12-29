@@ -14,7 +14,7 @@ use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey};
 use views::eligibility::SyncRefusal;
 use views::generation::{running_switch, switch_abandoned, GenerationRecord};
-use views::switch_wait::SwitchMark;
+use views::switch_wait::SwitchWait;
 use views::sync::PullTarget;
 
 use super::pull::LocalTree;
@@ -354,36 +354,22 @@ impl DB {
         }
     }
 
-    /// What the switches of the views `ids` look like before a refresh
-    /// starts or joins any, so [`Self::wait_view_switches`] waits only on
-    /// the switches the refresh met.
-    pub(crate) fn mark_view_switches(&self, ids: &[String]) -> Vec<SwitchMark> {
-        ids.iter().map(|id| self.view_switches.mark(id)).collect()
-    }
-
-    /// Waits for the switches the views `ids` run, if any, to end: a
+    /// Waits for `switches`, which a refresh started or joined, to end: a
     /// refresh on a view-only peer returns once its full pull completes
-    /// (`defra.view.sync.view_only.refresh`). `marks` are the views' switches
-    /// before the refresh: one that had ended then is not waited on, and one
-    /// that ended since returns its outcome at once. Nothing completes a
-    /// switch once the database closes, so that ends the wait too
+    /// (`defra.view.sync.view_only.refresh`), and fails once another
+    /// definition's activation replaced it. Nothing completes a switch once
+    /// the database closes, so that ends the wait too
     /// (`proofs/tla/ViewSwitchWait.tla`).
-    pub(crate) async fn wait_view_switches(
-        &self,
-        ids: &[String],
-        marks: &[SwitchMark],
-    ) -> Result<()> {
+    pub(crate) async fn wait_view_switches(&self, switches: &[Arc<SwitchWait>]) -> Result<()> {
         self.settle_view_switches().await;
-        for (id, mark) in ids.iter().zip(marks) {
-            if let Some(wait) = self.view_switches.waited_on(id, *mark) {
-                let ended = std::pin::pin!(wait.outcome());
-                let closing = std::pin::pin!(self.closing());
-                match futures::future::select(ended, closing).await {
-                    futures::future::Either::Left((outcome, _)) => {
-                        outcome.map_err(|error| Error::Other(error.to_string()))?;
-                    }
-                    futures::future::Either::Right(_) => return Err(Error::DatabaseClosed),
+        for wait in switches {
+            let ended = std::pin::pin!(wait.outcome());
+            let closing = std::pin::pin!(self.closing());
+            match futures::future::select(ended, closing).await {
+                futures::future::Either::Left((outcome, _)) => {
+                    outcome.map_err(|error| Error::Other(error.to_string()))?;
                 }
+                futures::future::Either::Right(_) => return Err(Error::DatabaseClosed),
             }
         }
         Ok(())

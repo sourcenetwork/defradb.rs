@@ -172,7 +172,11 @@ impl DbTransactionRegistry {
                                     commit.landed();
                                 }
                                 db.settle_owed_reindexes_with_commit(commit.as_ref()).await;
-                                db.build_owed_views().await;
+                                let owed = db.clone();
+                                db.beside_commit(commit, "db::view_build_start", async move {
+                                    owed.build_owed_views().await;
+                                })
+                                .await;
                             })
                         })))?;
                         Ok(target)

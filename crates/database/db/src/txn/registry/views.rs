@@ -532,13 +532,26 @@ impl DbTransactionRegistry {
                             db.build_views_on_commit(&txn, stored_views(&created))?;
                             if let Some(id) = registered.standalone_cleanup {
                                 let db = db.clone();
+                                let commit = txn.commit_token();
                                 txn.on_commit(OnCommit::Async(Box::new(move || {
                                     Box::pin(async move {
-                                        if let Err(error) = db.checkpoint_standalone_view_cleanup(
-                                            id, ViewCleanupCheckpoint::None,
-                                        ).await {
-                                            tracing::warn!(%error, "committed view cleanup retirement is still owed");
-                                        }
+                                        let cleanup = db.clone();
+                                        db.beside_commit(
+                                            commit.load_clone(),
+                                            "db::view_cleanup_retire",
+                                            async move {
+                                                if let Err(error) = cleanup
+                                                    .checkpoint_standalone_view_cleanup(
+                                                        id,
+                                                        ViewCleanupCheckpoint::None,
+                                                    )
+                                                    .await
+                                                {
+                                                    tracing::warn!(%error, "committed view cleanup retirement is still owed");
+                                                }
+                                            },
+                                        )
+                                        .await;
                                     })
                                 })))?;
                             }

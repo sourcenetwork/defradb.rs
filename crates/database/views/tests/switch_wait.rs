@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use futures::executor::block_on;
 use views::switch_wait::SwitchWaits;
 
@@ -7,10 +9,8 @@ const VIEW: &str = "bafy-view";
 fn a_start_heard_after_its_end_finds_the_switch_ended() {
     block_on(async {
         let waits = SwitchWaits::new();
-        let mark = waits.mark(VIEW);
         waits.end(VIEW, 7, Ok(()));
-        waits.started(VIEW, 7, "bafy-def", "replaced");
-        let wait = waits.waited_on(VIEW, mark).expect("the switch is known");
+        let wait = waits.started(VIEW, 7, "bafy-def", "replaced");
         assert_eq!(wait.generation(), 7);
         wait.outcome().await.unwrap();
     });
@@ -39,24 +39,42 @@ fn a_newer_start_fails_the_older_switchs_waiters() {
 }
 
 #[test]
-fn an_abandoned_switch_still_fails_a_refresh_that_looks_after_it_ended() {
+fn a_refresh_that_looks_after_another_activation_still_hears_its_own_switch() {
     block_on(async {
         let waits = SwitchWaits::new();
-        let mark = waits.mark(VIEW);
-        waits.started(VIEW, 3, "bafy-a", "replaced");
-        waits.end(VIEW, 3, Err("definition bafy-b was activated".into()));
-        let wait = waits.waited_on(VIEW, mark).expect("the refresh's switch");
-        assert!(wait.outcome().await.is_err());
+        let own = waits.started(VIEW, 5, "bafy-a", "replaced");
+        waits.started(VIEW, 7, "bafy-b", "definition bafy-b was activated");
+        waits.end(VIEW, 7, Ok(()));
+        let error = own.outcome().await.unwrap_err().to_string();
+        assert!(error.contains("definition bafy-b was activated"), "{error}");
     });
 }
 
 #[test]
-fn a_switch_that_ended_before_the_refresh_is_not_waited_on() {
+fn a_join_shares_the_running_switchs_wait() {
+    let waits = SwitchWaits::new();
+    let started = waits.started(VIEW, 5, "bafy-a", "replaced");
+    let joined = waits.started(VIEW, 5, "bafy-a", "replaced");
+    assert!(Arc::ptr_eq(&started, &joined));
+}
+
+#[test]
+fn an_older_switchs_start_returns_a_wait_that_has_failed() {
+    block_on(async {
+        let waits = SwitchWaits::new();
+        waits.started(VIEW, 9, "bafy-new", "replaced");
+        let late = waits.started(VIEW, 8, "bafy-old", "replaced");
+        assert_eq!(late.generation(), 8);
+        let error = late.outcome().await.unwrap_err().to_string();
+        assert!(error.contains("bafy-new"), "{error}");
+    });
+}
+
+#[test]
+fn an_end_of_an_older_switch_leaves_the_latest_known() {
     let waits = SwitchWaits::new();
     waits.started(VIEW, 4, "bafy-a", "replaced");
-    waits.end(VIEW, 4, Err("abandoned".into()));
-    let mark = waits.mark(VIEW);
-    assert!(waits.waited_on(VIEW, mark).is_none());
     waits.end(VIEW, 3, Ok(()));
-    assert_eq!(waits.running(VIEW).unwrap().generation(), 4);
+    let latest = waits.running(VIEW).unwrap();
+    assert_eq!((latest.generation(), latest.ended()), (4, false));
 }
