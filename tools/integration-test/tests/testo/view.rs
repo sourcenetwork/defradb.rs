@@ -22,6 +22,7 @@ mod sync {
 }
 mod settings {
     mod directives;
+    mod live_until_built;
     mod nesting;
     mod patches;
     mod storage;

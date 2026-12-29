@@ -457,10 +457,14 @@ impl crate::database::DB {
                 // The source of the patch can be an inactive sibling. The
                 // name handoff retires the collection's current claim.
                 crate::database::action::retire_active_refresh(&systemstore, collection_id).await?;
+                let replaces_on_demand =
+                    crate::view::activation::serves_on_demand(&systemstore, actual_name).await?;
                 systemstore
                     .set(&name_key.bytes(), new_version_id.as_bytes())
                     .await
                     .map_err(Error::from)?;
+                self.activate_new_view_version(txn, &new_schema, replaces_on_demand)
+                    .await?;
                 crate::definition::migration::owe_reindex(
                     &systemstore,
                     &self.collections,

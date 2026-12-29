@@ -480,16 +480,10 @@ impl crate::database::DB {
                 crate::database::action::retire_active_refresh(&systemstore, &collection_id)
                     .await?;
             }
-            if target_schema.query.is_some() {
-                views::generation::activate(
-                    &txn.headstore()?,
-                    &txn.datastore()?,
-                    target_schema.root_id,
-                    version_id,
-                    target_schema.view_storage,
-                )
+            let replaces_on_demand =
+                crate::view::activation::serves_on_demand(&systemstore, &name).await?;
+            self.activate_view_generation(txn, &target_schema, replaces_on_demand)
                 .await?;
-            }
             target_schema.is_active = true;
 
             // Store the updated target schema

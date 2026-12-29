@@ -42,6 +42,7 @@ pub(crate) mod introspection;
 mod json_conflicts;
 #[cfg(test)]
 mod json_conflicts_tests;
+mod live_views;
 mod mutation;
 mod mutation_inputs;
 mod nac_scope;

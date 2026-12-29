@@ -8,10 +8,11 @@ mod sweep;
 
 pub use build::{
     abandon_build, activate, building_record, complete_build, fail_build, owes_build, pages,
-    start_build, start_switch, switch_to, truncate, write_page, SwitchStart, PAGE_MAX_BYTES,
-    PAGE_MAX_ROWS,
+    run_live_until_built, start_build, start_switch, switch_to, truncate, write_page, SwitchStart,
+    PAGE_MAX_BYTES, PAGE_MAX_ROWS,
 };
 pub use record::{
-    delete_record, read_record, serving_generation, write_record, Generation, GenerationRecord,
+    delete_record, read_record, runs_live, serving_generation, write_record, Generation,
+    GenerationRecord,
 };
 pub use sweep::{row_place, sweep_page, RowPlace, SweptPage};
