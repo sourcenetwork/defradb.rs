@@ -23,6 +23,7 @@ mod sync {
     mod maintained;
     mod pull;
     mod push;
+    mod role_in_a_set;
     mod switch;
     mod view_only;
 }
