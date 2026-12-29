@@ -1,5 +1,6 @@
 mod query_arguments;
 mod one_to_many {
+    mod read_count;
     mod simple;
     mod with_alias;
     mod with_count;

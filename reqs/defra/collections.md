@@ -627,6 +627,13 @@ retries. Preserving source snapshot order at publication is follow-up work.
 
 A view stores the source query's order, limit, offset, groupBy, filters, and nested selection arguments. Running the view applies them at every relation depth, including aggregate target filters, limits, offsets, ordering, and grouping. Source ordering reaches a lens in that order. Materialized views keep the same arguments after a refresh as on-demand views do, and a relation within a relation keeps all of its selected fields. A view added before its arguments were stored cannot recover arguments that were discarded as `null`; it must be removed and added again.
 
+# `defra.view.query.relation_count`: Count a view's nested rows without returning them
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::one_to_many::read_count::count_live_children", "view::one_to_many::read_count::count_cached_children"]
+
+On a live view or a refreshed materialized view, `COUNT(books: {})` counts each parent's books even when `books` is omitted or returned under another name. A parent without books has count zero. Books used only for an aggregate are not returned.
+
 # `defra.view.query.streaming_cache`: Query a materialized view a page at a time
 
 - **Scenarios:** ["view::simple::streaming_cache::materialized_view_filters_orders_and_limits_a_large_cache", "view::simple::streaming_cache::a_view_orders_by_a_field_it_does_not_return", "view::simple::streaming_cache::a_materialized_view_query_reads_its_cache_a_bounded_page_at_a_time", "view::simple::streaming_cache::a_corrupt_materialized_view_cache_row_fails_the_query"]

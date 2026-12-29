@@ -22,7 +22,7 @@ impl Planner {
         collection: &schema::CollectionVersion,
     ) -> Result<PlanResult> {
         // Build the target (view) mapping
-        let mapping = self.build_mapping(select, collection)?;
+        let mapping = self.build_view_mapping(select, collection)?;
 
         // Create the cached view fetcher
         let mut fetcher =
