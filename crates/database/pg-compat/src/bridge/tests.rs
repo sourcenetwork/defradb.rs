@@ -511,6 +511,26 @@ fn upsert_translates_every_values_row_in_order() {
     }
 }
 
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.mutation_inputs")]
+fn mutations_require_one_input() {
+    for sql in [
+        "UPDATE items SET n = 2 FROM matches WHERE n = 1",
+        "UPDATE items FROM matches SET n = 2",
+        "UPDATE items JOIN matches ON n = k SET n = 2",
+        "DELETE FROM items USING matches WHERE n = 1",
+        "DELETE FROM items, matches",
+        "DELETE FROM items JOIN matches ON n = k",
+        "DELETE matches FROM items",
+    ] {
+        assert_eq!(
+            sql_to_graphql(sql).unwrap_err().to_string(),
+            "unsupported SQL: UPDATE and DELETE require a single table",
+            "{sql}"
+        );
+    }
+}
+
 // ── UPDATE tests ──
 
 #[test]
