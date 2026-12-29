@@ -19,6 +19,8 @@ below 240, or at least 240: the facts the key families' disjointness rests on.
 Rust this stands for (`crates/engine/storage/src/keys/utils/mod.rs`):
 - `encode_uvarint_ascending`: `uvar` here.
 - `read_uvarint`, `uvarint_len`: `readUvar` here.
+- `crates/engine/storage/src/keys/view/read.rs` `uvarint`: `readUvarStrict` here, the reader of
+  the view keys' `parse`, which takes a number only as the writer writes it.
 - `crates/engine/storage/src/keys/doc_id_index.rs` `doc_short_id_len`: `readDocShortId` here,
   a uvarint that is never zero.
 -/
@@ -230,6 +232,51 @@ theorem uvar_shape (v : Nat) :
     -- The first byte is 0xF7 plus the width.
     · exact Or.inr ⟨247 + width v, be (width v) v,
         by unfold uvar; rw [if_neg h1, if_neg h2], by omega⟩
+
+-- The view keys' reader (`keys/view/read.rs` `uvarint`): it takes a number only in the form
+-- the writer writes. The code never writes the number again to compare: it checks that a
+-- form of three bytes or more, or a marker with one byte, holds a value above 2287 whose
+-- first byte is not zero, which says the same and is tested against the writer.
+def readUvarStrict (bs : Bytes) : Option (Nat × Bytes) :=
+  -- Read it as the plain reader does.
+  match readUvar bs with
+  -- Take it only if writing the number again gives the bytes that were read.
+  | some (v, rest) => if uvar v ++ rest = bs then some (v, rest) else none
+  -- Nothing to read stays nothing.
+  | none => none
+
+-- The strict reader still reads everything the writer writes.
+theorem readUvarStrict_append (v : Nat) (rest : Bytes) :
+    readUvarStrict (uvar v ++ rest) = some (v, rest) := by
+  -- The plain reader gives the number back, and it is written with these very bytes.
+  simp [readUvarStrict, readUvar_append]
+
+-- What the strict reader takes, the writer wrote: no other bytes read as a number.
+theorem readUvarStrict_only_written {bs : Bytes} {v : Nat} {rest : Bytes}
+    (h : readUvarStrict bs = some (v, rest)) : bs = uvar v ++ rest := by
+  -- Open the reader.
+  unfold readUvarStrict at h
+  -- Look at what the plain reader said.
+  split at h
+  -- It read a number: look at whether the bytes were the writer's.
+  · split at h
+    -- They were, and the number and rest are the ones returned.
+    · rename_i written
+      -- The two pairs are the same.
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      -- So the bytes are the ones written for `v`.
+      rw [← h.1, ← h.2, written]
+    -- They were not: nothing was returned.
+    · exact absurd h (by simp)
+  -- It read nothing: nothing was returned.
+  · exact absurd h (by simp)
+
+-- RED: the plain reader takes 7 in two bytes, which the writer never writes, so a key would
+-- read back as one whose bytes are others. The strict reader refuses it.
+theorem red_plain_reader_takes_a_longer_form :
+    readUvar [248, 7] = some (7, []) ∧ uvar 7 ≠ [248, 7] ∧ readUvarStrict [248, 7] = none := by
+  -- Each is a calculation.
+  decide
 
 -- A written number is never empty.
 theorem uvar_ne_nil (v : Nat) : uvar v ≠ [] := by
