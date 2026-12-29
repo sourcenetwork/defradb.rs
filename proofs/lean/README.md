@@ -141,6 +141,10 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
+Driven worker idle check (`DrivenRest`): `lostWake` uses no axioms.
+`finishedStops` and `busyYields` depend only on `propext`. A refused park retries an
+empty round, but shutdown and productive rounds still return to the caller.
+
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):
