@@ -101,9 +101,13 @@ impl Planner {
             relation_field_name,
         );
 
+        // Only root predicates rely on the selected relation to carry filter
+        // evidence. A nested selection evaluates its own paths in private slots
+        // in apply_relation_sub_joins; don't render their tails here as well.
         let relation_paths = select
             .filter
             .as_ref()
+            .filter(|_| depth == 0)
             .map(|f| self.relation_filter_paths(f, parent_collection))
             .unwrap_or_default();
         let multi_level_paths_for_relation =

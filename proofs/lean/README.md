@@ -189,6 +189,12 @@ Retry ladder (`RetrySchedule.Ladder`):
 - `RetrySchedule.cap_follows_ladder`, `cap_repeats_last`: `[propext, Quot.sound]`
 - `RetrySchedule.default_accepted`: `[propext, Quot.sound]`
 
+Filtering posts through the author's other posts (`ChildFilterPaths`):
+
+- `ChildFilterPaths.stop`: `[propext]`. A JSON property does not add a join.
+- `answer`, `first_hop_misses`: `[propext, Classical.choice, Quot.sound]`. A name alone cannot tell us whether the author wrote a particular post.
+- `private_slot`: `[propext, Quot.sound]`. Fetching evidence does not change the displayed fields.
+
 Retry clock after a delivery (`RetrySchedule.Delivery`):
 
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`
