@@ -460,6 +460,13 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 
 `COUNT(published: {})` returns the number of related books (0 when none). An aliased count can filter parents (`Author(filter: {_alias: {publishedCount: {_gt: 1}}})`) and order them (`order: {_alias: {publishedCount: DESC}}`).
 
+# `defra.query.relation.nested-count`: Counts on nested rows
+
+- **Parents:** ["go.query.one_to_many.count"]
+- **Scenarios:** ["query::one_to_many::nested_count::each_book_owns_its_chapter_count", "query::one_to_many::nested_count::a_single_author_projects_counts_with_and_without_a_name", "query::one_to_many::nested_count::the_display_join_and_filtered_count_use_different_inputs", "query::one_to_many::nested_count::each_relation_contributes_to_the_nested_count"]
+
+Each selected book reports its own chapter count, including zero. The same count is available in a single related object, with or without other fields. Each target contributes its own matching rows, independently of displayed lists and names used by outer counts. Only requested fields appear in the result.
+
 # `go.query.one_to_many.count.filter`: COUNT with a child filter
 
 - **Parents:** ["go.query.one_to_many.count"]

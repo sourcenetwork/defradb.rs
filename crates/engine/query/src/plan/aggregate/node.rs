@@ -112,12 +112,26 @@ where
     child_aggregate_source: Option<(usize, String)>,
     /// Relation target arguments applied to a child JSON array before aggregation.
     child_target: Option<AggregateTarget>,
+    /// Further arrays in a multi-source COUNT, each with its own target arguments.
+    additional_counts: Vec<(usize, AggregateTarget)>,
     /// Execution statistics
     exec_info: ExecInfo,
     /// Source metadata for explain output
     sources: Vec<Op::SourceMeta>,
     /// Phantom marker for the operation type
     _op: PhantomData<Op>,
+}
+
+impl AggregateNode<super::CountOp> {
+    pub(crate) fn with_count_input(mut self, index: usize, target: AggregateTarget) -> Self {
+        if self.child_aggregate_source.is_none() {
+            self.child_aggregate_source = Some((index, String::new()));
+            self.child_target = Some(target);
+        } else {
+            self.additional_counts.push((index, target));
+        }
+        self
+    }
 }
 
 impl<Op> AggregateNode<Op>
@@ -146,6 +160,7 @@ where
             aggregate_limit: None,
             child_aggregate_source: None,
             child_target: None,
+            additional_counts: Vec::new(),
             exec_info: ExecInfo::default(),
             sources: Vec::new(),
             _op: PhantomData,
@@ -273,6 +288,16 @@ where
                     );
                 } else {
                     Op::accumulate_from_group(&mut acc, items.iter(), field_name, None);
+                }
+            }
+            for (index, target) in &self.additional_counts {
+                if let Some(JsonValue::Array(items)) = doc.get(*index) {
+                    Op::accumulate_from_group(
+                        &mut acc,
+                        select_target_items(items, target),
+                        "",
+                        target.group_by.as_ref(),
+                    );
                 }
             }
             let mut new_doc = self.source.take_value();

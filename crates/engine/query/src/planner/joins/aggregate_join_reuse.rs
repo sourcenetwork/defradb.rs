@@ -15,6 +15,7 @@ use crate::mapper::{AggregateTarget, AggregateType, Filter};
 /// One join built for a relation aggregate.
 pub(super) struct AggregateJoin {
     pub(super) relation: String,
+    pub(super) index: usize,
     scan_filter: Option<String>,
     rendered: RapidHashSet<String>,
     /// The private key its rows render under, or `None` for the relation's own key.
@@ -24,12 +25,14 @@ pub(super) struct AggregateJoin {
 impl AggregateJoin {
     pub(super) fn new(
         relation: &str,
+        index: usize,
         scan_filter: Option<&Filter>,
         child_mapping: &DocumentMapping,
         internal_key: Option<String>,
     ) -> Self {
         Self {
             relation: relation.to_string(),
+            index,
             scan_filter: scan_filter.map(filter_key),
             rendered: child_mapping
                 .render_keys

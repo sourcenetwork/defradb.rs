@@ -10,8 +10,8 @@ use schema::CollectionVersion;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::mapper::{Requestable, Select};
-use crate::plan::{IndexScanNode, JoinSide, ScanNode, TypeJoinMany};
+use crate::mapper::{AggregateType, Requestable, Select};
+use crate::plan::{CountNode, CountSourceMeta, IndexScanNode, JoinSide, ScanNode, TypeJoinMany};
 use crate::planner::PlanNode;
 
 use super::super::builder::Planner;
@@ -28,7 +28,7 @@ impl Planner {
         &self,
         mut plan: Box<dyn PlanNode>,
         mapping: &mut DocumentMapping,
-        aggregate_internal_keys: &mut RapidHashMap<String, (String, String)>,
+        mut root_keys: Option<&mut RapidHashMap<String, (String, String)>>,
         select: &Select,
         parent_collection: &CollectionVersion,
         selection_join_info: &RapidHashMap<String, SelectionJoinInfo>,
@@ -36,6 +36,12 @@ impl Planner {
         let mut aggregate_joins: Vec<AggregateJoin> = Vec::new();
         for requestable in &select.fields {
             if let Requestable::Aggregate(agg) = requestable {
+                // The runner reduces the root after rendering. Ordinary nested
+                // rows instead read their joined arrays by slot before rendering.
+                let nested_count = root_keys.is_none()
+                    && select.group_by.is_none()
+                    && agg.aggregate_type == AggregateType::Count;
+                let mut inputs = Vec::new();
                 for target in &agg.targets {
                     // Only handle aggregates with a named target (non-empty host_name)
                     if target.host_name.is_empty() {
@@ -52,8 +58,13 @@ impl Planner {
                         .iter()
                         .find(|join| join.serves(target, scan_filter.as_ref()))
                     {
-                        if let Some(ref internal_key) = join.internal_key {
-                            aggregate_internal_keys.insert(
+                        if nested_count {
+                            inputs.push((join.index, target));
+                        }
+                        if let (Some(keys), Some(internal_key)) =
+                            (root_keys.as_deref_mut(), &join.internal_key)
+                        {
+                            keys.insert(
                                 agg.output_name().to_string(),
                                 (relation_field_name.clone(), internal_key.clone()),
                             );
@@ -96,6 +107,11 @@ impl Planner {
                     // Inline array fields are handled by scan_mapping setup
                     // in build_plan() — no join needed.
                     if !relation_field.kind.is_relation() {
+                        if nested_count && relation_field.kind.is_array() {
+                            if let Some(index) = mapping.first_index_of_name(relation_field_name) {
+                                inputs.push((index, target));
+                            }
+                        }
                         continue;
                     }
 
@@ -153,6 +169,16 @@ impl Planner {
                     // ensure the filter fields are available in the output for post-processing.
                     // Add filter fields to the existing child mapping.
                     if already_joined {
+                        if nested_count {
+                            // SelectionJoinInfo describes the last selection for this name.
+                            let slot = select.fields.iter().rev().find_map(|field| match field {
+                                Requestable::Select(s) if s.field.name == *relation_field_name => {
+                                    mapping.try_find_index_from_render_key(s.field.output_name())
+                                }
+                                _ => None,
+                            });
+                            inputs.push((slot.unwrap_or(relation_field_index), target));
+                        }
                         // Add filter fields from aggregate target to existing child mapping.
                         // Always ensure render_key exists even when the field is already
                         // in the mapping (build_scan_mapping_for_join adds ALL fields but
@@ -356,10 +382,12 @@ impl Planner {
                             let idx = mapping.next_index();
                             mapping.add(idx, relation_field_name);
                             mapping.add_render_key(idx, internal_key);
-                            aggregate_internal_keys.insert(
-                                agg.output_name().to_string(),
-                                (relation_field_name.clone(), internal_key.clone()),
-                            );
+                            if let Some(keys) = root_keys.as_deref_mut() {
+                                keys.insert(
+                                    agg.output_name().to_string(),
+                                    (relation_field_name.clone(), internal_key.clone()),
+                                );
+                            }
                             idx
                         }
                         None => {
@@ -556,7 +584,7 @@ impl Planner {
                     let aggregate_key = agg.output_name();
 
                     // Add the aggregate's output name to the mapping for later processing
-                    if mapping.first_index_of_name(aggregate_key).is_none() {
+                    if !nested_count && mapping.first_index_of_name(aggregate_key).is_none() {
                         let idx = mapping.next_index();
                         mapping.add(idx, aggregate_key);
                         // Note: render_key is already added in build_mapping_for_select
@@ -570,12 +598,34 @@ impl Planner {
                         mapping.clone(),
                     )?);
 
+                    if nested_count {
+                        inputs.push((effective_relation_index, target));
+                    }
                     aggregate_joins.push(AggregateJoin::new(
                         relation_field_name,
+                        effective_relation_index,
                         scan_filter.as_ref(),
                         &child_scan_mapping,
                         internal_key,
                     ));
+                }
+                if !inputs.is_empty() {
+                    let index = mapping.next_index();
+                    mapping.add(index, agg.output_name());
+                    mapping.add_render_key(index, agg.output_name());
+                    let mut node = CountNode::new(plan, mapping.clone(), index);
+                    let mut sources = Vec::with_capacity(inputs.len());
+                    for (slot, target) in inputs {
+                        node = node.with_count_input(slot, target.clone());
+                        sources.push(CountSourceMeta {
+                            field_name: target.host_name.clone(),
+                            filter: target.filter.clone(),
+                            is_inline_array: parent_collection
+                                .field_by_name(&target.host_name)
+                                .is_some_and(|f| !f.kind.is_relation()),
+                        });
+                    }
+                    plan = Box::new(node.with_sources(sources));
                 }
             }
         }
