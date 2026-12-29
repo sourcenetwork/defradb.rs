@@ -54,7 +54,7 @@ impl ViewItem {
             view: fields.cid("view")?,
             group: fields.cid("group")?,
             index: fields.uint("index")?,
-            output: OutputDocument::from_entries(fields.map("output")?),
+            output: OutputDocument::from_entries(fields.map("output")?)?,
         })
     }
 
