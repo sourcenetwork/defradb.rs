@@ -430,6 +430,13 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 
 `Book(cid: C, docID: X) { author { ... } }` returns the book's fields as of commit C (first CID gives rating 4.9 after an update to 4.5; last CID gives 4.5). Its stored author reference resolves against the related document versions applied by this node through C's first application to X, in the node's durable history order. Each CID in a list supplies its own cutoff. Related commits applied later on this node, including late replication, do not advance that cutoff. Inside an explicit transaction, a C the transaction itself wrote and has not committed takes everything committed plus the transaction's own writes as its cutoff. Read permissions are checked when the query runs. An unreadable related document, or a related document absent or deleted at the cutoff, yields null for the relation. A related version that a retention prune removed fails the read with the history-pruned error, as the parent's own pruned version does. A parent version without a recorded cutoff falls back to the related document's current state, as reads did before cutoffs were recorded: this covers every version written before this change (an existing database opened by this release) and a document CID this node records no position for.
 
+# `defra.query.one_to_many.group.page`: A relation page contains complete groups
+
+- **Parents:** ["go.query.one_to_many"]
+- **Scenarios:** ["query::one_to_many::with_group_page::each_parent_pages_complete_groups"]
+
+On a grouped relation, `limit` and `offset` count groups for each parent, not individual children. If two books share a rating, a page of one rating contains both books in `GROUP`. Skipping that rating skips both books. A parent with no second rating then has an empty page. An ungrouped selection still limits individual children.
+
 # `go.query.one_to_many.child-order-paging`: Ordering and limiting rendered children
 
 - **Parents:** ["go.query.one_to_many"]

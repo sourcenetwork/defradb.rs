@@ -143,6 +143,7 @@ mod one_to_many {
     mod with_filter_related_id;
     mod with_group;
     mod with_group_filter;
+    mod with_group_page;
     mod with_group_related_id;
     mod with_group_related_id_alias;
     mod with_id_field;

@@ -587,7 +587,9 @@ impl TypeJoinMany {
         let mut all_children = Vec::new();
         let mut matching_count = 0u64;
         let mut total_scanned = 0u64;
-        let can_stop_at_limit = self.relation_filter.is_none()
+        // A page of groups needs every member, including later rows with a key already seen.
+        let can_stop_at_limit = self.child_group_by.is_none()
+            && self.relation_filter.is_none()
             && (self.child_order_by.is_none()
                 || (self.child_plan_provides_ordering && !self.preserve_ordered_orphans));
 
