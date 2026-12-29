@@ -12,6 +12,7 @@ use defra_core::{Action, ActionExecution, ActionStatus};
 use schema::CollectionVersion;
 use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey};
+use views::eligibility::SyncRefusal;
 use views::generation::{running_switch, switch_abandoned, GenerationRecord};
 use views::switch_wait::SwitchMark;
 use views::sync::PullTarget;
@@ -26,6 +27,11 @@ use crate::error::{Error, Result};
 pub trait ViewSwitchDriver: Send + Sync {
     /// A switch of the view whose short ID is `view` runs.
     fn switch_started(&self, view: u32);
+
+    /// A commit may have changed this node's definitions, and with them
+    /// whether a running switch may pull or runs at all: each one looks again
+    /// (`proofs/tla/ViewSwitchRefusal.tla`).
+    fn definitions_changed(&self);
 }
 
 /// A switch that runs on this node.
@@ -66,6 +72,30 @@ impl DB {
         {
             driver.switch_started(view);
         }
+    }
+
+    /// Tells the switch driver, if one is set and alive, that definitions
+    /// may have changed.
+    pub(super) fn recheck_view_switches(&self) {
+        if let Some(driver) = self
+            .view_switch_driver
+            .load_clone()
+            .and_then(|driver| driver.upgrade())
+        {
+            driver.definitions_changed();
+        }
+    }
+
+    /// Why this node's definitions let `switch` pull nothing, if they do: a
+    /// source under a policy here, or a scope that does not sync yet
+    /// (`defra.view.sync.view_only.switch_status`).
+    pub async fn view_switch_refusal(&self, switch: &RunningSwitch) -> Result<Option<SyncRefusal>> {
+        let txn = self.new_txn(true).await?;
+        let refusal = self
+            .view_take_refusal_in(&txn, switch.view, &switch.definition)
+            .await;
+        let _ = txn.discard();
+        refusal
     }
 
     /// Every switch that runs on this node, from a snapshot read.
@@ -125,10 +155,17 @@ impl DB {
     /// The tree a pull into `switch`'s generation is compared with: that
     /// generation's own, so every entry of the answer it does not hold yet
     /// differs, whatever the generation served holds. `None` once the switch
-    /// no longer runs.
+    /// no longer runs, or while this node's definitions refuse the view, so
+    /// the answer pulls nothing.
     pub async fn view_switch_local(&self, switch: &RunningSwitch) -> Result<Option<LocalTree>> {
         let txn = self.new_txn(true).await?;
         let result = async {
+            let refusal = self
+                .view_take_refusal_in(&txn, switch.view, &switch.definition)
+                .await?;
+            if refusal.is_some() {
+                return Ok(None);
+            }
             let headstore = txn.headstore()?;
             let record = views::generation::read_record(&headstore, switch.view).await?;
             if running_switch(&record).is_none_or(|running| running.id != switch.generation) {
@@ -155,7 +192,7 @@ impl DB {
     /// Lists `switch` with `reason` and `pending`
     /// (`defra.view.sync.view_only.switch_status`), in a transaction that
     /// writes nothing once the switch no longer runs, so a replaced switch's
-    /// action never comes back.
+    /// action never comes back, nor when it is listed so already.
     pub async fn set_view_switch_status(
         self: &Arc<Self>,
         switch: RunningSwitch,
@@ -178,18 +215,17 @@ impl DB {
                     Action::REFRESH_DATASTORE,
                     switch.definition.as_str(),
                 );
-                systemstore
-                    .set(
-                        &ActionReasonKey::new(id, action, subject).bytes(),
-                        reason.as_bytes(),
-                    )
-                    .await?;
-                systemstore
-                    .set(
-                        &ActionProgressKey::new(id, action, subject).bytes(),
-                        &views::switch_status::encode_pending(pending),
-                    )
-                    .await?;
+                let reason_key = ActionReasonKey::new(id, action, subject).bytes();
+                let progress_key = ActionProgressKey::new(id, action, subject).bytes();
+                let progress = views::switch_status::encode_pending(pending);
+                let listed = systemstore.get(&reason_key).await?.as_deref()
+                    == Some(reason.as_bytes())
+                    && systemstore.get(&progress_key).await?.as_deref() == Some(&progress[..]);
+                if listed {
+                    return Ok(());
+                }
+                systemstore.set(&reason_key, reason.as_bytes()).await?;
+                systemstore.set(&progress_key, &progress).await?;
                 db.publish_switch_action(
                     txn,
                     &switch,

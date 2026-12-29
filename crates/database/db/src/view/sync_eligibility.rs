@@ -136,8 +136,12 @@ impl crate::database::DB {
     /// Looks at every active view's eligibility by its definitions after a
     /// definition change committed, and logs once each view the change made
     /// ineligible (`defra.view.sync.eligibility.becomes_ineligible`). The
-    /// first look, at open, logs nothing.
+    /// first look, at open, logs nothing. The running switches of a view-only
+    /// peer look again too, to list a new refusal or to pull again
+    /// (`defra.view.sync.view_only.switch_status`,
+    /// `proofs/tla/ViewSwitchRefusal.tla`).
     pub(crate) async fn observe_view_sync(&self) {
+        self.recheck_view_switches();
         match self.view_sync_causes().await {
             Ok(causes) => {
                 self.view_sync_watch.observe(causes);
