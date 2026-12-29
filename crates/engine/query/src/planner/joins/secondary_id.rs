@@ -41,6 +41,11 @@ impl Planner {
             })
             .chain(
                 select
+                    .secondary_member_keys(parent_collection)
+                    .map(CollectionVersion::relation_id_field_name),
+            )
+            .chain(
+                select
                     .filter
                     .as_ref()
                     .map(|filter| filter.referenced_fields())

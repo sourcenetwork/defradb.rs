@@ -8,7 +8,7 @@ use rapidhash::RapidHashMap;
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::{AggregateType, Requestable, Select};
-use crate::plan::aggregate::target_stores_floats_in;
+use crate::plan::aggregate::{target_stores_floats_in, GroupCount};
 use crate::plan::{
     AverageNode, AvgSourceMeta, BM25Node, CountNode, CountSourceMeta, MaxNode, MaxSourceMeta,
     MinNode, MinSourceMeta, SimilarityNode, SumNode, SumSourceMeta,
@@ -219,6 +219,15 @@ impl Planner {
                 match agg.aggregate_type {
                     AggregateType::Count => {
                         let mut node = CountNode::new(plan, mapping.clone(), agg_index);
+                        if agg
+                            .targets
+                            .first()
+                            .is_some_and(|t| t.host_name == "GROUP" && t.group_by.is_some())
+                        {
+                            let collection = self.get_collection(&select.collection_name);
+                            node.group_count =
+                                GroupCount::resolve(agg, collection.as_deref(), mapping)?;
+                        }
                         if is_array_aggregate {
                             node = node.with_child_aggregate_source(
                                 array_field_index,

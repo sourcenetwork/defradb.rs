@@ -5,7 +5,7 @@
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::{AggregateType, Filter, Requestable, Select};
-use crate::plan::aggregate::field_index_stores_floats;
+use crate::plan::aggregate::{field_index_stores_floats, GroupCount};
 use crate::plan::groupby::ChildSelectMeta;
 use crate::plan::{
     AllDocsNode, GroupAlias, GroupByNode, InnerAggregateDef, LimitNode, OrderByNode, SelectNode,
@@ -101,6 +101,11 @@ impl super::Planner {
                                         // alias that shadows its name.
                                         inner_aggs.push(InnerAggregateDef {
                                             aggregate_type: inner_agg.aggregate_type,
+                                            group_count: GroupCount::resolve(
+                                                inner_agg,
+                                                host_collection.as_deref(),
+                                                scan_mapping,
+                                            )?,
                                             output_key: inner_agg.output_name().to_string(),
                                             field_index,
                                             // Read the physical field, not a child alias shadowing its name.
@@ -163,6 +168,11 @@ impl super::Planner {
                                                         };
                                                     third_aggs.push(InnerAggregateDef {
                                                         aggregate_type: third_agg.aggregate_type,
+                                                        group_count: GroupCount::resolve(
+                                                            third_agg,
+                                                            host_collection.as_deref(),
+                                                            scan_mapping,
+                                                        )?,
                                                         output_key: third_agg
                                                             .output_name()
                                                             .to_string(),

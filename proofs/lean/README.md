@@ -149,6 +149,10 @@ Hybrid pinc identity (`PincHybridIdentity`):
 - `hybrid_node_id_encoding`, `legacy_node_id_encoding`, `missing_hybrid_public_key_is_refused`, `mismatched_hybrid_public_key_is_refused`, `mismatched_legacy_public_key_is_refused`: `[propext]`
 - `mismatch_is_checked_before_length`, `invalid_ed25519_half_is_refused`, `invalid_ml_dsa_65_half_is_refused`, `legacy_origin_without_key_still_verifies`: `[propext, Quot.sound]`
 
+Counting different keys inside a group (`GroupHostCount`):
+
+- `GroupHostCount.duplicate`, `fresh`, `window`: `[propext, Quot.sound]`. A repeated key does not add a group, and the count applies its window to members before comparing keys.
+
 Local-link identity (`PincLocalLinkIdentity`): `roundtrip` and
 `accepted_kind_is_the_tag` use `[propext]`; `legacy_length_is_not_a_hybrid_proof`
 uses no axioms.

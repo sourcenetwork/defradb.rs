@@ -236,6 +236,13 @@ testo txn::definition_nac_scope::txn_set_migration_after_permission_revocation_c
 testo txn::patch_collection_scope::txn_patch_collection_conflicts_with_another_definition_committed_first
 # Go's acp/identity only signs and verifies EdDSA and ES256K, so a BLS_AUG_V1 bearer is refused.
 testo acp::dac::bls_identity::a_bls_identity_token_reads_its_own_document
+# Go counts all four and three rendered members instead of two categories per team.
+testo query::simple::with_group_count_groupby::grouped_count_preserves_rendered_members
+# Go treats two reverse author IDs and the missing authors as one key rather than three.
+testo query::simple::with_group_count_groupby::grouped_count_reads_reverse_ids_before_partitioning
+# Go overflows its stack with the plain, distinct tuple and windowed GROUP counts together.
+testo query::simple::with_group_count_groupby::grouped_count_uses_unselected_keys_after_filter_and_window
+
 # MIN and MAX of a document's own scalar Int: Go converts it with `big.NewFloat(float64(v))`, so
 # 9007199254740993 comes back as 9007199254740992; Rust returns the stored Int exactly (#3866).
 testo query::simple::with_min_max_large_int::query_simple_with_min_and_max_of_large_scalar_int_succeeds
