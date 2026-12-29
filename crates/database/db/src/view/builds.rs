@@ -199,6 +199,9 @@ impl crate::database::DB {
                     &abandoned.to_string(),
                 );
                 let record = views::generation::read_record(&headstore, view.root_id).await?;
+                if restart && Self::resumes_switch(&systemstore, view, &record).await? {
+                    continue;
+                }
                 // A committed build no process started (an explicit
                 // RefreshViews whose start a stop or a failure lost) leaves
                 // only its record: at a restart that record owes the build.

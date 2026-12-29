@@ -60,6 +60,18 @@ pub enum SwitchStart {
     Joined(u64),
 }
 
+/// The switch of a view-only peer to the definition `version_id` that
+/// `record` names as running, if one does.
+pub fn switch_to<'record>(
+    record: &'record GenerationRecord,
+    version_id: &str,
+) -> Option<&'record Generation> {
+    record
+        .building
+        .as_ref()
+        .filter(|running| running.role == ViewRole::ViewOnly && running.version_id == version_id)
+}
+
 /// Starts a switch of the view `view` to `generation`'s definition, the
 /// build of a view-only peer (`defra.view.sync.view_only.switch`), or joins
 /// the switch of that definition already running. Anything else that runs
@@ -70,9 +82,7 @@ pub async fn start_switch(
     generation: Generation,
 ) -> Result<SwitchStart> {
     let record = read_record(headstore, view).await?;
-    if let Some(running) = record.building.as_ref().filter(|running| {
-        running.role == ViewRole::ViewOnly && running.version_id == generation.version_id
-    }) {
+    if let Some(running) = switch_to(&record, &generation.version_id) {
         return Ok(SwitchStart::Joined(running.id));
     }
     let id = generation.id;

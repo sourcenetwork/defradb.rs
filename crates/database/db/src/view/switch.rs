@@ -11,10 +11,10 @@ use defra_core::{Action, ActionExecution, ActionStatus};
 use schema::CollectionVersion;
 use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey};
-use views::generation::{Generation, SwitchStart};
+use views::generation::{Generation, GenerationRecord, SwitchStart};
 use views::role::{view_role, ViewRole};
 
-use crate::database::action::{delete_refresh_records, stage_action_start};
+use crate::database::action::{delete_refresh_records, is_switch_record, stage_action_start};
 use crate::error::Result;
 use crate::txn::LentTxn;
 
@@ -53,10 +53,28 @@ impl crate::database::DB {
         Ok((maintained, view_only))
     }
 
+    /// Whether a restart leaves `view` to the switch `record` names: a switch
+    /// to its active definition runs and its action is still the switch's
+    /// own. The switch goes on as it started, even where this node now holds
+    /// every collection the view reads. A refresh asked for before the stop
+    /// replaced that action with its own, and still decides the role anew.
+    pub(crate) async fn resumes_switch(
+        systemstore: &datastore::NamespaceView,
+        view: &CollectionVersion,
+        record: &GenerationRecord,
+    ) -> Result<bool> {
+        if views::generation::switch_to(record, &view.version_id).is_none() {
+            return Ok(false);
+        }
+        is_switch_record(systemstore, &view.collection_id, &view.version_id).await
+    }
+
     /// Starts, in `txn`, the switch of `view` to its active definition, or
     /// joins the one of that definition already running, and records its
     /// action: `IN_PROGRESS`, waiting for a peer that serves the definition,
-    /// with nothing pending (`defra.view.sync.view_only.switch_status`).
+    /// with nothing pending (`defra.view.sync.view_only.switch_status`). A
+    /// join keeps the switch's action, or writes it back where an explicit
+    /// `RefreshViews` replaced it with its own.
     pub(crate) async fn start_view_switch(
         self: &Arc<Self>,
         txn: &LentTxn,
@@ -69,14 +87,20 @@ impl crate::database::DB {
             role: ViewRole::ViewOnly,
         };
         let started = views::generation::start_switch(&headstore, view.root_id, generation).await?;
-        let SwitchStart::Started(id) = started else {
-            return Ok(());
-        };
-        // A build the switch replaced has no task left to end it.
-        self.sweep_view_generations_on_commit(&txn.datastore()?)
-            .await?;
-        views::tree::start(&headstore, view.root_id, id, view.view_storage).await?;
         let systemstore = txn.systemstore()?;
+        match started {
+            SwitchStart::Started(id) => {
+                // A build the switch replaced has no task left to end it.
+                self.sweep_view_generations_on_commit(&txn.datastore()?)
+                    .await?;
+                views::tree::start(&headstore, view.root_id, id, view.view_storage).await?;
+            }
+            SwitchStart::Joined(_) => {
+                if is_switch_record(&systemstore, &view.collection_id, &view.version_id).await? {
+                    return Ok(());
+                }
+            }
+        }
         delete_refresh_records(&systemstore, &view.collection_id).await?;
         let (action, subject) = (Action::REFRESH_DATASTORE, view.version_id.as_str());
         stage_action_start(&systemstore, &view.collection_id, action, subject).await?;
