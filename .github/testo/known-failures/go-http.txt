@@ -22,6 +22,7 @@ testo cursor::page_info::a_block_alias_is_ignored #2651
 testo cursor::page_info::field_aliases_are_ignored #2651
 testo cursor::page_info::only_the_selected_fields_appear #2651
 testo cursor::paging::before_excludes_its_boundary #2651
+testo cursor::paging::before_keeps_earlier_rows_with_the_same_age #2651
 testo cursor::paging::first_after_follows_doc_id_desc #2651
 testo cursor::paging::last_before_follows_doc_id_desc #2651
 testo cursor::paging::last_returns_the_final_rows #2651
