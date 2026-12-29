@@ -29,19 +29,20 @@ struct Parts {
     tasks: Vec<edge::Service>,
     /// The merges the replication loop handed to the database's pool.
     merges: workers::StopGroup,
-    /// The pull loops of the views' switches.
-    switches: edge::Scope,
+    /// The pull loops of the views' switches, and the admission of pushed
+    /// versions.
+    views: edge::Scope,
     failure_recorder_task: crate::FailureRecorder,
     edge: edge::Edge,
 }
 
 /// The tasks that only consume what the transport and the coordinator
-/// produce, the merges they handed to the database's pool, and the pull loops
-/// of the views' switches.
+/// produce, the merges they handed to the database's pool, and what the
+/// views' switches and pushes run.
 pub(super) struct Consumers {
     pub(super) services: Vec<edge::Service>,
     pub(super) merges: workers::StopGroup,
-    pub(super) switches: edge::Scope,
+    pub(super) views: edge::Scope,
 }
 
 impl PincPeerShutdown {
@@ -57,7 +58,7 @@ impl PincPeerShutdown {
         let Consumers {
             services: tasks,
             merges,
-            switches,
+            views,
         } = consumers;
         let parts = SegQueue::new();
         parts.push(Parts {
@@ -67,7 +68,7 @@ impl PincPeerShutdown {
             retry_loop_task,
             tasks,
             merges,
-            switches,
+            views,
             failure_recorder_task,
             edge,
         });
@@ -83,7 +84,7 @@ impl PincPeerShutdown {
         self.sweeps.push(sweep);
     }
 
-    /// No new retries, sweeps or merges on the pool, nor view switches' pulls, then the coordinator's
+    /// No new retries, sweeps or merges on the pool, nor views' pulls and admissions, then the coordinator's
     /// own work, then the endpoint, then the tasks that only consumed what
     /// those produced, then the wait for the stopped merges to end, so none
     /// runs on into the database's close.
@@ -95,7 +96,7 @@ impl PincPeerShutdown {
             retry_loop_task,
             tasks,
             merges,
-            switches,
+            views,
             failure_recorder_task,
             edge,
         }) = self.parts.pop()
@@ -108,8 +109,8 @@ impl PincPeerShutdown {
             stop_task(&edge, sweep, db::Background::abort).await;
         }
         merges.stop();
-        if !switches.drain(TASK_STOP_TIMEOUT).await.is_complete() {
-            tracing::warn!("a view switch's pull did not stop in time");
+        if !views.drain(TASK_STOP_TIMEOUT).await.is_complete() {
+            tracing::warn!("a view's pull or pushed version did not stop in time");
         }
         coordinator.shutdown().await;
         if let Err(error) = transport.shutdown().await {
