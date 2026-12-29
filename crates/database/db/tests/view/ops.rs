@@ -348,6 +348,50 @@ fn a_view_collection_with_an_index_one_insert_outgrows_is_refused_whoever_create
     .unwrap();
 }
 
+/// The batch switches together or not at all, so the view whose own build was
+/// fine must not stay marked as building once another one's failed: nothing
+/// runs that build any more, and the node would never start another by itself.
+#[test]
+#[mantra_macros::req_test("defra.view.generation.failed_build")]
+fn a_failed_build_leaves_no_view_of_its_batch_building() {
+    workers::block_on(async {
+        let db = with_view("OrdersView").await;
+        let mut broken = materialized("BrokenView");
+        let select = query::parse_query_with_limits(
+            "query { Missing { total } }",
+            None,
+            query::QueryLimits::default(),
+        )
+        .unwrap()
+        .remove(0);
+        broken.query = Some(QuerySource::new(query::select_to_go_json(&select)));
+        db.create_view_collections_as(
+            &defra_core::RequestContext::ambient(),
+            vec![broken],
+            None,
+            None,
+        )
+        .await
+        .expect("store the broken view");
+
+        db.refresh_views(CollectionSelector::all())
+            .await
+            .expect_err("a view over a missing collection cannot be built");
+
+        let txn = db.new_txn(true).await.unwrap();
+        for name in ["OrdersView", "BrokenView"] {
+            let view = db.get_collection(name).unwrap().unwrap();
+            let record =
+                views::generation::read_record(&txn.headstore().unwrap(), view.resolved_root_id())
+                    .await
+                    .unwrap();
+            assert_eq!(record.building, None, "{name} is left building");
+            assert_eq!(record.serving, None, "{name} switched without its batch");
+        }
+    })
+    .unwrap()
+}
+
 /// Every name in a view's source query is a GraphQL name, however the query
 /// arrives: a patch that replaces it with one that names otherwise is refused
 /// whole, and the view keeps the query it had.

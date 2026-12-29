@@ -127,4 +127,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/txn/view_statement.rs a_build_whose_registration_fails_is_listed_errored, a_committed_refresh_nobody_started_is_built_after_a_restart, a_failed_registration_leaves_a_running_switch_listed, a_restart_leaves_a_running_switch_listed",
     },
+    Property {
+        // A batch of builds switches together, or fails and ends every build
+        // it started.
+        family: "View generations",
+        name: "INV_NoneLeftBuilding / INV_OthersKept / INV_SwitchTogether: a batch of view builds switches together, or ends every build it started and leaves a replacement alone",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/paged.rs DB::paged_refresh, DB::run_builds, DB::fail_builds, DB::switch_builds; crates/database/views/src/generation/build.rs fail_build",
+        model_ref: "MC_ViewBuildBatch_{Green,Red_FailedOnly,Red_SwitchForgets,Red_NoOwnerCheck}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/view/ops.rs a_failed_build_leaves_no_view_of_its_batch_building",
+    },
 ];
