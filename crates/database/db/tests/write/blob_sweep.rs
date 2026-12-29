@@ -19,15 +19,15 @@ use storage::RegolithStore;
 
 use crate::common::schema::parsed;
 
-const SDL: &str = "type Recording @retention(maxDepth: 1) { title: String audio: Blob @pieces(min: 4, avg: 4, max: 4) }";
+pub(crate) const SDL: &str = "type Recording @retention(maxDepth: 1) { title: String audio: Blob @pieces(min: 4, avg: 4, max: 4) }";
 const SIZE: usize = 128 * 1024;
-const WHOLE_VALUE: u64 = 33;
+pub(crate) const WHOLE_VALUE: u64 = 33;
 
 fn anyone() -> RequestContext {
     RequestContext::default()
 }
 
-fn bytes(seed: u64) -> Vec<u8> {
+pub(crate) fn bytes(seed: u64) -> Vec<u8> {
     let mut state = seed;
     (0..SIZE)
         .map(|_| {
@@ -47,18 +47,18 @@ async fn node() -> Arc<DB> {
     db
 }
 
-fn recording(title: &str, audio: NormalValue) -> Document {
+pub(crate) fn recording(title: &str, audio: NormalValue) -> Document {
     let mut doc = Document::new(parsed(SDL));
     doc.set("title", NormalValue::String(title.into())).unwrap();
     doc.set("audio", audio).unwrap();
     doc
 }
 
-fn inline(plain: &[u8]) -> NormalValue {
+pub(crate) fn inline(plain: &[u8]) -> NormalValue {
     NormalValue::Blob(BlobValue::inline(plain.to_vec()))
 }
 
-async fn create(db: &Arc<DB>, audio: NormalValue) -> DocID {
+pub(crate) async fn create(db: &Arc<DB>, audio: NormalValue) -> DocID {
     titled(db, "talk", audio).await
 }
 
@@ -78,7 +78,7 @@ async fn stored(db: &Arc<DB>, id: &DocID) -> Document {
         .expect("the document is stored")
 }
 
-async fn replace(db: &Arc<DB>, id: &DocID, plain: &[u8]) {
+pub(crate) async fn replace(db: &Arc<DB>, id: &DocID, plain: &[u8]) {
     let mut doc = stored(db, id).await;
     doc.set("audio", inline(plain)).unwrap();
     let written = RapidHashSet::from_iter(["audio".to_owned()]);
@@ -89,7 +89,7 @@ async fn replace(db: &Arc<DB>, id: &DocID, plain: &[u8]) {
 }
 
 /// The bytes the document's value reads as.
-async fn read(db: &Arc<DB>, id: &DocID) -> Vec<u8> {
+pub(crate) async fn read(db: &Arc<DB>, id: &DocID) -> Vec<u8> {
     let doc = stored(db, id).await;
     let Some(NormalValue::Blob(audio)) = doc.get("audio") else {
         panic!("audio is not a blob");
@@ -100,7 +100,7 @@ async fn read(db: &Arc<DB>, id: &DocID) -> Vec<u8> {
         .unwrap()
 }
 
-async fn sweep(db: &Arc<DB>) -> SweptPieces {
+pub(crate) async fn sweep(db: &Arc<DB>) -> SweptPieces {
     db.sweep_pieces_as(&RequestContext::ambient())
         .await
         .unwrap()
@@ -121,7 +121,7 @@ async fn sent(db: &DB, plain: &[u8]) -> String {
     upload
 }
 
-async fn prune(db: &Arc<DB>) -> usize {
+pub(crate) async fn prune(db: &Arc<DB>) -> usize {
     db.prune_history_as(&RequestContext::ambient(), "Recording")
         .await
         .unwrap()

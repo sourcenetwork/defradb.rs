@@ -130,7 +130,7 @@ impl DB {
     }
 
     /// The next page of raw keys that start with `prefix`, `None` past the last.
-    async fn keys_after(
+    pub(crate) async fn keys_after(
         &self,
         prefix: Vec<u8>,
         after: &mut Option<Vec<u8>>,
@@ -351,7 +351,7 @@ impl DB {
 }
 
 /// The CID `bytes` are, and nothing after it.
-fn cid_of(bytes: &[u8]) -> Option<Cid> {
+pub(crate) fn cid_of(bytes: &[u8]) -> Option<Cid> {
     let mut rest = bytes;
     let cid = Cid::read_bytes(&mut rest).ok()?;
     rest.is_empty().then_some(cid)
