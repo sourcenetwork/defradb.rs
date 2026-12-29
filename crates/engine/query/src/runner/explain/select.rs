@@ -133,6 +133,7 @@ impl QueryRunner {
             || order_has_relations
             || has_similarity
             || has_secondary_relation_id
+            || select.needs_group_join(&collection)
             || collection.chunk_of.is_some()
         {
             // Use the Planner for views, nested selections, index usage, relation aggregates,

@@ -146,6 +146,7 @@ mod one_to_many {
     mod with_group_filter;
     mod with_group_related_id;
     mod with_group_related_id_alias;
+    mod with_group_relation_identity;
     mod with_id_field;
     mod with_limit;
     mod with_limit_aggregate;

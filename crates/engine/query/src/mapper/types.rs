@@ -629,6 +629,30 @@ impl Select {
         self
     }
 
+    /// A reverse one-to-one key needs a join even when neither the object
+    /// nor its ID is selected. Both `author` and `_authorID` name that key.
+    pub(crate) fn secondary_group_relations<'a>(
+        &'a self,
+        collection: &'a CollectionVersion,
+    ) -> impl Iterator<Item = &'a str> {
+        self.group_by
+            .iter()
+            .flat_map(|group| &group.fields)
+            .filter_map(move |name| {
+                let relation = name
+                    .strip_prefix('_')
+                    .and_then(|name| name.strip_suffix("ID"))
+                    .unwrap_or(name);
+                let field = collection.field_by_name(relation)?;
+                (field.kind.is_relation() && !field.kind.is_array() && !field.is_primary)
+                    .then_some(relation)
+            })
+    }
+
+    pub(crate) fn needs_group_join(&self, collection: &CollectionVersion) -> bool {
+        self.secondary_group_relations(collection).next().is_some()
+    }
+
     /// Set doc ID filter
     pub fn with_doc_ids(mut self, doc_ids: Vec<String>) -> Self {
         self.doc_ids = Some(doc_ids);

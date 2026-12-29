@@ -163,12 +163,25 @@ impl Planner {
             || order_has_relations
             || aggregates_have_relations
             || group_by_has_relations
+            || select.needs_group_join(collection)
             || has_secondary_id_field;
         let mut scan_mapping = if needs_joins {
             self.build_scan_mapping_for_join(collection, &render_mapping)
         } else {
             render_mapping.clone()
         };
+
+        // Without a join the scan is sparse. Explicit ID and scalar keys can
+        // be absent from the projection, e.g. when only COUNT(GROUP: {}) is shown.
+        if !needs_joins {
+            if let Some(group) = &select.group_by {
+                for name in &group.fields {
+                    if scan_mapping.first_index_of_name(name).is_none() {
+                        scan_mapping.add(scan_mapping.next_index(), name);
+                    }
+                }
+            }
+        }
 
         // Add _group fields to scan_mapping if present in render_mapping.
         // _group is a virtual field (not in schema) that needs to be explicitly copied.

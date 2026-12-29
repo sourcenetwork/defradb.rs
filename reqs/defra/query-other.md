@@ -418,6 +418,14 @@ A relation query returns the same matching documents when the child foreign key 
 
 `Book { _authorID }` returns the related author's docID. Selecting `_authorID` on `Author` errors with `Cannot query field "_authorID" on type "Author".`; declaring a field named `_authorID` alongside `author: Author` fails schema creation with `duplicate field. Name: _authorID`.
 
+# `defra.query.group.relation-identity`: A to-one group is identified by the related document
+
+- **Parents:** ["go.query.one_to_many.group.by-relation", "go.query.one_to_one.group"]
+- **Scenarios:** ["query::one_to_many::with_group_relation_identity::author_projection_does_not_change_membership", "query::one_to_many::with_group_relation_identity::simple_groups_can_hide_or_alias_the_id", "query::one_to_many::with_group_relation_identity::multipart_groups_preserve_relation_and_member_aliases", "query::one_to_many::with_group_relation_identity::reverse_author_id_is_available_without_a_projection"]
+- **Go-Bug-Suspect:** "When Author stores the link, Go groups books from two different authors together for `Book(groupBy: [author]) { GROUP { name } }`."
+
+`Book(groupBy: [author])` and `Book(groupBy: [_authorID])` give the same groups even when the author holds the link. Two authors named Sam stay separate, books by the same author stay together, and unlinked books form a null group. Selecting only `author { name }`, adding its `_docID`, selecting `_authorID`, or omitting both the author and ID does not change group membership. Only requested fields appear, under their requested aliases. With `groupBy: [author, genre]` each author has a separate group for each genre. A to-many relation such as `Author.published` is not a valid grouping field.
+
 # `go.query.one_to_many.filter.related-id`: Filtering by related docID
 
 - **Parents:** ["go.query.one_to_many.filter"]

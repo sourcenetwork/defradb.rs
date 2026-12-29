@@ -447,6 +447,7 @@ impl QueryRunner {
             || aggregates_have_relations
             || aggregate_filter_has_relations
             || has_secondary_relation_id
+            || select.needs_group_join(&collection)
             || has_ordering_index
             || has_or_filter_index
             || has_similarity
