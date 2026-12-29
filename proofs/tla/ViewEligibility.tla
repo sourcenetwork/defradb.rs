@@ -102,8 +102,10 @@
 \*                                                  DB::view_take_refusal_in (a pull's take check)
 \*   crates/database/db/src/view/pull.rs            DB::view_pull_answer (answers no definition of
 \*                                                  a view ineligible here or in the served
-\*                                                  generation), DB::view_pull_local (takes nothing
-\*                                                  into an ineligible generation)
+\*                                                  generation), DB::view_pull_local and
+\*                                                  DB::admit_view_versions (take nothing into an
+\*                                                  ineligible generation; ViewPageCheck has the
+\*                                                  page's transaction)
 \*   crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs refuse_unsyncable_views,
 \*                                                  refuse_unsyncable_view_pull (the add and
 \*                                                  SyncDocuments refusals)
