@@ -1,7 +1,9 @@
 --------------------- MODULE PgProjectionSource ---------------------
 \* A client asks for two columns and can rename either one. Both positions
 \* must keep their original values and types. If ORDER BY uses one label
-\* for two different sources, the server must refuse rather than guess.
+\* for two different sources, Describe can still report the two columns.
+\* Execute must then refuse the sort without sending a row.
+\* Rust: crates/database/pg-compat/src/bridge/dml.rs describe_target, translate_query
 \* Rust: crates/database/pg-compat/src/bridge/expr.rs translate_projection, projection_fields, translate_order
 \* Rust: crates/database/pg-compat/src/encode.rs projection_schema, encode_projection
 EXTENDS Naturals, Sequences \* Number the two output positions in SQL order.
@@ -24,21 +26,23 @@ Lookup == CASE (qualified /\ Mode # "Qualified") \/ Matches = {} -> 2 \* Normall
              [] OTHER -> IF Matches = {1,2} /\ Mode # "Ambiguous" \* Inspect both matching output positions.
                             /\ (src[1] # src[2] \/ Mode = "Repeated") \* Two distinct sources are the actual conflict.
                          THEN Ambiguous ELSE IF 1 \in Matches THEN src[1] ELSE src[2] \* Reject or return the matching field.
-Describe == /\ phase = "bound" /\ orderKey' = Lookup \* Resolve ordering before announcing any result columns.
-            /\ phase' = IF Lookup = Ambiguous THEN "refused" ELSE "described" \* A failed order check cannot reach Execute.
-            /\ header' = IF Lookup = Ambiguous THEN <<>> ELSE \* No header on the error path.
-                         [i \in 1..2 |-> <<IF Mode = "Header" THEN src[i] ELSE label[i], \* Print the requested heading.
-                                           TypeOf[IF Mode = "Oid" THEN label[i] ELSE src[i]]>>] \* Describe the stored type.
-            /\ UNCHANGED <<src, label, row, qualified>> \* No row during Describe.
-Execute == /\ phase = "described" /\ phase' = "done" \* Only a valid description may produce a row.
-           /\ row' = [i \in 1..(IF Mode = "Collapse" /\ src[1] = src[2] THEN 1 ELSE 2) |-> \* Preserve repeated positions.
+Describe == /\ phase = "bound" \* A single-table statement describes its projection, not its sort.
+            /\ phase' = IF Mode = "Early" /\ Lookup = Ambiguous THEN "refused" ELSE "described" \* Only a bug rejects during Describe.
+            /\ header' = [i \in 1..2 |-> <<IF Mode = "Header" THEN src[i] ELSE label[i], \* Print each requested heading.
+                                           TypeOf[IF Mode = "Oid" THEN label[i] ELSE src[i]]>>] \* Describe its stored type.
+            /\ UNCHANGED <<src, label, row, qualified, orderKey>> \* There is no row or order binding yet.
+Execute == /\ phase = "described" /\ orderKey' = Lookup \* Translation resolves the order at execution.
+           /\ phase' = IF Lookup = Ambiguous THEN "refused" ELSE "done" \* Do not guess between different sources.
+           /\ row' = IF Lookup = Ambiguous /\ Mode # "Leak" THEN <<>> ELSE \* A failed sort yields no row.
+                     [i \in 1..(IF Mode = "Collapse" /\ src[1] = src[2] THEN 1 ELSE 2) |-> \* Preserve repeated positions.
                          ValueOf[IF Mode = "Label" THEN label[i] ELSE src[i]]] \* A label is never a fetch key.
-           /\ UNCHANGED <<src, label, header, qualified, orderKey>> \* Keep the promised order and header.
-\* A conflicting order name yields no data; otherwise every position has the requested heading and its source's type and value.
-INV_Source == /\ phase # "bound" => orderKey = Expected \* Compare the lookup with the set of distinct sources.
-              /\ phase # "bound" => (phase = "refused") = (Expected = Ambiguous) \* Reject just the genuine ambiguities.
-              /\ phase = "refused" => header = <<>> /\ row = <<>> \* A rejected query has no partial result.
-              /\ phase \in {"described", "done"} => header = [i \in 1..2 |-> <<label[i], TypeOf[src[i]]>>] \* Describe by source.
+           /\ UNCHANGED <<src, label, header, qualified>> \* The previously described columns stay in position.
+\* Describe reports both fields. Execute either refuses an ambiguous order without a row or sends both source values.
+INV_Source == /\ phase # "bound" => header = [i \in 1..2 |-> <<label[i], TypeOf[src[i]]>>] \* The schema never depends on sorting.
+              /\ phase = "described" => orderKey = 0 /\ row = <<>> \* Describe has not attempted execution.
+              /\ phase \in {"done","refused"} => orderKey = Expected \* Check the distinct sources at execution.
+              /\ phase \in {"done","refused"} => (phase = "refused") = (Expected = Ambiguous) \* Reject only genuine ambiguities.
+              /\ phase = "refused" => row = <<>> \* No partial data after a sort error.
               /\ phase = "done" => row = [i \in 1..2 |-> ValueOf[src[i]]] \* Execute by the same source.
 Spec == Init /\ [][Describe \/ Execute]_vars \* End at a refusal or a complete response.
 =====================================================================

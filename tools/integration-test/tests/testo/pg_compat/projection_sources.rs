@@ -4,8 +4,8 @@ use serde::Serialize;
 use testo::prelude::*;
 
 use super::{
-    assert_error, prepared::send_requests, read_rows, run_session, send_describe, sql, Session,
-    WireError,
+    assert_error, assert_server_error, prepared::send_requests, read_message, read_rows,
+    run_session, send_describe, sql, Session, WireError,
 };
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -71,14 +71,44 @@ impl Session for Projections {
         ] {
             assert_eq!(sql(&mut client, query).await?.column(), expected, "{query}");
         }
+        let repeated = sql(
+            &mut client,
+            "SELECT city AS location, city AS location FROM Places ORDER BY location DESC",
+        )
+        .await?;
+        let locations = [("location".into(), 25), ("location".into(), 25)];
+        assert_eq!(repeated.fields, locations);
+        assert_eq!(
+            repeated.rows,
+            [
+                [Some("Vienna".into()), Some("Vienna".into())],
+                [Some("Oslo".into()), Some("Oslo".into())],
+            ]
+        );
+
         let ambiguous =
             "SELECT city AS location, country AS location FROM Places ORDER BY location";
+        let message = "unsupported SQL: ambiguous ORDER BY column: location";
         assert_error(
             sql(&mut client, ambiguous).await,
             ambiguous,
             "42601",
-            "unsupported SQL: ambiguous ORDER BY column: location",
+            message,
         );
+        send_describe(&mut client, ambiguous).await?;
+        let description = read_rows(&mut client).await?;
+        assert_eq!(description.fields, locations);
+        assert!(description.rows.is_empty());
+        send_requests(
+            &mut client,
+            &[(b'B', &[0; 8]), (b'E', &[0; 5]), (b'S', &[])],
+        )
+        .await?;
+        let mut body = Vec::new();
+        assert_eq!(read_message(&mut client, &mut body).await?, b'2');
+        assert_eq!(read_message(&mut client, &mut body).await?, b'E');
+        assert_server_error(&body, "42601", message, ambiguous);
+        assert_eq!(read_message(&mut client, &mut body).await?, b'Z');
 
         let query = "SELECT p.city AS country, p.code AS city, p.city AS \"Place name\" FROM Places p WHERE country = $1";
         let fields = [
