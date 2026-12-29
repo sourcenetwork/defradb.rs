@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +25,7 @@ use crate::pieces::server_tests::{
 const PATIENCE: Duration = Duration::from_millis(200);
 const WINDOWS: &str =
     "type Recording { title: String audio: Blob @pieces(min: 1024, avg: 2048, max: 4096) }";
+const FIXED: &str = "type Recording { title: String audio: Blob @pieces(min: 4, avg: 4, max: 4) }";
 const MIB: usize = 1024 * 1024;
 
 /// Answers from real piece servers, without a socket.
@@ -575,4 +577,104 @@ async fn the_only_peer_is_asked_again_when_its_link_was_lost() {
     whole(rx).await;
     let asked = vec![(restarting.clone(), Want::List), (restarting, Want::List)];
     assert_eq!(reader.link.asked(), asked);
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.piece.fetch.resume")]
+async fn a_resumed_fetch_asks_only_for_what_is_missing() {
+    let (harness, created) = served_and_created(FIXED).await;
+    let root = root_of(&harness, &created).await;
+    let list = list_of(&harness, root).await;
+    let doc_id = created.doc_id.as_str();
+    let block = created.audio_block;
+    let serving = peer("peer-serving");
+    let reader = reader(
+        FIXED,
+        vec![(serving.clone(), Behaviour::Serves(harness.clone()))],
+    )
+    .await;
+    let rx = reader
+        .start(vec![serving.clone()], vec![list_item(doc_id, block, root)])
+        .await;
+    whole(rx).await;
+    let items = piece_items(&list, doc_id, block, root);
+    let rx = reader
+        .start(vec![serving.clone()], items[..10].to_vec())
+        .await;
+    whole(rx).await;
+    drop(reader.link.asked());
+
+    let store = reader.db.piece_store();
+    let all: Vec<std::ops::Range<u64>> = std::iter::once(0..list.total_len()).collect();
+    let missing = store.unfetched(doc_id, &list, &all).await.unwrap();
+    assert_eq!(missing.len(), 40);
+    assert!(missing.iter().all(|place| *place >= 10));
+
+    let rx = reader
+        .start(
+            vec![serving],
+            missing.iter().map(|&place| items[place].clone()).collect(),
+        )
+        .await;
+    whole(rx).await;
+
+    let mut starts: Vec<u64> = reader
+        .link
+        .asked()
+        .into_iter()
+        .map(|(_, want)| match want {
+            Want::Stored { start, .. } => start,
+            Want::List => panic!("the list was asked for again"),
+        })
+        .collect();
+    starts.sort();
+    let expected: Vec<u64> = (10..50).map(|place| place * 4096).collect();
+    assert_eq!(starts, expected);
+    assert!(store
+        .unfetched(doc_id, &list, &all)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.piece.fetch.retry")]
+async fn a_lost_link_repeats_only_the_request_it_cut() {
+    let (harness, created) = served_and_created(FIXED).await;
+    let root = root_of(&harness, &created).await;
+    let list = list_of(&harness, root).await;
+    let doc_id = created.doc_id.as_str();
+    let block = created.audio_block;
+    let restarting = peer("peer-restarting");
+    let behaviour = Behaviour::Restarts(harness.clone(), AtomicBool::new(false));
+    let reader = reader(FIXED, vec![(restarting.clone(), behaviour)]).await;
+    reader
+        .db
+        .piece_store()
+        .put_list_for(doc_id, &list)
+        .await
+        .unwrap();
+    let rx = reader
+        .start(vec![restarting], piece_items(&list, doc_id, block, root))
+        .await;
+    whole(rx).await;
+
+    let asked = reader.link.asked();
+    assert!(asked
+        .iter()
+        .all(|(_, want)| matches!(want, Want::Stored { .. })));
+    let mut counts: BTreeMap<u64, usize> = BTreeMap::new();
+    for (_, want) in asked {
+        if let Want::Stored { start, .. } = want {
+            *counts.entry(start).or_default() += 1;
+        }
+    }
+    let repeated = counts
+        .iter()
+        .find(|(_, count)| **count == 2)
+        .map(|(start, _)| *start)
+        .expect("one request is repeated");
+    let mut expected: BTreeMap<u64, usize> = (0..50).map(|place| (place * 4096, 1)).collect();
+    expected.insert(repeated, 2);
+    assert_eq!(counts, expected);
 }

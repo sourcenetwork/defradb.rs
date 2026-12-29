@@ -43,7 +43,7 @@ After a peer sends a piece that fails its hash, the node stops asking that peer 
 # `defra.piece.fetch.resume`: A resumed fetch asks only for what is missing
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** ["blob::range::a_restarted_node_keeps_what_it_fetched_and_brings_the_rest"]
+- **Scenarios:** ["blob::range::a_restarted_node_keeps_what_it_fetched_and_brings_the_rest", "pieces::client::tests::a_resumed_fetch_asks_only_for_what_is_missing"]
 
 A fetch that stopped part way, and is asked again, requests only the pieces it does not already hold, so verified pieces are not fetched twice: a read of a 32-piece value that stopped after 10 pieces asks a peer for the 22 it lacks, and the `Range: bytes=0-131071` request that follows answers 206 with the whole value.
 
@@ -57,7 +57,7 @@ A node that holds some of a value's pieces fetches the missing ones and reads th
 # `defra.piece.fetch.retry`: A retry goes to another holder
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** ["piece_fetch::tests::a_failed_piece_goes_to_another_peer_and_ends_when_none_is_left", "pieces::client::tests::the_next_peer_is_asked_when_one_refuses", "piece_fetch::tests::a_peer_whose_link_was_lost_is_asked_once_more", "piece_fetch::tests::a_lost_peer_is_asked_after_every_other", "pieces::client::tests::the_only_peer_is_asked_again_when_its_link_was_lost", "blob::range::a_peer_killed_and_back_at_once_still_serves_the_rest", "blob::range::a_killed_peer_that_dials_back_serves_the_rest", "blob::range::a_read_under_way_goes_on_when_its_killed_peer_dials_back"]
+- **Scenarios:** ["piece_fetch::tests::a_failed_piece_goes_to_another_peer_and_ends_when_none_is_left", "pieces::client::tests::the_next_peer_is_asked_when_one_refuses", "piece_fetch::tests::a_peer_whose_link_was_lost_is_asked_once_more", "piece_fetch::tests::a_lost_peer_is_asked_after_every_other", "pieces::client::tests::the_only_peer_is_asked_again_when_its_link_was_lost", "pieces::client::tests::a_lost_link_repeats_only_the_request_it_cut", "blob::range::a_peer_killed_and_back_at_once_still_serves_the_rest", "blob::range::a_killed_peer_that_dials_back_serves_the_rest", "blob::range::a_read_under_way_goes_on_when_its_killed_peer_dials_back"]
 
 A piece fetch that fails at one peer is retried at another peer that holds the piece, not at the one that failed: a piece peer `A` does not answer for is asked of peer `B`, and the read returns its bytes. A `Range: bytes=0-1023` request over a value held by `A` and `B` answers 206 with those bytes when `A` drops the connection and `B` does not. A peer whose link ends before it answers may only have restarted, so it is asked for that piece once more, after every other peer that may be asked: when `A` alone holds the value, is killed and is back on its address at once, `Range: bytes=8192-16383` answers 206 with its bytes. A node that sees such a peer connect again gives the old link up at once: a request `A` had not answered when it was killed goes to it again over the new link, so the read ends within seconds and does not wait for the old link to time out. A second lost link counts as a failure, so the read ends with `not available offline` when `A` does not come back (`defra.blob.partial.offline`).
 
