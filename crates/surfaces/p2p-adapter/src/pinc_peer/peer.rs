@@ -363,9 +363,12 @@ impl PincPeer {
             transport.clone(),
             transport.message_signer(),
         ));
-        let switch_pull: Arc<dyn db::ViewSwitchDriver> = Arc::new(
-            crate::view_pull::SwitchPull::new(Arc::clone(&view_puller), edge.clone()),
-        );
+        let switch_scope = edge.scope();
+        let switch_pull: Arc<dyn db::ViewSwitchDriver> =
+            Arc::new(crate::view_pull::SwitchPull::new(
+                Arc::clone(&view_puller),
+                switch_scope.edge().clone(),
+            ));
         if let Err(error) = database.set_view_switch_driver(&switch_pull).await {
             tracing::warn!(%error, "could not resume the view switches that run");
         }
@@ -403,6 +406,7 @@ impl PincPeer {
             Consumers {
                 services: vec![event_handler_task, replication_task],
                 merges,
+                switches: switch_scope,
             },
             failure_recorder_task,
             edge.clone(),

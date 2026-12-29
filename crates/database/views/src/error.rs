@@ -131,6 +131,10 @@ pub enum AbandonReason {
     Truncated,
     /// The view's storage was changed to `OnDemand`.
     OnDemand,
+    /// The view's active version was deleted.
+    Deleted,
+    /// The view was deactivated, and no other version activated.
+    Deactivated,
 }
 
 impl std::fmt::Display for AbandonReason {
@@ -139,6 +143,8 @@ impl std::fmt::Display for AbandonReason {
             Self::Activated(version_id) => write!(f, "definition {version_id} was activated"),
             Self::Truncated => write!(f, "the view was truncated"),
             Self::OnDemand => write!(f, "the view's storage was changed to OnDemand"),
+            Self::Deleted => write!(f, "the view was deleted"),
+            Self::Deactivated => write!(f, "the view was deactivated"),
         }
     }
 }
