@@ -30,6 +30,15 @@ pub enum Error {
     /// A refresh named a version that matches no collection.
     #[error("no active collection version {0}")]
     NoActiveVersion(String),
+    /// A view's stored definition could not be read.
+    #[error("failed to read the definition of collection version {version_id}: {source}")]
+    CorruptDefinition {
+        /// The version whose definition it is.
+        version_id: String,
+        /// Why it could not be read.
+        #[source]
+        source: serde_json::Error,
+    },
     /// A refresh named a collection that matches nothing.
     #[error("no active collection {0}")]
     NoActiveCollection(String),

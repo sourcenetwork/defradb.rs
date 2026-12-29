@@ -103,11 +103,11 @@ impl crate::database::DB {
                         },
                     )
                     .await?;
-                    views::tree::start(
+                    views::tree::start_active(
                         &headstore,
-                        build.view.root_id,
+                        &txn.systemstore()?,
+                        &build.view,
                         build.generation,
-                        build.view.view_storage,
                     )
                     .await?;
                 }
