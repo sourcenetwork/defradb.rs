@@ -6,6 +6,10 @@
 # - an entry a pull request adds is printed as a warning naming that pull request.
 # A test belongs here or in known-failures/go-http.txt, never both.
 
+# With an owner join and another count named scores, Go returns zero for both
+# SUM and COUNT of scores [2, 3]. Rust reads the stored array and returns 5 and 2.
+testo query::inline_array::aggregate_alias::an_aggregate_alias_does_not_replace_a_joined_array_input
+
 # Go drops scores of 1 for _gt: 0.99999999 even without an index. Rust keeps
 # the original threshold and returns the same rows with or without an index.
 testo index::float32_range::rounded_endpoints_match_the_unindexed_filter

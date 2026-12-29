@@ -51,6 +51,7 @@ impl QueryRunner {
         &self,
         mut results: Vec<JsonValue>,
         select: &Select,
+        mapping: &crate::document::DocumentMapping,
         aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
         float32_targets: &RapidHashMap<String, Float32Sum>,
     ) -> Result<Vec<JsonValue>> {
@@ -72,7 +73,15 @@ impl QueryRunner {
                     None
                 };
                 float_sum |= precision.is_some();
-                targets.push((target, precision));
+                // Bind once per target, not once per row. An output alias
+                // named like a different target does not supply its value.
+                let input = aggregate_internal_keys
+                    .get(agg.output_name())
+                    .filter(|(host, _)| host == &target.host_name)
+                    .map(|(_, key)| key.as_str())
+                    .or_else(|| mapping.aggregate_input(&target.host_name))
+                    .unwrap_or(&target.host_name);
+                targets.push((target, precision, input));
             }
             if !targets.is_empty() {
                 aggregates_info.push(RelationAggregate {
@@ -87,19 +96,6 @@ impl QueryRunner {
         if aggregates_info.is_empty() {
             return Ok(results);
         }
-
-        // Collect which relation fields are explicitly selected and their requested fields (for cleanup later)
-        let _selected_relations: RapidHashSet<String> = select
-            .fields
-            .iter()
-            .filter_map(|f| {
-                if let Requestable::Select(s) = f {
-                    Some(s.field.name.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
 
         // For each selected relation, collect the fields that were explicitly requested.
         // Any fields NOT in this set were added for aggregate filter evaluation and should be cleaned up.
@@ -137,34 +133,24 @@ impl QueryRunner {
             })
             .collect();
 
-        // Collect all relation names used by aggregates (for deferred cleanup)
-        let mut aggregate_relation_names: RapidHashSet<String> = RapidHashSet::new();
+        // Drop only aggregate inputs that aren't public output fields. In
+        // particular a scalar aliased to the host name must survive cleanup.
+        let mut temporary_inputs = RapidHashSet::new();
         for aggregate in &aggregates_info {
-            for (target, _) in &aggregate.targets {
-                aggregate_relation_names.insert(target.host_name.clone());
+            for (_, _, input) in &aggregate.targets {
+                temporary_inputs.insert(*input);
             }
         }
-
-        // Build a mapping from relation field name → output name for aliased relation selections.
-        // When a query uses `NewestPublishersBook: book(...)`, the JSON key is "NewestPublishersBook"
-        // but the aggregate target references "book". We need to resolve these aliases.
-        let relation_alias_map: RapidHashMap<&str, &str> = select
-            .fields
-            .iter()
-            .filter_map(|f| {
-                if let Requestable::Select(s) = f {
-                    let name = s.field.name.as_str();
-                    let output = s.field.output_name();
-                    if name != output {
-                        Some((name, output))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            })
-            .collect();
+        for field in &select.fields {
+            let output = match field {
+                Requestable::Field(f) => f.output_name(),
+                Requestable::Select(s) => s.field.output_name(),
+                Requestable::Aggregate(a) => a.output_name(),
+                Requestable::Similarity(s) => s.output_name(),
+                Requestable::FullTextSearch(f) => f.output_name(),
+            };
+            temporary_inputs.remove(output);
+        }
 
         // Process each result
         for result in &mut results {
@@ -188,22 +174,9 @@ impl QueryRunner {
                         _ => Extremum::new(Extreme::Max),
                     };
 
-                    for &(target, precision) in &aggregate.targets {
-                        let relation_name = &target.host_name;
+                    for &(target, precision, input) in &aggregate.targets {
                         let field_name = target.field_name.as_deref();
-
-                        // Try internal key first (when selection and aggregate use same relation),
-                        // then direct relation name, then fall back to alias
-                        let relation_data = aggregate_internal_keys
-                            .get(output_name)
-                            .and_then(|(_, internal_key)| obj.get(internal_key.as_str()))
-                            .or_else(|| obj.get(relation_name.as_str()))
-                            .or_else(|| {
-                                relation_alias_map
-                                    .get(relation_name.as_str())
-                                    .and_then(|alias| obj.get(*alias))
-                            });
-                        if let Some(relation_data) = relation_data {
+                        if let Some(relation_data) = obj.get(input) {
                             if let JsonValue::Array(items) = relation_data {
                                 use crate::plan::aggregate::select_target_items;
                                 // A deferred filter or a reused join can supply nulls
@@ -341,23 +314,8 @@ impl QueryRunner {
                     obj.insert(output_name.to_owned(), computed_value);
                 }
 
-                // Deferred cleanup: remove relation data only used for aggregation.
-                // When a selection uses an alias (e.g., `books2020: book(...)`), the
-                // aggregate's raw relation data ("book") must also be removed since
-                // the display data is at the alias key ("books2020").
-                for relation_name in &aggregate_relation_names {
-                    let selected_with_same_key = select.fields.iter().any(|f| match f {
-                        Requestable::Select(s) => {
-                            s.field.name == *relation_name && s.field.output_name() == relation_name
-                        }
-                        Requestable::Field(field) => {
-                            field.name == *relation_name && field.output_name() == relation_name
-                        }
-                        _ => false,
-                    });
-                    if !selected_with_same_key {
-                        obj.remove(relation_name.as_str());
-                    }
+                for input in &temporary_inputs {
+                    obj.remove(*input);
                 }
 
                 // Clean up extra fields from relation data that were added for aggregate filter evaluation
@@ -459,17 +417,6 @@ impl QueryRunner {
             }
         }
 
-        // Clean up internal aggregate keys from output (keys like "__agg_published__count")
-        // These are only used for looking up relation data when there's a collision with
-        // a relation selection.
-        if !aggregate_internal_keys.is_empty() {
-            for result in &mut results {
-                if let JsonValue::Object(ref mut obj) = result {
-                    obj.retain(|k, _| !k.starts_with("__agg_"));
-                }
-            }
-        }
-
         Ok(results)
     }
 }
@@ -508,7 +455,7 @@ fn float32_target_key(target: &AggregateTarget) -> String {
 struct RelationAggregate<'a> {
     output_name: &'a str,
     aggregate_type: AggregateType,
-    targets: Vec<(&'a AggregateTarget, Option<Float32Sum>)>,
+    targets: Vec<(&'a AggregateTarget, Option<Float32Sum>, &'a str)>,
     float_sum: bool,
 }
 

@@ -383,6 +383,15 @@ MIN is taken over the window selected by offset/limit: in stored order without `
 
 MAX is taken over the offset/limit window: stored order without `order` (`{offset: 1, limit: 2}` on `[-1, 2, 5, 1, 0]` gives 5), sorted with nulls dropped when `order` is given (`[-1, 2, 5, 1, 0, 7]`, offset 1, limit 3: ASC gives 2, DESC gives 5).
 
+# `defra.query.inline_array.aggregate_inputs`: An output alias cannot replace an aggregate input
+
+- **Parents:** ["go.query.inline_array.aggregate"]
+- **Scenarios:** ["query::inline_array::aggregate_alias::array_sum_ignores_a_colliding_alias", "query::inline_array::aggregate_alias::an_aggregate_alias_does_not_replace_a_joined_array_input"]
+
+With `scores: [2, 3]` and `marker: 40`, selecting `scores: marker` alongside `total: SUM(scores: {})` returns `scores: 40` and `total: 5` in either selection order. Changing the marker leaves the sum unchanged. Only the requested names appear, even when several aggregates share an input.
+
+Selecting a relation and naming `COUNT(extras: {})` as `scores` must not change the array's sum or count. With `extras: [7]`, the alias is 1, the sum is 5 and the count of scores is 2.
+
 # `go.query.inline_array.aggregate.alias-order`: Ordering parents by an aggregate alias
 
 - **Parents:** ["go.query.inline_array.aggregate"]
