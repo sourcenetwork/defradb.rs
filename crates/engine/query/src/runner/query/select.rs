@@ -13,6 +13,7 @@ use crate::planner::index_selection::{
 };
 
 use super::super::plan;
+use super::super::version::AT_COMMIT;
 use super::super::{DocFetcher, QueryRunner};
 
 impl QueryRunner {
@@ -103,6 +104,9 @@ impl QueryRunner {
         // Handle CID-based time-travel queries
         if let Some(ref cids) = select.cid {
             if cids.is_empty() {
+                self.get_collection(&select.collection_name)
+                    .await?
+                    .require_history(AT_COMMIT)?;
                 return Ok(JsonValue::Array(vec![]));
             }
             return self

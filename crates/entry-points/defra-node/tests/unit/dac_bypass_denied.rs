@@ -112,7 +112,8 @@ async fn reads(node: &Node, context: &RequestContext, doc: &str, cid: &str) -> [
         .and_then(|n| usize::try_from(n).ok())
         .unwrap();
     let scoped =
-        query::subscription::subscription_to_scoped_query(SUBSCRIPTION, doc, cid, None).unwrap();
+        query::subscription::subscription_to_scoped_query(SUBSCRIPTION, doc, Some(cid), None)
+            .unwrap();
     let subscribed = rows(&run(node, context, &scoped).await, "Record");
     [query, commits, count, subscribed]
 }
