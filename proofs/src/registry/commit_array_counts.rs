@@ -19,7 +19,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_Rows",
         axis: Axis::Tla,
         anchor: RUNNER,
-        model_ref: "MC_CommitArrayCounts_{Green,Red_Links,Red_Heads,Red_NoGroup,Red_NoSummary}.cfg",
+        model_ref: "MC_CommitArrayCounts_{Green,Red_Links,Red_Heads,Red_NoGroup,Red_NoSummary,Red_Sibling}.cfg",
         tiers: &[Tier::Behavioral],
         bound_by: CASES,
     },

@@ -13,7 +13,8 @@ Init == /\ target \in {"links", "heads", "summary"} \* Test both arrays and a tr
         /\ page \in {<<>>, <<0,0,2>>, <<1,1,0,0,0>>, <<0,0>>} \* Include empty pages, repeated counts and zero lengths.
         /\ rows = -1 \* The page is not yet rendered.
 Collapse == IF grouped THEN Mode # "NoGroup" \* An explicit group requests one row per nonempty group.
-            ELSE ~sibling /\ ((target = "summary" /\ Mode # "NoSummary") \/ target = Mode) \* Without a group, collapse only a standalone summary.
+            ELSE (~sibling \/ Mode = "Sibling") \* A scalar sibling normally keeps the page per commit.
+                 /\ ((target = "summary" /\ Mode # "NoSummary") \/ target = Mode) \* Only a standalone summary collapses.
 Next == /\ rows = -1 /\ UNCHANGED <<target, grouped, sibling, page>> \* Render once without changing the page.
         /\ rows' = IF Collapse THEN (IF grouped /\ Len(page) = 0 THEN 0 ELSE 1) \* An empty page has no explicit groups.
                    ELSE Len(page) \* A local count preserves the number of commits.
