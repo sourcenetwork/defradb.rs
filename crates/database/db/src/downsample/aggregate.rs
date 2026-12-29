@@ -236,7 +236,12 @@ impl crate::database::DB {
                     max_coverage_end_nanos: None,
                     window_end_nanos,
                 });
-            entry.count += sample.count;
+            entry.count = entry.count.checked_add(sample.count).ok_or_else(|| {
+                Error::Other(format!(
+                    "downsample window count overflowed i64 at {}",
+                    plan.target.name
+                ))
+            })?;
             entry.source_height = entry.source_height.max(sample.height);
             entry.window_end_nanos = window_end_nanos;
             if let Some(coverage_end) = sample.coverage_end {

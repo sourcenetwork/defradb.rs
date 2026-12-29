@@ -8,6 +8,8 @@
         ],
         annotations: [
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
+            // A synthetic rollup can reach the count limit in two samples.
+            { path: "crates/database/db/tests/downsample/", source: "content", pattern: "*/window_sum.rs" },
             // Only the builder fixtures can hand a write a bad memoized signature,
             // or a remote signer registered without its public key.
             { path: "crates/database/db/src/block/builder/", source: "content", pattern: "**/builder/mod.rs" },
