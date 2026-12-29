@@ -635,6 +635,15 @@ In an explicit transaction, a document created by an earlier statement stays aft
 
 What a document is, how it is named (`defra.document.id`, in `document-id.md`), and how client values become its fields, beyond what Go's tests check.
 
+# `defra.document.nullable_cbor`: Null positions do not change integer values
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["mutation::add::field_kinds::nullable_cbor::nullable_integers_keep_their_wire_values"]
+
+Decoding and re-encoding a CBOR list of integers and nulls preserves
+each signed 64-bit integer and each null position, even when several
+nulls come first. A number in a JSON array keeps its JSON encoding.
+
 # `defra.document.typed_nillable_arrays`: Typed lists fill nillable-element arrays
 
 - **Parents:** ["defra.document"]

@@ -146,9 +146,16 @@ impl Part<'_> {
         schema: PartSchema<'_>,
     ) -> Option<NormalValue> {
         let value = crdt.materialize(self)?;
-        if self.kind == ValueKind::Lww
-            && matches!(&value, NormalValue::JsonArray(items) if items.first().is_some_and(serde_json::Value::is_null))
-        {
+        // A nullable integer list may also be a legacy spelling of a
+        // nullable float list. Preserve the declared projection in that case.
+        let leading_null = match &value {
+            NormalValue::JsonArray(items) => items.first().is_some_and(serde_json::Value::is_null),
+            NormalValue::NillableIntElementArray(items) => {
+                items.first().is_some_and(Option::is_none)
+            }
+            _ => false,
+        };
+        if self.kind == ValueKind::Lww && leading_null {
             let field = match schema {
                 PartSchema::Field(field) => Some(field),
                 PartSchema::Collection(collection) => collection.field_by_name(self.name),
@@ -156,6 +163,11 @@ impl Part<'_> {
             if let Some(field) =
                 field.filter(|field| matches!(field.kind, schema::FieldKind::ScalarArray(_)))
             {
+                if matches!(value, NormalValue::NillableIntElementArray(_))
+                    && field.kind == schema::FieldKind::nillable_int_array()
+                {
+                    return Some(value);
+                }
                 return Some(crdt.decode(field, self.value).unwrap_or(value));
             }
         }

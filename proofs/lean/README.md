@@ -141,6 +141,10 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
+Nullable CBOR integers (`NullableCborInteger`): `exact` and `declared` depend only on `propext`.
+The first preserves each absent or integer reading, in order, across the codec round trip.
+The second checks that a field's conversion still applies to each present reading and skips nulls.
+
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):

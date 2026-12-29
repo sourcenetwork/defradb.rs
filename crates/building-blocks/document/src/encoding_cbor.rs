@@ -371,7 +371,10 @@ pub fn cbor_to_normal_value(value: ciborium::Value) -> Result<NormalValue> {
             if arr.is_empty() {
                 return Ok(NormalValue::JsonArray(vec![]));
             }
-            // Try to infer array type from first element
+            // A leading null says nothing about integer width. Keep exact
+            // integers out of the JSON number encoder, but leave other
+            // null-leading arrays on their existing JSON path.
+            let first = arr.iter().find(|v| !matches!(v, ciborium::Value::Null));
             match &arr[0] {
                 ciborium::Value::Bool(_) => {
                     let mut bools = Vec::with_capacity(arr.len());
@@ -403,7 +406,8 @@ pub fn cbor_to_normal_value(value: ciborium::Value) -> Result<NormalValue> {
                         ))
                     }
                 }
-                ciborium::Value::Integer(first) if i64::try_from(i128::from(*first)).is_ok() => {
+                ciborium::Value::Integer(_) | ciborium::Value::Null if matches!(first, Some(ciborium::Value::Integer(i)) if i64::try_from(i128::from(*i)).is_ok()) =>
+                {
                     let mut ints = Vec::with_capacity(arr.len());
                     let mut has_null = false;
                     for v in &arr {
