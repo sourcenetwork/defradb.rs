@@ -5,6 +5,10 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// Only for a protocol that asks for it
+    /// ([`StreamProtocol::ends_on_newer_connection`](crate::StreamProtocol::ends_on_newer_connection)).
+    #[error("the peer has a newer connection")]
+    NewerConnection,
     #[error("{0}")]
     P2p(#[from] p2p::Error),
     #[error("invalid peer ID: invalid pinc peer ID: {0}")]

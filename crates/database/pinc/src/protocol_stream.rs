@@ -21,6 +21,9 @@
 //! fails a finish that meets it, so data the handler never took does not
 //! read as delivered.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use futures::FutureExt;
 use pinc::{Hosted, RecvStream, SendStream};
 
@@ -258,6 +261,8 @@ pub struct ProtocolRecvStream {
     stop_done: Option<oneshot::Receiver<()>>,
     /// Whether an application stop went out.
     was_stopped: bool,
+    /// Whether the node cut the stream for a newer connection.
+    pub(super) is_cut: Arc<AtomicBool>,
 }
 
 impl ProtocolRecvStream {
@@ -270,6 +275,7 @@ impl ProtocolRecvStream {
                     self.read = 0;
                 }
                 Some(Err(error)) => return Err(error),
+                None if self.is_cut.load(Ordering::Acquire) => return Err(Error::NewerConnection),
                 None => return Ok(None),
             }
         }
@@ -448,6 +454,7 @@ where
             stop: Some(stop),
             stop_done: Some(stop_done_rx),
             was_stopped: false,
+            is_cut: Arc::default(),
         },
         pump_send(send, pump_end, cancel_send_rx, stopped_rx),
         pump_recv(recv, chunks_tx, stop_rx, stop_done, cancel_recv_rx, stopped),
@@ -828,6 +835,7 @@ mod tests {
                 stop: None,
                 stop_done: None,
                 was_stopped: false,
+                is_cut: Default::default(),
             };
             let mut exact = [0; 7];
             recv.read_exact(&mut exact).await.unwrap();
@@ -843,6 +851,7 @@ mod tests {
                 stop: None,
                 stop_done: None,
                 was_stopped: false,
+                is_cut: Default::default(),
             };
             let error = recv.read_exact(&mut [0; 5]).await.unwrap_err();
             assert!(matches!(
@@ -868,6 +877,7 @@ mod tests {
                 stop: None,
                 stop_done: None,
                 was_stopped: false,
+                is_cut: Default::default(),
             };
             let error = recv.read_exact(&mut [0; 5]).await.unwrap_err();
             assert!(matches!(

@@ -1,6 +1,8 @@
 //! Opening a stream for an embedder protocol.
 
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use futures::future::{select, Either};
 use pinc::Hosted;
@@ -62,9 +64,11 @@ where
             .map_err(|source| Error::protocol("stream urgency", source))?;
         let (mut send, recv, pump_send, pump_recv, cancel) = bridge(send, recv, 0);
         let node = Rc::clone(self);
+        let is_cut = Arc::clone(&recv.is_cut);
         let cut = async move {
             if protocol.ends_on_newer_connection {
                 node.newer_link(&peer, serial).await;
+                is_cut.store(true, Ordering::Release);
                 cancel.fire();
             }
         };
@@ -78,7 +82,10 @@ where
         if self.spawn(pumps).is_none() {
             return Err(P2pError::Transport("the pinc endpoint is busy".to_owned()).into());
         }
-        send.write_vec(wire::frame(&request)?).await?;
-        Ok((send, recv))
+        let written = send.write_vec(wire::frame(&request)?).await;
+        match written {
+            Err(_) if recv.is_cut.load(Ordering::Acquire) => Err(Error::NewerConnection),
+            written => written.map(|()| (send, recv)),
+        }
     }
 }

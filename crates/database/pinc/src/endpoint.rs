@@ -726,11 +726,14 @@ where
             .is_some_and(|links| links.iter().any(|link| link.serial > serial))
     }
 
-    /// Resolves once `peer` has a link newer than connection `serial`.
+    /// Resolves once `peer` has a live link newer than connection `serial`.
     pub(super) async fn newer_link(&self, peer: &NodeId, serial: u64) {
         loop {
             let added = self.link_added.notified();
-            if self.has_newer_link(peer, serial) {
+            if self
+                .newest_link(peer)
+                .is_some_and(|(newest, _)| newest > serial)
+            {
                 return;
             }
             added.await;
