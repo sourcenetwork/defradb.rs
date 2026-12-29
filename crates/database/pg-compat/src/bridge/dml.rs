@@ -1,6 +1,6 @@
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, OrderByKind,
-    SelectItem, SetExpr, Statement, TableObject, Value,
+    Query, SelectItem, SetExpr, Statement, TableObject, Value,
 };
 
 use crate::error::PgCompatError;
@@ -35,6 +35,14 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         if let Some(plan) = join::describe_query(query)? {
             return Ok(DescribeTarget::Join(plan));
         }
+        let mut level = query.as_ref();
+        loop {
+            fetch_limit(level, true)?;
+            let SetExpr::Query(inner) = level.body.as_ref() else {
+                break;
+            };
+            level = inner;
+        }
     }
     match &statement {
         Statement::Query(_)
@@ -51,10 +59,53 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
     })
 }
 
+/// FETCH limits the final rows. Only an ordinary SELECT can push that
+/// bound into the collection query. Joins validate their own windows.
+fn fetch_limit(query: &Query, shape_only: bool) -> crate::Result<Option<usize>> {
+    let Some(fetch) = &query.fetch else {
+        return Ok(None);
+    };
+    if join::involves_join(&query.body) {
+        return Ok(None);
+    }
+    if !matches!(query.body.as_ref(), SetExpr::Select(select)
+        if select.from.len() == 1 && select.distinct.is_none()
+            && !aggregate::is_aggregate_query(select) && !aggregate::has_group_by(select))
+    {
+        return Err(PgCompatError::UnsupportedSql(
+            "FETCH requires an ordinary SELECT".into(),
+        ));
+    }
+    if query.limit.is_some() {
+        return Err(PgCompatError::UnsupportedSql("LIMIT with FETCH".into()));
+    }
+    if fetch.with_ties {
+        return Err(PgCompatError::UnsupportedSql("FETCH WITH TIES".into()));
+    }
+    if fetch.percent {
+        return Err(PgCompatError::UnsupportedSql("FETCH PERCENT".into()));
+    }
+    match &fetch.quantity {
+        None => Ok(Some(1)),
+        Some(Expr::Value(value))
+            if matches!(value.value, Value::Null)
+                || (shape_only && matches!(value.value, Value::Placeholder(_))) =>
+        {
+            Ok(None)
+        }
+        Some(expr) => super::catalog::bind::window_value(expr)
+            .map(Some)
+            .ok_or_else(|| {
+                PgCompatError::UnsupportedSql(format!("invalid FETCH quantity: {expr}"))
+            }),
+    }
+}
+
 pub(crate) fn translate_query(
     query: &sqlparser::ast::Query,
     field_types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
+    let fetch = fetch_limit(query, false)?;
     let select = match query.body.as_ref() {
         SetExpr::Query(inner) => {
             if join::involves_join(&inner.body) {
@@ -137,9 +188,16 @@ pub(crate) fn translate_query(
         }
     }
 
-    if let Some(ref limit_expr) = query.limit {
-        let limit = translate_limit_expr(limit_expr)?;
-        args.push(format!("limit: {}", limit));
+    match fetch {
+        // A GraphQL limit of zero is unbounded. An empty ID list preserves
+        // projection validation and metadata without returning any rows.
+        Some(0) => args.push("docID: []".into()),
+        Some(count) => args.push(format!("limit: {count}")),
+        None => {
+            if let Some(limit) = &query.limit {
+                args.push(format!("limit: {}", translate_limit_expr(limit)?));
+            }
+        }
     }
 
     if let Some(ref offset) = query.offset {

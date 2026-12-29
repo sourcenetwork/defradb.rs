@@ -146,6 +146,15 @@ Parentheses around a literal or signed parameter preserve its value. Mixed unary
 
 In ordinary single-quoted patterns, `%` is a wildcard and `"` is literal. Explicit `ESCAPE`, any backslash (including `\b`, `\%` and `\_`) and the single-character wildcard `_` fail with `42601`. This includes `_` in numeric operands such as `1_0` and `CAST(1_0 AS TEXT)`. Escape strings (`E'…'`), dollar-quoted strings and Unicode escape strings (`U&'…'`) are outside this pattern contract.
 
+# `defra.pg_compat.fetch_page`: FETCH pages ordinary SELECT rows
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::fetch_page::fetch_bounds_the_ordered_rows"]
+
+For an ordinary collection query, `FETCH FIRST ROW ONLY` returns at most one row. `OFFSET 1 ROW FETCH NEXT 1 ROW ONLY` returns the second row and `FETCH FIRST 0 ROWS ONLY` keeps the column description but returns no rows. A null count leaves the result unbounded. An offset beyond the last row returns no rows. A prepared statement applies the count supplied for that execution.
+
+Describe and execution reject unsupported forms with SQLSTATE `42601`. The message starts with `unsupported SQL: ` and ends with `LIMIT with FETCH`, `FETCH WITH TIES`, `FETCH PERCENT` or `FETCH with JOIN` for those combinations. A bound on a distinct or aggregate result or outside a parenthesized query reports `FETCH requires an ordinary SELECT`. A fractional count of `1.5` reports `invalid FETCH quantity: 1.5`.
+
 # `defra.pg_compat.where.nulls`: Negation does not turn an unknown predicate into a match
 
 - **Parents:** ["defra"]
