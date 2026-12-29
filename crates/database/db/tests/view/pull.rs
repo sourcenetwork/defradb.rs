@@ -248,7 +248,10 @@ where
     let mut assembly = Assembly::new(definition, shape);
     let mut wanted = assembly.entries(&differences);
     while !wanted.is_empty() {
-        let blocks = from.view_blocks(definition, wanted.clone()).await.unwrap();
+        let blocks = from
+            .view_blocks(definition, wanted.clone(), usize::MAX)
+            .await
+            .unwrap();
         let blocks = wanted
             .into_iter()
             .zip(blocks)
@@ -412,7 +415,7 @@ fn an_item_that_does_not_match_its_cid_refuses_its_version() {
 fn entries_whose_blocks_are_never_sent_leave_the_pull_incomplete() {
     workers::block_on(async {
         let (producer, view) = node(&["Fred", "John"]).await;
-        let (puller, _) = node(&[]).await;
+        let (puller, _) = view_only_peer().await;
         let pulled = pull(&producer, &puller, &view, Withheld).await;
         assert!(pulled.admitted.is_empty());
         assert!(
@@ -422,6 +425,70 @@ fn entries_whose_blocks_are_never_sent_leave_the_pull_incomplete() {
             ),
             "{:?}",
             pulled.refused
+        );
+    })
+    .unwrap();
+}
+
+/// The tree names all of a group's entries together, so a version still
+/// incomplete once the walk has moved on to a later group is let go, not held
+/// until the pull ends, and the versions after it are still taken.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.admission.complete")]
+fn an_incomplete_version_is_let_go_once_the_walk_passes_its_group() {
+    workers::block_on(async {
+        let (producer, view) = node(&["Fred", "John"]).await;
+        let (puller, _) = view_only_peer().await;
+        let (_, answer) = producer
+            .view_pull_answer(&view.collection_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let definition = answer.definition;
+        let (remote_nodes, remote_tree) = served_tree(&producer, &view).await;
+        let local = puller
+            .view_pull_local(view.root_id, definition.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        let differences = prolly::diff(&local.nodes, &local.tree, &remote_nodes, &remote_tree)
+            .await
+            .unwrap();
+        assert_eq!(differences.len(), 2);
+        let sent = |cid: Cid| {
+            let producer = &producer;
+            async move {
+                let found = producer.view_blocks(definition, vec![cid], usize::MAX);
+                vec![(cid, found.await.unwrap().remove(0).unwrap())]
+            }
+        };
+        let shape = puller
+            .view_to_pull("UserView")
+            .await
+            .unwrap()
+            .unwrap()
+            .shape;
+        let mut assembly = Assembly::new(definition, shape);
+
+        // The first group's item comes, and its header never does.
+        let item = assembly.entries(&differences[..1]).remove(0);
+        let withheld = assembly.blocks(sent(item).await);
+        assembly.pass();
+        assert_eq!((withheld.len(), assembly.held()), (1, 1));
+
+        let item = assembly.entries(&differences[1..]).remove(0);
+        let header = assembly.blocks(sent(item).await).remove(0);
+        assembly.pass();
+        assert_eq!(assembly.held(), 1, "only the walk's own group is held");
+        assembly.blocks(sent(header).await);
+        assert_eq!(assembly.complete().len(), 1);
+        let refused = assembly.finish();
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [(header, Refusal::Incomplete { sent: 1, .. })] if *header == withheld[0]
+            ),
+            "{refused:?}"
         );
     })
     .unwrap();

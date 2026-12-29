@@ -363,6 +363,19 @@ fn a_block_up_to_the_message_limit_is_fetched_alone_and_one_past_it_is_refused()
             .unwrap();
         let lengths: Vec<_> = fetched.iter().map(|(_, bytes)| bytes.len()).collect();
         assert_eq!(lengths, sizes[..3]);
+        // A limit ends a fetch after the reply that reaches it, and what is
+        // left comes with the next one.
+        let mut wanted: std::collections::VecDeque<_> = (0..3).map(block_cid).collect();
+        let mut batches = 0;
+        let mut taken = Vec::new();
+        while !wanted.is_empty() {
+            let batch = walk.fetch_within(&mut wanted, 1).await.unwrap();
+            assert!(!batch.is_empty(), "a batch took nothing");
+            taken.extend(batch.into_iter().map(|(cid, _)| cid));
+            batches += 1;
+        }
+        assert_eq!(taken, (0..3).map(block_cid).collect::<Vec<_>>());
+        assert!(batches > 1, "the limit never ended a batch");
         let refused = walk.fetch_blocks(vec![block_cid(3)]).await;
         assert!(
             matches!(refused, Err(Error::PullUnanswered { .. })),

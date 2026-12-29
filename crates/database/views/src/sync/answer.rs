@@ -44,14 +44,21 @@ pub async fn pull_answer(
 
 /// The bytes of each of `cids` that is a view block of `definition`, a group
 /// header or a view item, in order; `None` for any other block or one the
-/// node lacks, so a pull never reads anything else of the blockstore.
+/// node lacks, so a pull never reads anything else of the blockstore. Stops
+/// after the block that brings the bytes read to `limit`, so the answer may
+/// be shorter than `cids`; it is empty only when `cids` is.
 pub async fn served_blocks(
     blockstore: &NamespaceView,
     definition: &Cid,
     cids: &[Cid],
+    limit: usize,
 ) -> Result<Vec<Option<Vec<u8>>>> {
     let mut blocks = Vec::with_capacity(cids.len());
+    let mut read = 0;
     for cid in cids {
+        if read >= limit && !blocks.is_empty() {
+            break;
+        }
         let Some(bytes) = blockstore.get(&cid.to_bytes()).await? else {
             blocks.push(None);
             continue;
@@ -60,6 +67,9 @@ pub async fn served_blocks(
             .map(|header| header.view == *definition)
             .or_else(|_| ViewItem::decode(&bytes).map(|item| item.view == *definition))
             .unwrap_or(false);
+        if of_view {
+            read += bytes.len();
+        }
         blocks.push(of_view.then(|| bytes.to_vec()));
     }
     Ok(blocks)
