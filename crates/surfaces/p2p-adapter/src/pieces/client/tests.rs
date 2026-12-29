@@ -159,7 +159,6 @@ fn list_item(doc_id: &str, block: Cid, root: ListRoot) -> (PieceKey, Wanted) {
     };
     let item = Wanted {
         doc_id: doc_id.to_string(),
-        field: "audio".to_string(),
         block,
         root,
         piece: None,
@@ -186,7 +185,6 @@ fn piece_items(
         };
         let item = Wanted {
             doc_id: doc_id.to_string(),
-            field: "audio".to_string(),
             block,
             root,
             piece: Some((hash, start..offset)),

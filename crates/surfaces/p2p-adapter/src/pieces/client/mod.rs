@@ -63,8 +63,8 @@ impl PieceSupply {
             move || async move { merges.blob_commit(&doc_id, root).await },
         )
         .await;
-        let (field, commit) = match commit {
-            Ok(Ok(Some(found))) => found,
+        let commit = match commit {
+            Ok(Ok(Some((_, commit)))) => commit,
             Ok(Ok(None)) => return Err(BlobFetched::Unavailable { version: None }),
             Ok(Err(error)) => return Err(BlobFetched::Failed(error.to_string())),
             Err(error) => return Err(BlobFetched::Failed(error.to_string())),
@@ -78,7 +78,6 @@ impl PieceSupply {
                 };
                 let item = Wanted {
                     doc_id: wanted.doc_id.clone(),
-                    field,
                     block: commit,
                     root,
                     piece: None,
@@ -133,7 +132,6 @@ impl PieceSupply {
                     };
                     let item = Wanted {
                         doc_id: wanted.doc_id.clone(),
-                        field: field.clone(),
                         block: commit,
                         root,
                         piece: Some((hash, start..offset)),

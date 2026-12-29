@@ -4,6 +4,7 @@
 //! `defra.encryption.peer.node_identity_no_grant`). The key holder, db0, has no node
 //! identity; the peer, db1, has one its host registered.
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use integration_test::actions::shared::{EventType, Topic};
 use integration_test::actions::{
     Actions, AddCollection, AddCollectionSubscription, AddDACActorRelationship, AddDACPolicy,
@@ -14,6 +15,8 @@ use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
+
+use crate::blob::support::{bytes_of, LARGE};
 
 const KEY_HOLDER: &str = "db0";
 const PEER: &str = "db1";
@@ -73,7 +76,7 @@ fn users_sdl(policy: &str) -> Text {
     Text::concat([
         Text::from(r#"type Users @branchable @policy(id: ""#),
         Text::reference(policy),
-        Text::from(r#"", resource: "users") { name: String age: Int }"#),
+        Text::from(r#"", resource: "users") { name: String age: Int photo: Blob }"#),
     ])
 }
 
@@ -145,6 +148,10 @@ fn private_users_on(node: &str, grant: bool) -> Vec<Actions> {
 /// db0 created anonymously, with its head and the collection's head on db0
 /// captured as `docHead` and `collectionHead`.
 fn encrypted_doc_on_pair(grant: bool) -> Vec<Actions> {
+    encrypted_on_pair(grant, json!({ "name": "Fred", "age": 33 }))
+}
+
+fn encrypted_on_pair(grant: bool, doc: serde_json::Value) -> Vec<Actions> {
     let mut actions: Vec<Actions> = vec![
         NewNode {
             network: true,
@@ -185,7 +192,7 @@ fn encrypted_doc_on_pair(grant: bool) -> Vec<Actions> {
         .into(),
         AddDoc {
             collection: "Users".into(),
-            doc_map: Some(json!({ "name": "Fred", "age": 33 })),
+            doc_map: Some(doc),
             is_doc_encrypted: Some(true),
             encrypted_fields: Some(vec![]),
             common: Common {
@@ -212,6 +219,19 @@ fn encrypted_doc_on_pair(grant: bool) -> Vec<Actions> {
     actions
 }
 
+/// Waits until the peer holds the document and the collection's block of it.
+fn peer_has_the_doc() -> [Actions; 2] {
+    [("doc", "docHead"), ("collection_db0", "collectionHead")].map(|(doc, head)| {
+        WaitForSync {
+            doc_id: Some(Text::reference(doc)),
+            cid: Some(Text::reference(head)),
+            common: on(PEER),
+            ..Default::default()
+        }
+        .into()
+    })
+}
+
 fn owner_reads_on_peer(users: serde_json::Value) -> Actions {
     Request {
         request: "query { Users { name } }".into(),
@@ -227,23 +247,32 @@ fn owner_reads_on_peer(users: serde_json::Value) -> Actions {
 #[mantra_macros::req_test("defra.encryption.peer.hybrid_key_envelope.fetch")]
 fn a_granted_peer_obtains_the_key() {
     let mut actions = encrypted_doc_on_pair(true);
-    actions.extend([
-        WaitForSync {
-            doc_id: Some(Text::reference("doc")),
-            cid: Some(Text::reference("docHead")),
-            common: on(PEER),
+    actions.extend(peer_has_the_doc());
+    actions.push(owner_reads_on_peer(json!([{ "name": "Fred" }])));
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: actions.into_iter().map(Into::into).collect(),
+        without_db: true,
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.access.encrypted")]
+fn a_granted_peer_fetches_an_encrypted_large_value() {
+    let photo = STANDARD.encode(bytes_of(LARGE));
+    let mut actions = encrypted_on_pair(true, json!({ "name": "Fred", "photo": photo }));
+    actions.extend(peer_has_the_doc());
+    actions.push(
+        Request {
+            request: "query { Users { photo { bytes } } }".into(),
+            expected_data: json!({ "Users": [{ "photo": { "bytes": photo } }] }),
+            common: as_owner_on(PEER),
             ..Default::default()
         }
         .into(),
-        WaitForSync {
-            doc_id: Some(Text::reference("collection_db0")),
-            cid: Some(Text::reference("collectionHead")),
-            common: on(PEER),
-            ..Default::default()
-        }
-        .into(),
-        owner_reads_on_peer(json!([{ "name": "Fred" }])),
-    ]);
+    );
     TestCase {
         id: integration_test::scenario_id!(),
         actions: actions.into_iter().map(Into::into).collect(),
