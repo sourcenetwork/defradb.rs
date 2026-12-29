@@ -253,6 +253,7 @@ where
             .into_iter()
             .zip(blocks)
             .filter_map(|(cid, bytes)| Some((cid, bytes?)))
+            .filter(|_| tamper.sends())
             .map(|(cid, bytes)| tamper.block(cid, bytes))
             .collect();
         wanted = assembly.blocks(blocks);
@@ -268,6 +269,11 @@ where
 /// Changes a block on its way.
 pub(super) trait Tamper {
     fn block(&self, cid: Cid, bytes: Vec<u8>) -> (Cid, Vec<u8>);
+
+    /// Whether the block is sent at all.
+    fn sends(&self) -> bool {
+        true
+    }
 }
 
 /// Sends every block as it is.
@@ -276,6 +282,19 @@ pub(super) struct Untouched;
 impl Tamper for Untouched {
     fn block(&self, cid: Cid, bytes: Vec<u8>) -> (Cid, Vec<u8>) {
         (cid, bytes)
+    }
+}
+
+/// Lists its entries and sends none of their blocks.
+struct Withheld;
+
+impl Tamper for Withheld {
+    fn block(&self, cid: Cid, bytes: Vec<u8>) -> (Cid, Vec<u8>) {
+        (cid, bytes)
+    }
+
+    fn sends(&self) -> bool {
+        false
     }
 }
 
@@ -381,6 +400,29 @@ fn an_item_that_does_not_match_its_cid_refuses_its_version() {
             .iter()
             .any(|(_, refusal)| matches!(refusal, Refusal::CidMismatch { .. })));
         assert!(served(&puller, &view).await.is_empty());
+    })
+    .unwrap();
+}
+
+/// A pull is complete only when nothing was refused, so a peer that lists
+/// entries and sends none of their blocks does not complete one.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.admission.complete")]
+#[mantra_macros::req_test("defra.view.sync.pull")]
+fn entries_whose_blocks_are_never_sent_leave_the_pull_incomplete() {
+    workers::block_on(async {
+        let (producer, view) = node(&["Fred", "John"]).await;
+        let (puller, _) = node(&[]).await;
+        let pulled = pull(&producer, &puller, &view, Withheld).await;
+        assert!(pulled.admitted.is_empty());
+        assert!(
+            matches!(
+                pulled.refused.as_slice(),
+                [(_, Refusal::NotSent { count: 2, .. })]
+            ),
+            "{:?}",
+            pulled.refused
+        );
     })
     .unwrap();
 }

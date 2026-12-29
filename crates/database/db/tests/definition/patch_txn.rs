@@ -813,6 +813,16 @@ fn an_in_place_patch_caches_a_renamed_view_under_its_registered_name() {
             .unwrap()
             .expect("the registered name answers");
         assert_eq!(view.name(), "Shifted");
+        for name in ["Rollup", view.collection_id()] {
+            assert!(
+                matches!(
+                    db.view_sync_refusal(name).await.unwrap(),
+                    Some(views::eligibility::SyncRefusal::NotMaterialized { .. })
+                ),
+                "{name} names the view the refusal is asked for"
+            );
+            assert!(db.view_sync_status(name).await.unwrap().is_some());
+        }
 
         let mut txn = db.new_txn(false).await.unwrap();
         txn.make_explicit();
@@ -833,6 +843,43 @@ fn an_in_place_patch_caches_a_renamed_view_under_its_registered_name() {
             "the definition's own name is no cache key"
         );
         txn.force_discard().unwrap();
+    })
+    .unwrap();
+}
+
+/// The open itself takes the first, quiet look at which views sync, so the
+/// first definition change after a restart is compared with it.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.becomes_ineligible")]
+fn a_view_made_ineligible_right_after_a_reopen_is_reported() {
+    workers::block_on(async {
+        let context = RequestContext::ambient();
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
+        db.add_collection(&context, "type Source { name: String }")
+            .await
+            .unwrap();
+        let view = DbTransactionRegistry::new(db.clone())
+            .add_view(
+                &context,
+                "Source { name }",
+                "type SourceView @storage(mode: Materialized) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        drop(db);
+
+        let db = DB::open_from_arc(store).await.unwrap();
+        let refusal = views::eligibility::SyncRefusal::NotMaterialized {
+            view: view.name.clone(),
+        };
+        let logged = db
+            .view_sync_watch
+            .observe(vec![(view.collection_id.clone(), Some(refusal.clone()))]);
+        assert_eq!(logged, [refusal]);
     })
     .unwrap();
 }

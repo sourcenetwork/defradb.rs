@@ -790,6 +790,8 @@ impl DB {
         // would wait on a build held at a gate only its caller can open.
         // Reindexes owed by schema changes a crash or a failure left unsettled.
         self.settle_owed_reindexes_after_commit().await;
+        // The first look logs nothing, so it is taken before any definition can change.
+        self.observe_view_sync().await;
         Ok(())
     }
 
