@@ -211,19 +211,37 @@ impl QueryRunner {
             }
         });
 
-        // Check if any aggregate targets have filters with relation conditions.
-        // If so, we need the planner to join relation data before filtering.
-        let aggregate_filter_has_relations = select.fields.iter().any(|f| {
-            if let Requestable::Aggregate(agg) = f {
-                agg.targets.iter().any(|t| {
-                    t.filter
-                        .as_ref()
-                        .map(|f| f.has_relation_filters())
-                        .unwrap_or(false)
-                })
-            } else {
-                false
-            }
+        let is_secondary_relation = |name: &str| {
+            collection
+                .field_by_name(name)
+                .is_some_and(|field| field.kind.is_relation() && !field.is_primary)
+        };
+        let is_secondary_id = |name: &str| {
+            name.strip_prefix('_')
+                .and_then(|name| name.strip_suffix("ID"))
+                .is_some_and(is_secondary_relation)
+        };
+
+        // A root count grouped by a reverse relation needs the same readable
+        // ID as an explicit projection. The ID isn't stored on the input row.
+        let aggregate_needs_join = select.fields.iter().any(|field| {
+            let Requestable::Aggregate(agg) = field else {
+                return false;
+            };
+            agg.targets.iter().any(|target| {
+                target
+                    .filter
+                    .as_ref()
+                    .is_some_and(Filter::has_relation_filters)
+                    || (is_top_level_aggregate
+                        && agg.aggregate_type == crate::mapper::AggregateType::Count
+                        && target.group_by.as_ref().is_some_and(|group| {
+                            group
+                                .fields
+                                .iter()
+                                .any(|name| is_secondary_relation(name) || is_secondary_id(name))
+                        }))
+            })
         });
 
         // A single filtered aggregate over an indexed collection goes through
@@ -259,12 +277,11 @@ impl QueryRunner {
 
         // Handle top-level aggregates specially - return single value, not array
         if is_top_level_aggregate {
-            if aggregate_filter_has_relations
+            if aggregate_needs_join
                 || aggregate_filter_can_use_index
                 || aggregate_filter_is_point_read
                 || collection.chunk_of.is_some()
             {
-                // Use planner path to join relation data before filtering
                 return self
                     .execute_top_level_aggregate_with_planner(
                         select,
@@ -296,18 +313,9 @@ impl QueryRunner {
                     .map(|f| f.referenced_fields())
                     .unwrap_or_default(),
             );
-        let has_secondary_relation_id = secondary_id_fields.into_iter().any(|field_name| {
-            let Some(relation_name) = field_name
-                .strip_prefix('_')
-                .and_then(|name| name.strip_suffix("ID"))
-            else {
-                return false;
-            };
-            let Some(relation_field) = collection.field_by_name(relation_name) else {
-                return false;
-            };
-            relation_field.kind.is_relation() && !relation_field.is_primary
-        });
+        let has_secondary_relation_id = secondary_id_fields
+            .into_iter()
+            .any(|name| is_secondary_id(&name));
 
         // Check if an ordering-only index can be used (planner needed for IndexScanNode)
         let has_ordering_index = select.order_by.is_some()
@@ -445,7 +453,7 @@ impl QueryRunner {
             || filter_has_relations
             || order_has_relations
             || aggregates_have_relations
-            || aggregate_filter_has_relations
+            || aggregate_needs_join
             || has_secondary_relation_id
             || has_ordering_index
             || has_or_filter_index
