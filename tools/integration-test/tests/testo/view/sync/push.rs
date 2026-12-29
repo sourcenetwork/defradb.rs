@@ -335,16 +335,16 @@ fn view_as(name: &str, query: &str, sdl: &str, capture: &str) -> [Actions; 2] {
     ]
 }
 
-/// A replicator set with no collections takes every collection of db0 but
-/// `ShelfView`, which is not Single scope and so does not sync: the add
-/// succeeds, db0 logs the view's refusal text as it leaves it out, the
-/// replicator lists `UserView` and not `ShelfView`, and after a refresh db1,
-/// which holds neither view, has refused a push of `UserView` and none of
-/// `ShelfView`, which was never sent.
+/// A replicator set with no collections takes every collection of db0,
+/// `ShelfView` included, which is not Single scope and so does not sync yet:
+/// the add succeeds, db0 logs the view's refusal text as it keeps it, the
+/// replicator lists both views, and after a refresh db1, which holds neither
+/// view, has refused a push of `UserView` and none of `ShelfView`, which the
+/// send check held back.
 #[test]
 #[mantra_macros::req_test("defra.view.sync.eligibility.every_collection")]
 #[mantra_macros::req_test("defra.view.sync.push.replicator")]
-fn a_replicator_for_every_collection_leaves_out_a_view_that_does_not_sync() {
+fn a_replicator_for_every_collection_keeps_a_view_that_does_not_sync_and_sends_none_of_it() {
     let grouping = ViewGrouping::RootDocument;
     let refusal = ViewSyncRefusal::Scope { grouping };
     let mut actions = vec![
@@ -381,7 +381,7 @@ fn a_replicator_for_every_collection_leaves_out_a_view_that_does_not_sync() {
         ExpectLog {
             level: "warn".into(),
             contains: format!(
-                "{}; a replicator for every collection leaves it out",
+                "{}; a replicator for every collection keeps it, and pushes it once it syncs",
                 refusal.text("ShelfView")
             )
             .into(),
@@ -391,10 +391,7 @@ fn a_replicator_for_every_collection_leaves_out_a_view_that_does_not_sync() {
         ListReplicators {
             full: true,
             expected_data: json!([m::object(json!({
-                "CollectionIDs": m::all(json!([
-                    m::contains(json!([m::r("view")])),
-                    m::not(m::contains(json!([m::r("shelf")]))),
-                ])),
+                "CollectionIDs": m::contains(json!([m::r("view"), m::r("shelf")])),
             }))]),
             common: on("db0"),
             ..Default::default()
