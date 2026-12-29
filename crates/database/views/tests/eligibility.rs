@@ -76,6 +76,38 @@ fn book() -> CollectionVersion {
     collection("Book", vec![scalar("title"), relation("author", "Author")])
 }
 
+fn one_to_one(name: &str, target: &str, is_primary: bool) -> FieldDescription {
+    let field = FieldDescription::new(
+        name,
+        name,
+        FieldKind::Relation {
+            collection_id: format!("id-{target}"),
+            is_array: false,
+        },
+        CType::None,
+    );
+    if is_primary {
+        field.as_primary()
+    } else {
+        field
+    }
+}
+
+/// `Publisher { book: Book @primary }` and its `Book`: the publisher stores
+/// the link.
+fn publisher_and_book() -> [CollectionVersion; 2] {
+    [
+        collection(
+            "Publisher",
+            vec![scalar("name"), one_to_one("book", "Book", true)],
+        ),
+        collection(
+            "Book",
+            vec![scalar("title"), one_to_one("publisher", "Publisher", false)],
+        ),
+    ]
+}
+
 fn refusal(
     view: &CollectionVersion,
     held: &[CollectionVersion],
@@ -147,6 +179,44 @@ fn a_source_reached_by_a_relation_filter_or_aggregate_is_read() {
             "{source}: {refusal:?}"
         );
     }
+}
+
+/// The ID of a relation the document does not store is read from the related
+/// document, so its collection is a source.
+#[test]
+fn a_source_reached_by_a_secondary_relations_id_is_read() {
+    let [publisher, book] = publisher_and_book();
+    let held = [with_policy(publisher), book];
+    for source in [
+        "Book { title _publisherID }",
+        r#"Book(filter: {_publisherID: {_eq: "x"}}) { title }"#,
+        r#"Book(filter: {_not: {_publisherID: {_eq: null}}}) { title }"#,
+    ] {
+        let refusal = refusal(&view("BookView", source), &held, false);
+        assert!(
+            matches!(&refusal, Some(SyncRefusal::Policy { collection, .. }) if collection == "Publisher"),
+            "{source}: {refusal:?}"
+        );
+    }
+}
+
+/// A foreign key is the document's own field, so the collection it points at
+/// is no source. The view is still refused, for its scope: the query does not
+/// say which side stores the link.
+#[test]
+fn a_foreign_key_reads_only_its_own_document() {
+    let [publisher, book] = publisher_and_book();
+    assert_eq!(
+        refusal(
+            &view("PublisherView", "Publisher { name _bookID }"),
+            &[publisher, with_policy(book)],
+            false
+        ),
+        Some(SyncRefusal::Scope {
+            view: "PublisherView".into(),
+            scope: ViewScope::Root,
+        })
+    );
 }
 
 #[test]

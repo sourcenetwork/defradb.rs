@@ -1,6 +1,7 @@
 //! The collections a view's stored select reads, as this node's definitions
 //! resolve them: its root, every collection a relation selection, a relation
-//! filter or an aggregate's target reaches, as deep as the select goes.
+//! filter, a relation's ID or an aggregate's target reaches, as deep as the
+//! select goes.
 //!
 //! Read from the select and the definitions alone, never a source document,
 //! so a view-only peer resolves a view as a maintaining node does.
@@ -78,13 +79,14 @@ impl<'held> Reach<'held> {
             }
             return;
         }
-        if field.get("Fields").is_none() {
-            return;
-        }
         let name = field
             .get("Name")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if field.get("Fields").is_none() {
+            self.relation_id(collection, name);
+            return;
+        }
         match self.related(collection, name) {
             Related::Held(target) => {
                 self.note(target);
@@ -92,6 +94,29 @@ impl<'held> Reach<'held> {
             }
             Related::Missing => self.missing = true,
             Related::NotARelation => self.selection(collection, field),
+        }
+    }
+
+    /// `name`, when it is `_<relation>ID` on the side of the relation that does
+    /// not store the link: the ID is read from the related document. On the
+    /// side that stores it, the ID is a field of the document itself.
+    fn relation_id(&mut self, collection: &'held CollectionVersion, name: &str) {
+        let Some(relation) = name
+            .strip_prefix('_')
+            .and_then(|name| name.strip_suffix("ID"))
+        else {
+            return;
+        };
+        if collection
+            .field_by_name(relation)
+            .is_none_or(|field| field.is_primary)
+        {
+            return;
+        }
+        match self.related(collection, relation) {
+            Related::Held(related) => self.note(related),
+            Related::Missing => self.missing = true,
+            Related::NotARelation => {}
         }
     }
 
@@ -127,6 +152,7 @@ impl<'held> Reach<'held> {
         for (key, value) in conditions {
             let nested = nested(value);
             if key.starts_with('_') {
+                self.relation_id(collection, key);
                 nested
                     .into_iter()
                     .for_each(|inner| self.conditions(collection, inner));
