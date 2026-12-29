@@ -768,6 +768,7 @@ impl crate::database::DB {
             forbidden_collection_ids: self.forbidden_collection_ids.clone(),
             schema_heads: self.schema_heads.clone(),
             vector_codes: self.vector_codes.clone(),
+            switches: self.view_switches.clone(),
         }
     }
 
@@ -889,6 +890,7 @@ pub(super) struct DeleteVersions {
     forbidden_collection_ids: Arc<HopscotchMap<String, (), RandomState>>,
     schema_heads: Arc<HopscotchMap<String, (Vec<cid::Cid>, u64), RandomState>>,
     vector_codes: Arc<CodeCaches>,
+    switches: Arc<views::switch_wait::SwitchWaits>,
 }
 
 impl DeleteVersions {
@@ -986,6 +988,8 @@ impl DeleteVersions {
         let schema_heads = self.schema_heads.clone();
         let vector_codes = self.vector_codes.clone();
         let root_id = target_schema.resolved_root_id();
+        let switches = self.switches.clone();
+        let deleted = remove_collection.then(|| target_schema.clone());
         // A sync may have put an inactive version in the only cache slot.
         // Restore the registered survivor with this transaction's index
         // statuses, but only if the deleted version still owns that slot.
@@ -1035,6 +1039,9 @@ impl DeleteVersions {
                         }
                         cache
                     });
+                }
+                if let Some(deleted) = &deleted {
+                    switches.end_latest(deleted, views::AbandonReason::Deleted);
                 }
                 if let Some((cid, height)) = remaining_head {
                     schema_heads.insert(collection_id.clone(), (vec![cid], height));
