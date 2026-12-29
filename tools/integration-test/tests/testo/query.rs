@@ -217,6 +217,7 @@ mod one_to_two_many {
 }
 mod simple {
     mod count_filter_unknown;
+    mod doc_id_visibility;
     mod simple;
     mod with_aggregate_nonnillable;
     mod with_average;

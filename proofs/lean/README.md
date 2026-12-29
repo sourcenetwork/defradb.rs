@@ -149,6 +149,11 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
+Document ID restrictions (`ScanDocIds`):
+
+- `ScanDocIds.empty_stops`: *(no axioms)*. An empty list stops before reading a stream or a buffer.
+- `exact_filter`, `singleton_visible`, `unrestricted`: `[propext, Classical.choice, Quot.sound]`. Deletion visibility and the ID list are independent restrictions.
+
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):

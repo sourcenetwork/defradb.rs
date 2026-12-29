@@ -367,6 +367,25 @@ mod tests {
     }
 
     #[test]
+    fn empty_ids_do_not_open_a_deleted_stream() {
+        workers::block_on(async {
+            let (runner, reads) = point_only_runner(&[]);
+            let data = runner
+                .execute_query(&format!(
+                    r#"{{
+                        plain: Note(docID: [], showDeleted: true) {{ _docID }}
+                        filtered: Note(docID: [], showDeleted: true, filter: {{_docID: {{_eq: "{NOTE_ID}"}}}}) {{ _docID }}
+                    }}"#
+                ))
+                .await
+                .unwrap();
+            assert_eq!(data, serde_json::json!({"plain": [], "filtered": []}));
+            assert_eq!(reads.load(Ordering::Relaxed), 0);
+        })
+        .unwrap()
+    }
+
+    #[test]
     fn ordinary_scoped_id_queries_seek_without_index_prefetch() {
         workers::block_on(async {
         let id = NOTE_ID;
