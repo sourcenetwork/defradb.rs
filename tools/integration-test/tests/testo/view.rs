@@ -15,6 +15,7 @@ mod one_to_one {
 mod simple {
     mod downsample_background;
     mod materialized;
+    mod projected_scalar;
     mod refresh_atomic;
     mod simple;
     mod streaming_cache;

@@ -110,34 +110,25 @@ impl Planner {
         // converts source docs to JSON, applies the transform, and converts back
         // using target_mapping. The ViewNode then does field filtering (identity
         // mapping for scalars, nested JSON filtering for relations).
-        let has_lens = query_source.transform.is_some() && self.lens_store.is_some();
-        let _ = has_lens; // suppress unused warning
-
-        let (effective_source, view_source_mapping): (Box<dyn PlanNode>, DocumentMapping) =
-            if let Some(ref transform_cid) = query_source.transform {
-                if let Some(ref lens_store) = self.lens_store {
-                    let transform_id = lens::TransformId::new(transform_cid.as_str());
-                    let lens_node = Box::new(LensNode::new(
-                        source_plan_result.plan,
-                        source_mapping,
-                        target_mapping.clone(),
-                        lens_store.clone(),
-                        transform_id,
-                    ));
-                    // LensNode output is in target format, so ViewNode does
-                    // identity mapping (but still filters nested JSON)
-                    (lens_node, target_mapping.clone())
-                } else {
-                    (source_plan_result.plan, source_mapping)
-                }
+        let (effective_source, view_source_mapping): (Box<dyn PlanNode>, _) =
+            if let (Some(cid), Some(store)) = (&query_source.transform, &self.lens_store) {
+                let lens = LensNode::new(
+                    source_plan_result.plan,
+                    source_mapping,
+                    target_mapping.clone(),
+                    store.clone(),
+                    lens::TransformId::new(cid.as_str()),
+                );
+                (Box::new(lens), None)
             } else {
-                (source_plan_result.plan, source_mapping)
+                (source_plan_result.plan, Some(source_mapping))
             };
 
         let view_plan: Box<dyn PlanNode> = Box::new(ViewNode::new(
             effective_source,
-            view_source_mapping,
+            view_source_mapping.as_ref(),
             target_mapping.clone(),
+            collection,
         ));
 
         // Always wrap viewNode in SelectNode (Go always has selectNode → viewNode).

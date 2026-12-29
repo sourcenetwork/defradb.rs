@@ -8,7 +8,7 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value as JsonValue;
 
 use crate::document::DocumentMapping;
-use crate::error::Result;
+use crate::error::{QueryError, Result};
 use crate::mapper::{Limit, Requestable, Select};
 use crate::planner::{Doc, ExecInfo, PlanNode};
 
@@ -146,65 +146,69 @@ fn apply_child_limits(
 /// on-demand and remap the result fields to the view's schema.
 pub struct ViewNode {
     source: Box<dyn PlanNode>,
-    source_mapping: DocumentMapping,
+    projection: Vec<Projection>,
     target_mapping: DocumentMapping,
     current_doc: Doc,
 }
 
+struct Projection {
+    source: usize,
+    target: usize,
+    scalar: Option<schema::ScalarKind>,
+}
+
 impl ViewNode {
+    /// A lens already writes into target slots. Otherwise, resolve the
+    /// stored query's aliases once, independently of the reader's aliases.
     pub fn new(
         source: Box<dyn PlanNode>,
-        source_mapping: DocumentMapping,
+        source_mapping: Option<&DocumentMapping>,
         target_mapping: DocumentMapping,
+        collection: &schema::CollectionVersion,
     ) -> Self {
+        let mut projection = Vec::with_capacity(target_mapping.next_index());
+        for (name, targets) in target_mapping.indexes_by_name_iter() {
+            let scalar = collection
+                .field_by_name(name)
+                .and_then(|f| f.kind.as_scalar());
+            let input = if let Some(mapping) = source_mapping {
+                let Some(index) = mapping.try_find_index_from_render_key(name).or_else(|| {
+                    mapping
+                        .first_index_of_name(name)
+                        .filter(|index| !mapping.render_keys.iter().any(|key| key.index == *index))
+                }) else {
+                    continue;
+                };
+                Some(index)
+            } else {
+                None
+            };
+            for &target in targets {
+                projection.push(Projection {
+                    source: input.unwrap_or(target),
+                    target,
+                    scalar,
+                });
+            }
+        }
         Self {
             source,
-            source_mapping,
+            projection,
             target_mapping,
             current_doc: Doc::default(),
         }
     }
 }
 
-/// Convert a document from one mapping to another by matching field names.
-///
-/// This mirrors Go's `convertBetweenMaps` in internal/planner/view.go.
-fn convert_between_maps(src_map: &DocumentMapping, dst_map: &DocumentMapping, src: &Doc) -> Doc {
-    let mut dst = Doc::new(dst_map.next_index());
-
-    // Build a lookup from source index to render key name
-    let mut src_render_keys_by_index = RapidHashMap::new();
-    for rk in &src_map.render_keys {
-        src_render_keys_by_index.insert(rk.index, rk.key.as_str());
+// Validate JSON representation, not the source declaration: a transform
+// can change the type, and a later source migration can change it again.
+fn check_scalar(kind: schema::ScalarKind, value: &JsonValue) -> bool {
+    let kind = schema::FieldKind::Scalar(kind);
+    if value.is_null() {
+        kind.is_nillable()
+    } else {
+        kind.accepts_filter_value(value)
     }
-
-    for (underlying_name, src_indexes) in src_map.indexes_by_name_iter() {
-        for &src_index in src_indexes {
-            if src_index >= src.fields().len() {
-                continue;
-            }
-
-            // Determine the destination field name:
-            // use render key if available, otherwise the underlying name
-            let dst_name = src_render_keys_by_index
-                .get(&src_index)
-                .copied()
-                .unwrap_or(underlying_name);
-
-            if let Some(dst_indexes) = dst_map.indexes_of_name(dst_name) {
-                for &dst_index in dst_indexes {
-                    if let Some(value) = &src.fields()[src_index] {
-                        // Filter nested JSON values to only include fields
-                        // defined in the target child mapping
-                        let filtered = filter_nested_json(value, dst_map, dst_index);
-                        dst.set(dst_index, filtered);
-                    }
-                }
-            }
-        }
-    }
-
-    dst
 }
 
 /// Build a rename map from source field name → target render key name.
@@ -309,11 +313,30 @@ impl PlanNode for ViewNode {
     async fn next(&mut self) -> Result<bool> {
         let has_next = self.source.next().await?;
         if has_next {
-            self.current_doc = convert_between_maps(
-                &self.source_mapping,
-                &self.target_mapping,
-                self.source.value(),
-            );
+            let row = self.source.value();
+            let mut dst = Doc::new(self.target_mapping.next_index());
+            for field in &self.projection {
+                let Some(Some(value)) = row.fields().get(field.source) else {
+                    continue;
+                };
+                if let Some(kind) = field.scalar {
+                    if !check_scalar(kind, value) {
+                        let name = self
+                            .target_mapping
+                            .try_find_name_from_index(field.target)
+                            .expect("projection built from named target slots");
+                        return Err(QueryError::execution(format!(
+                            "view field '{name}' expects {}",
+                            schema::FieldKind::Scalar(kind).graphql_type_name()
+                        )));
+                    }
+                }
+                dst.set(
+                    field.target,
+                    filter_nested_json(value, &self.target_mapping, field.target),
+                );
+            }
+            self.current_doc = dst;
         }
         Ok(has_next)
     }
