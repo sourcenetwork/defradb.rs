@@ -43,7 +43,7 @@ After a peer sends a piece that fails its hash, the node stops asking that peer 
 # `defra.piece.fetch.resume`: A resumed fetch asks only for what is missing
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::range::a_restarted_node_keeps_what_it_fetched_and_brings_the_rest"]
 
 A fetch that stopped part way, and is asked again, requests only the pieces it does not already hold, so verified pieces are not fetched twice: a read of a 32-piece value that stopped after 10 pieces asks a peer for the 22 it lacks, and the `Range: bytes=0-131071` request that follows answers 206 with the whole value.
 
