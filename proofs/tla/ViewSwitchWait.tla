@@ -13,7 +13,10 @@
 \* to look the switch up by. A truncate removes the output in one transaction
 \* and finishes its own record in another: if the second fails and the truncate
 \* reports its error at once, it forgets to tell. A node that closes ends the
-\* pull, and nothing is left that could ever complete the switch.
+\* pull, and nothing is left that could ever complete the switch. And a refresh
+\* that looks up the view's newest switch, rather than keep hold of its own,
+\* finds another one when a user activated another definition just before it
+\* looked: it then reports how that other switch ended.
 \*
 \* What must never happen: everything has settled, the switch no longer runs,
 \* and the refresh still waits (INV_NoLostWaiter); or the refresh is told the
@@ -27,18 +30,24 @@
 \*   crates/database/db/src/collection/ops/version.rs DeleteVersions (Delete)
 \*   crates/database/db/src/collection/ops/delete.rs DeleteCollection (Delete)
 \*   crates/database/views/src/switch_wait.rs SwitchWaits::end, SwitchWaits::end_latest
+\*   crates/database/views/src/switch_wait.rs SwitchWaits::started, whose wait the refresh keeps (TakeHold)
 EXTENDS Naturals
 
 CONSTANTS
   DeleteTells,    \* TRUE: a delete's commit ends the wait | FALSE (bug): it only removes the view
   TruncateTells,  \* "Always": a truncate tells once its transaction committed | "OnSuccess" (bug): only when its record is written too
+  Follows,        \* "Own": the refresh keeps the switch it started or joined | "Latest" (bug): it looks up the view's newest
   HearsClose      \* TRUE: a wait also ends when the node closes | FALSE (bug): it listens to the switch alone
 
 \* The constants take sensible values.
-ASSUME {DeleteTells, HearsClose} \subseteq BOOLEAN /\ TruncateTells \in {"Always", "OnSuccess"}
+ASSUME /\ {DeleteTells, HearsClose} \subseteq BOOLEAN /\ TruncateTells \in {"Always", "OnSuccess"}
+       \* Which switch the refresh follows.
+       /\ Follows \in {"Own", "Latest"}
 
 VARIABLES
-  switch,   \* what became of the switch: "running", or what ended it
+  switch,   \* what became of the refresh's own switch: "running", or what ended it
+  newer,    \* the switch an activation started after it: "none", "running" or "completed"
+  holds,    \* the switch the refresh waits on: "none" yet, "own" or "newer"
   untold,   \* whether the ending still has to be told to the refresh
   record,   \* the truncate's own record: "none", "open" until it is written or fails, "done"
   open,     \* whether the node is open
@@ -46,7 +55,7 @@ VARIABLES
   refresh   \* the refresh: "waiting", or what it returned with
 
 \* Every variable.
-vars == <<switch, untold, record, open, told, refresh>>
+vars == <<switch, newer, holds, untold, record, open, told, refresh>>
 
 \* The ways a switch ends.
 Ends == {"completed", "activated", "truncated", "deleted"}
@@ -55,6 +64,8 @@ Ends == {"completed", "activated", "truncated", "deleted"}
 TypeOK ==
   \* The switch runs or ended one way.
   /\ switch \in {"running"} \cup Ends
+  \* The newer switch and the refresh's hold are in one of their states.
+  /\ newer \in {"none", "running", "completed"} /\ holds \in {"none", "own", "newer"}
   \* The answers are yes or no.
   /\ {untold, open} \subseteq BOOLEAN
   \* The truncate's record is in one of its states.
@@ -68,6 +79,8 @@ TypeOK ==
 Init ==
   \* The switch runs and nothing has ended it.
   /\ switch = "running" /\ untold = FALSE /\ record = "none"
+  \* No other switch, and the refresh has yet to take hold of one.
+  /\ newer = "none" /\ holds = "none"
   \* The node is open, and the refresh has heard nothing.
   /\ open = TRUE /\ told = "nothing" /\ refresh = "waiting"
 
@@ -77,16 +90,16 @@ Complete ==
   /\ open /\ switch = "running"
   /\ switch' = "completed" /\ told' = "completed"
   \* Nothing is left to tell.
-  /\ UNCHANGED <<untold, record, open, refresh>>
+  /\ UNCHANGED <<untold, record, open, refresh, newer, holds>>
 
 \* A user activates another definition: the switch ends, and the build that
-\* activation owes tells of it a moment later.
+\* activation owes tells of it a moment later. A switch to the other definition starts.
 Activate ==
   \* Only a running switch of an open node is replaced.
   /\ open /\ switch = "running"
-  /\ switch' = "activated" /\ untold' = TRUE
+  /\ switch' = "activated" /\ untold' = TRUE /\ newer' = "running"
   \* The refresh hears of it later.
-  /\ UNCHANGED <<record, open, told, refresh>>
+  /\ UNCHANGED <<record, open, told, refresh, holds>>
 
 \* A user truncates the view: its transaction ends the switch, and the
 \* truncate's own record is written after it.
@@ -95,7 +108,7 @@ Truncate ==
   /\ open /\ switch = "running"
   /\ switch' = "truncated" /\ record' = "open"
   \* The refresh hears of it later.
-  /\ UNCHANGED <<untold, open, told, refresh>>
+  /\ UNCHANGED <<untold, open, told, refresh, newer, holds>>
 
 \* The truncate writes its record, or fails to: `ok` says which.
 Record(ok) ==
@@ -104,7 +117,7 @@ Record(ok) ==
   \* It goes on to tell, unless it failed and the bug has it leave early.
   /\ untold' = (ok \/ TruncateTells = "Always")
   \* The switch had ended already.
-  /\ UNCHANGED <<switch, open, told, refresh>>
+  /\ UNCHANGED <<switch, open, told, refresh, newer, holds>>
 
 \* A user deletes the view; its commit tells the refresh, unless the bug is planted.
 Delete ==
@@ -113,7 +126,7 @@ Delete ==
   /\ switch' = "deleted"
   /\ told' = IF DeleteTells THEN "deleted" ELSE told
   \* Nobody comes back to tell later: the view is gone.
-  /\ UNCHANGED <<untold, record, open, refresh>>
+  /\ UNCHANGED <<untold, record, open, refresh, newer, holds>>
 
 \* An ending that was still to be told is told.
 Tell ==
@@ -121,30 +134,52 @@ Tell ==
   /\ open /\ untold /\ untold' = FALSE
   /\ told' = switch
   \* Nothing else changes.
-  /\ UNCHANGED <<switch, record, open, refresh>>
+  /\ UNCHANGED <<switch, record, open, refresh, newer, holds>>
 
 \* The node starts to close; whatever still ran on it stops there.
 Close ==
   \* Once.
   /\ open /\ open' = FALSE
   \* What was told stays told.
-  /\ UNCHANGED <<switch, untold, record, told, refresh>>
+  /\ UNCHANGED <<switch, untold, record, told, refresh, newer, holds>>
 
-\* The refresh hears what ended its switch and returns.
+\* The pull completes the newer switch.
+CompleteNewer ==
+  \* Only a running switch of an open node completes.
+  /\ open /\ newer = "running" /\ newer' = "completed"
+  \* The refresh's own switch had ended already.
+  /\ UNCHANGED <<switch, untold, record, open, told, refresh, holds>>
+
+\* The refresh, whose switch started a moment ago, takes hold of what it waits on.
+TakeHold ==
+  \* Once.
+  /\ refresh = "waiting" /\ holds = "none"
+  \* Its own switch, or in the bug the newest there is.
+  /\ holds' = IF Follows = "Latest" /\ newer /= "none" THEN "newer" ELSE "own"
+  \* Nothing else changes.
+  /\ UNCHANGED <<switch, untold, record, open, told, refresh, newer>>
+
+\* What the refresh can hear from the switch it holds.
+Heard ==
+  CASE holds = "own" -> told                                                \* how its own switch ended
+    [] holds = "newer" -> IF newer = "completed" THEN newer ELSE "nothing"  \* how the other one did
+    [] OTHER -> "nothing"                                                   \* it holds none yet
+
+\* The refresh hears what ended the switch it holds and returns.
 Hear ==
   \* It waits and there is something to hear.
-  /\ refresh = "waiting" /\ told /= "nothing"
-  /\ refresh' = told
+  /\ refresh = "waiting" /\ Heard /= "nothing"
+  /\ refresh' = Heard
   \* Hearing changes nothing else.
-  /\ UNCHANGED <<switch, untold, record, open, told>>
+  /\ UNCHANGED <<switch, untold, record, open, told, newer, holds>>
 
 \* The refresh hears that the node closes and returns.
 HearClose ==
   \* It waits, the node closes, and the wait listens to that.
-  /\ HearsClose /\ refresh = "waiting" /\ ~open
+  /\ HearsClose /\ refresh = "waiting" /\ holds /= "none" /\ ~open
   /\ refresh' = "closed"
   \* Hearing changes nothing else.
-  /\ UNCHANGED <<switch, untold, record, open, told>>
+  /\ UNCHANGED <<switch, untold, record, open, told, newer, holds>>
 
 \* Any one of the steps above.
 Next ==
@@ -154,6 +189,8 @@ Next ==
   \/ \E ok \in BOOLEAN : Record(ok)
   \* The ending is told, the node closes, or the refresh hears.
   \/ Tell \/ Close \/ Hear \/ HearClose
+  \* The refresh takes hold of a switch, or the newer one completes.
+  \/ TakeHold \/ CompleteNewer
 
 \* Every run starts at Init and takes these steps.
 Spec == Init /\ [][Next]_vars

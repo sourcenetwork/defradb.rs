@@ -7,14 +7,27 @@
 
 use std::sync::Arc;
 
+use defra_core::thread_bounds::MaybeSend;
+
 use schema::{CollectionSelector, CollectionVersion};
 use storage::corekv::OnCommit;
 use views::queue::Entry;
+use views::switch_wait::SwitchWait;
 
 use crate::database::action::{ActionExecutionLease, ViewActionOutcome, ViewCleanupCheckpoint};
 use crate::database::spawn::spawn_reported;
 use crate::error::{Error, Result};
+use crate::txn::fence::CommitToken;
 use crate::txn::LentTxn;
+
+/// What registering builds started: the views to build and their actions,
+/// and, by collection ID, the switches of those this node is a view-only
+/// peer for.
+type RegisteredBuilds = (
+    Vec<CollectionVersion>,
+    Vec<ActionExecutionLease>,
+    Vec<(String, super::switch::StartedSwitch)>,
+);
 
 /// A stored view a build is asked for, by its collection ID.
 #[derive(Clone, Debug)]
@@ -38,15 +51,17 @@ impl crate::database::DB {
     /// wait on each other, then registers every view's action in one
     /// transaction: if one cannot be registered, none is
     /// (`defra.view.atomic_materialization.actions`). A view that is no
-    /// longer active and stored when its turn comes is skipped.
+    /// longer active and stored when its turn comes is skipped. Returns the
+    /// switches it started or joined instead of building, on a view-only peer,
+    /// which go on.
     pub(crate) async fn build_views(
         self: &Arc<Self>,
         context: Option<defra_core::RequestContext>,
         mut asks: Vec<BuildAsk>,
-    ) -> Result<()> {
+    ) -> Result<Vec<Arc<SwitchWait>>> {
         self.observe_view_sync().await;
         if asks.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         asks.sort_by(|a, b| a.collection_id.cmp(&b.collection_id));
         asks.dedup_by(|a, b| a.collection_id == b.collection_id);
@@ -66,7 +81,7 @@ impl crate::database::DB {
         self: &Arc<Self>,
         context: Option<defra_core::RequestContext>,
         asks: Vec<BuildAsk>,
-    ) -> Result<()> {
+    ) -> Result<Vec<Arc<SwitchWait>>> {
         let mut turns = Vec::new();
         let mut joined = Vec::new();
         for ask in &asks {
@@ -80,7 +95,9 @@ impl crate::database::DB {
         }
         let result = self.run_view_builds(context, &turns).await;
         let outcome = result.as_ref().map(|_| ()).map_err(ToString::to_string);
+        let mut switches = Vec::new();
         for (_, turn) in turns {
+            switches.extend(turn.ticket().switch());
             turn.finish(outcome.clone());
         }
         let mut result = result;
@@ -90,8 +107,9 @@ impl crate::database::DB {
                     result = Err(Error::Other(error.to_string()));
                 }
             }
+            switches.extend(ticket.switch());
         }
-        result
+        result.map(|()| switches)
     }
 
     /// The stored views of `requested` that are now active, by name: the
@@ -117,7 +135,8 @@ impl crate::database::DB {
 
     /// Starts the builds `asks` names once `txn` commits, and none if it is
     /// discarded or its commit fails (`proofs/tla/ViewTxnBuildStart.tla`).
-    /// The commit returns once they end; a build that fails leaves its action
+    /// The commit returns once they end, or once its caller has stopped
+    /// waiting ([`Self::beside_commit`]); a build that fails leaves its action
     /// errored and never fails the commit, which stands.
     pub(crate) fn build_views_on_commit(
         self: &Arc<Self>,
@@ -125,13 +144,43 @@ impl crate::database::DB {
         asks: Vec<BuildAsk>,
     ) -> Result<()> {
         let db = self.clone();
+        let commit = txn.commit_token();
         txn.on_commit(OnCommit::Async(Box::new(move || {
             Box::pin(async move {
-                if let Err(error) = db.build_views(None, asks).await {
-                    tracing::warn!(%error, "a view build the transaction asked for failed");
-                }
+                let build = db.clone();
+                db.beside_commit(commit.load_clone(), "db::view_build_start", async move {
+                    if let Err(error) = build.build_views(None, asks).await {
+                        tracing::warn!(%error, "a view build the transaction asked for failed");
+                    }
+                })
+                .await;
             })
         })))
+    }
+
+    /// Runs `work`, which a commit's callback starts, as a task of its own,
+    /// and returns once it ends or, if sooner, once the caller of `commit` has
+    /// stopped waiting. `work` begins ordinary transactions, which wait until
+    /// a commit whose caller left is over, so such a commit must not wait for
+    /// it (`proofs/tla/PostCommitBuild.tla`).
+    pub(crate) async fn beside_commit<F>(
+        &self,
+        commit: Option<CommitToken>,
+        name: &'static str,
+        work: F,
+    ) where
+        F: std::future::Future<Output = ()> + MaybeSend + 'static,
+    {
+        let ended = spawn_reported(self.pool(), name, work);
+        match commit {
+            Some(commit) => {
+                let left = std::pin::pin!(commit.caller_left());
+                futures::future::select(ended, left).await;
+            }
+            None => {
+                let _ = ended.await;
+            }
+        }
     }
 
     /// Builds every active stored view that owes one after a commit changed
@@ -237,14 +286,21 @@ impl crate::database::DB {
             return Ok(());
         }
         let ids: Vec<String> = turns.iter().map(|(id, _)| id.clone()).collect();
-        let (targets, actions) = match self.register_build_actions(context.as_ref(), &ids).await {
-            Ok(registered) => registered,
-            Err(error) => {
-                self.fail_unregistered_builds(&ids, &error.to_string())
-                    .await;
-                return Err(error);
+        let (targets, actions, switches) =
+            match self.register_build_actions(context.as_ref(), &ids).await {
+                Ok(registered) => registered,
+                Err(error) => {
+                    self.fail_unregistered_builds(&ids, &error.to_string())
+                        .await;
+                    return Err(error);
+                }
+            };
+        for (view, switch) in switches {
+            let turn = turns.iter().find(|(id, _)| *id == view);
+            if let (Some((_, turn)), Some(switch)) = (turn, switch.get()) {
+                turn.switched(Arc::clone(switch));
             }
-        };
+        }
         for action in &actions {
             let turn = turns.iter().find(|(id, _)| id == action.collection_id());
             if let (Some((_, turn)), Some(generation)) = (turn, action.refresh_generation()) {
@@ -329,58 +385,58 @@ impl crate::database::DB {
         self: &Arc<Self>,
         context: Option<&defra_core::RequestContext>,
         ids: &[String],
-    ) -> Result<(Vec<CollectionVersion>, Vec<ActionExecutionLease>)> {
+    ) -> Result<RegisteredBuilds> {
         let batch = self.allocate_view_action_batch().await?;
         let db = self.clone();
         let context = context.cloned();
         let ids = Arc::new(ids.to_vec());
-        let (targets, actions) = self
-            .transact_db_with_txn(move |txn| {
-                let db = db.clone();
-                let context = context.clone();
-                let ids = ids.clone();
-                Box::pin(async move {
-                    if let Some(context) = &context {
-                        db.check_node_access_in_txn(
-                            context,
-                            txn.acpstore()?,
-                            acp::nac::NodePermission::ViewRefresh,
-                        )
-                        .await?;
-                    }
-                    let targets: Vec<CollectionVersion> = db
-                        .refresh_collections(txn, &CollectionSelector::default())
-                        .await?
-                        .into_iter()
-                        .filter(|view| {
-                            ids.contains(&view.collection_id)
-                                && view.is_active
-                                && crate::is_refreshable_view(view)
-                        })
-                        .collect();
-                    let systemstore = txn.systemstore()?;
-                    for id in ids.iter() {
-                        if !targets.iter().any(|view| &view.collection_id == id) {
-                            crate::database::action::drop_unbuilt_refresh_record(&systemstore, id)
-                                .await?;
-                        }
-                    }
-                    let (targets, switches) = db.split_by_role(txn, targets).await?;
-                    for view in &switches {
-                        db.start_view_switch(txn, view).await?;
-                    }
-                    let mut actions = Vec::with_capacity(targets.len());
-                    for view in &targets {
-                        actions.push(db.stage_view_refresh(&systemstore, view).await?);
-                    }
-                    if !actions.is_empty() {
-                        db.stage_view_action_batch(&systemstore, batch, &mut actions)
+        self.transact_db_with_txn(move |txn| {
+            let db = db.clone();
+            let context = context.clone();
+            let ids = ids.clone();
+            Box::pin(async move {
+                if let Some(context) = &context {
+                    db.check_node_access_in_txn(
+                        context,
+                        txn.acpstore()?,
+                        acp::nac::NodePermission::ViewRefresh,
+                    )
+                    .await?;
+                }
+                let targets: Vec<CollectionVersion> = db
+                    .refresh_collections(txn, &CollectionSelector::default())
+                    .await?
+                    .into_iter()
+                    .filter(|view| {
+                        ids.contains(&view.collection_id)
+                            && view.is_active
+                            && crate::is_refreshable_view(view)
+                    })
+                    .collect();
+                let systemstore = txn.systemstore()?;
+                for id in ids.iter() {
+                    if !targets.iter().any(|view| &view.collection_id == id) {
+                        crate::database::action::drop_unbuilt_refresh_record(&systemstore, id)
                             .await?;
                     }
-                    Ok::<_, Error>((targets, actions))
-                })
+                }
+                let (targets, view_only) = db.split_by_role(txn, targets).await?;
+                let mut switches = Vec::with_capacity(view_only.len());
+                for view in &view_only {
+                    let switch = db.start_view_switch(txn, view).await?;
+                    switches.push((view.collection_id.clone(), switch));
+                }
+                let mut actions = Vec::with_capacity(targets.len());
+                for view in &targets {
+                    actions.push(db.stage_view_refresh(&systemstore, view).await?);
+                }
+                if !actions.is_empty() {
+                    db.stage_view_action_batch(&systemstore, batch, &mut actions)
+                        .await?;
+                }
+                Ok::<_, Error>((targets, actions, switches))
             })
-            .await?;
-        Ok((targets, actions))
+        })
+        .await
     }
 }
