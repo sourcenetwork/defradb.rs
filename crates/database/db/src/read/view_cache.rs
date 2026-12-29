@@ -8,6 +8,18 @@ use views::CacheStream;
 
 use crate::txn::{DbTxn, LentTxn};
 
+/// Whether queries of the stored view `collection_id` run live at `txn`'s
+/// snapshot, as it was `OnDemand` and no build of it has completed since.
+pub(crate) async fn runs_live(txn: &DbTxn, collection_id: u32) -> query::error::Result<bool> {
+    let failed = |error: &dyn std::fmt::Display| {
+        QueryError::execution(format!("failed to read view generation: {error}"))
+    };
+    let headstore = txn.headstore().map_err(|error| failed(&error))?;
+    views::generation::runs_live(&headstore, collection_id)
+        .await
+        .map_err(|error| failed(&error))
+}
+
 pub(crate) struct DbViewCacheStream {
     stream: CacheStream,
     held_txn: Option<LentTxn>,

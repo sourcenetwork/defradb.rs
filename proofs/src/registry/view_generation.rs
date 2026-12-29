@@ -77,10 +77,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View generations",
         name: "INV_TreesLive: only a served or building generation has a live view-level tree root, and the active definition's have one exactly under Materialized",
         axis: Tla,
-        anchor: "crates/database/db/src/definition/patch/mod.rs patch_collection",
+        anchor: "crates/database/db/src/definition/patch/in_place.rs DB::update_version_in_place; crates/database/db/src/view/activation.rs DB::activate_view_generation; crates/database/views/src/tree/from_positions.rs change_storage",
         model_ref: "MC_ViewGeneration_{Green_Storage,Green_ActivateStorage,Red_TreeEveryStorage}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "crates/database/db/tests/view/view_tree.rs reclaim_keeps_a_kept_tree_and_patching_storage_builds_or_drops_it, an_activated_version_keeps_a_tree_as_its_storage_says",
     },
     Property {
         // Versions of one view can differ in storage, so an activation can
@@ -92,6 +92,39 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_ViewGeneration_{Green_Storage,Green_ActivateStorage,Green_ActivateTruncated,Green_FailCleared,Red_ActivateOldStorage,Red_ActivateNoBuild,Red_InactivePatch,Red_PatchKeepsMark}.cfg",
         tiers: &[Boundary],
         bound_by: "",
+    },
+    Property {
+        // Nothing served does not say why: a view that was OnDemand runs live
+        // until it is built, and a new one returns nothing, so the record
+        // remembers which it is.
+        family: "View generations",
+        name: "PROP_LiveUntilBuilt / PROP_NothingUntilBuilt / INV_NewViewNotLive: a view that ran live goes on doing so until its first stored output is built or a truncate empties it, and a view that never ran live returns nothing before its first build completes",
+        axis: Tla,
+        anchor: "crates/database/views/src/generation/build.rs activate, run_live_until_built, complete_build, truncate; crates/database/views/src/generation/switch.rs complete_switch; crates/database/views/src/generation/record.rs runs_live; crates/database/db/src/view/activation.rs serves_on_demand, DB::activate_view_generation, DB::activate_new_view_version; crates/engine/query/src/runner/live_views.rs live_views; crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info",
+        model_ref: "MC_ViewGeneration_{Green_Activate,Green_Storage,Green_ActivateStorage,Green_ActivateTruncated,Green_FailCleared,Red_PatchDropsLive,Red_ActivateDropsLive,Red_AlwaysLive}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/view/settings/live_until_built.rs",
+    },
+    Property {
+        // The record's yes-or-no facts share its first byte.
+        family: "View generations",
+        name: "decode_encode / encode_injective / decode_none_iff / old_record_not_live / red_shared_bit",
+        axis: Lean,
+        anchor: "crates/database/views/src/generation/record.rs GenerationRecord::encode, GenerationRecord::decode",
+        model_ref: "ViewGenerationRecord (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/views/tests/generation.rs every_record_reads_back_as_written",
+    },
+    Property {
+        // A build is asked for in one transaction and started in another, and
+        // a storage patch may commit between or beside them.
+        family: "View generations",
+        name: "INV_TreeFollowsSetting: a build's generation keeps a view-level tree exactly when the view's storage says so, whenever a patch of the storage lands around the build's start",
+        axis: Tla,
+        anchor: "crates/database/views/src/tree/root_key.rs start_active; crates/database/views/src/tree/from_positions.rs change_storage; crates/database/db/src/view/paged.rs DB::start_builds; crates/database/db/src/view/switch.rs DB::start_view_switch; crates/database/db/src/definition/patch/in_place.rs DB::update_version_in_place",
+        model_ref: "MC_ViewBuildStorage_{Green,Red_SettingAtRequest,Red_NoValidation}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/view/view_tree.rs a_build_starts_its_tree_under_the_storage_the_view_has_by_then",
     },
     Property {
         // An All-scope build reads its source in docID order through an index
