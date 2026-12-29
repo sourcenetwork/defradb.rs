@@ -273,6 +273,12 @@ A JSON backup, from an older version or from Go — a file whose first non-white
 
 `defradb start --max-backup-size <bytes>` (config `api.max_backup_size`) caps the bytes a backup import may upload over HTTP. It is 0 by default, and 0 means no cap. Under a cap, an upload must declare its length: one that declares none is refused with `backup import needs a Content-Length when max_backup_size is set` (HTTP status 411), and one that declares more than the cap is refused with `backup is larger than max_backup_size: <n> bytes` (HTTP status 413), `<n>` being the cap; both refusals come before the body is read, so nothing is restored. The bytes are also counted against the cap as they stream, and the import fails with the same 413 error at the byte that passes it. The CLI declares the file's length, so the node refuses a backup over the cap before it reads any of it. The embedded node and FFI have no cap.
 
+# `defra.backup.car.import.refusal`: A refused import's answer reaches an uploading client
+
+- **Parents:** ["defra.backup.car.import"]
+
+Over HTTP, an import the node refuses while the client is still sending the file answers with its status and its reason, for example 413 and `backup is larger than max_backup_size: <n> bytes`, and the client reads them: the node does not close the connection on the rest of the upload. After it answers, the node reads and drops what is left of the request body, up to 256 MiB and for at most 30 seconds, and stops once the client has sent nothing for 5 seconds; it then closes or reuses the connection. Node shutdown ends the reading at once, and no more than 256 uploads are read at a time: a refusal past that closes the connection as it did before. An upload that sends more than the bound, or sends for longer, or never ends, is cut off at it: the connection does not stay open for it, and nothing it sent is kept. A client that asks for `100 Continue` before it sends the file is refused without being asked for it, and one the node has already asked is read as any other. The same holds for a backup export's request body.
+
 # `defra.backup.car.import.local_file`: Importing a backup on the node's machine
 
 - **Parents:** ["defra.backup.car.import"]

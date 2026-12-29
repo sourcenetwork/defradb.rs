@@ -31,6 +31,8 @@ pub enum ClientCreateError {
     Build(String),
     #[error("client create graph contains an invalid signature or block")]
     InvalidGraph,
+    #[error("invalid or unsigned create evidence")]
+    InvalidEvidence,
     #[error("signing wave does not match the client's approved create graph")]
     UnexpectedWave,
 }
@@ -120,12 +122,12 @@ impl ClientCreateSignatures {
         {
             return Err(ClientCreateError::UnsupportedDocument);
         }
+        let public =
+            crypto::public_key_from_canonical_hex(crypto::KeyType::Ed25519, &signer.public_key_hex)
+                .ok_or(ClientCreateError::InvalidGraph)?;
         let blocks =
             compute_document_blocks(crdts, doc, schema, DocRef::new(0, 0), None, Some(signer))
                 .map_err(|error| ClientCreateError::Build(error.to_string()))?;
-        let public =
-            crypto::public_key_from_string(crypto::KeyType::Ed25519, &signer.public_key_hex)
-                .map_err(|_| ClientCreateError::InvalidGraph)?;
         let extract = |cid: &cid::Cid| -> Result<(Vec<u8>, Vec<u8>), ClientCreateError> {
             let bytes = blocks
                 .blockstore_entries

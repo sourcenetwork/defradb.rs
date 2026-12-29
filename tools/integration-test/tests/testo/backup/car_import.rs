@@ -922,7 +922,7 @@ fn an_import_answers_an_earlier_awaited_missing_head_over_a_later_refusal() {
 /// A node whose HTTP server caps a backup import at a few bytes refuses a
 /// larger backup before it restores anything; the embedded node has no cap.
 #[test]
-#[mantra_macros::req_test("defra.backup.car.import.size")]
+#[mantra_macros::req_test("defra.backup.car.import.size", "defra.backup.car.import.refusal")]
 fn an_import_larger_than_the_servers_cap_is_refused_and_writes_nothing() {
     let mut actions = a_library_on_db0();
     actions.extend([
@@ -938,6 +938,31 @@ fn an_import_larger_than_the_servers_cap_is_refused_and_writes_nothing() {
             "query { __type(name: \"User\") { name } }",
             json!({ "__type": null }),
         ),
+    ]);
+    run_on(&[ClientType::RustHttp, ClientType::Cli], actions);
+}
+
+/// A backup padded to tens of megabytes, sent to a node that caps imports at a
+/// few bytes, is refused before it is read, and the client reads the 413 and
+/// its reason instead of the connection the node closed on the rest of the
+/// upload (`defra.backup.car.import.refusal`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.size", "defra.backup.car.import.refusal")]
+fn a_large_import_over_the_servers_cap_is_refused_with_its_reason() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            end_padding: 64 << 20,
+            ..Default::default()
+        }
+        .into(),
+        NewNode {
+            max_backup_size: Some(64),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        refused("db1", "", "backup is larger than max_backup_size: 64 bytes"),
     ]);
     run_on(&[ClientType::RustHttp, ClientType::Cli], actions);
 }
@@ -1034,9 +1059,11 @@ fn an_import_refuses_a_block_that_does_not_match_its_cid() {
 
 /// A file that fails at its first signed block, followed by megabytes the
 /// node never reads: the CLI and the HTTP client report the import's error,
-/// not the connection the node closed on the rest of the upload.
+/// not the connection the node closed on the rest of the upload. The node
+/// reads and drops what is left of the upload once it has answered
+/// (`defra.backup.car.import.refusal`).
 #[test]
-#[mantra_macros::req_test("defra.backup.car.import")]
+#[mantra_macros::req_test("defra.backup.car.import", "defra.backup.car.import.refusal")]
 fn an_import_that_fails_early_reports_its_error_over_http() {
     let mut actions = a_signed_library_on_db0();
     actions.extend([

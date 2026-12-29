@@ -2,8 +2,9 @@
 //! store and the ownership records, which the scenario suite cannot see.
 
 use crate::common::competing_store::{namespaced, CompetingStore};
+use crate::common::failing_write_store::FailingWriteStore;
 use crate::common::schema::parsed;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use cid::Cid;
@@ -102,6 +103,267 @@ async fn users() -> Arc<DB> {
         .await
         .unwrap();
     db
+}
+
+fn body_index(collection: &db::Collection) -> storage::index::FullTextIndex {
+    let field = &collection.schema().fulltext_indexes[0];
+    storage::index::FullTextIndex::new(
+        collection.resolved_root_id(),
+        db::index::fulltext_index_description(field),
+        field.clone(),
+    )
+}
+
+async fn notes_with_interrupted_cleanup(sdl: &str) -> (Arc<DB>, Arc<AtomicBool>) {
+    let fail_cleanup = Arc::new(AtomicBool::new(false));
+    let armed = Arc::clone(&fail_cleanup);
+    let store = FailingWriteStore::in_memory(Arc::new(move |key, value| {
+        if key.starts_with(b"d/d/") && value.is_none() && armed.swap(false, Ordering::SeqCst) {
+            return Err(storage::Error::Other("interrupted row cleanup".into()));
+        }
+        Ok(())
+    }));
+    let db = Arc::new(DB::open(store).await.unwrap());
+    db.add_collection(&defra_core::RequestContext::ambient(), sdl)
+        .await
+        .unwrap();
+    (db, fail_cleanup)
+}
+
+async fn interrupt_truncate(db: &Arc<DB>, fail_cleanup: &AtomicBool) {
+    fail_cleanup.store(true, Ordering::SeqCst);
+    let error = db
+        .truncate_collection_as(&defra_core::RequestContext::ambient(), "Note", None)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("interrupted row cleanup"),
+        "{error}"
+    );
+}
+
+// Reproduce the old on-disk state without changing any postings, heads or
+// mappings: both completed deletes and interrupted truncates stored 0x01.
+async fn legacy_markers(db: &Arc<DB>, collection: &db::Collection, ids: &[&DocID]) {
+    let txn = db.new_txn(false).await.unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    let datastore = txn.datastore().unwrap();
+    for id in ids {
+        let doc = db::docid::map::get_doc_ref(&systemstore, &id.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        let key = storage::keys::deleted_doc_key(collection.collection_id(), doc.doc_short_id);
+        assert!(datastore.has(&key).await.unwrap());
+        datastore.set(&key, &[1]).await.unwrap();
+    }
+    drop(datastore);
+    drop(systemstore);
+    txn.commit().await.unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.purge.fulltext")]
+fn purge_after_interrupted_truncate_removes_only_outstanding_entries() {
+    workers::block_on(async {
+        for (directive, legacy) in [
+            ("", false),
+            ("@dagless", false),
+            ("", true),
+            ("@dagless", true),
+        ] {
+            let sdl = format!("type Note {directive} {{ body: String @fulltext }}");
+            let (db, fail_cleanup) = notes_with_interrupted_cleanup(&sdl).await;
+            let collection = db.require_collection("Note").unwrap();
+            let index = body_index(&collection);
+            let writer = AutoCommitMutator::new(db.clone());
+            let add = async |body: &str| {
+                let mut doc = Document::new(collection.schema().clone());
+                doc.set("body", body).unwrap();
+                writer.create("Note", doc).await.unwrap().doc_id
+            };
+            let deleted = add("forest").await;
+            writer.delete("Note", &deleted).await.unwrap();
+            let marked = add("orchard").await;
+            let stop_word = add("the").await;
+
+            interrupt_truncate(&db, &fail_cleanup).await;
+            if legacy {
+                let ids = [&marked, &stop_word, &deleted];
+                let count = if directive.is_empty() { 3 } else { 2 };
+                legacy_markers(&db, &collection, &ids[..count]).await;
+            }
+            // Retrying after an upgrade must preserve both kinds of marker.
+            interrupt_truncate(&db, &fail_cleanup).await;
+            add("harvest").await;
+            let check = async |docs, orchards| {
+                let txn = db.new_txn(true).await.unwrap();
+                let store = txn.datastore().unwrap();
+                assert_eq!(index.stats(&store).await.unwrap().0, docs);
+                assert_eq!(index.doc_freq(&store, "orchard").await.unwrap(), orchards);
+                assert_eq!(index.doc_freq(&store, "harvest").await.unwrap(), 1);
+            };
+            let purge = async |id: &DocID| {
+                db.purge_by_doc_ids("Note", std::slice::from_ref(id), None)
+                    .await
+                    .unwrap()
+            };
+            // A dagless logical delete removes the mapping immediately.
+            assert_eq!(purge(&deleted).await, usize::from(directive.is_empty()));
+            check(3, 1).await;
+            assert_eq!(purge(&marked).await, 1);
+            check(2, 0).await;
+            assert_eq!(purge(&stop_word).await, 1);
+            assert_eq!(purge(&marked).await, 0);
+            check(1, 0).await;
+            let txn = db.new_txn(true).await.unwrap();
+            assert_eq!(
+                index.stats(&txn.datastore().unwrap()).await.unwrap(),
+                (1, 1.0)
+            );
+        }
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.purge.fulltext")]
+fn peer_writes_after_interrupted_truncate_do_not_lose_the_indexed_value() {
+    use blockstore::{Blockstore as _, DefraBlockstore};
+    use db::merge::merge_handler::DbMergeHandler;
+    use defra_core::merge::{BlockMetadata, MergeHandler};
+
+    let run = async |legacy: bool| {
+        let sdl = "type Note { body: String @fulltext }";
+        let author = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        author
+            .add_collection(&defra_core::RequestContext::ambient(), sdl)
+            .await
+            .unwrap();
+        let (peer, fail_cleanup) = notes_with_interrupted_cleanup(sdl).await;
+        let collection = peer.require_collection("Note").unwrap();
+        let index = body_index(&collection);
+        let from = DefraBlockstore::new(author.store().clone(), false);
+        let to = Arc::new(DefraBlockstore::new(peer.store().clone(), false));
+        let handler = DbMergeHandler::new(peer.clone(), to.clone());
+        let merge = async |id: &DocID, cid: Cid| {
+            let bytes = from.get(&cid).await.unwrap().unwrap();
+            let block = defra_core::Block::from_dag_cbor(&bytes).unwrap();
+            for link in block.links.iter().flatten() {
+                let data = from.get(&link.link).await.unwrap().unwrap();
+                to.put(&link.link, &data).await.unwrap();
+            }
+            to.put(&cid, &bytes).await.unwrap();
+            let id = id.to_string();
+            let metadata = BlockMetadata::normal(
+                &id,
+                collection.collection_id(),
+                "did:key:z6MkAuthor",
+                Some("peer"),
+                false,
+            );
+            let outcome = handler.handle_block(&cid, &bytes, metadata).await.unwrap();
+            assert!(outcome.is_merged(), "{outcome:?}");
+        };
+        let writer = AutoCommitMutator::new(author.clone());
+        let add = async |body: &str| {
+            let mut doc = Document::new(collection.schema_arc());
+            doc.set("body", body).unwrap();
+            let created = writer.create("Note", doc).await.unwrap();
+            merge(&created.doc_id, created.commit_cid.unwrap()).await;
+            created.doc_id
+        };
+        let edited = add("orchard").await;
+        let deleted = add("forest").await;
+        interrupt_truncate(&peer, &fail_cleanup).await;
+        if legacy {
+            legacy_markers(&peer, &collection, &[&edited, &deleted]).await;
+        }
+        add("harvest").await;
+
+        let mut doc = Document::new(collection.schema_arc());
+        doc.set_id(edited.clone());
+        doc.set("body", "new text").unwrap();
+        let update = writer
+            .update("Note", doc, ["body".to_owned()].into_iter().collect())
+            .await
+            .unwrap();
+        merge(&edited, update.commit_cid.unwrap()).await;
+        let delete = writer.delete("Note", &deleted).await.unwrap();
+        merge(&deleted, delete.commit_cid.unwrap()).await;
+        let check = async || {
+            let txn = peer.new_txn(true).await.unwrap();
+            let store = txn.datastore().unwrap();
+            assert_eq!(index.stats(&store).await.unwrap(), (1, 1.0));
+            for term in ["orchard", "forest", "new", "text"] {
+                assert_eq!(index.doc_freq(&store, term).await.unwrap(), 0, "{term}");
+            }
+            assert_eq!(index.doc_freq(&store, "harvest").await.unwrap(), 1);
+        };
+        check().await;
+        assert_eq!(
+            peer.purge_by_doc_ids("Note", &[edited, deleted], None)
+                .await
+                .unwrap(),
+            2
+        );
+        check().await;
+    };
+    workers::block_on(async {
+        run(false).await;
+        run(true).await;
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.purge.fulltext")]
+fn purge_removes_fulltext_postings_and_statistics_once() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Note { body: String @fulltext }",
+        )
+        .await
+        .unwrap();
+        let collection = db.require_collection("Note").unwrap();
+        let index = body_index(&collection);
+        let writer = AutoCommitMutator::new(db.clone());
+        let note = |body: &str| {
+            let mut doc = Document::new(collection.schema().clone());
+            doc.set("body", body).unwrap();
+            doc
+        };
+        let survivor = writer.create("Note", note("harvest")).await.unwrap().doc_id;
+        let error = db
+            .purge_by_doc_ids("Missing", &[survivor], None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "collection 'Missing' not found");
+        let check = async |docs, orchards| {
+            let txn = db.new_txn(true).await.unwrap();
+            let store = txn.datastore().unwrap();
+            assert_eq!(index.stats(&store).await.unwrap(), (docs, 1.0));
+            assert_eq!(index.doc_freq(&store, "orchard").await.unwrap(), orchards);
+            assert_eq!(index.doc_freq(&store, "harvest").await.unwrap(), 1);
+        };
+        check(1, 0).await;
+        for delete_first in [false, true] {
+            let id = writer.create("Note", note("orchard")).await.unwrap().doc_id;
+            let ids = std::slice::from_ref(&id);
+            check(2, 1).await;
+            if delete_first {
+                writer.delete("Note", &id).await.unwrap();
+                check(1, 0).await;
+            }
+            assert_eq!(db.purge_by_doc_ids("Note", ids, None).await.unwrap(), 1);
+            check(1, 0).await;
+            assert_eq!(db.purge_by_doc_ids("Note", ids, None).await.unwrap(), 0);
+            check(1, 0).await;
+        }
+    })
+    .unwrap()
 }
 
 #[test]
