@@ -206,35 +206,32 @@ impl ScanNode {
     /// The named documents alone, in the order a collection scan gives them.
     /// `None` when they have to be found by reading the collection.
     async fn open_named(
-        &self,
+        collection: &CollectionVersion,
+        projection: crate::fetcher::FieldProjection,
         fetcher: &dyn DocFetcher,
         ids: &[String],
     ) -> Result<Option<Box<dyn DocStream>>> {
         if ids.len() == 1 {
-            let docs = fetcher
-                .get_by_ids(&self.collection.name, ids)
-                .await?
-                .into_docs();
+            let docs = fetcher.get_by_ids(&collection.name, ids).await?.into_docs();
             return Ok(Some(Box::new(crate::doc_stream::VecStream::new(
                 docs.into_iter().map(|doc| (doc, false)).collect(),
             ))));
         }
         // A chunk collection hides stored copies that a short id would reach.
-        if self.collection.chunk_of.is_some() {
+        if collection.chunk_of.is_some() {
             return Ok(None);
         }
-        let Some(mut short_ids) = fetcher
-            .resolve_doc_short_ids(&self.collection.name, ids)
-            .await?
+        let Some(mut short_ids) = fetcher.resolve_doc_short_ids(&collection.name, ids).await?
         else {
             return Ok(None);
         };
         short_ids.sort_unstable();
         short_ids.dedup();
-        let stream = fetcher
-            .stream_by_doc_short_ids(&self.collection.name, &short_ids, false)
+        let mut stream = fetcher
+            .stream_by_doc_short_ids(&collection.name, &short_ids, false)
             .await?;
-        Ok(Some(self.projected(stream)))
+        stream.set_projection(projection);
+        Ok(Some(stream))
     }
 
     /// `stream`, told which fields this scan reads so it decodes no others.
@@ -691,7 +688,14 @@ impl PlanNode for ScanNode {
                 // the existing stream so tombstones keep their deletion status.
                 if !self.show_deleted && self.doc_short_ids.is_none() {
                     if let Some(ids) = self.named_doc_ids() {
-                        if let Some(stream) = self.open_named(fetcher.as_ref(), &ids).await? {
+                        if let Some(stream) = Self::open_named(
+                            &self.collection,
+                            self.projection.clone(),
+                            fetcher.as_ref(),
+                            &ids,
+                        )
+                        .await?
+                        {
                             self.stream = Some(stream);
                             self.initialized = true;
                             return Ok(());
