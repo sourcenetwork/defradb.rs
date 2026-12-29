@@ -1,7 +1,8 @@
 -------------------------- MODULE NestedOrderVariable --------------------------
 \* Three books compete for the first place. A nested sort by publisher year
 \* picks two recent books, so their ratings must break the tie. A variable,
-\* literal or aggregate selector must pick the same winner or the same error.
+\* literal or aggregate selector must preserve the requested keys. Only
+\* nullable variable lists can leave a whole position empty before the rating.
 EXTENDS Naturals, Sequences                              \* numbers and ordered keys
 \* Rust: crates/engine/query/src/query_parse/ordering.rs parse_order_value, parse_order_from_json, parse_order_condition
 CONSTANT Mode                                            \* one deliberate error per red run
@@ -11,17 +12,21 @@ Year == <<"publisher", "yearOpened">>                    \* visit the publisher 
 Tie == <<"rating">>                                      \* choose the lowest rating on a tie
 Init == /\ desc \in BOOLEAN /\ alias \in BOOLEAN /\ phase = "input"  \* try both directions and names
         /\ origin \in {"Literal","Variable","Selector"}   \* each way to supply the order
-        /\ shape \in {"Valid","Null","Empty","Wide","NestedWide","BadDirection","NonObject"} \* include errors
+        /\ shape \in {"Valid","Null","NullItem","Empty","Wide","NestedWide","BadDirection","NonObject"} \* a null item differs from a null direction
         /\ keys = <<>> /\ rating = 0                     \* nothing parsed or chosen yet
-Ignored == shape \in {"Null","Empty"}                    \* no primary key requested
+Ignored == shape \in {"Null","Empty","NullItem"}          \* only rating remains when this input is accepted
 Invalid == shape \in {"Wide","NestedWide","BadDirection","NonObject"} \* ambiguous or invalid keys
+           \/ (shape = "NullItem" /\ origin = "Literal") \* only resolved lists may skip a null item
+Reject == IF shape # "NullItem" THEN Invalid /\ Mode # shape \* bad directions, excess fields and non-null scalars are errors
+          ELSE IF origin = "Literal" THEN Mode # "LiteralNull" \* a literal list still requires objects
+          ELSE Mode = "NullItem"                         \* a faulty variable parser rejects the empty position
 Parse == /\ phase = "input"                              \* read the input once
-         /\ phase' = IF Invalid /\ Mode # shape THEN "error" ELSE "sort" \* reject before sorting
-         /\ keys' = CASE Ignored /\ Mode # shape -> <<Tie>> \* only rating remains
-                       [] Mode = origin -> <<Tie>>       \* bug: a parser drops the first key
-                       [] Mode = "Reverse" -> <<Tie, Year>> \* bug: precedence reversed
-                       [] Mode = "Alias" /\ alias -> <<Year, <<"_alias", "rating">>>> \* bug: fictitious hop
-                       [] OTHER -> <<Year, Tie>>         \* retain both requested paths
+         /\ phase' = IF Reject THEN "error" ELSE "sort" \* reject before sorting
+         /\ keys' = IF Ignored /\ Mode # shape THEN <<Tie>> \* only rating remains
+                    ELSE CASE Mode = origin -> <<Tie>>   \* bug: one input form drops the first key
+                           [] Mode = "Reverse" -> <<Tie, Year>> \* bug: precedence reversed for all forms
+                           [] Mode = "Alias" /\ alias -> <<Year, <<"_alias", "rating">>>> \* bug: fictitious hop
+                           [] OTHER -> <<Year, Tie>>     \* retain both requested paths
          /\ UNCHANGED <<desc, alias, rating, origin, shape>> \* no document selected yet
 \* One older book rated 1 and two newer ones rated 6 and 5, with rating ASC.
 Sort == /\ phase = "sort" /\ phase' = "output"           \* only accepted orders reach the page

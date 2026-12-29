@@ -26,7 +26,11 @@ pub(super) fn parse_order_value(
 pub(super) fn parse_order_from_json(json: &JsonValue) -> Result<OrderBy> {
     match json {
         JsonValue::Object(_) => parse_items([Resolved(json)], None),
-        JsonValue::Array(items) => parse_items(items.iter().map(Resolved), None),
+        // A nullable variable list may omit a key without dropping the next one.
+        JsonValue::Array(items) => parse_items(
+            items.iter().filter(|item| !item.is_null()).map(Resolved),
+            None,
+        ),
         _ => Err(QueryError::parse(
             "order variable must be an object or array",
         )),

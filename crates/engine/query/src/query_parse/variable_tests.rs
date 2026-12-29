@@ -342,6 +342,15 @@ fn order_variable_distinguishes_no_op_and_invalid_keys() {
     assert_eq!(conditions.len(), 1);
     assert_eq!(conditions[0].fields, ["myRating"]);
 
+    let parsed = parse(json!([null, {"rating":"ASC"}])).unwrap();
+    let literal = parse_query("{ Book(order: {rating: ASC}) { rating } }").unwrap();
+    assert_eq!(parsed[0].order_by, literal[0].order_by);
+    let literal_null = parse_query("{ Book(order: [null, {rating: ASC}]) { rating } }");
+    assert!(literal_null
+        .unwrap_err()
+        .to_string()
+        .contains("each order item in array must be an object"));
+
     for (order, error) in [
         (
             json!({"publisher":{"yearOpened":"ASC","name":"DESC"}}),
@@ -352,7 +361,7 @@ fn order_variable_distinguishes_no_op_and_invalid_keys() {
             "invalid order direction: SIDEWAYS",
         ),
         (
-            json!([{"rating":"ASC"}, false]),
+            json!([{"rating":"ASC"}, null, false]),
             "each order item in array must be an object",
         ),
         (
@@ -366,18 +375,22 @@ fn order_variable_distinguishes_no_op_and_invalid_keys() {
 
 #[test]
 fn aggregate_selector_variable_keeps_nested_order() {
-    let target = super::super::aggregates::parse_aggregate_target_from_json(
-        "books",
-        &json!({"order":{"publisher":{"yearOpened":"DESC"}}}),
-        "selector",
-    )
-    .unwrap();
-    let order = target.order.unwrap();
-    assert_eq!(order.conditions[0].fields, ["publisher", "yearOpened"]);
-    assert_eq!(
-        order.conditions[0].direction,
-        crate::mapper::OrderDirection::Desc
-    );
+    for selector in [
+        json!({"order":{"publisher":{"yearOpened":"DESC"}}}),
+        json!({"order":[null, {"publisher":{"yearOpened":"DESC"}}, null]}),
+    ] {
+        let target = super::super::aggregates::parse_aggregate_target_from_json(
+            "books", &selector, "selector",
+        )
+        .unwrap();
+        let order = target.order.unwrap();
+        assert_eq!(order.conditions.len(), 1);
+        assert_eq!(order.conditions[0].fields, ["publisher", "yearOpened"]);
+        assert_eq!(
+            order.conditions[0].direction,
+            crate::mapper::OrderDirection::Desc
+        );
+    }
 }
 
 #[test]
