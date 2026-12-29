@@ -26,6 +26,8 @@ grounded facts for B3 live in [DESIGN.md](DESIGN.md); each later slice has its o
   (`IndexReconciliation.tla`).
 - **Document materialization status** — delete/update status stays componentwise
   (`DocumentMaterialization.tla`).
+- **Dagless collections**: a collection with no commit log, state stays
+  consistent under concurrent validated transactions (`DaglessDocument.tla`).
 
 Run all configured models at once with `./run-all.sh` (red/green oracle, exits non-zero
 on mismatch). It discovers every top-level `*.cfg` here and takes each one's module and
