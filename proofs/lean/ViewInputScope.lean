@@ -25,6 +25,15 @@ We prove:
   `Single` is `Fn`, `Single` then `Fn` is `All`;
 * the query's scope is a function of its shape, by the design's table
   (`derive_*`);
+* the shape is read from the query's syntax alone, which cannot always tell a
+  field of the root document from another document's. A query that reads
+  another document is never `Single` (`reads_other_not_single`), because every
+  syntax another document can be read through is taken as reading one. The
+  price: some queries that read only the root are not `Single` either
+  (`foreign_key_not_single`), and no reading of the syntax could avoid it
+  (`no_reading_tells_them_apart`). RED witness
+  `red_id_taken_as_own_is_single`: taking a relation's ID field as the root's
+  own makes a query that reads another document `Single`;
 * the combined group kind is `Collection` exactly when either stage is `All`
   (`combine_collection_iff`), and otherwise follows the design's 2-by-2 table
   (`combine_table`);
@@ -46,11 +55,9 @@ lens half (#4695): `crates/foundation/lens/src/shared_state.rs`
 scope (#4698), from its definition alone: `Shape`, `Query` and `derive` are
 `QueryShape`, `QueryScope` and `QueryShape::scope` in
 `crates/database/views/src/grouping/query_shape.rs`, which reads the shape
-(`QueryShape::of`) from the select the definition stores, `order`, `groupBy`
-and every aggregate target included, as `AddView` writes it
-(`crates/engine/query/src/select_convert.rs`, `select_to_go_json`, in Go's
-member order by `crates/foundation/schema/src/source.rs`,
-`query_select_json_bytes`); `Kind` and `combine` are `ViewScope` and `combine` in
+(`QueryShape::of`); `Form` is what that code tells apart in a stored select
+(`QueryShape::visit`, `filter_reads_relation` and `is_relation_id`) and
+`shapeOf` is the shape it reads from them; `Kind` and `combine` are `ViewScope` and `combine` in
 `crates/database/views/src/grouping/mod.rs`, and `viewKind` is `scope_of`
 there. The lens's net scope is read by `lens_scope` and checked at `AddView`
 by `check_view_lenses` (`crates/database/views/src/grouping/lens_scope.rs`),
@@ -360,6 +367,149 @@ theorem derive_groupKey (r : Bool) (n : Nat) : derive ⟨r, n, true, false⟩ = 
 theorem derive_all (r g : Bool) (n : Nat) : derive ⟨r, n, g, true⟩ = .all := by
   -- The first row applies.
   simp [derive]
+
+/-! ## The shape: read from the query's syntax alone
+
+A view-only peer holds the view's query and none of its source definitions, so
+the shape is read from how the query is written. Two things written alike must
+be taken alike, whatever they really read. -/
+
+/-- What one part of a query really reads. -/
+inductive Part where
+  -- A plain field of the root document, selected or filtered on.
+  | ownField
+  -- The root's own foreign key, `_authorID` on a book that stores its author.
+  | foreignKey
+  -- A relation's ID read from the side that does not store it, `_publisherID`
+  -- on a book whose publisher stores the link: it is read from the publisher.
+  | secondaryId
+  -- A filter on a path inside a JSON field of the root.
+  | jsonPath
+  -- A relation selected, or filtered through.
+  | relation
+  -- An aggregate over an inline array of the root.
+  | arrayAggregate
+  -- An aggregate over related documents.
+  | relationAggregate
+  deriving DecidableEq, Repr
+
+/-- Whether a part reads a document other than the root. -/
+def readsOther : Part → Bool
+  -- These read only what the root document holds.
+  | .ownField | .foreignKey | .jsonPath | .arrayAggregate => false
+  -- These read a related document.
+  | .secondaryId | .relation | .relationAggregate => true
+
+/-- How a part is written: all the stored query shows of it. -/
+inductive Form where
+  -- A name with no selection under it, compared by operators only.
+  | plain
+  -- A name of the form `_<name>ID`, `_docID` excepted.
+  | idField
+  -- A selection under a name, or a filter that steps below one.
+  | nested
+  -- An aggregate and its target's name.
+  | aggregate
+  deriving DecidableEq, Repr
+
+/-- How each part is written. -/
+def formOf : Part → Form
+  -- A plain name.
+  | .ownField => .plain
+  -- The two sides of a relation write its ID alike.
+  | .foreignKey | .secondaryId => .idField
+  -- A JSON path and a relation's field are written alike.
+  | .jsonPath | .relation => .nested
+  -- An inline array and a relation are aggregated alike.
+  | .arrayAggregate | .relationAggregate => .aggregate
+
+/-- The shape read from the parts of a query's root selection, as written. No
+    `groupBy`, no `order`, `limit` or `offset`: those only move a query further
+    from `Single`. -/
+def shapeOf (forms : List Form) : Shape where
+  -- An ID field or anything nested is taken as reading a related document.
+  relations := forms.any fun f => f == .idField || f == .nested
+  -- Aggregates on one selection hang off one host.
+  hosts := if forms.any (· == .aggregate) then 1 else 0
+  -- No `groupBy` is modelled here.
+  groupBy := false
+  -- Nor anything over the whole collection.
+  whole := false
+
+/-- A query that reads another document anywhere is never `Single`. -/
+theorem reads_other_not_single (parts : List Part) (p : Part) (hp : p ∈ parts)
+    (h : readsOther p = true) : derive (shapeOf (parts.map formOf)) ≠ .single := by
+  -- The part is written in one of the forms taken as reading another document.
+  have hf : formOf p = .aggregate ∨ formOf p = .idField ∨ formOf p = .nested := by
+    cases p <;> simp_all [readsOther, formOf]
+  -- That form is among the query's forms.
+  have hm : formOf p ∈ parts.map formOf := List.mem_map.2 ⟨p, hp, rfl⟩
+  -- Aggregates decide first.
+  by_cases ha : (parts.map formOf).any (· == .aggregate) = true
+  -- There is one: the query is keyed by its host.
+  · simp [derive, shapeOf, ha]
+  -- There is none, so the part is an ID field or nested, and the root row applies.
+  · have hr : (parts.map formOf).any (fun f => f == .idField || f == .nested) = true := by
+      -- Point at the part itself.
+      refine List.any_eq_true.2 ⟨formOf p, hm, ?_⟩
+      -- It is not an aggregate, as there is none.
+      rcases hf with h1 | h1 | h1
+      -- An aggregate: there would be one after all.
+      · exact absurd (List.any_eq_true.2 ⟨formOf p, hm, by simp [h1]⟩) ha
+      -- An ID field.
+      · simp [h1]
+      -- Something nested.
+      · simp [h1]
+    -- With relations and no aggregate the scope is `root`.
+    have ha' : (parts.map formOf).any (· == .aggregate) = false := by simpa using ha
+    simp [derive, shapeOf, hr, ha']
+
+/-- A query of plain fields only is `Single`: the rule does not refuse everything. -/
+theorem own_fields_single (parts : List Part) (h : ∀ p ∈ parts, p = .ownField) :
+    derive (shapeOf (parts.map formOf)) = .single := by
+  -- No part is written as an aggregate.
+  have ha : (parts.map formOf).any (· == .aggregate) = false := by
+    refine List.any_eq_false.2 fun f hf => ?_
+    obtain ⟨p, hp, rfl⟩ := List.mem_map.1 hf
+    simp [h p hp, formOf]
+  -- No part is written as an ID field or nested.
+  have hr : (parts.map formOf).any (fun f => f == .idField || f == .nested) = false := by
+    refine List.any_eq_false.2 fun f hf => ?_
+    obtain ⟨p, hp, rfl⟩ := List.mem_map.1 hf
+    simp [h p hp, formOf]
+  -- So only the last row applies.
+  simp [derive, shapeOf, hr, ha]
+
+/-- The price: a query of the root's own foreign key reads one document and is
+    still not `Single`. -/
+theorem foreign_key_not_single :
+    readsOther .foreignKey = false ∧ derive (shapeOf [formOf .foreignKey]) = .root := by decide
+
+/-- No reading of the syntax avoids that price: whatever is decided from how a
+    part is written is decided alike for a foreign key and for an ID another
+    document holds, though only the second reads another document. -/
+theorem no_reading_tells_them_apart (read : Form → Bool) :
+    read (formOf .foreignKey) = read (formOf .secondaryId) ∧
+      readsOther .foreignKey ≠ readsOther .secondaryId :=
+  -- They are written alike, and read differently.
+  ⟨rfl, by decide⟩
+
+/-- RED witness, the bug this rule replaces: only what is nested is taken as a
+    relation, so a relation's ID is taken as the root's own field. -/
+def redShapeOf (forms : List Form) : Shape where
+  -- The ID field is forgotten.
+  relations := forms.any (· == .nested)
+  hosts := if forms.any (· == .aggregate) then 1 else 0
+  -- No `groupBy` is modelled here.
+  groupBy := false
+  -- Nor anything over the whole collection.
+  whole := false
+
+/-- Under the broken rule a query that reads its publisher's document is
+    `Single`: a change to the publisher would leave its output stale. -/
+theorem red_id_taken_as_own_is_single :
+    readsOther .secondaryId = true ∧ derive (redShapeOf [formOf .secondaryId]) = .single := by
+  decide
 
 /-! ## Combined: one kind of input group -/
 
