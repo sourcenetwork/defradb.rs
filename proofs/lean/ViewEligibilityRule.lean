@@ -89,7 +89,10 @@ Rust this stands for:
   gets, which gains `ViewNotSyncable`, `ViewMaintainedHere`, `ViewDefinitionNotServed` and
   `ViewBlockInvalid`;
 - `crates/database/views/src/eligibility/mod.rs` `view_sync_eligibility`: the eligibility
-  check (`refusal` here), with `first_source_under_policy` (`policyRefusal`, through `pickLeast`), called by
+  check (`refusal` here), with `first_source_under_policy` (`policyRefusal`, through `pickLeast`),
+  over the collections `crates/database/views/src/reach.rs` `Reach::of` finds (`reach` here): those
+  read through a relation, a filter, an aggregate, or the ID of a relation on the side that does not
+  store the link; called by
   `AddP2PCollections`, the replicator's collection check and `SyncDocuments` through
   `crates/database/db/src/view/sync_eligibility.rs` `DB::view_sync_refusal`; it reads the
   active definition's scope from `crates/database/views/src/grouping/mod.rs` `view_scope`. The

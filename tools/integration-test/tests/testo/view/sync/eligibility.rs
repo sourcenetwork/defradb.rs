@@ -259,6 +259,106 @@ fn a_view_over_relations_is_refused_as_grouped_by_its_root_document() {
     );
 }
 
+/// A relation's ID is read from the related document on the side that does not
+/// store the link, and the query does not say which side it is on, so both
+/// sides are refused.
+#[test]
+#[mantra_macros::req_test("defra.view.grouping.query_scope")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+fn a_view_of_a_relations_id_is_refused_as_grouped_by_its_root_document() {
+    let refusal = scope(ViewGrouping::RootDocument);
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            collection(
+                "db0",
+                "type Publisher { name: String book: Book @primary } \
+                 type Book { title: String publisher: Publisher }",
+            ),
+            view(
+                "db0",
+                "Book { title publisherID: _publisherID }",
+                "type BookView { title: String publisherID: String }",
+            ),
+            add("db0", "BookView", refusal.clone()),
+            view(
+                "db0",
+                "Publisher { name bookID: _bookID }",
+                "type PublisherView { name: String bookID: String }",
+            ),
+            add("db0", "PublisherView", refusal),
+            p2p_collections("db0", 0),
+        ],
+    );
+}
+
+/// The side that does not store the link reads its ID from the related
+/// collection, so that collection's policy refuses the view.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.policy_refusal")]
+fn a_view_of_an_id_a_collection_under_a_policy_stores_is_refused_for_the_policy() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            policy("db0"),
+            collection(
+                "db0",
+                Text::concat([
+                    under_policy("Publisher", "name: String book: Book @primary"),
+                    Text::from(" type Book { title: String publisher: Publisher }"),
+                ]),
+            ),
+            view(
+                "db0",
+                "Book { title publisherID: _publisherID }",
+                "type BookView { title: String publisherID: String }",
+            ),
+            add(
+                "db0",
+                "BookView",
+                Some(ViewSyncRefusal::Policy {
+                    collection: "Publisher".into(),
+                }),
+            ),
+            p2p_collections("db0", 0),
+        ],
+    );
+}
+
+/// Where the query alone cannot tell a field of the root document from a
+/// related document's, it is taken as a related document's.
+#[test]
+#[mantra_macros::req_test("defra.view.grouping.query_scope")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+fn a_json_path_filter_and_an_inline_array_aggregate_are_refused() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            collection(
+                "db0",
+                "type Log { address: String data: JSON topics: [String] }",
+            ),
+            view(
+                "db0",
+                r#"Log(filter: {data: {topic: {_eq: "x"}}}) { address }"#,
+                "type TopicView { address: String }",
+            ),
+            add("db0", "TopicView", scope(ViewGrouping::RootDocument)),
+            view(
+                "db0",
+                "Log { address topicCount: COUNT(topics: {}) }",
+                "type TopicCountView { address: String topicCount: Int }",
+            ),
+            add("db0", "TopicCountView", scope(ViewGrouping::AggregateHost)),
+            p2p_collections("db0", 0),
+        ],
+    );
+}
+
 #[test]
 #[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
 fn a_view_with_one_aggregate_host_is_refused() {
