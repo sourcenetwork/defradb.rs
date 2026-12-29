@@ -233,6 +233,12 @@ impl DefraQueryHandler {
             DescribeTarget::NoData => return Ok(vec![]),
             DescribeTarget::Synthetic => return Ok(encode::describe_synthetic_query(sql)),
             DescribeTarget::Table(name) => name,
+            DescribeTarget::Projection(name, columns) => {
+                let Ok(Some(collection)) = self.collections.get_collection(&name).await else {
+                    return Ok(vec![]);
+                };
+                return Ok(encode::projection_schema(&collection, &columns, |_| {}));
+            }
             DescribeTarget::Join(plan) => {
                 let txn_id = client.metadata().get(super::TXN_ID_KEY).map(String::as_str);
                 let caller = super::auth::session_caller(client);

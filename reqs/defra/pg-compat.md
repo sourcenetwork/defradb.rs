@@ -75,6 +75,15 @@ Grouped `HAVING` predicates combine supported comparisons with `AND` and `OR`. `
 
 These requirements cover only an explicit `GROUP BY` list over a single `FROM` table. `GROUP BY ALL` does not reach the grouped binder. The ungrouped single-table aggregate path ignores `HAVING`. Joins with `HAVING` and comma-separated `FROM` lists are rejected.
 
+# `defra.pg_compat.projection_sources`: A column alias labels its source value
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::projection_sources::aliases_label_values_without_rebinding_the_source"]
+
+In an ordinary single-table `SELECT`, each output takes its value and PostgreSQL type from the selected column. An alias changes only the label. For a row with `city = 'Oslo'` and `country = 'Norway'`, `SELECT city AS country` returns `Oslo` under `country`. Two labels for one source produce two columns in projection order. This applies to `DISTINCT` and to prepared statements: statement and portal descriptions agree with the executed columns even when no row matches.
+
+An unqualified `ORDER BY` name refers to the output first. A qualified column still refers to the input. If the same output name refers to different sources, ordering by that name is ambiguous.
+
 # `defra.pg_compat.aggregate_parentheses`: Parenthesized aggregate arguments resolve columns
 
 - **Parents:** ["defra"]

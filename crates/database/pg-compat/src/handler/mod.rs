@@ -167,6 +167,7 @@ impl DefraQueryHandler {
     async fn handle_query_single(
         &self,
         graphql: &str,
+        columns: &[crate::bridge::expr::SelectColumn],
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
@@ -196,11 +197,7 @@ impl DefraQueryHandler {
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
 
         match collection {
-            Some(col) => {
-                let fields_str = extract_fields_from_graphql(graphql);
-                let requested = encode::extract_requested_fields(&fields_str);
-                encode::encode_response(docs, &col, &requested)
-            }
+            Some(col) => encode::encode_projection(docs, &col, columns),
             None => Err(pg_error(
                 "42P01",
                 format!("relation \"{}\" does not exist", table_name),

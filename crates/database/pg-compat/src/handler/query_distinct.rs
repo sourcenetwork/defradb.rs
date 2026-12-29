@@ -22,8 +22,8 @@ impl DefraQueryHandler {
     where
         C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
     {
-        let graphql = match &inner {
-            SqlStatement::Query(g) => g.clone(),
+        let (graphql, columns) = match inner {
+            SqlStatement::Query { graphql, columns } => (graphql, columns),
             _ => {
                 return Err(pg_error(
                     "0A000",
@@ -69,11 +69,7 @@ impl DefraQueryHandler {
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
 
         match collection {
-            Some(col) => {
-                let fields_str = super::extract_fields_from_graphql(&graphql);
-                let requested = encode::extract_requested_fields(&fields_str);
-                encode::encode_response(&deduped, &col, &requested)
-            }
+            Some(col) => encode::encode_projection(&deduped, &col, &columns),
             None => Err(pg_error(
                 "42P01",
                 format!("relation \"{}\" does not exist", table_name),

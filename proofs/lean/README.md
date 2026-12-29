@@ -159,6 +159,11 @@ theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
 Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
 uses `[propext]`; the other two theorems use no axioms.
 
+SQL projection sources (`PgProjectionSource`):
+
+- `PgProjectionSource.output_names`, `labels_do_not_rebind`: `[propext]`
+- `PgProjectionSource.repeated_source`: *(no axioms)*
+
 Explain prediction (`ExplainPrediction`):
 
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*

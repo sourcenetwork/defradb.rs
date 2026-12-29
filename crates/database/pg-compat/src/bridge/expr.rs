@@ -561,10 +561,28 @@ fn typed_literal<'a>(
     }
 }
 
-pub(crate) fn translate_order(exprs: &[OrderByExpr]) -> Result<String, PgCompatError> {
+pub(crate) fn translate_order(
+    exprs: &[OrderByExpr],
+    columns: &[SelectColumn],
+) -> Result<String, PgCompatError> {
     let mut parts = Vec::new();
     for expr in exprs {
-        let field = expr_to_field_name(&expr.expr)?;
+        let mut field = field_name(&expr.expr)?;
+        if let Expr::Identifier(id) = &expr.expr {
+            let alias = super::join::alias_name(id);
+            let mut matches = columns.iter().filter(|column| match &column.alias {
+                Some(label) => *label == alias,
+                None => column.source == id.value,
+            });
+            if let Some(column) = matches.next() {
+                field = &column.source;
+                if matches.any(|other| other.source != field) {
+                    return Err(PgCompatError::UnsupportedSql(format!(
+                        "ambiguous ORDER BY column: {id}"
+                    )));
+                }
+            }
+        }
         let dir = if expr.options.asc == Some(false) {
             "DESC"
         } else {
@@ -587,30 +605,49 @@ pub(crate) fn translate_limit_expr(expr: &Expr) -> Result<String, PgCompatError>
         })
 }
 
-pub(crate) fn translate_projection(items: &[SelectItem]) -> Result<String, PgCompatError> {
-    let mut fields = Vec::new();
-    for item in items {
-        match item {
-            SelectItem::UnnamedExpr(expr) => {
-                let name = projection_expr_to_field(expr)?;
-                fields.push(name);
-            }
-            SelectItem::ExprWithAlias { expr, alias } => {
-                let _name = projection_expr_to_field(expr)?;
-                fields.push(alias.value.clone());
-            }
-            SelectItem::Wildcard(_) => {
-                fields.push("*".to_string());
-            }
-            _ => {
-                return Err(PgCompatError::UnsupportedSql(format!(
-                    "unsupported SELECT item: {}",
-                    item
-                )));
-            }
+#[derive(Debug, PartialEq)]
+pub struct SelectColumn {
+    pub source: String,
+    pub alias: Option<String>,
+}
+
+pub(crate) fn translate_projection(items: &[SelectItem]) -> crate::Result<Vec<SelectColumn>> {
+    items
+        .iter()
+        .map(|item| {
+            let (source, alias) = match item {
+                SelectItem::UnnamedExpr(expr) => (projection_expr_to_field(expr)?, None),
+                SelectItem::ExprWithAlias { expr, alias } => (
+                    projection_expr_to_field(expr)?,
+                    Some(super::join::alias_name(alias).into_owned()),
+                ),
+                SelectItem::Wildcard(_) => ("*".to_string(), None),
+                _ => {
+                    return Err(PgCompatError::UnsupportedSql(format!(
+                        "unsupported SELECT item: {item}"
+                    )))
+                }
+            };
+            Ok(SelectColumn { source, alias })
+        })
+        .collect()
+}
+
+// GraphQL needs each source only once. SQL still has one slot per select item.
+pub(super) fn projection_fields(columns: &[SelectColumn]) -> String {
+    use rapidhash::{HashSetExt, RapidHashSet};
+    let mut seen = RapidHashSet::new();
+    let mut fields = String::new();
+    for column in columns {
+        if columns.len() > 1 && !seen.insert(&column.source) {
+            continue;
         }
+        if !fields.is_empty() {
+            fields.push(' ');
+        }
+        fields.push_str(&column.source);
     }
-    Ok(fields.join(" "))
+    fields
 }
 
 fn projection_expr_to_field(expr: &Expr) -> Result<String, PgCompatError> {

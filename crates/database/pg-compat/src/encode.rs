@@ -7,7 +7,7 @@ use pgwire::error::{PgWireError, PgWireResult};
 use schema::{CollectionVersion, FieldKind};
 use serde_json::Value as JsonValue;
 
-use crate::bridge::Cell;
+use crate::bridge::{expr::SelectColumn, Cell};
 use crate::types::field_kind_to_pg_type;
 
 /// Build a PG response from a GraphQL JSON result and collection schema.
@@ -22,15 +22,78 @@ pub fn encode_response(
     requested_fields: &[String],
 ) -> PgWireResult<Response> {
     let fields = resolve_fields(collection, requested_fields);
-    let field_infos = build_field_infos(&fields);
-    let schema = Arc::new(field_infos);
+    encode_rows(
+        data,
+        build_field_infos(&fields),
+        fields.iter().map(|(name, _)| name.as_str()),
+    )
+}
+
+// Bind the wire name and type together, but retain the source key for reading
+// each document. Neither duplicate labels nor repeated sources collapse slots.
+pub(crate) fn projection_schema<'a>(
+    collection: &'a CollectionVersion,
+    columns: &'a [SelectColumn],
+    mut source: impl FnMut(&'a str),
+) -> Vec<FieldInfo> {
+    let mut fields = Vec::with_capacity(columns.len());
+    for column in columns {
+        if column.source == "*" {
+            for field in collection
+                .fields
+                .iter()
+                .filter(|field| field.kind.is_scalar())
+            {
+                source(&field.name);
+                fields.push(FieldInfo::new(
+                    field.name.clone(),
+                    None,
+                    None,
+                    field_kind_to_pg_type(&field.kind),
+                    FieldFormat::Text,
+                ));
+            }
+            continue;
+        }
+        let ty = collection
+            .field_by_name(&column.source)
+            .map(|field| field_kind_to_pg_type(&field.kind))
+            .unwrap_or(Type::TEXT);
+        source(&column.source);
+        let label = column.alias.as_ref().unwrap_or(&column.source);
+        fields.push(FieldInfo::new(
+            label.clone(),
+            None,
+            None,
+            ty,
+            FieldFormat::Text,
+        ));
+    }
+    fields
+}
+
+pub(crate) fn encode_projection(
+    data: &[JsonValue],
+    collection: &CollectionVersion,
+    columns: &[SelectColumn],
+) -> PgWireResult<Response> {
+    let mut keys = Vec::with_capacity(columns.len());
+    let fields = projection_schema(collection, columns, |key| keys.push(key));
+    encode_rows(data, fields, keys.iter().copied())
+}
+
+fn encode_rows<'a>(
+    data: &[JsonValue],
+    fields: Vec<FieldInfo>,
+    keys: impl Iterator<Item = &'a str> + Clone,
+) -> PgWireResult<Response> {
+    let schema = Arc::new(fields);
 
     let mut rows = Vec::with_capacity(data.len());
     for doc in data {
         let mut encoder = DataRowEncoder::new(schema.clone());
-        for (name, pg_type) in &fields {
-            let value = doc.get(name);
-            encode_value(&mut encoder, value, pg_type)?;
+        for (name, field) in keys.clone().zip(schema.iter()) {
+            encode_value(&mut encoder, doc.get(name), field.datatype())?;
         }
         rows.push(Ok(encoder.take_row()));
     }

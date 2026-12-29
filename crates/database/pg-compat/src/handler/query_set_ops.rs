@@ -18,7 +18,7 @@ impl DefraQueryHandler {
         match bridge::dml::translate_query(query, types.as_ref())
             .map_err(super::translation_error)?
         {
-            SqlStatement::Query(graphql) => Ok(graphql),
+            SqlStatement::Query { graphql, .. } => Ok(graphql),
             _ => Err(pg_error("0A000", "set operation requires SELECT".into())),
         }
     }
@@ -147,7 +147,14 @@ impl DefraQueryHandler {
 
         debug!(graphql = %outer_graphql, "Executing subquery outer");
 
-        self.handle_query_single(&outer_graphql, txn_id, caller)
+        let columns: Vec<_> = outer_fields
+            .split_whitespace()
+            .map(|source| bridge::expr::SelectColumn {
+                source: source.to_owned(),
+                alias: None,
+            })
+            .collect();
+        self.handle_query_single(&outer_graphql, &columns, txn_id, caller)
             .await
     }
 }
