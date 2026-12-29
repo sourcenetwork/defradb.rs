@@ -89,6 +89,7 @@ async fn values(db: &Arc<DB>) -> RapidHashMap<String, Document> {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.storage.counter_upgrade")]
 fn accumulators_move_into_their_documents_once() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -189,6 +190,125 @@ fn accumulators_move_into_their_documents_once() {
         assert_eq!(docs[&signed].get("net"), Some(&NormalValue::Int(-3)));
         assert_eq!(docs[&unset].get("up"), Some(&NormalValue::Int(7)));
         assert_eq!(keys_under(&store, MARKER).await.len(), 1);
+    })
+    .unwrap()
+}
+
+// Keep real genesis history, but install only the old public-ID layout in
+// the store under test. Open must allocate the identity and move the key.
+async fn legacy_tally(next_id: u64, up: Legacy) -> (Arc<RegolithStore>, String, String) {
+    let ctx = defra_core::RequestContext::ambient();
+    let donor = Arc::new(DB::from_arc(Arc::new(RegolithStore::in_memory().unwrap())).unwrap());
+    donor.add_collection(&ctx, TALLY_SDL).await.unwrap();
+    let signed = AutoCommitMutator::new(donor.clone())
+        .create(
+            "Tally",
+            Document::from_json_str(r#"{"net":5,"up":7,"name":"owner"}"#, tally()).unwrap(),
+        )
+        .await
+        .unwrap();
+    let old = DocID::new_v0_from_seed("legacy tally").to_string();
+    let cid = signed.commit_cid.unwrap();
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+    db.add_collection(&ctx, TALLY_SDL).await.unwrap();
+    let schema = db.get_collection("Tally").unwrap().unwrap();
+    let txn = db.new_txn(false).await.unwrap();
+    {
+        let read = donor.new_txn(true).await.unwrap();
+        let source = read.blockstore().unwrap();
+        let blocks = txn.blockstore().unwrap();
+        let mut iter = source.iterator(IterOptions::new()).await.unwrap();
+        while let Some(pair) = iter.next().await.unwrap() {
+            blocks.set(&pair.key, &pair.value).await.unwrap();
+        }
+        iter.close().await.unwrap();
+        let data = txn.datastore().unwrap();
+        let key = format!("/d/{}/{old}", schema.collection_id());
+        data.set(key.as_bytes(), &signed.document.to_cbor().unwrap())
+            .await
+            .unwrap();
+        data.set(
+            format!("{key}/v").as_bytes(),
+            schema.version_id().as_bytes(),
+        )
+        .await
+        .unwrap();
+        txn.headstore()
+            .unwrap()
+            .set(format!("/d/{old}/C/{cid}").as_bytes(), &[1])
+            .await
+            .unwrap();
+        if next_id > 1 {
+            txn.systemstore()
+                .unwrap()
+                .set(b"/seq/doc", &(next_id - 1).to_be_bytes())
+                .await
+                .unwrap();
+        }
+        let meta = CRDTValueKey::new(schema.version_id(), old.as_bytes(), "net").priority_key();
+        data.set(&meta.bytes(), &[1]).await.unwrap();
+    }
+    txn.commit().await.unwrap();
+    write_accumulators(
+        &store,
+        &[(&old, "net", Legacy::Int(-1, -2)), (&old, "up", up)],
+    )
+    .await;
+    (store, old, signed.doc_id.to_string())
+}
+
+#[test]
+#[mantra_macros::req_test("defra.storage.counter_upgrade")]
+fn a_legacy_counter_follows_its_document_through_both_upgrades() {
+    workers::block_on(async {
+        // 47 is '/', 128 is not UTF-8, 287 ends with '/' and 0x2f2f with '//'.
+        // The document has seven increments. Check both sides of the max rule.
+        for (id, up, expected) in [
+            (1, Legacy::Int(1, 2), 7),
+            (47, Legacy::Int(4, 5), 9),
+            (128, Legacy::Int(1, 2), 7),
+            (287, Legacy::Int(1, 2), 7),
+            (0x2f2f, Legacy::Int(4, 5), 9),
+        ] {
+            let (store, old, canonical) = legacy_tally(id, up).await;
+            let meta = CRDTValueKey::new(
+                tally().version_id,
+                storage::keys::doc_id_index::encode_doc_short_id(id),
+                "net",
+            )
+            .priority_key();
+            let remaining = [b"d".as_slice(), &meta.bytes()].concat();
+            for _ in 0..2 {
+                let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
+                let docs = values(&db).await;
+                assert_eq!(
+                    docs[&canonical].get("net"),
+                    Some(&NormalValue::Int(-3)),
+                    "short ID {id}"
+                );
+                assert_eq!(
+                    docs[&canonical].get("up"),
+                    Some(&NormalValue::Int(expected))
+                );
+                let txn = db.new_txn(true).await.unwrap();
+                let system = txn.systemstore().unwrap();
+                for name in [&old, &canonical] {
+                    assert_eq!(
+                        db::docid::map::get_doc_ref(&system, name)
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .doc_short_id,
+                        id
+                    );
+                }
+                assert_eq!(
+                    keys_under(&store, b"d/data/").await,
+                    std::slice::from_ref(&remaining)
+                );
+            }
+        }
     })
     .unwrap()
 }

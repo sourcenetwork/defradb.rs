@@ -141,6 +141,10 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
+Counter upgrade (`CounterUpgrade`): `framing` and `roundtrip` depend only on `propext`.
+`reopened` uses no axioms. These check that a binary document number ends before its field,
+that the identifier maps agree and that a settled signed counter survives another open.
+
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):
