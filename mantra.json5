@@ -23,6 +23,8 @@
             // fixture compares the live index with a collection rebuild.
             // Mantra matches the whole path, not just the file name.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "*/index_string_timestamp.rs" },
+            // Only the DB boundary exposes the typed lookup failure and key bytes.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "*/seek.rs" },
             // Deferred index fixtures check pending keys on cleanup and
             // legacy whole-key position records during a drain or rebuild.
             { path: "crates/database/db/src/index/deferred/", source: "content", pattern: "*.rs" },
