@@ -556,6 +556,24 @@ impl Cut {
     }
 }
 
+/// Records which list holds each value `doc` cut.
+pub(crate) async fn record_values(
+    systemstore: &datastore::NamespaceView,
+    doc: &Document,
+) -> crate::error::Result<()> {
+    if doc.cut_roots().is_empty() {
+        return Ok(());
+    }
+    for name in doc.field_names() {
+        if let Some(NormalValue::Blob(blob)) = doc.get(name) {
+            if let Some(root) = blob.pieces_root() {
+                crate::docid::map::set_value_list(systemstore, &blob.id(), &root).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Records which of the write's field blocks names each cut value of `doc`. The
 /// field's block and no other: a prune may keep another block of the write.
 pub(crate) async fn record_named(

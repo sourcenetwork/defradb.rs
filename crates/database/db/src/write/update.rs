@@ -94,6 +94,9 @@ pub(crate) async fn write_blocks(
     let collection = target.collection;
     register_piece_owners(stores.systemstore, cut_roots, target.doc_id).await?;
     crate::write::blob_cut::hold_until_commit(stores.systemstore, doc).await?;
+    crate::write::blob_cut::record_values(stores.systemstore, doc)
+        .await
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
     if collection.schema().is_dagless {
         if context
             .encryption()

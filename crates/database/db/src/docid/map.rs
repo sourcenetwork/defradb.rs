@@ -479,6 +479,17 @@ pub async fn set_list_named(
     systemstore.set(&key, &[]).await.map_err(Error::from)
 }
 
+/// Record that the Blob list `root` holds the value `id`: a writer names a
+/// value by its hash, and only this leads from there to the list.
+pub async fn set_value_list(
+    systemstore: &NamespaceView,
+    id: &pieces::ValueId,
+    root: &defra_core::ListRoot,
+) -> Result<()> {
+    let key = PieceUseKey::holds_value(&id.to_cid().to_string(), &root.to_cid().to_string());
+    systemstore.set(&key, &[]).await.map_err(Error::from)
+}
+
 /// Whether `doc_id` owns the pieces of the Blob list `root` here.
 pub async fn owns_pieces(
     systemstore: &NamespaceView,

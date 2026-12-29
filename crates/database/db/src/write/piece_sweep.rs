@@ -54,6 +54,8 @@ enum Record {
     Hold,
     /// `/blob/upload/<hash>/<uploader>`, valued by a list's CID that is gone.
     Upload,
+    /// `/blob/value/<hash>/<root>`: its list is gone.
+    Value,
 }
 
 impl Record {
@@ -63,6 +65,7 @@ impl Record {
             Self::InList => "/blob/in/",
             Self::Hold => "/blob/hold/",
             Self::Upload => "/blob/upload/",
+            Self::Value => "/blob/value/",
         }
     }
 }
@@ -125,6 +128,7 @@ impl DB {
         }
         self.tidy(Record::Hold).await?;
         self.tidy(Record::Upload).await?;
+        self.tidy(Record::Value).await?;
         if swept.removed > 0 {
             tracing::info!(swept.removed, swept.freed, "Swept unused Blob pieces");
         }
@@ -354,7 +358,7 @@ impl DB {
                     continue;
                 }
                 Record::Fetched => Cid::try_from(first).ok(),
-                Record::InList => Cid::try_from(last).ok(),
+                Record::InList | Record::Value => Cid::try_from(last).ok(),
                 Record::Upload => match systemstore.get(key).await? {
                     Some(root) => cid_of(&root),
                     None => continue,
