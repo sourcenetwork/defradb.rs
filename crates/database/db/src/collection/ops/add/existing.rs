@@ -17,7 +17,7 @@ pub(crate) struct Sorted {
 impl Sorted {
     /// Sort `parsed` against the collections a transaction sees.
     pub(crate) fn new(
-        parsed: Vec<CollectionVersion>,
+        mut parsed: Vec<CollectionVersion>,
         existing: &[CollectionVersion],
         if_exists: IfExists,
     ) -> Result<Self, AddCollectionError> {
@@ -31,13 +31,16 @@ impl Sorted {
         }
         let pool: Vec<_> = parsed.iter().chain(existing).cloned().collect();
         let mut kept = Vec::new();
-        for collection in &parsed {
+        for collection in &mut parsed {
             let Some(found) = existing
                 .iter()
                 .find(|version| version.is_active && version.name == collection.name)
             else {
                 continue;
             };
+            // Compare the columns this declaration would actually store.
+            crate::index::ordered::resolve_declared_indexes(collection)
+                .map_err(AddCollectionError::wrapping)?;
             if !schema::same_definition(collection, &pool, found, existing) {
                 return Err(AddCollectionError::DefinitionDiffers(
                     collection.name.clone(),

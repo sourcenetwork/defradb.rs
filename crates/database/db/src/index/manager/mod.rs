@@ -59,19 +59,18 @@ pub struct BatchIndexResult {
 /// Generate an index name matching Go's `{Col}_{firstField}_ASC` pattern.
 ///
 /// If the base name already exists, appends `_2`, `_3`, etc. to avoid collisions.
-fn generate_index_name(
-    collection_name: &str,
-    first_field: &str,
-    existing_names: &[String],
-) -> String {
+fn generate_index_name<'a, I>(collection_name: &str, first_field: &str, existing_names: I) -> String
+where
+    I: Iterator<Item = &'a String> + Clone,
+{
     let base = format!("{}_{}_ASC", collection_name, first_field);
-    if !existing_names.contains(&base) {
+    if !existing_names.clone().any(|name| name == &base) {
         return base;
     }
     let mut suffix = 2u32;
     loop {
         let candidate = format!("{}_{}", base, suffix);
-        if !existing_names.contains(&candidate) {
+        if !existing_names.clone().any(|name| name == &candidate) {
             return candidate;
         }
         suffix += 1;
@@ -522,8 +521,7 @@ impl IndexManager {
         }
         let name = if name.is_empty() {
             let first_field = fields.first().map(|f| f.name.as_str()).unwrap_or("unknown");
-            let existing: Vec<String> = self.indexes.keys().cloned().collect();
-            generate_index_name(collection_name, first_field, &existing)
+            generate_index_name(collection_name, first_field, self.indexes.keys())
         } else {
             name
         };

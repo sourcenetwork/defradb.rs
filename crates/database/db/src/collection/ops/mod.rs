@@ -90,6 +90,8 @@ impl crate::database::DB {
     /// - Auto-determining primary sides for one-to-many relations
     #[instrument(skip(self), name = "db.load_collections")]
     pub async fn load_collections(&self) -> Result<()> {
+        // Repair may write, even for callers loading a store without DB::open.
+        self.check_index_format().await?;
         let cache_epoch = self.collections.epoch();
         let txn = self.new_txn(true).await?;
         let prefix = CollectionNameKey::name_prefix();
@@ -228,6 +230,14 @@ impl crate::database::DB {
 
         // Discard read transaction
         let _ = txn.discard();
+
+        // Decide on the stored fields, before finalization can synthesize a
+        // missing ID. Never publish an old null-key definition as ready.
+        for (name, schema) in &mut schemas {
+            if let Some(statuses) = index_actions.get_mut(&schema.collection_id) {
+                self.repair_relation_indexes(name, schema, statuses).await?;
+            }
+        }
 
         // Finalize relations across all collections
         // Use no-op functions since we're just loading (field/index IDs are already assigned)

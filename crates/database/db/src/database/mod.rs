@@ -751,9 +751,6 @@ impl DB {
     async fn finish_open(&self) -> Result<()> {
         self.check_stored_crdts().await?;
         self.load_collections().await?;
-        // Before any migration or recovery can rewrite an incompatible store,
-        // decide whether this build can read its index keys at all.
-        self.check_index_format().await?;
         self.recover_view_acp_cleanup_claims().await?;
         self.initialize_collection_roots().await?;
         self.initialize_migrations().await?;

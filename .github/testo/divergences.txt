@@ -139,6 +139,12 @@ testo index::new_duplicate::index_new_copy_of_sdl_index_is_refused
 testo index::new_duplicate::index_new_same_unique_index_twice_is_refused
 # Rust refuses a vector index the collection already has, even with its HNSW defaults spelled out (#3320); Go creates the copy.
 testo index::new_duplicate::index_new_same_vector_index_twice_is_refused
+# Go creates `copy` on `_authorID` even though `Post__authorID_ASC` already indexes that field; Rust refuses a duplicate definition.
+testo index::ordered_relation_keys::an_explicit_foreign_key_and_the_object_are_one_definition
+# Go creates `copy` in the same transaction as `by_title`; Rust refuses the repeated (title ASC, _authorID DESC) key.
+testo index::ordered_relation_keys::a_transaction_resolves_each_composite_column_before_comparison
+# Go accepts the virtual `_profileID` on User; Rust refuses it because only Profile stores a link.
+testo index::ordered_relation_keys::reverse_and_missing_keys_leave_no_index
 # Ordered by an indexed field of the publisher, which holds the relation, Go returns a null `_publisherID`; Rust returns the ID.
 testo query::relation_order_with_filter::selected_relation_id::indexed
 testo query::relation_order_with_filter::selected_relation_id_unfiltered::indexed

@@ -7,6 +7,7 @@ use schema::{CollectionVersion, IndexDescription};
 use storage::index::{IndexIterator, RangeIterator};
 
 use super::IndexManager;
+use crate::index::ordered::resolve_local_object;
 
 type ValueSets = Vec<Vec<NormalValue>>;
 
@@ -119,11 +120,17 @@ impl IndexManager {
             self.owe(datastore, desc, doc_short_id).await?;
             return Ok(None);
         }
-        if desc
-            .fields
-            .iter()
-            .all(|field| old_doc.get(&field.name) == new_doc.get(&field.name))
-        {
+        // A manager created directly, without a schema, can hold an object
+        // spelling. Comparing two absent projections would miss an ID change.
+        if desc.fields.iter().all(|field| {
+            let old = old_doc.get(&field.name);
+            old == new_doc.get(&field.name)
+                && (old.is_some()
+                    || !desc.is_ordered()
+                    || !schema
+                        .field_by_name(&field.name)
+                        .is_some_and(|field| field.kind.is_relation()))
+        }) {
             return Ok(None);
         }
         Self::check_opaque_columns(old_doc, new_doc, desc)?;
@@ -235,14 +242,21 @@ impl IndexManager {
         schema: &'a CollectionVersion,
         name: &str,
     ) -> Result<(&'a NormalValue, Option<&'a schema::FieldKind>)> {
-        let field = schema.field_by_name(name);
-        if !name.starts_with('_') && field.is_none() {
-            return Err(Error::Other(format!(
-                "index '{}' references field '{}' which does not exist in schema",
-                index_desc.name, name
-            )));
-        }
-        let value = doc.get(name).unwrap_or(&NormalValue::Null);
+        let field = match schema.field_by_name(name) {
+            Some(field) if index_desc.is_ordered() => {
+                Some(resolve_local_object(&schema.fields, field)?)
+            }
+            None if !name.starts_with('_') => {
+                return Err(Error::Other(format!(
+                    "index '{}' references field '{}' which does not exist in schema",
+                    index_desc.name, name
+                )));
+            }
+            field => field,
+        };
+        let value = doc
+            .get(field.map_or(name, |field| &field.name))
+            .unwrap_or(&NormalValue::Null);
         if matches!(value, NormalValue::UnrenderableJson(_)) {
             return Err(document::Error::StoredJsonTooDeep.into());
         }

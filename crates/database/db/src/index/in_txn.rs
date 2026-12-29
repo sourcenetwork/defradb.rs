@@ -11,10 +11,10 @@ use std::sync::Arc;
 use schema::{IndexDescription, IndexKind, IndexedFieldDescription};
 use storage::corekv::OnCommit;
 
+use crate::collection::loader::load_collection_from_systemstore;
 use crate::database::spawn::spawn_reported;
 use crate::error::{Error, Result};
 use crate::index::create::IndexCreation;
-use crate::index::duplicate::refuse_duplicate_index;
 use crate::txn::DbTxn;
 use crate::DB;
 
@@ -29,34 +29,38 @@ impl DB {
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
     ) -> Result<IndexDescription> {
-        let collection = txn
-            .get_collection(collection_name)
+        // Read the definition and its staged build actions together. A
+        // definition-only handle would treat an earlier create in this
+        // transaction as ready before we can compare the stored fields.
+        let collection = load_collection_from_systemstore(&txn.systemstore()?, collection_name)
             .await?
             .ok_or_else(|| Error::CollectionNotFound(collection_name.to_string()))?;
         txn.validate_collection_for_write(&collection).await?;
-        refuse_duplicate_index(
-            collection.schema(),
-            name.unwrap_or(""),
-            &fields,
-            kind.clone(),
-        )?;
+        let creation = IndexCreation::requested(&collection, name, fields, kind)?;
         let index = self
-            .stage_index_definition(
-                txn,
-                &collection,
-                collection_name,
-                IndexCreation { name, fields, kind },
-                false,
-            )
+            .stage_index_definition(txn, &collection, collection_name, creation, false)
             .await?;
         // The rest of the transaction reads and maintains the new definition.
         txn.uncache_collection(collection_name);
+        self.backfill_on_commit(
+            txn,
+            collection_name,
+            collection.collection_id(),
+            index.clone(),
+        )?;
+        Ok(index)
+    }
+
+    pub(crate) fn backfill_on_commit(
+        self: &Arc<Self>,
+        txn: &DbTxn,
+        collection_name: &str,
+        collection_id: &str,
+        defined: IndexDescription,
+    ) -> Result<()> {
         let db = Arc::clone(self);
-        let (name, collection_id) = (
-            collection_name.to_string(),
-            collection.collection_id().to_string(),
-        );
-        let defined = index.clone();
+        let name = collection_name.to_owned();
+        let collection_id = collection_id.to_owned();
         txn.on_commit(OnCommit::Async(Box::new(move || {
             Box::pin(async move {
                 let (lease, plan) = match db
@@ -80,8 +84,7 @@ impl DB {
                     tracing::warn!(%error, "index backfill failed");
                 }
             })
-        })))?;
-        Ok(index)
+        })))
     }
 
     /// Go's `Collection.DropIndex` in `txn`: the index leaves the definition

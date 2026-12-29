@@ -20,6 +20,7 @@ use crate::database::spawn::{spawn_reported, spawn_task};
 use crate::error::{Error, Result};
 use crate::index::backfill::BackfillPlan;
 use crate::index::duplicate::refuse_duplicate_index;
+use crate::index::ordered::resolve_ordered_fields;
 use crate::index::IndexManager;
 use crate::txn::DbTxn;
 use crate::DB;
@@ -32,10 +33,29 @@ enum IndexDefinition {
 }
 
 /// The index definition an attempt stages inside the definition transaction.
-pub(super) struct IndexCreation<'name> {
-    pub(super) name: Option<&'name str>,
-    pub(super) fields: Vec<IndexedFieldDescription>,
-    pub(super) kind: IndexKind,
+pub(super) struct IndexCreation {
+    name: String,
+    fields: Vec<IndexedFieldDescription>,
+    kind: IndexKind,
+}
+
+impl IndexCreation {
+    /// Resolve against this attempt's authorized definition, not one cached
+    /// by the caller before a retry. The manager names the resolved fields.
+    pub(super) fn requested(
+        collection: &Collection,
+        name: Option<&str>,
+        mut fields: Vec<IndexedFieldDescription>,
+        kind: IndexKind,
+    ) -> Result<Self> {
+        let schema = collection.schema();
+        let name = name.unwrap_or_default().to_owned();
+        if matches!(kind, IndexKind::Ordered(_)) {
+            resolve_ordered_fields(&schema.fields, &mut fields)?;
+        }
+        refuse_duplicate_index(schema, &name, &fields, kind.clone())?;
+        Ok(Self { name, fields, kind })
+    }
 }
 
 /// One attempt of [`DB::define_index`]'s definition change.
@@ -116,10 +136,10 @@ impl RetryAttemptFn for DefineIndexAttempt {
             txn.validate_collection_for_write(&collection)
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-            refuse_duplicate_index(
-                collection.schema(),
-                self.name.as_deref().unwrap_or(""),
-                &self.fields,
+            let creation = IndexCreation::requested(
+                &collection,
+                self.name.as_deref(),
+                self.fields.clone(),
                 self.kind.clone(),
             )
             .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
@@ -129,11 +149,7 @@ impl RetryAttemptFn for DefineIndexAttempt {
                     &txn,
                     &collection,
                     &self.collection_name,
-                    IndexCreation {
-                        name: self.name.as_deref(),
-                        fields: self.fields.clone(),
-                        kind: self.kind.clone(),
-                    },
+                    creation,
                     self.restore,
                 )
                 .await
@@ -440,7 +456,7 @@ impl DB {
         txn: &DbTxn,
         collection: &Collection,
         collection_name: &str,
-        creation: IndexCreation<'_>,
+        creation: IndexCreation,
         restore: bool,
     ) -> Result<IndexDescription> {
         if !restore {
@@ -484,7 +500,7 @@ impl DB {
                 .create_index_of_kind_as(
                     &datastore,
                     collection_name,
-                    creation.name.unwrap_or("").to_string(),
+                    creation.name,
                     creation.fields,
                     creation.kind,
                     restore,
@@ -579,7 +595,7 @@ impl DB {
         expected: Option<&Collection>,
         collection_name: &str,
         name: &str,
-        fields: Vec<IndexedFieldDescription>,
+        mut fields: Vec<IndexedFieldDescription>,
     ) -> Result<(IndexDefinition, String)> {
         let kind = IndexKind::Ordered(OrderedIndexDescription { unique: false });
         let collection = if let Some(context) = context {
@@ -603,6 +619,7 @@ impl DB {
             txn.load_collection_for_write_attempt(collection_name, expected)
                 .await?
         };
+        resolve_ordered_fields(&collection.schema().fields, &mut fields)?;
         let collection_id = collection.collection_id().to_string();
         let Some(index) = collection
             .schema()
@@ -616,7 +633,7 @@ impl DB {
                     &collection,
                     collection_name,
                     IndexCreation {
-                        name: Some(name),
+                        name: name.to_owned(),
                         fields,
                         kind,
                     },
