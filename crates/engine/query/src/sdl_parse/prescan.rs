@@ -164,14 +164,9 @@ fn scan_directives_to_brace(
 fn match_type_header<'a>(
     s: &'a str,
     start: usize,
-    require_boundary: bool,
     close_parens: &mut NextByte<'_>,
     directive_tails: &mut RapidHashMap<usize, Option<usize>>,
 ) -> Option<(&'a str, usize)> {
-    if require_boundary && s[..start].chars().next_back().is_some_and(is_word_char) {
-        return None;
-    }
-
     let kw_len = if s[start..].starts_with("type") {
         "type".len()
     } else if s[start..].starts_with("interface") {
@@ -253,7 +248,7 @@ pub(super) fn detect_missing_field_types(sdl: &str) -> Result<()> {
 
     while let Some(start) = find_next_type_keyword(sdl, search_from) {
         let Some((type_name, brace_pos)) =
-            match_type_header(sdl, start, false, &mut close_parens, &mut directive_tails)
+            match_type_header(sdl, start, &mut close_parens, &mut directive_tails)
         else {
             search_from = start + 1;
             continue;
@@ -274,37 +269,97 @@ pub(super) fn detect_missing_field_types(sdl: &str) -> Result<()> {
     }
 }
 
+/// In a block string only an escaped triple quote is special. In a normal
+/// string a backslash shields the next byte, including another backslash.
+fn after_string(bytes: &[u8], start: usize) -> usize {
+    let block = bytes[start..].starts_with(b"\"\"\"");
+    let quotes = if block { 3 } else { 1 };
+    let mut i = start + quotes;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if !block => i += 2,
+            b'\\' if bytes[i..].starts_with(b"\\\"\"\"") => i += 4,
+            b'"' if !block || bytes[i..].starts_with(b"\"\"\"") => return i + quotes,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
 /// Insert a placeholder field into empty `type` and `interface` definitions so
-/// `graphql_parser` can parse them.
+/// `graphql_parser` can parse them. Walk forward once: a directive's arguments
+/// may themselves contain braces, parentheses, comments and quoted SDL.
 pub(super) fn preprocess_empty_types(sdl: &str) -> String {
+    enum Header {
+        Outside,
+        ExpectName,
+        ExpectBody,
+    }
+
+    let bytes = sdl.as_bytes();
     let mut out = String::with_capacity(sdl.len());
     let mut last_copied = 0;
-    let mut search_from = 0;
-    let mut close_parens = NextByte::new(sdl, b')');
-    let mut directive_tails = RapidHashMap::new();
-    let mut after_ws_by_brace = RapidHashMap::new();
+    let mut depth = 0usize;
+    let mut header = Header::Outside;
+    let mut i = 0;
 
-    while let Some(start) = find_next_type_keyword(sdl, search_from) {
-        let Some((_, brace_pos)) =
-            match_type_header(sdl, start, true, &mut close_parens, &mut directive_tails)
-        else {
-            search_from = start + 1;
-            continue;
-        };
-        let after_ws = *after_ws_by_brace
-            .entry(brace_pos)
-            .or_insert_with(|| skip_ws(sdl, brace_pos + 1));
-        if !sdl[after_ws..].starts_with('}') {
-            search_from = start + 1;
-            continue;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' => {
+                i += sdl[i..].find(['\r', '\n']).unwrap_or(bytes.len() - i);
+            }
+            b'"' => {
+                i = after_string(bytes, i);
+                if depth == 0 {
+                    header = Header::Outside;
+                }
+            }
+            b'{' if depth == 0 => {
+                if matches!(header, Header::ExpectBody) {
+                    let end = skip_ws(sdl, i + 1);
+                    if bytes.get(end) == Some(&b'}') {
+                        out.push_str(&sdl[last_copied..=i]);
+                        out.push(' ');
+                        out.push_str(EMPTY_TYPE_PLACEHOLDER);
+                        out.push_str(": String ");
+                        last_copied = end;
+                    }
+                }
+                header = Header::Outside;
+                depth = 1;
+                i += 1;
+            }
+            b'{' | b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b')' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            _ if depth != 0 => i += 1,
+            b'@' if matches!(header, Header::ExpectBody) => {
+                header = Header::ExpectName;
+                i += 1;
+            }
+            _ => {
+                let end = take_word(sdl, i);
+                if end == i {
+                    let ch = sdl[i..].chars().next().unwrap();
+                    if !ch.is_whitespace() {
+                        header = Header::Outside;
+                    }
+                    i += ch.len_utf8();
+                } else {
+                    header = match header {
+                        Header::ExpectName => Header::ExpectBody,
+                        _ if matches!(&sdl[i..end], "type" | "interface") => Header::ExpectName,
+                        _ => Header::Outside,
+                    };
+                    i = end;
+                }
+            }
         }
-
-        out.push_str(&sdl[last_copied..brace_pos]);
-        out.push_str("{ ");
-        out.push_str(EMPTY_TYPE_PLACEHOLDER);
-        out.push_str(": String }");
-        last_copied = after_ws + 1;
-        search_from = last_copied;
     }
 
     out.push_str(&sdl[last_copied..]);
