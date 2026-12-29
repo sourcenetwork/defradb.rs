@@ -18,6 +18,13 @@ A token is the JSON object `{"d":"<docID>","k":{<order field>: <value>, …}}`, 
 
 Under an `order`, the order of the values in an `_in` filter never decides the order of the rows. Over Users aged 25, 35, 45, 55 and 65 with `age: Int @index`, `_cursor { User(first: 2, filter: {age: {_in: [55, 25, 45, 35]}}, order: {age: ASC}) }` returns [25, 35] (`hasNext: true`), and `after` its `endCursor` returns [45, 55] (`hasNext: false`); 65 never appears. Without a cursor, `User(filter: {age: {_in: [55, 25, 45, 35]}}, order: {age: ASC})` returns [25, 35, 45, 55] and `order: {age: DESC}` returns [55, 45, 35, 25], whether `age` has an ascending index, a descending index or none.
 
+# `defra.cursor.json_boundary`: JSON cursors resume at document boundaries
+
+- **Parents:** ["defra.cursor"]
+- **Scenarios:** ["cursor::json_boundary::a_boolean_token_does_not_repeat_its_boundary", "cursor::json_boundary::an_object_token_resumes_in_both_directions", "cursor::json_boundary::multiple_json_leaves_still_make_one_row"]
+
+For an indexed JSON order, `after` and `before` exclude the document that produced the token. A Boolean, object or array can be the boundary value. An array with several elements still contributes one result when deciding whether another page exists. Unlike Go's ordered JSON index, Rust returns one row per document, not one per array element.
+
 # `defra.cursor.paging`: `first`/`after` and `last`/`before` page without gaps or repeats
 
 - **Parents:** ["defra.cursor"]
