@@ -473,6 +473,19 @@ After a successful response, the client may send another Start frame on the same
 
 On a DAC-protected collection, verifying a doc's block as an identity without access fails with `missing permission`, while the owner verifies it; on a private `@branchable` collection the collection-level block (no docID) is verifiable only by an identity with read access to the collection object.
 
+# `defra.encryption`: Rust encryption behavior
+
+- **Parents:** ["defra"]
+
+Encryption behavior defined by the Rust node.
+
+# `defra.encryption.kms_topic_startup_retry`: A named pinc hub outage does not fail node startup
+
+- **Parents:** ["defra.encryption"]
+- **Scenarios:** ["p2p::kms::pubsub_transport::tests::a_named_hub_outage_does_not_fail_transport_construction", "net::hub_members::a_node_naming_only_a_hub_that_does_not_list_it_serves_local_queries", "encryption::peer_hub_recovery::a_peer_releases_keys_after_its_unavailable_hub_returns"]
+
+Creating the KMS pubsub transport registers its local routing topics synchronously. Joining the legacy encryption topic, the hybrid encryption topic and the node's response topic is best effort: when a named pinc hub does not confirm a join, the node still starts and retries each unconfirmed join in the background until a hub accepts it. An unconfirmed join controls only its own retry and is not a barrier to key release. The node answers an authorized request once it receives that request on an encryption topic it has joined, and publishes the reply on the requester's response topic. Its own requests get their replies once its own response topic is joined. Stopping a node does not wait for hub recovery. This retry contract covers KMS topics only, not document replication topics.
+
 # `defra.encryption.peer.registered_identity`: A peer whose node identity the host registered fetches keys from a node with no identity
 
 - **Parents:** ["go.encryption.peer"]
@@ -598,6 +611,13 @@ share that yields the all-zero secret is refused.
 - **Scenarios:** ["signature::ml_dsa::ml_dsa_signed_genesis_verifies_over_http"]
 
 With Rust-only signing enabled, the same ML-DSA-65 signing seed, schema and document content produce the same signed genesis and document ID. The 7258-byte DAG-CBOR signature block carries `ML-DSA-65`, the hex public key and a 3309-byte signature. HTTP signature verification accepts that public key as `mldsa65`.
+
+# `defra.signature.ml_dsa_verified`: ML-DSA-65 signatures verify before emission
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::ml_dsa_bad_remote_signature::a_remote_ml_dsa_signature_over_other_bytes_refuses_the_create", "block::builder_tests::remote_ml_dsa_signatures_are_verified_before_emission", "block::builder::prepared_signature_tests::memoized_bad_ml_dsa_signature_is_refused_before_emission"]
+
+An ML-DSA-65 signature is verified against the signer's public key before it is returned or emitted as a signature block, including signatures returned by a remote signer and reused from a prepared input. A remote signature is checked under the public key its signature block names. One that does not verify, or whose signer was registered without a public key, is refused with `signature verification failed`, the write fails, and no block of it is stored. FIPS 204 deterministic signing is intentional because the signature block CID feeds the genesis block and document ID, so the same seed, schema and content keep the same document ID when a create is recomputed.
 
 # `defra.signature.ml_dsa_remote_signer`: ML-DSA-65 remote signer
 

@@ -453,6 +453,13 @@ A nullable variable with no default that the request leaves out is not an error 
 
 `delete_Person(filter: {authoredBooks: {genre: {_eq: "Dystopia"}}})` deletes and returns exactly the people `Person(filter: {authoredBooks: {genre: {_eq: "Dystopia"}}})` returns, and `update_Person` with the same filter updates them; people the filter does not reach are untouched. defradb.rs matched such filters against the stored document only, where a relation has no value, so it found nothing (#2099).
 
+# `defra.request.mutation_doc_id_filter`: An update or a delete by document ID keeps its filter
+
+- **Parents:** ["defra.request"]
+- **Scenarios:** ["mutation::doc_id_with_filter::an_update_of_named_documents_keeps_the_condition_on_a_relation", "mutation::doc_id_with_filter::an_update_of_named_documents_keeps_the_condition_on_an_unmatched_relation", "mutation::doc_id_with_filter::an_update_of_named_documents_keeps_the_condition_on_a_field", "mutation::doc_id_with_filter::an_update_of_named_documents_keeps_the_condition_on_a_field_and_a_relation", "mutation::doc_id_with_filter::an_update_of_named_documents_keeps_the_condition_on_an_alternative_of_both", "mutation::doc_id_with_filter::a_delete_of_named_documents_keeps_the_condition_on_a_relation", "mutation::doc_id_with_filter::a_delete_of_named_documents_keeps_the_condition_on_an_unmatched_relation", "mutation::doc_id_with_filter::a_delete_of_named_documents_keeps_the_condition_on_a_field", "mutation::doc_id_with_filter::a_delete_of_named_documents_keeps_the_condition_on_a_field_and_a_relation", "mutation::doc_id_with_filter::a_delete_of_named_documents_keeps_the_condition_on_an_alternative_of_both"]
+
+`update_Book` and `delete_Book` with both `docID` and `filter` write and return exactly the named books the filter matches, as `Book` with the same two arguments returns them, whether the filter is on the book's own fields, through a relation or both. A named book the filter does not match is left as it is, and that is no error. defradb.rs updated every named book when the filter went through a relation, and deleted every named book whatever the filter was.
+
 # `defra.commits.link_delta`: Commit links and heads show their block's delta
 
 - **Parents:** ["defra.commits"]
@@ -841,6 +848,13 @@ A field path can follow a relation in either direction: `fields: ["file.content"
 - **Scenarios:** ["query::bm25::relation_paths::a_nested_one_to_many_selection_scores_each_child", "query::bm25::relation_paths::a_nested_one_to_one_selection_scores_the_parent", "query::bm25::relation_paths::a_nested_selection_filters_and_orders_by_its_score"]
 
 `BM25` can be selected on a nested one-to-many (`File { functions { score: BM25(…) } }`) or one-to-one (`Function { file { score: BM25(…) } }`) selection, and that selection can filter (`filter: {_alias: {score: {_gt: 0}}}`) and order (`order: {_alias: {score: DESC}}`) by its score.
+
+# `defra.bm25.nested_page`: Paging by a nested score
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::relation_paths::nested_pages_rank_the_sum_of_all_fields"]
+
+When a parent orders its children by `score: BM25(query: "rust", fields: ["name", "content"])` descending, each child's score is the sum of its scores on all listed local fields, even if it leads on none of them. `offset` and `limit` return the same children, in the same order and with the same scores, as that slice of the unbounded ranking. An offset past the last child returns an empty list without an error. `fields: []` fails with `parse error: BM25 requires a non-empty 'fields' argument`.
 
 # `defra.bm25.relation_acp`: A relation path scores only from documents the reader can read
 

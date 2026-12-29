@@ -43,6 +43,7 @@ impl Submission {
                 error @ (Error::NotOwner { .. }
                 | Error::NotManager { .. }
                 | Error::PermissionDenied(_)
+                | Error::LinkNotAuthorized(_)
                 | Error::DocumentNotRegistered(_)
                 | Error::InvalidRelation(_)
                 | Error::InvalidPolicy(_)

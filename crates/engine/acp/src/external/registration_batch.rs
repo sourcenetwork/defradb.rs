@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use rapidhash::{HashSetExt, RapidHashSet};
 
+use super::registration::SettleError;
 use super::ExternalDocumentAcp;
 use crate::dac::DocumentACP;
 use crate::error::{Error, Result};
@@ -42,6 +43,14 @@ struct Group {
     members: Vec<(usize, PendingRegistration)>,
 }
 
+/// Whether `owed` follows the registration `parent`.
+fn follows(owed: &PendingRegistration, parent: &PendingRegistration) -> bool {
+    owed.policy_id == parent.policy_id
+        && owed
+            .follows()
+            .any(|object| object == (parent.resource_name.as_str(), parent.doc_id.as_str()))
+}
+
 impl ExternalDocumentAcp {
     /// [`Self::settle_if_owed`] for each of `objects`, in their order: what
     /// each came to.
@@ -56,6 +65,7 @@ impl ExternalDocumentAcp {
         let mut groups: Vec<Group> = Vec::new();
         let mut seen = RapidHashSet::new();
         let mut away: Option<String> = None;
+        let mut later: Vec<usize> = Vec::new();
         for (index, object) in objects.iter().enumerate() {
             let owed = match self
                 .owed(object.policy_id, object.resource, object.object_id)
@@ -88,6 +98,18 @@ impl ExternalDocumentAcp {
             }
             match self.to_send(&owed).await {
                 Ok(Some((registrar, sender))) => {
+                    match self.joins(&owed, sender.as_ref(), &groups).await {
+                        Ok(true) => {}
+                        // Tried on its own once the lists are sent.
+                        Ok(false) => {
+                            later.push(index);
+                            continue;
+                        }
+                        Err(error) => {
+                            outcomes[index] = Some(Err(error));
+                            continue;
+                        }
+                    }
                     let group = sender.as_ref().and_then(|sender| {
                         groups
                             .iter_mut()
@@ -121,12 +143,70 @@ impl ExternalDocumentAcp {
                 }
                 continue;
             }
-            self.send_group(group, &mut outcomes).await;
+            away = self.send_group(group, &mut outcomes).await;
+        }
+        for index in later {
+            let object = &objects[index];
+            // Its record stays as it is: what it waits for was not sent.
+            if let Some(reason) = &away {
+                outcomes[index] = Some(Err(Error::ProviderUnavailable(reason.clone())));
+                continue;
+            }
+            let owed = self
+                .owed(object.policy_id, object.resource, object.object_id)
+                .await;
+            let outcome = match owed {
+                Ok(Some(owed)) => self.settle_outcome(&owed, None).await,
+                Ok(None) => Ok(()),
+                Err(error) => Err(SettleError::Lookup(error)),
+            };
+            if let Err(SettleError::Provider(Error::ProviderUnavailable(reason))) = &outcome {
+                away = Some(reason.clone());
+            }
+            outcomes[index] = Some(outcome.map_err(SettleError::into_error));
         }
         outcomes
             .into_iter()
             .map(|outcome| outcome.unwrap_or(Ok(())))
             .collect()
+    }
+
+    /// Whether `owed` can go in the list of `sender` as it stands: it waits
+    /// for nothing, or only for registrations already in that list, which the
+    /// provider applies first.
+    async fn joins(
+        &self,
+        owed: &PendingRegistration,
+        sender: Option<&Sender>,
+        groups: &[Group],
+    ) -> Result<bool> {
+        if self.held_back(owed).await?.is_none() {
+            return Ok(true);
+        }
+        let Some(list) = groups
+            .iter()
+            .find(|group| sender.is_some() && group.sender.as_ref() == sender)
+        else {
+            return Ok(false);
+        };
+        if !owed.after.changes.is_empty() {
+            return Ok(false);
+        }
+        for (resource, object) in owed.follows() {
+            let listed = list.members.iter().any(|(_, member)| {
+                (member.resource_name.as_str(), member.doc_id.as_str()) == (resource, object)
+                    && member.policy_id == owed.policy_id
+            });
+            if !listed
+                && self
+                    .owed(&owed.policy_id, resource, object)
+                    .await?
+                    .is_some()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The provider `owed` is sent through and what it is sent with, or
@@ -160,9 +240,13 @@ impl ExternalDocumentAcp {
     }
 
     /// Send `group`'s registrations, as lists while they go, and record what
-    /// each came to.
-    async fn send_group(&self, group: Group, outcomes: &mut [Option<Result<()>>]) {
-        let mut rest = group.members.as_slice();
+    /// each came to. Returns why the provider is away when it is.
+    async fn send_group(
+        &self,
+        group: Group,
+        outcomes: &mut [Option<Result<()>>],
+    ) -> Option<String> {
+        let mut rest = group.members;
         while let Some((_, first)) = rest.first() {
             let sent = if rest.len() == 1 {
                 first
@@ -195,10 +279,9 @@ impl ExternalDocumentAcp {
             for (index, owed) in &rest[..stop] {
                 outcomes[*index] = Some(self.registered_or_noted(owed, false).await);
             }
-            let Some(error) = failure else {
-                return;
-            };
+            let error = failure?;
             let (index, owed) = &rest[stop];
+            let create_refused = matches!(error, Error::CreateNotAuthorized { .. });
             let unavailable = match &error {
                 Error::ProviderUnavailable(reason) => Some(reason.clone()),
                 _ => None,
@@ -208,19 +291,37 @@ impl ExternalDocumentAcp {
             } else {
                 self.failed(owed, error).await
             });
-            rest = &rest[stop + 1..];
+            let mut stalled = vec![owed.clone()];
+            let settled = matches!(outcomes[*index], Some(Ok(())));
+            rest.drain(..=stop);
+            // What follows a registration that stays owed waits for it, and
+            // what follows that waits as well.
+            if !settled && !create_refused {
+                rest.retain(|(index, owed)| {
+                    let waits = stalled.iter().any(|parent| follows(owed, parent));
+                    if waits {
+                        outcomes[*index] = Some(Err(Error::ProviderUnavailable(format!(
+                            "the registration of {}/{} waits for an object it follows",
+                            owed.resource_name, owed.doc_id
+                        ))));
+                        stalled.push(owed.clone());
+                    }
+                    !waits
+                });
+            }
             // An unreachable provider is not asked again for the rest now:
             // their records stay, as a redrive leaves them.
             if let Some(reason) = unavailable {
-                for (index, owed) in rest {
+                for (index, owed) in &rest {
                     outcomes[*index] = Some(
                         self.failed(owed, Error::ProviderUnavailable(reason.clone()))
                             .await,
                     );
                 }
-                return;
+                return Some(reason);
             }
         }
+        None
     }
 
     /// [`Self::registered`], its failure noted with the record.
