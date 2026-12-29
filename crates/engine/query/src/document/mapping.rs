@@ -153,6 +153,18 @@ impl DocumentMapping {
         None
     }
 
+    /// Scores write the selected output, not a same-named predicate input.
+    /// Root filtering renames the original key in place before appending the
+    /// schema key, so the saved output is always the first match.
+    pub(crate) fn score_output_index(&self, name: &str) -> Option<usize> {
+        self.render_keys
+            .iter()
+            .find(|rk| {
+                rk.key == name || rk.key.strip_prefix(super::ROOT_FILTER_ALIAS) == Some(name)
+            })
+            .map(|rk| rk.index)
+    }
+
     /// Try to find an index from a render key
     pub fn try_find_index_from_render_key(&self, key: &str) -> Option<usize> {
         self.render_keys

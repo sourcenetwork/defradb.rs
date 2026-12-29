@@ -435,9 +435,11 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 # `defra.query.one_to_many.filter.root-projection`: Root matches do not depend on nested output fields
 
 - **Parents:** ["go.query.one_to_many.filter"]
-- **Scenarios:** ["query::one_to_many::with_root_filter_projection::matching_post_first", "query::one_to_many::with_root_filter_projection::matching_post_last", "query::one_to_many::with_root_filter_projection::aliased_title", "query::one_to_many::with_root_filter_projection::an_id_named_title_does_not_replace_the_filter_input", "query::one_to_many::with_root_filter_projection::nested_author_name"]
+- **Scenarios:** ["query::one_to_many::with_root_filter_projection::matching_post_first", "query::one_to_many::with_root_filter_projection::matching_post_last", "query::one_to_many::with_root_filter_projection::aliased_title", "query::one_to_many::with_root_filter_projection::an_id_named_title_does_not_replace_the_filter_input", "query::one_to_many::with_root_filter_projection::nested_author_name", "query::one_to_many::with_root_filter_projection::a_count_keeps_the_requested_id_named_title", "query::one_to_many::with_root_filter_projection::similarity_named_title_does_not_overwrite_the_predicate", "query::bm25::relation_paths::a_score_named_content_preserves_the_root_match"]
 
 If A wrote `x` and `y` and B wrote `z`, `posts(filter: {author: {posts: {title: {_eq: "x"}}}})` returns `x` and `y` in either insertion order. Omitting `author`, selecting nested titles, aliasing them, or requesting only nested IDs gives the same root matches. Each selected list still contains both of A's posts, with only the requested keys. In the reverse direction, `users` filtered by `posts.author.name` can return the author's ID without exposing the name.
+
+When a nested ID or score has the same output name as the stored text, the filter still compares the text. Adding a sibling count must not replace a requested ID with that text. A similarity or BM25 score is returned as a number, including when the score is computed within the selected list.
 
 With `author { posts { title: _docID } }`, the predicate still compares the stored title with `x`. Each nested `title` in the response contains the requested document ID, not the stored title.
 

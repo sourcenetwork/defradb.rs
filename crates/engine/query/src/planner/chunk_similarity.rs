@@ -161,7 +161,7 @@ pub(super) fn routed_similarity(select: &Select) -> Option<&Similarity> {
 /// Where `similarity`'s score goes in a row.
 pub(super) fn similarity_slot(mapping: &DocumentMapping, similarity: &Similarity) -> Result<usize> {
     mapping
-        .try_find_index_from_render_key(similarity.output_name())
+        .score_output_index(similarity.output_name())
         .ok_or_else(|| {
             QueryError::internal(format!(
                 "similarity output '{}' not found in mapping render keys",

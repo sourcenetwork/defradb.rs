@@ -281,6 +281,31 @@ fn nested_pages_rank_the_sum_of_all_fields() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.query.one_to_many.filter.root-projection")]
+fn a_score_named_content_preserves_the_root_match() {
+    let mut actions = files();
+    actions.extend(parse_token_and_format_output());
+    // A local score is recomputed inside the selected list. A dotted target
+    // reads the precomputed score instead. Both must leave the raw text alone.
+    for fields in [r#""content""#, r#""content", "file.name""#] {
+        actions.push(request(
+            &format!(
+                r#"{{ Function(filter: {{file: {{functions: {{content: {{_eq: "parse token auth flow"}}}}}}}}) {{
+                    qualifiedName file {{ functions {{
+                        _docID content: BM25(query: "token", fields: [{fields}])
+                    }} }}
+                }} }}"#
+            ),
+            json!({"Function": [{
+                "qualifiedName":"auth::parse_token",
+                "file":{"functions":[{"_docID":m::doc_id(), "content":m::positive()}]}
+            }]}),
+        ));
+    }
+    case(integration_test::scenario_id!(), actions);
+}
+
+#[test]
 #[mantra_macros::req_test("defra.bm25.nested_selection")]
 fn a_nested_one_to_one_selection_scores_the_parent() {
     case(

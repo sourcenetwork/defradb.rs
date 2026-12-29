@@ -6,6 +6,7 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, FieldKind, ScalarKind};
 use serde_json::Value as JsonValue;
 
+use crate::document::ROOT_FILTER_ALIAS;
 use crate::error::Result;
 use crate::mapper::{AggregateTarget, AggregateType, Requestable, Select};
 use crate::plan::aggregate::{Extreme, Extremum, SumTotal};
@@ -368,8 +369,13 @@ impl QueryRunner {
                     if let Some(JsonValue::Array(items)) = obj.get_mut(relation_name) {
                         for item in items.iter_mut() {
                             if let JsonValue::Object(item_obj) = item {
-                                // Remove fields that weren't in the original selection
-                                item_obj.retain(|k, _| allowed_fields.contains(k));
+                                // The root predicate still owns the plain name. Keep
+                                // the requested value for the final projection.
+                                item_obj.retain(|key, _| {
+                                    allowed_fields.contains(
+                                        key.strip_prefix(ROOT_FILTER_ALIAS).unwrap_or(key),
+                                    )
+                                });
                             }
                         }
                     }

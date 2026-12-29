@@ -112,6 +112,53 @@ fn an_id_named_title_does_not_replace_the_filter_input() {
 
 #[test]
 #[mantra_macros::req_test("defra.query.one_to_many.filter.root-projection")]
+fn a_count_keeps_the_requested_id_named_title() {
+    let mut actions = posts(["y", "x"]);
+    actions.push(
+        Request {
+            request: r#"{ users(filter: {posts: {title: {_eq: "x"}, author: {name: {_eq: "A"}}}}) {
+                name total: COUNT(posts: {}) posts { title: _docID author { name } }
+            } }"#
+                .into(),
+            expected_data: json!({"users": [{"name":"A", "total":2, "posts":m::unordered(json!([
+                {"title":m::r("x"), "author":{"name":"A"}},
+                {"title":m::r("y"), "author":{"name":"A"}}
+            ]))}]}),
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_many.filter.root-projection")]
+fn similarity_named_title_does_not_overwrite_the_predicate() {
+    let mut actions: Vec<Actions> = vec![
+        AddCollection {
+            sdl: "type users { name: String posts: [posts] } type posts { title: String points: [Int!] author: users }"
+                .into(),
+            ..Default::default()
+        }
+        .into(),
+        add("users", "A", json!({"name":"A"})),
+    ];
+    for (title, points) in [("x", [1, 0]), ("y", [0, 1])] {
+        actions.push(add(
+            "posts",
+            title,
+            json!({"title":title, "points":points, "_authorID":m::r("A")}),
+        ));
+    }
+    actions.push(select_posts(
+        "author { posts { title: SIMILARITY(points: {vector: [1, 0]}) } }",
+        Some(m::unordered(json!([{"title":1.0}, {"title":0.0}]))),
+    ));
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_many.filter.root-projection")]
 fn nested_author_name() {
     let mut actions = posts(["x", "y"]);
     actions.push(
