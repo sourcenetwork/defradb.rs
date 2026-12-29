@@ -10,6 +10,8 @@ use std::sync::Arc;
 use rapidhash::fast::RandomState;
 use regolith::sync::{Atom, Event, HopscotchMap, OnceCell};
 
+use crate::switch_wait::SwitchWait;
+
 /// One build's outcome, shared by every request that waits on it.
 pub struct Ticket {
     done: Event,
@@ -17,6 +19,8 @@ pub struct Ticket {
     /// The definition (version ID) and refresh generation the build
     /// registered under, once it has.
     fence: OnceCell<(String, u64)>,
+    /// The switch the build started or joined instead, on a view-only peer.
+    switch: OnceCell<Arc<SwitchWait>>,
     /// How many requests joined this build after it was queued.
     joins: AtomicUsize,
 }
@@ -27,6 +31,7 @@ impl Ticket {
             done: Event::new(),
             outcome: OnceCell::new(),
             fence: OnceCell::new(),
+            switch: OnceCell::new(),
             joins: AtomicUsize::new(0),
         })
     }
@@ -48,6 +53,11 @@ impl Ticket {
             .cloned()
             .unwrap_or_else(|| Err("the view build ended without an outcome".into()))
             .map_err(crate::Error::BuildFailed)
+    }
+
+    /// The switch the build started or joined, known once it has ended.
+    pub fn switch(&self) -> Option<Arc<SwitchWait>> {
+        self.switch.get().cloned()
     }
 }
 
@@ -254,6 +264,17 @@ impl Turn {
     /// under, which [`BuildQueue::abandon_fenced`] compares.
     pub fn fence(&self, version_id: &str, generation: u64) {
         let _ = self.ticket.fence.set((version_id.to_owned(), generation));
+    }
+
+    /// Records the switch the build started or joined, which every request
+    /// that waits on the build then waits on.
+    pub fn switched(&self, switch: Arc<SwitchWait>) {
+        let _ = self.ticket.switch.set(switch);
+    }
+
+    /// The build's ticket.
+    pub fn ticket(&self) -> &Arc<Ticket> {
+        &self.ticket
     }
 
     /// Ends the build with `outcome`, which every waiter on it receives.

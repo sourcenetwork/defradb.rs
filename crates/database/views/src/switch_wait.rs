@@ -8,10 +8,11 @@
 //! Each view keeps the latest switch it has heard of, ended or not. Its
 //! start, its end and a refresh's lookup can arrive in any order: a switch's
 //! generation IDs only grow (they come from `Db::allocate`), so a start or
-//! an end of an older generation than the one kept changes nothing, an end
-//! heard before its start is kept, ended, for the start to find, and a
-//! refresh tells a switch it started or joined from one that ended before it
-//! by the [`SwitchMark`] it took first.
+//! an end of an older generation than the one kept changes nothing, and an
+//! end heard before its start is kept, ended, for the start to find. A
+//! refresh waits on the [`SwitchWait`] of the very switch it started or
+//! joined, which the start hands back, never on whichever is the latest when
+//! it looks (`proofs/tla/ViewSwitchWait.tla`).
 
 use std::sync::Arc;
 
@@ -70,12 +71,6 @@ impl SwitchWait {
     }
 }
 
-/// What a view's switches looked like when a refresh began: the latest
-/// switch's generation and whether it had ended. A switch the mark shows
-/// ended is not the refresh's to wait on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SwitchMark(Option<(u64, bool)>);
-
 /// The latest switch of one view.
 type Latest = Atom<Option<Arc<SwitchWait>>>;
 
@@ -109,16 +104,28 @@ impl SwitchWaits {
 
     /// Records that the switch filling `generation`, to `definition`, runs
     /// for the view `view`, once the transaction that started or joined it
-    /// committed. The older switch it replaced ends, and its waiters fail
-    /// with `replaced`. A start of a switch the view already knows, or of an
-    /// older one than it knows, changes nothing.
-    pub fn started(&self, view: &str, generation: u64, definition: &str, replaced: &str) {
+    /// committed, and returns its wait. The older switch it replaced ends,
+    /// and its waiters fail with `replaced`. A start of a switch the view
+    /// already knows changes nothing, and one of an older switch than it knows
+    /// returns a wait that has ended.
+    pub fn started(
+        &self,
+        view: &str,
+        generation: u64,
+        definition: &str,
+        replaced: &str,
+    ) -> Arc<SwitchWait> {
         let wait = SwitchWait::new(generation, definition);
         let mut displaced = None;
+        let mut known = None;
         self.latest(view).rcu(|current| {
             displaced = None;
+            known = None;
             match current {
-                Some(known) if known.generation >= generation => current.clone(),
+                Some(latest) if latest.generation >= generation => {
+                    known = Some(Arc::clone(latest));
+                    current.clone()
+                }
                 _ => {
                     displaced = current.clone();
                     Some(Arc::clone(&wait))
@@ -128,28 +135,20 @@ impl SwitchWaits {
         if let Some(old) = displaced {
             old.finish(Err(replaced.to_owned()));
         }
+        match known {
+            Some(known) if known.generation == generation => known,
+            Some(newer) => {
+                wait.finish(Err(replaced_by_later(definition, &newer.definition)));
+                wait
+            }
+            None => wait,
+        }
     }
 
     /// The latest switch of the view `view` this process heard of, ended or
     /// not.
     pub fn running(&self, view: &str) -> Option<Arc<SwitchWait>> {
         self.views.get(view).and_then(|latest| latest.load_clone())
-    }
-
-    /// What the view's switches look like now, for a refresh about to start
-    /// or join one.
-    pub fn mark(&self, view: &str) -> SwitchMark {
-        SwitchMark(
-            self.running(view)
-                .map(|wait| (wait.generation, wait.ended())),
-        )
-    }
-
-    /// The switch a refresh that took `mark` first waits on: the view's
-    /// latest, unless it had ended before the mark was taken.
-    pub fn waited_on(&self, view: &str, mark: SwitchMark) -> Option<Arc<SwitchWait>> {
-        self.running(view)
-            .filter(|wait| mark.0 != Some((wait.generation, true)))
     }
 
     /// Ends the switch filling `generation` of the view `view`: its waiters
@@ -170,10 +169,7 @@ impl SwitchWaits {
             }
         });
         if let Some(old) = displaced {
-            old.finish(Err(format!(
-                "the switch to definition {} was replaced by a later one",
-                old.definition
-            )));
+            old.finish(Err(replaced_by_later(&old.definition, "")));
         }
         if let Some(current) = self.running(view) {
             if current.generation == generation {
@@ -192,5 +188,16 @@ impl SwitchWaits {
             }
             .to_string()));
         }
+    }
+}
+
+/// Why a switch to `definition` ended when only a later one is known to have
+/// replaced it.
+fn replaced_by_later(definition: &str, later: &str) -> String {
+    match later {
+        "" => format!("the switch to definition {definition} was replaced by a later one"),
+        later => format!(
+            "the switch to definition {definition} was replaced by one to definition {later}"
+        ),
     }
 }
