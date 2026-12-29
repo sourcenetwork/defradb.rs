@@ -34,6 +34,7 @@ mod commits {
     mod with_filter_compound;
     mod with_filter_in;
     mod with_filter_neq;
+    mod with_group;
     mod with_height_filter;
     mod with_link_delta;
     mod with_nested_links;
@@ -149,6 +150,7 @@ mod one_to_many {
     mod with_limit;
     mod with_limit_aggregate;
     mod with_limited_selection_aggregates;
+    mod with_logical_aggregate_filters;
     mod with_max;
     mod with_min;
     mod with_order_filter;
