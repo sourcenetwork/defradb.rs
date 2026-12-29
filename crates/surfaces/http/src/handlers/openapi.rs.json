@@ -346,9 +346,6 @@
           "IsEmbeddedOnly": {
             "type": "boolean"
           },
-          "IsMaterialized": {
-            "type": "boolean"
-          },
           "IsPlaceholder": {
             "type": "boolean"
           },
@@ -388,6 +385,16 @@
             "type": "array"
           },
           "VersionID": {
+            "type": "string"
+          },
+          "ViewStorage": {
+            "default": "Materialized",
+            "description": "How this node holds a view's output; `Materialized` on a collection that is not a view. `OnDemand` stores nothing: each query runs the view live. `Materialized` and `MaterializedPerPull` store the output, and queries read it.",
+            "enum": [
+              "OnDemand",
+              "MaterializedPerPull",
+              "Materialized"
+            ],
             "type": "string"
           }
         },
