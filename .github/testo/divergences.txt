@@ -6,6 +6,10 @@
 # - an entry a pull request adds is printed as a warning naming that pull request.
 # A test belongs here or in known-failures/go-http.txt, never both.
 
+# Go cannot create the one-to-one index because the self-relation patch has no _mentorID.
+testo index::patch_self_relation::a_patched_mentor_is_unique_after_restart
+# Go accepts the list opposite but rejects _mentorID on the first linked write.
+testo index::patch_self_relation::a_patched_mentor_can_have_many_mentees
 # Rust does not validate compared fields of other candidates when an indexed
 # upsert adds after ACP hides its raw match; Go conflicts on the crossing write.
 testo index::update_filter_candidates::acp::a_hidden_index_match_does_not_block_an_upsert_add
