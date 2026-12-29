@@ -1,4 +1,6 @@
 -- Rust: crates/engine/query/src/planner/joins/aggregate_joins.rs apply_aggregate_joins
+-- Rust: crates/engine/query/src/planner/joins/selection.rs build_selection_join_info
+-- Rust: crates/engine/query/src/plan/type_join/type_join_many/children.rs build_grouped_array
 -- Rust: crates/engine/query/src/planner/joins/sub_joins.rs apply_relation_sub_joins
 -- Rust: crates/engine/query/src/plan/aggregate/count.rs accumulate_from_group
 namespace NestedRelationCount

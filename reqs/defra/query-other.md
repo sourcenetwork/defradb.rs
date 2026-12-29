@@ -463,9 +463,13 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 # `defra.query.relation.nested-count`: Counts on nested rows
 
 - **Parents:** ["go.query.one_to_many.count"]
-- **Scenarios:** ["query::one_to_many::nested_count::each_book_owns_its_chapter_count", "query::one_to_many::nested_count::a_single_author_projects_counts_with_and_without_a_name", "query::one_to_many::nested_count::the_display_join_and_filtered_count_use_different_inputs", "query::one_to_many::nested_count::each_relation_contributes_to_the_nested_count"]
+- **Scenarios:** ["query::one_to_many::nested_count::each_book_owns_its_chapter_count", "query::one_to_many::nested_count::a_single_author_projects_counts_with_and_without_a_name", "query::one_to_many::nested_count::the_display_join_and_filtered_count_use_different_inputs", "query::one_to_many::nested_count::each_relation_contributes_to_the_nested_count", "query::one_to_many::nested_count::grouped_chapters_do_not_change_the_row_count", "query::one_to_many::nested_count::a_selected_chapter_does_not_restrict_the_count", "query::one_to_many::nested_count::a_private_chapter_id_participates_in_the_whole_predicate"]
 
 Each selected book reports its own chapter count, including zero. The same count is available in a single related object, with or without other fields. Each target contributes its own matching rows, independently of displayed lists and names used by outer counts. Only requested fields appear in the result.
+
+Showing two parts or selecting one chapter by ID does not change a count of all three chapters. A count filtered by chapter ID can also match a second chapter by number in the same `_or` expression. An ID used only for filtering stays out of the displayed chapters.
+
+When the display selects a single chapter by ID, Go v1.2.0 also restricts the independent count to that chapter. Rust applies that restriction only to the display: the count has no ID filter.
 
 # `go.query.one_to_many.count.filter`: COUNT with a child filter
 

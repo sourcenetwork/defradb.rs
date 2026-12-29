@@ -1,17 +1,17 @@
 use integration_test::actions::{AddCollection, AddDoc, Request};
 use integration_test::m;
-use integration_test::scenario::{captures, Common};
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-fn counts(id: &'static str, request: &str, expected_data: serde_json::Value) {
+fn counts(id: &'static str, request: impl Into<Text>, expected_data: serde_json::Value) {
     TestCase {
         id,
         actions: vec![
             AddCollection {
                 sdl: "type Author { name: String books: [Book] }
                       type Book { title: String author: Author chapters: [Chapter] notes: [Note] }
-                      type Chapter { number: Int book: Book }
+                      type Chapter { number: Int part: Int book: Book }
                       type Note { body: String book: Book }"
                     .into(),
                 ..Default::default()
@@ -49,11 +49,20 @@ fn counts(id: &'static str, request: &str, expected_data: serde_json::Value) {
             .into(),
             AddDoc {
                 collection: "Chapter".into(),
-                docs: Some(
-                    (1..=3)
-                        .map(|number| json!({"number":number, "_bookID":m::r("atlas")}))
-                        .collect(),
-                ),
+                doc_map: Some(json!({"number":1, "part":1, "_bookID":m::r("atlas")})),
+                common: Common {
+                    capture: captures([("first", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Chapter".into(),
+                docs: Some(vec![
+                    json!({"number":2, "part":1, "_bookID":m::r("atlas")}),
+                    json!({"number":3, "part":2, "_bookID":m::r("atlas")}),
+                ]),
                 ..Default::default()
             }
             .into(),
@@ -104,6 +113,81 @@ fn each_relation_contributes_to_the_nested_count() {
         json!({"Author":[{"books":[
             {"title":"Atlas","annotations":[{"body":"Afterword"}],"latest":[{"number":3},{"number":2}],"both":4,"again":1},
             {"title":"Blank","annotations":[],"latest":[],"both":0,"again":0}
+        ]}]}),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.relation.nested-count")]
+fn grouped_chapters_do_not_change_the_row_count() {
+    counts(
+        integration_test::scenario_id!(),
+        "{
+        Author { books(order:{title:ASC}) {
+            title chapters(groupBy:[part], order:{part:ASC}) { part }
+            total: COUNT(chapters:{})
+        } }
+    }",
+        json!({"Author":[{"books":[
+            {"title":"Atlas","chapters":[{"part":1},{"part":2}],"total":3},
+            {"title":"Blank","chapters":[],"total":0}
+        ]}]}),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.relation.nested-count")]
+fn a_selected_chapter_does_not_restrict_the_count() {
+    counts(
+        integration_test::scenario_id!(),
+        Text::concat([
+            Text::from(
+                r#"{ Author { books(order:{title:ASC}) {
+                title first: chapters(docID:""#,
+            ),
+            Text::reference("first"),
+            Text::from(
+                r#"") { number }
+                total: COUNT(chapters:{})
+            } } }"#,
+            ),
+        ]),
+        json!({"Author":[{"books":[
+            {"title":"Atlas","first":[{"number":1}],"total":3},
+            {"title":"Blank","first":[],"total":0}
+        ]}]}),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.relation.nested-count")]
+fn a_private_chapter_id_participates_in_the_whole_predicate() {
+    counts(
+        integration_test::scenario_id!(),
+        Text::concat([
+            Text::from(
+                r#"{ Author { books(order:{title:ASC}) {
+                title chapters(filter:{_docID:{_eq:""#,
+            ),
+            Text::reference("first"),
+            Text::from(
+                r#""}}) { number }
+                one: COUNT(chapters:{filter:{_docID:{_eq:""#,
+            ),
+            Text::reference("first"),
+            Text::from(
+                r#""}}})
+                either: COUNT(chapters:{filter:{_or:[{_docID:{_eq:""#,
+            ),
+            Text::reference("first"),
+            Text::from(
+                r#""}},{number:{_eq:3}}]}})
+            } } }"#,
+            ),
+        ]),
+        json!({"Author":[{"books":[
+            {"title":"Atlas","chapters":[{"number":1}],"one":1,"either":2},
+            {"title":"Blank","chapters":[],"one":0,"either":0}
         ]}]}),
     );
 }

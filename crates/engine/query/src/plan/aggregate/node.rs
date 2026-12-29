@@ -294,7 +294,7 @@ where
                 if let Some(JsonValue::Array(items)) = doc.get(*index) {
                     Op::accumulate_from_group(
                         &mut acc,
-                        select_target_items(items, target),
+                        select_target_items(items, target)?,
                         "",
                         target.group_by.as_ref(),
                     );

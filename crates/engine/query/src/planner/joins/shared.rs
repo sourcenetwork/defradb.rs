@@ -19,7 +19,8 @@ pub(in crate::planner) type JoinResult = Result<(
 /// Info about a selection join, used for aggregate join sharing decisions.
 pub(in crate::planner) struct SelectionJoinInfo {
     pub(in crate::planner) filter_json: Option<String>,
-    pub(in crate::planner) has_limit: bool,
+    /// One row per matching child, before any display-only offset.
+    pub(in crate::planner) covers_rows: bool,
 }
 
 /// Check if a nested select is simple enough to use the direct indexed child cache.
