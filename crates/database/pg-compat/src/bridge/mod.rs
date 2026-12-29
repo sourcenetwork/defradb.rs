@@ -267,6 +267,7 @@ pub(crate) fn translate_statement(
     statement: &Statement,
     field_types: Option<&FieldTypeMap>,
 ) -> crate::Result<SqlStatement> {
+    dml::validate_assignment_targets(statement)?;
     match statement {
         Statement::Query(query) => dml::translate_query(query, field_types),
         Statement::Insert(insert) => dml::translate_insert(insert, field_types),

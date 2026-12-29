@@ -186,6 +186,10 @@ Retry clock after a delivery (`RetrySchedule.Delivery`):
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`
 - `RetrySchedule.bump_climbs`: *(no axioms)*
 
+SQL assignment targets (`PgUpdateTargets`):
+
+- `PgUpdateTargets.exact_targets`, `no_prefix`: `[propext]`
+
 Convergence:
 
 - `lwwState_merge_assoc`: `[propext]`
