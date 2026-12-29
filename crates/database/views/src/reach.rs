@@ -143,7 +143,8 @@ impl<'held> Reach<'held> {
     }
 
     /// Conditions on `collection`'s documents: logical operators over more
-    /// of them, or each field's conditions under its name.
+    /// of them, or each field's conditions under its name. A relation is one
+    /// whatever its name starts with, so it is looked for first.
     fn conditions(
         &mut self,
         collection: &'held CollectionVersion,
@@ -151,13 +152,6 @@ impl<'held> Reach<'held> {
     ) {
         for (key, value) in conditions {
             let nested = nested(value);
-            if key.starts_with('_') {
-                self.relation_id(collection, key);
-                nested
-                    .into_iter()
-                    .for_each(|inner| self.conditions(collection, inner));
-                continue;
-            }
             match self.related(collection, key) {
                 Related::Held(related) => {
                     self.note(related);
@@ -166,6 +160,12 @@ impl<'held> Reach<'held> {
                         .for_each(|inner| self.conditions(related, inner));
                 }
                 Related::Missing => self.missing = true,
+                Related::NotARelation if key.starts_with('_') => {
+                    self.relation_id(collection, key);
+                    nested
+                        .into_iter()
+                        .for_each(|inner| self.conditions(collection, inner));
+                }
                 Related::NotARelation => {}
             }
         }
