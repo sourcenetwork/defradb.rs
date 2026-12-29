@@ -449,6 +449,11 @@ fn shinzos_log_view_is_refused_as_grouped_by_its_root_document() {
 
 /// Commits a lens of the `tools/lenses` module `name`, captured as `lens0`.
 fn lens(name: &str) -> Actions {
+    lens_as(name, "lens0")
+}
+
+/// Commits a lens of the `tools/lenses` module `name`, captured as `capture`.
+fn lens_as(name: &str, capture: &str) -> Actions {
     AddLens {
         lens: Lens {
             lenses: Some(vec![LensModule {
@@ -457,7 +462,7 @@ fn lens(name: &str) -> Actions {
             }]),
         },
         common: Common {
-            capture: captures([("lens0", "/lensID")]),
+            capture: captures([(capture, "/lensID")]),
             ..on("db0")
         },
         ..Default::default()
@@ -623,6 +628,49 @@ fn a_view_whose_source_gains_a_policy_stops_syncing_at_that_commit() {
                     identity_seed: Some(1),
                     ..on("db0")
                 },
+                ..Default::default()
+            }
+            .into(),
+            ExpectLog {
+                level: "warn".into(),
+                contains: refusal.text("UserView").into(),
+                common: on("db0"),
+            }
+            .into(),
+            sync("db0", "UserView", refusal),
+            p2p_collections("db0", 1),
+        ],
+    );
+}
+
+/// Activating a definition of a synced view whose scope is not Single makes
+/// the view ineligible from that commit: patching its Single lens for an All
+/// lens logs the scope refusal once, a `SyncDocuments` of it fails with it,
+/// and the view stays in the P2P collections.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.becomes_ineligible")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.scope_refusal")]
+fn a_view_whose_new_definition_is_not_single_stops_syncing_at_that_commit() {
+    let refusal = ViewSyncRefusal::Scope {
+        grouping: ViewGrouping::All,
+    };
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            collection("db0", "type User { name: String }"),
+            lens("scope_single"),
+            lens_as("scope_all", "lens1"),
+            lensed_user_view(),
+            add("db0", "UserView", None),
+            p2p_collections("db0", 1),
+            PatchCollection {
+                patch: Text::concat([
+                    Text::from(r#"[{"op":"replace","path":"/UserView/Query/Transform","value":""#),
+                    Text::reference("lens1"),
+                    Text::from(r#""}]"#),
+                ]),
+                common: on("db0"),
                 ..Default::default()
             }
             .into(),

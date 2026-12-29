@@ -885,16 +885,23 @@ fn a_failed_registration_leaves_a_running_switch_listed() {
 
 /// A restart finds the switch's action, which names its definition and that
 /// no batch owns, as it finds a committed build that never started; the
-/// switch resumes through its own generation, so its action is still the
-/// switch's, waiting for a peer, and no rebuild replaces it.
+/// switch goes on in its own generation, so its action is still the
+/// switch's, waiting for a peer, and no rebuild replaces it, though the node
+/// has added the source it was missing. A refresh does replace it: the node
+/// now maintains the view.
 #[test]
 #[mantra_macros::req_test("defra.view.atomic_materialization.restart")]
+#[mantra_macros::req_test("defra.view.sync.view_only.role")]
 fn a_restart_leaves_a_running_switch_listed() {
     let disk = tempfile::tempdir().unwrap();
     workers::block_on(async {
         let store = Arc::new(RegolithStore::open(disk.path()).unwrap());
         let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
         let view = start_a_switch(&db).await;
+        db.add_collection(&RequestContext::ambient(), "type Users { name: String }")
+            .await
+            .unwrap();
+        assert_switch_running(&db, &view).await;
         drop(db);
         store.close().await.unwrap();
         drop(store);
@@ -911,6 +918,102 @@ fn a_restart_leaves_a_running_switch_listed() {
             workers::yield_now().await;
         }
         assert_switch_running(&reopened, &view).await;
+        reopened
+            .refresh_views(CollectionSelector::all())
+            .await
+            .unwrap();
+        assert!(reopened.list_actions().await.unwrap().is_empty());
+    })
+    .unwrap();
+}
+
+/// An explicit `RefreshViews` of a view whose switch runs commits its own
+/// build record in place of the switch's. When the node still lacks the
+/// source, the refresh joins the switch, whose action is listed again with
+/// what it waits on.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.view_only.switch_status")]
+fn an_explicit_refresh_that_joins_a_switch_keeps_it_listed() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let view = start_a_switch(&db).await;
+        let context = RequestContext::ambient();
+        let registry = DbTransactionRegistry::new(db.clone());
+        let handle = registry.begin_as(&context, false).await.unwrap();
+        registry
+            .refresh_views_in_txn(&context, handle.as_str(), CollectionSelector::all())
+            .await
+            .unwrap();
+        registry.commit(&handle).await.unwrap();
+        assert_switch_running(&db, &view).await;
+    })
+    .unwrap();
+}
+
+/// A refresh asked for while a switch runs, once the node holds the source,
+/// and lost to a stop before its build starts, still replaces the switch
+/// with a rebuild after the restart.
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.restart")]
+#[mantra_macros::req_test("defra.view.sync.view_only.role")]
+fn a_restart_runs_the_refresh_that_replaces_a_switch() {
+    let disk = tempfile::tempdir().unwrap();
+    workers::block_on(async {
+        let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let jam = Arc::new(AtomicBool::new(false));
+        let jammed = jam.clone();
+        let store = Arc::new(
+            FailingWriteStore::on_disk(
+                disk.path(),
+                Arc::new(move |_: &[u8], _: Option<&[u8]>| {
+                    if jammed.load(Ordering::SeqCst) {
+                        return Err(storage::Error::Other("store stopped".into()));
+                    }
+                    Ok(())
+                }),
+            )
+            .with_allocation_hook(refuse_batches(failures.clone(), Some(jam.clone()))),
+        );
+        let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
+        start_a_switch(&db).await;
+        let context = RequestContext::ambient();
+        db.add_collection(&context, "type Users { name: String }")
+            .await
+            .unwrap();
+        let registry = DbTransactionRegistry::new(db.clone());
+        let handle = registry.begin_as(&context, false).await.unwrap();
+        registry
+            .refresh_views_in_txn(&context, handle.as_str(), CollectionSelector::all())
+            .await
+            .unwrap();
+        failures.store(1, Ordering::SeqCst);
+        registry.commit(&handle).await.unwrap();
+        let actions = db.list_actions().await.unwrap();
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        assert_eq!(actions[0].status, ActionStatus::IN_PROGRESS, "{actions:?}");
+        assert_eq!(actions[0].pending, None, "{actions:?}");
+        drop(registry);
+        drop(db);
+        store.close().await.unwrap();
+        drop(store);
+
+        let reopened = Arc::new(
+            DB::open_from_arc(Arc::new(RegolithStore::open(disk.path()).unwrap()))
+                .await
+                .unwrap(),
+        );
+        reopened.resume_view_actions().await.unwrap();
+        reopened.start_owed_view_builds();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut actions = reopened.list_actions().await.unwrap();
+        while !actions.is_empty() && std::time::Instant::now() < deadline {
+            workers::yield_now().await;
+            actions = reopened.list_actions().await.unwrap();
+        }
+        assert!(
+            actions.is_empty(),
+            "the committed refresh never replaced the switch: {actions:?}"
+        );
     })
     .unwrap();
 }

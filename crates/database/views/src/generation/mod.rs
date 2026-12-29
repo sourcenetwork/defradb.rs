@@ -15,4 +15,6 @@ pub use record::{
     delete_record, read_record, serving_generation, write_record, Generation, GenerationRecord,
 };
 pub use sweep::{row_place, sweep_page, RowPlace, SweptPage};
-pub use switch::{complete_switch, running_switch, start_switch, switch_abandoned, SwitchStart};
+pub use switch::{
+    complete_switch, running_switch, start_switch, switch_abandoned, switch_to, SwitchStart,
+};
