@@ -281,6 +281,78 @@ fn reclaim_keeps_a_kept_tree_and_patching_storage_builds_or_drops_it() {
     .unwrap();
 }
 
+async fn patch(db: &Arc<DB>, path: &str, value: serde_json::Value) {
+    db.patch_collection(
+        &defra_core::RequestContext::ambient(),
+        &json!([{"op": "replace", "path": path, "value": value}]).to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+/// A version's storage may change while it is inactive, which saves only the
+/// value. Activated again, the generation it still serves follows it.
+#[test]
+#[mantra_macros::req_test("defra.view.settings.storage.change")]
+fn an_activated_version_keeps_a_tree_as_its_storage_says() {
+    workers::block_on(async {
+        let (db, view) = node(&[], "MaterializedPerPull").await;
+        let generation = serving(&db, &view).await;
+        let by_id = |field: &str| format!("/{}/{field}", view.version_id);
+        for (storage, kept) in [
+            ("Materialized", PersistedRoot::Kept(None)),
+            ("MaterializedPerPull", PersistedRoot::None),
+        ] {
+            let before = kept_root(&db, &view, generation).await;
+            patch(&db, &by_id("IsActive"), json!(false)).await;
+            patch(&db, &by_id("ViewStorage"), json!(storage)).await;
+            assert_eq!(kept_root(&db, &view, generation).await, before);
+            patch(&db, &by_id("IsActive"), json!(true)).await;
+            assert_eq!(serving(&db, &view).await, generation, "no build");
+            assert_eq!(kept_root(&db, &view, generation).await, kept);
+        }
+    })
+    .unwrap();
+}
+
+/// A build is asked for in one transaction and started in a later one. A
+/// patch of the storage that lands in between decides whether it keeps a tree.
+#[test]
+#[mantra_macros::req_test("defra.view.settings.storage.change")]
+fn a_build_starts_its_tree_under_the_storage_the_view_has_by_then() {
+    workers::block_on(async {
+        for (asked, now, kept) in [
+            ("Materialized", "MaterializedPerPull", PersistedRoot::None),
+            (
+                "MaterializedPerPull",
+                "Materialized",
+                PersistedRoot::Kept(None),
+            ),
+        ] {
+            let (db, view) = node(&names(3), asked).await;
+            patch(&db, "/UserView/ViewStorage", json!(now)).await;
+            let generation = u64::MAX;
+            let txn = db.new_txn(false).await.unwrap();
+            tree::start_active(
+                &txn.headstore().unwrap(),
+                &txn.systemstore().unwrap(),
+                &view,
+                generation,
+            )
+            .await
+            .unwrap();
+            txn.commit().await.unwrap();
+            assert_eq!(
+                kept_root(&db, &view, generation).await,
+                kept,
+                "asked for under {asked}, started under {now}"
+            );
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_refresh_and_a_truncate_leave_one_kept_tree() {
     workers::block_on(async {

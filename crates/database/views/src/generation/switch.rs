@@ -90,7 +90,7 @@ pub fn switch_abandoned(record: &GenerationRecord, name: &str, generation: u64) 
 
 /// Completes the switch filling `generation` of the view `view`: in one
 /// write of `h/vg/`, read with a validated get, the generation becomes the
-/// served one and the truncated mark clears. The generation served before is
+/// served one, the truncated mark clears and queries stop running live. The generation served before is
 /// left to the sweep, which the caller asks for on commit. Returns `false`,
 /// writing nothing, when the switch no longer runs: an activation, a refresh
 /// or a truncate replaced it first.
@@ -106,6 +106,7 @@ pub async fn complete_switch(
     record.serving = record.building.take();
     record.truncated = false;
     record.truncated_on_demand = false;
+    record.live_until_built = false;
     write_record(headstore, view, &record).await?;
     Ok(true)
 }
