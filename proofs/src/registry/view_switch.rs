@@ -64,12 +64,13 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         // Whatever ends a switch tells the refresh that waits on it: a
-        // delete, a truncate whose own record fails, the node closing.
+        // delete, a truncate whose own record fails, the node closing. The
+        // refresh follows its own switch, never a newer one.
         family: "View switch and sync eligibility (#3647 stage 2)",
         name: "INV_NoLostWaiter / INV_ToldTheTruth: a refresh waiting on a switch always has something that can still end its wait, and returns with what really ended the switch",
         axis: Tla,
-        anchor: "crates/database/db/src/view/switch_run.rs DB::wait_view_switches, DB::settle_view_switches, DB::complete_view_switch; crates/database/db/src/collection/ops/truncate/mod.rs DB::truncate; crates/database/db/src/collection/ops/version.rs DeleteVersions; crates/database/db/src/collection/ops/delete.rs DeleteCollection; crates/database/views/src/switch_wait.rs SwitchWaits::end_latest",
-        model_ref: "MC_ViewSwitchWait_{Green,Red_DeleteSilent,Red_TruncateLeaves,Red_DeafToClose}.cfg",
+        anchor: "crates/database/db/src/view/switch_run.rs DB::wait_view_switches, DB::settle_view_switches, DB::complete_view_switch; crates/database/db/src/collection/ops/truncate/mod.rs DB::truncate; crates/database/db/src/collection/ops/version.rs DeleteVersions; crates/database/db/src/collection/ops/delete.rs DeleteCollection; crates/database/views/src/switch_wait.rs SwitchWaits::started, SwitchWaits::end_latest; crates/database/views/src/queue.rs Turn::switched, Ticket::switch",
+        model_ref: "MC_ViewSwitchWait_{Green,Red_DeleteSilent,Red_TruncateLeaves,Red_DeafToClose,Red_FollowsLatest}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
