@@ -68,6 +68,22 @@ A composite `_C` commit links to the field commits it changed (create: `age` and
 
 `COUNT(field: links)` and `COUNT(field: heads)` inside `_commits(docID: ...)` return per-commit counts: after one create the composite has 2 links and field commits 0; after an update the new composite has 1 link and 1 head, the new `age` commit 0 links and 1 head.
 
+# `go.query.commits.group`: Grouping commits
+
+- **Parents:** ["go.query.commits"]
+- **Scenarios:** ["query::commits::with_group::query_commits_empty_group", "query::commits::with_group::query_commits_keyed_groups", "query::commits::with_doc_id_group_order::query_commits_ordered_and_grouped_by_doc_id"]
+
+`_commits(groupBy: [height|cid|docID|fieldName])` returns one row per distinct value with a `GROUP` sub-list of the member commits, and combines with `order` (`groupBy: [docID], order: {docID: DESC}`). Selecting a non-grouped field at group level (e.g. `groupBy: [cid] { cid height }`, `groupBy: [] { cid }`, `links`/`heads` at group level, or grouped nested `links`/`heads`) errors with `cannot select a non-group-by field at group-level`.
+
+Unlike an omitted or `null` `groupBy`, `groupBy: []` groups all matching commits into one row before pagination. `GROUP` contains each matching commit once, and `COUNT(field: links)` counts the links across those commits. With no matches there are no groups.
+
+# `defra.query.commits.group-count`: Counting commits without a field
+
+- **Parents:** ["go.query.commits"]
+- **Scenarios:** ["query::commits::with_group::query_commits_empty_group_count"]
+
+Rust accepts `COUNT` without a field in `_commits`. With `groupBy: []`, `COUNT` alone returns one total for all matching commits, or no rows when no commits match or the group is skipped. Go requires a field to count.
+
 # `go.query.commits.docid`: Commits by document ID
 
 - **Parents:** ["go.query.commits"]
