@@ -82,7 +82,7 @@ These requirements cover only an explicit `GROUP BY` list over a single `FROM` t
 
 In an ordinary single-table `SELECT`, each output takes its value and PostgreSQL type from the selected column. An alias changes only the label. For a row with `city = 'Oslo'` and `country = 'Norway'`, `SELECT city AS country` returns `Oslo` under `country`. Two labels for one source produce two columns in projection order. This applies to `DISTINCT` and to prepared statements: statement and portal descriptions agree with the executed columns even when no row matches.
 
-An unqualified `ORDER BY` name refers to the output first. A qualified column still refers to the input. If the same output name refers to different sources, ordering by that name is ambiguous.
+An unqualified `ORDER BY` name refers to the output first. A qualified column still refers to the input. Repeating a label for the same source is allowed. If the label refers to different sources, ordering by it fails with SQLSTATE `42601`. For example, `SELECT city AS location, country AS location FROM Places ORDER BY location` reports `unsupported SQL: ambiguous ORDER BY column: location`.
 
 # `defra.pg_compat.aggregate_parentheses`: Parenthesized aggregate arguments resolve columns
 
