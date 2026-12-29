@@ -4,10 +4,11 @@
 //! every operation it describes is carried verbatim, except `POST
 //! /backup/export` and `POST /backup/import`, which this server answers with
 //! a block backup instead, so a client generated from this document still
-//! gets Go's request and response schemas. On top of
-//! that, every route in [`ROUTES`] that Go does not document gets an
-//! operation, which is what makes the served document true of this server
-//! instead of only of Go (#3263).
+//! gets Go's request and response schemas. The collection schema they share
+//! names `ViewStorage`, which replaces Go's `IsMaterialized`. On top of that,
+//! every route in [`ROUTES`] that Go does not document gets an operation, which
+//! is what makes the served document true of this server instead of only of Go
+//! (#3263).
 //!
 //! Two things the generated operations do not have yet, because the table
 //! carries no request or response types: a request body, and a typed success
@@ -32,6 +33,7 @@
 //! artifact is regenerated and the node rebuilt.
 
 use regolith::sync::OnceCell;
+use schema::{ViewSetting as _, ViewStorage};
 use serde_json::{json, Map, Value};
 
 use crate::handlers::openapi::openapi_go;
@@ -90,6 +92,7 @@ pub fn document() -> Value {
     doc["paths"] = paths;
     doc["openapi"] = json!(OPENAPI_VERSION);
     add_rust_error_response(&mut doc);
+    describe_view_storage(&mut doc);
     describe_backup_export(&mut doc);
     describe_backup_import(&mut doc);
     describe_bearer_scheme(&mut doc);
@@ -103,6 +106,30 @@ pub fn document() -> Value {
 #[cfg(test)]
 pub(crate) const DIVERGED: &[(&str, &str)] =
     &[("post", "/backup/export"), ("post", "/backup/import")];
+
+const VIEW_STORAGE_DESCRIPTION: &str = "How this node holds a view's output; `Materialized` on a collection that is not a view. `OnDemand` stores nothing: each query runs the view live. `Materialized` and `MaterializedPerPull` store the output, and queries read it.";
+
+/// A collection carries `ViewStorage` where Go's has the `IsMaterialized` flag
+/// (`defra.view.settings.storage.wire`).
+fn describe_view_storage(doc: &mut Value) {
+    let properties = doc["components"]["schemas"]["collection"]["properties"]
+        .as_object_mut()
+        .expect("the pinned Go document describes a collection");
+    properties.remove("IsMaterialized");
+    let values: Vec<&str> = ViewStorage::ALL
+        .iter()
+        .map(|storage| storage.name())
+        .collect();
+    properties.insert(
+        ViewStorage::FIELD.to_string(),
+        json!({
+            "type": "string",
+            "enum": values,
+            "default": ViewStorage::default().name(),
+            "description": VIEW_STORAGE_DESCRIPTION,
+        }),
+    );
+}
 
 /// `POST /backup/export` writes a block backup (`defra.backup.car.export`):
 /// Go's operation takes a file path and writes a JSON file on the node's host;
@@ -661,6 +688,32 @@ mod tests {
             })
             .sum::<usize>();
         assert_eq!(compared, operations, "every operation of Go's document");
+    }
+
+    /// The served collection has `ViewStorage` and no `IsMaterialized`, and
+    /// Go's other collection properties stay as they are.
+    #[test]
+    fn the_collection_schema_has_view_storage_in_place_of_is_materialized() {
+        let pinned: Value = serde_json::from_str(openapi_go()).expect("pinned");
+        let mut expected = pinned["components"]["schemas"]["collection"]["properties"].clone();
+        let mut served = document()["components"]["schemas"]["collection"]["properties"].clone();
+
+        assert!(expected
+            .as_object_mut()
+            .expect("properties")
+            .remove("IsMaterialized")
+            .is_some());
+        let storage = served
+            .as_object_mut()
+            .expect("properties")
+            .remove("ViewStorage")
+            .expect("ViewStorage is described");
+        assert_eq!(
+            storage["enum"],
+            json!(["OnDemand", "MaterializedPerPull", "Materialized"])
+        );
+        assert_eq!(storage["default"], json!("Materialized"));
+        assert_eq!(served, expected);
     }
 
     /// A path template that names a parameter without declaring it is not a
