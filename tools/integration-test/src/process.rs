@@ -389,12 +389,16 @@ impl StartProcess {
 
     #[cfg(not(unix))]
     pub fn freeze(&self) -> crate::Result<()> {
-        Err(crate::Error::operation("no SIGSTOP on this platform".to_owned()))
+        Err(crate::Error::operation(
+            "no SIGSTOP on this platform".to_owned(),
+        ))
     }
 
     #[cfg(not(unix))]
     pub fn kill(&self) -> crate::Result<()> {
-        Err(crate::Error::operation("no SIGKILL on this platform".to_owned()))
+        Err(crate::Error::operation(
+            "no SIGKILL on this platform".to_owned(),
+        ))
     }
 
     /// Wait for the node to serve again after `seen` ready lines, and answer

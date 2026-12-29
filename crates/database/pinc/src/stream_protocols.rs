@@ -106,7 +106,8 @@ pub struct StreamProtocol {
     pub max_streams_per_peer: usize,
     /// Whether an opened stream is cut once the peer has a newer connection.
     /// A peer that was killed and came back never says so on the old one, and
-    /// the opener would wait there until the transport gives it up. Only for a
+    /// the opener would wait there until the transport gives it up. The opener
+    /// sees [`crate::Error::NewerConnection`] and may ask again. Only for a
     /// protocol whose requests are safe to repeat: two peers that dial each
     /// other at once also have two connections. Defaults to `false`.
     pub ends_on_newer_connection: bool,

@@ -37,6 +37,24 @@ impl PeerLink for PincLink {
         request: &PieceRequest,
         limit: usize,
     ) -> Result<PieceReply, Error> {
+        loop {
+            // The peer may be back after a kill, so the request moves to its newer
+            // connection. The caller's patience ends the loop.
+            match self.ask_once(peer, request, limit).await {
+                Err(Error::Stream(defra_pinc::Error::NewerConnection)) => {}
+                answer => return answer,
+            }
+        }
+    }
+}
+
+impl PincLink {
+    async fn ask_once(
+        &self,
+        peer: &PeerId,
+        request: &PieceRequest,
+        limit: usize,
+    ) -> Result<PieceReply, Error> {
         let (_send, mut recv) = self
             .0
             .open_stream(peer, Vec::new(), &PROTOCOL, request.encode()?)
