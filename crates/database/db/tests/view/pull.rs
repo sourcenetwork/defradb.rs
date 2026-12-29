@@ -16,6 +16,7 @@ use query::mutator::DocMutator;
 use schema::CollectionVersion;
 use serde_json::Value;
 use storage::RegolithStore;
+use views::eligibility::SyncRefusal;
 use views::generation::{Generation, GenerationRecord};
 use views::role::ViewRole;
 use views::sync::{Admitted, Assembly, ReceivedVersion, Refusal};
@@ -194,19 +195,27 @@ where
     T: Tamper,
 {
     let fetched = fetch(from, into, view, tamper).await;
-    let admitted = into
-        .admit_view_versions(
-            view.root_id,
-            fetched.definition.to_string(),
-            Arc::new(fetched.versions),
-            Arc::new(Vec::new()),
-        )
-        .await
-        .unwrap();
     Pulled {
-        admitted,
+        admitted: admit(into, view, fetched.definition, fetched.versions).await,
         refused: fetched.refused,
     }
+}
+
+/// Admits `versions` as one page of a pull into `into`'s view.
+async fn admit(
+    into: &Arc<DB>,
+    view: &CollectionVersion,
+    definition: Cid,
+    versions: Vec<ReceivedVersion>,
+) -> Vec<Admitted> {
+    into.admit_view_versions(
+        view.root_id,
+        definition.to_string(),
+        Arc::new(versions),
+        Arc::new(Vec::new()),
+    )
+    .await
+    .unwrap()
 }
 
 /// Fetches the versions `into` lacks of `from`'s view, as a pull over the
@@ -309,6 +318,46 @@ fn a_pull_brings_every_version_whole_and_the_trees_then_agree() {
 
         let again = pull(&producer, &puller, &view, Untouched).await;
         assert!(again.admitted.is_empty(), "equal trees fetch nothing");
+    })
+    .unwrap();
+}
+
+/// The source gains a policy between two pages of a pull: the first page
+/// stays, and nothing of the second is admitted.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.becomes_ineligible")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.ineligible")]
+fn a_policy_added_while_a_pull_runs_stops_it_at_that_commit() {
+    workers::block_on(async {
+        let (producer, view) = node(&["Fred", "John"]).await;
+        let (puller, _) = view_only_peer().await;
+        let fetched = fetch(&producer, &puller, &view, Untouched).await;
+        let (definition, mut first) = (fetched.definition, fetched.versions);
+        let second = first.split_off(1);
+        assert_eq!(second.len(), 1);
+        assert_eq!(
+            admit(&puller, &view, definition, first).await,
+            [Admitted::New]
+        );
+
+        puller.delete_collection("Users").await.unwrap();
+        puller
+            .add_collection(
+                &defra_core::RequestContext::ambient(),
+                r#"type Users @policy(id: "policy", resource: "users") { name: String }"#,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            puller.view_sync_refusal("UserView").await.unwrap(),
+            Some(SyncRefusal::Policy { .. })
+        ));
+        assert_eq!(
+            admit(&puller, &view, definition, second).await,
+            [Admitted::NoGeneration]
+        );
+        complete_switch(&puller, &view).await;
+        assert_eq!(served(&puller, &view).await.len(), 1);
     })
     .unwrap();
 }
