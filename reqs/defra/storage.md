@@ -214,6 +214,13 @@ Saved in a caller's transaction, the documents are not visible outside it until 
 
 After purging alice from a `User { name: String, age: Int }` collection, a full scan of `User` returns no row for alice and no trace of a document that cannot be resolved. With a unique index on `name`, the purged document's index entries are gone too: adding a new document with `name: "alice"` afterwards succeeds instead of failing with `can not index a doc's field(s) that violates unique index`.
 
+# `defra.purge.fulltext`: Delete and purge remove a document from full-text search once
+
+- **Parents:** ["defra.purge"]
+- **Scenarios:** ["mutation::purge::purging_a_deleted_document_preserves_the_survivors_score", "db::collection::purge::purge_removes_fulltext_postings_and_statistics_once"]
+
+With `harvest` and `orchard` in an `@fulltext` field, deleting `orchard` leaves one indexed document, an average field length of one word and no posting for `orchard`. Purging the deleted document succeeds, counts one and removes it even from `showDeleted: true`, without changing those statistics or the remaining document's positive `BM25` score for `harvest`. Purging `orchard` while it is still live gives the same result. Repeating either purge succeeds with count zero and changes nothing. Purging from a missing collection fails with `collection '<name>' not found`.
+
 # `defra.purge.mappings`: Purge removes every DocID alias of the document
 
 - **Parents:** ["defra.purge"]

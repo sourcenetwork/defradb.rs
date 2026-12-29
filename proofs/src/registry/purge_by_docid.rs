@@ -1,9 +1,27 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "db";
+pub(super) const CRATES: &str = "db, storage";
 
 pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "Purge by DocID",
+        name: "CorpusExact / PostingsExact / Purged",
+        axis: Tla,
+        anchor: "crates/database/db/src/collection/ops/purge.rs DB::purge_rows; crates/database/db/src/collection/index.rs Collection::delete_with_indexes_checked; crates/engine/storage/src/index/fulltext.rs FullTextIndex::delete",
+        model_ref: "MC_PurgeFulltext_{Green,Red_Deleted,Red_Live,Red_Keep}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/mutation/purge.rs purging_a_deleted_document_preserves_the_survivors_score",
+    },
+    Property {
+        family: "Purge by DocID",
+        name: "purge_live / purge_deleted / purge_again / double_removal",
+        axis: Lean,
+        anchor: "crates/database/db/src/collection/ops/purge.rs DB::purge_rows; crates/database/db/src/collection/crud.rs Collection::get_with_datastore; crates/engine/storage/src/index/fulltext.rs FullTextIndex::delete",
+        model_ref: "PurgeFulltext (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/collection/purge.rs purge_removes_fulltext_postings_and_statistics_once",
+    },
     Property {
         // Purging documents by DocID: values, index entries, the primary
         // key, heads and DocID aliases go in one transact attempt; outside a

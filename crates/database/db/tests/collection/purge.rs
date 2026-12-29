@@ -105,6 +105,61 @@ async fn users() -> Arc<DB> {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.purge.fulltext")]
+fn purge_removes_fulltext_postings_and_statistics_once() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Note { body: String @fulltext }",
+        )
+        .await
+        .unwrap();
+        let collection = db.require_collection("Note").unwrap();
+        let field = &collection.schema().fulltext_indexes[0];
+        let index = storage::index::FullTextIndex::new(
+            collection.resolved_root_id(),
+            db::index::fulltext_index_description(field),
+            field.clone(),
+        );
+        let writer = AutoCommitMutator::new(db.clone());
+        let note = |body: &str| {
+            let mut doc = Document::new(collection.schema().clone());
+            doc.set("body", body).unwrap();
+            doc
+        };
+        let survivor = writer.create("Note", note("harvest")).await.unwrap().doc_id;
+        let error = db
+            .purge_by_doc_ids("Missing", &[survivor], None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "collection 'Missing' not found");
+        let check = async |docs, orchards| {
+            let txn = db.new_txn(true).await.unwrap();
+            let store = txn.datastore().unwrap();
+            assert_eq!(index.stats(&store).await.unwrap(), (docs, 1.0));
+            assert_eq!(index.doc_freq(&store, "orchard").await.unwrap(), orchards);
+            assert_eq!(index.doc_freq(&store, "harvest").await.unwrap(), 1);
+        };
+        check(1, 0).await;
+        for delete_first in [false, true] {
+            let id = writer.create("Note", note("orchard")).await.unwrap().doc_id;
+            let ids = std::slice::from_ref(&id);
+            check(2, 1).await;
+            if delete_first {
+                writer.delete("Note", &id).await.unwrap();
+                check(1, 0).await;
+            }
+            assert_eq!(db.purge_by_doc_ids("Note", ids, None).await.unwrap(), 1);
+            check(1, 0).await;
+            assert_eq!(db.purge_by_doc_ids("Note", ids, None).await.unwrap(), 0);
+            check(1, 0).await;
+        }
+    })
+    .unwrap()
+}
+
+#[test]
 #[mantra_macros::req_test("defra.purge.history")]
 fn purge_deletes_history_and_keeps_a_block_another_document_owns() {
     workers::block_on(async {

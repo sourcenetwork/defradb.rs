@@ -183,15 +183,10 @@ impl crate::database::DB {
 
         for (doc_short_id, canonical_doc_id, aliases) in &targets {
             let doc_short_id = *doc_short_id;
-            // Index entries are keyed by the field values, so they go before
-            // the values do.
-            if let Some((doc, _)) = collection
-                .get_with_datastore_include_deleted(
-                    &datastore,
-                    doc_short_id,
-                    canonical_doc_id,
-                    true,
-                )
+            // Logical deletion already removed the index entries. Replaying it
+            // from the retained value would subtract the BM25 statistics twice.
+            if let Some(doc) = collection
+                .get_with_datastore(&datastore, doc_short_id, canonical_doc_id)
                 .await?
             {
                 index_manager
