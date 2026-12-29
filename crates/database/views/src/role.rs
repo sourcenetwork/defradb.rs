@@ -7,7 +7,7 @@
 //! The decision reads only the view's stored select and the definitions of
 //! the collections the node holds, never a source document.
 
-use schema::{CollectionVersion, FieldKind};
+use schema::CollectionVersion;
 use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
@@ -56,7 +56,7 @@ impl<'held> Reads<'held> {
     /// Whether every collection `select`, a selection of `collection`'s
     /// documents, reaches is held: through its relation selections, its
     /// aggregates and its filter.
-    fn selection(&self, collection: &CollectionVersion, select: &Value) -> bool {
+    fn selection(&self, collection: &'held CollectionVersion, select: &Value) -> bool {
         let fields = select
             .get("Fields")
             .and_then(Value::as_array)
@@ -70,7 +70,7 @@ impl<'held> Reads<'held> {
             && filter.is_none_or(|conditions| self.conditions(collection, conditions))
     }
 
-    fn field(&self, collection: &CollectionVersion, field: &Value) -> bool {
+    fn field(&self, collection: &'held CollectionVersion, field: &Value) -> bool {
         if let Some(targets) = field.get("Targets").and_then(Value::as_array) {
             return targets
                 .iter()
@@ -91,7 +91,7 @@ impl<'held> Reads<'held> {
     }
 
     /// An aggregate's target: a relation of `collection`, or a field of its own.
-    fn aggregate(&self, collection: &CollectionVersion, target: &Value) -> bool {
+    fn aggregate(&self, collection: &'held CollectionVersion, target: &Value) -> bool {
         let name = target
             .get("HostName")
             .and_then(Value::as_str)
@@ -109,7 +109,11 @@ impl<'held> Reads<'held> {
 
     /// Conditions on `collection`'s documents: logical operators over more
     /// of them, or each field's conditions under its name.
-    fn conditions(&self, collection: &CollectionVersion, conditions: &Map<String, Value>) -> bool {
+    fn conditions(
+        &self,
+        collection: &'held CollectionVersion,
+        conditions: &Map<String, Value>,
+    ) -> bool {
         conditions.iter().all(|(key, value)| {
             let nested = nested(value);
             if key.starts_with('_') {
@@ -127,28 +131,15 @@ impl<'held> Reads<'held> {
         })
     }
 
-    fn related(&self, collection: &CollectionVersion, name: &str) -> Related<'held> {
+    fn related(&self, collection: &'held CollectionVersion, name: &str) -> Related<'held> {
         let Some(field) = collection.fields.iter().find(|field| field.name == name) else {
             return Related::NotARelation;
         };
-        match &field.kind {
-            FieldKind::Relation { collection_id, .. } => self
-                .held
-                .iter()
-                .find(|held| &held.collection_id == collection_id)
-                .map_or(Related::Missing, Related::Held),
-            FieldKind::Named { name, .. } => self
-                .held
-                .iter()
-                .find(|held| &held.name == name)
-                .map_or(Related::Missing, Related::Held),
-            FieldKind::SelfRef { .. } => self
-                .held
-                .iter()
-                .find(|held| held.collection_id == collection.collection_id)
-                .map_or(Related::Missing, Related::Held),
-            _ => Related::NotARelation,
+        if !field.kind.is_relation() {
+            return Related::NotARelation;
         }
+        schema::related_collection(collection, &field.kind, self.held)
+            .map_or(Related::Missing, Related::Held)
     }
 }
 
