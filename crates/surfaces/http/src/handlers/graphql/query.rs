@@ -283,6 +283,7 @@ pub async fn graphql_get(
 
 /// Extended GraphQL request with optional transaction ID.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(remote = "Self")]
 pub struct TransactionalQueryRequest {
     pub query: String,
     #[serde(
@@ -293,6 +294,37 @@ pub struct TransactionalQueryRequest {
     pub operation_name: Option<String>,
     pub variables: Option<JsonValue>,
     pub txn_id: Option<String>,
+}
+
+// Serde's derived struct visitor also accepts positional sequences. Enter
+// it through a map instead, retaining duplicate-field checks and the original
+// decoder for each value (including lists inside variables).
+impl<'de> Deserialize<'de> for TransactionalQueryRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct NamedFields;
+
+        impl<'de> serde::de::Visitor<'de> for NamedFields {
+            type Value = TransactionalQueryRequest;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a GraphQL request object with named fields")
+            }
+
+            fn visit_map<M>(self, map: M) -> Result<Self::Value, M::Error>
+            where
+                M: serde::de::MapAccess<'de>,
+            {
+                TransactionalQueryRequest::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )
+            }
+        }
+
+        deserializer.deserialize_map(NamedFields)
+    }
 }
 
 /// GraphQL POST request handler with optional transaction and SSE subscription support.

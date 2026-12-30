@@ -12,6 +12,14 @@ What the HTTP surface answers beyond what Go's integration suite checks.
 
 Only a Rust node answers this document; a Go node answers with Go's own, so the scenario runs under the in-process, rust-http and cli clients and not under go-http. It fetches both endpoints from the node the scenario already owns: over a socket under rust-http and cli, and from the handler the route serves under in-process, whose node serves no socket. The unit tests above cover the rest of the document inside `defra-http`, which is where it is built.
 
+# `defra.http.post_object`: A GraphQL POST supplies named fields, not positional arguments
+
+- **Parents:** ["defra.http"]
+- **Scenarios:** ["graphql_post_object::positional_or_duplicate_graphql_fields_are_rejected", "graphql_post_object::named_graphql_fields_can_contain_lists"]
+- **Scope:** "Native tests in crates/surfaces/http/tests/integration/graphql_post_object.rs: Testo cannot send a positional POST envelope or duplicate JSON keys and inspect executor calls."
+
+`POST /graphql` takes a JSON object with named request fields. An outer array returns HTTP 400 with a JSON error without executing a query. Duplicate request fields remain invalid. Lists inside named variables are allowed and a valid request runs once.
+
 # `defra.http.graphql_get_read_only`: `GET /graphql` runs no mutation
 
 - **Parents:** ["defra.http"]

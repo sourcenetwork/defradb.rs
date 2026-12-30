@@ -18,6 +18,9 @@ mod go_request_contracts;
 mod go_route_paths;
 #[path = "integration/graphql_sse_recovery.rs"]
 mod graphql_sse_recovery;
+
+#[path = "integration/graphql_post_object.rs"]
+mod graphql_post_object;
 #[path = "integration/identity_extractor_tests.rs"]
 mod identity_extractor_tests;
 #[path = "integration/node_identity_registry.rs"]

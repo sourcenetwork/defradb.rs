@@ -15,6 +15,29 @@ use query::rest::RestOperations;
 use super::{AppState, AppStateBuilder};
 use crate::handlers;
 
+// A malformed GraphQL envelope gets a JSON bad request. Leave body limits,
+// unsupported media and other transport rejections to Axum.
+async fn graphql_post(
+    state: axum::extract::State<AppState>,
+    identity: crate::ExtractIdentity,
+    headers: axum::http::HeaderMap,
+    body: Result<
+        axum::Json<handlers::TransactionalQueryRequest>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> crate::Result<axum::response::Response> {
+    use axum::extract::rejection::JsonRejection;
+    use axum::response::IntoResponse;
+
+    match body {
+        Ok(request) => handlers::graphql_transactional(state, identity, headers, request).await,
+        Err(JsonRejection::JsonDataError(error)) => {
+            Err(crate::HttpError::BadRequest(error.body_text()))
+        }
+        Err(other) => Ok(other.into_response()),
+    }
+}
+
 /// Create the main router with all routes.
 ///
 /// This creates a router with GraphQL endpoints only (no REST).
@@ -295,7 +318,7 @@ pub(crate) fn create_router_with_state_and_body_limits(
         .route("/ccip", post(handlers::ccip::post))
         .route("/ccip/{sender}/{data}", get(handlers::ccip::get))
         // GraphQL endpoints
-        .route("/graphql", post(handlers::graphql_transactional))
+        .route("/graphql", post(graphql_post))
         .route("/graphql", get(handlers::graphql_get))
         .route("/schema", get(handlers::schema))
         .route("/version", get(handlers::version))
