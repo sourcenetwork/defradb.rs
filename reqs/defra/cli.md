@@ -241,6 +241,14 @@ The in-process node and the Rust HTTP client report the same code on the same er
 
 `client query` rejects an HTTP success with no `data` member and no nonempty `errors` list. It exits nonzero, prints no fabricated result on stdout and reports `GraphQL response must contain data or at least one error`. Explicit `data: null` is valid. Responses with errors still print their data and error extensions and exit nonzero, including when data is absent.
 
+# `defra.cli.lens.inventory`: Listing lenses requires an inventory
+
+- **Parents:** ["go.collection_version.migrations.lens_registry"]
+- **Scenarios:** ["lens_inventory::lens_list_requires_an_inventory_member"]
+- **Scope:** "The binary scenario in `crates/entry-points/cli/tests/integration/lens_inventory.rs` controls malformed HTTP success replies. The Testo node always supplies an inventory member."
+
+`client lens list` prints every stored lens by ID. An empty map or an explicit `lenses: null` denotes an empty inventory. A response without a `lenses` member, including a top-level array, fails with `missing lenses in response`. Other member types fail with `unexpected lenses: <value>`. Neither failure prints an inventory to stdout.
+
 # `defra.cli.version`: `defradb version` names the build in Go DefraDB's shape
 
 - **Parents:** ["go.node"]

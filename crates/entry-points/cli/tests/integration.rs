@@ -28,6 +28,8 @@ mod identity_token;
 mod index_output;
 #[path = "integration/index_vector_args.rs"]
 mod index_vector_args;
+#[path = "integration/lens_inventory.rs"]
+mod lens_inventory;
 #[path = "integration/node_identity_tests.rs"]
 mod node_identity_tests;
 #[path = "integration/query_envelope.rs"]
