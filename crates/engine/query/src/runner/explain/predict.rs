@@ -308,19 +308,19 @@ impl QueryRunner {
         if gated(collection) || parent.as_deref().is_some_and(gated) {
             return Ok(Prediction::scan(ESTIMATE_CAP, fields_per_doc, None));
         }
-        // An empty CID list reads nothing, as the run returns no document.
-        if select.cid.as_deref().is_some_and(|cids| cids.is_empty()) {
-            return Ok(Prediction::default());
-        }
-        if let Some(cids) = select.cid.as_deref().filter(|cids| !cids.is_empty()) {
+        // Historical reads use the CID selection. Otherwise an explicit
+        // empty ID list exhausts the scan before any filter or index lookup.
+        if let Some(cids) = select.cid.as_deref() {
+            if cids.is_empty() {
+                return Ok(Prediction::default());
+            }
             if !self
                 .reads_collection_state(select, collection, cids)
                 .await?
             {
                 return Ok(point_prediction(cids, fields_per_doc));
             }
-        }
-        if let Some(ids) = select.doc_ids.as_deref().filter(|ids| !ids.is_empty()) {
+        } else if let Some(ids) = select.doc_ids.as_deref() {
             return Ok(point_prediction(ids, fields_per_doc));
         }
         if let Some(id) = crate::plan::ScanNode::point_id_for(None, select.filter.as_ref()) {

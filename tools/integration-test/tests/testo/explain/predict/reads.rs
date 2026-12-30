@@ -180,6 +180,14 @@ fn cid_predicts_one_version_read() {
                 ]),
                 rows(1, 2, false),
             ),
+            predicts(
+                Text::concat([
+                    Text::from(r#"query @explain(type: predict) { User(docID: [], cid: ""#),
+                    Text::reference("cid"),
+                    Text::from(r#"") { name } }"#),
+                ]),
+                rows(1, 2, false),
+            ),
         ])
     }
     .execute();
@@ -210,6 +218,14 @@ fn a_branchable_collection_cid_predicts_a_scan() {
             predicts(
                 Text::concat([
                     Text::from(r#"query @explain(type: predict) { User(cid: ""#),
+                    Text::reference("cid"),
+                    Text::from(r#"") { name } }"#),
+                ]),
+                rows(2, 1, false),
+            ),
+            predicts(
+                Text::concat([
+                    Text::from(r#"query @explain(type: predict) { User(docID: [], cid: ""#),
                     Text::reference("cid"),
                     Text::from(r#"") { name } }"#),
                 ]),
@@ -393,8 +409,7 @@ fn point_reads_stop_at_the_probe_cap() {
     .execute();
 }
 
-/// An empty CID list predicts no reads, as the run returns no document; an
-/// empty document-ID list is ignored, as by the run, so it predicts the scan.
+/// Without a CID, an empty ID list takes precedence over filters and visibility.
 #[test]
 #[mantra_macros::req_test("defra.explain.predict")]
 fn an_empty_cid_list_predicts_no_reads() {
@@ -417,7 +432,16 @@ fn an_empty_cid_list_predicts_no_reads() {
             ),
             predicts(
                 r#"query @explain(type: predict) { User(docID: []) { name } }"#.into(),
-                rows(2, 1, false),
+                rows(0, 1, false),
+            ),
+            predicts(
+                r#"query @explain(type: predict) { User(docID: [], showDeleted: true) { name } }"#
+                    .into(),
+                rows(0, 1, false),
+            ),
+            predicts(
+                r#"query @explain(type: predict) { User(docID: [], filter: {_docID: {_eq: "bae-00000000-0000-4000-8000-000000000000"}}) { name } }"#.into(),
+                rows(0, 1, false),
             ),
         ])
     }
