@@ -1,9 +1,9 @@
 //! Core type definitions for DefraDB
 
-use crate::doc_id::validate_doc_id_str;
+use crate::doc_id::ParsedDocId;
 use crate::{Error, Result};
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
-use std::fmt;
+use std::fmt::{self, Write};
 
 /// Document identifier.
 ///
@@ -13,10 +13,16 @@ use std::fmt;
 pub struct DocId(String);
 
 impl DocId {
-    /// Create a new DocId from a string, validating the canonical format.
-    pub fn new(id: impl Into<String>) -> Result<Self> {
-        let id = id.into();
-        validate_doc_id_str(&id).map_err(|err| Error::InvalidDocumentId(err.to_string()))?;
+    /// Store every accepted spelling of the same document ID in canonical form.
+    pub fn new<I>(id: I) -> Result<Self>
+    where
+        I: Into<String>,
+    {
+        let mut id = id.into();
+        let parsed = ParsedDocId::from_string(&id)
+            .map_err(|err| Error::InvalidDocumentId(err.to_string()))?;
+        id.clear();
+        write!(id, "{parsed}").expect("writing to a String cannot fail");
         Ok(Self(id))
     }
 
@@ -71,6 +77,39 @@ mod tests {
     fn test_docid_creation() {
         let id = DocId::new_unchecked("bae-test123");
         assert_eq!(id.as_str(), "bae-test123");
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.document.id.checked")]
+    fn checked_spellings_share_one_document_id() {
+        use rapidhash::{HashSetExt, RapidHashSet};
+
+        let canonical = "bae-c94acbfa-dd53-40d0-97f3-29ce16c333fc";
+        let encoded = serde_json::to_string(canonical).unwrap();
+        let mut ids = RapidHashSet::new();
+        for text in [
+            canonical,
+            "bae-c94acbfadd5340d097f329ce16c333fc",
+            "bae-{C94ACBFA-DD53-40D0-97F3-29CE16C333FC}",
+            "bae-urn:uuid:c94acbfadd5340d097f329ce16c333fc",
+            "f01-c94acbfa-dd53-40d0-97f3-29ce16c333fc",
+        ] {
+            let json = serde_json::to_string(text).unwrap();
+            for id in [
+                DocId::new(text).unwrap(),
+                text.parse::<DocId>().unwrap(),
+                serde_json::from_str::<DocId>(&json).unwrap(),
+            ] {
+                assert_eq!(id.as_str(), canonical);
+                assert_eq!(id.to_string(), canonical);
+                assert_eq!(serde_json::to_string(&id).unwrap(), encoded);
+                ids.insert(id);
+            }
+            assert_eq!(DocId::new_unchecked(text).as_str(), text);
+        }
+        assert_eq!(ids.len(), 1);
+        assert!(ids.insert(DocId::new("bae-c94acbfa-dd53-40d0-97f3-29ce16c333fd").unwrap()));
+        assert!("bae-invalid".parse::<DocId>().is_err());
     }
 
     #[test]
