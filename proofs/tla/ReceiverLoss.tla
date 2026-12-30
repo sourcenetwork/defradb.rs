@@ -1,6 +1,12 @@
 ---------------------------- MODULE ReceiverLoss ----------------------------
-\* Rust: events/src/subscription.rs into_receiver and channel_bus.rs record_overflow.
-\* Take a one-slot receiver before or after its first attempted overflow.
+\* A publisher sends an event while the reader's only slot is full.
+\* The reader may already have taken the receiver or may take it later.
+\* Either way the lost event must be counted once, even if overflow closes
+\* the queue. Taking the receiver must not make it forget the loss.
+\* Rust: crates/foundation/events/src/subscription.rs
+\* `into_receiver`, `dropped_count`, `check_and_reset_dropped`
+\* Rust: crates/foundation/events/src/channel_bus.rs
+\* `record_overflow`
 EXTENDS Naturals                                         \* Losses are cumulative until reset.
 CONSTANT Fault                                           \* One broken observation per control.
 VARIABLES takeEarly, stop, losses, observed, closed, phase \* Bus and consumer state.
@@ -19,6 +25,7 @@ Reset == /\ phase = "reset"                             \* Atomically observe al
          /\ observed' = losses /\ losses' = IF Fault = "stale" THEN losses ELSE 0 \* Count once.
          /\ phase' = "done" /\ UNCHANGED closed         \* Reading does not change admission policy.
 Next == (Drop \/ Take \/ Reset) /\ UNCHANGED <<takeEarly, stop>> \* One conversion history.
-INV_Loss == phase = "done" => observed = 1 /\ losses = 0 /\ closed = stop \* Exactly one loss.
+\* Reset reports the one lost event, leaves no losses pending and respects the choice to close on overflow.
+INV_Loss == phase = "done" => observed = 1 /\ losses = 0 /\ closed = stop \* Check both handoff orders after reset.
 Spec == Init /\ [][Next]_vars                            \* Stuttering preserves the shared observation.
 =============================================================================
