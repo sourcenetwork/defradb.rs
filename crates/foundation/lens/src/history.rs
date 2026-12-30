@@ -210,10 +210,10 @@ fn link_backwards(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn create_linear_history() -> RapidHashMap<String, CollectionHistoryLink> {
+    pub(crate) fn create_linear_history() -> RapidHashMap<String, CollectionHistoryLink> {
         // v1 -> v2 -> v3 (linear history)
         let mut history = RapidHashMap::new();
 

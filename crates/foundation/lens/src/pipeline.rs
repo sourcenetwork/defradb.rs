@@ -272,9 +272,13 @@ async fn apply_transform(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::tests::create_linear_history;
     use crate::store::MemoryTransformStore;
-    use crate::{LensConfig, LensModule};
+    use crate::{
+        build_targeted_history, LensConfig, LensDocResultStream, LensDocStream, LensModule,
+    };
     use rapidhash::HashMapExt;
+    use regolith::sync::ArrayQueue;
     use serde_json::json;
 
     #[test]
@@ -317,6 +321,94 @@ mod tests {
             assert!(lens.needs_migration("v1"));
             assert!(!lens.needs_migration("v2"));
             assert!(!lens.needs_migration("v_unknown"));
+        })
+        .unwrap()
+    }
+
+    struct RecordingStore {
+        calls: ArrayQueue<(TransformId, bool, i64)>,
+    }
+
+    #[async_trait::async_trait]
+    impl TransformStore for RecordingStore {
+        async fn transform_doc(
+            &self,
+            id: &TransformId,
+            mut doc: LensDoc,
+            inverse: bool,
+        ) -> Result<LensDoc> {
+            let n = doc["n"].as_i64().unwrap();
+            self.calls.push((id.clone(), inverse, n)).unwrap();
+            doc["n"] = match id.0.as_str() {
+                "transform_v1_v2" => json!(n + 2),
+                "transform_v2_v3" => json!(n * 3),
+                _ => panic!("unexpected transform {id}"),
+            };
+            Ok(doc)
+        }
+
+        fn new_isolated_store(&self) -> Arc<dyn TransformStore> {
+            unreachable!()
+        }
+
+        async fn add(&self, _: LensConfig) -> Result<TransformId> {
+            unreachable!()
+        }
+
+        async fn add_with_id(&self, _: TransformId, _: LensConfig) -> Result<()> {
+            unreachable!()
+        }
+
+        async fn list(&self) -> Result<RapidHashMap<String, Vec<LensModule>>> {
+            unreachable!()
+        }
+
+        fn transform(&self, _: &TransformId, _: LensDocStream) -> Result<LensDocResultStream> {
+            unreachable!()
+        }
+
+        fn inverse(&self, _: &TransformId, _: LensDocStream) -> Result<LensDocResultStream> {
+            unreachable!()
+        }
+
+        fn has_transform(&self, _: &TransformId) -> bool {
+            unreachable!()
+        }
+
+        async fn remove(&self, _: &TransformId) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn test_forward_migrations_apply_in_version_order() {
+        workers::block_on(async {
+            let history = build_targeted_history(&create_linear_history(), "v3").unwrap();
+            let recorder = Arc::new(RecordingStore {
+                calls: ArrayQueue::new(2),
+            });
+            let store: Arc<dyn TransformStore> = recorder.clone();
+            let migrate = |version: &str| {
+                let mut doc = LensDoc::new();
+                doc.insert("n".to_string(), json!(4));
+                transform_to_target(&store, "v3", &history, LensInput::new(version, doc))
+            };
+
+            let forward = |id: &str, n| Some((TransformId::new(id), false, n));
+            let result = migrate("v1").await.unwrap();
+            assert_eq!(recorder.calls.pop(), forward("transform_v1_v2", 4));
+            assert_eq!(recorder.calls.pop(), forward("transform_v2_v3", 6));
+            assert!(recorder.calls.is_empty());
+            assert_eq!(result["n"], json!(18));
+
+            let result = migrate("v2").await.unwrap();
+            assert_eq!(recorder.calls.pop(), forward("transform_v2_v3", 4));
+            assert!(recorder.calls.is_empty());
+            assert_eq!(result["n"], json!(12));
+
+            let result = migrate("v3").await.unwrap();
+            assert!(recorder.calls.is_empty());
+            assert_eq!(result["n"], json!(4));
         })
         .unwrap()
     }
