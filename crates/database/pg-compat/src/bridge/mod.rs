@@ -150,7 +150,7 @@ pub enum SqlStatement {
         table_name: String,
         mutation_name: String,
         kind: MutationKind,
-        returning: Option<String>,
+        returning: Option<Vec<String>>,
     },
     Begin,
     Commit,
@@ -179,7 +179,7 @@ pub enum SqlStatement {
     Upsert {
         table_name: String,
         rows: Vec<UpsertRow>,
-        returning: Option<String>,
+        returning: Option<Vec<String>>,
     },
     /// Aggregate query (COUNT, SUM, AVG, MIN, MAX) without GROUP BY.
     Aggregate {

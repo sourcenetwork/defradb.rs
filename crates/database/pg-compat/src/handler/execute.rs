@@ -364,7 +364,7 @@ impl DefraQueryHandler {
         &self,
         table_name: String,
         rows: Vec<UpsertRow>,
-        returning: Option<String>,
+        returning: Option<Vec<String>>,
         txn_id: Option<&str>,
         caller: Option<Caller>,
     ) -> PgWireResult<Response> {

@@ -21,7 +21,10 @@ use super::{
 pub(crate) enum DescribeTarget {
     NoData,
     Synthetic,
-    Table(String),
+    Table {
+        name: String,
+        returning: Option<Vec<String>>,
+    },
     Join(join::JoinPlan),
 }
 
@@ -36,17 +39,21 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
             return Ok(DescribeTarget::Join(plan));
         }
     }
-    match &statement {
-        Statement::Query(_)
-        | Statement::Update {
-            returning: Some(_), ..
-        } => {}
-        Statement::Insert(insert) if insert.returning.is_some() => {}
-        Statement::Delete(delete) if delete.returning.is_some() => {}
+    let returning = match &statement {
+        Statement::Query(_) => None,
+        Statement::Update { returning, .. } => returning.as_deref(),
+        Statement::Insert(insert) => insert.returning.as_deref(),
+        Statement::Delete(delete) => delete.returning.as_deref(),
         _ => return Ok(DescribeTarget::NoData),
+    };
+    if returning.is_none() && !matches!(statement, Statement::Query(_)) {
+        return Ok(DescribeTarget::NoData);
     }
     Ok(match statement_table(&statement) {
-        Some(table) => DescribeTarget::Table(table),
+        Some(name) => DescribeTarget::Table {
+            name,
+            returning: returning.map(translate_returning).transpose()?,
+        },
         None => DescribeTarget::Synthetic,
     })
 }
@@ -221,7 +228,7 @@ pub(super) fn translate_insert(
         format!("[{}]", input_objects.join(", "))
     };
 
-    let return_fields = translate_returning(&insert.returning);
+    let (returning, return_fields) = returning_selection(insert.returning.as_deref())?;
     let mutation_name = format!("add_{}", table_name);
 
     let graphql = format!(
@@ -234,7 +241,7 @@ pub(super) fn translate_insert(
         table_name,
         mutation_name,
         kind: MutationKind::Insert,
-        returning: insert.returning.as_ref().map(|_| return_fields),
+        returning,
     })
 }
 
@@ -322,7 +329,7 @@ fn translate_upsert(
         target.push((name, index));
     }
 
-    let return_fields = translate_returning(&insert.returning);
+    let (returning, return_fields) = returning_selection(insert.returning.as_deref())?;
     let insert_mutation_name = format!("add_{}", table_name);
     let update_mutation_name = format!("update_{}", table_name);
     let mut rows = Vec::with_capacity(values_rows.len());
@@ -358,7 +365,7 @@ fn translate_upsert(
     Ok(SqlStatement::Upsert {
         table_name: table_name.to_string(),
         rows,
-        returning: insert.returning.as_ref().map(|_| return_fields),
+        returning,
     })
 }
 
@@ -409,7 +416,7 @@ pub(super) fn translate_update(
 
     args.push(format!("input: {}", input_str));
 
-    let return_fields = translate_returning(&returning.map(|s| s.to_vec()));
+    let (returning, return_fields) = returning_selection(returning)?;
     let mutation_name = format!("update_{}", table_name);
 
     let graphql = format!(
@@ -424,7 +431,7 @@ pub(super) fn translate_update(
         table_name,
         mutation_name,
         kind: MutationKind::Update,
-        returning: returning.map(|_| return_fields),
+        returning,
     })
 }
 
@@ -450,7 +457,7 @@ pub(super) fn translate_delete(
             None => DeleteSelector::Filter(bind_where(expr, field_types)?),
         },
     };
-    let return_fields = translate_returning(&delete.returning);
+    let (returning, return_fields) = returning_selection(delete.returning.as_deref())?;
     let mutation_name = format!("delete_{table_name}");
     let graphql = selector.operation("mutation", &table_name, &mutation_name, &return_fields);
 
@@ -462,7 +469,7 @@ pub(super) fn translate_delete(
             selector,
             returning: delete.returning.is_some(),
         },
-        returning: delete.returning.as_ref().map(|_| return_fields),
+        returning,
     })
 }
 
@@ -517,19 +524,27 @@ fn validate_assignment_value(col: &str, value: &Expr) -> Result<(), PgCompatErro
     }
 }
 
-fn translate_returning(returning: &Option<Vec<SelectItem>>) -> String {
-    match returning {
-        Some(items) if !items.is_empty() => {
-            let fields: Vec<String> = items
-                .iter()
-                .map(|item| match item {
-                    SelectItem::UnnamedExpr(Expr::Identifier(ident)) => ident.value.clone(),
-                    SelectItem::Wildcard(_) => "*".to_string(),
-                    other => format!("{}", other),
-                })
-                .collect();
-            fields.join(" ")
-        }
-        _ => "_docID".to_string(),
-    }
+// Keep SQL identifier boundaries for binding and encoding. The rendered
+// GraphQL selection cannot distinguish "name _docID" from two columns.
+fn translate_returning(items: &[SelectItem]) -> crate::Result<Vec<String>> {
+    items
+        .iter()
+        .map(|item| match item {
+            SelectItem::UnnamedExpr(Expr::Identifier(ident)) => Ok(ident.value.clone()),
+            _ => Err(PgCompatError::UnsupportedSql(
+                "RETURNING requires unqualified column names".into(),
+            )),
+        })
+        .collect()
+}
+
+fn returning_selection(
+    returning: Option<&[SelectItem]>,
+) -> crate::Result<(Option<Vec<String>>, String)> {
+    let Some(items) = returning else {
+        return Ok((None, "_docID".into()));
+    };
+    let fields = translate_returning(items)?;
+    let selection = fields.join(" ");
+    Ok((Some(fields), selection))
 }

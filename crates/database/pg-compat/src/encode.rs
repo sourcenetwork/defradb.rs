@@ -246,37 +246,6 @@ pub(crate) fn pg_type_name(ty: &Type) -> &str {
     }
 }
 
-/// Extract column names from a RETURNING clause (INSERT/UPDATE/DELETE).
-pub fn extract_returning_columns(sql: &str) -> Vec<String> {
-    let Ok(Some(stmt)) = crate::bridge::parse_statement(sql) else {
-        return vec![];
-    };
-
-    let returning = match &stmt {
-        sqlparser::ast::Statement::Insert(insert) => insert.returning.as_ref(),
-        sqlparser::ast::Statement::Update { returning, .. } => returning.as_ref(),
-        sqlparser::ast::Statement::Delete(delete) => delete.returning.as_ref(),
-        _ => return vec![],
-    };
-
-    match returning {
-        Some(items) => items
-            .iter()
-            .map(|item| match item {
-                sqlparser::ast::SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
-                sqlparser::ast::SelectItem::UnnamedExpr(expr) => {
-                    extract_column_name_from_expr(expr)
-                }
-                sqlparser::ast::SelectItem::Wildcard(_) => "*".to_string(),
-                sqlparser::ast::SelectItem::QualifiedWildcard(name, _) => {
-                    format!("{}.*", name)
-                }
-            })
-            .collect(),
-        None => vec![],
-    }
-}
-
 /// Extract output column names from a SELECT statement.
 ///
 /// Handles aliases (`AS name`), qualified columns (`t.col`), and expressions.

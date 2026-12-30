@@ -160,7 +160,22 @@ struct Mutation<'a> {
     graphql: &'a str,
     name: &'a str,
     /// None when the GraphQL selection is only for internal row counting.
-    returning: Option<(Arc<schema::CollectionVersion>, &'a str)>,
+    returning: Option<(Arc<schema::CollectionVersion>, &'a [String])>,
+}
+
+fn validate_returning(
+    collection: &schema::CollectionVersion,
+    fields: &[String],
+) -> PgWireResult<()> {
+    for name in fields {
+        if name != "_docID" && collection.field_by_name(name).is_none() {
+            return Err(pg_error(
+                "42703",
+                format!("column \"{name}\" does not exist"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl DefraQueryHandler {
@@ -240,8 +255,8 @@ impl DefraQueryHandler {
     async fn returning_collection<'a>(
         &self,
         table_name: &str,
-        returning: Option<&'a str>,
-    ) -> PgWireResult<Option<(Arc<schema::CollectionVersion>, &'a str)>> {
+        returning: Option<&'a [String]>,
+    ) -> PgWireResult<Option<(Arc<schema::CollectionVersion>, &'a [String])>> {
         let Some(fields) = returning else {
             return Ok(None);
         };
@@ -253,18 +268,18 @@ impl DefraQueryHandler {
             .ok_or_else(|| {
                 pg_error("42P01", format!("relation \"{table_name}\" does not exist"))
             })?;
+        validate_returning(&collection, fields)?;
         Ok(Some((collection, fields)))
     }
 
     fn encode_mutation_result(
-        returning: Option<(Arc<schema::CollectionVersion>, &str)>,
+        returning: Option<(Arc<schema::CollectionVersion>, &[String])>,
         kind: MutationKind,
         docs: &[serde_json::Value],
         row_count: usize,
     ) -> PgWireResult<Response> {
-        if let Some((col, fields_str)) = returning {
-            let requested = encode::extract_requested_fields(fields_str);
-            let mut response = encode::encode_response(docs, &col, &requested)?;
+        if let Some((col, fields)) = returning {
+            let mut response = encode::encode_response(docs, &col, fields)?;
             if let Response::Query(rows) = &mut response {
                 // pgwire appends the number of DataRows to this prefix.
                 rows.set_command_tag(match kind {

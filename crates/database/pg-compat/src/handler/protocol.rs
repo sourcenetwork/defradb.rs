@@ -229,10 +229,11 @@ impl DefraQueryHandler {
             return Ok(encode::describe_system_catalog(sql));
         }
 
-        let table_name = match describe_target(sql).map_err(super::translation_error)? {
+        let target = describe_target(sql).map_err(super::translation_error)?;
+        let (table_name, returning) = match target {
             DescribeTarget::NoData => return Ok(vec![]),
             DescribeTarget::Synthetic => return Ok(encode::describe_synthetic_query(sql)),
-            DescribeTarget::Table(name) => name,
+            DescribeTarget::Table { name, returning } => (name, returning),
             DescribeTarget::Join(plan) => {
                 let txn_id = client.metadata().get(super::TXN_ID_KEY).map(String::as_str);
                 let caller = super::auth::session_caller(client);
@@ -245,13 +246,11 @@ impl DefraQueryHandler {
             _ => return Ok(vec![]),
         };
 
-        let columns = {
-            let select_cols = encode::extract_select_columns(sql);
-            if select_cols.is_empty() {
-                encode::extract_returning_columns(sql)
-            } else {
-                select_cols
-            }
+        let columns = if let Some(fields) = returning {
+            super::validate_returning(&collection, &fields)?;
+            fields
+        } else {
+            encode::extract_select_columns(sql)
         };
 
         if columns.is_empty() || columns.iter().any(|c| c == "*") {
