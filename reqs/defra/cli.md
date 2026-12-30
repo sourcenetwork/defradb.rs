@@ -8,6 +8,14 @@ From a fixed working directory, `--rootdir workspace`, `DEFRA_ROOTDIR=workspace`
 When the selected store has no manifest, `defradb storage checkpoint <destination>` exits 1 with `Error: invalid datastore type: storage checkpoint source has no manifest: <absolute store path>` and creates neither store nor checkpoint.
 With a new file keyring, `defradb keyring list` creates the selected directory, prints `No keys found in the keyring.` and exits 0. On Unix, a relative root stays in the actual working directory even if its name contains non-UTF-8 bytes.
 
+# `defra.cli.config.worker_count`: `workers.count` accepts a number or its quoted form
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["config_tests::worker_count_from_config_selects_the_pool_size", "config_tests::invalid_worker_counts_in_config_are_refused"]
+- **Scope:** "CLI configuration tests, not Testo: a running node does not expose whether the pool was configured with an explicit count or automatic sizing"
+
+In `config.yaml`, `workers.count: 2` and `workers.count: "2"` both select two workers. `auto` selects automatic sizing and an omitted count keeps the pool default. Zero, negative numbers, fractions and integers too large for the platform's worker count are rejected rather than replaced with the default.
+
 # `defra.cli.config.go_layout`: A Go-written `config.yaml` loads with every key it sets
 
 - **Parents:** ["go.node"]

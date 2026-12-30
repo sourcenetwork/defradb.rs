@@ -17,7 +17,10 @@ use crate::error::{Error, Result};
 #[serde(default)]
 pub struct WorkersConfig {
     /// `auto`, or how many workers.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_count"
+    )]
     pub count: Option<String>,
     /// Where workers and network threads run: `spread` (the Linux default),
     /// `pack`, CPU lists split by `;`, `unpinned` (for processes that share
@@ -56,6 +59,26 @@ pub struct WorkersConfig {
     /// Threads for code that has to block.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocking_threads: Option<usize>,
+}
+
+// Config files can supply a YAML integer or the same text as a flag. Keep
+// range and zero checks in the pool parser, shared by both input paths.
+fn deserialize_count<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Count {
+        Text(String),
+        Number(u64),
+    }
+
+    Ok(
+        Option::<Count>::deserialize(deserializer)?.map(|count| match count {
+            Count::Text(text) => text,
+            Count::Number(n) => n.to_string(),
+        }),
+    )
 }
 
 fn parsed<T>(value: &Option<String>) -> Result<Option<T>>

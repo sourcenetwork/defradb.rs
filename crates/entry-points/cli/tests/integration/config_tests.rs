@@ -255,6 +255,44 @@ fn rootdir_selects_config_file() {
     assert_eq!(config.data_path(), rootdir.path().join("selected-data"));
 }
 
+fn load_worker_count(yaml: &str) -> Result<workers::Workers, Error> {
+    let rootdir = tempfile::tempdir().unwrap();
+    fs::write(rootdir.path().join("config.yaml"), yaml).unwrap();
+    let mut cli = cli_with_defaults();
+    cli.rootdir = Some(rootdir.path().to_str().unwrap().to_owned());
+    let secret_file = rootdir.path().join("absent.env");
+    cli.secret_file = Some(secret_file.to_str().unwrap().to_owned());
+    Ok(Config::load(&cli)?.workers.pool_config()?.workers)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.worker_count")]
+fn worker_count_from_config_selects_the_pool_size() {
+    use workers::Workers;
+
+    for (yaml, expected) in [
+        ("workers: {count: 2}", Workers::Count(2)),
+        ("workers: {count: \"2\"}", Workers::Count(2)),
+        ("workers: {count: auto}", Workers::Auto),
+        ("workers: {}", workers::Config::default().workers),
+    ] {
+        assert_eq!(load_worker_count(yaml).unwrap(), expected, "{yaml}");
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.worker_count")]
+fn invalid_worker_counts_in_config_are_refused() {
+    for count in ["0", "-1", "1.5", "18446744073709551617"] {
+        let yaml = format!("workers: {{count: {count}}}");
+        let error = load_worker_count(&yaml).expect_err(&yaml);
+        assert!(
+            matches!(error, Error::ParseConfig { .. } | Error::InvalidConfig(_)),
+            "{yaml}: {error}"
+        );
+    }
+}
+
 #[test]
 fn every_global_config_flag_has_an_enforcement_path() {
     let mut command = Cli::command();
