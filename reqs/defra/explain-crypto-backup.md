@@ -149,6 +149,17 @@ A collection `filter` (string or integer `_eq`, `_gt`, `_and`, `_or`, `_in`, a J
 
 On a collection with `@index` on `age`, filtering on or ordering by `age` explains as `selectTopNode > selectNode > scanNode` with no `orderNode`. The plan scan names the collection and shows the selecting filter and root prefix. Rust also includes the selected index (`indexName`, `indexLimit`, `indexOffset`); Go omits those fields. Neither reports `indexFetches`, a runtime count only `execute` explain shows. Ordering a child by an indexed field of a related collection with `limit: 2` puts a `limitNode` but no `orderNode` in the child plan. Holds for default and `simple` types.
 
+# `defra.explain.scenario_shape`: Scenario checks follow a cursor or an all-documents group
+
+- **Parents:** ["go.explain.default.index", "go.explain.execute.scan"]
+- **Scenarios:** ["matchers::explain_preserves_cursor_and_all_docs_from_real_plans", "matchers::explain_ignores_attributes_even_if_they_look_like_nodes", "matchers::explain_scan_reads_the_cursor_source"]
+
+A plan with a `cursorNode` or `allDocsNode` must not match an empty plan.
+An explain pattern keeps the node and its children but ignores attributes
+such as `pageSize`. A target check can still find the scan below the node.
+A scan check reads the source counters, not the requested page size. An
+attribute with a name ending in `Node` does not by itself identify a child.
+
 # `go.explain.default.group.selection`: Group node attributes for filters and docIDs
 
 - **Parents:** ["go.explain.default.group"]
