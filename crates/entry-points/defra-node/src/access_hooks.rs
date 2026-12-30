@@ -18,10 +18,10 @@ use query::access_hooks::{ReadValidator, WriteValidator};
 /// merges as any other.
 /// The read and write validators are node-local and narrow what this node's
 /// clients may do; they compose with ACP and never widen it.
-/// The peer-read validator narrows what a peer receives on every serving path,
-/// after every other check this node makes; it composes with the replicator
-/// registration, a rooted CAR grant and `AccessMode::Open`, and never widens
-/// them.
+/// The peer-read validator narrows what a peer receives on document sync,
+/// block requests and collection history, after every other check this node
+/// makes; it composes with the replicator registration, a rooted CAR grant and
+/// `AccessMode::Open`, and never widens them.
 #[derive(Clone, Default)]
 pub struct AccessHooks {
     governed: Vec<String>,

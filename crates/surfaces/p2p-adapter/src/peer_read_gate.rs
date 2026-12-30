@@ -196,21 +196,45 @@ impl DbPeerReadGate {
 #[async_trait]
 impl PeerReadGate for DbPeerReadGate {
     async fn governs(&self, collection_id: &str) -> bool {
-        let Some(validator) = self.validator() else {
+        if self.validator().is_none() {
             return false;
-        };
-        let collection = match self.collection(collection_id).await {
-            Ok(Some(collection)) => collection,
-            Ok(None) | Err(_) => return true,
-        };
-        let collection = match collection.chunk_of.is_some() {
-            true => match self.parent_of_chunk(&collection).await {
-                Ok(parent) => parent,
-                Err(()) => return true,
+        }
+        let pool = self.db.pool().cloned();
+        let gate = Self::new(Arc::clone(&self.db));
+        let id = collection_id.to_string();
+        let answered = workers::run_on(
+            pool.as_ref(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                let Some(validator) = gate.validator() else {
+                    return false;
+                };
+                let collection = match gate.collection(&id).await {
+                    Ok(Some(collection)) => collection,
+                    Ok(None) | Err(_) => return true,
+                };
+                let collection = match collection.chunk_of.is_some() {
+                    true => match gate.parent_of_chunk(&collection).await {
+                        Ok(parent) => parent,
+                        Err(()) => return true,
+                    },
+                    false => collection,
+                };
+                db::peer_read::governs(&validator, &collection)
             },
-            false => collection,
-        };
-        db::peer_read::governs(&validator, &collection)
+        )
+        .await;
+        match answered {
+            Ok(governed) => governed,
+            Err(error) => {
+                tracing::debug!(
+                    collection_id = %collection_id,
+                    error = %error.report("peer read gate"),
+                    "peer read: no worker took the question, governed"
+                );
+                true
+            }
+        }
     }
 
     async fn decide(
@@ -219,9 +243,37 @@ impl PeerReadGate for DbPeerReadGate {
         collection_id: &str,
         doc_id: Option<&str>,
     ) -> PeerReadVerdict {
-        let collection = self.collection(collection_id).await;
-        let validator = self.validator();
-        self.answer(collection, validator, peer_id, doc_id).await
+        if self.validator().is_none() {
+            return PeerReadVerdict::Ungoverned;
+        }
+        let pool = self.db.pool().cloned();
+        let gate = Self::new(Arc::clone(&self.db));
+        let peer = peer_id.to_string();
+        let id = collection_id.to_string();
+        let doc = doc_id.map(str::to_string);
+        let answered = workers::run_on(
+            pool.as_ref(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                let collection = gate.collection(&id).await;
+                let validator = gate.validator();
+                gate.answer(collection, validator, &peer, doc.as_deref())
+                    .await
+            },
+        )
+        .await;
+        match answered {
+            Ok(verdict) => verdict,
+            Err(error) => {
+                tracing::debug!(
+                    %peer_id,
+                    collection_id = %collection_id,
+                    error = %error.report("peer read gate"),
+                    "peer read: no worker took the question, refusing"
+                );
+                PeerReadVerdict::Refused
+            }
+        }
     }
 }
 
@@ -233,6 +285,8 @@ mod chunk_tests;
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::thread::ThreadId;
+    use std::time::Duration;
 
     use regolith::sync::Atom;
 
@@ -245,6 +299,79 @@ mod tests {
     use tracing::{Event, Level, Metadata, Subscriber};
 
     use super::DbPeerReadGate;
+
+    const DEADLINE: Duration = Duration::from_secs(30);
+
+    /// The one-worker pool a database is placed on: a hop to a busy worker
+    /// would show here as a wait that never ends.
+    fn one_worker_pool() -> workers::Pool {
+        workers::Pool::start(storage::with_worker_io(workers::Config::unplaced(1))).unwrap()
+    }
+
+    /// A database on `pool`, holding `Users`.
+    fn pooled_db(pool: &workers::Pool) -> Arc<db::DB> {
+        let store = storage::RegolithStore::open_with_options(
+            "peer-read-gate-pool",
+            storage::RegolithStoreOptions::memory().placed_on(pool),
+        )
+        .unwrap();
+        Arc::new(
+            db::DB::with_options(store, db::DbOptions::default().with_pool(pool.clone())).unwrap(),
+        )
+    }
+
+    /// Allows everything, reads the database through the pool while it
+    /// answers, and records where it was called.
+    struct ReadsThroughPool {
+        db: Arc<db::DB>,
+        on_worker: Atom<Option<bool>>,
+        thread: Atom<Option<ThreadId>>,
+    }
+
+    impl ReadsThroughPool {
+        fn new(db: Arc<db::DB>) -> Arc<Self> {
+            Arc::new(Self {
+                db,
+                on_worker: Atom::new(None),
+                thread: Atom::new(None),
+            })
+        }
+
+        fn on_worker(&self) -> Option<bool> {
+            self.on_worker.load_clone()
+        }
+
+        fn thread(&self) -> Option<ThreadId> {
+            self.thread.load_clone()
+        }
+    }
+
+    #[async_trait]
+    impl PeerReadValidator for ReadsThroughPool {
+        fn governs(&self, _collection: &CollectionVersion) -> bool {
+            true
+        }
+
+        async fn may_receive(&self, _request: &PeerReadRequest<'_>) -> db::Result<bool> {
+            self.on_worker
+                .rcu(|seen| seen.or(Some(workers::on_worker())));
+            self.thread
+                .rcu(|seen| seen.or(Some(std::thread::current().id())));
+            let db = Arc::clone(&self.db);
+            let pool = db.pool().cloned();
+            workers::run_on(
+                pool.as_ref(),
+                workers::Target::LeastLoaded,
+                move || async move {
+                    let txn = db.new_txn(true).await?;
+                    let _ = txn.discard();
+                    Ok(true)
+                },
+            )
+            .await
+            .map_err(|error| db::Error::Other(error.report("peer read validator").to_string()))?
+        }
+    }
 
     /// Answers every collection the same way and counts what it was asked.
     struct Fixed {
@@ -487,5 +614,61 @@ mod tests {
             PeerReadVerdict::Ungoverned
         );
         assert!(DbPeerReadGate::new_arc(Arc::clone(&db)).is_none());
+    }
+
+    /// The validator is app code that may run a query on the node: on a pool
+    /// of one worker the question still gets its answer.
+    #[test]
+    fn a_validator_that_reads_through_the_pool_gets_its_answer() {
+        let pool = one_worker_pool();
+        let answered = workers::block_on_timeout(
+            async {
+                let db = pooled_db(&pool);
+                let context = defra_core::RequestContext::ambient();
+                db.add_collection(&context, "type Users { name: String }")
+                    .await
+                    .unwrap();
+                let collection = db.get_collection("Users").unwrap().unwrap();
+                db.set_peer_read_validator(ReadsThroughPool::new(Arc::clone(&db)));
+                let gate = DbPeerReadGate::new(Arc::clone(&db));
+                gate.decide("peer", collection.collection_id(), Some("bae-doc"))
+                    .await
+            },
+            DEADLINE,
+        )
+        .unwrap();
+        assert_eq!(answered, PeerReadVerdict::Allowed);
+        pool.shutdown_blocking().unwrap();
+    }
+
+    /// The validator is called on a database worker, not on the thread that
+    /// asked.
+    #[test]
+    fn the_validator_runs_on_a_worker_and_not_the_callers_thread() {
+        let pool = one_worker_pool();
+        let caller = std::thread::current().id();
+        let (answered, on_worker, ran_on) = workers::block_on_timeout(
+            async {
+                let db = pooled_db(&pool);
+                let context = defra_core::RequestContext::ambient();
+                db.add_collection(&context, "type Users { name: String }")
+                    .await
+                    .unwrap();
+                let collection = db.get_collection("Users").unwrap().unwrap();
+                let validator = ReadsThroughPool::new(Arc::clone(&db));
+                db.set_peer_read_validator(validator.clone());
+                let gate = DbPeerReadGate::new(Arc::clone(&db));
+                let answered = gate
+                    .decide("peer", collection.collection_id(), Some("bae-doc"))
+                    .await;
+                (answered, validator.on_worker(), validator.thread())
+            },
+            DEADLINE,
+        )
+        .unwrap();
+        assert_eq!(answered, PeerReadVerdict::Allowed);
+        assert_eq!(on_worker, Some(true), "the validator ran on a worker");
+        assert_ne!(ran_on, Some(caller), "not on the caller's thread");
+        pool.shutdown_blocking().unwrap();
     }
 }

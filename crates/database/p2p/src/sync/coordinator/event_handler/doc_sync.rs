@@ -67,6 +67,9 @@ impl DocumentHeadProvider for PeerReadHeads<'_> {
     }
 
     async fn following_doc_ids(&self, doc_id: &str) -> Result<Vec<String>> {
+        if self.coordinator.peer_read.is_none() {
+            return self.inner.following_doc_ids(doc_id).await;
+        }
         let heads = self.inner.get_document_heads(doc_id).await?;
         if !self
             .coordinator
@@ -78,7 +81,18 @@ impl DocumentHeadProvider for PeerReadHeads<'_> {
         let followers = self.inner.following_doc_ids(doc_id).await?;
         let mut served = Vec::with_capacity(followers.len());
         for follower in followers {
-            let heads = self.inner.get_document_heads(&follower).await?;
+            let heads = match self.inner.get_document_heads(&follower).await {
+                Ok(heads) => heads,
+                Err(error) => {
+                    tracing::debug!(
+                        peer_id = %self.peer_id,
+                        doc_id = %follower,
+                        %error,
+                        "DocSync: leaving out a follower whose heads could not be read"
+                    );
+                    continue;
+                }
+            };
             if self
                 .coordinator
                 .may_serve_doc(&self.peer_id, &follower, &heads)

@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use db::peer_read::{PeerReadRequest, PeerReadValidator};
 use document::{Document, NormalValue};
 use p2p::access::{PeerReadGate, PeerReadVerdict};
+use regolith::sync::Atom;
 use schema::CollectionVersion;
 use storage::RegolithStore;
 
@@ -17,6 +18,7 @@ struct GovernsParent {
     governed: bool,
     allow: bool,
     asked: AtomicUsize,
+    docs: Atom<Vec<Option<String>>>,
 }
 
 impl GovernsParent {
@@ -25,7 +27,13 @@ impl GovernsParent {
             governed,
             allow,
             asked: AtomicUsize::new(0),
+            docs: Atom::new(Vec::new()),
         })
+    }
+
+    /// The document ids this validator was asked about, in order.
+    fn docs(&self) -> Vec<Option<String>> {
+        self.docs.load_clone()
     }
 }
 
@@ -37,6 +45,12 @@ impl PeerReadValidator for GovernsParent {
 
     async fn may_receive(&self, request: &PeerReadRequest<'_>) -> db::Result<bool> {
         self.asked.fetch_add(1, Ordering::AcqRel);
+        let doc_id = request.doc_id.map(str::to_string);
+        self.docs.rcu(|docs| {
+            let mut docs = docs.clone();
+            docs.push(doc_id.clone());
+            docs
+        });
         assert_eq!(
             request.collection_name, "Article",
             "a chunk is asked about as its parent"
@@ -127,7 +141,8 @@ fn chunk_collection_id(db: &db::DB) -> String {
 #[nuclei::test]
 async fn a_chunk_is_refused_when_its_parent_collection_refuses() {
     let db = chunked_db().await;
-    db.set_peer_read_validator(GovernsParent::new(true, false));
+    let validator = GovernsParent::new(true, false);
+    db.set_peer_read_validator(validator.clone());
     let parent = document::DocID::new_v0_from_seed("parent").to_string();
     plant_parent(&db, &parent).await;
     let chunk = plant_chunk(&db, &parent).await;
@@ -138,6 +153,11 @@ async fn a_chunk_is_refused_when_its_parent_collection_refuses() {
         gate.decide("peer", &chunk_collection_id(&db), Some(&chunk))
             .await,
         PeerReadVerdict::Refused
+    );
+    assert_eq!(
+        validator.docs(),
+        vec![Some(parent.clone())],
+        "the parent the chunk names is the document judged"
     );
     assert_eq!(
         gate.decide("peer", &chunk_collection_id(&db), None).await,
@@ -162,6 +182,11 @@ async fn a_chunk_is_allowed_when_its_parent_is_allowed() {
         PeerReadVerdict::Allowed
     );
     assert!(validator.asked.load(Ordering::Acquire) > 0);
+    assert_eq!(
+        validator.docs(),
+        vec![Some(parent.clone())],
+        "the parent the chunk names is the document judged"
+    );
 }
 
 #[nuclei::test]

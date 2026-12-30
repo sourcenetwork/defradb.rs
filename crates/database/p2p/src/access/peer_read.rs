@@ -17,10 +17,11 @@ pub enum PeerReadVerdict {
 
 /// Decides what this node hands a peer, beside every other check it makes.
 ///
-/// One gate answers every serving path: it is asked for each answer and
-/// nothing it decides is kept, so a peer that loses access gets nothing from
-/// the next answer on. It only narrows: `Refused` stands against what the
-/// other checks would serve, and `Allowed` grants nothing they would refuse.
+/// One gate answers document sync, block requests and collection history: it
+/// is asked for each answer and nothing it decides is kept, so a peer that
+/// loses access gets nothing from the next answer on. It only narrows:
+/// `Refused` stands against what the other checks would serve, and `Allowed`
+/// grants nothing they would refuse.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait PeerReadGate: MaybeSendSync {
