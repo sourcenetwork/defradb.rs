@@ -254,7 +254,7 @@ fn list_join_args(field: Field, target: &str) -> Field {
 }
 
 /// The collection a relation field joins, and whether it joins a list.
-fn relation_target(
+pub(super) fn relation_target(
     kind: &FieldKind,
     id_to_name: &RapidHashMap<String, String>,
     current_name: &str,
