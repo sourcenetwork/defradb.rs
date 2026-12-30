@@ -43,6 +43,8 @@
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
             // The transaction test pins an inactive writer during definition deletion.
             { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
+            // Only the database handle distinguishes the typed error after close.
+            { path: "crates/database/db/src/database/", source: "content", pattern: "*/close_tests.rs" },
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator or pause
             // a pending stream handler before the builder installs it.
