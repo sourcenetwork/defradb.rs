@@ -21,6 +21,7 @@ testo cursor::filter_index::order_ties_keep_their_order_across_a_page_boundary #
 testo cursor::page_info::a_block_alias_is_ignored #2651
 testo cursor::page_info::field_aliases_are_ignored #2651
 testo cursor::page_info::only_the_selected_fields_appear #2651
+testo cursor::paging::a_saved_cursor_resumes_tied_rows_after_restart #2651
 testo cursor::paging::before_excludes_its_boundary #2651
 testo cursor::paging::first_after_follows_doc_id_desc #2651
 testo cursor::paging::last_before_follows_doc_id_desc #2651
