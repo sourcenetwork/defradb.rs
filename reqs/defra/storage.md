@@ -557,6 +557,14 @@ With a write and one before-commit, commit and abort callback before either save
 
 A read-only transaction refuses a savepoint with `ReadOnlyTxn` (`No sets or deletes are allowed in a read-only transaction`). The refusal runs no callbacks and leaves their count unchanged. Discard still runs the registered abort callback once.
 
+# `defra.txn.after_close`: A closed database refuses new transactions
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["db::database::close_tests::a_closed_database_refuses_read_and_write_transactions"]
+
+Once `DB::close` succeeds, `DB::new_txn` returns `Error::DatabaseClosed` for
+both read-only and read-write transactions on that database.
+
 # `defra.http.write-outcome`: A refused write says whether it ran
 
 - **Parents:** ["defra.txn"]
@@ -683,6 +691,16 @@ What a document is, how it is named (`defra.document.id`, in `document-id.md`), 
 - **Scenarios:** ["mutation::add::field_kinds::typed_nillable_arrays::string_and_datetime_lists_fill_nillable_element_arrays"]
 
 A `[String]` field given a string list (`["bafyA", "bafyB", "bafyC"]`) and a `[DateTime]` field given a time list (`2026-07-07T12:00:00Z`, `2026-07-08T12:00:00Z`) are stored with every element present, in order.
+
+# `defra.document.float32_reopen`: Reopening a store preserves Float32 fields
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["db::read::float32_reopen::float32_fields_keep_their_types_and_null_positions_after_reopen"]
+
+After a store reopens, the document keeps its ID. Its `Float32` scalar and
+lists still have their declared types, including the positions of null
+elements. Reading them through GraphQL returns the same numbers and nulls.
+A `Float64` field in the same document retains its greater precision.
 
 # `defra.document.datetime_array_roundtrip`: An unrelated update preserves stored DateTime arrays
 
