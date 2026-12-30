@@ -658,9 +658,10 @@ What a document is, how it is named (`defra.document.id`, in `document-id.md`), 
 - **Parents:** ["defra.document"]
 - **Scenarios:** ["mutation::add::field_kinds::nullable_cbor::nullable_integers_keep_their_wire_values"]
 
-Decoding and re-encoding a CBOR list of integers and nulls preserves
-each signed 64-bit integer and each null position, even when several
-nulls come first. A number in a JSON array keeps its JSON encoding.
+When every integer in a CBOR list of integers and nulls fits in signed
+64 bits, decoding and re-encoding preserves each integer and each null
+position, even when several nulls come first. A number in a JSON array
+keeps its JSON encoding.
 
 # `defra.document.typed_nillable_arrays`: Typed lists fill nillable-element arrays
 

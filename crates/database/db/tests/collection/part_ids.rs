@@ -86,6 +86,85 @@ fn json_integer_arrays_keep_their_type_and_precision_after_create() {
 }
 
 #[test]
+fn an_unrelated_update_keeps_legacy_nullable_float_lists() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let sdl = "type Reading { x: [Float32] y: [Float64] ids: [Int] count: Int }";
+        db.add_collection(&defra_core::RequestContext::ambient(), sdl)
+            .await
+            .unwrap();
+        let collection = db.require_collection("Reading").unwrap();
+        let id = AutoCommitMutator::new(db.clone())
+            .create(
+                "Reading",
+                Document::from_json_str(r#"{"count":1}"#, collection.schema_arc()).unwrap(),
+            )
+            .await
+            .unwrap()
+            .doc_id;
+        let txn = db.new_txn(false).await.unwrap();
+        let short_id = collection
+            .resolve_doc_short_id(&txn.systemstore().unwrap(), &id)
+            .await
+            .unwrap()
+            .unwrap();
+        let datastore = txn.datastore().unwrap();
+        // Old whole documents stored these numbers as CBOR integers, not floats.
+        let mut bytes = Vec::new();
+        ciborium::into_writer(
+            &serde_json::json!({
+                "x": [null, 3], "y": [null, 3], "ids": [null, 9007199254740993_i64], "count": 1
+            }),
+            &mut bytes,
+        )
+        .unwrap();
+        datastore
+            .set(&collection.doc_key(short_id), &bytes)
+            .await
+            .unwrap();
+        let mut doc = Document::from_cbor(&bytes, collection.schema_arc()).unwrap();
+        doc.set_id(id.clone());
+        let check = |doc: &Document| {
+            assert_eq!(
+                doc.get("x"),
+                Some(&NormalValue::NillableFloat32ElementArray(vec![
+                    None,
+                    Some(3.0)
+                ]))
+            );
+            assert_eq!(
+                doc.get("y"),
+                Some(&NormalValue::NillableFloat64ElementArray(vec![
+                    None,
+                    Some(3.0)
+                ]))
+            );
+            assert_eq!(
+                doc.get("ids"),
+                Some(&NormalValue::NillableIntElementArray(vec![
+                    None,
+                    Some(9_007_199_254_740_993)
+                ]))
+            );
+        };
+        check(&doc);
+        doc.set("count", NormalValue::Int(2)).unwrap();
+        collection
+            .update_with_datastore(&datastore, &doc, short_id)
+            .await
+            .unwrap();
+        let saved = collection
+            .get_with_datastore(&datastore, short_id, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.get("count"), Some(&NormalValue::Int(2)));
+        check(&saved);
+    })
+    .unwrap();
+}
+
+#[test]
 fn whole_document_put_preserves_only_untouched_legacy_registers() {
     workers::block_on(async {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());

@@ -439,7 +439,8 @@ pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalVal
 }
 
 /// Re-type a value read back from document storage against its declared field
-/// kind: [`retype_float32`] for every kind, plus the DateTime arrays.
+/// kind, including integer spellings of nullable float lists in old CBOR
+/// documents, [`retype_float32`] and the DateTime arrays.
 ///
 /// The storage encoder writes times as untagged text, so a `[DateTime]` field's
 /// `TimeArray` or `NillableTimeElementArray` round-trips through storage as
@@ -455,6 +456,27 @@ pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalVal
 pub fn retype_stored_value(value: NormalValue, kind: &schema::FieldKind) -> NormalValue {
     use schema::{FieldKind, ScalarArrayKind};
     use serde_json::Value;
+
+    // The untyped decoder preserves integers. Only a declared float list
+    // should project them, through f64 just as the register reader does.
+    if let NormalValue::NillableIntElementArray(items) = value {
+        return match kind {
+            FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array) => {
+                NormalValue::NillableFloat32ElementArray(
+                    items
+                        .into_iter()
+                        .map(|v| v.map(|n| n as f64 as f32))
+                        .collect(),
+                )
+            }
+            FieldKind::ScalarArray(ScalarArrayKind::NillableFloat64Array) => {
+                NormalValue::NillableFloat64ElementArray(
+                    items.into_iter().map(|v| v.map(|n| n as f64)).collect(),
+                )
+            }
+            _ => NormalValue::NillableIntElementArray(items),
+        };
+    }
 
     let nullable_elements = match kind {
         FieldKind::ScalarArray(ScalarArrayKind::DateTimeArray) => false,
