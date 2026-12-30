@@ -31,6 +31,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/database/db/tests/view/staged_drop.rs a_version_naming_every_output_is_dropped, a_drop_goes_page_by_page_and_a_push_stops_it, a_drop_decided_before_a_push_leaves_it, a_page_keeps_the_blocks_of_a_served_version, a_page_conflicts_with_a_block_put_since, a_version_dropped_since_it_was_seen_whole_is_not_admitted, a_large_admitted_version_leaves_no_item_keys, a_view_created_again_keeps_the_blocks",
     },
     Property {
+        // The marker keeps one word for who brought a version in, where
+        // ViewPull keeps a set of owners.
+        family: "View push",
+        name: "INV_OwedKept / PROP_BroadcastEnds: a version pushed directly is not given up while its sender is away, also when it is broadcast as well, and one only broadcast is dropped once no connected peer has it",
+        axis: Tla,
+        anchor: "crates/database/views/src/sync/staging.rs stage_version, StagedMarker; crates/surfaces/p2p-adapter/src/view_push/intake.rs PushIntake::peers, PushIntake::round, PushIntake::fetch_step",
+        model_ref: "MC_ViewStagedOwner_{Green,Red_Downgraded,Red_AbsentIgnored,Red_BroadcastWaits}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/view/staged_drop.rs a_broadcast_does_not_undo_a_direct_push",
+    },
+    Property {
         // Refusals are final, transient failures keep the per-group marker,
         // and a replay sends every head of both generations.
         family: "View push",

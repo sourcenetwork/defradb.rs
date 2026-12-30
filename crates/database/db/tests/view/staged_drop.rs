@@ -118,6 +118,7 @@ fn marker(view: &CollectionVersion, header: Vec<u8>) -> StagedMarker {
     StagedMarker {
         collection: view.collection_id.clone(),
         peer: "pusher".into(),
+        direct: true,
         header,
     }
 }
@@ -376,6 +377,32 @@ fn a_view_created_again_keeps_the_blocks() {
         let staged = version.staged(&peer).await.unwrap();
         assert!(peer.drop_view_staged(staged, false).await.unwrap());
         assert_eq!(version.stored(&peer).await, (vec![], vec![0, 1, 2]));
+    })
+    .unwrap();
+}
+
+/// A direct push was answered as taken, so a broadcast of the same version
+/// leaves it owed to its pusher; a direct push takes a broadcast version over.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.admission.staged_reclaim")]
+fn a_broadcast_does_not_undo_a_direct_push() {
+    workers::block_on(async {
+        let (peer, view) = view_only_peer().await;
+        let mut version = Version::new(&view, 10, 1).await;
+        let pushed = version.marker.clone();
+        let broadcast = StagedMarker {
+            peer: "broadcaster".into(),
+            direct: false,
+            ..pushed.clone()
+        };
+        version.marker = broadcast.clone();
+        version.stage(&peer, Vec::new()).await;
+        assert_eq!(version.staged(&peer).await.unwrap().marker, broadcast);
+        for marker in [pushed.clone(), broadcast] {
+            version.marker = marker;
+            version.stage(&peer, Vec::new()).await;
+            assert_eq!(version.staged(&peer).await.unwrap().marker, pushed);
+        }
     })
     .unwrap();
 }
