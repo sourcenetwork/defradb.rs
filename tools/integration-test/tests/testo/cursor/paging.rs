@@ -172,6 +172,69 @@ fn pages_through_duplicate_index_keys() {
 
 #[test]
 #[mantra_macros::req_test("defra.cursor.paging")]
+fn a_saved_cursor_resumes_tied_rows_after_restart() {
+    use integration_test::actions::{NewNode, Request, Restart};
+    use integration_test::m;
+    use integration_test::scenario::{captures, Common, Text};
+
+    // Restart leaves an in-memory node alone. Give this node its own store.
+    let mut actions = vec![NewNode {
+        database_dir: Some(String::new()),
+        ..Default::default()
+    }
+    .into()];
+    let names = ["alice", "bob", "carol", "dave"];
+    actions.extend(users(USERS, &names.map(|name| (name, 30))));
+    let row = json!({
+        "_docID": m::all(json!([m::doc_id(), m::unique("ids")])),
+        "name": m::all(json!([m::any_of(json!(names)), m::unique("names")])),
+    });
+    // Record the actual tie order, not an assumption about insertion order.
+    actions.push(
+        Request {
+            common: Common {
+                capture: captures([
+                    ("one", "/data/_cursor/User/0"),
+                    ("two", "/data/_cursor/User/1"),
+                    ("three", "/data/_cursor/User/2"),
+                    ("four", "/data/_cursor/User/3"),
+                ]),
+                ..Default::default()
+            },
+            ..super::page(
+                "first: 4, order: {age: ASC}",
+                None,
+                "_docID name",
+                super::rows(json!([row, row, row, row]), false, false),
+            )
+        }
+        .into(),
+    );
+    let args = "first: 2, order: {age: ASC}";
+    actions.push(capture_end(
+        super::page(
+            args,
+            None,
+            "_docID name",
+            super::rows(json!([m::r("one"), m::r("two")]), true, false),
+        ),
+        "saved",
+    ));
+    actions.push(Restart::default().into());
+    actions.push(
+        super::page(
+            args,
+            Some(Text::reference("saved")),
+            "_docID name",
+            super::rows(json!([m::r("three"), m::r("four")]), false, true),
+        )
+        .into(),
+    );
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cursor.paging")]
 fn first_after_follows_doc_id_desc() {
     let mut actions = named_only();
     actions.extend([
