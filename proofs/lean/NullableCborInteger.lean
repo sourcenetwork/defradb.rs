@@ -52,10 +52,34 @@ def register (legacy client : List Item → List Nat) (items : List Item) := -- 
   | .absent :: _ => legacy items                     -- no first reading to identify the type
   | _ => client items                                 -- other lists keep the shared encoding
 
--- A block or a whole-document seed must keep the legacy vote on a null-first list.
-theorem sameVote (old new : List Item → List Nat) (rest incumbent : List Item)
-    (other : List Nat) (h : old (.absent :: rest) = old incumbent) : -- the same old vote in two spellings
-    (other < register old new (.absent :: rest)) ↔ (other < old incumbent) := by
-  rw [show register old new (.absent :: rest) = old incumbent from h] -- compare equal bytes on both peers
+-- A seed starts with decoded field values, not the original block bytes.
+inductive Source where
+  | wholeLww                                          -- a pre-part-ID LWW document
+  | part                                              -- a typed field with its own encoding
+  | other                                             -- no LWW vote to restore
+
+def reseed (source : Source) (legacy client : List Item → List Nat)
+    (values : List (Option Int)) : List Nat :=
+  let items := values.map encode                       -- reconstruct the local list
+  match source, values with
+  | .wholeLww, none :: _ => legacy items               -- preserve the older JSON vote
+  | _, _ => client items                               -- no change for a typed part
+
+-- With or without a held register, the reconstructed vote must compare
+-- exactly as a directly replayed block would against any incoming bytes.
+theorem sameVote (old new : List Item → List Nat) (items : List Item)
+    (other : List Nat) :
+    (other < reseed .wholeLww old new (items.map decode)) ↔
+      (other < register old new items) := by
+  cases items with                                    -- the first reading decides the spelling
+  | nil => exact Iff.rfl                              -- no leading hole
+  | cons first rest =>
+    cases first <;> simp only [List.map_cons, decode, reseed, encode, register, exact]
+
+-- The same null-first list from a typed part must retain its own bytes.
+theorem partVote (old new : List Item → List Nat) (items : List Item) :
+    reseed .part old new (items.map decode) = new items := by
+  change new ((items.map decode).map encode) = new items
+  rw [exact]                                          -- the client round trip is lossless
 
 end NullableCborInteger

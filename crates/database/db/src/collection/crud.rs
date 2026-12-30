@@ -326,14 +326,10 @@ impl Collection {
                     doc.set_collection_version_id(version);
                 }
 
-                // Check deletion status if requested
-                let is_deleted = if check_deleted {
-                    self.is_deleted(datastore, doc_short_id).await?
-                } else {
-                    false
-                };
-
-                Ok(Some((doc, is_deleted)))
+                Ok(Some((
+                    doc,
+                    !crdt::stored::StoredDocument::is_field_format(&bytes),
+                )))
             }
             None => Ok(None),
         }

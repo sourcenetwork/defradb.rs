@@ -272,9 +272,10 @@ Field instantiations:
 - `GroupedSumJsonBoundary.observed_float_stays_float`, `GroupedSumJsonBoundary.sagax_whole_ignores_observed_float`, `GroupedSumJsonBoundary.observed_positive_zero_tokens`, `GroupedSumJsonBoundary.rounded_int_max_stays_signed`: *(no axioms)*
 - `GroupedSumJsonBoundary.inclusive_upper_bound_loses_value`, `GroupedSumJsonBoundary.omitting_lower_bound_loses_value`, `GroupedSumJsonBoundary.ignoring_observed_float_loses_volcano_spelling`, `GroupedSumJsonBoundary.ignoring_source_kind_loses_signed_max`: *(no axioms)*
 
-Nullable CBOR integers (`NullableCborInteger`): `exact` and `declared` depend only on `propext`. `sameVote` uses no axioms.
+Nullable CBOR integers (`NullableCborInteger`): `exact`, `declared`, `sameVote` and `partVote` depend only on `propext`.
 The first preserves each absent or integer reading, in order, across the codec round trip.
 The second checks that a field's conversion still applies to each present reading and skips nulls.
+`sameVote` compares a seed rebuilt from the decoded whole document with a replayed register. `partVote` keeps the typed part's encoding, even when the first reading is absent.
 
 `nonidem_has_dup_witness` is the generic core's only classical lemma (it pulls in
 `Classical.choice` via `Classical.byContradiction`), and it is the trivial

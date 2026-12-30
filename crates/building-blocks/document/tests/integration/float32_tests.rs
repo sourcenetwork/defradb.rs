@@ -121,9 +121,53 @@ fn retype_leaves_other_kinds_and_values_alone() {
         retype_float32(NormalValue::Int(3), &float32),
         NormalValue::Int(3)
     );
-    let nillable = FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array);
-    let mixed = NormalValue::JsonArray(vec![json!(null), json!("x")]);
-    assert_eq!(retype_float32(mixed.clone(), &nillable), mixed);
+    for kind in [
+        ScalarArrayKind::NillableFloat32Array,
+        ScalarArrayKind::NillableFloat64Array,
+    ] {
+        let nillable = FieldKind::ScalarArray(kind);
+        for values in [vec![], vec![json!(null), json!("x")]] {
+            let original = NormalValue::JsonArray(values);
+            assert_eq!(retype_float32(original.clone(), &nillable), original);
+        }
+    }
+}
+
+#[test]
+fn setting_a_null_first_cbor_integer_list_uses_the_declared_float_width() {
+    use document::encoding::cbor_to_normal_value;
+
+    let array = ciborium::Value::Array(vec![ciborium::Value::Null, 3.into()]);
+    let value = cbor_to_normal_value(array).unwrap();
+    assert_eq!(
+        value,
+        NormalValue::NillableIntElementArray(vec![None, Some(3)])
+    );
+    for (kind, expected) in [
+        (
+            ScalarArrayKind::NillableFloat32Array,
+            NormalValue::NillableFloat32ElementArray(vec![None, Some(3.0)]),
+        ),
+        (
+            ScalarArrayKind::NillableFloat64Array,
+            NormalValue::NillableFloat64ElementArray(vec![None, Some(3.0)]),
+        ),
+        (ScalarArrayKind::NillableIntArray, value.clone()),
+    ] {
+        let schema = CollectionBuilder::new("Test", "bafytest")
+            .field(FieldDescription::new(
+                "1",
+                "values",
+                FieldKind::ScalarArray(kind),
+                CType::LwwRegister,
+            ))
+            .build();
+        let mut doc = Document::new(schema.clone());
+        doc.set("values", value.clone()).unwrap();
+        assert_eq!(doc.get("values"), Some(&expected));
+        let read = Document::from_cbor(&doc.to_cbor().unwrap(), schema).unwrap();
+        assert_eq!(read.get("values"), Some(&expected));
+    }
 }
 
 #[test]
