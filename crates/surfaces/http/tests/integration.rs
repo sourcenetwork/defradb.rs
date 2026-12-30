@@ -6,6 +6,8 @@ mod allowed_origin_audience;
 mod chunk_event_access;
 #[path = "integration/collection_selectors.rs"]
 mod collection_selectors;
+#[path = "integration/collection_version_delete.rs"]
+mod collection_version_delete;
 #[path = "integration/commit_bound.rs"]
 mod commit_bound;
 #[path = "integration/concurrency_limit.rs"]
