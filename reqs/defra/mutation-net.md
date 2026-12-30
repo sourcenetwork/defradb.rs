@@ -640,6 +640,13 @@ For a new root received over a two-stream push, the receiver checks whether the 
 
 The public scenario covers delivery within the same registered scope after a schema patch. `two_stream_registration_applies_only_to_the_registered_collection` checks the receiving node's registration on a new push. The supplemental merge predicate test `a_grant_does_not_cross_collections` checks matching, different, and absent scopes directly. The P2P tests for blank reply and collection-ID recovery check metadata propagation, not the access decision.
 
+# `defra.net.replicator.schedule_horizon`: A shorter final retry interval does not invalidate an earlier deadline
+
+- **Parents:** ["go.net.replicator.push"]
+- **Scenarios:** ["stores::retry_info::tests::a_valid_earlier_retry_survives_a_short_final_rung"]
+- **Scope:** "Native test in crates/engine/storage/src/stores/retry_info.rs: Testo cannot supply a fixed wall-clock time to a decoded retry marker."
+
+For intervals `[120, 5]` seconds, a persisted first retry at up to 120 seconds is valid. A deadline 121 seconds away is brought forward unless a receiver not-before time requires a later attempt. Attempts beyond the ladder repeat five seconds, not its longest interval.
 # `defra.net.replicator.list_shape`: Replicator list response shape
 
 - **Parents:** ["defra.net"]

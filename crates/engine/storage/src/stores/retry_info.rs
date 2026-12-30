@@ -13,26 +13,35 @@ use web_time::{SystemTime, UNIX_EPOCH};
 /// `replicator.retryintervals`.
 pub const RETRY_INTERVALS_SECS: &[u64] = &[30, 60, 120, 240, 480, 960, 1920];
 
-/// Non-empty retry intervals in seconds. The final interval is the retry cap.
+/// Non-empty retry intervals in seconds. Attempts past the last rung repeat it.
 #[derive(Debug, Clone)]
-pub struct RetrySchedule(Cow<'static, [u64]>);
+pub struct RetrySchedule {
+    intervals: Cow<'static, [u64]>,
+    longest: u64,
+}
 
 impl RetrySchedule {
     pub fn new(intervals: Vec<u64>) -> crate::Result<Self> {
         if intervals.is_empty() || intervals.contains(&0) {
             return Err(crate::Error::InvalidRetryIntervals);
         }
-        Ok(Self(Cow::Owned(intervals)))
+        Ok(Self::from_valid(Cow::Owned(intervals)))
+    }
+
+    fn from_valid(intervals: Cow<'static, [u64]>) -> Self {
+        // Preserve the configured order and avoid rescanning it on every marker read.
+        let longest = *intervals.iter().max().expect("non-empty retry schedule");
+        Self { intervals, longest }
     }
 
     fn cap(&self, attempt: u32) -> u64 {
-        self.0[(attempt as usize).min(self.0.len() - 1)]
+        self.intervals[(attempt as usize).min(self.intervals.len() - 1)]
     }
 }
 
 impl Default for RetrySchedule {
     fn default() -> Self {
-        Self(Cow::Borrowed(RETRY_INTERVALS_SECS))
+        Self::from_valid(Cow::Borrowed(RETRY_INTERVALS_SECS))
     }
 }
 
@@ -238,12 +247,16 @@ impl RetryInfo {
     /// No rung of `schedule` waits longer than its longest one, so a deadline
     /// further ahead was written before the wall clock stepped back, or under
     /// a longer ladder, and is due now. Receiver backpressure still holds.
-    pub fn bounded_by(mut self, schedule: &RetrySchedule) -> Self {
+    pub fn bounded_by(self, schedule: &RetrySchedule) -> Self {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let bound = now.saturating_add(schedule.cap(u32::MAX));
+        self.bounded_at(schedule, now)
+    }
+
+    fn bounded_at(mut self, schedule: &RetrySchedule, now: u64) -> Self {
+        let bound = now.saturating_add(schedule.longest);
         if self.next_retry_unix > bound.max(self.not_before_unix) {
             self.next_retry_unix = now.max(self.not_before_unix);
         }
@@ -377,6 +390,32 @@ mod tests {
         info.bump();
         assert_eq!(info.num_retries, 1);
         assert!(!info.is_due());
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.net.replicator.schedule_horizon")]
+    fn a_valid_earlier_retry_survives_a_short_final_rung() {
+        let now = 1_000;
+        for (intervals, last) in [(vec![120, 5], 5), (vec![5, 120], 120)] {
+            let schedule = RetrySchedule::new(intervals).unwrap();
+            let reload = |delay, hint| {
+                let mut info = RetryInfo::new_initial();
+                info.num_retries = 1;
+                info.next_retry_unix = now + delay;
+                info.not_before_unix = hint;
+                let bytes = info.to_bytes().unwrap();
+                RetryInfo::from_bytes(&bytes)
+                    .unwrap()
+                    .bounded_at(&schedule, now)
+                    .next_retry_unix
+            };
+            for delay in [60, 93, 120] {
+                assert_eq!(reload(delay, 0), now + delay);
+            }
+            assert_eq!(reload(121, 0), now);
+            assert_eq!(reload(170, now + 150), now + 150);
+            assert_eq!(schedule.cap(u32::MAX), last);
+        }
     }
 
     #[test]
