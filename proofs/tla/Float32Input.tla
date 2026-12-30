@@ -1,7 +1,8 @@
 ---- MODULE Float32Input ----
 \* A client adds a row or updates a previous one. A number that overflows
 \* Float32 must not publish any part of the new row, even in a nullable list.
-\* Rust: crates/engine/query/src/plan/mutation/create_conversions.rs checked_float32, json_array_to_normal_value_with_kind
+\* Rust: crates/engine/query/src/plan/mutation/create_conversions.rs
+\* `checked_float32`, `json_array_to_normal_value_with_kind`
 \* Select one incorrect guard in each red run.
 CONSTANT Fault
 \* Track the field shape, conversion outcome, earlier row and current stored row.

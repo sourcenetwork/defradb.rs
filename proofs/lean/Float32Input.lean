@@ -1,6 +1,11 @@
--- Each number must still be finite after conversion. A real null in a nullable
--- list is allowed; it is not how a conversion failure is represented.
--- Rust: crates/engine/query/src/plan/mutation/create_conversions.rs checked_float32, json_array_to_normal_value_with_kind
+/-!
+Every number must still be finite after conversion. A real null in a nullable
+list is allowed; it is not how a conversion failure is represented. The proof
+takes the conversion result as given and checks the entire list.
+
+Rust: crates/engine/query/src/plan/mutation/create_conversions.rs
+`checked_float32`, `json_array_to_normal_value_with_kind`
+-/
 namespace Float32Input
 
 -- Each item describes the result of a cast, not its machine implementation.
