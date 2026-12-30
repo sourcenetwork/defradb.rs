@@ -254,6 +254,8 @@ impl CollectionVersion {
     /// # Errors
     /// Returns an error if field ID generation produces duplicates or if a
     /// one-to-one relation has a non-unique index defined.
+    /// The caller keeps every collection on error. Earlier edits and calls to
+    /// the ID generators are not rolled back.
     pub fn finalize_relations(
         collections: &mut BTreeMap<String, CollectionVersion>,
         mut next_field_id: impl AddRelationIdFieldsCallback,
@@ -262,9 +264,7 @@ impl CollectionVersion {
         let collection_names: Vec<String> = collections.keys().cloned().collect();
 
         for name in collection_names {
-            let mut collection = collections
-                .remove(&name)
-                .ok_or_else(|| SchemaError::CollectionNotFound(name.clone()))?;
+            let collection = &collections[&name];
 
             // Find fields that need _id and/or auto-primary, and track one-to-one relations
             let mut updates = Vec::new();
@@ -294,9 +294,8 @@ impl CollectionVersion {
                         ))
                     })?;
 
-                    // Handle self-referential relations: current collection was removed from map
                     let other_col_opt = if other_col_id == collection.name {
-                        Some(&collection)
+                        Some(collection)
                     } else {
                         collections.get(other_col_id)
                     };
@@ -323,6 +322,10 @@ impl CollectionVersion {
                 }
             }
 
+            let collection = collections
+                .get_mut(&name)
+                .ok_or(SchemaError::CollectionNotFound(name))?;
+
             // Apply primary updates
             for (idx, is_primary) in updates {
                 collection.fields[idx].is_primary = is_primary;
@@ -343,8 +346,6 @@ impl CollectionVersion {
 
             // Add missing _id fields
             collection.add_relation_id_fields(&mut next_field_id)?;
-
-            collections.insert(name, collection);
         }
 
         Ok(())
@@ -353,7 +354,7 @@ impl CollectionVersion {
     /// Finalize relation fields using a HashMap (convenience wrapper)
     ///
     /// Converts the HashMap to a BTreeMap for deterministic processing,
-    /// then converts back. Use `finalize_relations` directly with BTreeMap
+    /// then converts back even on error. Use `finalize_relations` directly with BTreeMap
     /// for better performance with large schemas.
     pub fn finalize_relations_hashmap(
         collections: &mut RapidHashMap<String, CollectionVersion>,
@@ -361,9 +362,9 @@ impl CollectionVersion {
         next_index_id: impl EnsureOneToOneUniqueIndexCallback,
     ) -> Result<()> {
         let mut btree: BTreeMap<String, CollectionVersion> = collections.drain().collect();
-        Self::finalize_relations(&mut btree, next_field_id, next_index_id)?;
+        let result = Self::finalize_relations(&mut btree, next_field_id, next_index_id);
         collections.extend(btree);
-        Ok(())
+        result
     }
 }
 

@@ -657,6 +657,14 @@ An off-version merge across a lens commits before rebuilding the active collecti
 
 Even when the active version has only a full-text index, the merge owes a rebuild. After settlement, BM25 finds terms introduced by the lens and no longer finds terms it replaced. An encrypted index alone does not require this rebuild.
 
+# `defra.collection_version.define.relation_retry`: A relation error leaves the collection map available for retry
+
+- **Parents:** ["go.collection_version.define"]
+- **Scenarios:** ["relation_id_fields_tests::test_finalize_relations_retains_collections_for_retry", "relation_id_fields_tests::test_finalize_relations_hashmap_retains_collections_for_retry"]
+- **Scope:** "Schema integration tests, not Testo: only a native caller owns the mutable definition map and supplies the field and index ID callbacks"
+
+A duplicate generated field ID, a missing relation name or a non-unique one-to-one index returns its original error without removing any collection from the caller’s ordered or hash map. The caller can correct the input and retry on that map. Completed field and index changes may remain, and the caller’s ID generator is not rewound. A successful retry produces a single ID field for the relation.
+
 # `defra.collection_version.define.if_missing`: Adding collections only when they are missing
 
 - **Parents:** ["go.collection_version.define"]

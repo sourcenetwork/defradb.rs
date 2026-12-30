@@ -6,7 +6,9 @@
 //! - Preserves existing `_id` fields
 //! - Inherits relation_name and is_primary from relation fields
 
-use schema::{CType, CollectionVersion, FieldDescription, FieldKind};
+use schema::{
+    CType, CollectionVersion, FieldDescription, FieldKind, IndexDescription, SchemaError,
+};
 use std::collections::BTreeMap;
 
 // ============================================================================
@@ -196,8 +198,7 @@ fn test_has_relation_id_field() {
 // Finalize Relations Tests
 // ============================================================================
 
-#[test]
-fn test_finalize_relations_adds_id_fields() {
+fn user_posts_collections() -> BTreeMap<String, CollectionVersion> {
     let users_fields = vec![
         FieldDescription::new(
             "1",
@@ -247,7 +248,12 @@ fn test_finalize_relations_adds_id_fields() {
         "posts".to_string(),
         CollectionVersion::new("posts", "v1", "coll-posts", posts_fields),
     );
+    collections
+}
 
+#[test]
+fn test_finalize_relations_adds_id_fields() {
+    let mut collections = user_posts_collections();
     let mut counter = 100;
     let mut index_counter = 10000u32;
     CollectionVersion::finalize_relations(
@@ -283,6 +289,102 @@ fn test_finalize_relations_adds_id_fields() {
         }),
         "one-to-many relation FK indexes require an explicit @index"
     );
+}
+
+#[derive(Debug, PartialEq)]
+enum RelationFailure {
+    DuplicateId,
+    MissingName,
+    NonUniqueIndex,
+}
+
+macro_rules! check_relation_retry {
+    ($finalize:ident) => {
+        use RelationFailure::*;
+
+        for failure in [DuplicateId, MissingName, NonUniqueIndex] {
+            let mut collections = user_posts_collections();
+            let posts = collections.get_mut("posts").unwrap();
+            let author = posts
+                .fields
+                .iter_mut()
+                .find(|f| f.name == "author")
+                .unwrap();
+            if failure == MissingName {
+                author.relation_name = None;
+            } else if failure == NonUniqueIndex {
+                author.is_primary = true;
+                posts
+                    .indexes
+                    .push(IndexDescription::new("by_author").with_field("author", false));
+                let users = collections.get_mut("users").unwrap();
+                let reverse = users.fields.iter_mut().find(|f| f.name == "posts").unwrap();
+                reverse.kind = FieldKind::relation("posts", false);
+            }
+
+            let mut collections = collections.into_iter().collect();
+            let initial_id = if failure == DuplicateId { "1" } else { "50" };
+            let error = CollectionVersion::$finalize(&mut collections, || initial_id.into(), || 10)
+                .unwrap_err();
+
+            assert_eq!(collections.len(), 2);
+            for (key, id) in [("posts", "coll-posts"), ("users", "coll-users")] {
+                assert_eq!(collections[key].name, key);
+                assert_eq!(collections[key].collection_id, id);
+                assert_eq!(collections[key].version_id, "v1");
+            }
+
+            let posts = collections.get_mut("posts").unwrap();
+            match (&failure, error) {
+                (DuplicateId, SchemaError::DuplicateFieldId(id)) => assert_eq!(id, "1"),
+                (MissingName, SchemaError::MissingRequiredField(_)) => {
+                    let author = posts
+                        .fields
+                        .iter_mut()
+                        .find(|f| f.name == "author")
+                        .unwrap();
+                    author.relation_name = Some("user_posts".into());
+                }
+                (NonUniqueIndex, SchemaError::OneToOneRequiresUniqueIndex { .. }) => {
+                    posts.indexes.clear();
+                }
+                (case, error) => panic!("{case:?}: unexpected error: {error}"),
+            }
+
+            let mut ids = 100..;
+            CollectionVersion::$finalize(
+                &mut collections,
+                || ids.next().unwrap().to_string(),
+                || 11,
+            )
+            .unwrap();
+            let posts = &collections["posts"];
+            let mut ids = posts.fields.iter().filter(|f| f.name == "_authorID");
+            let id = ids.next().unwrap();
+            assert!(ids.next().is_none());
+            assert_eq!(id.kind, FieldKind::doc_id());
+            for field in [posts.field_by_name("author").unwrap(), id] {
+                assert!(field.is_primary);
+                assert_eq!(field.relation_name.as_deref(), Some("user_posts"));
+            }
+            if failure == NonUniqueIndex {
+                assert!(posts.indexes.iter().any(|index| index.unique
+                    && index.fields.first().is_some_and(|f| f.name == "_authorID")));
+            }
+        }
+    };
+}
+
+#[mantra_macros::req_test("defra.collection_version.define.relation_retry")]
+#[test]
+fn test_finalize_relations_retains_collections_for_retry() {
+    check_relation_retry!(finalize_relations);
+}
+
+#[mantra_macros::req_test("defra.collection_version.define.relation_retry")]
+#[test]
+fn test_finalize_relations_hashmap_retains_collections_for_retry() {
+    check_relation_retry!(finalize_relations_hashmap);
 }
 
 #[test]

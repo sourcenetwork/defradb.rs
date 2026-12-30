@@ -69,6 +69,8 @@
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_embedding_switch.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/dispatch_retry.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/batch_retry.rs" },
+            // Only a native caller can retry a relation on the same map.
+            { path: "crates/foundation/schema/tests/integration/", source: "content", pattern: "*/relation_id_fields_tests.rs" },
             // The governed-root policy clauses: testo cannot install the merge
             // validator or drive the local and peer policy-CID patch paths.
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/governance/rooted.rs" },
