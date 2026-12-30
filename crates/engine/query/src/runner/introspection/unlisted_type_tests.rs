@@ -93,6 +93,11 @@ fn a_field_of_a_listed_type_is_kept() {
         assert!(names(&shape["view"]["fields"]).contains(&"books"));
         assert!(names(&shape["filter"]["inputFields"]).contains(&"books"));
         assert!(arguments(&shape, "COUNT").contains(&"books"));
+
+        collections[0] = node(FieldKind::named("BookView", true)).swap_remove(0);
+        let shape = execute_introspection(&collections, SHAPE).await.unwrap();
+        assert!(names(&shape["view"]["fields"]).contains(&"books"));
+        assert!(names(&shape["filter"]["inputFields"]).contains(&"books"));
     })
     .unwrap()
 }
