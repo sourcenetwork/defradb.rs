@@ -71,6 +71,96 @@ async fn info(peerstore: &Peerstore) -> RetryInfo {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.net.replicator.retry_decode")]
+fn malformed_schedules_are_not_missing_or_waiting() {
+    workers::block_on(async {
+        use storage::corekv::Key;
+        use storage::keys::peerstore::ReplicatorRetryIDKey;
+        let peerstore = Peerstore::new(Arc::new(RegolithStore::in_memory().unwrap()));
+        peerstore
+            .create_replicator("peer", b"replicator")
+            .await
+            .unwrap();
+        let invalid = [0xff];
+        let cause = RetryInfo::from_bytes(&invalid).unwrap_err();
+        assert_eq!(
+            peerstore
+                .record_push_failure("peer", "doc", "collection", &invalid)
+                .await
+                .unwrap_err(),
+            cause
+        );
+        assert!(peerstore.get_retry_info("peer").await.unwrap().is_none());
+        assert!(peerstore
+            .get_retry_documents("peer")
+            .await
+            .unwrap()
+            .is_empty());
+
+        let initial = RetryInfo::new_initial().to_bytes().unwrap();
+        let generation = peerstore
+            .record_push_failure_with_generation("peer", "doc", "collection", &initial)
+            .await
+            .unwrap()
+            .unwrap();
+        let admitted = || peerstore.admit_push_scope("peer", "doc", "collection", generation);
+        assert!(admitted().await.unwrap());
+        peerstore
+            .record_retry_after("peer", std::time::Duration::from_secs(3600))
+            .await
+            .unwrap();
+        assert!(!admitted().await.unwrap());
+        let page = peerstore.get_retry_page("peer", 1).await.unwrap();
+        assert_eq!(page[0].generation, generation);
+        assert!(!page[0].retry_info.is_backpressure_elapsed());
+
+        let key = ReplicatorRetryIDKey::new("peer").bytes();
+        let mut txn = peerstore.new_txn(false).await.unwrap();
+        txn.set(&key, &invalid).await.unwrap();
+        txn.commit().await.unwrap();
+        assert_eq!(
+            peerstore.get_retry_page("peer", 1).await.unwrap_err(),
+            cause
+        );
+        assert_eq!(
+            peerstore.get_retry_documents("peer").await.unwrap_err(),
+            cause
+        );
+        assert_eq!(admitted().await.unwrap_err(), cause);
+        assert_eq!(
+            peerstore.push_retry_marker_stats().await.unwrap_err(),
+            cause
+        );
+        let mut hinted = RetryInfo::new_initial();
+        hinted.defer_for_hint(std::time::Duration::from_secs(3600));
+        assert_eq!(
+            peerstore
+                .record_push_failure("peer", "later", "collection", &hinted.to_bytes().unwrap())
+                .await
+                .unwrap_err(),
+            cause
+        );
+        assert_eq!(
+            peerstore.get_retry_info("peer").await.unwrap().as_deref(),
+            Some(invalid.as_slice())
+        );
+
+        // Missing schedules still give existing markers the initial cursor,
+        // but cannot admit a live push without a durable peer clock.
+        let mut txn = peerstore.new_txn(false).await.unwrap();
+        txn.delete(&key).await.unwrap();
+        txn.commit().await.unwrap();
+        let markers = peerstore.get_retry_documents("peer").await.unwrap();
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].doc_id, "doc");
+        assert_eq!(markers[0].generation, generation);
+        assert_eq!(markers[0].retry_info.num_retries, 0);
+        assert!(markers[0].retry_info.dispatch_after.is_none());
+        assert!(!admitted().await.unwrap());
+    })
+    .unwrap();
+}
+#[test]
 fn no_hint_registration_preserves_supplied_rung_and_cursor() {
     workers::block_on(async {
         let peerstore = Peerstore::new(Arc::new(RegolithStore::in_memory().unwrap()));

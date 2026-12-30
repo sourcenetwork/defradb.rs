@@ -640,6 +640,14 @@ For a new root received over a two-stream push, the receiver checks whether the 
 
 The public scenario covers delivery within the same registered scope after a schema patch. `two_stream_registration_applies_only_to_the_registered_collection` checks the receiving node's registration on a new push. The supplemental merge predicate test `a_grant_does_not_cross_collections` checks matching, different, and absent scopes directly. The P2P tests for blank reply and collection-ID recovery check metadata propagation, not the access decision.
 
+# `defra.net.replicator.retry_decode`: Unreadable retry schedules are not new schedules
+
+- **Parents:** ["go.net.replicator.push"]
+- **Scenarios:** ["retry_schedule::malformed_schedules_are_not_missing_or_waiting"]
+- **Scope:** "Native storage test in crates/engine/storage/tests/integration/retry_schedule.rs: Testo cannot install malformed schedule bytes or read the typed storage cause."
+
+Registering a failure with unreadable retry state returns `failed to deserialize RetryInfo: <cause>` without writing a marker or a schedule. Present but unreadable schedules return the same typed error when merging a receiver hint or reading a page, statistics or live admission. A marker-only observation does not read or replace an existing clock. A missing schedule still starts a page at the first marker and cannot admit a live push. A valid future receiver deadline delays admission normally.
+
 # `defra.net.replicator.list_shape`: Replicator list response shape
 
 - **Parents:** ["defra.net"]

@@ -60,6 +60,17 @@ fn commits(peerstore: &Peerstore) -> u64 {
         .commits
 }
 
+// A page can only show which markers survived after the unreadable
+// schedule that forced the ack failure has been removed.
+async fn remove_bad_schedule(peerstore: &Peerstore) {
+    assert!(peerstore.get_retry_documents(PEER).await.is_err());
+    let mut txn = peerstore.store.new_txn(false).await.unwrap();
+    txn.delete(&ReplicatorRetryIDKey::new(PEER).bytes())
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+}
+
 async fn marker_docs(peerstore: &Peerstore) -> Vec<String> {
     let mut docs: Vec<String> = peerstore
         .get_retry_documents(PEER)
@@ -245,6 +256,7 @@ fn an_error_costs_only_its_own_record() {
             completed.is_err(),
             "doc-a's ack fails as its single call does"
         );
+        remove_bad_schedule(&peerstore).await;
         assert_eq!(marker_docs(&peerstore).await, ["doc-a", "doc-c"]);
     })
     .unwrap()
@@ -284,6 +296,7 @@ fn a_failed_run_does_not_rebind_a_registration_to_a_replacement_peer() {
         let [observed, completed] = <[_; 2]>::try_from(run.outcomes).unwrap();
         assert_eq!(observed.unwrap(), ScopeOutcome::Observed(None));
         assert!(completed.is_err());
+        remove_bad_schedule(&peerstore).await;
         assert!(marker_docs(&peerstore).await.is_empty());
     })
     .unwrap()
@@ -321,6 +334,7 @@ fn a_failed_run_preserves_a_newer_marker_for_the_same_scope() {
         assert!(run.shared_error.is_some());
         let [observed, completed] = <[_; 2]>::try_from(run.outcomes).unwrap();
         assert!(completed.is_err());
+        remove_bad_schedule(&peerstore).await;
         let markers = peerstore.get_retry_documents(PEER).await.unwrap();
         assert_eq!(markers.len(), 1);
         assert_eq!(markers[0].doc_id, "doc-a");

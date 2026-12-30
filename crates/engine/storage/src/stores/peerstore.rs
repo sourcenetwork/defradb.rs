@@ -609,8 +609,7 @@ impl RetryAttemptFn for RegisterScopeMarkerAttempt {
                 }
             }
             let id_key = ReplicatorRetryIDKey::new(&self.peer_id);
-            let requested = super::RetryInfo::from_bytes(&self.retry_info_bytes)
-                .unwrap_or_else(|_| super::RetryInfo::new_initial());
+            let requested = super::RetryInfo::from_bytes(&self.retry_info_bytes)?;
             let existing = txn.get(&id_key.bytes()).await?;
             if existing.is_none() || requested.not_before_unix > 0 {
                 let mut info = match existing {
@@ -1507,7 +1506,9 @@ impl Peerstore {
         let retry_info = self
             .get_retry_info(peer_id)
             .await?
-            .and_then(|bytes| super::RetryInfo::from_bytes(&bytes).ok())
+            .as_deref()
+            .map(super::RetryInfo::from_bytes)
+            .transpose()?
             .map(|info| info.bounded_by(&self.retry_schedule))
             .unwrap_or_else(super::RetryInfo::new_initial);
         let ranges = match &retry_info.dispatch_after {
@@ -1621,9 +1622,7 @@ impl Peerstore {
             .iterator(IterOptions::new().with_prefix(ReplicatorRetryIDKey::retry_prefix()))
             .await?;
         while let Some(pair) = schedules.next().await? {
-            let Ok(info) = super::RetryInfo::from_bytes(&pair.value) else {
-                continue;
-            };
+            let info = super::RetryInfo::from_bytes(&pair.value)?;
             stats.scheduled_peers += 1;
             stats.oldest_scheduled_retry_unix = Some(
                 stats
@@ -1945,9 +1944,7 @@ impl Peerstore {
         let Some(retry_info_bytes) = txn.get(&retry_info_key.bytes()).await? else {
             return Ok(false);
         };
-        let Ok(retry_info) = super::RetryInfo::from_bytes(&retry_info_bytes) else {
-            return Ok(false);
-        };
+        let retry_info = super::RetryInfo::from_bytes(&retry_info_bytes)?;
         if !retry_info.is_backpressure_elapsed() {
             return Ok(false);
         }
