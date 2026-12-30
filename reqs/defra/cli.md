@@ -195,6 +195,14 @@ Only `http` and `https` schemes are accepted, including when the input names a s
 
 The client signs and sends the same normalized URL. Before loading an identity, the `--identity` of `client p2p manage` included, it refuses non-loopback HTTP with `identity requires HTTPS outside loopback`. Anonymous HTTP remains available. Embedded credentials fail with `endpoint credentials are not allowed` without echoing them.
 
+# `defra.cli.client.write_selector`: Document writes take one target selector
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["client_tests::document_writes_reject_conflicting_selectors"]
+- **Scope:** "Native tests in crates/entry-points/cli/tests/integration/client_tests.rs: Testo cannot observe the argument parser rejecting a command before it can contact the node."
+
+For `client document update` and `client document delete`, supply either `--docID` or `--filter`. Supplying both, in either order, is a usage error naming both options. The client sends no request. With one option it uses that target, and without either it reports a missing selector.
+
 # `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
 
 - **Parents:** ["go.acp.dac.p2p.remote-dac"]

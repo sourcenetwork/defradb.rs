@@ -211,6 +211,11 @@ Retry ladder (`RetrySchedule.Ladder`):
 - `RetrySchedule.cap_follows_ladder`, `cap_repeats_last`: `[propext, Quot.sound]`
 - `RetrySchedule.default_accepted`: `[propext, Quot.sound]`
 
+Document write selectors (`CliWriteSelector`): The CLI rejects conflicting targets before a request can be sent.
+See `crates/entry-points/cli/src/commands/client/document.rs`.
+
+- `conflict`, `single`, `missing`: *(no axioms)*
+
 Retry clock after a delivery (`RetrySchedule.Delivery`):
 
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`
