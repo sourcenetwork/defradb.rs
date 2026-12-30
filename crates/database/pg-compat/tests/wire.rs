@@ -2102,7 +2102,11 @@ struct ExistingTables(AtomicUsize);
 
 #[async_trait]
 impl pg_compat::SchemaManager for ExistingTables {
-    async fn add_collection(&self, _sdl: &str) -> pg_compat::Result<()> {
+    async fn add_collection(
+        &self,
+        _context: &defra_core::RequestContext,
+        _sdl: &str,
+    ) -> pg_compat::Result<()> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Err(pg_compat::PgCompatError::Schema(
             "collection already exists".to_owned(),
@@ -2117,7 +2121,11 @@ struct WithdrawingTables(Arc<PatchGate>, Arc<Rebinding>);
 
 #[async_trait]
 impl pg_compat::SchemaManager for WithdrawingTables {
-    async fn add_collection(&self, _sdl: &str) -> pg_compat::Result<()> {
+    async fn add_collection(
+        &self,
+        _context: &defra_core::RequestContext,
+        _sdl: &str,
+    ) -> pg_compat::Result<()> {
         self.1.rebound.store(true, Ordering::SeqCst);
         self.0.withdrawn.store(true, Ordering::SeqCst);
         Ok(())
@@ -2483,6 +2491,80 @@ fn a_session_its_token_ends_publishes_nothing_it_staged() {
         );
 
         drop((client, reader));
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A schema manager whose `CREATE TABLE` succeeds once the clock passes
+/// `exp`, and leaves the node with the collections `Rebinding` holds after
+/// it: a login that ends while the table is made, and a table that is gone.
+struct TablesAfterExpiry {
+    edge: Edge,
+    exp: u64,
+    collections: Arc<Rebinding>,
+}
+
+#[async_trait]
+impl pg_compat::SchemaManager for TablesAfterExpiry {
+    async fn add_collection(
+        &self,
+        _context: &defra_core::RequestContext,
+        _sdl: &str,
+    ) -> pg_compat::Result<()> {
+        while unix_now() < self.exp {
+            self.edge.sleep(Duration::from_millis(100)).await;
+        }
+        self.collections.rebound.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A login that ends while a `CREATE TABLE` makes its table ends the session
+/// before the table's references are checked again: the session is refused as
+/// an expired login, not told that the table it made is gone.
+#[test]
+#[mantra_macros::req_test("defra.auth.pg_session")]
+fn a_login_that_ends_while_a_table_is_made_ends_the_session() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let (signer, did, now) = alice();
+        let exp = now + 2;
+        let collections = Arc::new(Rebinding {
+            before: users_schema(),
+            after: only_users(),
+            rebound: AtomicBool::new(false),
+        });
+        let manager = Arc::new(TablesAfterExpiry {
+            edge: edge.clone(),
+            exp,
+            collections: collections.clone(),
+        });
+        let (address, server) =
+            server_with_manager(&edge, &scope, executor, collections.clone(), Some(manager)).await;
+        let token = token_expiring_at(&signer, &address.to_string(), exp);
+
+        let (mut client, kinds, _) = login(address, &did, &token).await;
+        assert_eq!(kinds.first(), Some(&b'R'), "the login is accepted");
+        let (kinds, error) = statement(
+            &mut client,
+            "CREATE TABLE Posts (title TEXT, author TEXT REFERENCES Users(name) ON DELETE CASCADE)",
+        )
+        .await;
+        assert_eq!(kinds.first(), Some(&b'E'), "{kinds:?}");
+        let error = String::from_utf8_lossy(&error);
+        assert!(error.contains("FATAL"), "{error}");
+        assert!(error.contains("auth token has expired"), "{error}");
+        assert!(
+            collections.rebound.load(Ordering::SeqCst),
+            "the table was made, and is gone, by the time the login is checked"
+        );
+
+        drop(client);
         scope.close();
         assert!(scope.drain(LIMIT).await.is_complete());
         assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
@@ -3046,7 +3128,11 @@ struct RebindingTables(Arc<Rebinding>);
 
 #[async_trait]
 impl pg_compat::SchemaManager for RebindingTables {
-    async fn add_collection(&self, _sdl: &str) -> pg_compat::Result<()> {
+    async fn add_collection(
+        &self,
+        _context: &defra_core::RequestContext,
+        _sdl: &str,
+    ) -> pg_compat::Result<()> {
         self.0.rebound.store(true, Ordering::SeqCst);
         Ok(())
     }

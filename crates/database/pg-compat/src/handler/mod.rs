@@ -41,8 +41,16 @@ fn session_context(caller: Option<&Caller>) -> defra_core::RequestContext {
 /// Trait for creating DefraDB schemas from SQL DDL.
 #[async_trait::async_trait]
 pub trait SchemaManager: Send + Sync {
-    /// Add a schema from a GraphQL SDL string.
-    async fn add_collection(&self, sdl: &str) -> crate::Result<()>;
+    /// Add a schema from a GraphQL SDL string, as the identity acting in
+    /// `context`: the session that sent the statement. A node that refuses
+    /// the identity fails with [`PgCompatError::NotAuthorized`].
+    ///
+    /// [`PgCompatError::NotAuthorized`]: crate::PgCompatError::NotAuthorized
+    async fn add_collection(
+        &self,
+        context: &defra_core::RequestContext,
+        sdl: &str,
+    ) -> crate::Result<()>;
 }
 
 /// Handler for Postgres wire protocol queries.

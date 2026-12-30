@@ -6,14 +6,55 @@ use futures::sink::{Sink, SinkExt};
 use identity::auth::{Caller, Rejection};
 use identity::Did;
 use pgwire::api::auth::{
-    finish_authentication, protocol_negotiation, save_startup_parameters_to_metadata,
-    DefaultServerParameterProvider, StartupHandler,
+    finish_authentication, protocol_negotiation, DefaultServerParameterProvider, StartupHandler,
 };
 use pgwire::api::{ClientInfo, PgWireConnectionState, METADATA_USER};
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
 use pgwire::messages::startup::Authentication;
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
 use tracing::{debug, warn};
+
+/// The startup parameters a client may set: the standard ones of the
+/// Postgres protocol, which name the user and the database and tune how
+/// values are sent. The session's metadata also holds what the server keeps
+/// for the session (its identity, its transaction and what it staged), under
+/// keys no client may name, so nothing else a startup message carries is
+/// kept.
+const STARTUP_PARAMETERS: &[&str] = &[
+    "user",
+    "database",
+    "application_name",
+    "client_encoding",
+    "options",
+    "DateStyle",
+    "IntervalStyle",
+    "TimeZone",
+    "extra_float_digits",
+    "search_path",
+    "standard_conforming_strings",
+    "bytea_output",
+];
+
+/// Keep the standard startup parameters of `startup` in the session's
+/// metadata, and no others. Names are compared as Postgres compares its
+/// settings, ignoring case.
+fn save_startup_parameters<C>(client: &mut C, startup: &pgwire::messages::startup::Startup)
+where
+    C: ClientInfo,
+{
+    let allowed = |name: &str| {
+        STARTUP_PARAMETERS
+            .iter()
+            .any(|standard| standard.eq_ignore_ascii_case(name))
+    };
+    client.metadata_mut().extend(
+        startup
+            .parameters
+            .iter()
+            .filter(|(name, _)| allowed(name))
+            .map(|(name, value)| (name.clone(), value.clone())),
+    );
+}
 
 const IDENTITY_DID_KEY: &str = "identity_did";
 /// The `exp` of the token a session logged in with, in Unix seconds.
@@ -106,12 +147,7 @@ impl StartupHandler for DIDAuthHandler {
         match message {
             PgWireFrontendMessage::Startup(ref startup) => {
                 protocol_negotiation(client, startup).await?;
-                save_startup_parameters_to_metadata(client, startup);
-                // A startup parameter is the client's own text, and a session's
-                // open transaction and the DDL it staged are the server's:
-                // nothing the client sends here may stand for them.
-                client.metadata_mut().remove(super::TXN_ID_KEY);
-                super::DefraQueryHandler::drop_staged_ddl(client);
+                save_startup_parameters(client, startup);
 
                 let user = client.metadata().get(METADATA_USER).cloned();
                 if Self::is_anonymous(user.as_deref()) {
@@ -188,7 +224,7 @@ mod tests {
     use identity::Identity as _;
 
     use super::super::test_client::Client;
-    use super::DIDAuthHandler;
+    use super::{session_caller, DIDAuthHandler, IDENTITY_DID_KEY, IDENTITY_EXPIRES_KEY};
 
     #[test]
     #[mantra_macros::req_test("defra.acp.bls_identity.other_verifiers")]
@@ -234,7 +270,9 @@ mod tests {
     fn a_startup_parameter_cannot_stage_ddl() {
         let edge = edge::testing::edge();
         edge.block_on(async {
-            let mut client = Client::named("anonymous");
+            // From a client with no metadata, so the user below can only come
+            // from the startup message.
+            let mut client = Client::unnamed();
             let mut startup = pgwire::messages::startup::Startup::new();
             startup
                 .parameters
@@ -252,6 +290,60 @@ mod tests {
                 .unwrap();
             assert!(!client.metadata().contains_key("txn_id"));
             assert!(!client.metadata().contains_key("staged_ddl"));
+        })
+        .unwrap();
+    }
+
+    /// Startup parameters cannot set server-owned session state: only the
+    /// standard ones are kept, whatever else the message names.
+    #[test]
+    #[mantra_macros::req_test("defra.auth.pg_session")]
+    fn startup_parameters_cannot_set_server_owned_session_state() {
+        let edge = edge::testing::edge();
+        edge.block_on(async {
+            let did = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+            // A control: these keys are what a completed login stores.
+            let mut set = Client::named("set");
+            set.metadata_mut()
+                .insert(IDENTITY_DID_KEY.to_string(), did.to_string());
+            set.metadata_mut()
+                .insert(IDENTITY_EXPIRES_KEY.to_string(), "4102444800".to_string());
+            assert!(session_caller(&set).is_some());
+
+            // From a client with no metadata, so the user below can only come
+            // from the startup message.
+            let mut client = Client::unnamed();
+            let mut startup = pgwire::messages::startup::Startup::new();
+            for (name, value) in [
+                (METADATA_USER, "anonymous"),
+                ("application_name", "psql"),
+                ("datestyle", "ISO, DMY"),
+                (IDENTITY_DID_KEY, did),
+                (IDENTITY_EXPIRES_KEY, "4102444800"),
+                ("txn_id", "bogus"),
+                ("staged_ddl", "{}"),
+                ("anything_else", "x"),
+            ] {
+                startup
+                    .parameters
+                    .insert(name.to_string(), value.to_string());
+            }
+            DIDAuthHandler::new("postgres.example".to_string())
+                .on_startup(&mut client, PgWireFrontendMessage::Startup(startup))
+                .await
+                .unwrap();
+            let mut kept = client
+                .metadata()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            kept.sort_unstable();
+            assert_eq!(kept, ["application_name", "datestyle", METADATA_USER]);
+            assert_eq!(
+                client.metadata().get(METADATA_USER).map(String::as_str),
+                Some("anonymous")
+            );
+            assert!(session_caller(&client).is_none());
         })
         .unwrap();
     }

@@ -14,6 +14,7 @@ use tracing::{debug, warn};
 
 use crate::bridge::{self, FieldTypeMap, MutationKind, SqlStatement, UpsertRow};
 use crate::encode;
+use crate::error::PgCompatError;
 use crate::metadata::{DdlChange, IndexInfo, ParsedForeignKey, PrimaryKeyInfo};
 
 use super::auth;
@@ -197,7 +198,9 @@ impl DefraQueryHandler {
                     caller.as_ref(),
                 )
                 .await?;
-                let created = self.handle_create_table(&sdl).await?;
+                // The login may have ended while the references were checked.
+                self.check_session(client)?;
+                let created = self.handle_create_table(&sdl, caller.as_ref()).await?;
                 // The permission may have been withdrawn, or the table dropped,
                 // while the table was made: the reference is registered on what
                 // holds now, for the collections the names mean now, the table
@@ -205,6 +208,8 @@ impl DefraQueryHandler {
                 let bound = match inline_foreign_keys.is_empty() {
                     true => Vec::new(),
                     false => {
+                        // The login may have ended while the table was made.
+                        self.check_session(client)?;
                         self.authorize_foreign_keys(
                             &table_name,
                             Referencing::Made,
@@ -568,7 +573,14 @@ impl DefraQueryHandler {
         Ok(outcome)
     }
 
-    pub(crate) async fn handle_create_table(&self, sdl: &str) -> PgWireResult<Response> {
+    /// Create the collection `sdl` defines as the session that sent the
+    /// statement, so a node with access control on decides by that session's
+    /// identity and records it as the collection's creator.
+    pub(crate) async fn handle_create_table(
+        &self,
+        sdl: &str,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Response> {
         let mgr = self.schema_manager.as_ref().ok_or_else(|| {
             pg_error(
                 "0A000",
@@ -577,9 +589,12 @@ impl DefraQueryHandler {
         })?;
 
         debug!(sdl, "Creating collection from DDL");
-        mgr.add_collection(sdl)
+        mgr.add_collection(&session_context(caller), sdl)
             .await
-            .map_err(|e| pg_error("42000", e.to_string()))?;
+            .map_err(|e| match e {
+                PgCompatError::NotAuthorized(message) => pg_error("42501", message),
+                e => pg_error("42000", e.to_string()),
+            })?;
 
         Ok(encode::encode_empty_response("CREATE TABLE"))
     }

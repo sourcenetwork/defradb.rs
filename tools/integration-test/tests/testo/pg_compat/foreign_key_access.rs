@@ -88,8 +88,7 @@ impl Session for Owned {
         let mut owner = login(address, OWNER).await?;
         let mut outsider = login(address, OUTSIDER).await?;
 
-        // `CREATE TABLE` runs as the node, not the session, so the owner makes
-        // the collections over HTTP.
+        // The owner makes the collections over HTTP.
         create_collections(&self.0, http).await;
         for query in [
             "INSERT INTO Users (name) VALUES ('Ada')",
@@ -145,7 +144,7 @@ async fn posts(client: &mut TcpStream) -> Result<Vec<String>, WireError> {
 }
 
 /// The token client identity `seed` signs for `audience`.
-fn token(seed: u64, audience: &str) -> String {
+pub(super) fn token(seed: u64, audience: &str) -> String {
     let signer = seeds::identity(seed);
     let key_type = IdentityKeyType::try_from(signer.pub_key().key_type()).unwrap();
     let now = SystemTime::now()
@@ -186,7 +185,7 @@ async fn create_collections(edge: &edge::Edge, http: SocketAddr) {
 
 /// A session that logged in as client identity `seed`, with the token it
 /// signed for the node's Postgres address.
-async fn login(address: SocketAddr, seed: u64) -> Result<TcpStream, WireError> {
+pub(super) async fn login(address: SocketAddr, seed: u64) -> Result<TcpStream, WireError> {
     let did = seeds::did(seed);
     let token = token(seed, &address.to_string());
 
