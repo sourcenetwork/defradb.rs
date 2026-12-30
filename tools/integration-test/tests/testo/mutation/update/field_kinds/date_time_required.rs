@@ -37,7 +37,7 @@ fn rejected_null_update_preserves_required_timestamp_and_prior_edit() {
             UpdateDoc {
                 collection: "Users".into(),
                 doc_id: Text::reference("user"),
-                doc_map: json!({ "createdAt": null }),
+                doc_map: json!({ "name": "Bob", "createdAt": null }),
                 expected_error: Some(
                     "null value provided for non-nillable field. Name: createdAt".into(),
                 ),

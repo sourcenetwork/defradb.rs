@@ -110,9 +110,8 @@ The collection's update-with-filter accepts a filter as GraphQL text, a map, or 
 - **Parents:** ["go.mutation.update"]
 - **Scenarios:** ["mutation::update::field_kinds::date_time_required::rejected_null_update_preserves_required_timestamp_and_prior_edit"]
 
-An update can omit a `DateTime!` field and change another field. Setting the
-required timestamp to null fails with `null value provided for non-nillable
-field. Name: <field>`. The document keeps its ID, timestamp and prior edit.
+An update can omit a `DateTime!` field and change another field. Setting the required timestamp to null fails with `null value provided for non-nillable field. Name: <field>`. The rejected update changes no fields, even when it also supplies a valid name. The document keeps its ID, timestamp and prior edit.
+
 # `go.mutation.update.set_null`: Setting a scalar to null
 
 - **Parents:** ["go.mutation.update"]
