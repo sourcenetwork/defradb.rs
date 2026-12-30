@@ -49,5 +49,9 @@ futures-timer = { version = "3", optional = true }
 # Tasks and timers on the browser's event loop.
 n0-future.workspace = true
 
+[dev-dependencies]
+# Links native startup validation to its requirement.
+mantra-macros = "0.9"
+
 [lints]
 workspace = true

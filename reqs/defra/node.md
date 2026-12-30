@@ -171,6 +171,14 @@ A node whose store is on disk keeps the compiled queries it writes in the direct
 
 When a node on disk shuts down from outside its workers, its worker pool stops only once each of its blocking threads has run the jobs handed to it and stopped, so nothing such a job holds outlives the shutdown: a compiled-query round still running when the node shuts down has let go of the `compiled-queries` directory by the time the shutdown returns, and dropping the node then frees the directory. Before that, the shutdown stops the compiled-query task and waits up to one second for the round it started; a round takes no further compile once its task was told to stop, so both waits are for at most the one compile under way. A shutdown called on a worker thread cannot wait for its own pool and leaves it to its owner (`Pool::stop` answers `OnWorker`), so this guarantee is for a shutdown the pool's owner runs. When the stop cannot start its waiting thread, it waits on its own caller under the same deadline instead of returning `Spawn`, so the guarantee holds there too. A node opened again at once on the same store, in the same process, after the previous one shut down and was dropped, therefore starts and answers its queries; it never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`. The pool waits for its blocking threads up to its shutdown deadline; a blocking job still running past it keeps running, and only then can it outlive the shutdown.
 
+# `defra.node_options.blocking_finished`: Cancelling a blocking task is not its completion
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["tests::spawn::abort_does_not_finish_a_running_blocking_job"]
+- **Scope:** "Native test in crates/foundation/edge/src/tests/spawn.rs: Testo cannot hold a running blocking closure between entry and release."
+
+A cancellation request cannot make an executing blocking task report completion. Its join stays pending until the work ends, then reports cancellation. Successful and refused tasks retain their terminal behavior.
+
 # `defra.node_options.compiled_queries.repeated`: A node answers a repeated query from its text
 
 - **Parents:** ["defra.node_options.compiled_queries"]

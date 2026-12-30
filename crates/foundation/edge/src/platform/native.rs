@@ -6,6 +6,7 @@ use std::any::Any;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::{pin, Pin};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::thread;
@@ -59,10 +60,15 @@ impl Rt {
         permit: Permit,
         work: ErasedBlocking,
     ) -> JoinHandle {
-        JoinHandle::new(self.handle.spawn_blocking(move || {
-            let _permit = permit;
-            contain(&shared.stats, catch_unwind(AssertUnwindSafe(work)))
-        }))
+        let released = Arc::new(AtomicBool::new(false));
+        let job = BlockingJob {
+            work,
+            _permit: permit,
+            _release: Release(Arc::clone(&released)),
+        };
+        let mut handle = JoinHandle::new(self.handle.spawn_blocking(move || job.run(&shared)));
+        handle.blocking_released = Some(released);
+        handle
     }
 
     /// Drives `future` on the calling thread. Inside a nuclei task the wait
@@ -102,10 +108,33 @@ impl Rt {
     }
 }
 
+// Field order matters if a queued job is cancelled before it starts: dispose
+// of the closure and permit before publishing completion.
+struct BlockingJob {
+    work: ErasedBlocking,
+    _permit: Permit,
+    _release: Release,
+}
+
+impl BlockingJob {
+    fn run(self, shared: &Shared) -> crate::Result<ErasedValue> {
+        contain(&shared.stats, catch_unwind(AssertUnwindSafe(self.work)))
+    }
+}
+
+struct Release(Arc<AtomicBool>);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// A spawned task's completion. Dropping it leaves the task running: nuclei
 /// cancels a task whose handle is dropped, so the handle detaches it first.
 pub(crate) struct JoinHandle {
     abort: AbortHandle,
+    blocking_released: Option<Arc<AtomicBool>>,
     join: Option<Join<crate::Result<ErasedValue>>>,
 }
 
@@ -113,6 +142,7 @@ impl JoinHandle {
     fn new(task: nuclei::Task<crate::Result<ErasedValue>>) -> Self {
         Self {
             abort: task.abort_handle(),
+            blocking_released: None,
             join: Some(task.join()),
         }
     }
@@ -122,7 +152,12 @@ impl JoinHandle {
     }
 
     pub(crate) fn is_finished(&self) -> bool {
+        // A nuclei abort marks the handle closed even if the closure is running.
         self.abort.is_finished()
+            && self
+                .blocking_released
+                .as_ref()
+                .is_none_or(|done| done.load(Ordering::Acquire))
     }
 }
 
