@@ -388,6 +388,7 @@ fn translation_error(err: crate::error::PgCompatError) -> PgWireError {
         crate::error::PgCompatError::MissingFromEntry(_)
         | crate::error::PgCompatError::MissingRelation(_) => "42P01",
         crate::error::PgCompatError::AmbiguousColumn(_) => "42702",
+        crate::error::PgCompatError::PageOutOfRange => "22003",
         crate::error::PgCompatError::UnsupportedSetOperand => "0A000",
         _ => "42601",
     };

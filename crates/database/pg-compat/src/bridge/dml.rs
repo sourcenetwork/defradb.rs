@@ -139,9 +139,7 @@ pub(crate) fn translate_query(
 
     let bound = |expr: Option<&Expr>| {
         let Some(expr) = expr else { return Ok(None) };
-        super::catalog::bind::window_value(expr, false).ok_or_else(|| {
-            PgCompatError::UnsupportedSql(format!("unsupported LIMIT/OFFSET expression: {expr}"))
-        })
+        super::catalog::bind::window_value(expr, false)
     };
     if let Some(limit) = bound(query.limit.as_ref())? {
         // GraphQL treats limit: 0 as unbounded. Select an empty set of IDs

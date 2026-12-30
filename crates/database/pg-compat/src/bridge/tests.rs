@@ -207,6 +207,48 @@ fn select_with_limit_offset() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.page_range")]
+fn page_bounds_fit_a_signed_bigint_before_dispatch() {
+    const PLAIN: &str = "SELECT code FROM Items";
+    const JOIN: &str = "SELECT i.code FROM Items i JOIN Matches m ON i.code = m.code";
+    for select in [PLAIN, JOIN] {
+        for bound in ["LIMIT", "OFFSET"] {
+            for value in [
+                "9223372036854775808",
+                "18446744073709551616",
+                "'+9223372036854775808'",
+            ] {
+                let query = format!("{select} {bound} {value}");
+                assert!(
+                    matches!(sql_to_graphql(&query), Err(PgCompatError::PageOutOfRange)),
+                    "{query}"
+                );
+            }
+            let malformed = format!("{select} {bound} '18446744073709551616x'");
+            assert!(matches!(
+                sql_to_graphql(&malformed),
+                Err(PgCompatError::UnsupportedSql(_))
+            ));
+        }
+    }
+    let bounds = "LIMIT 9223372036854775807 OFFSET 9223372036854775807";
+    assert_eq!(
+        sql_to_graphql(&format!("{PLAIN} {bounds}")).unwrap(),
+        SqlStatement::Query(
+            "query { Items(limit: 9223372036854775807, offset: 9223372036854775807) { code } }"
+                .into()
+        )
+    );
+    let SqlStatement::Join(plan) = sql_to_graphql(&format!("{JOIN} {bounds}")).unwrap() else {
+        panic!("expected a join");
+    };
+    assert_eq!(
+        (plan.limit, plan.offset),
+        (i64::MAX as usize, i64::MAX as usize)
+    );
+}
+
+#[test]
 #[mantra_macros::req_test("defra.pg_compat.parameters")]
 fn ordinary_windows_interpret_the_sign_only_at_the_bound() {
     let sql = "SELECT name FROM User WHERE name = $1 LIMIT $1 OFFSET $1";

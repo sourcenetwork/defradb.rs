@@ -19,6 +19,8 @@ pub enum PgCompatError {
     AmbiguousColumn(String),
     #[error("relation \"{0}\" does not exist")]
     MissingRelation(String),
+    #[error("LIMIT/OFFSET value is out of range for bigint")]
+    PageOutOfRange,
     #[error("set operation requires SELECT")]
     UnsupportedSetOperand,
     #[error("query execution error: {0}")]

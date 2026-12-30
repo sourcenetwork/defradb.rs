@@ -227,6 +227,11 @@ Convergence:
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
+Page range checks (`PgPageRange`): An oversized uncast bound is refused before row execution.
+See `crates/database/pg-compat/src/bridge/mod.rs`.
+
+- `exactSize`, `refuse`, `omitted`: `[propext]`
+
 Nullable PostgreSQL pages (`SqlPageBounds`): A missing cap and a missing skip are independent. Zero still requests an empty page.
 See `crates/database/pg-compat/src/bridge/dml.rs`.
 

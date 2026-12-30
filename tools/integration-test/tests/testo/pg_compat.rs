@@ -16,6 +16,7 @@ mod frames;
 mod grouped_join;
 mod join_width;
 mod jsonb;
+mod page_range;
 mod predicate_depth;
 mod prepared;
 mod regclass;
