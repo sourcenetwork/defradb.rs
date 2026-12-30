@@ -163,7 +163,8 @@ impl Planner {
             || order_has_relations
             || aggregates_have_relations
             || group_by_has_relations
-            || has_secondary_id_field;
+            || has_secondary_id_field
+            || select.secondary_member_keys(collection).next().is_some();
         let mut scan_mapping = if needs_joins {
             self.build_scan_mapping_for_join(collection, &render_mapping)
         } else {
@@ -233,6 +234,17 @@ impl Planner {
 
                 // Always add aggregate target fields if present (even if aggregate type exists)
                 for target in &agg.targets {
+                    // A GROUP count can partition members by fields that are
+                    // not selected. Keep their physical slots private.
+                    if !needs_joins && target.host_name == "GROUP" {
+                        if let Some(group_by) = &target.group_by {
+                            for name in group_by.resolved_fields(collection)? {
+                                if scan_mapping.first_index_of_name(&name).is_none() {
+                                    scan_mapping.add(scan_mapping.next_index(), name);
+                                }
+                            }
+                        }
+                    }
                     if let Some(ref field_name) = target.field_name {
                         if scan_mapping.first_index_of_name(field_name).is_none() {
                             // Verify field exists in collection schema

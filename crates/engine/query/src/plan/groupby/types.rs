@@ -15,6 +15,8 @@ pub struct InnerAggregateDef {
     pub field_index: usize,
     /// Whether the stored numeric field is declared Float, even for whole inputs.
     pub float: bool,
+    /// Distinct keys and member selection for COUNT(GROUP: {groupBy: ...}).
+    pub(crate) group_count: Option<Box<crate::plan::aggregate::GroupCount>>,
 }
 
 /// Definition of a _group alias with its specific rendering arguments.

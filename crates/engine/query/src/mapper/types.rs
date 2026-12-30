@@ -160,6 +160,23 @@ impl GroupBy {
             .any(|group| name == group || format!("_{name}ID") == *group)
     }
 
+    /// A grouped count can use either `author` or `_authorID`. Only a
+    /// reverse to-one link has to be looked up before the members are split.
+    fn secondary_keys<'a>(
+        &'a self,
+        collection: &'a CollectionVersion,
+    ) -> impl Iterator<Item = &'a str> {
+        self.fields.iter().filter_map(move |name| {
+            let relation = name
+                .strip_prefix('_')
+                .and_then(|key| key.strip_suffix("ID"))
+                .unwrap_or(name);
+            let field = collection.field_by_name(relation)?;
+            (field.kind.is_relation() && !field.kind.is_array() && !field.is_primary)
+                .then_some(relation)
+        })
+    }
+
     /// Group fields under the names the planner actually stores them by.
     ///
     /// A single relation is stored as its ID field, so grouping by `author`
@@ -627,6 +644,37 @@ impl Select {
     pub fn with_group_by(mut self, group_by: GroupBy) -> Self {
         self.group_by = Some(group_by);
         self
+    }
+
+    /// The outer count node and the two inline GROUP levels all read the
+    /// same member documents. Do not walk into unrelated child collections.
+    pub(crate) fn secondary_member_keys<'a>(
+        &'a self,
+        collection: &'a CollectionVersion,
+    ) -> impl Iterator<Item = &'a str> {
+        fn groups(select: &Select) -> impl Iterator<Item = &Select> {
+            select.fields.iter().filter_map(|field| match field {
+                Requestable::Select(child) if child.field.name == "GROUP" => Some(child.as_ref()),
+                _ => None,
+            })
+        }
+
+        self.group_by
+            .iter()
+            .flat_map(move |_| {
+                std::iter::once(self)
+                    .chain(groups(self))
+                    .chain(groups(self).flat_map(groups))
+            })
+            .flat_map(|host| &host.fields)
+            .filter_map(|field| match field {
+                Requestable::Aggregate(agg) if agg.aggregate_type == AggregateType::Count => {
+                    agg.targets.first().filter(|t| t.host_name == "GROUP")
+                }
+                _ => None,
+            })
+            .filter_map(|target| target.group_by.as_ref())
+            .flat_map(move |group| group.secondary_keys(collection))
     }
 
     /// Set doc ID filter

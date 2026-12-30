@@ -13,6 +13,7 @@ mod sum;
 mod target_items;
 
 pub use average::{AverageNode, AvgOp, AvgSourceMeta};
+pub(crate) use count::GroupCount;
 pub use count::{CountOp, CountSourceMeta};
 pub use extremum::{compare_numbers, Extreme, Extremum};
 pub use max::{MaxOp, MaxSourceMeta};

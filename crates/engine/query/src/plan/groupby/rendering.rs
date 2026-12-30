@@ -211,7 +211,7 @@ impl GroupByNode {
 
             // Compute inner aggregates for this sub-group
             for agg_def in &self.inner_aggregates {
-                let value = Self::compute_inline_aggregate(agg_def, sub_group_docs);
+                let value = self.compute_inline_aggregate(agg_def, sub_group_docs);
                 obj.insert(agg_def.output_key.clone(), value);
             }
 
@@ -346,7 +346,7 @@ impl GroupByNode {
 
             // Compute 3rd-level aggregates for this sub-group
             for agg_def in &self.third_level_aggregates {
-                let value = Self::compute_inline_aggregate(agg_def, sub_group_docs);
+                let value = self.compute_inline_aggregate(agg_def, sub_group_docs);
                 obj.insert(agg_def.output_key.clone(), value);
             }
 
@@ -446,7 +446,7 @@ impl GroupByNode {
 
             // Compute inner aggregates for this sub-group
             for agg_def in &self.inner_aggregates {
-                let value = Self::compute_inline_aggregate(agg_def, sub_group_docs);
+                let value = self.compute_inline_aggregate(agg_def, sub_group_docs);
                 obj.insert(agg_def.output_key.clone(), value);
             }
 
@@ -487,7 +487,10 @@ impl GroupByNode {
     }
 
     /// Compute an aggregate value inline for a sub-group of documents.
-    fn compute_inline_aggregate(agg_def: &InnerAggregateDef, docs: &[&Doc]) -> JsonValue {
+    fn compute_inline_aggregate(&self, agg_def: &InnerAggregateDef, docs: &[&Doc]) -> JsonValue {
+        if let Some(count) = &agg_def.group_count {
+            return count.count(docs.iter().copied(), &self.document_mapping);
+        }
         let visible_docs: Vec<&&Doc> = docs.iter().filter(|d| !d.hidden).collect();
 
         match agg_def.aggregate_type {
@@ -702,6 +705,7 @@ mod tests {
         .with_inner_group_by_fields(vec!["age".to_string()])
         .with_inner_aggregates(vec![InnerAggregateDef {
             aggregate_type: AggregateType::Sum,
+            group_count: None,
             output_key: "SUM".to_string(),
             // The rendered value the inline sum reads.
             field_index: count_index,

@@ -108,6 +108,7 @@ where
     aggregate_filter: Option<Filter>,
     /// Optional limit/offset to apply to group documents
     aggregate_limit: Option<Limit>,
+    pub(crate) group_count: Option<Box<super::GroupCount>>,
     /// If set, operate in "child aggregate" mode: read values from _group JSON array
     child_aggregate_source: Option<(usize, String)>,
     /// Relation target arguments applied to a child JSON array before aggregation.
@@ -144,6 +145,7 @@ where
             grouped_mode: false,
             aggregate_filter: None,
             aggregate_limit: None,
+            group_count: None,
             child_aggregate_source: None,
             child_target: None,
             exec_info: ExecInfo::default(),
@@ -302,6 +304,12 @@ where
 
             if let Some(group_docs) = self.source.current_group_docs() {
                 self.grouped_mode = true;
+                if let Some(count) = &self.group_count {
+                    let result = count.count(group_docs.iter(), &self.document_mapping);
+                    self.current_doc = self.source.take_value();
+                    self.current_doc.set(self.aggregate_index, result);
+                    return Ok(true);
+                }
                 let filtered = self.filter_and_limit_docs(group_docs);
                 let mut acc = Op::init_accumulator_as(self.float);
                 for doc in &filtered {

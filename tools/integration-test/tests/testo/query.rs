@@ -282,6 +282,7 @@ mod simple {
     mod with_group_average_sum;
     mod with_group_count;
     mod with_group_count_filter;
+    mod with_group_count_groupby;
     mod with_group_count_limit;
     mod with_group_count_limit_offset;
     mod with_group_count_max;

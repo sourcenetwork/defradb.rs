@@ -360,9 +360,13 @@ Root `limit`/`offset` page the group rows; `GROUP(limit: n, offset: m)` pages do
 # `go.query.simple.group.aggregate.count`: `COUNT(GROUP: {})`
 
 - **Parents:** ["go.query.simple.group.aggregate"]
-- **Scenarios:** ["query.simple.with-group-by-number-with-rendered-group-and-child-count", "query.simple.with-group-by-number-without-rendered-group-and-aliases-child-count", "query.simple.with-group-by-number-without-rendered-group-and-child-count", "query.simple.with-group-by-number-without-rendered-group-and-child-count-on-empty-collection", "query.simple.with-group-by-number-without-rendered-group-and-duplicated-aliased-child-counts"]
+- **Scenarios:** ["query.simple.with-group-by-number-with-rendered-group-and-child-count", "query.simple.with-group-by-number-without-rendered-group-and-aliases-child-count", "query.simple.with-group-by-number-without-rendered-group-and-child-count", "query.simple.with-group-by-number-without-rendered-group-and-child-count-on-empty-collection", "query.simple.with-group-by-number-without-rendered-group-and-duplicated-aliased-child-counts", "query::simple::with_group_count_groupby::grouped_count_inside_nested_groups", "query::simple::with_group_count_groupby::grouped_count_preserves_rendered_members", "query::simple::with_group_count_groupby::grouped_count_reads_reverse_ids_before_partitioning", "query::simple::with_group_count_groupby::grouped_count_resolves_unselected_relation_ids", "query::simple::with_group_count_groupby::grouped_count_uses_unselected_keys_after_filter_and_window"]
 
 `COUNT(GROUP: {})` returns each group's document count, with or without `GROUP` also selected and under one or several aliases; an empty collection returns no rows.
+
+`COUNT(GROUP: {groupBy: [category, variant]})` counts distinct tuples separately inside each group, including nested groups. It filters members and applies its own offset and limit before counting distinct keys. A zero limit removes the cap but keeps the offset. Missing and null values share a key. The key fields need not be selected, and neither a sibling plain count nor the rendered `GROUP` loses duplicate members.
+
+A to-one key uses the related document ID whether the link is stored on the member or on its partner. Grouping by `author` or `_authorID` therefore counts two different authors with the same name separately, even when the query does not display them.
 
 # `go.query.simple.group.aggregate.sum`: `SUM(GROUP: {field})`
 
