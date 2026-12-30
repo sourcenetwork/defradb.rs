@@ -413,6 +413,13 @@ With `GROUP(groupBy: [Verified]) { AVG(GROUP: {field: Age}) }`, an outer `AVG(GR
 
 `MAX`, `MIN` and `SUM(GROUP: {field: AVG})` aggregate the inner groups' `AVG` values, and `MAX`, `MIN` and `SUM(GROUP: {field: COUNT})` aggregate the inner groups' `COUNT` values.
 
+# `defra.query.group.target_filter`: Nested aggregates select their own members
+
+- **Parents:** ["go.query.simple.group.aggregate"]
+- **Scenarios:** ["query::simple::with_group_target_filter::a_regrouped_sum_keeps_its_own_members", "query::simple::with_group_target_filter::third_level_sums_keep_independent_filters", "query::simple::with_group_target_filter::each_nested_reducer_filters_before_reading_its_field"]
+
+At either level of a nested `GROUP(groupBy: ...)`, each aggregate's target filter selects from that subgroup's visible documents. It does not change the group's members or a sibling aggregate. For ages 10 and 30, sums above and below 20 are 30 and 10, a sum above 40 is 0, and the unfiltered sum is still 40. A predicate may read a field other than the one being aggregated.
+
 # `go.query.simple.group.aggregate.filtered-average`: `AVG(GROUP: {filter})`
 
 - **Parents:** ["go.query.simple.group.aggregate"]

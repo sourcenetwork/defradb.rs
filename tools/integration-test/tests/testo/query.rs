@@ -308,6 +308,7 @@ mod simple {
     mod with_group_sum_filter;
     mod with_group_sum_limit;
     mod with_group_sum_limit_offset;
+    mod with_group_target_filter;
     mod with_group_typename;
     mod with_limit_offset;
     mod with_max;
