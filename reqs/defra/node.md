@@ -139,6 +139,14 @@ An admin's node access control purge (`defra_acp_nac_purge`, Go's `PurgeNACState
 
 The owner is recorded only when node ACP is first set up on the store. A later start naming another owner still starts, keeps the first owner and logs the warning `node ACP keeps the owner it was first set up with; the owner given at startup is ignored`: the first owner still adds a node ACP relationship, and the newly named one adding one fails with `not authorized to perform operation. Permission: add-nac-relation`.
 
+# `defra.node_options.periodic_yield`: A periodic worker job gives other tasks a turn
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["worker::tests::periodic_jobs_below_one_clock_tick_yield_between_runs"]
+- **Scope:** "Native worker tests in crates/foundation/workers/src/worker/tests.rs: Testo cannot manually poll a periodic job on a worker clock."
+
+For a period shorter than one clock tick (one microsecond), including zero, `workers::every` starts the first job immediately and yields before starting another. A single zero-duration sleep still completes immediately. Jobs off a worker still fail with `NotOnWorker`.
+
 # `defra.node_options.genesis_readers`: A C host names, per collection, the genesis field that grants a reader
 
 - **Parents:** ["defra.node_options"]

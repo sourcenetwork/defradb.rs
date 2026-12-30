@@ -211,6 +211,39 @@ fn periodic_jobs_run_once_per_period() {
     assert_eq!(*runs.borrow(), 3);
 }
 
+#[cfg(not(target_family = "wasm"))]
+#[test]
+#[mantra_macros::req_test("defra.node_options.periodic_yield")]
+fn periodic_jobs_below_one_clock_tick_yield_between_runs() {
+    let mut cx = Context::from_waker(Waker::noop());
+    for period in [Duration::ZERO, Duration::from_nanos(999)] {
+        let off_worker = std::pin::pin!(every(period, std::future::pending::<()>));
+        assert_eq!(
+            off_worker.poll(&mut cx),
+            Poll::Ready(Err(Error::NotOnWorker))
+        );
+
+        let (_worker, _) = worker();
+        let once = std::pin::pin!(sleep(period).unwrap());
+        assert_eq!(once.poll(&mut cx), Poll::Ready(()));
+        let runs = std::cell::Cell::new(0);
+        let mut task = std::pin::pin!(every(period, || {
+            runs.set(runs.get() + 1);
+            let first = runs.get() == 1;
+            async move {
+                // Bound the poll even if the scheduler skips the yield.
+                if !first {
+                    std::future::pending::<()>().await;
+                }
+            }
+        }));
+        for expected in 1..=2 {
+            assert!(task.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(runs.get(), expected, "period {period:?}");
+        }
+    }
+}
+
 #[test]
 fn yield_now_lets_the_other_ready_tasks_run_first() {
     let (mut worker, _) = worker();

@@ -162,7 +162,9 @@ impl Drop for Sleep {
 
 /// Runs `job` every `period` on the calling worker, forever: spawn it as a
 /// task (`spawn_daemon` for work shutdown should not wait for). Fails only off
-/// a worker.
+/// a worker. If `period` is shorter than one clock tick (one microsecond),
+/// the first job starts immediately and each completed job yields to the
+/// worker before the next one starts.
 ///
 /// ```no_run
 /// # async fn demo() -> Result<(), workers::Error> {
@@ -180,9 +182,13 @@ where
     F: EveryCallback<Fut>,
     Fut: Future<Output = ()>,
 {
+    let immediate = micros(period) == 0;
     loop {
         sleep(period)?.await;
         job().await;
+        if immediate {
+            super::yield_now().await;
+        }
     }
 }
 
