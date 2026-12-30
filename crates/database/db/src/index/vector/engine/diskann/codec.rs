@@ -1,11 +1,12 @@
-//! Byte layout of DiskANN's private keyspace, little-endian throughout.
+//! Byte layout of DiskANN's private keyspace, little-endian where a line does
+//! not say otherwise.
 //!
 //! ```text
 //! Trained  1 version  4 dimensions  4 m
 //! Graph    1 version  1 has entry  8 entry  8 live  8 generation
 //! Record   m own code  4 neighbor count  per neighbor: 8 id, m code
 //! Deleted  empty: a tombstone awaiting consolidation
-//! Live     8 live count, before training
+//! Live     8 live count, before training (big-endian i64)
 //! ```
 //!
 //! The vectors inserted since the last merge are the build's pending log
