@@ -144,6 +144,17 @@ fn io_error(error: io::Error, action: String) -> Error {
     )
 }
 
+fn lock_error(names: &Names, error: io::Error) -> Error {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        Error::Backend(format!(
+            "another program is rewriting or repairing the store at '{}'; open it again once that program is done",
+            names.store.display()
+        ))
+    } else {
+        io_error(error, format!("lock '{}'", names.lock.display()))
+    }
+}
+
 /// The exclusive lock one program holds while it repairs or rewrites the
 /// store's folders: without it, a second program could start its copy in
 /// the folder the first is about to rename into place. It never waits: a busy
@@ -157,12 +168,9 @@ impl RewriteLock {
     pub(super) fn take(names: &Names, env: &dyn Env) -> Result<Self> {
         env.create_dir_all(&names.lock)
             .map_err(|error| io_error(error, format!("create '{}'", names.lock.display())))?;
-        let guard = env.lock_file(&names.lock, true).map_err(|_| {
-            Error::Backend(format!(
-                "another program is rewriting or repairing the store at '{}'; open it again once that program is done",
-                names.store.display()
-            ))
-        })?;
+        let guard = env
+            .lock_file(&names.lock, true)
+            .map_err(|error| lock_error(names, error))?;
         Ok(Self {
             folder: names.lock.clone(),
             _guard: guard,
@@ -173,5 +181,30 @@ impl RewriteLock {
     /// this keeps the folder, and the next one takes the lock in it.
     pub(super) fn release(self, names: &Names, env: &dyn Env) -> Result<()> {
         names.remove(env, &self.folder)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.storage.rewrite_lock")]
+    fn a_lock_file_failure_is_not_a_competing_rewrite() {
+        let names = Names::new(Path::new("store")).unwrap();
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::StorageFull] {
+            let error = lock_error(&names, io::Error::new(kind, "cannot open lock file"));
+            let Error::Io(cause) = error else {
+                panic!("lost lock I/O cause: {error}")
+            };
+            assert_eq!(cause.kind(), kind);
+            let message = cause.to_string();
+            assert!(
+                message.contains(&names.lock.display().to_string()),
+                "{message}"
+            );
+            assert!(message.contains("cannot open lock file"), "{message}");
+            assert!(!message.contains("another program"), "{message}");
+        }
     }
 }
