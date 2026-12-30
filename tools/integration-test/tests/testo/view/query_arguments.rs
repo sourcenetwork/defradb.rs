@@ -811,3 +811,108 @@ fn view_nested_relation_arguments_reach_a_lens() {
     }
     .execute();
 }
+
+/// A limited list inside a limited list: each author keeps its own page of
+/// books, empty when the offset passes them all, on a live and a stored view.
+#[test]
+#[mantra_macros::req_test("defra.view.query_arguments")]
+fn view_relation_limits_apply_to_a_list_within_a_list() {
+    let query = r#"Publisher {
+        name
+        authors(order: {name: ASC}, limit: 2) {
+            name
+            books(order: {rating: ASC}, limit: 1, offset: 1) { title }
+        }
+    }"#;
+    let author = |name: &str| -> ActionInstance<Actions> {
+        AddDoc {
+            collection: "Author".into(),
+            doc_map: Some(json!({ "name": name, "_publisherID": m::r("publisher") })),
+            common: Common {
+                capture: captures([(name, "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    let book = |title: &str, rating: i64, author: &str| {
+        add_doc(
+            "Book",
+            json!({ "title": title, "rating": rating, "_authorID": m::r(author) }),
+        )
+    };
+    let pages = json!([{
+        "name": "P",
+        "authors": [
+            { "name": "Ann", "books": [{ "title": "B" }] },
+            { "name": "Bob", "books": [] },
+        ],
+    }]);
+
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            add_collection(
+                r#"
+                    type Publisher {
+                        name: String
+                        authors: [Author]
+                    }
+                    type Author {
+                        name: String
+                        publisher: Publisher
+                        books: [Book]
+                    }
+                    type Book {
+                        title: String
+                        rating: Int
+                        author: Author
+                    }
+                "#,
+            ),
+            add_view(
+                query,
+                "type PagesView @storage(mode: OnDemand) { name: String authors: [Author] }",
+            ),
+            add_view(
+                query,
+                "type PagesMatView @storage(mode: Materialized) { name: String authors: [Author] }",
+            ),
+            AddDoc {
+                collection: "Publisher".into(),
+                doc_map: Some(json!({ "name": "P" })),
+                common: Common {
+                    capture: captures([("publisher", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            author("Cat"),
+            author("Bob"),
+            author("Ann"),
+            book("C", 3, "Ann"),
+            book("A", 1, "Ann"),
+            book("B", 2, "Ann"),
+            book("D", 1, "Bob"),
+            book("E", 1, "Cat"),
+            book("F", 2, "Cat"),
+            RefreshViews {
+                collection_name: Some("PagesMatView".into()),
+                ..Default::default()
+            }
+            .into(),
+            request(
+                "query { PagesView { name authors { name books { title } } } }",
+                json!({ "PagesView": pages.clone() }),
+            ),
+            request(
+                "query { PagesMatView { name authors { name books { title } } } }",
+                json!({ "PagesMatView": pages }),
+            ),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
