@@ -138,6 +138,11 @@ Relation aggregate predicates (`AggregatePredicate`):
 - `AggregatePredicate.error_stays_error`: `[propext]`
 - `AggregatePredicate.wrong_dispatch`: *(no axioms)*
 
+Register projection (`RegisterFloat`): A finite value that rounds to infinity invalidates the whole register vote.
+See `crates/building-blocks/crdt/src/field/lww/projection.rs`.
+
+- `refuse`, `unchanged`: *(no axioms)*
+
 Provider ranking (`ProviderHealth.Ranking`):
 
 - `ProviderHealth.rank_perm`, `rank_keeps_healthy_source_first`, `stale_starts_over`, `forget_keeps_fresh`, `forget_drops_stale`: `[propext]`
