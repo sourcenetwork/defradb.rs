@@ -210,6 +210,13 @@ The client signs and sends the same normalized URL. Before loading an identity, 
 
 A `defradb start` node whose document ACP is `vera` or `vera-embedded` refuses an `--identity` whose key type is not secp256k1 before opening the store, with `invalid config: document ACP type <type> requires a secp256k1 node identity, got <key type>`. In particular, an ML-DSA seed is never reinterpreted as a secp256k1 key, which would make Vera use an actor DID different from the node identity's DID.
 
+# `defra.cli.start.worker_count`: Worker count overrides leave placement unchanged
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["worker_count_precedence_preserves_placement"]
+- **Scope:** "Native CLI test `crates/entry-points/cli/tests/start_workers.rs`: Testo cannot inspect worker count and placement before the node starts."
+
+`defradb start` uses `--workers` ahead of `DEFRA_WORKERS`, then `workers.count` from `config.yaml`. With `workers: {count: "3", placement: unpinned}`, the pool uses three workers, four with `DEFRA_WORKERS=4`, and two with both `DEFRA_WORKERS=4` and `--workers=2`. Placement stays `unpinned` in all three cases.
 # `defra.cli.query.error_code`: `client query` prints a GraphQL error's code
 
 - **Parents:** ["go.node"]
