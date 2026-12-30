@@ -7,8 +7,8 @@ use crate::error::PgCompatError;
 
 use super::aggregate;
 use super::expr::{
-    bind_where, expr_to_field_name, graphql_string, translate_limit_expr, translate_order,
-    translate_projection, translate_synthetic_query, translate_where, typed_graphql_value,
+    bind_where, expr_to_field_name, graphql_string, translate_order, translate_projection,
+    translate_synthetic_query, translate_where, typed_graphql_value,
 };
 use super::join;
 use super::params::statement_table;
@@ -137,14 +137,23 @@ pub(crate) fn translate_query(
         }
     }
 
-    if let Some(ref limit_expr) = query.limit {
-        let limit = translate_limit_expr(limit_expr)?;
-        args.push(format!("limit: {}", limit));
+    let bound = |expr: Option<&Expr>| {
+        let Some(expr) = expr else { return Ok(None) };
+        super::catalog::bind::window_value(expr, false).ok_or_else(|| {
+            PgCompatError::UnsupportedSql(format!("unsupported LIMIT/OFFSET expression: {expr}"))
+        })
+    };
+    if let Some(limit) = bound(query.limit.as_ref())? {
+        // GraphQL treats limit: 0 as unbounded. Select an empty set of IDs
+        // instead, retaining validation and the requested result columns.
+        if limit == 0 {
+            args.push("docID: []".into());
+        } else {
+            args.push(format!("limit: {limit}"));
+        }
     }
-
-    if let Some(ref offset) = query.offset {
-        let off = translate_limit_expr(&offset.value)?;
-        args.push(format!("offset: {}", off));
+    if let Some(offset) = bound(query.offset.as_ref().map(|offset| &offset.value))? {
+        args.push(format!("offset: {offset}"));
     }
 
     let args_str = if args.is_empty() {
