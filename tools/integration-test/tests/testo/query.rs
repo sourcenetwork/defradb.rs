@@ -233,6 +233,7 @@ mod simple {
     mod with_count_groupby;
     mod with_deleted_field;
     mod with_doc_id;
+    mod with_doc_id_exclusions;
     mod with_doc_id_filter;
     mod with_doc_ids;
     mod with_filter_unknown;
