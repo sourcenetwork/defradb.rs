@@ -1,8 +1,16 @@
 //! Logging initialization
 
 mod filter;
+mod writer;
 
-use tracing_subscriber::fmt::{self, format::FmtSpan};
+#[cfg(test)]
+#[path = "../../tests/unit/log_output.rs"]
+mod log_output;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use tracing_subscriber::fmt::{self, format::FmtSpan, MakeWriter};
 use tracing_subscriber::layer::SubscriberExt;
 #[cfg(feature = "profiling")]
 use tracing_subscriber::registry::LookupSpan;
@@ -18,7 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(feature = "profiling")]
 use tracing_chrome::{ChromeLayerBuilder, FlushGuard};
 
-use crate::config::{Config, LogFormat, LogOutput};
+use crate::config::{Config, LogConfig, LogFormat, LogOutput};
 use crate::error::{Error, Result};
 
 /// Build the OTLP bridge layer paired with a fresh dedup filter, for a given
@@ -39,6 +47,8 @@ pub struct LoggingHandle {
     #[cfg(feature = "profiling")]
     profiling: Option<ProfilingTrace>,
     telemetry: telemetry::TelemetryHandle,
+    output: LogOutput,
+    failed: Arc<AtomicBool>,
 }
 
 #[cfg(feature = "profiling")]
@@ -48,23 +58,22 @@ struct ProfilingTrace {
 }
 
 impl LoggingHandle {
-    fn new(telemetry: telemetry::TelemetryHandle) -> Self {
+    fn new(
+        telemetry: telemetry::TelemetryHandle,
+        output: LogOutput,
+        failed: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             #[cfg(feature = "profiling")]
             profiling: None,
             telemetry,
+            output,
+            failed,
         }
     }
 
-    #[cfg(feature = "profiling")]
-    fn with_profile(profiling: ProfilingTrace, telemetry: telemetry::TelemetryHandle) -> Self {
-        Self {
-            profiling: Some(profiling),
-            telemetry,
-        }
-    }
-
-    pub fn finish(self) {
+    /// Shut down the providers and return the affected stream if logging lost events.
+    pub fn finish(self) -> Option<LogOutput> {
         #[cfg(feature = "profiling")]
         if let Some(profiling) = self.profiling {
             let path = profiling.path;
@@ -72,6 +81,7 @@ impl LoggingHandle {
             eprintln!("Chrome trace written to {}", path.display());
         }
         self.telemetry.shutdown();
+        self.failed.load(Ordering::Relaxed).then_some(self.output)
     }
 }
 
@@ -104,35 +114,16 @@ pub fn init(
     let targets = filter::apply_overrides(targets, &config.log.overrides)
         .map_err(|err| Error::InvalidConfig(err.to_string()))?;
 
-    let builder = fmt::layer()
-        .with_target(true)
-        .with_thread_ids(false)
-        .with_thread_names(false)
-        .with_file(config.log.source)
-        .with_line_number(config.log.source)
-        .with_ansi(!config.log.color_disabled);
-
-    let builder = if config.log.stacktrace {
-        builder.with_span_events(FmtSpan::CLOSE)
-    } else {
-        builder.with_span_events(FmtSpan::NONE)
+    let failed = Arc::new(AtomicBool::new(false));
+    let fmt_layer = match config.log.output {
+        LogOutput::Stdout => log_layer(&config.log, std::io::stdout, failed.clone()),
+        LogOutput::Stderr => log_layer(&config.log, std::io::stderr, failed.clone()),
     };
-
-    let fmt_layer: Box<dyn Layer<Registry> + Send + Sync> =
-        match (config.log.format, config.log.output) {
-            (LogFormat::Json, LogOutput::Stdout) => {
-                builder.json().with_writer(std::io::stdout).boxed()
-            }
-            (LogFormat::Json, LogOutput::Stderr) => {
-                builder.json().with_writer(std::io::stderr).boxed()
-            }
-            (LogFormat::Text, LogOutput::Stdout) => builder.with_writer(std::io::stdout).boxed(),
-            (LogFormat::Text, LogOutput::Stderr) => builder.with_writer(std::io::stderr).boxed(),
-        };
 
     init_subscriber(
         targets,
         fmt_layer,
+        failed,
         enable_profiling,
         enable_telemetry,
         config,
@@ -140,9 +131,39 @@ pub fn init(
     )
 }
 
+fn log_layer<W>(
+    config: &LogConfig,
+    sink: W,
+    failed: Arc<AtomicBool>,
+) -> Box<dyn Layer<Registry> + Send + Sync>
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    let builder = fmt::layer()
+        .with_writer(writer::Tracked { sink, failed })
+        .with_target(true)
+        .with_thread_ids(false)
+        .with_thread_names(false)
+        .with_file(config.source)
+        .with_line_number(config.source)
+        .with_ansi(!config.color_disabled);
+
+    let builder = if config.stacktrace {
+        builder.with_span_events(FmtSpan::CLOSE)
+    } else {
+        builder.with_span_events(FmtSpan::NONE)
+    };
+
+    match config.format {
+        LogFormat::Json => builder.json().boxed(),
+        LogFormat::Text => builder.boxed(),
+    }
+}
+
 fn init_subscriber(
     filter: tracing_subscriber::filter::Targets,
     fmt_layer: Box<dyn Layer<Registry> + Send + Sync>,
+    failed: Arc<AtomicBool>,
     enable_profiling: bool,
     enable_telemetry: bool,
     config: &Config,
@@ -184,9 +205,11 @@ fn init_subscriber(
 
     #[cfg(not(feature = "otel"))]
     let telemetry_handle = {
-        let _ = (config, enable_telemetry, edge); // unused when otel is off
+        let _ = (enable_telemetry, edge); // unused when otel is off
         telemetry::TelemetryHandle::noop()
     };
+
+    let handle = LoggingHandle::new(telemetry_handle, config.log.output, failed);
 
     // Suppress exporter-unreachable spam on every layer that ingests OTel
     // events. The filter is stateless and the one-shot operator hint it
@@ -210,7 +233,10 @@ fn init_subscriber(
             .with(filter)
             .try_init()
             .map_err(|error| Error::LoggingInit(error.to_string()))?;
-        return Ok(LoggingHandle::with_profile(profiling, telemetry_handle));
+        return Ok(LoggingHandle {
+            profiling: Some(profiling),
+            ..handle
+        });
     }
 
     let registry = tracing_subscriber::registry().with(fmt_layer);
@@ -221,7 +247,7 @@ fn init_subscriber(
         .try_init()
         .map_err(|error| Error::LoggingInit(error.to_string()))?;
 
-    Ok(LoggingHandle::new(telemetry_handle))
+    Ok(handle)
 }
 
 #[cfg(feature = "profiling")]

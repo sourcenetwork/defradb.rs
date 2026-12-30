@@ -3,6 +3,7 @@
 //! This binary provides the `defra` command for interacting with DefraDB nodes.
 //! It supports starting nodes, managing schemas, querying data, and more.
 
+use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -137,7 +138,12 @@ async fn run(cli: Cli, config: Config, edge: edge::Edge) -> Result<()> {
 
     // Execute the command
     let result = cli.execute(config, edge).await;
-    logging.finish();
+    if let Some(output) = logging.finish() {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "warning: failed to write logs to {output}"
+        );
+    }
     result
 }
 

@@ -50,6 +50,14 @@ Non-null `net.iroh_bind_addr` and `net.iroh_bind_port` supply `net.pinc_bind_add
 
 `defradb start` flags are applied after the file, and the check runs once on the config they leave: a `--pinc-allowed-peers`, `--pinc-bind-addr` or `--pinc-bind-port` flag is the effective setting and overrides both the legacy `net.iroh_*` value and the current `net.pinc_*` one. A malformed or conflicting value in the file that a flag replaces therefore does not fail the start, and a malformed flag value fails it with `invalid config: <the endpoint's words>` (`defra.cli.pinc.config_check`). Without a replacing flag the file's value is validated as above, once, with `invalid net.pinc_allowed_peers: <reason>` for the allowlist even when the legacy list is empty or the file has none.
 
+# `defra.cli.log_delivery`: A failed log destination is reported once
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["logging::log_output::failed_log_writes_report_once_without_changing_the_result", "log_output::writer_failure_never_changes_command_status_or_payload"]
+- **Scope:** "The CLI tests in `crates/entry-points/cli/tests/unit/log_output.rs` supply a writer that rejects every event and inspect the result after shutdown. The process cases in `crates/entry-points/cli/tests/integration/log_output.rs` close the reader before the first event and check the exit code, output and diagnostic. No Testo client can substitute the CLI process’s output streams or inspect that result."
+
+For text and JSON logs on either output stream, a failed write is reported once when logging finishes, even if later writes succeed. The command keeps its own result. The CLI makes one best-effort report directly to stderr, `warning: failed to write logs to <stream>`, without using the logger or writing a warning to stdout. A working writer produces no warning.
+
 # `defra.cli.pinc`: A CLI node's pinc settings
 
 - **Parents:** ["defra"]
