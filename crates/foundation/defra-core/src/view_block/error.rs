@@ -56,6 +56,9 @@ pub enum ViewBlockError {
     #[error("group header kind {0} names no kind of group")]
     UnknownKind(u64),
 
+    #[error("group header names {count} outputs; a version holds at most {limit}")]
+    TooManyOutputs { count: u64, limit: u64 },
+
     #[error("view item belongs to group header {item}, not {header}")]
     ItemGroupMismatch { item: cid::Cid, header: cid::Cid },
 

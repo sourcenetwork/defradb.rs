@@ -12,14 +12,14 @@ use query::mutator::DocMutator;
 use schema::CollectionVersion;
 use storage::RegolithStore;
 use views::single::{choose_head, Head};
-use views::sync::{Admitted, ReceivedVersion, StagedMarker};
+use views::sync::{Admitted, ReceivedVersion, StagedItem, StagedMarker};
 
 use super::pull::{fetch, served, Untouched, USERS};
 
 /// A producer of the view that holds `John`, renamed to `name` after the
 /// view's first build and refreshed, so its group's version follows the
 /// first one.
-async fn producer(name: &str) -> (Arc<DB>, CollectionVersion) {
+pub(super) async fn producer(name: &str) -> (Arc<DB>, CollectionVersion) {
     let (db, view, _) = producer_of(name).await;
     (db, view)
 }
@@ -52,7 +52,7 @@ async fn producer_of(name: &str) -> (Arc<DB>, CollectionVersion, Document) {
 
 /// A view-only peer whose switch completed: the generation it filled is
 /// the one it serves, and it takes other nodes' versions into it.
-async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
+pub(super) async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
     let (db, view) = super::pull::view_only_peer().await;
     let txn = db.new_txn(false).await.unwrap();
     let headstore = txn.headstore().unwrap();
@@ -69,7 +69,7 @@ async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
 }
 
 /// The one version `from` serves of its one group, as a push carries it.
-async fn pushed(from: &DB, view: &CollectionVersion) -> ReceivedVersion {
+pub(super) async fn pushed(from: &DB, view: &CollectionVersion) -> ReceivedVersion {
     let (peer, _) = view_only_peer().await;
     let fetched = fetch(from, &peer, view, Untouched).await;
     assert!(fetched.refused.is_empty(), "{:?}", fetched.refused);
@@ -79,9 +79,15 @@ async fn pushed(from: &DB, view: &CollectionVersion) -> ReceivedVersion {
 }
 
 async fn admit(into: &Arc<DB>, view: &CollectionVersion, version: &ReceivedVersion) -> Admitted {
-    into.admit_view_staged(view.root_id, version.clone(), Vec::new())
-        .await
-        .unwrap()
+    into.admit_view_versions(
+        view.root_id,
+        version.header.view.to_string(),
+        Arc::new(vec![version.clone()]),
+        Arc::new(Vec::new()),
+    )
+    .await
+    .unwrap()
+    .remove(0)
 }
 
 fn head(version: &ReceivedVersion) -> Head {
@@ -165,7 +171,6 @@ fn a_staged_version_is_not_served_until_every_item_is_local() {
             .expect("the version is staged");
         assert_eq!(staged.marker, marker);
         assert!(!staged.is_whole());
-        assert_eq!(staged.whole(), None);
         assert_eq!(staged.next_index(), 0);
         assert!(
             served(&peer, &view).await.is_empty(),
@@ -202,11 +207,17 @@ fn a_staged_version_is_not_served_until_every_item_is_local() {
             .await
             .unwrap()
             .unwrap();
-        let whole = staged.whole().expect("every item is local");
-        assert_eq!(whole, version);
+        assert!(staged.is_whole(), "every item is local");
+        assert_eq!(
+            staged.items.values().copied().collect::<Vec<_>>(),
+            cids(&version)
+        );
         assert!(served(&peer, &view).await.is_empty());
 
-        assert_eq!(admit(&peer, &view, &whole).await, Admitted::New);
+        assert_eq!(
+            peer.admit_view_staged(staged, Vec::new()).await.unwrap(),
+            Some(Admitted::New)
+        );
         assert_eq!(served(&peer, &view).await, ["Jon"]);
         assert!(
             peer.view_staged_markers().await.unwrap().is_empty(),
@@ -227,6 +238,11 @@ fn a_staged_version_is_not_served_until_every_item_is_local() {
         );
     })
     .unwrap();
+}
+
+/// The CIDs of `version`'s items, by output index.
+fn cids(version: &ReceivedVersion) -> Vec<cid::Cid> {
+    version.items.iter().map(|(cid, _)| *cid).collect()
 }
 
 fn marker_of(view: &CollectionVersion, version: &ReceivedVersion) -> StagedMarker {
@@ -292,14 +308,16 @@ fn a_whole_push_is_staged_only_when_its_history_is_missing() {
             .await
             .unwrap()
             .expect("the version is staged");
-        assert_eq!(staged.whole().as_ref(), Some(&third));
+        assert!(staged.is_whole());
+        assert_eq!(
+            staged.items.values().copied().collect::<Vec<_>>(),
+            cids(&third)
+        );
 
         let history = vec![(second.header_cid, second.header_bytes.clone())];
         assert_eq!(
-            lags.admit_view_staged(view.root_id, third.clone(), history)
-                .await
-                .unwrap(),
-            Admitted::New
+            lags.admit_view_staged(staged, history).await.unwrap(),
+            Some(Admitted::New)
         );
         assert_eq!(served(&lags, &view).await, ["Jonathan"]);
         assert!(lags.view_staged_markers().await.unwrap().is_empty());
@@ -412,13 +430,11 @@ fn a_dropped_staged_version_leaves_nothing_and_records_no_more_items() {
             .unwrap()
             .unwrap();
         assert_eq!(peer.view_staged_held(&staged).await.unwrap(), Some(false));
-        peer.drop_view_staged(staged, false).await.unwrap();
+        assert!(peer.drop_view_staged(staged, false).await.unwrap());
         assert!(peer.view_staged_markers().await.unwrap().is_empty());
-        let items: Vec<(u32, Vec<u8>)> = version
-            .items
-            .iter()
-            .enumerate()
-            .map(|(index, (_, bytes))| (index as u32, bytes.clone()))
+        let items = (0..)
+            .zip(version.items.clone())
+            .map(|(index, (cid, bytes))| StagedItem { index, cid, bytes })
             .collect();
         assert!(!peer
             .record_view_staged_items(view.root_id, version.header_cid, items)

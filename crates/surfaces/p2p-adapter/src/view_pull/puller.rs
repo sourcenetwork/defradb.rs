@@ -432,6 +432,12 @@ impl Run<'_> {
     /// Fetches the headers comparing `versions` needs, round by round, then
     /// admits them in one transaction.
     async fn admit(&mut self, versions: Vec<ReceivedVersion>) -> P2PResult<()> {
+        let asked: Arc<Vec<(Cid, GroupHeader)>> = Arc::new(
+            versions
+                .iter()
+                .map(|version| (version.header_cid, version.header.clone()))
+                .collect(),
+        );
         let versions = Arc::new(versions);
         let shape = versions
             .first()
@@ -443,7 +449,7 @@ impl Run<'_> {
         let mut compared = false;
         for _ in 0..MAX_ANCESTRY_ROUNDS {
             let missing: Vec<Cid> = self
-                .missing(Arc::clone(&versions), Arc::new(headers.clone()))
+                .missing(Arc::clone(&asked), Arc::new(headers.clone()))
                 .await?
                 .into_iter()
                 .filter(|cid| !unavailable.contains(&cid.to_bytes()))
@@ -513,7 +519,7 @@ impl Run<'_> {
 
     async fn missing(
         &self,
-        versions: Arc<Vec<ReceivedVersion>>,
+        versions: Arc<Vec<(Cid, GroupHeader)>>,
         headers: Arc<Vec<(Cid, GroupHeader)>>,
     ) -> P2PResult<Vec<Cid>> {
         let db = Arc::clone(&self.puller.db);
