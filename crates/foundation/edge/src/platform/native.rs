@@ -39,6 +39,8 @@ pub(crate) struct Rt {
     /// The hold on those CPUs, kept while a handle can still place a thread
     /// on them.
     pub(crate) cores: Arc<workers::EdgeCores>,
+    /// Only blocking callbacks that have actually started need stop grace.
+    blocking: Arc<Gate>,
 }
 
 impl Rt {
@@ -118,6 +120,7 @@ struct BlockingJob {
 
 impl BlockingJob {
     fn run(self, shared: &Shared) -> crate::Result<ErasedValue> {
+        let _running = shared.rt.blocking.admit().ok_or(EdgeError::Cancelled)?;
         contain(&shared.stats, catch_unwind(AssertUnwindSafe(self.work)))
     }
 }
@@ -329,6 +332,7 @@ fn own(config: EdgeConfig, gate: Arc<Gate>, control: Arc<Control>, started: Star
             handle: runtime.handle(),
             cpus: cores.cpus().clone(),
             cores: Arc::clone(&cores),
+            blocking: Gate::root(),
         },
         config.deadline,
     );
@@ -346,10 +350,18 @@ fn own(config: EdgeConfig, gate: Arc<Gate>, control: Arc<Control>, started: Star
     shared.rt.drive(control.stop.wait());
     gate.close();
     let drained = shared.rt.drive(drain_gate(&gate, &shared, config.drain));
+    let stopping = std::time::Instant::now();
+    shared.rt.blocking.close();
     shared.stop();
-    runtime.shutdown_timeout(config.stop);
+    let remaining = || config.stop.saturating_sub(stopping.elapsed());
+    runtime.shutdown_timeout(remaining());
     #[cfg(feature = "compat")]
-    compat.shutdown_timeout(config.stop);
+    compat.shutdown_timeout(remaining());
+    // Nuclei can detach its blocking threads. Wait on the owner thread,
+    // independently of the stopped runtime and only for the unused grace.
+    if shared.rt.blocking.in_flight() != 0 {
+        let _ = workers::block_on_timeout(shared.rt.blocking.drained(), remaining());
+    }
 
     if drained.is_complete() {
         tracing::debug!("network runtime stopped");

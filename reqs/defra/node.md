@@ -37,6 +37,14 @@ A request with a step that runs past the limit fails, and its error says what to
 
 `query_timeout_secs` in `DefraNodeInitOptions` sets the limit in seconds: `0` keeps the default of 30 seconds, a positive value is the limit, and a negative value turns it off. On a node opened with `query_timeout_secs` 1, a mutation whose embedding provider never answers fails with the text of `defra.node.query_timeout.names_the_setting`, stores nothing, and leaves the node reading and writing as before.
 
+# `defra.node_options.blocking_grace`: Native shutdown gives running blocking work its stop grace
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["tests::shutdown::shutdown_waits_for_a_blocking_job_released_during_stop", "tests::shutdown::shutdown_returns_with_a_blocking_job_still_running_after_stop_grace"]
+- **Scope:** "Native test in crates/foundation/edge/src/tests/shutdown.rs: Testo cannot hold a native blocking callback through the transition from drain to stop."
+
+After a drain times out, shutdown waits for blocking callbacks already running, up to the remaining stop budget. A callback still running at expiry may finish later. The drain result counts jobs that were outstanding when the drain ended.
+
 # `defra.write_validator`: An embedder's validator of local writes
 
 - **Parents:** ["defra"]
