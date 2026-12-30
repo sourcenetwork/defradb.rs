@@ -132,6 +132,11 @@ HTTP body deadline (`HttpClient.BodyDeadline`):
 - `HttpClient.BodyDeadline.deadline_wins_over_a_ready_piece`, `never_waits_past_the_deadline`, `no_timeout_before_the_deadline`, `no_limit_no_timeout`: `[propext]`
 - `HttpClient.BodyDeadline.old_reads_after_timeout`, `keep_times_out_twice`, `late_reads_past_the_deadline`, `shipped_times_out_once`: *(no axioms)*
 
+Collection version deletion (`VersionDeleteScope`): A rejected transaction cannot delete a version.
+See `crates/surfaces/http/src/handlers/collections.rs`.
+
+- `selected`, `standalone`, `discard`: *(no axioms)*
+
 Relation aggregate predicates (`AggregatePredicate`):
 
 - `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`

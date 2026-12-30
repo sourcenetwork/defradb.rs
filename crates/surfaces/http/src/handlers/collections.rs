@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{http_error_from_operation, HttpError};
 use crate::handlers::collection_selector::CollectionSelectorQuery;
-use crate::handlers::txn_header::{call_context, rest_for_request};
+use crate::handlers::txn_header::{call_context, rest_for_request, txn_id_from_headers};
 use crate::identity_extractor::ExtractIdentity;
 use crate::request_scope::bound;
 use crate::router::AppState;
@@ -287,8 +287,15 @@ pub async fn collection_exists(
 pub async fn delete_collection_versions(
     State(state): State<AppState>,
     identity: ExtractIdentity,
+    headers: HeaderMap,
     Json(version_ids): Json<Vec<String>>,
 ) -> crate::Result<Json<serde_json::Value>> {
+    // The batch owns its commit; it cannot join the caller's transaction.
+    if txn_id_from_headers(&headers)?.is_some() {
+        return Err(HttpError::BadRequest(
+            "collection version deletion does not run in a transaction".into(),
+        ));
+    }
     let collection_mgmt = bound(state.require_collection_mgmt()?, &identity.context());
 
     collection_mgmt

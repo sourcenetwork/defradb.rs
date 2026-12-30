@@ -733,6 +733,14 @@ An old refresh cannot block a new version's refresh or overwrite or clear its ac
 
 Activating a version retires the previous refresh even when the patch starts from an inactive sibling (by setting `IsActive: true` in the patch) or the activated version is not materialized. Patching an inactive sibling without writing `IsActive` keeps the derived version inactive and does not retire the active version's refresh. If the displaced refresh queries a field absent from the sibling, it fails (for example, `Cannot query field "note" on type "UserView".`) without restoring its action. Deactivating and reactivating the same version also invalidates a refresh that already selected its generation but has not yet recorded its start.
 
+# `defra.collection_version.delete_transaction`: Version deletion runs outside a transaction
+
+- **Parents:** ["go.collection.delete.transactions"]
+- **Scenarios:** ["collection_version::delete_transaction::a_version_delete_cannot_escape_discard", "handlers::collections::tests::version_deletion_refuses_transaction_headers_before_dispatch"]
+- **Scope:** "The Rust HTTP version-ID batch is separate from patching a collection inside a transaction. The router test checks refusal before the deletion service is needed. Native tests in crates/surfaces/http/src/handlers/collections_tests.rs observe the service boundary that Testo cannot inspect."
+
+`DELETE /api/v0/collections/versions` with a non-empty `x-defradb-tx` returns HTTP 400 (`collection version deletion does not run in a transaction`) instead of committing a separate deletion. The named versions stay visible outside that transaction and after discard. With the header absent or empty the batch still removes exactly the requested versions.
+
 # `defra.collection_version.transaction_branch_ids`: Branch IDs are stable inside a transaction
 
 - **Parents:** ["go.collection_version.version_branches"]
