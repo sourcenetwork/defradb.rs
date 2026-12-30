@@ -247,6 +247,14 @@ A start refused for one of these options creates no file keyring: the `<worker d
 
 A library built without the `vera` feature fails `"vera"` and `"remote"` with `this build does not include Vera ACP; rebuild with the vera feature`.
 
+# `defra.node_options.background_storage_full`: A failed background write preserves the storage error
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["backends::regolith::transaction::error_tests::background_refusals_retain_io_facts"]
+- **Scope:** "Native test in crates/engine/storage/src/backends/regolith/transaction.rs: Testo cannot inject an engine flush or compaction failure at the commit boundary."
+
+A background flush or compaction that refuses a write keeps the I/O kind and job name. The write is not committed and is not a conflict. Only a storage-full cause produces `STORAGE_FULL`, regardless of the text of the failure. The diagnostic is `I/O error: background <job> is failing (<hazard>), so writes cannot proceed: <cause>`.
+
 # `defra.node_options.vera_acp.ffi_go_chain`: Go's chain ACP options stay refused
 
 - **Parents:** ["defra.node_options.vera_acp"]

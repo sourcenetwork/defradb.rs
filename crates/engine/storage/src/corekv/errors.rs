@@ -327,6 +327,13 @@ impl From<regolith::Error> for Error {
         match error {
             regolith::Error::Io(cause) => cause.into(),
             regolith::Error::WalLatched { source } => Self::WalLatched(source.into()),
+            regolith::Error::BackgroundFailed {
+                job,
+                hazard,
+                source,
+            } => Self::Io(super::IoFailure::from(source).with_context(format_args!(
+                "background {job} is failing ({hazard}), so writes cannot proceed"
+            ))),
             other => Self::Backend(other.to_string()),
         }
     }

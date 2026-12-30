@@ -98,6 +98,10 @@ application response confirms remote service; elapsed time and an unsupported
 version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 `confirm_serving`.
 
+Background write failures (`BackgroundStorageFull`): the I/O kind survives job context and determines the storage response.
+See `crates/engine/storage/src/corekv/errors.rs`.
+
+- `full`, `other`, `context`: *(no axioms)*
 `#print axioms` status checked with Lean 4.18:
 
 - `CliRootdir.same_destination`, `CliRootdir.external_unchanged`: *(no axioms)*. Relative and absolute spellings of the root agree, and an absolute child keeps its own destination.

@@ -196,9 +196,11 @@ pub(super) fn commit_failure(error: TransactionError) -> Error {
     let may_have_landed =
         matches!(&error, TransactionError::Engine(engine) if !refused_before_apply(engine));
     let error = map_txn_error(error);
-    match may_have_landed {
-        true => error.at_commit(),
-        false => error,
+    match (may_have_landed, error) {
+        (true, error) => error.at_commit(),
+        // A background flush or compaction refused this write before apply.
+        (false, Error::Io(cause)) => Error::Io(cause.before_commit()),
+        (false, error) => error,
     }
 }
 
@@ -534,6 +536,43 @@ impl Txn for RegolithTxn {
 #[cfg(test)]
 mod error_tests {
     use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.background_storage_full")]
+    fn background_refusals_retain_io_facts() {
+        use std::io::{Error as IoError, ErrorKind};
+
+        for job in ["flush", "compaction"] {
+            for (source, full) in [
+                (
+                    IoError::new(ErrorKind::StorageFull, "device exhausted"),
+                    true,
+                ),
+                (
+                    IoError::new(ErrorKind::PermissionDenied, "disk full"),
+                    false,
+                ),
+            ] {
+                let kind = source.kind();
+                let message = format!("I/O error: background {job} is failing (disk full), so writes cannot proceed: {source}");
+                let error = commit_failure(TransactionError::Engine(
+                    regolith::Error::BackgroundFailed {
+                        job,
+                        hazard: "disk full",
+                        source,
+                    },
+                ));
+                assert_eq!(error.is_storage_full(), full);
+                assert!(!error.is_retriable());
+                assert_eq!(
+                    error.commit_outcome(),
+                    Some(defra_core::CommitOutcome::NotCommitted)
+                );
+                assert_eq!(error.to_string(), message);
+                assert!(matches!(error, Error::Io(cause) if cause.kind() == kind));
+            }
+        }
+    }
 
     #[test]
     fn transaction_mapping_retains_io_facts_without_making_them_retryable() {
