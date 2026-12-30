@@ -7,9 +7,14 @@ A `_cursor { <Collection>(first|after|last|before, order, filter) { … } _pageI
 # `defra.cursor.token_encoding`: A token is unpadded base64url of `{"d": docID, "k": keys}`
 
 - **Parents:** ["defra.cursor"]
-- **Scenarios:** ["cursor::token::a_token_is_its_rows_doc_id_and_order_values", "cursor::token::a_token_with_an_empty_o_still_resumes"]
+- **Scenarios:** ["cursor::token::a_token_is_its_rows_doc_id_and_order_values", "cursor::token::a_token_with_an_empty_o_still_resumes", "cursor::directions::before_returns_the_logical_endpoints", "cursor::directions::before_without_a_seek_returns_the_same_endpoints"]
 
 A token is the JSON object `{"d":"<docID>","k":{<order field>: <value>, …}}`, encoded with base64url without padding, so it never contains `+`, `/` or `=`. It has no other member: the always-empty `"o"` older builds wrote is gone, and `k` is omitted when there are no key values. With User `{name: String, age: Int @index}` holding Alice 25, Bob 30 and Carol 35, `User(first: 2, order: {age: ASC})` returns `startCursor` `{"d":"<Alice's docID>","k":{"age":25}}` and `endCursor` `{"d":"<Bob's docID>","k":{"age":30}}`, encoded. A token an older build issued, `{"d":…,"k":{"age":25},"o":""}`, is still accepted: `first: 2, after` it returns Bob and Carol, the same page as the token without `o`.
+
+In ascending age order, the last two rows before 40 are [20, 30]. The
+start token names 20 and the end token names 30, even when the scan reads
+in reverse or the cursor walks all matching rows. Both flags are true:
+before the start lies 10, and after the end come 40 and 50.
 
 # `defra.cursor.in_filter_order`: An unsorted `_in` filter keeps the requested order
 
@@ -21,9 +26,17 @@ Under an `order`, the order of the values in an `_in` filter never decides the o
 # `defra.cursor.paging`: `first`/`after` and `last`/`before` page without gaps or repeats
 
 - **Parents:** ["defra.cursor"]
-- **Scenarios:** ["cursor::paging::last_returns_the_final_rows", "cursor::paging::no_order_pages_by_doc_id_without_an_index", "cursor::paging::before_excludes_its_boundary", "cursor::paging::pages_through_duplicate_index_keys", "cursor::paging::first_after_follows_doc_id_desc", "cursor::paging::last_before_follows_doc_id_desc", "cursor::paging::a_saved_cursor_resumes_tied_rows_after_restart"]
+- **Scenarios:** ["cursor::paging::last_returns_the_final_rows", "cursor::paging::no_order_pages_by_doc_id_without_an_index", "cursor::paging::before_excludes_its_boundary", "cursor::paging::pages_through_duplicate_index_keys", "cursor::paging::first_after_follows_doc_id_desc", "cursor::paging::last_before_follows_doc_id_desc", "cursor::paging::a_saved_cursor_resumes_tied_rows_after_restart", "cursor::directions::before_returns_the_logical_endpoints", "cursor::directions::before_without_a_seek_returns_the_same_endpoints", "cursor::directions::descending_pages_on_an_ascending_index", "cursor::directions::descending_pages_on_a_descending_index", "cursor::paging::before_keeps_earlier_rows_with_the_same_age", "storage::index::range_iterator::tests::exclusive_backward_seek_keeps_earlier_documents_in_the_tie"]
 
 `first: n` returns the first n rows in the requested order and `last: n` the last n. `after` a token returns the rows that follow its row and `before` a token the rows that precede it; the token's own row is never in the page. With User `{name: String, age: Int @index}` holding a 20, b 30, c 40 and d 50, `last: 2, before` c's token, `order: [{age: ASC}]` returns [a, b]. With no `order`, rows page by `_docID` and need no index. Rows that share an indexed value still page one by one: four Users aged 30 come back as two pages of two, each user once. After the node restarts on the same store, `first: 2` with `after` set to the first page’s saved `endCursor` returns the other two Users in the same order, with the same `_docID`s, `hasPrev: true` and `hasNext: false`. With `order: [{_docID: DESC}]` the pages follow the same order as a plain `User(order: {_docID: DESC})` query, forward and backward.
+
+For ages inserted as 20, 50, 10, 40, 30, descending pages of two give
+[50, 40], [30, 20], [10]. Asking for the last two before the start of the
+middle page returns [50, 40] again, whether the age index is ascending or
+descending.
+
+If A, B, C and D all have age 30 and appear in that order, `last: 2` before C
+returns A then B, and before B returns only A.
 
 # `defra.cursor.page_info`: `_pageInfo` returns what was selected, under its own names
 
@@ -57,7 +70,7 @@ With an index on User (age, score), `order: [{age: ASC}, {score: ASC}]` pages. I
 # `defra.cursor.seek`: A token resumes by its field's own kind
 
 - **Parents:** ["defra.cursor"]
-- **Scenarios:** ["cursor::seek::a_date_like_string_pages_as_a_string", "cursor::seek::a_datetime_pages_across_the_boundary", "cursor::seek::offset_text_resumes_in_lexical_order", "cursor::seek::offset_datetimes_resume_in_instant_order", "db::read::seek::cursor_boundary_uses_doc_short_id_suffix", "db::read::seek::cursor_without_boundary_preserves_seek_key", "db::read::seek::cursor_boundary_rejects_unknown_and_foreign_doc_ids", "db::read::seek::cursor_boundary_read_failure_is_an_execution_error"]
+- **Scenarios:** ["cursor::seek::a_date_like_string_pages_as_a_string", "cursor::seek::a_datetime_pages_across_the_boundary", "cursor::seek::offset_text_resumes_in_lexical_order", "cursor::seek::offset_datetimes_resume_in_instant_order", "db::read::seek::cursor_boundary_uses_doc_short_id_suffix", "db::read::seek::cursor_without_boundary_preserves_seek_key", "db::read::seek::cursor_boundary_rejects_unknown_and_foreign_doc_ids", "db::read::seek::cursor_boundary_read_failure_is_an_execution_error", "planner::builder::cursor::round_trip::full_keys_survive_the_page_token"]
 
 A token resumes at the value encoded for the order field's kind. A `String` field holding dates and a `DateTime` field, each indexed and holding jan, feb, mar and apr stamps, both page `first: 2` as [jan, feb] then, `after` the end token, [mar, apr].
 

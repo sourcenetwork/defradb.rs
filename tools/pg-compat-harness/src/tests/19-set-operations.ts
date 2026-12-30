@@ -89,8 +89,9 @@ export async function run(): Promise<TestResult[]> {
 
   // IDs choose disjoint inputs, but the set operators see only names.
   // Projecting IDs too would make every row distinct and hide ALL bugs.
-  const left = ["A", "A", "A", "B", "B"].map((name) => makeProject({ name }));
-  const right = ["A", "A"].map((name) => makeProject({ name }));
+  // A occurs more often on the left, C on the right. B and D occur on one side only.
+  const left = ["A", "A", "A", "B", "B", "C"].map((name) => makeProject({ name }));
+  const right = ["A", "A", "C", "C", "D", "D"].map((name) => makeProject({ name }));
   await db.insert(ProjectTable).values([...left, ...right]);
   const names = (projects: typeof left) => db
     .select({ name: ProjectTable.name })
@@ -98,8 +99,10 @@ export async function run(): Promise<TestResult[]> {
     .where(inArray(ProjectTable.id, projects.map((project) => project.id)));
 
   for (const [name, operation, expected] of [
-    ["INTERSECT projected duplicates", intersect, ["A"]],
-    ["INTERSECT ALL projected duplicates", intersectAll, ["A", "A"]],
+    ["UNION projected duplicates", union, ["A", "B", "C", "D"]],
+    ["UNION ALL projected duplicates", unionAll, ["A", "A", "A", "A", "A", "B", "B", "C", "C", "C", "D", "D"]],
+    ["INTERSECT projected duplicates", intersect, ["A", "C"]],
+    ["INTERSECT ALL projected duplicates", intersectAll, ["A", "A", "C"]],
     ["EXCEPT projected duplicates", except, ["B"]],
     ["EXCEPT ALL projected duplicates", exceptAll, ["A", "B", "B"]],
   ] as const) {
