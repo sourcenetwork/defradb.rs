@@ -1,6 +1,6 @@
 use sqlparser::ast::{
-    AlterTableOperation, ColumnDef, ColumnOption, DataType, Expr, ObjectName, ReferentialAction,
-    TableConstraint,
+    AlterColumnOperation, AlterTableOperation, ColumnDef, ColumnOption, DataType, Expr, ObjectName,
+    ReferentialAction, TableConstraint,
 };
 
 use crate::error::PgCompatError;
@@ -24,6 +24,10 @@ fn cascade_action(
     Ok(cascade)
 }
 
+fn reject_generated_column() -> PgCompatError {
+    PgCompatError::UnsupportedSql("generated columns are not supported".into())
+}
+
 pub(super) fn translate_create_table(
     ct: &sqlparser::ast::CreateTable,
 ) -> Result<SqlStatement, PgCompatError> {
@@ -40,6 +44,7 @@ pub(super) fn translate_create_table(
 
         for opt_def in &col.options {
             match &opt_def.option {
+                ColumnOption::Generated { .. } => return Err(reject_generated_column()),
                 ColumnOption::Unique {
                     is_primary: true, ..
                 } => {
@@ -157,6 +162,21 @@ pub(super) fn translate_alter_table(
     let mut foreign_keys = Vec::new();
 
     for op in operations {
+        match op {
+            AlterTableOperation::AddColumn { column_def, .. }
+                if column_def
+                    .options
+                    .iter()
+                    .any(|opt| matches!(opt.option, ColumnOption::Generated { .. })) =>
+            {
+                return Err(reject_generated_column())
+            }
+            AlterTableOperation::AlterColumn {
+                op: AlterColumnOperation::AddGenerated { .. },
+                ..
+            } => return Err(reject_generated_column()),
+            _ => {}
+        }
         if let AlterTableOperation::AddConstraint(TableConstraint::ForeignKey {
             columns,
             foreign_table,
