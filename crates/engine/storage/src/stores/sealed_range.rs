@@ -9,7 +9,7 @@ use crate::stores::piece_range::{RangeError, ValueRange};
 use crate::stores::piece_store::{PieceError, PieceStore};
 
 /// The stored bytes of a full block. The last block may be shorter.
-const BLOCK: u64 = 64 * 1024;
+pub const BLOCK: u64 = 64 * 1024;
 
 /// The bytes a block grows by: its 12-byte nonce and 16-byte tag.
 const OVERHEAD: u64 = 28;
