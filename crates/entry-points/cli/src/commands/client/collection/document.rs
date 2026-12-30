@@ -83,11 +83,21 @@ fn parse_truncate_filter(value: &str) -> Result<serde_json::Value> {
 
 impl CollectionDeleteArgs {
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
-        let names: Vec<String> = self
-            .names
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+        let source = match (&self.names, self.flag_names.as_slice()) {
+            (Some(names), []) => std::slice::from_ref(names),
+            (None, flags) => flags,
+            (Some(_), _) => {
+                return Err(Error::MissingInput(
+                    "use either --collection-name or positional collection names, not both".into(),
+                ))
+            }
+        };
+        let names: Vec<String> = source
+            .iter()
+            .flat_map(|names| names.split(','))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
             .collect();
 
         if names.is_empty() {

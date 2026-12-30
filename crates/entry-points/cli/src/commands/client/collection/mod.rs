@@ -140,8 +140,17 @@ pub struct CollectionDeleteArgs {
     /// (e.g. `Users,Books`) may be provided. All named collections are removed
     /// atomically in a single operation, which lets you delete collections that
     /// reference each other via relations.
-    #[arg(value_name = "COLLECTION_NAMES")]
-    pub names: String,
+    #[arg(
+        value_name = "COLLECTION_NAMES",
+        required_unless_present = "name",
+        conflicts_with = "name"
+    )]
+    pub names: Option<String>,
+
+    /// Collection names to delete. Repeat the flag or separate names with commas.
+    // Use the inherited selector's ID so only delete accepts repeated names.
+    #[arg(id = "name", long = "collection-name", value_name = "NAMES")]
+    pub flag_names: Vec<String>,
 
     /// Delete only the active head version of each named collection, keeping
     /// earlier versions intact. By default, every version of each named

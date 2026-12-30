@@ -195,6 +195,13 @@ Only `http` and `https` schemes are accepted, including when the input names a s
 
 The client signs and sends the same normalized URL. Before loading an identity, the `--identity` of `client p2p manage` included, it refuses non-loopback HTTP with `identity requires HTTPS outside loopback`. Anonymous HTTP remains available. Embedded credentials fail with `endpoint credentials are not allowed` without echoing them.
 
+# `defra.cli.client.delete_names`: Collection deletion takes names from flags or a positional list
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["collection_delete_names::delete_accepts_flag_names_and_the_positional_form", "collection_delete_names::delete_rejects_missing_or_mixed_name_sources"]
+- **Scope:** "Native tests in crates/entry-points/cli/tests/integration/collection_delete_names.rs: Testo cannot capture a CLI deletion request or assert that no request was sent."
+
+`client collection delete` accepts `--collection-name Users`, comma-separated names and repeated flags, or a positional comma-separated list. It sends the names in input order in one operation, with `--active-only` when selected. Missing or empty names and mixing a positional list with a name flag are refused before dispatch.
 # `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
 
 - **Parents:** ["go.acp.dac.p2p.remote-dac"]

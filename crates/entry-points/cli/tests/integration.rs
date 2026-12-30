@@ -4,6 +4,8 @@ mod common;
 mod cli_surface_tests;
 #[path = "integration/client_tests.rs"]
 mod client_tests;
+#[path = "integration/collection_delete_names.rs"]
+mod collection_delete_names;
 #[path = "integration/config_sections_tests.rs"]
 mod config_sections_tests;
 #[path = "integration/config_tests.rs"]
