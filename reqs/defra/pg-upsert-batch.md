@@ -18,7 +18,7 @@ An aborted transaction rejects a suspended portal's next `Execute` with `25P02` 
 
 `DELETE` resolves the `RETURNING` schema before any child delete. Removing the collection after dispatch cannot replace the returned rows and command tag with a missing-relation error.
 
-Outside `BEGIN`, a commit conflict retries the whole targeted statement, including its lookups. Only the committed attempt supplies `RETURNING` rows and the command tag. Inside `BEGIN` the statement uses the caller's transaction without retrying it.
+For a standalone Simple Query outside `BEGIN`, a commit conflict retries the whole targeted statement, including its lookups. Only the committed attempt supplies `RETURNING` rows and the command tag. Inside `BEGIN` or an extended pipeline the statement uses the shared transaction without retrying it independently.
 
 A targeted upsert reports SQLSTATE `40001` for a transaction conflict, including exhausted retries, and `42501` for a permission denial during a lookup, mutation or retry authorization. A failure outside the attempt takes precedence over an earlier attempt's error.
 

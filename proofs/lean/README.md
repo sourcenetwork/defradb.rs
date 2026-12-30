@@ -240,6 +240,14 @@ Retry clock after a delivery (`RetrySchedule.Delivery`):
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`
 - `RetrySchedule.bump_climbs`: *(no axioms)*
 
+PostgreSQL implicit writes (`PipelineCommit`): An arbitrary nonempty group
+stays private through Flush. Sync and Simple Query can end the group;
+recovery, failed commit and disconnect cannot publish a prefix.
+See `crates/database/pg-compat/src/handler/execute.rs`.
+
+- `staged`, `privateUntilSync`, `recovery`, `complete`, `failedCommit`,
+  `callerOwned`, `simpleBoundary`, `disconnect`: *(no axioms)*
+
 Convergence:
 
 - `lwwState_merge_assoc`: `[propext]`

@@ -211,7 +211,9 @@ where
         };
         let extended_query = match connection.state() {
             PgWireConnectionState::CopyInProgress(extended_query) => extended_query,
-            _ => message.is_extended_query(),
+            // A failed commit at Sync answers this Sync with ErrorResponse
+            // and ReadyForQuery. Waiting for a second Sync would hang clients.
+            _ => message.is_extended_query() && !matches!(message, PgWireFrontendMessage::Sync(_)),
         };
         let may_end_block = connection.transaction_status() != TransactionStatus::Idle
             || (matches!(message, PgWireFrontendMessage::Query(_))

@@ -1013,6 +1013,10 @@ impl QueryExecutor for GatedExecutor {
             };
             return QueryResponse::success(data);
         }
+        if request.query.contains("add_Users") {
+            assert_eq!(handle.as_str(), "txn");
+            return QueryResponse::success(serde_json::json!({"add_Users":[{"name":"Ada"}]}));
+        }
         self.execute(request).await
     }
 
@@ -1025,7 +1029,9 @@ impl QueryExecutor for GatedExecutor {
 
     async fn commit_txn(&self, handle: &TransactionHandle) -> query::Result<()> {
         assert_eq!(handle.as_str(), "txn");
-        let (case, step) = self.cascade.as_ref().expect("unexpected commit");
+        let Some((case, step)) = &self.cascade else {
+            return Err(query::QueryError::transaction_conflict("concurrent write"));
+        };
         assert_eq!(
             step.fetch_add(1, Ordering::SeqCst),
             match case {
@@ -1273,6 +1279,54 @@ async fn statement(client: &mut TcpStream, sql: &str) -> (Vec<u8>, Vec<u8>) {
     timeout(LIMIT, until_ready(client)).await.unwrap()
 }
 
+/// No second Sync should be necessary after a failed commit. A socket
+/// closed before Sync must leave no handle registered either.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.transaction.pipeline")]
+fn a_pipeline_releases_its_handle_on_commit_failure_or_disconnect() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        for sync in [true, false] {
+            let scope = edge.scope();
+            let executor = Arc::new(GatedExecutor::released());
+            let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+            let mut client = TcpStream::connect(address).await.unwrap();
+            anonymous_startup(&mut client).await;
+            let mut batch = parse_message("", "INSERT INTO Users (name) VALUES ('Ada')", &[]);
+            batch.extend(bind_message("", "", &[]));
+            batch.extend(message(b'E', &[0; 5]));
+            batch.extend(message(b'H', &[]));
+            send(&mut client, &batch).await;
+            for tag in b"12" {
+                assert_eq!(timeout(LIMIT, receive(&mut client)).await.unwrap().0, *tag);
+            }
+            assert_eq!(
+                timeout(LIMIT, receive(&mut client)).await.unwrap(),
+                (b'C', b"INSERT 0 1\0".to_vec())
+            );
+            assert!(!executor.abandoned.load(Ordering::SeqCst));
+            if sync {
+                send(&mut client, &sync_message()).await;
+                let (tag, error) = timeout(LIMIT, receive(&mut client)).await.unwrap();
+                assert_eq!(tag, b'E');
+                assert_eq!(error_fields(&error).0, "40001");
+                assert_eq!(
+                    timeout(LIMIT, receive(&mut client)).await.unwrap(),
+                    (b'Z', b"I".to_vec())
+                );
+                assert!(executor.abandoned.load(Ordering::SeqCst));
+                assert_eq!(statement(&mut client, "SELECT 1").await.0, b"TDCZ");
+            }
+            drop(client);
+            scope.close();
+            assert!(scope.drain(LIMIT).await.is_complete());
+            assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+            assert!(executor.abandoned.load(Ordering::SeqCst));
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 #[mantra_macros::req_test("defra.pg_compat.upsert.values_batch")]
 fn resumed_upsert_counts_all_returned_rows_in_each_portal() {
@@ -1308,8 +1362,13 @@ fn resumed_upsert_counts_all_returned_rows_in_each_portal() {
             }
         }
 
-        async fn execute_in_txn(&self, _: QueryRequest, _: &TransactionHandle) -> QueryResponse {
-            panic!("implicit upsert used an explicit transaction")
+        async fn execute_in_txn(
+            &self,
+            request: QueryRequest,
+            handle: &TransactionHandle,
+        ) -> QueryResponse {
+            assert_eq!(handle.as_str(), "batch");
+            self.execute(request).await
         }
 
         async fn begin_txn(&self, _: bool) -> query::Result<TransactionHandle> {
@@ -1324,8 +1383,9 @@ fn resumed_upsert_counts_all_returned_rows_in_each_portal() {
             panic!("unexpected rollback")
         }
 
-        fn abandon_txn(&self, _: &TransactionHandle) {
-            panic!("unexpected abandonment")
+        fn abandon_txn(&self, handle: &TransactionHandle) {
+            // A paging refusal discards the entire pipeline.
+            assert_eq!(handle.as_str(), "batch");
         }
 
         async fn schema(&self) -> query::Result<String> {
@@ -1342,6 +1402,9 @@ fn resumed_upsert_counts_all_returned_rows_in_each_portal() {
 
         let sql = b"q\0INSERT INTO Users (name) VALUES ('Ada'), ('Bob') \
                     ON CONFLICT (name) DO NOTHING RETURNING name\0\0\0";
+        // A standalone Simple Query still retries before sending any rows.
+        let simple = std::str::from_utf8(&sql[2..sql.len() - 3]).unwrap();
+        assert_eq!(statement(&mut client, simple).await.0, b"TDDCZ");
         let bind = (b'B', b"p\0q\0\0\0\0\0\0\0".as_slice());
         let one = (b'E', b"p\0\0\0\0\x01".as_slice());
         let all = (b'E', b"p\0\0\0\0\0".as_slice());

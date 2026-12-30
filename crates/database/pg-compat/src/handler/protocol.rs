@@ -4,15 +4,17 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures::{Sink, SinkExt};
 use pgwire::api::portal::Portal;
-use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
+use pgwire::api::query::{send_ready_for_query, ExtendedQueryHandler, SimpleQueryHandler};
 use pgwire::api::results::{
     DescribePortalResponse, DescribeStatementResponse, FieldInfo, Response,
 };
 use pgwire::api::stmt::{QueryParser, StoredStatement};
 use pgwire::api::store::PortalStore;
+use pgwire::api::PgWireConnectionState;
 use pgwire::api::{ClientInfo, ClientPortalStore, PgWireServerHandlers, Type, DEFAULT_NAME};
 use pgwire::error::{PgWireError, PgWireResult};
-use pgwire::messages::extendedquery::{Bind, BindComplete};
+use pgwire::messages::extendedquery::{Bind, BindComplete, Sync as PgSync};
+use pgwire::messages::simplequery::Query;
 use pgwire::messages::PgWireBackendMessage;
 use tracing::debug;
 
@@ -30,6 +32,21 @@ use super::{pg_error, DefraQueryHandler};
 
 #[async_trait]
 impl SimpleQueryHandler for DefraQueryHandler {
+    async fn on_query<C>(&self, client: &mut C, query: Query) -> PgWireResult<()>
+    where
+        C: ClientInfo + ClientPortalStore + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        C::Error: Debug,
+        PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
+    {
+        // pgwire skips do_query for an empty Simple Query. It still ends
+        // the implicit pipeline and returns ReadyForQuery.
+        if self.implicit(client) && matches!(query.query.trim(), "" | ";") {
+            self.check_session(client)?;
+            self.commit_pipeline(client).await?;
+        }
+        self._on_query(client, query).await
+    }
+
     async fn do_query<C>(&self, client: &mut C, query: &str) -> PgWireResult<Vec<Response>>
     where
         C: ClientInfo + ClientPortalStore + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
@@ -105,6 +122,26 @@ impl ExtendedQueryHandler for DefraQueryHandler {
         self.parser.clone()
     }
 
+    async fn on_sync<C>(&self, client: &mut C, _: PgSync) -> PgWireResult<()>
+    where
+        C: ClientInfo + ClientPortalStore + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        C::PortalStore: PortalStore<Statement = Self::Statement>,
+        C::Error: Debug,
+        PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
+    {
+        client.portal_store().clear_portals();
+        if self.implicit(client) {
+            // AwaitingSync also covers errors before do_query, e.g. a missing portal.
+            if matches!(client.state(), PgWireConnectionState::AwaitingSync) {
+                self.abandon_open_txn();
+            } else {
+                self.check_session(client)?;
+                self.commit_pipeline(client).await?;
+            }
+        }
+        send_ready_for_query(client, client.transaction_status()).await
+    }
+
     async fn on_bind<C>(&self, client: &mut C, message: Bind) -> PgWireResult<()>
     where
         C: ClientInfo + ClientPortalStore + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
@@ -153,7 +190,7 @@ impl ExtendedQueryHandler for DefraQueryHandler {
 
         debug!(raw_sql, substituted = %sql, "PG extended query received");
 
-        self.execute_sql(client, &sql).await
+        self.execute_statement(client, &sql, true).await
     }
 
     async fn do_describe_statement<C>(
@@ -234,9 +271,11 @@ impl DefraQueryHandler {
             DescribeTarget::Synthetic => return Ok(encode::describe_synthetic_query(sql)),
             DescribeTarget::Table(name) => name,
             DescribeTarget::Join(plan) => {
-                let txn_id = client.metadata().get(super::TXN_ID_KEY).map(String::as_str);
+                let txn_id = self.txn_id();
                 let caller = super::auth::session_caller(client);
-                return self.describe_join(plan, txn_id, caller.as_ref()).await;
+                return self
+                    .describe_join(plan, txn_id.as_deref(), caller.as_ref())
+                    .await;
             }
         };
 
@@ -270,10 +309,10 @@ pub struct DefraHandlerFactory {
 }
 
 impl DefraHandlerFactory {
-    pub fn new(handler: Arc<DefraQueryHandler>, audience: String) -> Self {
+    pub fn new(handler: Arc<DefraQueryHandler>, auth_handler: Arc<DIDAuthHandler>) -> Self {
         Self {
             handler,
-            auth_handler: Arc::new(DIDAuthHandler::new(audience)),
+            auth_handler,
         }
     }
 }
