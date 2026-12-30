@@ -451,7 +451,7 @@ Scope: `whole_document_put_preserves_only_untouched_legacy_registers` seeds a le
 # `defra.crdt.edit_after_restart`: Text and JSON edits survive a restart and can continue
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["mutation_crdt_restart::text_and_json_remain_editable_after_restart"]
+- **Scenarios:** ["mutation::update::crdt::restart::text_and_json_remain_editable_after_restart"]
 
 After a node restarts, the same document keeps its edited text and JSON.
 Deleting part of that text and changing a different JSON member preserves

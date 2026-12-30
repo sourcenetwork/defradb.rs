@@ -96,6 +96,7 @@ mod update {
     mod crdt {
         mod pcounter;
         mod pncounter;
+        mod restart;
     }
     mod embeddings {
         mod embedding;
