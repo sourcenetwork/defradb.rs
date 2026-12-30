@@ -47,6 +47,13 @@ impl ViewPushReceiver {
         Self { db, intake }
     }
 
+    /// Has the staged versions' fetches ask at once, as a peer connected.
+    pub fn peer_connected(&self) {
+        if let Some(intake) = self.intake.get() {
+            intake.peer_connected();
+        }
+    }
+
     /// The gate's verdict on `push`, a message `peer` sent and signed,
     /// `direct` when it is answered and not a broadcast; a taken version goes
     /// on to its admission.
