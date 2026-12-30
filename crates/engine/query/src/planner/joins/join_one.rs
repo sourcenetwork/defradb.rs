@@ -32,6 +32,7 @@ impl Planner {
         mapping: &DocumentMapping,
         parent_filter: Option<&Filter>,
         is_synthetic_order_relation: bool,
+        has_order_subjoins: bool,
         depth: usize,
         ancestor_exhaustive: bool,
     ) -> Result<(Box<dyn PlanNode>, Option<bool>)> {
@@ -379,6 +380,8 @@ impl Planner {
                 if target_relation_field.is_primary
                     && fetcher.supports_index_queries()
                     && can_use_direct_indexed_child_cache(nested_select)
+                    // A raw index lookup bypasses the child plan and its order-only joins.
+                    && !has_order_subjoins
                     && multi_level_paths_for_relation.is_empty()
                     && !target_collection.reads_are_gated()
                     && !self.app_gates_reads(target_collection)

@@ -45,38 +45,45 @@ pub(super) fn collect_selects_to_process<'a>(
     selects_to_process
 }
 
-/// Build synthetic selects for ORDER BY relation fields not already in the selection.
-///
-/// Go's resolveOrderDependencies creates joins for relations referenced in ORDER BY
-/// even when they're not explicitly selected in the query.
+/// Ancestor orders require values from this scope, not a change to its own sort or page.
+pub(super) fn order_paths<'a>(
+    select: &'a Select,
+    inherited: &'a [&'a [String]],
+) -> impl Iterator<Item = &'a [String]> {
+    select
+        .order_by
+        .iter()
+        .flat_map(|order| &order.conditions)
+        .map(|condition| condition.fields.as_slice())
+        .filter(|path| path.len() > 1)
+        .chain(inherited.iter().copied())
+}
+
+/// Share a single join for all order paths through the same relation.
 pub(super) fn collect_synthetic_order_selects(
     select: &Select,
     parent_collection: &CollectionVersion,
     already_selected: &[&str],
+    inherited: &[&[String]],
 ) -> Vec<Select> {
-    // Add synthetic selects for ORDER BY relation fields not already in the selection.
-    // Go's resolveOrderDependencies creates joins for relations referenced in ORDER BY
-    // even when they're not explicitly selected in the query.
-    let mut synthetic_order_selects: Vec<Select> = Vec::new();
-    if let Some(ref order_by) = select.order_by {
-        for condition in &order_by.conditions {
-            // Path like ["device", "model"] — first element is the relation field
-            if condition.fields.len() >= 2 {
-                let relation_name = &condition.fields[0];
-                if !already_selected.contains(&relation_name.as_str()) {
-                    // Check this is actually a relation field
-                    if let Some(field) = parent_collection.field_by_name(relation_name) {
-                        if field.kind.is_relation() {
-                            let mut syn_select = Select::new("");
-                            syn_select.field = Field::new(relation_name);
-                            synthetic_order_selects.push(syn_select);
-                        }
-                    }
-                }
-            }
+    let mut synthetic: Vec<Select> = Vec::new();
+    for path in order_paths(select, inherited) {
+        let relation = &path[0];
+        if already_selected.contains(&relation.as_str())
+            || synthetic.iter().any(|s| s.field.name == *relation)
+        {
+            continue;
+        }
+        if parent_collection
+            .field_by_name(relation)
+            .is_some_and(|field| field.kind.is_relation())
+        {
+            let mut dependency = Select::new("");
+            dependency.field = Field::new(relation);
+            synthetic.push(dependency);
         }
     }
-    synthetic_order_selects
+    synthetic
 }
 
 /// Collect info about selection joins so aggregates can share when compatible.

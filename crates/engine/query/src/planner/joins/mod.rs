@@ -62,6 +62,7 @@ impl Planner {
         ancestor_exhaustive: bool,
         parent_filter: Option<&crate::mapper::Filter>,
         scope_path: &[String],
+        inherited_order_paths: &[&[String]],
     ) -> JoinResult {
         // Internal keys for aggregate relation data when there's a collision with a relation selection.
         let mut aggregate_internal_keys: RapidHashMap<String, (String, String)> =
@@ -87,6 +88,7 @@ impl Planner {
             select,
             parent_collection,
             &already_selected,
+            inherited_order_paths,
         );
         let synthetic_order_relations: RapidHashSet<&str> = synthetic_order_selects
             .iter()
@@ -130,6 +132,7 @@ impl Planner {
                 ancestor_exhaustive,
                 parent_filter,
                 scope_path,
+                inherited_order_paths,
             )?;
         }
 

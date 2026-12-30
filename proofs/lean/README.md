@@ -189,6 +189,12 @@ Peer key loading (`PeerKeyLoad`):
 - `lost_seed_is_refused`: `[Quot.sound]`
 - `keyring_start_records_the_pair`, `recorded_pair_is_used`, `keyring_restart_keeps_the_pair`: `[propext, Quot.sound]`
 
+Ordering publishers by a book's author (`OrderChain`):
+
+- `OrderChain.forwarded`: `[propext, Quot.sound]`. Each join passes on the remaining path.
+- `materialized`, `same_page`: *(no axioms)*
+- `projected`: `[propext]`. A sort key does not become an extra result field.
+
 Hybrid pinc identity (`PincHybridIdentity`):
 
 - `same_seeds_same_identity`, `independent_ml_dsa_seed_is_kept`: *(no axioms)*

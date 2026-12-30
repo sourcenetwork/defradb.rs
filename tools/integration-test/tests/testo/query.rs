@@ -209,6 +209,7 @@ mod one_to_one_to_many {
     mod simple;
 }
 mod one_to_one_to_one {
+    mod order_projection;
     mod simple;
     mod with_order;
 }

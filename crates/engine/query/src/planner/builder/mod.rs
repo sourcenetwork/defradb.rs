@@ -48,7 +48,7 @@ pub struct PlanResult {
     /// Index scan parameters if an index will be used
     pub index_scan: Option<IndexScanParams>,
     /// Fields added to child mappings only for ordering (not selected by user).
-    /// Each entry is (parent_relation_field_name, child_field_name).
+    /// Each entry is (dot-separated relation output path, child key).
     /// These fields appear in the document but should be stripped from output.
     pub ordering_only_fields: Vec<(String, String)>,
     /// Internal render keys for aggregate relation data when there's a collision
@@ -645,6 +645,7 @@ impl Planner {
             select.exhaustive,
             filter_for_joins,
             &[select.field.output_name().to_string()],
+            &[],
         )?;
         plan = joins_result.0;
         scan_mapping = joins_result.1;

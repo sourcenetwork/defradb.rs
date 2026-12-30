@@ -2,48 +2,68 @@
 
 use crate::mapper::{Requestable, Select};
 
-/// `(relation output key, field key)` pairs that ORDER BY joined in only to
-/// sort on, stripped from each rendered document afterwards.
-///
-/// An order path segment names a field or, through `_alias`, its alias, so a
-/// segment matches a selection by either. A nested relation the selection
-/// renders is never ordering-only.
+/// Strip helper keys at the first unselected level. The root mapping already
+/// hides an unselected first relation; below it joins store rendered objects.
 pub(super) fn ordering_only_fields(select: &Select) -> Vec<(String, String)> {
-    let Some(order_by) = &select.order_by else {
-        return Vec::new();
-    };
-    order_by
-        .conditions
-        .iter()
-        .filter(|condition| condition.fields.len() > 1)
-        .filter_map(|condition| {
-            let (relation, field) = (&condition.fields[0], &condition.fields[1]);
-            let Some(nested) = select
-                .fields
-                .iter()
-                .find_map(|requestable| match requestable {
-                    Requestable::Select(nested)
-                        if names(&nested.field.name, nested.field.output_name(), relation) =>
-                    {
-                        Some(nested)
-                    }
-                    _ => None,
-                })
-            else {
-                return Some((relation.clone(), field.clone()));
-            };
-            let rendered = nested.fields.iter().any(|requestable| match requestable {
-                Requestable::Field(f) => names(&f.name, f.output_name(), field),
-                Requestable::Select(s) => names(&s.field.name, s.field.output_name(), field),
-                _ => false,
-            });
-            (!rendered).then(|| (nested.field.output_name().to_string(), field.clone()))
-        })
-        .collect()
+    let mut hidden = Vec::new();
+    collect_orders(select, &mut Vec::new(), &mut hidden);
+    hidden
 }
 
-fn names(name: &str, output_name: &str, segment: &str) -> bool {
-    name == segment || output_name == segment
+fn collect_orders<'a>(
+    select: &'a Select,
+    parent: &mut Vec<&'a str>,
+    hidden: &mut Vec<(String, String)>,
+) {
+    if let Some(order) = &select.order_by {
+        for condition in &order.conditions {
+            let path = &condition.fields;
+            if path.len() > 1 || (!path.is_empty() && !parent.is_empty()) {
+                collect_hidden(select, path, parent, hidden);
+            }
+        }
+    }
+
+    // Each relation can order its own rows even when the root has no order.
+    for field in &select.fields {
+        if let Requestable::Select(child) = field {
+            parent.push(child.field.output_name());
+            collect_orders(child, parent, hidden);
+            parent.pop();
+        }
+    }
+}
+
+fn collect_hidden<'a>(
+    select: &'a Select,
+    path: &[String],
+    parent: &mut Vec<&'a str>,
+    hidden: &mut Vec<(String, String)>,
+) {
+    let key = &path[0];
+    let mut rendered = false;
+    for field in &select.fields {
+        let output = match field {
+            Requestable::Field(f) => f.output_name(),
+            Requestable::Aggregate(a) => a.output_name(),
+            Requestable::Similarity(s) => s.output_name(),
+            Requestable::FullTextSearch(fts) => fts.output_name(),
+            Requestable::Select(child) => {
+                let output = child.field.output_name();
+                if path.len() > 1 && (child.field.name == *key || output == key) {
+                    parent.push(output);
+                    collect_hidden(child, &path[1..], parent, hidden);
+                    parent.pop();
+                }
+                output
+            }
+        };
+        rendered |= output == key;
+    }
+    if !parent.is_empty() && !rendered {
+        // GraphQL output names cannot contain dots.
+        hidden.push((parent.join("."), key.clone()));
+    }
 }
 
 #[cfg(test)]
@@ -68,6 +88,21 @@ mod tests {
         ] {
             assert!(strip_list(query).is_empty(), "{query}");
         }
+    }
+
+    #[test]
+    fn nested_orders_start_at_their_own_output_path() {
+        let query = "{ Library { shelf: publishers(order: {printed: {author: {name: ASC}}}) { printed { author { _docID } } } } }";
+        assert_eq!(
+            strip_list(query),
+            vec![("shelf.printed.author".into(), "name".into())]
+        );
+    }
+
+    #[test]
+    fn a_selected_similarity_alias_is_not_a_sort_helper() {
+        let query = "{ Publisher(order: {printed: {author: {_alias: {score: DESC}}}}) { printed { author { score: SIMILARITY(embedding: {vector: [1, 0]}) } } } }";
+        assert!(strip_list(query).is_empty());
     }
 
     #[test]
