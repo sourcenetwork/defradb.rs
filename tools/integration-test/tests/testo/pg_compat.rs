@@ -20,6 +20,7 @@ mod grouped_join;
 mod identifiers;
 mod join_width;
 mod jsonb;
+mod portal_names;
 mod predicate_depth;
 mod prepared;
 mod regclass;
