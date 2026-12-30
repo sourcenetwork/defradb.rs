@@ -34,6 +34,7 @@
 //! - `PATCH /api/v1/collections/{name}/document/{docID}` - Update document
 //! - `DELETE /api/v1/collections/{name}/document/{docID}` - Delete document
 //! - `GET /api/v1/collections/{name}/document/{docID}/blob/{field}` - Read a Blob value or a byte range of it
+//! - `POST /api/v1/collections/{name}/document/{docID}/blob/{field}/edit` - Change a part of a Blob value
 //!
 //! ## P2P (requires P2POperations)
 //! The same routes are mounted under `/api/v0` for backwards compatibility.

@@ -3,6 +3,7 @@ mod cutter;
 mod declare;
 mod default_value;
 mod defaults;
+mod edit;
 mod encrypted;
 mod field;
 mod filter;

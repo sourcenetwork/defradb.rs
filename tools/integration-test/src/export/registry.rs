@@ -189,6 +189,7 @@ registry! {
     SetActiveCollectionVersion => [v("collection.setActiveVersion")],
     Start => [v("node.startNAC")],
     StorageStats => [v("storage.stats")],
+    BlobEdit => [v("blob.edit")],
     BlobGet => [v("blob.get")],
     BlobUpload => [v("blob.upload")],
     PieceGc => [v("blob.pieceGc")],

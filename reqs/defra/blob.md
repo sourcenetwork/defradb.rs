@@ -200,6 +200,15 @@ An upload whose writes meet a full write queue waits for it and goes on: the par
 
 `DELETE /api/v0/blobs/<id>` answers 204 and leaves every document as it was, and a `GET /api/v0/blobs/<id>` after it answers 404 `{"error": "upload not found: <id>"}`. An upload with no activity for its idle age ends the same way. The idle age is 60 seconds with no activity on the upload, counted from the last part, commit or resume of it, and bytes still arriving on a part are activity, so a part that takes longer than the idle age to arrive never ends its own upload. An operator sets it in whole seconds with `--blob-upload-idle-age`, `DEFRA_BLOB_UPLOAD_IDLE_AGE` or `blob.upload_idle_age` in the configuration file, with the usual override order; a value of 0 turns the idle end off so only an abort ends an upload. A sweep before the idle age passes removes nothing of the upload, and a later sweep after it removes its pieces and its list. The pieces it stored are named by no kept version and are collected by a later sweep (`defra.piece.gc.aborted`).
 
+# `defra.blob.upload.edit`: An edit over HTTP sends only the bytes that change
+
+- **Parents:** ["defra.blob.upload"]
+- **Scenarios:** ["blob::edit::a_part_of_a_value_is_replaced_and_the_new_value_reads_back", "blob::edit::an_edit_names_the_version_it_starts_from", "blob::edit::an_edit_without_its_positions_or_past_the_value_is_refused", "blob::edit::only_who_may_read_the_value_edits_it"]
+
+`POST /api/v0/collections/Recording/document/<docID>/blob/audio/edit?at=500000&resume=500100` with the new bytes as its body makes a new value from the one the document holds: the old bytes before `at`, then the body, then the old bytes from `resume` on (`defra.blob.writer.edit`). It answers 200 `{"hash": "<hash>", "size": <n>}`, the pair the same bytes give when they are uploaded whole. No document changes until the identity that made the edit names that pair in a write (`defra.blob.write.claim`). An empty body cuts the bytes between the two positions out. The `version` query parameter names the commit whose value the edit starts from, as it does for a read (`defra.blob.range.http`).
+
+An edit needs what a read of the value needs and what an upload to the field needs, and is refused as they are. One that leaves out `at` or `resume`, or gives something else than a byte position, answers 400 `{"error": "an edit needs the byte positions at and resume"}`. Positions out of order or past the value's end answer 400 with the message of `defra.blob.writer.edit`: over a 1000-byte value, `at=10&resume=5` answers `{"error": "blob edit out of bounds: bytes 10 to 5 of a value of 1000"}`. An edit that names a transaction answers 400 `{"error": "blob edits do not run in a transaction"}`. An edit is not bound by the HTTP request timeout as a whole, only the wait for each piece of its body is, as for a part (`defra.blob.upload.parts`). A caller that leaves before the answer ends the edit, and the pieces it stored are collected by a later sweep (`defra.piece.gc.aborted`).
+
 # `defra.blob.writer`: The embedded API and the FFI write a Blob through a stream
 
 - **Parents:** ["defra.blob"]
