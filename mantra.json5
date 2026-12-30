@@ -8,6 +8,8 @@
         ],
         annotations: [
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
+            // Only the FFI fixture can drain the one-slot queue before polling.
+            { path: "crates/entry-points/ffi/src/query/exec/", source: "content", pattern: "*/exec/tests.rs" },
             // The standalone lens host takes its own configuration and standard input.
             { path: "tools/lens-host/tests/", source: "content", pattern: "*/config.rs" },
             // Only the builder fixtures can hand a write a bad memoized signature,
@@ -47,6 +49,8 @@
             // GraphQL request reaches end to end.
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
+            // Testo can resume a page but cannot inspect its storage seek bytes.
+            { path: "crates/engine/query/src/planner/builder/cursor/", source: "content", pattern: "*/round_trip.rs" },
             // The transaction test pins an inactive writer during definition deletion.
             { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
             // Only the database handle distinguishes the typed error after close.
