@@ -206,7 +206,7 @@ An unknown mutation field fails with `Cannot query field "dostuff_User" on type 
 # `defra.mutation.relation.update_alias`: A malformed author ID leaves the book linked to its author
 
 - **Parents:** ["go.mutation.relation"]
-- **Scenarios:** ["mutation_update_relation_alias::an_invalid_graphql_author_update_preserves_the_existing_relation"]
+- **Scenarios:** ["mutation::update::field_kinds::one_to_many::graphql_alias::an_invalid_graphql_author_update_preserves_the_existing_relation"]
 
 A GraphQL `update_Book` that supplies a malformed document ID in `input.author`
 returns the invalid-ID error. Both `_authorID` and `author` still point to the

@@ -116,6 +116,7 @@ mod update {
         mod int;
         mod json;
         mod one_to_many {
+            mod graphql_alias;
             mod simple;
             mod with_alias;
         }
