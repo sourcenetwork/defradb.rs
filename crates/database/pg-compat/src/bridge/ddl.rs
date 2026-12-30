@@ -34,6 +34,19 @@ pub(super) fn translate_create_table(
     let mut inline_fks = Vec::new();
 
     for col in &ct.columns {
+        // CHAR without a size still implies a fixed width of one.
+        if matches!(
+            col.data_type,
+            DataType::Char(_)
+                | DataType::Character(_)
+                | DataType::Varchar(Some(_))
+                | DataType::CharVarying(Some(_))
+                | DataType::CharacterVarying(Some(_))
+        ) {
+            return Err(PgCompatError::UnsupportedSql(
+                "bounded or fixed-width character columns are not supported".into(),
+            ));
+        }
         fields.push(column_to_sdl_field(col)?);
 
         for opt_def in &col.options {

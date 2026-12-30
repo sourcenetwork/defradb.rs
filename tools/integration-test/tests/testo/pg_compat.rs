@@ -11,6 +11,7 @@ use testo::prelude::*;
 mod abort;
 mod cascade;
 mod catalog;
+mod character_width;
 mod conflict_target;
 mod float_precision;
 mod frames;
