@@ -138,6 +138,11 @@ Relation aggregate predicates (`AggregatePredicate`):
 - `AggregatePredicate.error_stays_error`: `[propext]`
 - `AggregatePredicate.wrong_dispatch`: *(no axioms)*
 
+PostgreSQL protocol switches (`PgSimpleQueryReset`): A simple Query expires the unnamed statement, not the named ones.
+See `crates/database/pg-compat/src/wire/process.rs`.
+
+- `cleared`, `named`, `fresh`: *(no axioms)*
+
 Provider ranking (`ProviderHealth.Ranking`):
 
 - `ProviderHealth.rank_perm`, `rank_keeps_healthy_source_first`, `stale_starts_over`, `forget_keeps_fresh`, `forget_drops_stale`: `[propext]`
