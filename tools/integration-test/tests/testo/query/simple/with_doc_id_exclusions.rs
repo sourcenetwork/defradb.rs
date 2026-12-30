@@ -84,17 +84,19 @@ fn complements(id: &'static str, compiled_queries: Option<bool>) -> TestCase {
     let everyone = || json!([john, bob, alice]);
     let selected = || id_list(["doc0", "doc2"].map(quoted_id));
     let unknown = || Text::from(r#""bae-52b9170d-b77a-5887-b877-cbdbb99b009a""#);
-    let mixed = id_list([quoted_id("doc0"), unknown()]);
+    let mixed = || id_list([quoted_id("doc0"), unknown()]);
     let all = id_list(["doc0", "doc1", "doc2"].map(quoted_id));
 
-    TestCase {
-        id,
-        actions: vec![
-            NewNode {
-                compiled_queries,
-                ..Default::default()
-            }
-            .into(),
+    let configured_node = compiled_queries.map(|enabled| {
+        NewNode {
+            compiled_queries: Some(enabled),
+            ..Default::default()
+        }
+        .into()
+    });
+    let actions = configured_node
+        .into_iter()
+        .chain([
             AddCollection {
                 sdl: "type Users { Name: String Age: Int }".into(),
                 ..Default::default()
@@ -110,10 +112,17 @@ fn complements(id: &'static str, compiled_queries: Option<bool>) -> TestCase {
             filtered(doc_id("_nin", all), json!([])).into(),
             filtered(doc_id("_neq", unknown()), everyone()).into(),
             filtered(doc_id("_nin", id_list([unknown()])), everyone()).into(),
-            filtered(doc_id("_nin", mixed), json!([bob, alice])).into(),
+            filtered(doc_id("_nin", mixed()), json!([bob, alice])).into(),
             filtered(not(doc_id("_eq", quoted_id("doc0"))), json!([bob, alice])).into(),
             filtered(not(doc_id("_in", selected())), json!([bob])).into(),
-        ],
+            filtered(not(doc_id("_eq", unknown())), everyone()).into(),
+            filtered(not(doc_id("_in", mixed())), json!([bob, alice])).into(),
+        ])
+        .collect();
+
+    TestCase {
+        id,
+        actions,
         ..Default::default()
     }
 }
