@@ -289,6 +289,7 @@ impl Drainer {
                 slot.position = Some(position);
                 self.completed = self.completed.max(position);
                 self.complete(token);
+                self.forget(token);
             }
             Life::Aborted(token) => {
                 let slot = self.slots.entry(token).or_default();
@@ -449,6 +450,40 @@ mod tests {
         fn out(&self) -> Vec<u64> {
             self.out.load().clone()
         }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.txn.late_event_slot")]
+    fn a_late_receipt_releases_the_settled_slot() {
+        let fixture = Fixture::new();
+        let mut drainer = Drainer::default();
+        let attach = |token, hooks| Work::Attach {
+            token,
+            events: vec![fixture.event(token)],
+            hooks,
+        };
+
+        for token in 1..=4 {
+            drainer.apply_life(Life::Begin(token));
+        }
+        drainer.apply_work(attach(1, true));
+        drainer.apply_life(Life::Committed(1, 10));
+        drainer.apply_life(Life::Committed(2, 40));
+        drainer.apply_work(attach(2, false));
+        for (token, receipt) in [(3, 30), (4, 20)] {
+            drainer.apply_work(attach(token, false));
+            drainer.apply_life(Life::Committed(token, receipt));
+            drainer.dispatch();
+            assert!(fixture.out().is_empty());
+            assert!(drainer.slots.contains_key(&1));
+        }
+
+        drainer.apply_work(Work::HooksDone(1));
+        drainer.dispatch();
+        assert_eq!(fixture.out(), vec![1, 4, 3, 2]);
+        assert!(drainer.slots.is_empty());
+        assert!(drainer.holding.is_empty());
+        assert!(drainer.ready.is_empty());
     }
 
     #[test]
