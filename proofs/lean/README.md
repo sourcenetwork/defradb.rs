@@ -216,6 +216,11 @@ Retry clock after a delivery (`RetrySchedule.Delivery`):
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`
 - `RetrySchedule.bump_climbs`: *(no axioms)*
 
+Repeated request defaults (`HttpHeaderDefaults`): Each header uses its entire default list or its entire caller-supplied list independently.
+See `crates/building-blocks/net/src/http/client.rs`.
+
+- `all_values`, `override_list`, `independent`: *(no axioms)*
+
 Convergence:
 
 - `lwwState_merge_assoc`: `[propext]`

@@ -102,9 +102,12 @@ impl Client {
     /// redirects (unless its body streams: a stream is sent once), all
     /// within the request's time limit (or the client's).
     pub(crate) async fn execute(&self, mut parts: Parts) -> Result<Response, Error> {
-        for (name, value) in &self.inner.default_headers {
+        let defaults = &self.inner.default_headers;
+        for name in defaults.keys() {
             if !parts.headers.contains_key(name) {
-                parts.headers.insert(name.clone(), value.clone());
+                for value in defaults.get_all(name) {
+                    parts.headers.append(name, value.clone());
+                }
             }
         }
         let deadline = parts
@@ -359,7 +362,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Headers every request carries unless it sets them itself.
+    /// Each request receives all defaults for a header name, in order,
+    /// unless it sets that name itself.
     pub fn default_headers(mut self, headers: HeaderMap) -> Self {
         self.default_headers = headers;
         self

@@ -4,6 +4,15 @@
 
 What the HTTP surface answers beyond what Go's integration suite checks.
 
+# `defra.net.repeated_defaults`: Repeated HTTP defaults are applied together
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["repeated_default_headers_preserve_order_and_request_precedence"]
+- **Scope:** "Native tests in crates/building-blocks/net/tests/client.rs: Testo cannot configure the client’s default header map and observe individual fields at a loopback receiver."
+
+An HTTP request that does not supply a header receives all configured default values for that name, in order. Setting that header explicitly replaces the entire default list for that name without removing defaults for other names.
+
+
 # `defra.http.openapi`: `GET /openapi.json` describes the routes this node serves
 
 - **Parents:** ["defra.http"]

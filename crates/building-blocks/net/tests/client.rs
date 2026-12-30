@@ -75,6 +75,59 @@ fn a_query_is_appended_to_the_one_in_the_url() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.net.repeated_defaults")]
+fn repeated_default_headers_preserve_order_and_request_precedence() {
+    use http::header::ACCEPT;
+
+    edge::testing::edge()
+        .block_on(async {
+            let edge = edge::testing::edge();
+            let listener = nuclei::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.get_ref().local_addr().unwrap();
+            let service =
+                tower::service_fn(|request: http::Request<hyper::body::Incoming>| async move {
+                    let headers = request.headers();
+                    let expected: &[&str] = match request.uri().path() {
+                        "/defaults" => &["application/json", "text/plain"],
+                        "/override" => &["text/html"],
+                        path => panic!("unexpected path: {path}"),
+                    };
+                    assert!(
+                        headers.get_all(ACCEPT).iter().eq(expected.iter().copied()),
+                        "{headers:?}"
+                    );
+                    assert!(
+                        headers.get_all("x-client").iter().eq(["net"]),
+                        "{headers:?}"
+                    );
+                    Ok::<_, std::convert::Infallible>(http::Response::new(Full::new(Bytes::new())))
+                });
+            let _server = edge
+                .spawn(net::server::serve(listener, None, service, edge.clone()))
+                .within(Duration::MAX);
+
+            let mut defaults = HeaderMap::new();
+            defaults.append(ACCEPT, HeaderValue::from_static("application/json"));
+            defaults.append(ACCEPT, HeaderValue::from_static("text/plain"));
+            defaults.insert("x-client", HeaderValue::from_static("net"));
+            let client = Client::builder(edge)
+                .no_proxy()
+                .default_headers(defaults)
+                .build()
+                .unwrap();
+
+            client.get(url(address, "/defaults")).send().await.unwrap();
+            client
+                .get(url(address, "/override"))
+                .header("accept", "text/html")
+                .send()
+                .await
+                .unwrap();
+        })
+        .unwrap();
+}
+
+#[test]
 fn an_error_status_is_reported_with_the_status() {
     edge::testing::edge()
         .block_on(async {
