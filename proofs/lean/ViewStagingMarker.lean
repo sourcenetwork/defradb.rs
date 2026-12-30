@@ -4,8 +4,8 @@ import ViewBytes
 # ViewStagingMarker: what a staged version's marker holds
 
 The story, in plain words. A node keeps a view version it cannot admit yet under a marker key.
-The marker's value says five things, one after the other: whether the version is being brought
-in or being dropped (one byte), the tag of its last push (8 bytes), the view's collection ID,
+The marker's value says five things, one after the other: whether the version was pushed
+directly, was only broadcast, or is being dropped (one byte), the tag of its last push (8 bytes), the view's collection ID,
 the peer that pushed it (each as two length bytes and then its text), and the version's header
 (everything that is left).
 
@@ -13,7 +13,8 @@ Who acts: a push that writes the marker, the fetch and the drop that read it, an
 that reads every marker to go on where it stopped.
 
 What must never happen: a marker read back as something else than was written. A drop read as
-"being brought in" would be fetched again while its items go; a tag read wrong would let a drop
+"being brought in" would be fetched again while its items go; a direct push read as a broadcast
+would be given up while its sender is away (`ViewStagedOwner`); a tag read wrong would let a drop
 take a version that was pushed again; a peer or a collection ID cut in the wrong place would ask
 the wrong node for the wrong view.
 
@@ -38,21 +39,25 @@ open ViewBytes
 
 -- What the node is doing with the version.
 inductive State where
-  -- Its items are being fetched, or it waits for its history.
-  | staged
+  -- It is being brought in, and a peer that pushed it was told it was taken.
+  | direct
+  -- It is being brought in, and was only broadcast: nobody was told anything.
+  | broadcast
   -- Its item keys are going, a page at a time.
   | dropping
 deriving DecidableEq, Repr
 
--- The state's byte: 0 for staged, 1 for dropping.
+-- The state's byte: 0 for a direct push, 1 for a broadcast, 2 for dropping.
 def State.byte : State → Nat
-  | .staged => 0
-  | .dropping => 1
+  | .direct => 0
+  | .broadcast => 1
+  | .dropping => 2
 
 -- Read the state's byte: any other byte is refused.
 def readState : Bytes → Option (State × Bytes)
-  | 0 :: rest => some (.staged, rest)
-  | 1 :: rest => some (.dropping, rest)
+  | 0 :: rest => some (.direct, rest)
+  | 1 :: rest => some (.broadcast, rest)
+  | 2 :: rest => some (.dropping, rest)
   | _ => none
 
 -- A text of at most 65535 bytes: its length fits in the two length bytes.
@@ -84,7 +89,7 @@ theorem readText_append (t : Text) (rest : Bytes) :
 
 -- What a marker holds.
 structure Marker where
-  -- Being brought in, or being dropped.
+  -- Pushed directly, only broadcast, or being dropped.
   state : State
   -- The tag of the last push: 8 bytes.
   tag : Fixed 8
@@ -135,12 +140,12 @@ theorem encode_injective (a b : Marker) (same : encode a = encode b) : a.facts =
     rw [← decode_encode a, ← decode_encode b, same]
   exact Option.some.inj read
 
--- Promise: a marker whose state byte is neither 0 nor 1 is refused.
-theorem state_byte_known (byte : Nat) (rest : Bytes) (unknown : 2 ≤ byte) :
+-- Promise: a marker whose state byte is not 0, 1 or 2 is refused.
+theorem state_byte_known (byte : Nat) (rest : Bytes) (unknown : 3 ≤ byte) :
     decode (byte :: rest) = none := by
-  -- The byte is two or more, so it is neither of the two known ones.
+  -- The byte is three or more, so it is none of the known ones.
   match byte, unknown with
-  | _ + 2, _ => simp [decode, readState]
+  | _ + 3, _ => simp [decode, readState]
 
 -- RED: a writer that leaves the state byte out.
 def encodeStateless (m : Marker) : Bytes :=
@@ -149,7 +154,7 @@ def encodeStateless (m : Marker) : Bytes :=
 -- Promise: without the state byte, a version being dropped is written as one being brought in,
 -- so a restart in the middle of a drop would fetch it again.
 theorem red_no_state_byte (m : Marker) :
-    encodeStateless { m with state := .staged } = encodeStateless { m with state := .dropping } :=
+    encodeStateless { m with state := .direct } = encodeStateless { m with state := .dropping } :=
   -- The state is nowhere in the bytes, so both sides are the same.
   rfl
 

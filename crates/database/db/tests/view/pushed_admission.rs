@@ -150,6 +150,7 @@ fn a_staged_version_is_not_served_until_every_item_is_local() {
         let marker = StagedMarker {
             collection: view.collection_id.clone(),
             peer: "pusher".into(),
+            direct: true,
             header: version.header_bytes.clone(),
         };
         assert_eq!(
@@ -249,6 +250,7 @@ fn marker_of(view: &CollectionVersion, version: &ReceivedVersion) -> StagedMarke
     StagedMarker {
         collection: view.collection_id.clone(),
         peer: "pusher".into(),
+        direct: true,
         header: version.header_bytes.clone(),
     }
 }
@@ -374,6 +376,7 @@ fn a_staged_version_refused_by_a_policy_is_kept_until_it_is_taken() {
         let marker = StagedMarker {
             collection: view.collection_id.clone(),
             peer: "pusher".into(),
+            direct: true,
             header: version.header_bytes.clone(),
         };
         peer.stage_view_version(
@@ -413,6 +416,7 @@ fn a_dropped_staged_version_leaves_nothing_and_records_no_more_items() {
         let marker = StagedMarker {
             collection: view.collection_id.clone(),
             peer: "pusher".into(),
+            direct: true,
             header: version.header_bytes.clone(),
         };
         peer.stage_view_version(
