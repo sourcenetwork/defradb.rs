@@ -240,7 +240,10 @@ impl DefraQueryHandler {
             }
         };
 
-        let collection = match self.collections.get_collection(&table_name).await {
+        let txn_id = client.metadata().get(super::TXN_ID_KEY).map(String::as_str);
+        let caller = super::auth::session_caller(client);
+        let collections = self.session_collections(txn_id, caller.as_ref())?;
+        let collection = match collections.get_collection(&table_name).await {
             Ok(Some(col)) => col,
             _ => return Ok(vec![]),
         };

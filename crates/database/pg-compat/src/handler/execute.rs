@@ -88,16 +88,18 @@ impl DefraQueryHandler {
         let Some(parsed) = bridge::parse_statement(sql).map_err(super::translation_error)? else {
             return Ok(Response::EmptyQuery);
         };
-        let statement = match self.translate_sql(parsed).await {
+        let txn_id = client.metadata().get(TXN_ID_KEY).cloned();
+        let caller = auth::session_caller(client);
+        let statement = match self
+            .translate_sql(parsed, txn_id.as_deref(), caller.as_ref())
+            .await
+        {
             Ok(stmt) => stmt,
             Err(e) => {
                 warn!(error = %e, sql, "SQL translation failed");
                 return Err(e);
             }
         };
-
-        let txn_id = client.metadata().get(TXN_ID_KEY).cloned();
-        let caller = auth::session_caller(client);
 
         match statement {
             SqlStatement::Query(graphql) => {
@@ -117,7 +119,12 @@ impl DefraQueryHandler {
                     graphql: &graphql,
                     name: &mutation_name,
                     returning: self
-                        .returning_collection(&table_name, returning.as_deref())
+                        .returning_collection(
+                            &table_name,
+                            returning.as_deref(),
+                            txn_id.as_deref(),
+                            caller.as_ref(),
+                        )
                         .await?,
                 };
                 match kind {
@@ -324,6 +331,8 @@ impl DefraQueryHandler {
     async fn translate_sql(
         &self,
         statement: sqlparser::ast::Statement,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<SqlStatement> {
         use sqlparser::ast::{SetExpr, Statement};
 
@@ -341,23 +350,25 @@ impl DefraQueryHandler {
             }
         }
         let primary = match bridge::statement_table(&statement) {
-            Some(name) => self.field_types_for(&name).await,
+            Some(name) => {
+                let collections = self.session_collections(txn_id, caller)?;
+                let collection = Self::require_collection(collections.as_ref(), &name).await?;
+                Some(Self::field_types_for(&collection))
+            }
             None => None,
         };
         bridge::translate_statement(&statement, primary.as_ref()).map_err(super::translation_error)
     }
 
-    pub(super) async fn field_types_for(&self, table: &str) -> Option<FieldTypeMap> {
+    pub(super) fn field_types_for(collection: &schema::CollectionVersion) -> FieldTypeMap {
         use schema::FieldKind;
-
-        let collection = self.collections.get_collection(table).await.ok()??;
         let mut types = FieldTypeMap::with_capacity(collection.fields.len());
         for field in &collection.fields {
             if let FieldKind::Scalar(scalar) = &field.kind {
                 types.insert(field.name.clone(), *scalar);
             }
         }
-        Some(types)
+        types
     }
 
     async fn handle_upsert(
@@ -369,7 +380,7 @@ impl DefraQueryHandler {
         caller: Option<Caller>,
     ) -> PgWireResult<Response> {
         let collection = self
-            .returning_collection(&table_name, returning.as_deref())
+            .returning_collection(&table_name, returning.as_deref(), txn_id, caller.as_ref())
             .await?
             .map(|(schema, _)| schema);
         if let Some(id) = txn_id {
