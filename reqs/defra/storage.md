@@ -8,6 +8,14 @@ Requirements that start in defradb.rs rather than in a Go integration test.
 
 How operators size the persistent store without selecting engine-specific names.
 
+# `defra.storage.rewrite.recovery`: Recover an interrupted store rewrite on node startup
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["node::rewrite_recovery::a_missing_root_restores_the_original_store_before_cleanup", "node::rewrite_recovery::a_lone_rewrite_is_refused_and_preserved"]
+- **Scope:** "On-disk node startup with a missing store directory."
+
+If a rewrite stops after moving `P` to `P.legacy`, starting a node at `P` restores the original store before removing any `P.rewrite`. If only `P.rewrite` exists, startup fails with `found an unfinished rewrite` and `restore the store and open it again`, leaving the copy intact and `P` absent. With no store or rewrite files, a fresh nested data path still opens normally.
+
 # `defra.storage.tuning`: Store tuning surface
 
 - **Parents:** ["defra.storage"]

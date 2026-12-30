@@ -1175,7 +1175,8 @@ impl NodeBuilder {
             self.store_tuning,
         )?;
         let store = if let Some(path) = self.data_path.as_ref() {
-            std::fs::create_dir_all(path)?;
+            // A missing store is meaningful to rewrite recovery. Regolith creates
+            // the parent directories and decides when to create the store itself.
             tracing::info!(
                 storage_backend = "regolith",
                 data_path = %path.display(),
