@@ -239,7 +239,12 @@ impl Default for FieldKind {
 impl FieldKind {
     /// Convert a numeric kind value using Go's IntToFieldKind mapping.
     pub fn from_numeric_kind(kind: u8) -> Self {
-        match kind {
+        Self::known_numeric_kind(kind).unwrap_or_default()
+    }
+
+    // Decoding metadata must distinguish an unassigned byte from the explicit None tag.
+    fn known_numeric_kind(kind: u8) -> Option<Self> {
+        Some(match kind {
             // Array kinds
             3 => FieldKind::ScalarArray(ScalarArrayKind::BoolArray),
             5 => FieldKind::ScalarArray(ScalarArrayKind::IntArray),
@@ -272,8 +277,8 @@ impl FieldKind {
             27 => FieldKind::Scalar(ScalarKind::DateTime),
             28 => FieldKind::Scalar(ScalarKind::Blob),
             29 => FieldKind::Scalar(ScalarKind::Json),
-            _ => FieldKind::Scalar(ScalarKind::None),
-        }
+            _ => return None,
+        })
     }
 
     // Convenience constructors for common scalar types
@@ -608,10 +613,15 @@ impl<'de> Deserialize<'de> for FieldKind {
         match &value {
             // Number → ScalarKind or ScalarArrayKind
             serde_json::Value::Number(n) => {
-                let kind = n.as_u64().ok_or_else(|| {
+                let code = n.as_u64().ok_or_else(|| {
                     de::Error::custom("FieldKind integer must be a positive number")
-                })? as u8;
-                Ok(FieldKind::from_numeric_kind(kind))
+                })?;
+                u8::try_from(code)
+                    .ok()
+                    .and_then(FieldKind::known_numeric_kind)
+                    .ok_or_else(|| {
+                        de::Error::custom(format_args!("unknown FieldKind code: {code}"))
+                    })
             }
 
             // String → Use Go's string mapping or NamedKind

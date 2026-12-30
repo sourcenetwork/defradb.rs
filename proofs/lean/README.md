@@ -45,6 +45,7 @@ The model proves:
 | `NodeSigningChoice.execute_as_keeps_the_caller`, `execute_as_signs_as_the_caller`, `execute_as_unsigned_without_signing`, `execute_as_refuses_a_missing_signer` | `ScopedNode::execute` signs with the node key without making the request act as the node, keeps the caller's identity and DAC bypass, stays unsigned when signing is disabled, and refuses when the configured signer is missing. | `crates/entry-points/defra-node/src/node_core/execute.rs`, `crates/entry-points/defra-node/src/signed_query/mod.rs` |
 | `NodeSigningChoice.begin_and_execute_agree`, `owner_before_disagreed`, `default_owner_unchanged` | A transaction the node begins and every request the node runs in it, signed or not, agree on its owner: the node's principal, no one on an identity-only node. The old owner (the DID whenever the node had one) disagreed on an identity-only node; a default build owns its transactions as before. | `crates/entry-points/defra-node/src/lib.rs`, `crates/entry-points/defra-node/src/signed_query/mod.rs`, `crates/entry-points/defra-node/src/ops/request.rs` |
 | `RequestDrain.start_keeps_permit`, `finish_keeps_permit`, `dropped_waiter_keeps_permit`, `expired_task_loses_permit`, `task_guard_survives_cancellation`, `caller_guard_is_abandoned`, `begin_open_has_owner`, `abandoned_begin_is_closed` | A running worker keeps its admission, and an edge-admitted commit task owns its guard when the caller stops waiting. | `crates/entry-points/defra-node/src/signed_query/mod.rs`, `crates/entry-points/defra-node/src/transaction.rs` |
+| `FieldCode.exactTag` / `refused` / `zero` | Assigned numeric field tags retain their identity. Reserved and oversized tags cannot alias the explicit None code. | `crates/foundation/schema/src/field_kind.rs` |
 | `lwwState_merge_comm`, `lwwState_merge_assoc`, `lwwState_merge_idem` | LWW is a join over the deterministic priority/value key. | `crates/building-blocks/crdt/src/field/lww.rs` |
 | `word64Add_comm`, `word64Add_assoc` | Int64 counter accumulation is order-independent under wrapping addition. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `word64Add_not_idempotent` | Raw counter merge is not idempotent. Duplicate suppression is not local to `CounterField::merge`. | `crates/building-blocks/crdt/src/field/counter.rs` |
@@ -181,6 +182,12 @@ theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
 
 Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
 uses `[propext]`; the other two theorems use no axioms.
+
+Numeric field kinds (`FieldCode`):
+
+- `exactTag`: `[propext]`
+- `refused`: `[propext, Quot.sound]`
+- `zero`: *(no axioms)*
 
 Explain prediction (`ExplainPrediction`):
 

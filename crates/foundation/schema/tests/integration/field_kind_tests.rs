@@ -168,6 +168,40 @@ fn test_serialization_roundtrip() {
 // ============================================================================
 
 #[test]
+#[mantra_macros::req_test("defra.collection_version.define.numeric_kind")]
+fn known_numeric_field_kinds_roundtrip_without_aliasing() {
+    for code in (0u8..=15).chain(18..=31) {
+        let kind: FieldKind = serde_json::from_value(code.into()).unwrap();
+        assert_eq!(serde_json::to_value(&kind).unwrap(), code);
+    }
+    for (code, expected) in [
+        (0, FieldKind::Scalar(ScalarKind::None)),
+        (2, FieldKind::Scalar(ScalarKind::NillableBool)),
+        (3, FieldKind::ScalarArray(ScalarArrayKind::BoolArray)),
+    ] {
+        assert_eq!(
+            serde_json::from_value::<FieldKind>(code.into()).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.define.numeric_kind")]
+fn unknown_numeric_field_kinds_cannot_become_none() {
+    for code in [16, 17, 32, 99, 255, 256, 258, u64::MAX] {
+        let direct = serde_json::from_value::<FieldKind>(code.into()).unwrap_err();
+        let nested = serde_json::from_value::<schema::FieldDescription>(serde_json::json!({
+            "Name": "active", "Kind": code
+        }))
+        .unwrap_err();
+        for error in [direct, nested] {
+            assert_eq!(error.to_string(), format!("unknown FieldKind code: {code}"));
+        }
+    }
+}
+
+#[test]
 fn test_go_compat_scalar_serializes_as_integer() {
     // Go serializes ScalarKind as just the integer value
     assert_eq!(serde_json::to_string(&FieldKind::bool()).unwrap(), "2");

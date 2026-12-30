@@ -346,6 +346,14 @@ Accepting a form the table refuses, refusing one it accepts, or changing a refus
 
 Every refusal in `go.collection_version.define.field_type_forms` reaches an in-process or HTTP client of a Rust node with the code `UNSUPPORTED_FIELD_TYPE` beside Go's text, in autocommit and inside an explicit transaction alike: the in-process error's `code()` (`AddCollectionError::UnsupportedFieldType`), and the `code` member of the HTTP error body (`{"error": "NonNull fields are not currently supported", "code": "UNSUPPORTED_FIELD_TYPE"}`, status 400). An SDL whose fields include such a refusal keeps the code when other fields have unknown types; an SDL whose only bad fields have unknown types fails with no code. `defradb client collection add` prints Go's text alone (`Error: server returned error: <message>`): the refusal is no GraphQL error, and only `client query` prints a GraphQL error's code (`defra.cli.query.error_code`). A Go node sends no code.
 
+# `defra.collection_version.define.numeric_kind`: Unknown numeric field kinds do not silently become other kinds
+
+- **Parents:** ["go.collection_version.define"]
+- **Scenarios:** ["field_kind_tests::known_numeric_field_kinds_roundtrip_without_aliasing", "field_kind_tests::unknown_numeric_field_kinds_cannot_become_none"]
+- **Scope:** "Schema integration tests, not Testo: native callers can decode numeric kind tags directly, while client SDL names types"
+
+A JSON field kind that names a known scalar or list writes back with the same tag. `0` denotes None, `2` a nullable Boolean and `3` a Boolean list. Unassigned tags and numbers too large for the kind byte are rejected with `unknown FieldKind code: <number>`, also inside a field description. In particular, `99` cannot turn into `0` and `258` cannot turn into `2`.
+
 # `defra.collection.embedding.write_api_key`: Writes scope the node embedding key to the node endpoint
 
 - **Parents:** ["go.collection_version.define.embeddings"]
