@@ -37,6 +37,14 @@ A request with a step that runs past the limit fails, and its error says what to
 
 `query_timeout_secs` in `DefraNodeInitOptions` sets the limit in seconds: `0` keeps the default of 30 seconds, a positive value is the limit, and a negative value turns it off. On a node opened with `query_timeout_secs` 1, a mutation whose embedding provider never answers fails with the text of `defra.node.query_timeout.names_the_setting`, stores nothing, and leaves the node reading and writing as before.
 
+# `defra.workers.off_worker_deadlines`: A met deadline frees its place on the worker pool
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pool::datapath_tests::met_deadlines_off_worker_release_the_named_pools_admissions", "pool::datapath_tests::off_worker_timeouts_use_the_process_default_without_a_pool"]
+- **Scope:** "Native test in crates/foundation/workers/src/pool/datapath_tests.rs: Testo cannot hold a worker pool's timers at a fixed clock reading or inspect its available admissions."
+
+Off a worker, a pending delay takes a place on the supplied pool. When those delays fill the pool, a submission that cannot wait returns `Error::Full`. Dropping the delays or meeting a deadline frees those places before the timers would fire, so more calls than the pool can hold at once can each return their result without waiting for an earlier deadline. Without a supplied pool, the process default handles both a call that finishes immediately and one that times out.
+
 # `defra.write_validator`: An embedder's validator of local writes
 
 - **Parents:** ["defra"]

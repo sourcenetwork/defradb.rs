@@ -71,15 +71,6 @@ fn a_timeout_ends_a_wait_that_runs_past_it_and_passes_one_that_does_not() {
         .unwrap();
     assert_eq!(late, Err(Error::TimedOut));
     assert_eq!(early, Ok(7));
-    // Off every worker the timer is the fallback pool's.
-    assert_eq!(
-        crate::block_on(crate::timeout(
-            Duration::from_millis(5),
-            std::future::pending::<()>()
-        ))
-        .unwrap(),
-        Err(Error::TimedOut)
-    );
     pool.shutdown_blocking().unwrap();
 }
 
@@ -105,21 +96,81 @@ fn a_met_deadline_leaves_no_timer_behind() {
     pool.shutdown_blocking().unwrap();
 }
 
-#[test]
-fn met_deadlines_off_the_pool_never_fill_the_fallback_pool() {
-    // More than the fallback pool admits at once: a timer that outlived its
-    // deadline would hold the next one up until it fired.
-    let started = Instant::now();
-    for _ in 0..2 * Config::default().inbox_items + 1 {
-        assert_eq!(
-            crate::block_on(crate::timeout(DEADLINE, async { 7 })).unwrap(),
-            Ok(7)
-        );
+const WATCHDOG: Duration = Duration::from_secs(10);
+
+// Timer admission can block inside the first poll. Keep the watchdog on a
+// different thread from the off-worker caller, even for an immediate result.
+fn check_off_worker(pool: Pool, check: fn(&Pool)) {
+    let caller = pool.clone();
+    let job = pool.spawn_blocking(move || check(&caller));
+    let result = crate::block_on_timeout(async { job.await?.await }, WATCHDOG);
+    if result.is_err() {
+        pool.abandon();
     }
-    assert!(
-        started.elapsed() < DEADLINE / 2,
-        "a met deadline waited for room"
-    );
+    pool.shutdown_blocking().unwrap();
+    assert_eq!(result, Ok(Ok(())));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.workers.off_worker_deadlines")]
+fn met_deadlines_off_worker_release_the_named_pools_admissions() {
+    const CAPACITY: usize = 2;
+    let pool = Pool::start(Config {
+        inbox_items: CAPACITY,
+        // Only cancellation can release a timer: this clock never advances.
+        clock: Some(Arc::new(crate::clock::ManualClock::default())),
+        idle_spin: Duration::ZERO,
+        ..Config::unplaced(1)
+    })
+    .unwrap();
+
+    check_off_worker(pool, |pool| {
+        let load = || pool.stats().workers[0].load;
+        let baseline = load();
+        let assert_released = || {
+            // Cancellation wakes the timer asynchronously. Take every slot
+            // together, waiting on admission rather than guessing when it ran.
+            let slots: [_; CAPACITY] = std::array::from_fn(|_| {
+                crate::block_on_timeout(pool.admit(Target::LeastLoaded, 1), WATCHDOG)
+                    .unwrap()
+                    .unwrap()
+            });
+            drop(slots);
+            assert_eq!(load(), baseline);
+        };
+
+        let held: [_; CAPACITY] =
+            std::array::from_fn(|_| crate::delay_on(Some(pool), DEADLINE).unwrap());
+        assert_eq!(load(), CAPACITY);
+        let refused =
+            pool.try_submit_with(Target::LeastLoaded, crate::Submit::default(), || async {});
+        assert!(matches!(refused, Err(Error::Full)));
+        drop(held);
+        assert_released();
+
+        for value in 0..2 * CAPACITY + 1 {
+            let call = crate::timeout_on(Some(pool), DEADLINE, async {
+                assert!(load() > baseline, "the named pool has no timer");
+                value
+            });
+            assert_eq!(crate::block_on_timeout(call, WATCHDOG).unwrap(), Ok(value));
+        }
+        assert_released();
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.workers.off_worker_deadlines")]
+fn off_worker_timeouts_use_the_process_default_without_a_pool() {
+    check_off_worker(pool(1), |_| {
+        let early = crate::timeout(DEADLINE, async { 7 });
+        assert_eq!(crate::block_on_timeout(early, WATCHDOG).unwrap(), Ok(7));
+        let late = crate::timeout(Duration::from_millis(5), std::future::pending::<()>());
+        assert_eq!(
+            crate::block_on_timeout(late, WATCHDOG).unwrap(),
+            Err(Error::TimedOut)
+        );
+    });
 }
 
 #[test]
