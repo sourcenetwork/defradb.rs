@@ -277,6 +277,7 @@ mod simple {
     mod with_fragments;
     mod with_group;
     mod with_group_aggregate_alias_filter;
+    mod with_group_aggregate_order;
     mod with_group_average;
     mod with_group_average_count;
     mod with_group_average_filter;
