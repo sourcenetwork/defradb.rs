@@ -42,8 +42,8 @@ pub struct DefraViewRefreshOptions {
 pub struct DefraViewListOptions {
     /// The caller's identity (0 for none).
     pub identity: usize,
-    /// The one view to list (null or empty for every view).
-    pub name: *const c_char,
+    /// The name of the one view to list (null or empty for every view).
+    pub collection_name: *const c_char,
 }
 
 /// Options of the three lens calls.
@@ -191,7 +191,7 @@ pub unsafe extern "C" fn defra_view_list_sized(
     opts_size: u32,
 ) -> DefraResult {
     let opts = options!(opts, opts_size);
-    view::defra_view_list(target, opts.name, opts.identity)
+    view::defra_view_list(target, opts.collection_name, opts.identity)
 }
 
 /// Adds the lens `config` describes, and answers with its CID.
