@@ -17,7 +17,7 @@ use rapidhash::fast::RandomState;
 use rapidhash::RapidHashMap;
 use std::path::Path;
 use std::sync::Arc;
-use wasmtime::Module;
+use wasmtime::{ExternType, Module, ValType};
 
 use tracing::{debug, info};
 
@@ -106,7 +106,9 @@ impl WasmTransformStore {
         lenses
             .iter()
             .map(|lens| {
-                let pre = self.engine.get()?.prepare(&self.load_module(lens)?)?;
+                let module = self.load_module(lens)?;
+                validate_forward_exports(&module, lens.inverse)?;
+                let pre = self.engine.get()?.prepare(&module)?;
                 Ok(CompiledModule::new(pre, params(lens)?, lens.inverse))
             })
             .collect::<Result<Vec<_>>>()
@@ -204,6 +206,30 @@ impl WasmTransformStore {
         }
 
         Ok(())
+    }
+}
+
+/// Inspect the forward ABI without instantiating the guest or running its start
+/// function. The opposite direction and input allocation are optional.
+fn validate_forward_exports(module: &Module, inverse: bool) -> Result<()> {
+    if !matches!(module.get_export("memory"), Some(ExternType::Memory(memory)) if !memory.is_shared())
+    {
+        return Err(Error::WasmLoad(
+            "expected a non-shared memory export named `memory`".into(),
+        ));
+    }
+    let name = if inverse { "inverse" } else { "transform" };
+    match module.get_export(name) {
+        Some(ExternType::Func(func))
+            if func.param(0).is_none()
+                && matches!(func.result(0), Some(ValType::I32))
+                && func.result(1).is_none() =>
+        {
+            Ok(())
+        }
+        _ => Err(Error::WasmLoad(format!(
+            "expected function export `{name}` with signature () -> i32"
+        ))),
     }
 }
 

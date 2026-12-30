@@ -227,6 +227,11 @@ Convergence:
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
+Forward lens exports (`LensForwardExports`): Check memory and the selected entry point for every module before publishing the pipeline.
+See `crates/foundation/lens/src/wasm.rs`.
+
+- `forward`, `inverted`, `pipeline`: `[propext]`
+
 Generic `CrdtField` core:
 
 - `CrdtField.swap`: *(no axioms)*

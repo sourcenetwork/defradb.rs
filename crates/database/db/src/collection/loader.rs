@@ -872,11 +872,7 @@ mod tests {
             })
             .expect("the version after the first")
             .version_id;
-        let config = lens::LensConfig::new(
-            &first,
-            &second,
-            lens::LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
-        );
+        let config = lens::LensConfig::new(&first, &second, lens::testing::identity_module());
         (db, stale, config)
     }
 

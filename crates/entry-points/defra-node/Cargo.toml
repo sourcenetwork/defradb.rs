@@ -112,6 +112,7 @@ telemetry = { path = "../../building-blocks/telemetry", default-features = false
 net = { path = "../../building-blocks/net", default-features = false, features = ["client"] }
 
 [dev-dependencies]
+lens = { path = "../../foundation/lens", default-features = false, features = ["testing"] }
 async-tungstenite = "0.35.0"
 # The replicated blocks the embedded Vera replica test merges.
 blockstore = { path = "../../engine/blockstore" }
