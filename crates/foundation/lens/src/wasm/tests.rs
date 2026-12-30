@@ -167,6 +167,56 @@ fn a_streamed_output_must_be_objects() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.lens.input_budget")]
+fn input_allocation_uses_the_new_document_budget() {
+    let sandbox = WasmSandboxConfig {
+        fuel_budget: Some(10_000),
+        epoch_deadline_ticks: None,
+        epoch_tick_period: None,
+        ..WasmSandboxConfig::restrictive()
+    };
+    let store = WasmTransformStore::with_sandbox(Some(sandbox)).unwrap();
+    // One finite loop fits in the allowance but two do not. Spend one on
+    // processing row one, and one in each later allocation, including EOS.
+    // The controls spend a second loop on row two, or ask for EOS twice.
+    for (extra_work, repeat_end) in [(0, 0), (1, 0), (0, 1)] {
+        let wasm = wat::parse_str(format!(
+            r#"(module
+            (import "lens" "next" (func $next (result i32)))
+            (memory (export "memory") 1)
+            (global $first (mut i32) (i32.const 1))
+            (func $work (local $n i32)
+                i32.const 1200 local.set $n
+                loop $again
+                    local.get $n i32.const 1 i32.sub local.tee $n br_if $again
+                end)
+            (func (export "alloc") (param i32) (result i32)
+                global.get $first i32.eqz if call $work end
+                i32.const 1024)
+            (func (export "transform") (result i32) (local $ptr i32)
+                call $next local.tee $ptr i32.load8_u i32.const 127 i32.eq
+                if
+                    i32.const {repeat_end} if call $next drop end
+                else
+                    global.get $first i32.const {extra_work} i32.or if call $work end
+                    i32.const 0 global.set $first
+                end
+                local.get $ptr))"#
+        ))
+        .unwrap();
+        let config = LensConfig::new("v1", "v2", LensModule::from_bytes(wasm));
+        let id = block_on(store.add(config)).unwrap();
+        let rows = vec![json!({"n": 7}), json!({"n": 9})];
+        let result = block_on(store.transform_json(&id, rows.clone()));
+        if extra_work == 0 && repeat_end == 0 {
+            assert_eq!(result.unwrap(), rows);
+        } else {
+            assert!(matches!(result, Err(Error::FuelLimit)), "{result:?}");
+        }
+    }
+}
+
+#[test]
 fn a_feed_pulls_its_source_only_as_the_lens_asks() {
     let store = WasmTransformStore::new().unwrap();
     let id = block_on(store.add(identity_config())).unwrap();

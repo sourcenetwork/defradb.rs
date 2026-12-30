@@ -13,6 +13,15 @@ those results into integer bits observes a positive quiet NaN with zero payload.
 This does not promise deterministic results for other operations, including
 relaxed SIMD, or canonicalize NaN constants that undergo no arithmetic.
 
+# `defra.lens.input_budget`: An input pays for its own guest allocation
+
+- **Parents:** ["defra.lens"]
+- **Scenarios:** ["wasm::tests::input_allocation_uses_the_new_document_budget"]
+- **Scope:** "The native case in `crates/foundation/lens/src/wasm/tests.rs` controls the guest allocator and exact fuel allowance. Testo does not expose per-call fuel settings."
+
+Receiving an input document renews fuel and epoch ticks before the guest allocates its record. Allocation and processing share that allowance. The first end marker grants one final allowance for finishing work; repeated reads at end do not renew it. Exhaustion reports `lens transform ran out of fuel for one document`.
+
+
 # `defra.lens.prepared_path_bytes`: Path-only lenses execute their prepared bytes
 
 - **Parents:** ["defra.lens"]

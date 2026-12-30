@@ -47,11 +47,11 @@ async fn next(caller: &mut Caller<'_, CallData>) -> wasmtime::Result<i32> {
         caller.data().guest.clone().ok_or_else(|| {
             wasmtime::Error::msg("lens::next was called before the module started")
         })?;
-    let offset = guest.write(&mut *caller, document.as_deref()).await?;
+    // The guest allocator runs on the same budget as the record it receives.
     let data = caller.data_mut();
     if document.is_some() || !data.input_ended {
         data.input_ended = document.is_none();
         refill(caller.as_context_mut())?;
     }
-    Ok(offset)
+    guest.write(caller, document.as_deref()).await
 }

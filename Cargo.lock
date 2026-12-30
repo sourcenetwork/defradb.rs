@@ -5948,6 +5948,7 @@ dependencies = [
  "futures",
  "hex",
  "kovan-map",
+ "mantra-macros",
  "rapidhash",
  "regolith",
  "serde",
@@ -5956,6 +5957,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "wasmtime",
+ "wat",
  "workers",
 ]
 

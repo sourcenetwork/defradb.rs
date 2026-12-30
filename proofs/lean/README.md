@@ -142,6 +142,11 @@ branch order. It does not model deduplication or group flushing. The TLA+
 model and the `branch_order_cannot_choose_the_first_row` scenario cover
 those cases.
 
+Lens input allocation (`DocumentRefill`): Each document pays for its own allocation, and only the first end marker refreshes the allowance.
+See `crates/foundation/lens/src/engine/call/host.rs`.
+
+- `document`, `ending`: *(no axioms)*
+
 Relation aggregate predicates (`AggregatePredicate`):
 
 - `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`
