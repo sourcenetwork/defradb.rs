@@ -1,3 +1,5 @@
+// The next trait solver walks the `Send` proof of `add_view`'s nested futures deeper than the default limit of 128.
+#![recursion_limit = "256"]
 // Browser wasm32 is single-threaded and erases `Store` without `Send + Sync`,
 // so `Arc<DB>` and handles wrapping `DB` stay thread-local on wasm32.
 #![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]

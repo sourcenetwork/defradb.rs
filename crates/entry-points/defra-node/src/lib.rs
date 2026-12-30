@@ -35,6 +35,9 @@
 //! # }
 //! ```
 
+// The next trait solver walks the `Send` proof of the signed HTTP test's future deeper than the default limit of 128.
+#![cfg_attr(test, recursion_limit = "256")]
+
 #[cfg(feature = "p2p")]
 mod access_hooks;
 mod acp_ops;
