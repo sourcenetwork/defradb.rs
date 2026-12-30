@@ -41,6 +41,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "View laws (#3647 stage 1)",
+        name: "arrival_order_never_shows / storage_mode_never_shows / rows_have_own_keys / stack_same / one_row_needs_no_sort / all_inner_keeps_order",
+        axis: Lean,
+        anchor: "crates/engine/query/src/planner/view_source.rs Planner::view_source_select; crates/engine/query/src/plan/cached_view_fetcher.rs CachedViewFetcher; crates/foundation/defra-core/src/view_block/grouping.rs GroupKey::grouping_id; crates/database/views/src/tree/tree_key.rs tree_key",
+        model_ref: "ViewRowOrder (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View laws (#3647 stage 1)",
         name: "parse_print_storage / check_refuses / toIs_ofIs / no_query_refused_same / carry_ignores_parent / arrive_copies / patch_survives_activation",
         axis: Lean,
         anchor: "crates/foundation/schema/src/view_settings.rs ViewStorage, ViewHeadMerge, ViewSourceRetention, ViewSetting; crates/foundation/schema/src/collection.rs CollectionVersion, view_storage, is_active; crates/foundation/schema/src/definition_validation/global_validators.rs validate_collection_materialized, validate_materialized_has_no_policy, validate_view_settings_on_views; crates/database/db/src/merge/merge_handler/definition.rs active_view_settings",
