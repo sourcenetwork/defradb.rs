@@ -14,6 +14,30 @@ use serde_json::{json, Value};
 /// Go carries HNSW only, so its HTTP client cannot build a DiskANN index.
 const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
+/// The collection's indexes are exactly `indexes`, each a name and its
+/// `lBuild`.
+fn stored_indexes(collection: &str, indexes: &[(&str, u32)]) -> ListIndexes {
+    let indexes: Vec<Value> = indexes
+        .iter()
+        .map(|(name, l_build)| {
+            m::object(json!({
+                "CollectionName": collection,
+                "Description": m::object(json!({
+                    "Name": name,
+                    "KindDescription": m::object(json!({
+                        "DISKANN": m::object(json!({ "LBuild": l_build })),
+                    })),
+                })),
+            }))
+        })
+        .collect();
+    ListIndexes {
+        collection: collection.into(),
+        expected_data: json!({ "indexes": m::unordered(json!(indexes)) }),
+        ..Default::default()
+    }
+}
+
 fn l_build_of(collection: &str, l_build: u32) -> ListIndexes {
     ListIndexes {
         collection: collection.into(),
@@ -148,7 +172,7 @@ fn a_diskann_index_created_with_an_empty_block_is_stored_with_64() {
 }
 
 /// Whether the DiskANN block is left out or spelled as defaults, the second
-/// request is the index the first one made.
+/// request is the index the first one made; a different `lBuild` makes another.
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann.default-l-build")]
 fn a_diskann_index_repeated_with_its_defaults_spelled_out_is_refused() {
@@ -183,6 +207,12 @@ fn a_diskann_index_repeated_with_its_defaults_spelled_out_is_refused() {
                 "again_with_l_build_100",
                 json!({ "Algorithm": "DISKANN", "Metric": "COSINE", "Dimensions": 4, "DISKANN": { "LBuild": 100 } }),
                 None,
+            )
+            .into(),
+            // The refused requests stored nothing and the last one did.
+            stored_indexes(
+                "Item",
+                &[("by_embedding", 64), ("again_with_l_build_100", 100)],
             )
             .into(),
         ],
