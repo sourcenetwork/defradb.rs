@@ -533,6 +533,14 @@ A `Float32` score of 1 matches `_gt: 0.99999999` and `_lt: 1.00000001`, but neit
 
 Transaction behaviour beyond what Go's integration suite checks.
 
+# `defra.txn.after_close`: A closed database refuses new transactions
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["db::database::close_tests::a_closed_database_refuses_read_and_write_transactions"]
+
+Once `DB::close` succeeds, `DB::new_txn` returns `Error::DatabaseClosed` for
+both read-only and read-write transactions on that database.
+
 # `defra.http.write-outcome`: A refused write says whether it ran
 
 - **Parents:** ["defra.txn"]
