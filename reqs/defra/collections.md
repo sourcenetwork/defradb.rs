@@ -606,6 +606,17 @@ If both the outcome read and its reconciliation transaction fail, the durable ba
 
 When an indeterminate commit landed without dispatching its commit callbacks, both operations restore the collection cache from durable state before publishing COMPLETED for every recovered action, including when the first outcome read fails. A missing durable action record must not silently suppress completion events. A failed cache reload does not announce completion or undo the landed operation.
 
+# `defra.view.refresh.by_id`: Refresh one materialized view by ID
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::simple::refresh_selectors::refresh_by_collection_and_version_id_updates_only_the_patched_view"]
+
+After a patch, a materialized view's collection ID and active version ID are
+different. Refreshing by `collection_id` alone or by `version_id` alone with
+the corresponding ID updates only that view to the source rows at refresh
+time. Another view of the same source keeps its previous rows, and neither
+view reflects later source writes until refreshed.
+
 # `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
 
 - **Scenarios:** ["view::simple::refresh_atomic::failed_refresh_preserves_previous_rows", "view::simple::refresh_atomic::refresh_replaces_previous_rows"]
