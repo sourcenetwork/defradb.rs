@@ -21,14 +21,23 @@ use crate::select_decode::select_from_go_json;
 const DOC_ID: &str = "_docID";
 
 impl Planner {
-    /// The select a view's stored `query` runs as. Its top level keeps its
-    /// aliases; a nested selection returns its fields under their own names,
-    /// which the view's mapping renames, except an aggregate, returned under
-    /// its output name.
-    pub(crate) fn view_source_select(&self, query: &Value) -> Result<Select> {
+    /// The select the stored `query` of the view named `view` runs as. Its top
+    /// level keeps its aliases; a nested selection returns its fields under
+    /// their own names, which the view's mapping renames, except an aggregate,
+    /// returned under its output name.
+    ///
+    /// The view a Single build is computing gets no docID key at its top
+    /// level: its outputs are grouped by source document, and no output
+    /// depends on more than one, so sorting them changes nothing
+    /// (`ViewOutputOrder.single_any_order`).
+    pub(crate) fn view_source_select(&self, view: &str, query: &Value) -> Result<Select> {
         let mut select = select_from_go_json(query)?;
         let root = self.get_collection(&select.collection_name);
+        let stored_order = select.order_by.clone();
         self.order_view_level(&mut select, root.as_deref(), true);
+        if self.view_sources.as_deref() == Some(view) {
+            select.order_by = stored_order;
+        }
         Ok(select)
     }
 
@@ -135,3 +144,7 @@ fn break_ties(order: &mut Option<OrderBy>) {
             .push(OrderCondition::new(DOC_ID, OrderDirection::Asc));
     }
 }
+
+#[cfg(test)]
+#[path = "view_source_tests.rs"]
+mod tests;

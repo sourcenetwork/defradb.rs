@@ -370,7 +370,7 @@ impl QueryRunner {
             planner = planner.with_lens_store(lens_store.clone());
         }
         if self.view_sources {
-            planner = planner.with_view_sources();
+            planner = planner.with_view_sources(&filter_select.collection_name);
         }
         let plan_result = planner.plan_with_index_info(&filter_select)?;
         warnings.extend(plan_result.warnings);

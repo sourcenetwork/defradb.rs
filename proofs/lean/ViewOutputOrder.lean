@@ -42,7 +42,13 @@ document. We prove:
 * a lens fed the sorted, limited documents gives the same output on every node,
   whatever it computes, as long as it is deterministic (`lens_same_output`);
 * feeding the lens in plain docID order instead loses the user's order
-  (`docid_feed_loses_order`).
+  (`docid_feed_loses_order`);
+* a stored Single view needs no order at all: its lens handles each document
+  on its own, so each document's outputs, in their order, are the same
+  whatever order the documents are read in (`single_any_order`);
+* that needs the Single scope: a lens that keeps only the first document it
+  reads gives a document different outputs in different read orders
+  (`red_stateful_lens_needs_order`).
 
 With no user keys at all (`tieAll`), the full order is plain docID order, so
 these also cover a nested `limit` with no `order`.
@@ -55,7 +61,11 @@ before `order_children` runs). For a view's query,
 `crates/engine/query/src/planner/view_source.rs` (`Planner::view_source_select`,
 `break_ties`) appends the docID key to the top-level order, to each related
 list's order and to each relation aggregate target's order, or orders by docID
-alone where there is no order, so both sorts compare the full order. A scan
+alone where there is no order, so both sorts compare the full order. It
+leaves the top level of the Single view a build is computing as the query has
+it (`Planner::with_view_sources`), and orders every view that one reads: the
+build groups the outputs by source document
+(`crates/database/views/src/single/sources.rs`, `source_groups`). A scan
 stops at a limit only when its index delivers that full order: an index
 orders a list only when it covers every sort key
 (`crates/engine/query/src/planner/index_selection/conditions.rs`,
@@ -559,6 +569,105 @@ theorem docid_feed_loses_order :
     id (sort trueFirst tieId [false, true]) = [true, false] ∧
     id (sort tieAll tieId [false, true]) = [false, true] := by
   -- Run both feeds.
+  decide
+
+/-! ## A stored Single view needs no top-level order -/
+
+/-- What a lens that handles each document on its own writes, when it is fed
+    the documents `fed` in that order: every output, with the document it
+    came from. -/
+def singleRun {Out : Type} (lens : D → List Out) (fed : List D) : List (D × Out) :=
+  -- Run the lens on each document, and note the document beside each output.
+  fed.flatMap (fun d => (lens d).map (fun out => (d, out)))
+
+/-- The group of document `d`: its outputs, in the order they were written. -/
+def groupOf {Out : Type} [DecidableEq D] (d : D) (outs : List (D × Out)) : List Out :=
+  -- Keep the outputs noted beside `d`, and drop the note.
+  (outs.filter (fun p => p.1 = d)).map Prod.snd
+
+/-- The group of a joined list is the two groups joined. -/
+theorem groupOf_append {Out : Type} [DecidableEq D] (d : D) (xs ys : List (D × Out)) :
+    groupOf d (xs ++ ys) = groupOf d xs ++ groupOf d ys := by
+  -- Filtering and dropping the note both work part by part.
+  simp [groupOf]
+
+/-- A document's own outputs are all in its group. -/
+theorem groupOf_self {Out : Type} [DecidableEq D] (d : D) (outs : List Out) :
+    groupOf d (outs.map (fun out => (d, out))) = outs := by
+  -- One output at a time: each is noted beside `d`, so each is kept.
+  induction outs with
+  | nil => rfl
+  | cons out rest ih => simpa [groupOf] using ih
+
+/-- Another document's outputs are never in the group. -/
+theorem groupOf_other {Out : Type} [DecidableEq D] (d x : D) (ne : x ≠ d) (outs : List Out) :
+    groupOf d (outs.map (fun out => (x, out))) = [] := by
+  -- One output at a time: each is noted beside `x`, so each is dropped.
+  induction outs with
+  | nil => rfl
+  | cons out rest ih => simp [groupOf, ne]
+
+/-- A document that was not read has an empty group. -/
+theorem group_not_read {Out : Type} [DecidableEq D] (lens : D → List Out) (d : D) :
+    ∀ fed : List D, d ∉ fed → groupOf d (singleRun lens fed) = []
+  -- Nothing was read.
+  | [], _ => rfl
+  | x :: xs, absent => by
+    -- `d` is neither the first document read nor among the rest.
+    have ne : x ≠ d := fun e => absent (by rw [e]; simp)
+    have rest : d ∉ xs := fun h => absent (List.mem_cons.mpr (Or.inr h))
+    -- The first document adds nothing, and the rest add nothing by induction.
+    have ih := group_not_read lens d xs rest
+    simp only [singleRun] at ih ⊢
+    rw [List.flatMap_cons, groupOf_append, groupOf_other d x ne, ih, List.append_nil]
+
+/-- A document read once has exactly the lens's outputs for it as its group. -/
+theorem group_read_once {Out : Type} [DecidableEq D] (lens : D → List Out) (d : D) :
+    ∀ fed : List D, fed.Nodup → d ∈ fed → groupOf d (singleRun lens fed) = lens d
+  -- `d` cannot be in an empty list.
+  | [], _, here => absurd here (by simp)
+  | x :: xs, once, here => by
+    -- The first document is not among the rest, which name each document once.
+    have p := List.nodup_cons.mp once
+    by_cases e : x = d
+    · -- `d` is the first document: its outputs come from here, and none from the rest.
+      subst e
+      have rest := group_not_read lens x xs p.1
+      simp only [singleRun] at rest ⊢
+      rw [List.flatMap_cons, groupOf_append, groupOf_self, rest, List.append_nil]
+    · -- `d` is among the rest: the first document adds nothing to its group.
+      have inRest : d ∈ xs := (List.mem_cons.mp here).resolve_left (fun h => e h.symm)
+      have ih := group_read_once lens d xs p.2 inRest
+      simp only [singleRun] at ih ⊢
+      rw [List.flatMap_cons, groupOf_append, groupOf_other d x e, ih, List.nil_append]
+
+/-- **A Single view gives the same groups in any read order.** Two nodes read
+    the same documents, each once, in any order, and sort nothing. A lens that
+    handles each document on its own gives every document the same outputs in
+    the same order on both, so the blocks made from a group are the same. -/
+theorem single_any_order {Out : Type} [DecidableEq D] (lens : D → List Out)
+    (l₁ l₂ : List D) (once₁ : l₁.Nodup) (once₂ : l₂.Nodup)
+    (same : ∀ x, x ∈ l₁ ↔ x ∈ l₂) (d : D) :
+    groupOf d (singleRun lens l₁) = groupOf d (singleRun lens l₂) := by
+  -- Both nodes read `d`, or neither did.
+  by_cases h : d ∈ l₁
+  · -- Read once on each: both groups are the lens's outputs for `d`.
+    rw [group_read_once lens d l₁ once₁ h, group_read_once lens d l₂ once₂ ((same d).mp h)]
+  · -- Read on neither: both groups are empty.
+    rw [group_not_read lens d l₁ h, group_not_read lens d l₂ (fun k => h ((same d).mpr k))]
+
+/-- A lens that is not Single: it passes on only the first document it reads. -/
+def keepFirst (fed : List Bool) : List (Bool × Bool) :=
+  -- Keep one document, noted beside itself.
+  (fed.take 1).map (fun d => (d, d))
+
+/-- **RED: the Single scope is needed.** Fed the same two documents in two
+    orders, the lens that keeps the first one gives document `false` an output
+    on one node and none on the other. Such a lens is All scope, so its input
+    is always sorted. -/
+theorem red_stateful_lens_needs_order :
+    groupOf false (keepFirst [false, true]) ≠ groupOf false (keepFirst [true, false]) := by
+  -- Run both read orders.
   decide
 
 end ViewOutputOrder
