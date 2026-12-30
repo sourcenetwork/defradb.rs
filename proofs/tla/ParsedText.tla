@@ -25,7 +25,8 @@
 \*
 \* crates/engine/query/src/runner/mod.rs QueryRunner::checked_operation is a
 \* request. crates/engine/query/src/runner/parsed_texts.rs has the kept texts:
-\* ParsedTexts::parse picks one up or reads and keeps it,
+\* ParsedTexts::parse picks one up or reads and keeps it (one that declares no
+\* variable is read every time and never kept),
 \* ParsedText::checked_against is the first guard and ParsedText::passed
 \* remembers a passed check. The second guard is
 \* crates/engine/query/src/query_parse/variables.rs omit_unset_variables.

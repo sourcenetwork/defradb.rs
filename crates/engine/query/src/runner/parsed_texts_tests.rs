@@ -123,6 +123,19 @@ fn a_text_that_does_not_parse_is_not_kept() {
     assert_eq!(runner.parsed_texts.held(), (0, 0));
 }
 
+/// A `$` in a literal is no variable: the request gets its answer and leaves
+/// the texts that do declare one where they are.
+#[test]
+fn a_text_that_declares_no_variable_is_not_kept() {
+    let runner = runner(&Provider::new());
+    parse(&runner, BY_NAME, json!({"v": "Ada"})).unwrap();
+    let held = runner.parsed_texts.held();
+    let literal = r#"{ Users(filter: {name: {_eq: "$5"}}) { name } }"#;
+    let filter = parse(&runner, literal, json!({})).unwrap();
+    assert!(filter.contains("$5"), "{filter}");
+    assert_eq!(runner.parsed_texts.held(), held);
+}
+
 #[test]
 fn the_oldest_texts_leave_when_the_budget_is_full() {
     const BUDGET: usize = 32 * 1024;

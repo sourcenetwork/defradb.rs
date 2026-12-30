@@ -97,7 +97,9 @@ impl ParsedTexts {
         }
     }
 
-    /// `text` parsed, now or by an earlier request.
+    /// `text` parsed, now or by an earlier request. Only a text that declares
+    /// variables is kept: any other holds its values, so it seldom comes back,
+    /// and a `$` in a literal must not push out the ones that do.
     pub(crate) fn parse(&self, text: &String) -> crate::Result<Arc<ParsedText>> {
         if let Some(kept) = self.texts.get(text, 0) {
             return Ok(kept);
@@ -107,13 +109,15 @@ impl ParsedTexts {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let document = crate::query_parse::parse_document(text)?.into_static();
         let parsed = Arc::new(ParsedText::new(document));
-        self.texts.insert(
-            text.clone(),
-            parsed.clone(),
-            parsed.bytes(text),
-            0,
-            self.texts.generation(),
-        );
+        if parsed.declares_variables {
+            self.texts.insert(
+                text.clone(),
+                parsed.clone(),
+                parsed.bytes(text),
+                0,
+                self.texts.generation(),
+            );
+        }
         Ok(parsed)
     }
 
