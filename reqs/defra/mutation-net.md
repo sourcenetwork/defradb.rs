@@ -330,6 +330,17 @@ Adding the replicator fails, and nothing is pushed, when the filter names a fiel
 
 - **Parents:** ["go.net.crdt"]
 
+# `defra.crdt.lww_projection.verdict`: A register reports which write won and why
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["crdt::integration::register_verdict::the_register_verdict_reports_why_the_winner_was_kept_or_replaced"]
+
+A lower-priority write leaves the register unchanged and reports both
+priorities. A write at the same priority with identical or smaller encoded
+bytes loses the tie. Neither rejection reports a change. Larger bytes at
+the same priority or any higher priority replace the stored value and
+priority and report `Applied`.
+
 # `defra.crdt.lww_projection.datetime`: Equal-priority DateTimes converge
 
 - **Parents:** ["defra.crdt.lww_projection"]

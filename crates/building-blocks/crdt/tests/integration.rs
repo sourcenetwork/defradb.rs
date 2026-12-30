@@ -6,5 +6,7 @@ mod custom_tagged;
 mod field_contract;
 #[path = "integration/json_field.rs"]
 mod json_field;
+#[path = "integration/register_verdict.rs"]
+mod register_verdict;
 #[path = "integration/stored.rs"]
 mod stored;
