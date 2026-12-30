@@ -85,9 +85,11 @@ pub struct Planner {
     pub(super) cutters: chunk_split::split::Cutters,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
-    /// The view whose outputs are grouped by source document
-    /// ([`Planner::with_view_sources`]).
-    pub(crate) view_sources: Option<String>,
+    /// A view's outputs carry their source document as their `_docID`.
+    pub(crate) view_sources: bool,
+    /// The view whose documents are read in no particular order
+    /// ([`Planner::with_unordered_view`]).
+    pub(crate) unordered_view: Option<String>,
     /// The stored views that run live now, by root ID
     /// ([`DocFetcher::view_runs_live`]).
     pub(super) live_views: rapidhash::RapidHashSet<u32>,
@@ -149,7 +151,8 @@ impl Planner {
             chunk_cuts: None,
             cutters: Default::default(),
             lens_store: None,
-            view_sources: None,
+            view_sources: false,
+            unordered_view: None,
             live_views: Default::default(),
             acp: None,
             acp_registration_projection: None,
@@ -190,12 +193,17 @@ impl Planner {
     }
 
     /// Makes a view's outputs carry the source document each came from as
-    /// their `_docID` (`QueryRunner::with_view_sources`). The caller groups
-    /// the outputs of `view`, the queried view, by that document, so its own
-    /// documents are read in no particular order; a live view it reads keeps
-    /// its order.
-    pub fn with_view_sources(mut self, view: &str) -> Self {
-        self.view_sources = Some(view.to_string());
+    /// their `_docID` (`QueryRunner::with_view_sources`).
+    pub fn with_view_sources(mut self) -> Self {
+        self.view_sources = true;
+        self
+    }
+
+    /// Reads the documents of `view`, the queried view, in no particular
+    /// order; every other view, one it reads included, keeps docID order
+    /// (`QueryRunner::unordered_view`).
+    pub(crate) fn with_unordered_view(mut self, view: Option<String>) -> Self {
+        self.unordered_view = view;
         self
     }
 

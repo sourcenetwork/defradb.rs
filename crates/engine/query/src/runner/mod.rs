@@ -77,6 +77,7 @@ mod txn_schema_reuse_tests;
 #[cfg(test)]
 mod variable_check_provider_tests;
 mod version;
+mod view_order;
 
 pub use executor::within_deadline;
 pub use se_transport::SeQueryTransport;
@@ -624,9 +625,8 @@ impl QueryRunner {
     /// Makes each output of a view's query carry, as its `_docID`, the source
     /// document it came from, a lens's output included: the document the lens
     /// was last fed when it wrote that output. A view build uses it to group
-    /// a Single view's outputs by source document, so the view's documents are
-    /// read in no particular order; every other query leaves it off, so a
-    /// view's `_docID` reads as it always has.
+    /// a Single view's outputs by source document; every other query leaves
+    /// it off, so a view's `_docID` reads as it always has.
     pub fn with_view_sources(mut self) -> Self {
         self.view_sources = true;
         self
