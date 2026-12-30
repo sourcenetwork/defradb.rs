@@ -62,6 +62,15 @@ pub trait Reader: MaybeSendSync + private::Sealed {
         self.get(key).await
     }
 
+    /// Read a value whose read decides the transaction even when it writes
+    /// nothing: validated at commit whether or not the transaction writes,
+    /// where a `get` of a transaction that writes nothing is judged at its
+    /// snapshot alone. Backends that validate every read alike read it as
+    /// `get`.
+    async fn get_for_update(&self, key: &[u8]) -> Result<Option<Bytes>> {
+        self.get(key).await
+    }
+
     /// Check if a key exists in the store.
     ///
     /// # Arguments
@@ -498,6 +507,10 @@ impl Reader for Box<dyn Txn> {
 
     async fn get_parts(&self, key: &[u8], parts: &[u32]) -> Result<Option<Bytes>> {
         (**self).get_parts(key, parts).await
+    }
+
+    async fn get_for_update(&self, key: &[u8]) -> Result<Option<Bytes>> {
+        (**self).get_for_update(key).await
     }
 
     async fn has(&self, key: &[u8]) -> Result<bool> {

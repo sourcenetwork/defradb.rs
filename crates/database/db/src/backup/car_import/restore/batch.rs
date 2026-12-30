@@ -226,6 +226,7 @@ impl Restore {
         if let Err(failure) = self.merge_deferred().await {
             keep(&mut failed, failure);
         }
+        self.merges.settled().await;
         // The marks of what these documents created, now that their heads
         // merged and before a relationship on any of them is stored. A batch
         // with a refused head writes them too: the heads that merged are the
@@ -377,6 +378,7 @@ impl Restore {
             doc_id: block.doc_id.clone(),
             collection_id: block.collection_id.clone(),
             created: merge_of.created,
+            held: None,
             place: merge_of.place,
         };
         if field_head(&block.block_data) {
@@ -518,6 +520,7 @@ impl Restore {
         held_bytes: &mut usize,
     ) -> std::result::Result<(), Failure> {
         let fail = |error: crate::Error| Failure { place, error };
+        let mut held_genesis = None;
         let doc_id = match &span.genesis {
             Some(genesis) => {
                 let doc_id = self.doc_id(genesis).await.map_err(fail)?;
@@ -551,6 +554,14 @@ impl Restore {
                             self.foreign.insert(doc_id.clone());
                             break;
                         }
+                    }
+                    // One the node held: whether it still holds it is
+                    // decided again in each merge of it, so a purge that
+                    // commits before then has the merge create it
+                    // (`defra.backup.car.import.populated`).
+                    if !self.foreign.contains(&doc_id) {
+                        self.merges.held(doc_id.clone(), *genesis).await;
+                        held_genesis = Some(*genesis);
                     }
                 }
                 doc_id
@@ -589,6 +600,7 @@ impl Restore {
                         doc_id: doc_id.clone(),
                         collection_id: span.collection_id.clone(),
                         created: span.created,
+                        held: held_genesis,
                         place,
                     },
                 );

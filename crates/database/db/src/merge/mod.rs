@@ -38,6 +38,8 @@ pub use acp_merge_handler::{AcpMergeError, AcpMergeHandler};
 #[cfg(feature = "p2p")]
 pub use broadcast_mutator::{BroadcastMutator, BroadcastSeOptions};
 pub use head_provider::DbHeadProvider;
+#[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+pub(crate) use merge_handler::ImportWrite;
 pub use merge_handler::{DbMergeHandler, MergeError, DEFAULT_MAX_MERGE_DEPTH};
 #[cfg(not(target_arch = "wasm32"))]
 pub use pooled::PooledMergeHandler;

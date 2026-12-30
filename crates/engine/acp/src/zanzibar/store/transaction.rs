@@ -43,6 +43,25 @@ impl TransactionZanzibarStore {
     async fn has_value(&self, key: &[u8]) -> Result<bool> {
         Ok(self.get_value(key).await?.is_some())
     }
+
+    /// Whether the store holds `relationship` under `policy_id`, read for a
+    /// decision of a transaction that may write nothing: the read is
+    /// validated at its commit whether or not it writes, so a removal of the
+    /// relationship that commits first makes the transaction run again.
+    pub async fn has_relationship_for_update(
+        &self,
+        policy_id: &str,
+        relationship: &Relationship,
+    ) -> Result<bool> {
+        let key = Self::relationship_key(policy_id, relationship);
+        Ok(self
+            .view
+            .get_for_update(key.as_bytes())
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))?
+            .is_some())
+    }
+
     /// A write to a tuple of the node's own access control object: the
     /// transaction owes what its [`datastore::NodeAccessWrites`] asks at
     /// commit, which rebuilds the edge snapshot. A collection tuple is not in
