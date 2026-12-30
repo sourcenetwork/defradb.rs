@@ -59,7 +59,7 @@
 \* PeerInbox::round_until_stopped is the round.
 \* crates/entry-points/defra-node/src/background_tasks.rs
 \* BackgroundTasks::shutdown is the shutdown's bounded wait.
-\* crates/entry-points/defra-node/src/lib.rs Node::compiled_queries is the
+\* crates/entry-points/defra-node/src/lib.rs NodeState::compiled_queries is the
 \* node's own hold: Node::shutdown keeps it, dropping the Node lets go.
 
 \* Numbers, for counting jobs.
