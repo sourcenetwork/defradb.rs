@@ -56,7 +56,7 @@ pub fn encode_empty_query_response() -> Response {
 }
 
 /// Build a response for a synthetic query (SELECT without FROM).
-pub fn encode_synthetic_response(columns: &[(String, String)]) -> PgWireResult<Response> {
+pub fn encode_synthetic_response(columns: &[(String, Option<String>)]) -> PgWireResult<Response> {
     if columns.is_empty() {
         return Ok(encode_empty_query_response());
     }
@@ -69,7 +69,7 @@ pub fn encode_synthetic_response(columns: &[(String, String)]) -> PgWireResult<R
 
     let mut encoder = DataRowEncoder::new(schema.clone());
     for (_name, value) in columns {
-        encoder.encode_field(&value.as_str())?;
+        encoder.encode_field(&value.as_deref())?;
     }
     let row = encoder.take_row();
 

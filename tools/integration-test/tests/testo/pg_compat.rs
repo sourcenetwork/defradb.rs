@@ -12,6 +12,7 @@ mod abort;
 mod cascade;
 mod catalog;
 mod conflict_target;
+mod constant_null;
 mod frames;
 mod grouped_join;
 mod join_width;

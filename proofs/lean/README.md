@@ -194,6 +194,12 @@ Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
+SQL constant cells (`PgSyntheticNull`): A missing field remains distinct from a present value with zero bytes.
+See `crates/database/pg-compat/src/bridge/expr.rs`.
+
+- `missing`, `empty`: *(no axioms)*
+- `present`: `[propext]`
+
 Piece list (`PieceList`):
 
 - `Cbor.decodeBytes_canonical`, `Cbor.entryWire_sizes`, `neg_decode_reads_empty_entry`: `[propext]`

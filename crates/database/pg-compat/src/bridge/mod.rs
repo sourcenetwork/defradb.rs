@@ -173,7 +173,7 @@ pub enum SqlStatement {
     },
     /// SELECT without FROM — synthetic result from expression evaluation.
     SyntheticQuery {
-        columns: Vec<(String, String)>,
+        columns: Vec<(String, Option<String>)>,
     },
     /// INSERT ... ON CONFLICT — one ordered set of rows.
     Upsert {

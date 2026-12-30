@@ -25,6 +25,13 @@ A missing field or a top-level null returns SQL `NULL`, not the text `null`. Ord
 
 In a single-table `SELECT`, `UPDATE` or `DELETE`, or a `SELECT` with a join, a `WHERE` predicate using `LIKE` or `ILIKE` with an explicit `ESCAPE` clause fails with SQLSTATE `42601` and `unsupported SQL: ESCAPE on LIKE or ILIKE`. This includes `NOT LIKE` and `NOT ILIKE`. A rejected mutation leaves the rows unchanged.
 
+# `defra.pg_compat.constant_null`: A constant SQL null is not empty text
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::constant_null::null_and_empty_text_are_distinct_cells"]
+
+A `SELECT` without `FROM` returns SQL `NULL` as a null cell, including a cast of `NULL`. An empty string is a present, zero-length cell. Aliases and the order of the selected values are preserved.
+
 # `defra.pg_compat.signed_literals`: Unary signs on SQL literals
 
 - **Parents:** ["defra"]

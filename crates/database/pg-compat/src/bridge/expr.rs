@@ -653,20 +653,20 @@ pub(crate) fn translate_synthetic_query(
     Ok(SqlStatement::SyntheticQuery { columns })
 }
 
-fn eval_const_expr(expr: &Expr) -> Result<String, PgCompatError> {
+fn eval_const_expr(expr: &Expr) -> Result<Option<String>, PgCompatError> {
     match expr {
         Expr::Value(vws) => match &vws.value {
-            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => Ok(s.clone()),
-            Value::Number(n, _) => Ok(n.clone()),
-            Value::Boolean(b) => Ok(b.to_string()),
-            Value::Null => Ok("".to_string()),
+            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => Ok(Some(s.clone())),
+            Value::Number(n, _) => Ok(Some(n.clone())),
+            Value::Boolean(b) => Ok(Some(b.to_string())),
+            Value::Null => Ok(None),
             _ => Err(PgCompatError::UnsupportedSql(format!(
                 "unsupported constant: {}",
                 vws.value
             ))),
         },
         Expr::Cast { expr, .. } => eval_const_expr(expr),
-        Expr::Identifier(ident) => Ok(ident.value.clone()),
+        Expr::Identifier(ident) => Ok(Some(ident.value.clone())),
         _ => Err(PgCompatError::UnsupportedSql(format!(
             "unsupported synthetic expression: {}",
             expr
