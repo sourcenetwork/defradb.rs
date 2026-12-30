@@ -11,10 +11,16 @@ use proptest::{prelude::*, test_runner::RngSeed};
 use schema::{CType, CollectionVersion, FieldDescription, FieldKind, IndexDescription};
 use storage::{field_value::encode_field_value, keys::IndexDataStoreKey};
 
-// The last flag describes the stored direction, not the traversal direction.
-type Column = (&'static str, FieldKind, NormalValue, bool);
+// Each column supplies one value per row and the stored direction, not the traversal direction.
+type Column<const N: usize> = (&'static str, FieldKind, [NormalValue; N], bool);
 
-async fn check(columns: &[Column], unique: bool, reverse: bool) {
+struct Boundary {
+    id: String,
+    key: Vec<u8>,
+    needs_id: bool,
+}
+
+async fn check<const N: usize>(columns: &[Column<N>], unique: bool, reverse: bool) {
     let mut collection = CollectionVersion::new("Item", "v1", "items", vec![]);
     collection.root_id = 23;
     let mut index = IndexDescription::new("by_values");
@@ -23,8 +29,7 @@ async fn check(columns: &[Column], unique: bool, reverse: bool) {
     let mut mapping = DocumentMapping::new();
     mapping.add(0, "_docID");
     let mut order = Vec::new();
-    let mut expected = IndexDataStoreKey::index_prefix(collection.root_id, index.id);
-    for (slot, (name, kind, value, descending)) in columns.iter().enumerate() {
+    for (slot, (name, kind, _, descending)) in columns.iter().enumerate() {
         collection.fields.push(FieldDescription::new(
             (slot + 1).to_string(),
             *name,
@@ -39,22 +44,42 @@ async fn check(columns: &[Column], unique: bool, reverse: bool) {
             OrderDirection::Asc
         };
         order.push(OrderCondition::new(*name, direction));
-        expected = encode_field_value(expected, value, *descending).unwrap();
     }
-    let needs_id = !unique || columns.iter().any(|(_, _, value, _)| value.is_nil());
-    // Equal keys can belong to different rows only when the index includes
-    // the document suffix. Both endpoints must keep their own identity.
-    let mut row = Document::with_id(DocID::new_v0_from_seed("one"), collection.clone());
-    for (name, _, value, _) in columns {
-        row.set(*name, value.clone()).unwrap();
+    let endpoint = |seed, slot: usize| {
+        let mut row = Document::with_id(DocID::new_v0_from_seed(seed), collection.clone());
+        let mut key = IndexDataStoreKey::index_prefix(collection.root_id, index.id);
+        let mut needs_id = !unique;
+        for (name, _, values, descending) in columns {
+            let value = &values[slot];
+            row.set(*name, value.clone()).unwrap();
+            key = encode_field_value(key, value, *descending).unwrap();
+            needs_id |= value.is_nil();
+        }
+        let id = row.id().unwrap().to_string();
+        let doc = document_to_plan_doc(&row, &mapping).unwrap();
+        (doc, Boundary { id, key, needs_id })
+    };
+    let (doc, first) = endpoint("one", 0);
+    let mut docs = vec![doc];
+    // Repeat a single key only when the short-ID suffix distinguishes the rows.
+    let last = if N == 2 || first.needs_id {
+        let (doc, last) = endpoint("two", N - 1);
+        docs.push(doc);
+        Some(last)
+    } else {
+        None
+    };
+    let last = last.as_ref().unwrap_or(&first);
+    if N == 2 {
+        assert_ne!(first.key, last.key, "{columns:?}");
     }
-    let first = row.id().unwrap().to_string();
-    let mut docs = vec![document_to_plan_doc(&row, &mapping).unwrap()];
-    if needs_id {
-        row.set_id(DocID::new_v0_from_seed("two"));
-        docs.push(document_to_plan_doc(&row, &mapping).unwrap());
+    // ScanNode emits its input as supplied. Model the index scan, including
+    // reversal of the short-ID tie break when the field bytes match.
+    let mut endpoints = [&first, last];
+    if (first.key > last.key) ^ reverse {
+        docs.reverse();
+        endpoints.reverse();
     }
-    let last = row.id().unwrap().to_string();
     let source = ScanNode::new(collection.clone(), mapping).with_docs(docs);
     let fields = CursorPageInfoFields {
         start_cursor: Some("startCursor".into()),
@@ -76,12 +101,19 @@ async fn check(columns: &[Column], unique: bool, reverse: bool) {
     while page.next().await.unwrap() {}
     let info = page.page_info_data();
     page.close().await.unwrap();
-    for (token, id) in [(info.start_cursor, first), (info.end_cursor, last)] {
+    for (token, expected) in [info.start_cursor, info.end_cursor]
+        .into_iter()
+        .zip(endpoints)
+    {
         let decoded = decode_optional(&token).unwrap().unwrap();
-        assert_eq!(decoded.doc_id, id);
+        assert_eq!(decoded.doc_id, expected.id);
         let (key, boundary) = build_cursor_seek_key(&decoded, &order, &collection, &index).unwrap();
-        assert_eq!(key, expected, "{columns:?}");
-        assert_eq!(boundary, needs_id.then_some(id), "{columns:?}");
+        assert_eq!(key, expected.key, "{columns:?}");
+        assert_eq!(
+            boundary.as_ref(),
+            expected.needs_id.then_some(&expected.id),
+            "{columns:?}"
+        );
     }
 }
 
@@ -92,9 +124,11 @@ proptest! {
     #[test]
     #[mantra_macros::req_test("defra.cursor.seek")]
     fn full_keys_survive_the_page_token(
-        bits in 0_u32..0x7f7f_ffff,
+        bits in prop_oneof![0_u32..0x7f7f_ffff, 0x8000_0000_u32..0xff7f_ffff],
         wide in any::<f64>().prop_filter("only finite doubles", |v| v.is_finite()),
-        negative in i64::MIN..0,
+        count in any::<i64>(),
+        seconds in -2_208_988_800_i64..4_102_444_800,
+        nanos in 0_u32..999_999_999,
         text in ".{0,16}",
         desc in any::<bool>(),
         reverse in any::<bool>(),
@@ -102,14 +136,52 @@ proptest! {
     ) {
         workers::block_on(async {
             for value in [f32::from_bits(bits), f32::from_bits(bits + 1)] {
-                check(&[("score", FieldKind::float32(), NormalValue::Float32(value), desc)], unique, reverse).await;
+                check(&[("score", FieldKind::float32(), [NormalValue::Float32(value)], desc)], unique, reverse).await;
             }
-            check(&[("value", FieldKind::float64(), NormalValue::Float64(wide), desc)], unique, reverse).await;
-            let label = ("label", FieldKind::string(), NormalValue::String(format!("{text}\"\\,<&>")), !desc);
-            let count = ("count", FieldKind::int(), NormalValue::Int(negative), desc);
+            check(&[("value", FieldKind::float64(), [NormalValue::Float64(wide)], desc)], unique, reverse).await;
+            let label = ("label", FieldKind::string(), [NormalValue::String(format!("{text}\"\\,<&>"))], !desc);
+            let count = ("count", FieldKind::int(), [NormalValue::Int(count)], desc);
             check(&[count, label.clone()], unique, reverse).await;
-            let missing = ("count", FieldKind::int(), NormalValue::Null, desc);
+            let missing = ("count", FieldKind::int(), [NormalValue::Null], desc);
             check(&[label, missing], true, reverse).await;
+
+            let stamps = [nanos, nanos + 1].map(|ns| {
+                NormalValue::Time(chrono::DateTime::from_timestamp(seconds, ns).unwrap().fixed_offset())
+            });
+            check(&[
+                ("stamp", FieldKind::datetime(), stamps, desc),
+                ("enabled", FieldKind::bool(), [false, true].map(NormalValue::Bool), !desc),
+            ], false, reverse).await;
         }).unwrap();
     }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cursor.seek")]
+fn full_keys_survive_the_page_token_at_numeric_limits() {
+    workers::block_on(async {
+        let tiny = f32::from_bits(1);
+        for value in [f32::MIN, -tiny, -0.0, 0.0, tiny, f32::MAX] {
+            check(
+                &[(
+                    "score",
+                    FieldKind::float32(),
+                    [NormalValue::Float32(value)],
+                    false,
+                )],
+                false,
+                false,
+            )
+            .await;
+        }
+        for value in [i64::MIN, -1, 0, 1, i64::MAX] {
+            check(
+                &[("count", FieldKind::int(), [NormalValue::Int(value)], true)],
+                false,
+                false,
+            )
+            .await;
+        }
+    })
+    .unwrap();
 }
