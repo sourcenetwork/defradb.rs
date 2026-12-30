@@ -1,6 +1,6 @@
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, OrderByKind,
-    SelectItem, SetExpr, Statement, TableObject, Value,
+    SelectItem, SetExpr, Statement, TableFactor, TableObject, Value,
 };
 
 use crate::error::PgCompatError;
@@ -442,6 +442,16 @@ pub(super) fn translate_delete(
         ));
     }
 
+    // sqlparser treats ONLY as the table and the intended target as its alias.
+    if let TableFactor::Table { name, .. } = &tables[0].relation {
+        if matches!(name.0.as_slice(), [part] if part.as_ident().is_some_and(|id| {
+            id.quote_style.is_none() && id.value.eq_ignore_ascii_case("only")
+        })) {
+            return Err(PgCompatError::UnsupportedSql(
+                "DELETE FROM ONLY is not supported".into(),
+            ));
+        }
+    }
     let table_name = extract_table_name(&tables[0].relation)?;
     let selector = match &delete.selection {
         None => DeleteSelector::All,
