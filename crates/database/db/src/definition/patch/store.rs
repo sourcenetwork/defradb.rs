@@ -79,7 +79,12 @@ impl crate::database::DB {
                     Some(id) => id,
                     None => continue,
                 };
-                let other_col = if other_col_id == new_schema.name
+                // prepare_changed stores a link back to the host as Self
+                // with an empty relative ID. Its opposite may be new too.
+                let local = matches!(&field.kind, schema::FieldKind::SelfRef { relative_id, .. }
+                    if relative_id.is_empty());
+                let other_col = if local
+                    || other_col_id == new_schema.name
                     || other_col_id == new_schema.collection_id
                 {
                     Some(&new_schema)

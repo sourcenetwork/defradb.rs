@@ -46,6 +46,16 @@ fn node(name: &str) -> Actions {
     .into()
 }
 
+fn networked(name: &str) -> Actions {
+    NewNode {
+        network: true,
+        development: Some(true),
+        common: on(name),
+        ..Default::default()
+    }
+    .into()
+}
+
 fn collection(node: &str, sdl: &str) -> Actions {
     AddCollection {
         sdl: sdl.into(),
@@ -232,6 +242,83 @@ fn an_import_into_an_empty_node_gives_back_the_same_documents() {
     actions.extend([node("db1"), import("db1", "")]);
     actions.extend(the_library("db1"));
     run(actions);
+}
+
+/// Restoring a total must not turn it into a new increment. The source
+/// can send the same history again, then extend it with a fresh increment.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+fn a_restored_counter_counts_only_new_peer_increments() {
+    let increment = |amount: i64| -> Actions {
+        UpdateDoc {
+            collection: "Meter".into(),
+            doc_id: Text::reference("meter"),
+            doc_map: json!({ "total": amount }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into()
+    };
+    let sync = || -> Actions {
+        SyncDocs {
+            collection: "Meter".into(),
+            doc_ids: vec![Text::reference("meter")],
+            concurrency: 1,
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into()
+    };
+    let reading = "query { Meter { _docID total _version { cid } } }";
+    let restored = || {
+        query(
+            "db1",
+            reading,
+            json!({ "Meter": [{
+                "_docID": m::r("meter"), "total": 3, "_version": m::r("history")
+            }] }),
+        )
+    };
+    run(vec![
+        networked("db0"),
+        collection("db0", "type Meter { total: Int @crdt(type: pncounter) }"),
+        add("db0", "Meter", json!({ "total": 1 }), "meter"),
+        increment(2),
+        Request {
+            request: reading.into(),
+            expected_data: json!({ "Meter": [{
+                "_docID": m::r("meter"), "total": 3,
+                "_version": [{ "cid": m::cid() }, { "cid": m::cid() }]
+            }] }),
+            common: Common {
+                capture: captures([("history", "/data/Meter/0/_version")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        export("db0", ""),
+        networked("db1"),
+        import("db1", ""),
+        restored(),
+        ConnectPeers {
+            target: "db0".into(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        sync(),
+        restored(),
+        sync(),
+        restored(),
+        increment(4),
+        sync(),
+        query(
+            "db1",
+            "query { Meter { _docID total } }",
+            json!({ "Meter": [{ "_docID": m::r("meter"), "total": 7 }] }),
+        ),
+    ]);
 }
 
 /// Imported into a node that has its own documents in the same collection,
@@ -922,7 +1009,7 @@ fn an_import_answers_an_earlier_awaited_missing_head_over_a_later_refusal() {
 /// A node whose HTTP server caps a backup import at a few bytes refuses a
 /// larger backup before it restores anything; the embedded node has no cap.
 #[test]
-#[mantra_macros::req_test("defra.backup.car.import.size")]
+#[mantra_macros::req_test("defra.backup.car.import.size", "defra.backup.car.import.refusal")]
 fn an_import_larger_than_the_servers_cap_is_refused_and_writes_nothing() {
     let mut actions = a_library_on_db0();
     actions.extend([
@@ -938,6 +1025,31 @@ fn an_import_larger_than_the_servers_cap_is_refused_and_writes_nothing() {
             "query { __type(name: \"User\") { name } }",
             json!({ "__type": null }),
         ),
+    ]);
+    run_on(&[ClientType::RustHttp, ClientType::Cli], actions);
+}
+
+/// A backup padded to tens of megabytes, sent to a node that caps imports at a
+/// few bytes, is refused before it is read, and the client reads the 413 and
+/// its reason instead of the connection the node closed on the rest of the
+/// upload (`defra.backup.car.import.refusal`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.size", "defra.backup.car.import.refusal")]
+fn a_large_import_over_the_servers_cap_is_refused_with_its_reason() {
+    let mut actions = a_library_on_db0();
+    actions.extend([
+        DamageBackup {
+            end_padding: 64 << 20,
+            ..Default::default()
+        }
+        .into(),
+        NewNode {
+            max_backup_size: Some(64),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        refused("db1", "", "backup is larger than max_backup_size: 64 bytes"),
     ]);
     run_on(&[ClientType::RustHttp, ClientType::Cli], actions);
 }
@@ -1034,9 +1146,11 @@ fn an_import_refuses_a_block_that_does_not_match_its_cid() {
 
 /// A file that fails at its first signed block, followed by megabytes the
 /// node never reads: the CLI and the HTTP client report the import's error,
-/// not the connection the node closed on the rest of the upload.
+/// not the connection the node closed on the rest of the upload. The node
+/// reads and drops what is left of the upload once it has answered
+/// (`defra.backup.car.import.refusal`).
 #[test]
-#[mantra_macros::req_test("defra.backup.car.import")]
+#[mantra_macros::req_test("defra.backup.car.import", "defra.backup.car.import.refusal")]
 fn an_import_that_fails_early_reports_its_error_over_http() {
     let mut actions = a_signed_library_on_db0();
     actions.extend([
@@ -2301,6 +2415,134 @@ fn an_import_from_before_a_purge_restores_the_document_a_later_backup_purged() {
     ]);
 }
 
+const UNIQUE_USERS: &str = "type User { name: String @index(unique: true) age: Int }";
+
+fn indexed_alice(node: &str) -> Actions {
+    query(
+        node,
+        r#"query @explain(type: execute) { User(filter: {name: {_eq: "alice"}}) { _docID age } }"#,
+        m::explain_scan(json!({ "indexFetches": 1 })),
+    )
+}
+
+fn refuses_duplicate(node: &str, name: &str, age: i64) -> Actions {
+    AddDoc {
+        collection: "User".into(),
+        doc_map: Some(json!({ "name": name, "age": age })),
+        expected_error: Some("can not index a doc's field(s) that violates unique index".into()),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// An empty destination restores the unique entry and rejects a local duplicate.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+fn a_restored_unique_index_finds_its_document_and_refuses_a_duplicate() {
+    let alice = || {
+        query(
+            "db1",
+            r#"query { User(filter: {name: {_eq: "alice"}}) { _docID age } }"#,
+            json!({ "User": [{ "_docID": m::r("alice"), "age": 1 }] }),
+        )
+    };
+    run(vec![
+        node("db0"),
+        collection("db0", UNIQUE_USERS),
+        add("db0", "User", json!({ "name": "alice", "age": 1 }), "alice"),
+        export("db0", ""),
+        node("db1"),
+        import("db1", ""),
+        indexed_alice("db1"),
+        alice(),
+        refuses_duplicate("db1", "alice", 2),
+        alice(),
+        query(
+            "db1",
+            "query { User { _docID name age } }",
+            json!({ "User": [{ "_docID": m::r("alice"), "name": "alice", "age": 1 }] }),
+        ),
+    ]);
+}
+
+/// Import into an existing collection merges histories, unlike a local add.
+/// Both holders survive, but only the smaller public ID owns the index entry.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn a_populated_restore_indexes_the_same_winner_as_a_peer_merge() {
+    let mut actions = vec![
+        node("db0"),
+        collection("db0", UNIQUE_USERS),
+        add("db0", "User", json!({ "name": "bob", "age": 3 }), "bob"),
+        add(
+            "db0",
+            "User",
+            json!({ "name": "alice", "age": 2 }),
+            "incoming",
+        ),
+        add("db0", "User", json!({ "name": "zed", "age": 4 }), "zed"),
+        export("db0", "incoming"),
+        node("db1"),
+        collection("db1", UNIQUE_USERS),
+        add("db1", "User", json!({ "name": "alice", "age": 1 }), "local"),
+        // Save both originals before either node sees the conflicting holder.
+        export("db1", "local"),
+        import("db1", "incoming"),
+        import("db0", "local"),
+        // Derive the winner without consulting the unique name index.
+        Request {
+            request: "query { User(filter: {age: {_le: 2}}, order: {_docID: ASC}) { _docID age } }"
+                .into(),
+            expected_data: json!({ "User": m::all(json!([
+                m::unordered(json!([
+                    { "_docID": m::r("local"), "age": 1 },
+                    { "_docID": m::r("incoming"), "age": 2 }
+                ])),
+                m::sorted_strings("_docID")
+            ])) }),
+            common: Common {
+                capture: captures([("winner", "/data/User/0")]),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+    ];
+    // Each document is the resident holder once and the imported holder once.
+    for db in ["db1", "db0"] {
+        let lookup = |name: &str, row: Value| {
+            query(
+                db,
+                format!(
+                    r#"query {{ User(filter: {{name: {{_eq: "{name}"}}}}) {{ _docID age }} }}"#
+                ),
+                json!({ "User": [row] }),
+            )
+        };
+        actions.extend([
+            indexed_alice(db),
+            lookup("alice", m::r("winner")),
+            refuses_duplicate(db, "alice", 5),
+            refuses_duplicate(db, "bob", 6),
+            lookup("alice", m::r("winner")),
+            lookup("bob", json!({ "_docID": m::r("bob"), "age": 3 })),
+            lookup("zed", json!({ "_docID": m::r("zed"), "age": 4 })),
+            query(
+                db,
+                "query { User(order: {age: ASC}) { _docID name age } }",
+                json!({ "User": [
+                    { "_docID": m::r("local"), "name": "alice", "age": 1 },
+                    { "_docID": m::r("incoming"), "name": "alice", "age": 2 },
+                    { "_docID": m::r("bob"), "name": "bob", "age": 3 },
+                    { "_docID": m::r("zed"), "name": "zed", "age": 4 }
+                ] }),
+            ),
+        ]);
+    }
+    run(actions);
+}
+
 /// A full-text index comes back on an empty node and scores as it did.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.faithful")]
@@ -2570,15 +2812,6 @@ fn an_import_refuses_a_branchable_collection_over_a_plain_one() {
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.resume")]
 fn a_peer_brings_an_update_a_refused_import_held() {
-    let networked = |name: &str| -> Actions {
-        NewNode {
-            network: true,
-            development: Some(true),
-            common: on(name),
-            ..Default::default()
-        }
-        .into()
-    };
     run(vec![
         networked("db0"),
         collection("db0", "type User { name: String age: Int }"),
