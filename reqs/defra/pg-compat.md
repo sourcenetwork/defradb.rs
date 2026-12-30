@@ -78,11 +78,15 @@ These requirements cover only an explicit `GROUP BY` list over a single `FROM` t
 # `defra.pg_compat.projection_sources`: A column alias labels its source value
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["pg_compat::projection_sources::aliases_label_values_without_rebinding_the_source"]
+- **Scenarios:** ["pg_compat::projection_sources::aliases_label_values_without_rebinding_the_source", "pg_compat::projection_sources::set_operations_preserve_repeated_columns", "pg_compat::projection_sources::group_by_without_aggregates_describes_the_projection"]
 
 In an ordinary single-table `SELECT`, each output takes its value and PostgreSQL type from the selected column. An alias changes only the label. For a row with `city = 'Oslo'` and `country = 'Norway'`, `SELECT city AS country` returns `Oslo` under `country`. Two labels for one source produce two columns in projection order. This applies to `DISTINCT` and to prepared statements: statement and portal descriptions agree with the executed columns even when no row matches.
 
-An unqualified `ORDER BY` name refers to the output first. A qualified column still refers to the input. `SELECT city AS location, city AS location FROM Places ORDER BY location DESC` sorts by city and returns both copies. If the label refers to different sources, ordering by it fails with SQLSTATE `42601`. For example, `SELECT city AS location, country AS location FROM Places ORDER BY location` reports `unsupported SQL: ambiguous ORDER BY column: location`. On the prepared path, Describe reports both `location` columns. Execute refuses the ambiguous sort before returning any row.
+Unquoted aliases fold to lowercase (`AS Country` gives `country`); quoted aliases keep their spelling (`AS "Place name"` gives `Place name`). Defra collection and field names keep their spelling. With `GROUP BY` but no aggregate or `HAVING`, statement Describe, portal Describe and execution still agree: `SELECT code AS nope FROM Places GROUP BY code` reports `nope` with the integer column's type (`int8`), and `SELECT city AS Country FROM Places GROUP BY city` reports `country` with the city's type (`text`).
+
+When both sides of a supported set operation select the same unaliased columns, repeated positions survive in both descriptions and in every returned row. For a single row with city `Oslo`, `SELECT city, city FROM Places UNION ALL SELECT city, city FROM Places` returns two `city` text columns and two rows of `Oslo, Oslo`.
+
+An unqualified `ORDER BY` name refers to the output first, following the same alias spelling rules. A qualified column still refers to the input. `SELECT city AS location, city AS location FROM Places ORDER BY location DESC` sorts by city and returns both copies. If the label refers to different sources, including an alias and an unaliased column, ordering by it fails with SQLSTATE `42702` and `column reference "<name>" is ambiguous`. For example, `SELECT city AS location, country AS location FROM Places ORDER BY location` reports `column reference "location" is ambiguous`. On the prepared path, Describe reports both `location` columns. Execute refuses the ambiguous sort before returning any row.
 
 # `defra.pg_compat.aggregate_parentheses`: Parenthesized aggregate arguments resolve columns
 

@@ -577,9 +577,7 @@ pub(crate) fn translate_order(
             if let Some(column) = matches.next() {
                 field = &column.source;
                 if matches.any(|other| other.source != field) {
-                    return Err(PgCompatError::UnsupportedSql(format!(
-                        "ambiguous ORDER BY column: {id}"
-                    )));
+                    return Err(PgCompatError::AmbiguousColumn(alias.into_owned()));
                 }
             }
         }

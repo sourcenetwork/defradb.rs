@@ -418,17 +418,6 @@ fn extract_table_name_from_graphql(gql: &str) -> String {
         .to_string()
 }
 
-/// Extract field list from GraphQL: "query { Table(...) { field1 field2 } }"
-fn extract_fields_from_graphql(gql: &str) -> String {
-    let trimmed = gql.trim().trim_end_matches('}').trim();
-    if let Some(last_open) = trimmed.rfind('{') {
-        let fields_section = &trimmed[last_open + 1..];
-        let fields = fields_section.trim().trim_end_matches('}').trim();
-        return fields.to_string();
-    }
-    String::new()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,20 +442,5 @@ mod tests {
             ),
             "add_User"
         );
-    }
-
-    #[test]
-    fn extract_fields() {
-        let fields =
-            extract_fields_from_graphql("query { User(filter: {age: {_gt: 25}}) { name age } }");
-        assert_eq!(fields, "name age");
-    }
-
-    #[test]
-    fn extract_fields_from_mutation() {
-        let fields = extract_fields_from_graphql(
-            "mutation { add_User(input: {name: \"Alice\"}) { _docID name } }",
-        );
-        assert_eq!(fields, "_docID name");
     }
 }

@@ -1,7 +1,17 @@
--- A reader asks for the city Oslo under the heading country. A different
--- field actually contains Norway. The listener must keep Oslo and its type,
--- even if the reader asks for the same city under two different headings.
--- Rust: crates/database/pg-compat/src/encode.rs projection_schema, encode_projection
+/-!
+A reader asks for the city Oslo under the heading country. A different
+field actually contains Norway. The listener must keep Oslo and its type,
+even if the reader asks for the same city under two different headings.
+The same list of positions supplies a plain GROUP BY header and the left
+arm's repeated columns in a set result, even after fetching one field.
+
+Rust: crates/database/pg-compat/src/bridge/dml.rs
+`describe_target`, `uses_aggregate_path`.
+Rust: crates/database/pg-compat/src/handler/query_set_ops.rs
+`translate_set_arm`, `handle_set_operation`.
+Rust: crates/database/pg-compat/src/encode.rs
+`projection_schema`, `encode_projection`.
+-/
 namespace PgProjectionSource -- Look up a stored type for Describe or a value for Execute.
 
 structure Column where -- Each requested position has two names with different jobs.
