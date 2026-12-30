@@ -41,7 +41,6 @@ impl TruncateArgs {
         let filter = self
             .filter
             .as_deref()
-            .filter(|filter| !filter.is_empty())
             .map(parse_truncate_filter)
             .transpose()?;
 

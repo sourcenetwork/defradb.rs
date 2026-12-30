@@ -10,6 +10,7 @@ mod truncate {
     mod add;
     mod branchable_add;
     mod branchable_filter;
+    mod cli_filter;
     mod dac;
     mod filter;
     mod index_filter;

@@ -462,6 +462,14 @@ may refuse the operation before removal (`defra.write_validator.truncate`).
 Acceptance leaves the effective selection unchanged, including intersected
 document-ID and filter constraints.
 
+# `defra.collection.truncate.cli_filter`: An empty truncate filter is not an omitted filter
+
+- **Parents:** ["go.collection.truncate.filter"]
+- **Scenarios:** ["collection::truncate::cli_filter::only_omitting_the_filter_sends_a_bodyless_truncate"]
+- **Scope:** "The Rust CLI accepts raw flag values that a typed filter cannot represent."
+
+`client collection truncate` sends a bodyless request only when `--filter` is omitted. An empty string, whitespace, malformed JSON or `null` fails with `failed to parse filter:` before any request. A supplied JSON value other than `null` is sent unchanged as the `filter` property for the node to validate.
+
 # `defra.collection.truncate.filter_branchable`: A filtered truncate of a branchable collection keeps its history
 
 - **Parents:** ["go.collection.truncate"]
