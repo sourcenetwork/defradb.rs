@@ -44,9 +44,14 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         if let Some(plan) = join::describe_query(query)? {
             return Ok(DescribeTarget::Join(plan));
         }
+        // As in Execute, the left arm supplies a set's labels and source types.
         let mut body = query.body.as_ref();
-        while let SetExpr::Query(inner) = body {
-            body = inner.body.as_ref();
+        loop {
+            body = match body {
+                SetExpr::Query(inner) => &inner.body,
+                SetExpr::SetOperation { left, .. } => left,
+                _ => break,
+            };
         }
         if let SetExpr::Select(select) = body {
             if select.from.len() == 1 && !uses_aggregate_path(select) {
