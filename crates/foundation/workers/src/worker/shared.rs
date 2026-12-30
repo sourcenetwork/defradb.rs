@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use regolith::sync::{ArrayQueue, Semaphore};
+use regolith::sync::{ArrayQueue, Notify, Semaphore, SemaphorePermit};
 
 use super::heartbeat::Heartbeat;
 use super::hook_beat::NO_HOOK;
@@ -125,6 +125,14 @@ pub(crate) struct Admitted {
     bytes: usize,
 }
 
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        // A caller's waker may immediately re-enter admission.
+        self.release();
+        self.worker.room.notify_waiters();
+    }
+}
+
 impl Admitted {
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
@@ -134,10 +142,8 @@ impl Admitted {
     pub(crate) fn worker(&self) -> &Arc<WorkerShared> {
         &self.worker
     }
-}
 
-impl Drop for Admitted {
-    fn drop(&mut self) {
+    fn release(&self) {
         self.worker.items.add_permits(1);
         self.worker.bytes.add_permits(self.bytes);
     }
@@ -215,6 +221,7 @@ pub(crate) struct WorkerShared {
     free: ArrayQueue<Message>,
     items: Semaphore,
     bytes: Semaphore,
+    pub(crate) room: Notify,
     items_cap: usize,
     bytes_cap: usize,
     pub heartbeat: Heartbeat,
@@ -265,6 +272,7 @@ impl WorkerShared {
             free: ArrayQueue::new(items),
             items: Semaphore::new(items),
             bytes: Semaphore::new(bytes),
+            room: Notify::new(),
             items_cap: items,
             bytes_cap: bytes,
             heartbeat: Heartbeat::new(),
@@ -308,11 +316,16 @@ impl WorkerShared {
     /// was the one marked. The worker calls it once per poll, so the common
     /// case is one plain load; a mark it misses is swept by the monitor.
     pub(crate) fn unmark(&self, word: u64) -> bool {
-        self.stuck.load(Ordering::Relaxed) == word
+        let cleared = self.stuck.load(Ordering::Relaxed) == word
             && self
                 .stuck
                 .compare_exchange(word, NOT_STUCK, Ordering::SeqCst, Ordering::Relaxed)
-                .is_ok()
+                .is_ok();
+        if cleared {
+            // This worker can become eligible without a job finishing.
+            self.room.notify_waiters();
+        }
+        cleared
     }
 
     /// Clears a mark for a poll the heartbeat no longer shows: one raised
@@ -320,9 +333,7 @@ impl WorkerShared {
     pub(crate) fn sweep_mark(&self) {
         let mark = self.stuck.load(Ordering::SeqCst);
         if mark != NOT_STUCK && self.heartbeat.word() != Some(mark) {
-            let _ =
-                self.stuck
-                    .compare_exchange(mark, NOT_STUCK, Ordering::SeqCst, Ordering::Relaxed);
+            self.unmark(mark);
         }
     }
 
@@ -383,13 +394,35 @@ impl WorkerShared {
         }
     }
 
+    /// Take both permits or neither. A failed racing byte acquisition
+    /// returns the item and wakes any smaller job that could now fit.
+    fn try_permits(&self, bytes: usize) -> Option<(SemaphorePermit<'_>, SemaphorePermit<'_>)> {
+        // Do not take and return an item on every retry while bytes are full:
+        // that would wake this same waiter without any change in capacity.
+        if self.bytes.available_permits() < bytes {
+            return None;
+        }
+        let item = self.items.try_acquire(1)?;
+        let Some(room) = self.bytes.try_acquire(bytes) else {
+            drop(item);
+            self.room.notify_waiters();
+            return None;
+        };
+        Some((item, room))
+    }
+
     /// Waits for room for one job of `bytes` (capped at the worker's byte
     /// bound, so a large job still fits alone). Cancel-safe: dropped before
     /// it completes, it holds nothing.
     pub(crate) async fn admit(self: &Arc<Self>, bytes: usize) -> Admitted {
         let bytes = bytes.clamp(1, self.bytes_cap);
-        let item = self.items.acquire(1).await;
-        let room = self.bytes.acquire(bytes).await;
+        let (item, room) = loop {
+            let changed = self.room.notified();
+            if let Some(permits) = self.try_permits(bytes) {
+                break permits;
+            }
+            changed.await;
+        };
         item.forget();
         room.forget();
         Admitted {
@@ -401,8 +434,7 @@ impl WorkerShared {
     /// Room for one job of `bytes` if there is some now.
     pub(crate) fn try_admit(self: &Arc<Self>, bytes: usize) -> Option<Admitted> {
         let bytes = bytes.clamp(1, self.bytes_cap);
-        let item = self.items.try_acquire(1)?;
-        let room = self.bytes.try_acquire(bytes)?;
+        let (item, room) = self.try_permits(bytes)?;
         item.forget();
         room.forget();
         Some(Admitted {
@@ -466,6 +498,7 @@ impl WorkerShared {
     /// Tells the worker to finish its admitted work and stop.
     pub(crate) fn shutdown(&self) {
         let _ = self.bound.push(Message::Shutdown);
+        self.room.notify_waiters();
         self.signal.notify();
     }
 

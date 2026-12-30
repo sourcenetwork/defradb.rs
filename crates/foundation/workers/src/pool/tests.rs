@@ -290,6 +290,222 @@ fn a_panic_fails_its_own_task_and_the_worker_goes_on() {
     pool.shutdown_blocking().unwrap();
 }
 
+fn saturated_pool() -> Pool {
+    Pool::start(Config {
+        inbox_items: 1,
+        inbox_bytes: 8,
+        ..Config::unplaced(2)
+    })
+    .unwrap()
+}
+
+/// Hold one worker throughout the submission. The other is the only worker
+/// that can make progress, in either order and without a second submission.
+fn release_one(target: Target, freed: usize, batch: bool) {
+    let pool = saturated_pool();
+    let held = pool.try_admit(Target::Worker(1 - freed), 8).unwrap();
+    let release = pool.try_admit(Target::Worker(freed), 8).unwrap();
+    let wakes = Arc::new(Count(AtomicUsize::new(0)));
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    let job = || async { current_worker().unwrap().index };
+    let mut submit = std::pin::pin!(async {
+        if batch {
+            pool.submit_batch([(target, job)]).await.pop().unwrap()
+        } else {
+            pool.submit_with(target, Submit::default(), job).await
+        }
+    });
+    assert!(submit.as_mut().poll(&mut cx).is_pending());
+    drop(release);
+    assert_ne!(
+        wakes.0.load(Ordering::SeqCst),
+        0,
+        "peer release did not wake the submitter"
+    );
+    let Poll::Ready(completion) = submit.as_mut().poll(&mut cx) else {
+        panic!("submission still waiting with worker {freed} free");
+    };
+    assert_eq!(
+        completion.unwrap().wait_timeout(Duration::from_secs(5)),
+        Ok(freed)
+    );
+    drop(held);
+    pool.shutdown_blocking().unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.worker_capacity")]
+fn unbound_waits_use_the_worker_that_frees_room() {
+    for target in [Target::Node(0), Target::LeastLoaded] {
+        for freed in 0..2 {
+            release_one(target, freed, false);
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.worker_capacity")]
+fn batch_waits_use_the_worker_that_frees_room() {
+    for target in [Target::Node(0), Target::LeastLoaded] {
+        for freed in 0..2 {
+            release_one(target, freed, true);
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.worker_capacity")]
+fn recovering_with_room_wakes_an_unbound_waiter() {
+    let shared = bare(2, Arc::new(ManualClock::default()));
+    let _full = shared.workers[0].try_admit(usize::MAX).unwrap();
+    let peer = &shared.workers[1];
+    for swept in [false, true] {
+        peer.mark_stuck(0);
+        let wakes = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(wakes.clone());
+        let mut waiting = std::pin::pin!(shared.wait_for_room(Target::Node(0), 1));
+        assert!(waiting
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        if swept {
+            peer.sweep_mark();
+        } else {
+            assert!(peer.unmark(0));
+        }
+        assert_ne!(wakes.0.load(Ordering::SeqCst), 0);
+        let Poll::Ready(Ok(room)) = poll_once(waiting.as_mut()) else {
+            panic!("the recovered peer already had room")
+        };
+        assert_eq!(room.worker().id.index, 1);
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.worker_capacity")]
+fn shutdown_wakes_a_batch_after_it_hands_over_earlier_jobs() {
+    let driver_wakes = Arc::new(Count(AtomicUsize::new(0)));
+    let (pool, mut driver) = Pool::driven(
+        Config {
+            inbox_items: 1,
+            ..Config::unplaced(1)
+        },
+        Waker::from(driver_wakes.clone()),
+    )
+    .unwrap();
+    assert_eq!(driver.turn(), 0);
+    let jobs = [41, 42]
+        .into_iter()
+        .map(|n| (Target::Node(0), move || async move { n }));
+    let mut batch = std::pin::pin!(pool.submit_batch(jobs));
+    let wakes = Arc::new(Count(AtomicUsize::new(0)));
+    let waker = Waker::from(wakes.clone());
+    assert!(batch
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    assert_eq!(
+        driver_wakes.0.load(Ordering::SeqCst),
+        1,
+        "first job handed over"
+    );
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+    pool.shutdown();
+    assert_ne!(
+        wakes.0.load(Ordering::SeqCst),
+        0,
+        "the second job must stop waiting"
+    );
+    let Poll::Ready(results) = poll_once(batch.as_mut()) else {
+        panic!("shutdown was waiting for the first job to release room")
+    };
+    let mut results = results.into_iter();
+    let mut first = results.next().unwrap().unwrap();
+    assert!(matches!(results.next(), Some(Err(Error::ShutDown))));
+    assert!(driver.turn() > 0);
+    assert_eq!(poll_once(Pin::new(&mut first)), Poll::Ready(Ok(41)));
+    assert!(driver.finished());
+    drop(driver);
+    pool.shutdown_blocking().unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.worker_capacity")]
+fn bound_and_cancelled_waits_do_not_take_peer_room() {
+    let pool = saturated_pool();
+    let key = key_on(&pool.handle.shared, 0);
+    for target in [Target::Worker(0), Target::Key(key)] {
+        let owner = pool.try_admit(Target::Worker(0), 8).unwrap();
+        let peer = pool.try_admit(Target::Worker(1), 8).unwrap();
+        let mut bound = std::pin::pin!(pool.admit(target, 8));
+        assert!(poll_once(bound.as_mut()).is_pending());
+        {
+            let mut cancelled = std::pin::pin!(pool.admit(Target::LeastLoaded, 8));
+            assert!(poll_once(cancelled.as_mut()).is_pending());
+            drop(peer);
+        }
+        assert!(poll_once(bound.as_mut()).is_pending());
+        let peer = pool
+            .try_admit(Target::Worker(1), 8)
+            .expect("cancelled waiter retained peer room");
+        drop(owner);
+        let Poll::Ready(Ok(room)) = poll_once(bound.as_mut()) else {
+            panic!("owner did not admit its own job")
+        };
+        assert_eq!(room.worker().id.index, 0);
+        drop(peer);
+    }
+    pool.shutdown_blocking().unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.worker_capacity")]
+fn a_byte_limited_wait_neither_holds_items_nor_outlives_shutdown() {
+    let pool = Pool::start(Config {
+        inbox_items: 2,
+        inbox_bytes: 8,
+        ..Config::unplaced(2)
+    })
+    .unwrap();
+    let first = pool.try_admit(Target::Worker(0), 7).unwrap();
+    let second = pool.try_admit(Target::Worker(1), 7).unwrap();
+    let mut large = std::pin::pin!(pool.admit(Target::Node(0), 8));
+    assert!(poll_once(large.as_mut()).is_pending());
+    let mut bound = std::pin::pin!(pool.admit(Target::Worker(0), 8));
+    assert!(poll_once(bound.as_mut()).is_pending());
+    let small = pool
+        .try_admit(Target::Worker(0), 1)
+        .expect("large waiter held an item");
+    drop(second);
+    let Poll::Ready(Ok(admitted)) = poll_once(large.as_mut()) else {
+        panic!("peer returned enough bytes")
+    };
+    assert_eq!(admitted.worker().id.index, 1);
+    let mut last = std::pin::pin!(pool.admit(Target::LeastLoaded, 8));
+    let wakes = Arc::new(Count(AtomicUsize::new(0)));
+    let waker = Waker::from(wakes.clone());
+    assert!(last
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    pool.shutdown();
+    assert_ne!(
+        wakes.0.load(Ordering::SeqCst),
+        0,
+        "shutdown wakes an unbound waiter"
+    );
+    drop((admitted, first, small));
+    for waiting in [last.as_mut(), bound.as_mut()] {
+        assert!(matches!(
+            poll_once(waiting),
+            Poll::Ready(Err(Error::ShutDown))
+        ));
+    }
+    assert!(pool.stats().workers.iter().all(|worker| worker.load == 0));
+    pool.shutdown_blocking().unwrap();
+}
+
 #[test]
 fn admission_waits_for_room_and_never_overfills_a_worker() {
     let pool = Pool::start(Config {

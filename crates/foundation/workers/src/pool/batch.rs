@@ -61,7 +61,7 @@ async fn admit_batch_item(
         Some(room) => Ok(room),
         None => {
             hand_over(admitted);
-            Ok(shared.route(target)?.admit(bytes).await)
+            shared.wait_for_room(target, bytes).await
         }
     }
 }

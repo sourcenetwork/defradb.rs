@@ -182,10 +182,23 @@ impl PoolShared {
         if self.closing.load(Ordering::Acquire) {
             return Err(Error::ShutDown);
         }
-        Ok(self
+        let room = self
             .route(target)?
             .try_admit(bytes)
-            .or_else(|| self.admit_anywhere(target, bytes)))
+            .or_else(|| self.admit_anywhere(target, bytes));
+        self.check_admission()?;
+        Ok(room)
+    }
+
+    /// Shutdown closes the pool before telling workers to drain. In the
+    /// other direction, finish registering a reservation (or interest in
+    /// room) before deciding it is safe to hand it out (or go to sleep).
+    fn check_admission(&self) -> crate::Result<()> {
+        std::sync::atomic::fence(Ordering::Acquire);
+        if self.closing.load(Ordering::Acquire) {
+            return Err(Error::ShutDown);
+        }
+        Ok(())
     }
 
     fn tuning(config: &Config, monitored: bool) -> Tuning {
@@ -335,13 +348,13 @@ impl Pool {
         }
     }
 
-    /// Non-generic admission: takes room now, or waits on the routed worker.
+    /// Non-generic admission: take room now, or wait on the eligible workers.
     #[inline(never)]
     pub(crate) async fn admit(&self, target: Target, bytes: usize) -> crate::Result<Admitted> {
         let shared = &self.handle.shared;
         match shared.admit_now(target, bytes)? {
             Some(admitted) => Ok(admitted),
-            None => Ok(shared.route(target)?.admit(bytes).await),
+            None => shared.wait_for_room(target, bytes).await,
         }
     }
 

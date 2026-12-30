@@ -14,8 +14,11 @@
 //! Stuck workers are skipped for everything but the owner.
 
 use std::cell::Cell;
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::task::Poll;
 
 use super::PoolShared;
 use crate::worker::{Admitted, Job, WorkerShared};
@@ -80,19 +83,70 @@ impl PoolShared {
         }
     }
 
-    /// Room on some worker `target` allows, taken now without waiting:
-    /// unbound targets try every candidate, nearest first.
+    fn candidates(&self, target: Target) -> Option<&[usize]> {
+        match target {
+            Target::Worker(_) | Target::Key(_) => None,
+            Target::LeastLoaded => Some(self.caller_candidates()),
+            Target::Node(node) => self.node_workers(node),
+        }
+    }
+
+    /// Room on some worker `target` allows, taken now without waiting.
     pub(crate) fn admit_anywhere(&self, target: Target, bytes: usize) -> Option<Admitted> {
-        let candidates = match target {
-            Target::Worker(_) | Target::Key(_) => return None,
-            Target::LeastLoaded => self.caller_candidates(),
-            Target::Node(node) => self.node_workers(node)?,
-        };
+        self.admit_from(self.candidates(target)?, bytes)
+    }
+
+    fn admit_from(&self, candidates: &[usize], bytes: usize) -> Option<Admitted> {
         candidates
             .iter()
             .map(|index| &self.workers[*index])
             .filter(|worker| !stuck(worker))
             .find_map(|worker| worker.try_admit(bytes))
+    }
+
+    /// Keep the caller's candidate set even if the waiting task moves CPUs.
+    /// Subscribe before retrying: a release racing the scan is remembered by
+    /// `notified` even before its first poll. No permits are held across await.
+    pub(super) async fn wait_for_room(
+        &self,
+        target: Target,
+        bytes: usize,
+    ) -> crate::Result<Admitted> {
+        let candidates = match self.candidates(target) {
+            Some(candidates) => candidates,
+            None => std::slice::from_ref(&self.route(target)?.id.index),
+        };
+        if let [only] = candidates {
+            let mut admission = std::pin::pin!(self.workers[*only].admit(bytes));
+            return poll_fn(|cx| {
+                let room = admission.as_mut().poll(cx);
+                self.check_admission()?;
+                room.map(Ok)
+            })
+            .await;
+        }
+        let mut changes = Vec::with_capacity(candidates.len());
+        loop {
+            changes.clear();
+            changes.extend(candidates.iter().map(|&i| self.workers[i].room.notified()));
+            let room = self
+                .least_loaded(candidates)
+                .try_admit(bytes)
+                .or_else(|| self.admit_from(candidates, bytes));
+            self.check_admission()?;
+            if let Some(room) = room {
+                return Ok(room);
+            }
+            poll_fn(|cx| {
+                for changed in &mut changes {
+                    if Pin::new(changed).poll(cx).is_ready() {
+                        return Poll::Ready(());
+                    }
+                }
+                Poll::Pending
+            })
+            .await;
+        }
     }
 
     /// The key's home worker, or while it is stuck, the key's fallback among

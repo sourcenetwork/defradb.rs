@@ -44,6 +44,14 @@ A request with a step that runs past the limit fails, and its error says what to
 
 An embedder may give a node a `query::access_hooks::WriteValidator` (`AccessHooks::with_write_validator`), asked `validate_write` for every local `add`, `update`, `upsert` and `delete` mutation a client sends, before ACP checks and before any block is built. `Err(message)` refuses the mutation with that message; `Ok(())` lets it run. An `upsert` is asked with both its `add` and its `update` input, whether its filter matches a document (the update arm) or not (the add arm), so a refusal blocks either arm and nothing is written. `truncate` collects no document inputs; it is asked with its effective filter instead (`defra.write_validator.truncate`). This embedding hook is Rust-specific; it changes no Go wire format.
 
+# `defra.node_options.worker_capacity`: An unbound submission waits for room on any eligible worker
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::tests::unbound_waits_use_the_worker_that_frees_room", "pool::tests::batch_waits_use_the_worker_that_frees_room", "pool::tests::bound_and_cancelled_waits_do_not_take_peer_room", "pool::tests::a_byte_limited_wait_neither_holds_items_nor_outlives_shutdown", "pool::tests::recovering_with_room_wakes_an_unbound_waiter", "pool::tests::shutdown_wakes_a_batch_after_it_hands_over_earlier_jobs"]
+- **Scope:** "Native test in crates/foundation/workers/src/pool/tests.rs: Testo cannot hold individual worker reservations across the pending poll of a submission."
+
+A least-loaded or node-targeted job, including a job submitted in a batch, can use capacity released by any eligible worker while waiting. An explicit worker target stays bound to its owner. A cancelled wait leaves no reservation.
+
 # `defra.write_validator.once`: The validator is asked once per mutation
 
 - **Parents:** ["defra.write_validator"]

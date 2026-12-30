@@ -164,6 +164,11 @@ Patched self-relations (`PatchedSelfLink`): `patch` and `many` depend only on `p
 A local link reads the patched opposite. A sibling keeps its own definition, and only
 a singular opposite on a primary link calls for uniqueness.
 
+Worker admission after saturation (`EligibleRoom`): an unbound submitter can use the first eligible release; an owner stays bound and cancelled waits hold no room.
+See `crates/foundation/workers/src/pool/routing.rs`.
+
+- `full`, `peer`, `bound`, `single`: *(no axioms)*
+
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):
