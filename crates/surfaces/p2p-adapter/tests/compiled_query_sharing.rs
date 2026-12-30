@@ -47,7 +47,7 @@ async fn side(edge: &edge::Edge) -> Side {
         Arc::new(acp::MemoryZanzibarStore::new()),
     ));
     let endpoint = PincEndpointConfig::new(
-        defra_pinc::generate_seed().expect("peer key"),
+        defra_pinc::PeerSeeds::generate().expect("peer key"),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     );
     let config = PincPeerConfig::new(endpoint, document_acp, edge.clone());
