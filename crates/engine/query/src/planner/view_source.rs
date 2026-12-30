@@ -135,7 +135,15 @@ impl Planner {
                 Requestable::Select(nested) => {
                     nested.field.alias = None;
                     match self.related(collection, &nested.field.name) {
-                        Some(target) => self.order_view_level(nested, Some(&target), false),
+                        Some(target) => {
+                            self.order_view_level(nested, Some(&target), false);
+                            // A similarity search bounds its rows by parent.
+                            nested.read_once = nested.group_by.is_none()
+                                && !nested
+                                    .fields
+                                    .iter()
+                                    .any(|field| matches!(field, Requestable::Similarity(_)));
+                        }
                         None => self.order_unrelated(nested),
                     }
                 }
