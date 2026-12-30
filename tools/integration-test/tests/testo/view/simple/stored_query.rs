@@ -369,6 +369,87 @@ fn nested_lists_are_ordered_by_docid_last() {
     );
 }
 
+/// Two nodes that wrote a category's children in opposite orders list them in
+/// the same docID order in a view, and its `limit` keeps the same child.
+#[test]
+#[mantra_macros::req_test("defra.view.order.nested")]
+fn a_list_of_the_same_type_is_ordered_by_docid() {
+    let mut actions = Vec::new();
+    for (node_name, names) in [("db0", ["x", "y", "z"]), ("db1", ["z", "y", "x"])] {
+        let parent = format!("parent_{node_name}");
+        actions.push(node(node_name));
+        actions.push(collection(
+            node_name,
+            "type Category { name: String parent: Category children: [Category] }",
+        ));
+        actions.push(
+            AddDoc {
+                collection: "Category".into(),
+                doc_map: Some(json!({ "name": "root" })),
+                common: Common {
+                    capture: [(parent.clone(), "/docID".to_string())]
+                        .into_iter()
+                        .collect(),
+                    ..on(node_name)
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+        for name in names {
+            actions.push(doc(
+                node_name,
+                "Category",
+                json!({ "name": name, "_parentID": m::r(&parent) }),
+            ));
+        }
+        for (name, clause) in [("TreeView", ""), ("FirstChildView", "(limit: 1)")] {
+            actions.push(view(
+                node_name,
+                &format!(
+                    r#"Category(filter: {{name: {{_eq: "root"}}}}) {{ name children{clause} {{ name }} }}"#
+                ),
+                &format!(
+                    "type {name} {{ name: String children: [{name}Child] }} \
+                     interface {name}Child {{ name: String }}"
+                ),
+            ));
+        }
+    }
+    actions.push(capture(
+        "db0",
+        r#"query { Category(filter: {name: {_neq: "root"}}, order: {_docID: ASC}) { name } }"#,
+        &[
+            ("child0", "/data/Category/0/name"),
+            ("child1", "/data/Category/1/name"),
+            ("child2", "/data/Category/2/name"),
+        ],
+    ));
+    for node_name in ["db0", "db1"] {
+        actions.push(request(
+            node_name,
+            "query { TreeView { name children { name } } }",
+            json!({ "TreeView": [{ "name": "root", "children": [
+                { "name": m::r("child0") },
+                { "name": m::r("child1") },
+                { "name": m::r("child2") },
+            ] }] }),
+        ));
+        actions.push(request(
+            node_name,
+            "query { FirstChildView { name children { name } } }",
+            json!({ "FirstChildView": [{ "name": "root", "children": [
+                { "name": m::r("child0") },
+            ] }] }),
+        ));
+    }
+    run_on(
+        integration_test::scenario_id!(),
+        Some(RUST_CLIENTS),
+        actions,
+    );
+}
+
 /// A lens that passes on what it reads (it copies `name` onto itself), in
 /// the order it reads it, returns
 /// the users in the query's order, ties in docID order.
