@@ -181,6 +181,11 @@ pub enum MergeError {
     /// rendering of it.
     #[error("not authorized to perform operation. Permission: {0}")]
     ImportRefused(String),
+    /// The document named was purged after the backup import merged a head
+    /// of it, and this merge is of another: it would bring back a document
+    /// without what the first one held.
+    #[error("document {0} was purged while the backup import was merging it")]
+    ImportPurged(String),
 
     /// The `backup-import` check itself failed for a reason other than a
     /// refusal: a node without development mode, a storage or ACP failure.
@@ -279,7 +284,9 @@ impl MergeError {
             // A revocation stops the import, not this one block: a later
             // attempt of the same import must still be refused, and the
             // caller must see the refusal itself.
-            Self::ImportRefused(_) | Self::ImportCheckFailed(_) => MergeErrorDisposition::Retryable,
+            Self::ImportRefused(_) | Self::ImportPurged(_) | Self::ImportCheckFailed(_) => {
+                MergeErrorDisposition::Retryable
+            }
             Self::MissingMetadata(_)
             | Self::DroppedChunk(_)
             | Self::MergeFailed(_)

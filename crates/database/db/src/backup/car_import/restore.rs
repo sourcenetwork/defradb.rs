@@ -129,10 +129,6 @@ struct Owner {
     doc_id: String,
     collection_id: String,
     created: bool,
-    /// The document's genesis, when the node held the document as its record
-    /// arrived: the head's merge decides again whether it still does
-    /// (`held::ImportMerges`).
-    held: Option<Cid>,
     /// Where the span that named the head is in the file, before every later
     /// span.
     place: u64,
@@ -639,12 +635,7 @@ impl Restore {
     /// a document held here is decided again in each transaction merging it
     /// (`held::ImportMerges::begin`), so a purge in between is not missed.
     async fn created(&mut self, genesis: &Cid) -> crate::Result<bool> {
-        let held = self
-            .blockstore
-            .is_merged(genesis)
-            .await
-            .map_err(BackupError::from)?
-            && record::owned(&self.database, genesis).await?;
+        let held = record::owned(&self.database, genesis).await?;
         let header = self
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
@@ -850,10 +841,8 @@ impl Restore {
             .await
             .map_err(BackupError::from)?
             .ok_or(BackupError::MissingHead(cid))?;
-        if let Some(genesis) = owner.held {
-            self.merges.held(owner.doc_id.clone(), genesis).await;
-        }
         let merged = self.merge_head(cid, &bytes, &owner).await;
+        self.merges.arrived(&owner.doc_id).await;
         self.merges.settled().await;
         merged
     }
@@ -870,6 +859,7 @@ impl Restore {
         }
         let metadata = BlockMetadata::restore(&owner.doc_id, &owner.collection_id, &self.creator);
         merge(&self.handler, &head, bytes, metadata).await?;
+        self.merges.merged(&owner.doc_id).await;
         self.settle(vec![head], !owner.doc_id.is_empty()).await?;
         if owner.created {
             self.publish_created(&owner.doc_id)?;
@@ -1167,6 +1157,9 @@ fn applied(
         // import with the refusal a refused import gives, not with a merge's
         // rendering of it: `reqs/defra/backup.md` names that error
         // (`defra.backup.car.import`).
+        Err(MergeError::ImportPurged(doc_id)) => {
+            return Err(BackupError::PurgedWhileImported(doc_id).into())
+        }
         Err(MergeError::ImportRefused(permission)) => {
             return Err(crate::Error::NotAuthorized { permission })
         }
@@ -1598,6 +1591,7 @@ mod tests {
 
     const DAC_POLICY: &str = "name: Sensitive Rows\nresources:\n  - name: users\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n";
     const OWNER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    const STRANGER: &str = "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH";
 
     /// A node with local document access control, its ACP store, and a
     /// caller acting as `OWNER`.
@@ -1809,9 +1803,10 @@ mod tests {
                     doc_id: doc_id.to_string(),
                     collection_id: span.collection_id,
                     created: span.created,
-                    held: Some(genesis),
                     place: 0,
                 };
+                merges.held(owner.doc_id.clone(), genesis, false).await;
+                merges.late(&owner.doc_id).await;
                 restore.merge_awaited(genesis, owner).await.unwrap();
                 assert_eq!(merges.count().await, 0);
             }
@@ -1830,6 +1825,273 @@ mod tests {
                     .await
                     .unwrap(),
                 "the document came back with no owner"
+            );
+        })
+        .unwrap();
+    }
+
+    /// `node`'s `Users`, a `@branchable` collection under [`DAC_POLICY`],
+    /// both added by `caller`, and the policy's ID.
+    async fn users_on(db: &Arc<DB>, caller: &RequestContext) -> String {
+        let policy_id = db.add_dac_policy_as(caller, DAC_POLICY).await.unwrap();
+        db.add_collection(
+            caller,
+            &format!(
+                r#"type Users @branchable @policy(id: "{policy_id}", resource: "users") {{ name: String }}"#
+            ),
+        )
+        .await
+        .unwrap();
+        policy_id
+    }
+
+    /// Adds the document `name` to `db`'s `Users` as `caller`.
+    async fn add_user(db: &Arc<DB>, caller: &RequestContext, name: &str) -> document::Document {
+        use query::mutator::DocMutator as _;
+
+        let version = db.get_collection("Users").unwrap().unwrap().schema_arc();
+        let mut doc = document::Document::new(version);
+        doc.set("name", document::NormalValue::String(name.into()))
+            .unwrap();
+        crate::write::autocommit::AutoCommitMutator::new(Arc::clone(db))
+            .create_as(caller, "Users", doc)
+            .await
+            .unwrap()
+            .document
+    }
+
+    /// The events of a full backup of `db`.
+    async fn exported(db: &Arc<DB>) -> Vec<Event> {
+        let mut stream = crate::backup::export_backup(db, crate::backup::ExportOptions::default())
+            .await
+            .unwrap();
+        let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
+        let mut events = Vec::new();
+        while let Some(chunk) = stream.next().await.unwrap() {
+            let mut rest = &chunk[..];
+            while !rest.is_empty() {
+                let (now, later) = rest.split_at(reader.input_room().clamp(1, rest.len()));
+                reader.feed(now).unwrap();
+                while let Some(event) = reader.next_event().unwrap() {
+                    events.push(event);
+                }
+                rest = later;
+            }
+        }
+        events.extend(reader.finish().unwrap());
+        events
+    }
+
+    /// `events` as a file, one chunk for each event that writes something.
+    fn file_of(events: Vec<Event>) -> Vec<Vec<u8>> {
+        let mut writer = car::ArchiveWriter::new(car::WriterOptions {
+            frame_target: 1,
+            ..car::WriterOptions::default()
+        })
+        .unwrap();
+        let mut chunks: Vec<Vec<u8>> = Vec::new();
+        for event in events {
+            let produced = match event {
+                Event::Header(header) => writer.header(&header).unwrap(),
+                Event::Block { cid, bytes } => writer.block(&cid, &bytes).unwrap(),
+                Event::Record(record) => writer.record(&record).unwrap(),
+                Event::Trailer { .. } => writer.finish().unwrap().chunks,
+                Event::Unknown { .. } | Event::End => continue,
+            };
+            chunks.extend(produced.into_iter().filter(|chunk| !chunk.is_empty()));
+        }
+        chunks
+    }
+
+    /// A document with two heads that the import creates, purged once the
+    /// first merged and before the second does: the second alone would bring
+    /// back a document without its first commit or its owner, so the import
+    /// stops, and the backup imported again restores all of it
+    /// (`defra.backup.car.import.populated`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.populated")]
+    fn a_document_purged_between_its_heads_merges_stops_the_import() {
+        use query::mutator::DocMutator as _;
+
+        workers::block_on(async {
+            let (source, _, caller) = dac_node();
+            let policy_id = users_on(&source, &caller).await;
+            let mut doc = add_user(&source, &caller, "Ada").await;
+            let doc_id = doc.id().unwrap().clone();
+            let first = file_of(exported(&source).await);
+            doc.set("name", document::NormalValue::String("Grace".into()))
+                .unwrap();
+            crate::write::autocommit::AutoCommitMutator::new(Arc::clone(&source))
+                .update_as(
+                    &caller,
+                    "Users",
+                    doc,
+                    ["name".to_owned()].into_iter().collect(),
+                )
+                .await
+                .unwrap();
+            // The record names both commits as heads, the second one's block
+            // after the document's others.
+            let mut events = exported(&source).await;
+            let at = events
+                .iter()
+                .position(|event| matches!(event, Event::Record(Record::Doc(_))))
+                .unwrap();
+            let Event::Record(Record::Doc(record)) = &mut events[at] else {
+                unreachable!()
+            };
+            let (genesis, update) = (record.genesis, record.heads[0]);
+            assert_ne!(genesis, update);
+            record.heads = vec![genesis, update];
+            let block = events
+                .iter()
+                .position(|event| matches!(event, Event::Block { cid, .. } if *cid == update))
+                .unwrap();
+            let late = events.remove(block);
+            let end = at
+                + 1
+                + events[at + 1..]
+                    .iter()
+                    .position(|event| !matches!(event, Event::Block { .. }))
+                    .unwrap();
+            let mut before = 0;
+            events.insert(end, late);
+            let second = file_of(events);
+            let mut probe = ArchiveReader::new(ReaderOptions::default()).unwrap();
+            let mut seen = 0;
+            while seen < end {
+                probe.feed(&second[before]).unwrap();
+                while probe.next_event().unwrap().is_some() {
+                    seen += 1;
+                }
+                before += 1;
+            }
+            assert_eq!(seen, end, "the late head shares a chunk");
+
+            // The node held the document and purged it: the collection's
+            // history keeps its first commit.
+            let (db, _, _) = dac_node();
+            let mut restore = Restore::new(&caller, &db).unwrap();
+            for chunk in &first {
+                restore.feed(chunk).await.unwrap();
+            }
+            restore.end().await.unwrap();
+            let purge = || async {
+                db.purge_by_doc_ids("Users", std::slice::from_ref(&doc_id), None)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(purge().await, 1);
+
+            let mut restore = Restore::new(&caller, &db).unwrap();
+            for chunk in &second[..before] {
+                restore.feed(chunk).await.unwrap();
+            }
+            restore.end_span().await.unwrap();
+            restore.merge_pending().await.unwrap();
+            assert!(
+                restore.awaited.contains_key(&update),
+                "the head is not late"
+            );
+            assert_eq!(purge().await, 1, "the first head did not merge");
+            let mut stopped = None;
+            for chunk in &second[before..] {
+                if let Err(error) = restore.feed(chunk).await {
+                    stopped = Some(error.to_string());
+                    break;
+                }
+            }
+            assert_eq!(
+                stopped,
+                Some(format!(
+                    "document {doc_id} was purged while the import was merging it: import the backup again to restore it"
+                ))
+            );
+            drop(restore);
+            assert!(
+                !record::owned(&db, &update).await.unwrap(),
+                "the second head brought back a part of the document"
+            );
+
+            let mut restore = Restore::new(&caller, &db).unwrap();
+            for chunk in &second {
+                restore.feed(chunk).await.unwrap();
+            }
+            let report = restore.end().await.unwrap();
+            assert_eq!(report.skipped, 0, "the owner was skipped: {report:?}");
+            for commit in [genesis, update] {
+                assert!(record::owned(&db, &commit).await.unwrap(), "{commit} is missing");
+            }
+            assert!(db
+                .document_acp()
+                .unwrap()
+                .is_doc_registered(&policy_id, "users", &doc_id.to_string())
+                .await
+                .unwrap());
+        })
+        .unwrap();
+    }
+
+    /// A document whose merge committed and whose blocks are not marked
+    /// merged yet, as an import stopped between the two leaves it, is one
+    /// the node holds: a backup naming another owner for it grants that
+    /// owner nothing (`defra.backup.car.import.access_control`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.access_control")]
+    fn a_document_merged_but_not_marked_so_takes_no_other_backups_owner() {
+        workers::block_on(async {
+            let (db, _, caller) = dac_node();
+            let policy_id = users_on(&db, &caller).await;
+            let doc_id = add_user(&db, &caller, "Ada").await.id().unwrap().clone();
+            let (other_db, _, _) = dac_node();
+            let other = RequestContext::default()
+                .with_identity(Some(STRANGER.to_owned()))
+                .with_creator(Some(STRANGER.to_owned()));
+            assert_eq!(users_on(&other_db, &other).await, policy_id);
+            assert_eq!(
+                *add_user(&other_db, &other, "Ada").await.id().unwrap(),
+                doc_id
+            );
+            let events = exported(&other_db).await;
+            let genesis = events
+                .iter()
+                .find_map(|event| match event {
+                    Event::Record(Record::Doc(doc)) => Some(doc.genesis),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(record::owned(&db, &genesis).await.unwrap());
+            db.transact_db(move |txn| {
+                Box::pin(async move {
+                    txn.blockstore()?
+                        .set(
+                            &ToMergeIndexKey::new(genesis).bytes(),
+                            &import_marker_value(now_unix()),
+                        )
+                        .await?;
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+
+            let mut restore = Restore::new(&caller, &db).unwrap();
+            for chunk in &file_of(events) {
+                restore.feed(chunk).await.unwrap();
+            }
+            let report = restore.end().await.unwrap();
+            let acp = db.document_acp().unwrap().clone();
+            assert!(
+                !acp.check_doc_access(
+                    &acp::Identity::from(STRANGER.parse::<identity::Did>().unwrap()),
+                    acp::DocumentPermission::Read,
+                    &policy_id,
+                    "users",
+                    &doc_id.to_string(),
+                )
+                .await
+                .unwrap(),
+                "the other backup's owner reads the document: {report:?}"
             );
         })
         .unwrap();

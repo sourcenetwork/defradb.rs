@@ -10,6 +10,12 @@
 //! as for any document the import creates, rather than the document coming
 //! back with none. The owners are read by a validated scan, so a purge that
 //! commits after the read and before the merge runs the merge again.
+//!
+//! The heads of one document merge one after the other. A purge between two
+//! of them takes away what the import merged of the document, and the next
+//! head would bring back a document without it: that merge stops the import
+//! instead ([`MergeError::ImportPurged`]), and the backup imported again
+//! restores the whole document.
 
 use cid::Cid;
 use defra_core::thread_bounds::MaybeBoxFuture;
@@ -28,13 +34,26 @@ pub(super) struct ImportMerges {
 }
 
 /// The documents the import found the node holding when their records
-/// arrived, by DocID, with their genesis, and the backup's header. Only those
-/// about to merge are held: a batch's, forgotten once it merged
-/// ([`ImportMerges::settled`]), so never more than a batch counts.
+/// arrived, and those it creates with several heads, by DocID, and the
+/// backup's header. Only those about to merge are held: a batch's, forgotten
+/// once it merged ([`ImportMerges::settled`]), and those with a head still to
+/// come, which the import's bound on such heads counts.
 #[derive(Default)]
 struct Held {
     header: Option<Cid>,
-    docs: RapidHashMap<String, Cid>,
+    docs: RapidHashMap<String, HeldDoc>,
+}
+
+/// A document about to merge.
+#[derive(Clone, Copy)]
+struct HeldDoc {
+    genesis: Cid,
+    /// The import creates it: its marks are the import's own to write.
+    created: bool,
+    /// The import merged a head of it.
+    merged: bool,
+    /// Its heads the file has not held yet.
+    late: usize,
 }
 
 impl ImportMerges {
@@ -53,15 +72,42 @@ impl ImportMerges {
 
     /// The node held the document `doc_id`, whose genesis is `genesis`, when
     /// its record arrived.
-    pub(super) async fn held(&self, doc_id: String, genesis: Cid) {
-        self.held.lock().await.docs.insert(doc_id, genesis);
+    /// `created` says the import creates it instead, with several heads.
+    pub(super) async fn held(&self, doc_id: String, genesis: Cid, created: bool) {
+        let doc = HeldDoc {
+            genesis,
+            created,
+            merged: false,
+            late: 0,
+        };
+        self.held.lock().await.docs.insert(doc_id, doc);
     }
 
-    /// The documents held so far have merged. A head the file holds only
-    /// later registers its document again before it merges
-    /// (`Restore::merge_awaited`).
+    /// The file holds a head of `doc_id` only later: the document is kept
+    /// until that head merged.
+    pub(super) async fn late(&self, doc_id: &str) {
+        if let Some(doc) = self.held.lock().await.docs.get_mut(doc_id) {
+            doc.late += 1;
+        }
+    }
+
+    /// A late head of `doc_id` arrived and its merge is over.
+    pub(super) async fn arrived(&self, doc_id: &str) {
+        if let Some(doc) = self.held.lock().await.docs.get_mut(doc_id) {
+            doc.late = doc.late.saturating_sub(1);
+        }
+    }
+
+    /// A head of `doc_id` merged.
+    pub(super) async fn merged(&self, doc_id: &str) {
+        if let Some(doc) = self.held.lock().await.docs.get_mut(doc_id) {
+            doc.merged = true;
+        }
+    }
+
+    /// The documents held so far have merged, but those with a late head.
     pub(super) async fn settled(&self) {
-        self.held.lock().await.docs.clear();
+        self.held.lock().await.docs.retain(|_, doc| doc.late > 0);
     }
 
     #[cfg(test)]
@@ -78,12 +124,36 @@ impl ImportMerges {
         txn: &DbTxn,
         header: &Cid,
         doc_id: &str,
-        genesis: &Cid,
-    ) -> crate::Result<()> {
-        let systemstore = txn.systemstore()?;
-        if crate::docid::map::block_has_owners(&systemstore, &genesis.to_string()).await? {
+        doc: &HeldDoc,
+    ) -> Result<(), MergeError> {
+        let genesis = &doc.genesis;
+        if doc.created && !doc.merged {
             return Ok(());
         }
+        let systemstore = txn.systemstore().map_err(MergeError::Database)?;
+        if crate::docid::map::block_has_owners(&systemstore, &genesis.to_string())
+            .await
+            .map_err(MergeError::from_storage_boundary)?
+        {
+            return Ok(());
+        }
+        if doc.merged {
+            return Err(MergeError::ImportPurged(doc_id.to_owned()));
+        }
+        self.mark_created(&systemstore, header, doc_id, genesis)
+            .await
+            .map_err(MergeError::from_storage_boundary)
+    }
+
+    /// Marks `doc_id`, whose genesis is `genesis`, created for this caller
+    /// under `header`, unless another caller's import marked the genesis.
+    async fn mark_created(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        header: &Cid,
+        doc_id: &str,
+        genesis: &Cid,
+    ) -> crate::Result<()> {
         let caller = record::caller_value(&self.caller);
         let mark = record::genesis_mark(header, genesis);
         match systemstore.get(&mark).await? {
@@ -114,16 +184,14 @@ impl ImportWrite for ImportMerges {
                 let Some(header) = held.header else {
                     return Ok(());
                 };
-                let docs: Vec<(&str, Cid)> = doc_ids
+                let docs: Vec<(&str, HeldDoc)> = doc_ids
                     .iter()
-                    .filter_map(|doc_id| held.docs.get(*doc_id).map(|genesis| (*doc_id, *genesis)))
+                    .filter_map(|doc_id| held.docs.get(*doc_id).map(|doc| (*doc_id, *doc)))
                     .collect();
                 (header, docs)
             };
-            for (doc_id, genesis) in held {
-                self.created_since(txn, &header, doc_id, &genesis)
-                    .await
-                    .map_err(MergeError::from_storage_boundary)?;
+            for (doc_id, doc) in held {
+                self.created_since(txn, &header, doc_id, &doc).await?;
             }
             Ok(())
         })

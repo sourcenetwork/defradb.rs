@@ -333,7 +333,10 @@ impl Restore {
                     continue;
                 }
                 match applied(&merge_of.block.cid, &merge_of.block.collection_id, result) {
-                    Ok(()) => merged.push(merge_of.block.cid),
+                    Ok(()) => {
+                        self.merges.merged(&merge_of.block.doc_id).await;
+                        merged.push(merge_of.block.cid);
+                    }
                     Err(error) => keep(
                         &mut failed,
                         Failure {
@@ -378,7 +381,6 @@ impl Restore {
             doc_id: block.doc_id.clone(),
             collection_id: block.collection_id.clone(),
             created: merge_of.created,
-            held: None,
             place: merge_of.place,
         };
         if field_head(&block.block_data) {
@@ -400,6 +402,7 @@ impl Restore {
             error,
         };
         applied(&block.cid, &block.collection_id, outcome).map_err(fail)?;
+        self.merges.merged(&owner.doc_id).await;
         self.settle(vec![block.cid], !owner.doc_id.is_empty())
             .await
             .map_err(fail)?;
@@ -495,6 +498,7 @@ impl Restore {
             return Ok(());
         }
         applied(&head.cid, &head.collection_id, outcome).map_err(fail)?;
+        self.merges.merged(&head.doc_id).await;
         self.settle(vec![head.cid], !head.doc_id.is_empty())
             .await
             .map_err(fail)?;
@@ -520,7 +524,6 @@ impl Restore {
         held_bytes: &mut usize,
     ) -> std::result::Result<(), Failure> {
         let fail = |error: crate::Error| Failure { place, error };
-        let mut held_genesis = None;
         let doc_id = match &span.genesis {
             Some(genesis) => {
                 let doc_id = self.doc_id(genesis).await.map_err(fail)?;
@@ -555,14 +558,16 @@ impl Restore {
                             break;
                         }
                     }
-                    // One the node held: whether it still holds it is
-                    // decided again in each merge of it, so a purge that
-                    // commits before then has the merge create it
-                    // (`defra.backup.car.import.populated`).
-                    if !self.foreign.contains(&doc_id) {
-                        self.merges.held(doc_id.clone(), *genesis).await;
-                        held_genesis = Some(*genesis);
-                    }
+                }
+                // One the node held: whether it still holds it is decided
+                // again in each merge of it, so a purge that commits before
+                // then has the merge create it. One the import creates with
+                // several heads: a purge between two of them stops the
+                // import (`defra.backup.car.import.populated`).
+                if !self.foreign.contains(&doc_id) && (!span.created || span.heads.len() > 1) {
+                    self.merges
+                        .held(doc_id.clone(), *genesis, span.created)
+                        .await;
                 }
                 doc_id
             }
@@ -594,13 +599,13 @@ impl Restore {
                     self.creating.insert(doc_id.clone());
                     staged = true;
                 }
+                self.merges.late(&doc_id).await;
                 self.awaited.insert(
                     head,
                     Owner {
                         doc_id: doc_id.clone(),
                         collection_id: span.collection_id.clone(),
                         created: span.created,
-                        held: held_genesis,
                         place,
                     },
                 );
