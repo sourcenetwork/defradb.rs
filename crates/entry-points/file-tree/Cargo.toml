@@ -1,0 +1,22 @@
+[package]
+name = "file-tree"
+description = "A file tree kept in a collection: one document is one file or one folder"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+rapidhash.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+mantra-macros = "0.9"
+
+[lints]
+workspace = true
