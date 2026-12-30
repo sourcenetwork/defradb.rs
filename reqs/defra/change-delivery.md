@@ -104,6 +104,13 @@ A parent's writes only create chunk documents, so they add no row to its `@chunk
 
 `_documentArrivals(collection, after, limit, docID)` pages the documents that arrived in one collection, created locally or merged: `head` is the last cursor assigned (initially "0"), `next` the cursor to read after, and each entry names a `cursor` and a `docID`. Rust-only: Go has no `_documentArrivals`, so none of these requirements has a Go test.
 
+# `defra.events.arrivals.local`: Local creates announce each document once
+
+- **Parents:** ["defra.events.arrivals"]
+- **Scenarios:** ["subscription::delivery::arrivals::an_upsert_announces_the_created_document_only_once", "db::read::arrival_mutations::batch_add_and_upsert_advance_arrivals_only_for_new_documents", "db::read::arrival_mutations::direct_updates_preserve_the_original_arrival_and_docid_cursor"]
+
+Adding two documents in one mutation gives them two consecutive arrival cursors. An upsert that creates a document adds one arrival. An upsert or direct update that changes an existing document does not advance `head` or change its original arrival, including when reading by `docID`.
+
 # `defra.events.arrivals.retention`: A full truncate removes arrivals without reusing cursors
 
 - **Parents:** ["defra.events.arrivals"]

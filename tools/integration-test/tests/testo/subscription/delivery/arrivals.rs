@@ -1,4 +1,4 @@
-//! Arrival visibility and retention (`defra.events.arrivals`).
+//! Local arrivals, visibility and retention (`defra.events.arrivals`).
 
 use integration_test::actions::shared::Filter;
 use integration_test::actions::{Actions, AddDoc, PurgeDocs, Request, Truncate};
@@ -45,6 +45,44 @@ where
 
 fn page(head: &str, next: &str, entries: serde_json::Value) -> serde_json::Value {
     json!({ "head": head, "next": next, "entries": entries })
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.arrivals.local")]
+fn an_upsert_announces_the_created_document_only_once() {
+    let upsert = r#"mutation {
+        upsert_Users(filter: {name: {_eq: "Ann"}}, add: {name: "Ann"}, update: {name: "Anne"}) {
+            _docID name
+        }
+    }"#;
+    let mut actions = collection(false);
+    actions.extend([
+        Request {
+            request: upsert.into(),
+            expected_data: json!({"upsert_Users": [{"_docID": m::nonempty_string(), "name": "Ann"}]}),
+            common: Common {
+                capture: captures([("ann", "/data/upsert_Users/0/_docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: upsert.into(),
+            expected_data: json!({"upsert_Users": [{"_docID": m::r("ann"), "name": "Anne"}]}),
+            ..Default::default()
+        }
+        .into(),
+        arrivals(
+            r#"after: "0""#,
+            None,
+            page("1", "1", json!([{ "cursor": "1", "docID": m::r("ann") }])),
+        ),
+        arrivals(r#"after: "1""#, None, page("1", "1", json!([]))),
+    ]);
+    let mut case = case(actions);
+    case.id = integration_test::scenario_id!();
+    case.execute();
 }
 
 #[test]

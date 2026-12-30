@@ -25,6 +25,7 @@ mod seek;
 mod vector;
 mod versioned;
 
+mod arrival_mutations;
 mod arrivals;
 
 mod owner_observation;
