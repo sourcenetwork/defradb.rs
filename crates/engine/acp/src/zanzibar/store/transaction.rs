@@ -125,6 +125,21 @@ impl TransactionZanzibarStore {
             .map_err(|error| Error::Serialization(error.to_string()))
     }
 
+    /// Whether `holder`'s record that `object_id` awaits its owner is here:
+    /// a purge takes every holder's away, so a backup import's release
+    /// tells a record written again after a purge from a stale index entry
+    /// (`defra.backup.car.import.access_control`).
+    pub async fn awaits_owner_for(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+        holder: &[u8],
+    ) -> Result<bool> {
+        self.has_value(&Self::awaited_key(policy_id, resource, object_id, holder))
+            .await
+    }
+
     /// Takes away every record that `object_id` awaits its owner, whoever
     /// wrote it: for an object this node no longer holds, purged, so one
     /// added again under the same ID awaits nothing.
@@ -161,38 +176,12 @@ impl TransactionZanzibarStore {
         Ok(())
     }
 
-    /// The holder of one record under `policy_id` that an object awaits its
-    /// owner, if any is left: what a backup export must not write as having
-    /// no owner (`defra.backup.car.export`).
-    pub async fn awaited_holder(&self, policy_id: &str) -> Result<Option<Vec<u8>>> {
-        let prefix = format!("/zanzibar/{policy_id}/awaited/");
-        let start = prefix.len();
-        let opts = IterOptions::new()
-            .with_validation(self.validated)
-            .with_keys_only(true)
-            .with_prefix(prefix.into_bytes());
-        let mut iter = self
-            .view
-            .iterator(opts)
-            .await
-            .map_err(|error| Error::Serialization(error.to_string()))?;
-        let Some(kv) = iter
-            .next()
-            .await
-            .map_err(|error| Error::Serialization(error.to_string()))?
-        else {
-            return Ok(None);
-        };
-        // `<resource>/<object>/<holder>`: neither a resource name nor an
-        // object ID holds a `/`, and the holder is whatever follows.
-        let mut parts = kv.key[start..].splitn(3, |byte| *byte == b'/');
-        match (parts.next(), parts.next(), parts.next()) {
-            (Some(_), Some(_), Some(holder)) => Ok(Some(holder.to_vec())),
-            _ => Err(Error::Serialization(format!(
-                "awaited-owner record {} names no holder",
-                String::from_utf8_lossy(&kv.key)
-            ))),
-        }
+    /// The prefix of every record that an object of `resource` awaits its
+    /// owner under `policy_id`: `<object>/<holder>` follows it. A backup
+    /// export writes each it covers as an `awaited` state record
+    /// (`defra.backup.car.format.state`).
+    pub fn awaited_resource_prefix(policy_id: &str, resource: &str) -> String {
+        format!("/zanzibar/{policy_id}/awaited/{resource}/")
     }
 
     fn relationship_key(policy_id: &str, rel: &Relationship) -> String {

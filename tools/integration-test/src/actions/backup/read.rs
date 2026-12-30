@@ -259,6 +259,7 @@ impl Layout {
                         self.relationships.push(relationship.relation);
                         "relationship"
                     }
+                    StateRecord::Awaited(_) => "awaited",
                 };
                 self.sections.push(Section::State(kind));
             }

@@ -32,8 +32,8 @@ use crate::frames::FrameReader;
 use crate::frames::SeekTable;
 use crate::record::kind::{read_fields, Kind};
 use crate::record::{
-    HeaderRecord, IndexDef, IndexField, LensRef, Record, RecordKind, RelationField, StateRecord,
-    TrailerRecord, UncarriedField, FORMAT_MAJOR, FORMAT_MINOR,
+    known_major, HeaderRecord, IndexDef, IndexField, LensRef, Record, RecordKind, RelationField,
+    StateRecord, TrailerRecord, UncarriedField, FORMAT_MAJOR_AWAITED, FORMAT_MINOR,
 };
 use crate::section::{record_cid_is, verify_block, CarHeader, SectionReader};
 use crate::trailer::TrailerDigest;
@@ -551,7 +551,7 @@ impl ArchiveReader {
         // a depth refusal where the version is what is wrong. The version is
         // found by scanning the map's keys, which spends none of that budget.
         if let Some(major) = crate::record::scan_major(&data) {
-            if major != FORMAT_MAJOR {
+            if !known_major(major) {
                 return Err(Error::UnsupportedVersion(major));
             }
         }
@@ -579,6 +579,15 @@ impl ArchiveReader {
             None => Err(Error::UnknownRecord(String::from("state"))),
             Some(kind) => match StateRecord::decode(&data, &kind) {
                 Ok(record) => {
+                    // A file of major 1 names no awaited object: one there
+                    // would be skipped by a reader that only reads major 1,
+                    // which would then open what the record keeps closed.
+                    let major = self.header.as_ref().map(|header| header.major);
+                    if matches!(record, StateRecord::Awaited(_))
+                        && major != Some(FORMAT_MAJOR_AWAITED)
+                    {
+                        return Err(Error::AwaitedOutsideItsMajor(major.unwrap_or_default()));
+                    }
                     self.digest.section(&cid, data.len());
                     self.push(Event::Record(Record::State(record)));
                     Ok(())
@@ -736,6 +745,9 @@ fn state_held(state: &StateRecord) -> usize {
                 .map(|lens| map_held(&lens.arguments))
                 .sum();
             lenses + lens.lenses.capacity() * std::mem::size_of::<LensRef>()
+        }
+        StateRecord::Awaited(awaited) => {
+            awaited.policy.capacity() + awaited.resource.capacity() + awaited.object.capacity()
         }
     }
 }

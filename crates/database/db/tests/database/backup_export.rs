@@ -292,6 +292,7 @@ fn read(file: &[u8]) -> Read {
                             lenses.push(lens);
                             "lens"
                         }
+                        StateRecord::Awaited(_) => "awaited",
                     };
                     section(&mut layout, kind.into());
                 }

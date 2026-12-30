@@ -48,7 +48,9 @@
 use std::sync::Arc;
 
 use blockstore::{Blockstore, DefraBlockstore};
-use car::record::{LensState, PolicyState, RelationshipState, StateRecord, VersionState};
+use car::record::{
+    AwaitedState, LensState, PolicyState, RelationshipState, StateRecord, VersionState,
+};
 use car::{ArchiveReader, BackupKind, Event, HeaderRecord, ReaderOptions, Record};
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta, Encryption, Signature};
@@ -218,6 +220,18 @@ pub(super) struct Restore {
     /// that has no owner on the node, which a purge removed and another run
     /// of the file created again (`defra.backup.car.import.access_control`).
     owned: RapidHashSet<String>,
+    /// The file's `awaited` records not yet written again, a batch at most:
+    /// what an unfinished import on the exporting node created, kept closed
+    /// here under that import's file (`defra.backup.car.import.access_control`).
+    carried: Vec<AwaitedState>,
+    /// Every lock the file carries, `<policy>/<resource>/<object>` to the
+    /// headers of the files whose unfinished imports hold it: the release
+    /// keeps a record of one whose lock a purge took away since it was
+    /// carried (`defra.backup.car.import.access_control`).
+    locks: RapidHashMap<String, Vec<Cid>>,
+    /// The policy each collection of the file's versions is bound to: an
+    /// `awaited` record must name the policy of its object's collection.
+    bindings: Arc<Vec<super::awaited::Binding>>,
     /// The relationships this file's import removes, moved with the completion
     /// that records it (`defra.backup.car.format.state`).
     revocations: Vec<(String, zanzibar::types::Relationship)>,
@@ -347,6 +361,9 @@ impl Restore {
             report: ImportReport::default(),
             foreign: RapidHashSet::new(),
             owned: RapidHashSet::new(),
+            carried: Vec::new(),
+            locks: RapidHashMap::new(),
+            bindings: Arc::new(Vec::new()),
             revocations: Vec::new(),
         })
     }
@@ -396,7 +413,8 @@ impl Restore {
         // caller sending it again gives the object its owner.
         if self.local_acp {
             let owned = Arc::new(std::mem::take(&mut self.owned));
-            if !super::awaited::release(&self.caller, &self.database, header, owned).await? {
+            let locks = Arc::new(std::mem::take(&mut self.locks));
+            if !super::awaited::release(&self.caller, &self.database, header, owned, locks).await? {
                 return Ok(self.report);
             }
         }
@@ -465,6 +483,7 @@ impl Restore {
                             self.body().await?;
                             self.merge_pending_at_trailer().await?;
                             self.flush_relationships().await?;
+                            self.flush_carried().await?;
                             self.revoked().await?;
                         }
                     }
@@ -570,6 +589,35 @@ impl Restore {
                 self.relationships.push(relationship);
                 if self.relationships.len() >= RELATIONSHIPS {
                     self.flush_relationships().await?;
+                }
+            }
+            Record::State(StateRecord::Awaited(awaited)) => {
+                if !self.local_acp {
+                    return Err(BackupError::RemoteAcp.into());
+                }
+                self.body().await?;
+                // A `/` would split the record's keys elsewhere than written.
+                let slashed = [&awaited.policy, &awaited.resource, &awaited.object]
+                    .iter()
+                    .any(|part| part.contains('/'));
+                if slashed {
+                    return Err(BackupError::AwaitedPolicy(Box::new((
+                        awaited.object,
+                        awaited.policy,
+                        awaited.resource,
+                    )))
+                    .into());
+                }
+                self.locks
+                    .entry(format!(
+                        "{}/{}/{}",
+                        awaited.policy, awaited.resource, awaited.object
+                    ))
+                    .or_default()
+                    .push(awaited.holder);
+                self.carried.push(awaited);
+                if self.carried.len() >= RELATIONSHIPS {
+                    self.flush_carried().await?;
                 }
             }
             Record::Doc(doc) => {
@@ -822,6 +870,27 @@ impl Restore {
             .filter(|version| version.branchable)
             .map(|version| version.collection_id)
             .collect();
+        let mut bindings: Vec<super::awaited::Binding> = Vec::new();
+        for version in &versions {
+            let Some(policy) = &version.policy else {
+                continue;
+            };
+            let collection_id = version.collection_id.to_string();
+            if policy.id == acp::NODE_POLICY_ID
+                || bindings
+                    .iter()
+                    .any(|bound| bound.collection_id == collection_id)
+            {
+                continue;
+            }
+            bindings.push(super::awaited::Binding {
+                collection_id,
+                policy: policy.id.clone(),
+                resource: policy.resource.clone(),
+                branchable: version.branchable,
+            });
+        }
+        self.bindings = Arc::new(bindings);
         state::name_policies(&self.caller, &self.database, &versions).await?;
         state::mark_branchable(&self.caller, &self.database, &versions).await?;
         let header = self
@@ -1128,6 +1197,40 @@ impl Restore {
             }
         }
         Ok(())
+    }
+
+    /// Writes the held `awaited` records again under the files they name,
+    /// once the documents they close are merged and the relationships read
+    /// before them are stored: before the release takes this file's own
+    /// records away, and never onto an object one of those relationships
+    /// gives an owner.
+    async fn flush_carried(&mut self) -> crate::Result<()> {
+        if self.carried.is_empty() {
+            return Ok(());
+        }
+        self.merge_pending().await?;
+        self.flush_relationships().await?;
+        let header = self
+            .header
+            .ok_or(BackupError::Archive(car::Error::NotABackup))?;
+        // A document this run merged that another caller's run marked as
+        // its own is that run's, as for a relationship on it.
+        let carried = std::mem::take(&mut self.carried)
+            .into_iter()
+            .map(|record| {
+                let foreign = record.genesis.is_some() && self.foreign.contains(&record.object);
+                (record, foreign)
+            })
+            .collect();
+        super::awaited::carry(
+            &self.caller,
+            &self.database,
+            header,
+            &self.chain_headers,
+            Arc::clone(&self.bindings),
+            carried,
+        )
+        .await
     }
 }
 

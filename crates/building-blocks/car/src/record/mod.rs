@@ -24,14 +24,18 @@ mod trailer;
 
 pub use coll::CollRecord;
 pub use doc::DocRecord;
-pub use header::{read_major, scan_major, BackupKind, HeaderRecord, FORMAT_MAJOR, FORMAT_MINOR};
+pub use header::{
+    known_major, read_major, scan_major, BackupKind, HeaderRecord, FORMAT_MAJOR,
+    FORMAT_MAJOR_AWAITED, FORMAT_MINOR,
+};
 pub use state::{
-    CollectionSetRef, FieldTarget, IndexDef, IndexField, IndexKind, LensRef, LensState, PolicyRef,
-    PolicyState, RelationField, RelationshipState, StateRecord, UncarriedField, VersionState,
+    AwaitedState, CollectionSetRef, FieldTarget, IndexDef, IndexField, IndexKind, LensRef,
+    LensState, PolicyRef, PolicyState, RelationField, RelationshipState, StateRecord,
+    UncarriedField, VersionState,
 };
 pub use tag::{
-    CollTag, DocTag, HeaderTag, LensTag, PolicyTag, RelationshipTag, StateTag, Tagged, TrailerTag,
-    VersionTag,
+    AwaitedTag, CollTag, DocTag, HeaderTag, LensTag, PolicyTag, RelationshipTag, StateTag, Tagged,
+    TrailerTag, VersionTag,
 };
 pub use trailer::TrailerRecord;
 

@@ -113,4 +113,6 @@ tags! {
     RelationshipTag = "relationship",
     /// The state kind of a lens configuration.
     LensTag = "lens",
+    /// The state kind of an object awaiting its owner.
+    AwaitedTag = "awaited",
 }

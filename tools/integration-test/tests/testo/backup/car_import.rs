@@ -918,42 +918,123 @@ fn a_document_another_callers_stopped_run_marked_stays_closed_after_a_refusal() 
     run_on(&[ClientType::InProcess], actions);
 }
 
-/// An export refuses while an import's documents await their owners, since
-/// it would write them with none: after an upload stopped before the
-/// relationships, the export names the unfinished backup by its header CID
-/// and says to import it again. Once the same caller's import of the whole
-/// file finishes it, the export runs.
-#[test]
-#[mantra_macros::req_test("defra.backup.car.import.access_control")]
-fn an_export_refuses_while_an_import_is_unfinished() {
-    let mut actions = owned_and_open_documents_on_db0(2, false);
-    let mut stop = on("db1");
-    stop.capture = captures([("header", "/header")]);
+/// The commits identity `seed` reads on `node`, or an anonymous identity
+/// with none: none.
+fn no_commits_read(node: &str, seed: Option<u64>) -> Request {
+    Request {
+        request: "query { _commits { cid } }".into(),
+        expected_data: json!({ "_commits": [] }),
+        common: match seed {
+            Some(seed) => as_seed(node, seed),
+            None => on(node),
+        },
+        ..Default::default()
+    }
+}
+
+/// db0's backup of two owned documents and a public one, imported into db1
+/// by an upload stopped before its relationships, so what it created awaits
+/// its owner there; db1 exported to `carried.car`, which a fresh db2 imports
+/// whole.
+fn an_unfinished_import_exported_into_db2(branchable: bool) -> Vec<Actions> {
+    let mut actions = owned_and_open_documents_on_db0(2, branchable);
     actions.extend([
         node("db1"),
         ImportBackup {
             stop_before_relationships: true,
             expected_data: stopped(),
-            common: stop,
-            ..Default::default()
-        }
-        .into(),
-        ExportBackup {
-            file: "again.car".into(),
-            expected_error: Some(Text::concat([
-                Text::from("the import of backup "),
-                Text::reference("header"),
-                Text::from(
-                    " is unfinished, so documents it created have no owner yet: import that \
-                     file again to finish it, then export",
-                ),
-            ])),
             common: on("db1"),
             ..Default::default()
         }
         .into(),
+        export("db1", "carried.car"),
+        node("db2"),
+        import("db2", "carried.car"),
+    ]);
+    actions
+}
+
+/// An export includes what an unfinished import created, with its lock: a
+/// fresh node that imports it shows none of those documents or their commits
+/// to a stranger, to the owner the unfinished file holds, or to an anonymous
+/// identity.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_export_carries_an_unfinished_imports_locks_to_a_fresh_node() {
+    let mut actions = an_unfinished_import_exported_into_db2(false);
+    actions.extend([
+        users_read_by("db2", 3, json!([])).into(),
+        users_read_by("db2", 1, json!([])).into(),
+        users_read_anonymously("db2", json!([])).into(),
+        no_commits_read("db2", Some(3)).into(),
+        no_commits_read("db2", Some(1)).into(),
+        no_commits_read("db2", None).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A carried lock opens as the unfinished import would have: the same
+/// caller's import of the unfinished file on the new node stores the owners
+/// it holds, the owner reads every document, and a stranger only the one the
+/// backup leaves public.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_carried_lock_opens_once_its_file_is_imported_on_the_new_node() {
+    let mut actions = an_unfinished_import_exported_into_db2(false);
+    actions.extend([
+        import("db2", ""),
+        users_read_by("db2", 1, owned_and_open_names(2)).into(),
+        users_read_by("db2", 3, json!([{ "name": "Open" }])).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A `@branchable` collection an unfinished import created carries its own
+/// lock the same way: on the fresh node nobody reads its documents or its
+/// own commits, the would-be owner included, until the same caller imports
+/// the unfinished file there and its owner lands.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_branchable_collections_lock_is_carried_by_an_export() {
+    let mut actions = an_unfinished_import_exported_into_db2(true);
+    actions.extend([
+        users_read_by("db2", 3, json!([])).into(),
+        users_read_by("db2", 1, json!([])).into(),
+        users_read_anonymously("db2", json!([])).into(),
+        no_collection_commits_read_by("db2", 3).into(),
+        no_collection_commits_read_by("db2", 1).into(),
+        import("db2", ""),
+        users_read_by("db2", 3, json!([])).into(),
+        users_read_by("db2", 1, owned_and_open_names(2)).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A later file of the chain does not take a carried lock away: once the
+/// unfinished import finishes on the exporting node, an incremental export
+/// from there carries no lock, and its import on the new node gives the
+/// owned documents their owner and keeps the one the backup leaves public
+/// closed, until the same caller imports the unfinished file there.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_later_file_keeps_a_carried_lock_until_its_holder_is_imported() {
+    let mut actions = an_unfinished_import_exported_into_db2(false);
+    actions.extend([
         import("db1", ""),
-        export("db1", "again.car"),
+        ExportBackup {
+            file: "carried-inc.car".into(),
+            parents: vec!["carried.car".into()],
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        import("db2", "carried-inc.car"),
+        users_read_by("db2", 3, json!([])).into(),
+        users_read_anonymously("db2", json!([])).into(),
+        users_read_by("db2", 1, json!([{ "name": "Ada 0" }, { "name": "Ada 1" }])).into(),
+        import("db2", ""),
+        users_read_by("db2", 3, json!([{ "name": "Open" }])).into(),
+        users_read_by("db2", 1, owned_and_open_names(2)).into(),
     ]);
     run_on(&[ClientType::InProcess], actions);
 }

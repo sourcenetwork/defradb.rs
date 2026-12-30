@@ -68,10 +68,10 @@
 \* mark of a document whose owner the file holds and the node does not,
 \* purged after this run stored that owner and created again by another
 \* run, then leaves the file unrecorded for that run's caller to finish
-\* (awaited.rs release, Restore::end); an export refuses while
-\* any mark is left (car_export/run.rs write, awaited.rs unfinished), since
-\* it would write a marked document with no owner, and a refusal changes
-\* nothing modelled here.
+\* (awaited.rs release, Restore::end); an export writes each mark left as
+\* an `awaited` record naming its file, and an import of that export keeps
+\* what it creates closed under that file until the file's own import lands
+\* the owner, which BackupRestoreCarriedLock.tla models.
 \*
 \* Code it models:
 \*   crates/database/db/src/backup/car_import/restore/batch.rs Restore::heads

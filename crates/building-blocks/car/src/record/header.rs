@@ -6,10 +6,21 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::record::{cid_bytes, decode_record, encode_record, HeaderTag, Tagged};
 
-/// The format version this codec writes.
+/// The format version this codec writes a file with no `awaited` state record
+/// in.
 pub const FORMAT_MAJOR: u32 = 1;
+/// The format version this codec writes a file holding an `awaited` state
+/// record in: the same format, with that kind. A reader of major 1 alone
+/// refuses such a file at its header, before it applies anything, so it never
+/// restores what the record keeps closed without it.
+pub const FORMAT_MAJOR_AWAITED: u32 = 2;
 /// The format's minor version: a reader accepts any minor of its major.
 pub const FORMAT_MINOR: u32 = 0;
+
+/// Whether this codec reads and writes the format major `major`.
+pub fn known_major(major: u32) -> bool {
+    major == FORMAT_MAJOR || major == FORMAT_MAJOR_AWAITED
+}
 
 /// What a backup holds against the node it was taken from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +187,13 @@ impl HeaderRecord {
             node,
             parents,
         }
+    }
+
+    /// The header of a file that holds an `awaited` state record
+    /// ([`FORMAT_MAJOR_AWAITED`]).
+    pub fn with_awaited(mut self) -> Self {
+        self.major = FORMAT_MAJOR_AWAITED;
+        self
     }
 
     /// The header's DAG-CBOR bytes.
