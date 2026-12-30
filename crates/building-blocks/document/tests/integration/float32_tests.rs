@@ -285,8 +285,23 @@ fn wrapped_float32_values_preserve_nulls_and_narrow_present_numbers() {
         NillableFloat64Array, NillableFloat64ElementArray,
     };
     let mut doc = Document::new(float32_collection());
-    doc.set("score", NillableFloat64(Some(0.1))).unwrap();
-    assert_eq!(doc.get("score"), Some(&NillableFloat32(Some(0.1))));
+    let mut optional = Document::new(float_collection(
+        ScalarKind::NillableFloat32,
+        ScalarArrayKind::Float32Array,
+        ScalarArrayKind::NillableFloat32Array,
+    ));
+    for document in [&mut doc, &mut optional] {
+        document.set("score", NillableFloat64(Some(0.1))).unwrap();
+        assert_overflow(
+            document
+                .set("score", NillableFloat64(Some(1e39)))
+                .unwrap_err(),
+            "score",
+        );
+        assert_eq!(document.get("score"), Some(&NillableFloat32(Some(0.1))));
+        document.set("score", NillableFloat64(None)).unwrap();
+        assert_eq!(document.get("score"), Some(&NillableFloat64(None)));
+    }
     doc.set("maybe", NillableFloat64Array(Some(vec![0.1])))
         .unwrap();
     assert_eq!(
@@ -294,7 +309,6 @@ fn wrapped_float32_values_preserve_nulls_and_narrow_present_numbers() {
         Some(&NillableFloat32ElementArray(vec![Some(0.1)]))
     );
     for (field, value) in [
-        ("score", NillableFloat64(None)),
         ("maybe", NillableFloat64Array(None)),
         ("scores", JsonArray(vec![json!(1e39), json!(null)])),
         (
