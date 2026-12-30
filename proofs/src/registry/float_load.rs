@@ -7,10 +7,10 @@ const CASES: &str = "crates/building-blocks/document/tests/integration/float32_t
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Finite Float32 document fields",
-        name: "allFit / preserved / afterNull",
+        name: "shape / allFit / passThrough / refused / preserved / afterNull / nonfinite",
         axis: Axis::Lean,
         anchor: ANCHOR,
-        model_ref: "FloatLoad.allFit / FloatLoad.preserved / FloatLoad.afterNull",
+        model_ref: "FloatLoad.shape / FloatLoad.allFit / FloatLoad.passThrough / FloatLoad.refused / FloatLoad.preserved / FloatLoad.afterNull / FloatLoad.nonfinite",
         tiers: &[Tier::Contract],
         bound_by: CASES,
     },
