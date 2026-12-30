@@ -3,7 +3,8 @@ A reader asks for the city Oslo under the heading country. A different
 field actually contains Norway. The listener must keep Oslo and its type,
 even if the reader asks for the same city under two different headings.
 The same list of positions supplies a plain GROUP BY header and the left
-arm's repeated columns in a set result, even after fetching one field.
+arm's labels and repeated columns in a set result, even after fetching
+one field. The right arm does not get to rename the result.
 
 Rust: crates/database/pg-compat/src/bridge/dml.rs
 `describe_target`, `uses_aggregate_path`.

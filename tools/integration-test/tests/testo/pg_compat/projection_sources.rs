@@ -223,6 +223,26 @@ async fn check_sets(client: &mut TcpStream) -> Result<(), WireError> {
             vec![[Some("Oslo".into()), Some("Oslo".into())]; count],
             "{op}"
         );
+
+        let query = format!(
+            r#"(SELECT code AS city, city AS Country, code AS "Postal Code" FROM Places WHERE code = 47)
+               {op} SELECT code AS id, city AS town, code AS number FROM Places WHERE code = 47"#
+        );
+        let result = described_result(client, &query).await?;
+        assert_eq!(
+            result.fields,
+            [
+                ("city".into(), 20),
+                ("country".into(), 25),
+                ("Postal Code".into(), 20),
+            ],
+            "{op}"
+        );
+        assert_eq!(
+            result.rows,
+            vec![[Some("47".into()), Some("Oslo".into()), Some("47".into())]; count],
+            "{op}"
+        );
     }
     Ok(())
 }

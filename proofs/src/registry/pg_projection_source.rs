@@ -20,7 +20,7 @@ pub(super) const PROPERTIES: &[Property] = &[
             "crates/database/pg-compat/src/handler/mod.rs translation_error; ",
             "crates/database/pg-compat/src/encode.rs projection_schema, encode_projection",
         ),
-        model_ref: "MC_PgProjectionSource_{Green,Red_Label,Red_Oid,Red_Collapse,Red_Header,Red_Qualified,Red_IgnoreAlias,Red_Ambiguous,Red_Repeated,Red_Early,Red_Leak,Red_Group,Red_Set,Red_State}.cfg",
+        model_ref: "MC_PgProjectionSource_{Green,Red_Label,Red_Oid,Red_Collapse,Red_Header,Red_Qualified,Red_IgnoreAlias,Red_Ambiguous,Red_Repeated,Red_Early,Red_Leak,Red_Group,Red_Set,Red_SetOid,Red_State}.cfg",
         tiers: &[Boundary],
         bound_by: CASES,
     },

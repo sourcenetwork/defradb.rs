@@ -4,7 +4,7 @@
 \* for two different sources, Describe can still report the two columns.
 \* Execute must then refuse the sort without sending a row. A GROUP BY
 \* without an aggregate or HAVING still uses the ordinary projection.
-\* A set of two matching unaliased projections keeps the left SQL list.
+\* If both arms read matching sources, the left list gives the set its headings and types.
 \* Rust: crates/database/pg-compat/src/bridge/dml.rs
 \* `describe_target`, `uses_aggregate_path`, `translate_query`.
 \* Rust: crates/database/pg-compat/src/handler/query_set_ops.rs
@@ -23,7 +23,7 @@ TypeOf == <<"text", "int", "unknown">> \* Only the first two names belong to sto
 ValueOf == <<"Oslo", "47", "missing">> \* The third name is legal as an alias but not as a source.
 Init == /\ src \in [1..2 -> 1..2] \* Both positions may read the same column.
         /\ shape \in {"plain", "group", "set"} \* Group has no aggregate or HAVING. Set uses ordinary arms.
-        /\ label \in (IF shape = "set" THEN {src} ELSE [1..2 -> 1..3]) \* Set columns have no aliases. Other labels are already case-folded where needed.
+        /\ label \in [1..2 -> 1..3] \* Output names after folding, from the left arm for a set.
         /\ qualified \in BOOLEAN /\ orderKey = 0 \* Try ORDER BY code and ORDER BY p.code before resolving either.
         /\ phase = "bound" /\ header = <<>> /\ resultHeader = <<>> /\ row = <<>> \* No data has been sent.
 Matches == {i \in 1..2 : label[i] = 2} \* Which output headings have the name used for ordering?
@@ -38,7 +38,8 @@ Lookup == IF shape = "set" THEN 0 ELSE \* Only single-table queries resolve ORDE
              [] OTHER -> IF Matches = {1,2} /\ Mode # "Ambiguous" \* Inspect both matching output positions.
                             /\ (src[1] # src[2] \/ Mode = "Repeated") \* Two distinct sources are the actual conflict.
                          THEN Ambiguous ELSE IF 1 \in Matches THEN src[1] ELSE src[2] \* Reject or return the matching field.
-WrongType == Mode = "Oid" \/ (Mode = "Group" /\ shape = "group") \* A wrong Describe path looks up types by label.
+WrongType == Mode = "Oid" \/ (Mode = "Group" /\ shape = "group") \* Look up types by label everywhere or just for a group.
+             \/ (Mode = "SetOid" /\ shape = "set") \* Lose source information only when describing a set.
 Slots == IF src[1] = src[2] /\ (Mode = "Collapse" \/ (Mode = "Set" /\ shape = "set")) \* A broken encoder reuses the shorter fetch list.
          THEN 1..1 ELSE 1..2 \* Normally every SQL position survives.
 Describe == /\ phase = "bound" \* Statement and portal share one description of the projection, not its sort.
