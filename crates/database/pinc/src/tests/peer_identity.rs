@@ -9,6 +9,7 @@ use crate::command::Command;
 use crate::fetch_stats::FetchStats;
 use crate::services;
 use crate::transport::PincTransport;
+use crate::PeerSeeds;
 use p2p::access::ReplicatorRegistry;
 use p2p::message::IdentityResponse;
 use p2p::rt::{self, mpsc, oneshot};
@@ -22,7 +23,7 @@ fn a_bls_identity_token_is_a_transport_error() {
         let (running, stopped) = oneshot::channel::<()>();
         let transport = PincTransport::new(
             (commands, stopped.shared()),
-            &[7u8; 32],
+            &PeerSeeds::from_arrays([7; 32], [8; 32]),
             Arc::new(ReplicatorRegistry::new()),
             Arc::new(crate::topics::PublishCounters::default()),
             Arc::new(FetchStats::default()),
