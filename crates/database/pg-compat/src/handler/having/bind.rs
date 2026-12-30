@@ -537,6 +537,21 @@ impl<'query> Binder<'query> {
             let kind = common_type("COALESCE", args.iter())?;
             return Ok(Expression::Coalesce(args, kind));
         }
+        let argument = &args[0];
+        let datatype = argument.datatype();
+        let accepts = match name.as_str() {
+            "abs" => datatype == Type::INT8 || is_float(&datatype),
+            _ => datatype == Type::TEXT,
+        };
+        if !accepts && !matches!(argument, Expression::Literal(serde_json::Value::Null)) {
+            return Err(pg_error(
+                "42883",
+                format!(
+                    "function {name}({}) does not exist",
+                    pg_type_name(&datatype)
+                ),
+            ));
+        }
         Ok(Expression::Scalar(name, args))
     }
 }
@@ -727,6 +742,21 @@ mod tests {
     fn predicates_and_result_types_are_checked_before_reading_rows() {
         for describe in [true, false] {
             let mut binder = Binder::new(&[], None, describe);
+            for (sql, signature) in [
+                ("LOWER(42)", "lower(bigint)"),
+                ("UPPER(false)", "upper(boolean)"),
+                ("ABS(CAST(42 AS TEXT))", "abs(text)"),
+            ] {
+                let Err(PgWireError::UserError(error)) = binder.expression(&parse(sql), true)
+                else {
+                    panic!("expected {signature} to fail during binding");
+                };
+                assert_eq!(error.code, "42883");
+                assert_eq!(
+                    error.message,
+                    format!("function {signature} does not exist")
+                );
+            }
             let invalid = [
                 (
                     binder.predicate(&parse("1"), false, "WHERE"),
@@ -757,6 +787,9 @@ mod tests {
                 assert_eq!(error.message, message);
             }
             for (sql, kind, expected) in [
+                ("LOWER(NULL)", Type::TEXT, json!(null)),
+                ("UPPER('abc')", Type::TEXT, json!("ABC")),
+                ("ABS(-2)", Type::INT8, json!(2)),
                 ("+NULL", Type::INT8, json!(null)),
                 ("+1", Type::INT8, json!(1)),
                 ("COALESCE(NULL, 1, 2.5)", Type::FLOAT8, json!(1.0)),
