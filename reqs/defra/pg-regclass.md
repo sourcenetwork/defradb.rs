@@ -10,3 +10,10 @@ The lookup uses the parsed equality on `pg_index.indrelid` together with the pri
 Text inside a comment or quoted literal does not start a cast. For example, `'Stores' /* ::regclass */ ::regclass` still names `Stores`.
 
 An unknown table such as `K` returns no key columns. A subsequent query for a known table on the same connection returns its primary key columns.
+
+# `defra.pg_compat.regclass.quoted`: Quoted names in a primary-key lookup
+
+- **Parents:** ["defra.pg_compat.regclass"]
+- **Scenarios:** ["pg_compat::regclass::quoted_relation_names_find_the_same_primary_key"]
+
+For a table `todo` with primary key `(session_id, position)`, the `::regclass` inputs `'todo'`, `'"todo"'`, `'public."todo"'` and `'"public"."todo"'` return those two columns in that order. Bound text uses the same rule. Double quotes delimit the identifier and preserve its case: `"TodoItem"` does not match `"todoitem"`. A different schema, including `"PUBLIC"`, returns no public key columns.
