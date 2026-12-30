@@ -45,6 +45,9 @@ pub(super) fn spawn_event_handler(
                 let se_correlator = se_correlator.clone();
                 let view_pusher = Arc::clone(&view_pusher);
                 async move {
+                    if matches!(event, TransportEvent::PeerConnected(_)) {
+                        view_pusher.peer_connected();
+                    }
                     publish_peer_lifecycle(&event, event_bus.as_ref(), &retry_peers).await;
 
                     let view_broadcast = match &event {

@@ -16,6 +16,13 @@
 \* WHAT MUST HAPPEN. A version that was only broadcast does not stay for good
 \* once the sender no longer has it or is away for good (PROP_BroadcastEnds).
 \*
+\* ONE SENDER. The marker names one sender, the latest that pushed the version
+\* directly, so that it does not grow with the peers that push it. This model
+\* therefore has one. If the latest stops serving the version while an earlier
+\* one is away, the version is dropped though the earlier one may have it.
+\* That is accepted: the latest then usually serves a newer version, which is
+\* taken instead, and a pull brings what is still missing.
+\*
 \* THE CODE. crates/database/views/src/sync/staging.rs: stage_version is Direct
 \* and Broadcast, StagedMarker::direct is the marker's word.
 \* crates/surfaces/p2p-adapter/src/view_push/intake.rs: PushIntake::peers says

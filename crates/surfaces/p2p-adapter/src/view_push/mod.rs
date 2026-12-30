@@ -16,6 +16,7 @@ mod intake;
 mod receiver;
 mod refusals;
 mod sender;
+mod wait;
 
 use std::sync::Arc;
 use std::time::Duration;
