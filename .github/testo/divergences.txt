@@ -139,6 +139,10 @@ testo index::new_duplicate::index_new_copy_of_sdl_index_is_refused
 testo index::new_duplicate::index_new_same_unique_index_twice_is_refused
 # Rust refuses a vector index the collection already has, even with its HNSW defaults spelled out (#3320); Go creates the copy.
 testo index::new_duplicate::index_new_same_vector_index_twice_is_refused
+# Go reports "missing target select field" when ordering by a selected similarity
+# alias two relations down. Rust returns the requested score and orders by it.
+testo query::one_to_one_to_one::order_projection::a_selected_similarity_alias_survives_ordering
+
 # Go reports "collection not found" for `printed.author.name` ordering when the author relation is not selected;
 # Rust orders the publishers by the author's name without returning the missing path.
 testo query::one_to_one_to_one::order_projection::book_only

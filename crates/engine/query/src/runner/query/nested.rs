@@ -19,6 +19,27 @@ use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 use super::nested_profile::{NestedQueryProfile, ScopedFulltextProfile};
 
+/// A relation may yield one object or many. Only an object consumes a path segment.
+fn strip_order_field(value: &mut JsonValue, path: &str, key: &str) {
+    match value {
+        JsonValue::Array(items) => {
+            for item in items {
+                strip_order_field(item, path, key);
+            }
+        }
+        JsonValue::Object(fields) if path.is_empty() => {
+            fields.remove(key);
+        }
+        JsonValue::Object(fields) => {
+            let (name, suffix) = path.split_once('.').unwrap_or((path, ""));
+            if let Some(child) = fields.get_mut(name) {
+                strip_order_field(child, suffix, key);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl QueryRunner {
     /// Execute a query with nested selections using the Planner.
     ///
@@ -121,22 +142,8 @@ impl QueryRunner {
                 }
 
                 let doc_render_start = Instant::now();
-                let mut json = self.doc_to_json(plan.take_value(), &mapping)?;
+                let json = self.doc_to_json(plan.take_value(), &mapping)?;
                 profile.doc_render_elapsed += doc_render_start.elapsed();
-
-                // Strip ordering-only fields from nested objects.
-                // These fields were added for ORDER BY but shouldn't appear in output.
-                let ordering_only_strip_start = Instant::now();
-                for (path, key) in &ordering_only_fields {
-                    let parent = path
-                        .split('.')
-                        .try_fold(&mut json, |value, field| value.get_mut(field));
-                    if let Some(JsonValue::Object(obj)) = parent {
-                        obj.remove(key);
-                    }
-                }
-                profile.ordering_only_strip_elapsed += ordering_only_strip_start.elapsed();
-
                 results.push(json)?;
             }
 
@@ -195,9 +202,20 @@ impl QueryRunner {
         // TypeJoinMany stores ALL children (for aggregates to count), so we apply
         // the select's limit/offset here after aggregates have been computed.
         let relation_limits_start = Instant::now();
-        let results = Self::apply_relation_limits(results, select);
+        let mut results = Self::apply_relation_limits(results, select);
         profile.relation_limits_elapsed = relation_limits_start.elapsed();
         profile.result_count = results.len();
+
+        // Aggregates and scoped scoring may also need the child sort fields.
+        if !ordering_only_fields.is_empty() {
+            let start = Instant::now();
+            for row in &mut results {
+                for (path, key) in &ordering_only_fields {
+                    strip_order_field(row, path, key);
+                }
+            }
+            profile.ordering_only_strip_elapsed = start.elapsed();
+        }
 
         debug!(
             plan_docs_fetched = plan_exec_info.docs_fetched,

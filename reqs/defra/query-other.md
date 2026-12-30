@@ -731,10 +731,12 @@ A secondary relation ID condition (`_publisherID` on `Book` where `Publisher { b
 
 # `defra.query.relation_order.chain_projection`: Ordering through a partially selected one-to-one chain
 
-- **Parents:** ["go.query.one_to_one_to_one.chain"]
-- **Scenarios:** ["query::one_to_one_to_one::order_projection::publisher_only", "query::one_to_one_to_one::order_projection::publisher_only_reversed", "query::one_to_one_to_one::order_projection::book_only", "query::one_to_one_to_one::order_projection::author_id_only", "query::one_to_one_to_one::order_projection::aliased_relations_keep_only_the_requested_id", "query::one_to_one_to_one::order_projection::author_name", "query::one_to_one_to_one::order_projection::inverse_first_hop", "query::one_to_one_to_one::order_projection::scalar_and_one_hop"]
+- **Parents:** ["go.query.one_to_one_to_one"]
+- **Scenarios:** ["query::one_to_one_to_one::order_projection::publisher_only", "query::one_to_one_to_one::order_projection::publisher_only_reversed", "query::one_to_one_to_one::order_projection::book_only", "query::one_to_one_to_one::order_projection::author_id_only", "query::one_to_one_to_one::order_projection::aliased_relations_keep_only_the_requested_id", "query::one_to_one_to_one::order_projection::author_name", "query::one_to_one_to_one::order_projection::inverse_first_hop", "query::one_to_one_to_one::order_projection::scalar_and_one_hop", "query::one_to_one_to_one::order_projection::nested_order_keeps_the_author_name_private", "query::one_to_one_to_one::order_projection::a_selected_similarity_alias_survives_ordering"]
 
 `Publisher(order: {printed: {author: {name: ASC|DESC}}})` sorts by the author's name before applying `offset` and `limit`, whether the caller selects the whole path, stops at the book, asks only for the author's ID or returns just the publisher name. Reversing insertion order or storing the publisher link on the book does not change the answer. Only requested fields appear in the result. Ordering by a publisher or book field still uses that field.
+
+The same projection applies when a library orders its `publishers` list, including a limited list under an alias. Ordering by the author's name does not add that name to an ID-only selection. Ordering by the selected `score` alias of `SIMILARITY` keeps the score on each author.
 
 # `defra.query.relation_order.filter_other_field`: Ordering by one field of a relation while filtering on another
 

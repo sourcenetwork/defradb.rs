@@ -95,6 +95,107 @@ fn by_author(id: &'static str, mut actions: Vec<Action>, selection: &str, mut ro
     .execute();
 }
 
+fn library() -> Vec<Action> {
+    let mut actions = vec![
+        AddCollection {
+            sdl: "type Library { name: String publishers: [Publisher] }
+                  type Publisher { name: String library: Library printed: Book @primary }
+                  type Book { title: String publisher: Publisher author: Author @primary }
+                  type Author { name: String embedding: [Int!] published: Book }"
+                .into(),
+            ..Default::default()
+        }
+        .into(),
+        doc("Library", "library", json!({"name": "Central"})),
+    ];
+    for (author, vector, title, publisher) in [
+        ("Zoe", [0, 1], "North", "First"),
+        ("Ada", [1, 0], "South", "Second"),
+    ] {
+        actions.push(doc(
+            "Author",
+            author,
+            json!({"name": author, "embedding": vector}),
+        ));
+        actions.push(doc(
+            "Book",
+            title,
+            json!({"title": title, "_authorID": m::r(author)}),
+        ));
+        actions.push(doc(
+            "Publisher",
+            publisher,
+            json!({"name": publisher, "_libraryID": m::r("library"), "_printedID": m::r(title)}),
+        ));
+    }
+    actions
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.relation_order.chain_projection")]
+fn nested_order_keeps_the_author_name_private() {
+    let mut actions = library();
+    actions.push(
+        Request {
+            request: "{ Library { publishers(order: {printed: {author: {name: ASC}}}) {
+                name printed { author { _docID } }
+            } } }"
+                .into(),
+            expected_data: json!({"Library": [{"publishers": [
+                {"name": "Second", "printed": {"author": {"_docID": m::r("Ada")}}},
+                {"name": "First", "printed": {"author": {"_docID": m::r("Zoe")}}}
+            ]}]}),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        Request {
+            request:
+                "{ Library { shelf: publishers(order: {printed: {author: {name: DESC}}}, limit: 1) {
+                name printed { author { _docID } }
+            } } }"
+                    .into(),
+            expected_data: json!({"Library": [{"shelf": [
+                {"name": "First", "printed": {"author": {"_docID": m::r("Zoe")}}}
+            ]}]}),
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions,
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.relation_order.chain_projection")]
+fn a_selected_similarity_alias_survives_ordering() {
+    let mut actions = library();
+    actions.push(request(
+        "{printed: {author: {_alias: {score: DESC}}}}",
+        "",
+        "printed { author { score: SIMILARITY(embedding: {vector: [1, 0]}) } }",
+        &[
+            json!({"name": "Second", "printed": {"author": {
+                "score": m::similarity_score("COSINE", json!([1, 0]), json!([1, 0]))
+            }}}),
+            json!({"name": "First", "printed": {"author": {
+                "score": m::similarity_score("COSINE", json!([0, 1]), json!([1, 0]))
+            }}}),
+        ],
+    ));
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions,
+        ..Default::default()
+    }
+    .execute();
+}
+
 fn names() -> [Value; 2] {
     [
         json!({"name": "New Publisher"}),
