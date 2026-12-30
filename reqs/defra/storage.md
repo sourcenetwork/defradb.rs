@@ -533,6 +533,30 @@ A `Float32` score of 1 matches `_gt: 0.99999999` and `_lt: 1.00000001`, but neit
 
 Transaction behaviour beyond what Go's integration suite checks.
 
+# `defra.txn.savepoint_outer_rollback`: An outer rollback undoes a released inner savepoint
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["regolith_backend::outer_rollback_undoes_released_inner_writes_and_callbacks"]
+- **Scope:** "Native test in crates/engine/storage/tests/integration/regolith_backend.rs: Testo cannot register or count storage callbacks across nested savepoints."
+
+Registering one before-commit, commit and abort callback before either savepoint and after each one brings the callback count to 3, 6 and 9. Releasing the inner savepoint retains all three writes and all 9 callbacks. Rolling back the outer savepoint leaves only the first write and its 3 callbacks. Commit publishes only that write and runs only its before-commit and commit callbacks, once each in that order.
+
+# `defra.txn.savepoint_inner_rollback`: An outer release keeps only the work that survived inner rollback
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["regolith_backend::outer_release_keeps_surviving_writes_and_abort_callbacks"]
+- **Scope:** "Native test in crates/engine/storage/tests/integration/regolith_backend.rs: Testo cannot inspect staged storage keys and count or observe abort callbacks across nested savepoints."
+
+With a write and one before-commit, commit and abort callback before either savepoint and after each one, rolling back the inner savepoint leaves the first two writes and 6 of the 9 callbacks. Releasing the outer savepoint retains both writes and all 6 remaining callbacks. Discard publishes neither write and runs only the two surviving abort callbacks, once each in registration order.
+
+# `defra.txn.savepoint_read_only`: Refusing a read-only savepoint preserves registered callbacks
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["regolith_backend::read_only_savepoint_refusal_preserves_callbacks"]
+- **Scope:** "Native test in crates/engine/storage/tests/integration/regolith_backend.rs: Testo cannot set a storage savepoint on a read-only transaction or inspect its callback count."
+
+A read-only transaction refuses a savepoint with `ReadOnlyTxn` (`No sets or deletes are allowed in a read-only transaction`). The refusal runs no callbacks and leaves their count unchanged. Discard still runs the registered abort callback once.
+
 # `defra.http.write-outcome`: A refused write says whether it ran
 
 - **Parents:** ["defra.txn"]
