@@ -16,6 +16,7 @@ mod frames;
 mod grouped_join;
 mod join_width;
 mod jsonb;
+mod portal_bind;
 mod portal_names;
 mod predicate_depth;
 mod prepared;
