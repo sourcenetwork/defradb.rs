@@ -137,9 +137,13 @@ pub(crate) async fn parent_state(
     };
     let uses = match parent.get(&chunked.field_name) {
         Some(NormalValue::String(text)) => {
-            let cutter =
-                crate::chunk::chunk_cutter(parent_col.name(), chunked, db.options().cutters())?;
-            Some(cutter.cut(text).iter().any(|chunk| chunk.hash == hash))
+            let chunks = crate::chunk::verified_cut(
+                parent_col.name(),
+                chunked,
+                db.options().cutters(),
+                text,
+            )?;
+            Some(chunks.iter().any(|chunk| chunk.hash == hash))
         }
         None | Some(NormalValue::Null) => Some(false),
         Some(_) => None,

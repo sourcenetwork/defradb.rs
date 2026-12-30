@@ -214,6 +214,17 @@ Saved in a caller's transaction, the documents are not visible outside it until 
 
 After purging alice from a `User { name: String, age: Int }` collection, a full scan of `User` returns no row for alice and no trace of a document that cannot be resolved. With a unique index on `name`, the purged document's index entries are gone too: adding a new document with `name: "alice"` afterwards succeeds instead of failing with `can not index a doc's field(s) that violates unique index`.
 
+# `defra.purge.fulltext`: Delete and purge remove a document from full-text search once
+
+- **Parents:** ["defra.purge"]
+- **Scenarios:** ["mutation::purge::purging_a_deleted_document_preserves_the_survivors_score", "db::collection::purge::purge_removes_fulltext_postings_and_statistics_once", "db::collection::purge::purge_after_interrupted_truncate_removes_only_outstanding_entries", "db::collection::purge::peer_writes_after_interrupted_truncate_do_not_lose_the_indexed_value"]
+
+With `harvest` and `orchard` in an `@fulltext` field, deleting `orchard` leaves one indexed document, an average field length of one word and no posting for `orchard`. Purging the deleted document succeeds, counts one and removes it even from `showDeleted: true`, without changing those statistics or the remaining document's positive `BM25` score for `harvest`. Purging `orchard` while it is still live gives the same result. Repeating either purge succeeds with count zero and changes nothing. Purging from a missing collection fails with `collection '<name>' not found`.
+
+If full truncate stops after hiding the documents but before removing their values, purging a marked document by ID still removes its outstanding postings and corpus contribution. A document deleted before the truncate is not subtracted again. Retrying the truncate does not change which contributions remain to be removed. If a peer's edit or delete arrives first, it removes the old contribution without making the hidden document searchable again. A later purge leaves the remaining documents' scores unchanged.
+
+These rules hold when the interruption preceded an upgrade, including for a nonempty field made entirely of stop words. Its document counts toward corpus size even though it has no posting. An interrupted truncate of a `@dagless` collection also leaves cleanup due for the retained rows.
+
 # `defra.purge.mappings`: Purge removes every DocID alias of the document
 
 - **Parents:** ["defra.purge"]
@@ -453,6 +464,13 @@ A nullable variable with no default that the request leaves out is not an error 
 
 `delete_Person(filter: {authoredBooks: {genre: {_eq: "Dystopia"}}})` deletes and returns exactly the people `Person(filter: {authoredBooks: {genre: {_eq: "Dystopia"}}})` returns, and `update_Person` with the same filter updates them; people the filter does not reach are untouched. defradb.rs matched such filters against the stored document only, where a relation has no value, so it found nothing (#2099).
 
+# `defra.request.mutation_doc_id_filter`: An update or a delete by document ID keeps its filter
+
+- **Parents:** ["defra.request"]
+- **Scenarios:** ["mutation::doc_id_with_filter::an_update_of_named_documents_keeps_the_condition_on_a_relation", "mutation::doc_id_with_filter::an_update_of_named_documents_keeps_the_condition_on_an_unmatched_relation", "mutation::doc_id_with_filter::an_update_of_named_documents_keeps_the_condition_on_a_field", "mutation::doc_id_with_filter::an_update_of_named_documents_keeps_the_condition_on_a_field_and_a_relation", "mutation::doc_id_with_filter::an_update_of_named_documents_keeps_the_condition_on_an_alternative_of_both", "mutation::doc_id_with_filter::a_delete_of_named_documents_keeps_the_condition_on_a_relation", "mutation::doc_id_with_filter::a_delete_of_named_documents_keeps_the_condition_on_an_unmatched_relation", "mutation::doc_id_with_filter::a_delete_of_named_documents_keeps_the_condition_on_a_field", "mutation::doc_id_with_filter::a_delete_of_named_documents_keeps_the_condition_on_a_field_and_a_relation", "mutation::doc_id_with_filter::a_delete_of_named_documents_keeps_the_condition_on_an_alternative_of_both"]
+
+`update_Book` and `delete_Book` with both `docID` and `filter` write and return exactly the named books the filter matches, as `Book` with the same two arguments returns them, whether the filter is on the book's own fields, through a relation or both. A named book the filter does not match is left as it is, and that is no error. defradb.rs updated every named book when the filter went through a relation, and deleted every named book whatever the filter was.
+
 # `defra.commits.link_delta`: Commit links and heads show their block's delta
 
 - **Parents:** ["defra.commits"]
@@ -501,6 +519,13 @@ As in Go DefraDB, a one-to-many relation field such as `Author.published` is an 
 - **Scenarios:** ["index::range_filter::a_closed_range_returns_matching_rows", "index::range_filter::an_open_descending_range_returns_matching_rows", "index::range_filter::an_empty_range_returns_no_rows", "index::range_filter::a_closed_range_limits_index_fetches", "index::range_filter::an_open_descending_range_limits_index_fetches", "index::range_filter::an_empty_range_limits_index_fetches"]
 
 Over the index suite's ten users (ages 20, 23, 28, 30, 32, 33, 42, 44, 48, 55), `User(filter: {age: {_geq: 28, _leq: 33}}) { name }` on `age: Int @index` returns Fred, John, Islam, Andy with `indexFetches: 4`; `filter: {age: {_gt: 28, _lt: 44}}` on `age: Int @index(direction: DESC)` returns Addo, Andy, Islam, John with `indexFetches: 4`; and the empty range `{_gt: 44, _lt: 30}` returns `[]` with `indexFetches: 0`. Both bounds limit the index scan, not just the lower one.
+
+# `defra.index.range_filter.float32`: Float32 ranges agree with a full scan
+
+- **Parents:** ["defra.index.range_filter"]
+- **Scenarios:** ["index::float32_range::rounded_endpoints_match_the_unindexed_filter"]
+
+A `Float32` score of 1 matches `_gt: 0.99999999` and `_lt: 1.00000001`, but neither strict comparison against 1. The stored binary value of `0.1` is `0.10000000149011612`, so it matches `_gt: 0.1` but not `_gt: 0.10000000149011612`. The same document IDs match without an index, with a score index, or with a descending score after an equality prefix. Go narrows the threshold itself; Rust keeps the precision of the filter.
 
 # `defra.txn`: Transactions
 
@@ -703,9 +728,23 @@ A create or an update whose head block is larger than one pinc topic message hol
 # `defra.p2p.peerless_broadcast`: A write no peer subscribes to is not a failed broadcast
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["net::peerless_writes::writes_on_a_networked_node_with_no_peer_succeed", "net::peerless_writes::writes_reach_a_peer_subscribed_to_the_collection_topic_alone", "db::merge::broadcast_mutator_broadcast::a_write_whose_gossip_is_not_admitted_is_counted_as_failed"]
+- **Scenarios:** ["net::peerless_writes::writes_on_a_networked_node_with_no_peer_succeed", "net::peerless_writes::writes_reach_a_peer_subscribed_to_the_collection_topic_alone", "net::bounded_broadcast::peerless_writes_stay_bounded_under_small_topic_limit_and_resume_when_peer_connects", "db::merge::broadcast_mutator_broadcast::a_write_whose_gossip_is_not_admitted_is_counted_as_failed"]
 
-A node with P2P on announces each committed write on its document and collection topics. A topic no peer subscribes to reaches no one, which is not a failure, as Go publishes such a write silently. On a node with no other peer, creates, a batched create (one `add_` field given a list of documents, each of which is announced) and an update all succeed and read back, and the node's `p2p status` counts each of their broadcasts in `broadcast_announced_total` and none in `broadcast_failed_total`. When a peer subscribes to the collection topic but none to the document's, the usual case until a peer subscribes to that document, the write reaches that peer and its broadcast is not counted as failed either. A broadcast that does fail is counted in `broadcast_failed_total` and logged at WARN or ERROR; so is each root of a write whose gossip is dropped because the pending-gossip budget stayed full past its wait deadline. Its write still succeeds, since a write is announced once, when it commits, and gossip never retries it.
+A node with P2P on announces each committed write on its document and collection topics by default, or on its collection topic alone when `publish_document_topics` is `false` (peers that follow only a document topic without subscribing to its collection receive nothing in collection-only mode; collection blocks with no document ID never publish on an empty document topic in either mode). When no peer is connected, the node completes the broadcast immediately without signing or publishing on the transport, so standalone nodes never allocate topics or hold fanout joins in pinc's bounded topic table (a node therefore observes peer `JOINED`/`LEFT` topic events only for topics it subscribed to or published while connected) and resume announcing automatically once a peer connects. A topic no peer subscribes to reaches no one, which is not a failure, as Go publishes such a write silently. On a node with no other peer, creates, a batched create (one `add_` field given a list of documents, each of which is announced) and an update all succeed and read back, and the node's `p2p status` counts each of their broadcasts in `broadcast_announced_total` and none in `broadcast_failed_total`. When a peer subscribes to the collection topic but none to the document's, the usual case until a peer subscribes to that document, the write reaches that peer and its broadcast is not counted as failed either. A broadcast that does fail is counted in `broadcast_failed_total` and logged via the rate-limited summary (WARN or ERROR on the first failure per 60 s window, DEBUG inside the window); so is each root of a write whose gossip is dropped because the pending-gossip budget stayed full past its wait deadline. Its write still succeeds, since a write is announced once, when it commits, and gossip never retries it.
+
+# `defra.p2p.bounded_broadcast_topics`: Collection-only broadcast and configurable pinc topic limits bound tracked topics
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::bounded_broadcast::collection_only_broadcast_replicates_past_topic_limit", "net::bounded_broadcast::invalid_max_topics_is_refused", "db::merge::broadcast_mutator_broadcast::a_collection_only_broadcast_publishes_only_on_the_collection_topic", "defra_pinc::tests::topics::topics_full_is_classified_and_counted", "defra_pinc::tests::topics::fanout_holds_leave_room_for_subscriptions_under_small_max_topics", "defra_pinc::tests::topics::subscribed_publishes_do_not_consume_the_fanout_budget", "defra_pinc::tests::topics::publish_then_subscribe_does_not_consume_the_fanout_budget", "defra_pinc::tests::topics::invalid_max_topics_is_refused", "defra_pinc::tests::topics::collection_only_publishes_well_past_topic_limit_deliver_every_document"]
+
+The endpoint's topic table limit is configurable in `1..=4096` (default 4096). A value outside `1..=4096` is refused instead of silently clamped, with `the pinc topic limit must be between 1 and 4096, not <count>`. Unsubscribed publish fanout joins are capped to a quarter of the configured limit (at least 1 when the limit is 2 or more, at most 64). When the topic table is full, synchronous publishing returns a typed topics-full refusal (including when either topic hits the limit in dual-topic mode or when the publish was coalesced) and counts the refusal in the transport's publish stats. With `publish_document_topics = false`, local document broadcasts publish only on the collection topic so opted-in nodes stay bounded by collection count and deliver every document past the topic limit while leaving room for new collections (nodes using the default dual-topic mode and shared hubs remain subject to the topic ceiling once peers connect).
+
+# `defra.p2p.broadcast_drop_reporting`: Any failed local broadcast emits `p2p-broadcast-dropped` and rate-limits failure logs per node
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::bounded_broadcast::broadcast_failure_emits_p2p_broadcast_dropped", "db::merge::broadcast_mutator_broadcast::a_failed_broadcast_emits_p2p_broadcast_dropped"]
+
+Any locally originated write whose gossip broadcast fails (wait deadline passed, topic table full, connected-peer lookup error or timeout, transport error, or partial topic failure) is counted in `broadcast_failed_total` and emits `p2p-broadcast-dropped` on the node event bus so catch-up observers see the unannounced head. Asynchronous fire-and-forget failure logs are rate-limited per node into independent 60 s windows for expected failures (`WARN`) and unexpected failures (`ERROR`): the first failure in a window logs at its severity with the prior window's suppressed count, and repeated failures inside the window log at `DEBUG` so neither another node in the same process nor an expected transport failure suppresses an unexpected error log.
 
 # `defra.p2p.cid_check`: A block that does not hash to its CID is refused on every arrival path
 
@@ -820,6 +859,13 @@ A field path can follow a relation in either direction: `fields: ["file.content"
 - **Scenarios:** ["query::bm25::relation_paths::a_nested_one_to_many_selection_scores_each_child", "query::bm25::relation_paths::a_nested_one_to_one_selection_scores_the_parent", "query::bm25::relation_paths::a_nested_selection_filters_and_orders_by_its_score"]
 
 `BM25` can be selected on a nested one-to-many (`File { functions { score: BM25(…) } }`) or one-to-one (`Function { file { score: BM25(…) } }`) selection, and that selection can filter (`filter: {_alias: {score: {_gt: 0}}}`) and order (`order: {_alias: {score: DESC}}`) by its score.
+
+# `defra.bm25.nested_page`: Paging by a nested score
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::relation_paths::nested_pages_rank_the_sum_of_all_fields"]
+
+When a parent orders its children by `score: BM25(query: "rust", fields: ["name", "content"])` descending, each child's score is the sum of its scores on all listed local fields, even if it leads on none of them. `offset` and `limit` return the same children, in the same order and with the same scores, as that slice of the unbounded ranking. An offset past the last child returns an empty list without an error. `fields: []` fails with `parse error: BM25 requires a non-empty 'fields' argument`.
 
 # `defra.bm25.relation_acp`: A relation path scores only from documents the reader can read
 

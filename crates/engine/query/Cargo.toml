@@ -34,7 +34,7 @@ kovan-map.workspace = true
 kovan-queue.workspace = true
 regolith.workspace = true
 # Input-wait metrics share the remote-input histogram and stopwatch.
-inputs = { path = "../../building-blocks/inputs" }
+inputs = { path = "../../building-blocks/inputs", default-features = false }
 
 # Internal crates
 chunk-split = { path = "../../building-blocks/chunk-split" }

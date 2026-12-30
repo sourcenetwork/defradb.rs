@@ -5,6 +5,32 @@ use serde_json::json;
 
 use super::{EmbeddedSigner, Node};
 
+const LIBRARY: &str = r#"
+name: library
+resources:
+  - name: author
+    relations:
+      - name: publisher
+        types: [actor]
+    permissions:
+      - name: publish
+        expr: publisher
+      - name: read
+      - name: update
+      - name: delete
+  - name: book
+    relations:
+      - name: author
+        types: [author]
+    permissions:
+      - name: read
+        expr: author->publish
+      - name: update
+      - name: delete
+    collection:
+      create: author->publish
+"#;
+
 fn identity() -> identity::RawIdentity {
     identity::RawIdentity::from_private_key(crypto::generate_ed25519().unwrap()).unwrap()
 }
@@ -114,6 +140,77 @@ fn exercise_native_admin() -> Vec<bool> {
 #[test]
 fn native_node_admin_manages_foreign_relationships_and_rechecks_revocation() {
     exercise_native_admin();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.create_gate.link")]
+fn a_node_administrator_is_told_why_its_link_is_refused() {
+    edge::testing::edge()
+        .block_on(async {
+            let (user, signing) = signed_identity();
+            let user_did = user.did().unwrap();
+            let node = Node::builder()
+                .enable_signing()
+                .with_node_acp_owner(user_did.to_string())
+                .build()
+                .await
+                .unwrap();
+            let node_did = identity::Did::new(node.node_identity_did().unwrap()).unwrap();
+            let user_node = node.with_identity(user_did.clone());
+            let policy = user_node
+                .add_dac_policy(LIBRARY, None)
+                .await
+                .unwrap();
+            user_node
+                .add_collection(&format!(
+                    r#"type LinkedBook @policy(id: "{policy}", resource: "book") {{ title: String }}"#
+                ))
+                .await
+                .unwrap();
+            let created = node
+                .execute_request(
+                    EmbeddedSigner::from_config(signing).unwrap().attach(
+                        query::QueryRequest::new(
+                            r#"mutation { add_LinkedBook(input: {title: "Dune"}) { _docID } }"#,
+                        )
+                        .with_identity(Some(user_did)),
+                    ),
+                )
+                .await;
+            assert!(!created.has_errors(), "{:?}", created.errors);
+            let doc = created.data.unwrap()["add_LinkedBook"][0]["_docID"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let link = || async {
+                let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
+                let refused = node
+                    .with_transaction(txn)
+                    .acting_for(node_did.clone())
+                    .add_dac_actor_relationship("LinkedBook", &doc, "author", "author:own")
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                node.with_transaction(txn).discard().await.unwrap();
+                refused
+            };
+            let why = "through relation 'author': its collection's create requires";
+            let refused = link().await;
+            assert!(!refused.contains(why), "no administrator yet: {refused}");
+            for permission in [
+                acp::nac::NodePermission::DacBypass,
+                acp::nac::NodePermission::DacRelationAdd,
+            ] {
+                user_node
+                    .add_nac_actor_relationship(permission.as_str(), node_did.as_str())
+                    .await
+                    .unwrap();
+            }
+            let refused = link().await;
+            assert!(refused.contains(why), "{refused}");
+            node.shutdown().await.unwrap();
+        })
+        .unwrap();
 }
 
 #[test]

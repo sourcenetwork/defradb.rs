@@ -1069,3 +1069,371 @@ fn a_node_back_after_the_hub_log_moved_past_it_hears_its_topic_was_missed() {
         publisher.shutdown().await;
     });
 }
+
+/// Exceeding `max_topics` returns typed `p2p::Error::TopicsFull` and increments
+/// `PublishStats::topics_full`.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn topics_full_is_classified_and_counted() {
+    run(async {
+        let hub = hub().await;
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        config.max_connections = 8;
+        config.max_topics = 4;
+        config.hubs = vec![hub];
+        let node = TestNode::with_config(config).await;
+
+        for idx in 0..4 {
+            let joined = node
+                .transport
+                .subscribe(DefraTopic::collection(format!("col-{idx}")))
+                .await;
+            assert!(joined.is_ok(), "topic {idx} should fit: {joined:?}");
+        }
+        let overflow = node
+            .transport
+            .publish(DefraTopic::document("doc-overflow"), broadcast(vec![99]))
+            .await;
+        assert!(
+            matches!(overflow, Err(p2p::Error::TopicsFull(_))),
+            "expected TopicsFull, got {overflow:?}"
+        );
+        assert_eq!(node.transport.publish_stats().topics_full, 1);
+        node.shutdown().await;
+    });
+}
+
+/// Hub fanout joins (`ep.join` for neighbor tracking on unsubscribed publishes)
+/// are capped at `fanout_limit(max_topics) = max_topics / 4`. Publishing to 3
+/// unsubscribed topics with `max_topics = 8` fanout-joins the first 2 (so the
+/// publisher sees a connected subscriber join them), skips the hub fanout join
+/// on the 3rd, and still leaves the remaining 5 topic slots for subscriptions.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn fanout_holds_leave_room_for_subscriptions_under_small_max_topics() {
+    run(async {
+        let hub = hub().await;
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        config.max_connections = 8;
+        config.max_topics = 8;
+        config.hubs = vec![hub.clone()];
+        let mut publisher = TestNode::with_config(config).await;
+        let subscriber = node_on(&hub).await;
+        connect(&publisher.transport, &subscriber.transport).await;
+
+        let unsub_0 = DefraTopic::document("unsub-0");
+        let unsub_1 = DefraTopic::document("unsub-1");
+        let unsub_2 = DefraTopic::document("unsub-2");
+        let fence = DefraTopic::collection("sub-0");
+
+        // Publish to 3 distinct unsubscribed topics: the first 2 fill the
+        // fanout_limit(8) = 2 join cap, and the 3rd skips `ep.join`.
+        for (idx, topic) in [&unsub_0, &unsub_1, &unsub_2].into_iter().enumerate() {
+            let published = publisher
+                .transport
+                .publish(topic.clone(), broadcast(vec![idx as u8]))
+                .await;
+            assert!(published.is_ok(), "unsub {idx} should fit: {published:?}");
+        }
+
+        // Subscriber joins all 3 unsubscribed topics plus a shared fence topic.
+        assert!(subscriber
+            .transport
+            .subscribe(unsub_0.clone())
+            .await
+            .unwrap());
+        assert!(subscriber
+            .transport
+            .subscribe(unsub_1.clone())
+            .await
+            .unwrap());
+        assert!(subscriber
+            .transport
+            .subscribe(unsub_2.clone())
+            .await
+            .unwrap());
+        assert!(publisher.transport.subscribe(fence.clone()).await.unwrap());
+        assert!(subscriber.transport.subscribe(fence.clone()).await.unwrap());
+
+        // Publisher sees subscriber join the 2 fanout-held topics and the fence.
+        let mut seen = std::collections::BTreeSet::new();
+        let expected = [unsub_0.to_string(), unsub_1.to_string(), fence.to_string()];
+        while seen.len() < expected.len() {
+            let topic = publisher
+                .next(|event| match event {
+                    TransportEvent::PeerSubscribed { peer_id, topic }
+                        if peer_id == subscriber.id =>
+                    {
+                        Some(topic)
+                    }
+                    _ => None,
+                })
+                .await;
+            assert_ne!(
+                topic,
+                unsub_2.to_string(),
+                "3rd unsubscribed topic must skip hub fanout join past fanout_limit(8) = 2"
+            );
+            if expected.contains(&topic) {
+                seen.insert(topic);
+            }
+        }
+        // Subscriber unsubscribes from unsub_2 and the fence; publisher must
+        // receive the fence leave without ever observing a join or leave on
+        // unsub_2 (which skipped fanout hold past fanout_limit(8) = 2).
+        assert!(subscriber
+            .transport
+            .unsubscribe(unsub_2.clone())
+            .await
+            .unwrap());
+        assert!(subscriber
+            .transport
+            .unsubscribe(fence.clone())
+            .await
+            .unwrap());
+        publisher
+            .next(|event| match event {
+                TransportEvent::PeerSubscribed { peer_id, topic }
+                | TransportEvent::PeerUnsubscribed { peer_id, topic }
+                    if peer_id == subscriber.id && topic == unsub_2.to_string() =>
+                {
+                    panic!("3rd unsubscribed topic must not emit fanout peer events past fanout_limit(8) = 2")
+                }
+                TransportEvent::PeerUnsubscribed { peer_id, topic }
+                    if peer_id == subscriber.id && topic == fence.to_string() =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+            .await;
+
+        // The remaining 4 topic slots (3 unsub + 1 fence + 4 = 8) stay usable
+        // for engine subscriptions.
+        for idx in 1..5 {
+            let joined = publisher
+                .transport
+                .subscribe(DefraTopic::collection(format!("sub-{idx}")))
+                .await;
+            assert!(
+                joined.is_ok(),
+                "subscription sub-{idx} must succeed inside max_topics: {joined:?}"
+            );
+        }
+        subscriber.shutdown().await;
+        publisher.shutdown().await;
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn subscribed_publishes_do_not_consume_the_fanout_budget() {
+    run(async {
+        let hub = hub().await;
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        config.max_connections = 8;
+        config.max_topics = 8; // fanout_limit(8) = 2
+        config.hubs = vec![hub.clone()];
+        let mut publisher = TestNode::with_config(config).await;
+        let subscriber = node_on(&hub).await;
+        connect(&publisher.transport, &subscriber.transport).await;
+        for idx in 0..2 {
+            let topic = DefraTopic::collection(format!("sub-{idx}"));
+            publisher.transport.subscribe(topic.clone()).await.unwrap();
+            publisher
+                .transport
+                .publish(topic, broadcast(vec![idx]))
+                .await
+                .unwrap();
+        }
+        let waiting = DefraTopic::document("unsub-wait-0");
+        publisher
+            .transport
+            .publish(waiting.clone(), broadcast(vec![9]))
+            .await
+            .unwrap();
+        assert!(subscriber
+            .transport
+            .subscribe(waiting.clone())
+            .await
+            .unwrap());
+        assert_eq!(
+            joined(&mut publisher, &waiting.to_string()).await,
+            subscriber.id
+        );
+        subscriber.shutdown().await;
+        publisher.shutdown().await;
+    });
+}
+
+/// A topic published before it is subscribed releases its fanout hold, so
+/// subscriptions do not consume the scaled fanout budget.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn publish_then_subscribe_does_not_consume_the_fanout_budget() {
+    run(async {
+        let hub = hub().await;
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        config.max_connections = 8;
+        config.max_topics = 8; // fanout_limit(8) = 2
+        config.hubs = vec![hub.clone()];
+        let mut publisher = TestNode::with_config(config).await;
+        let subscriber = node_on(&hub).await;
+        connect(&publisher.transport, &subscriber.transport).await;
+        for idx in 0..2 {
+            let topic = DefraTopic::collection(format!("sub-{idx}"));
+            publisher
+                .transport
+                .publish(topic.clone(), broadcast(vec![idx]))
+                .await
+                .unwrap();
+            publisher.transport.subscribe(topic).await.unwrap();
+        }
+        let waiting = DefraTopic::document("unsub-wait-0");
+        publisher
+            .transport
+            .publish(waiting.clone(), broadcast(vec![9]))
+            .await
+            .unwrap();
+        assert!(subscriber
+            .transport
+            .subscribe(waiting.clone())
+            .await
+            .unwrap());
+        assert_eq!(
+            joined(&mut publisher, &waiting.to_string()).await,
+            subscriber.id
+        );
+        subscriber.shutdown().await;
+        publisher.shutdown().await;
+    });
+}
+
+/// Out-of-range `max_topics` is refused explicitly rather than silently clamped.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn invalid_max_topics_is_refused() {
+    assert!(matches!(
+        PincEndpointConfig::check_max_topics(0),
+        Err(crate::Error::MaxTopics {
+            max: 4096,
+            count: 0
+        })
+    ));
+    assert!(matches!(
+        PincEndpointConfig::check_max_topics(PincEndpointConfig::MAX_TOPICS + 1),
+        Err(crate::Error::MaxTopics {
+            max: 4096,
+            count: 4097
+        })
+    ));
+    assert!(PincEndpointConfig::check_max_topics(1).is_ok());
+    assert!(PincEndpointConfig::check_max_topics(PincEndpointConfig::MAX_TOPICS).is_ok());
+
+    run(async {
+        let mut config = PincEndpointConfig::new(seed(), loopback());
+        config.max_topics = 0;
+        let err = crate::spawn_endpoint(config, edge::testing::edge())
+            .await
+            .err()
+            .expect("zero max_topics must fail");
+        assert!(
+            matches!(
+                err,
+                crate::Error::MaxTopics {
+                    max: 4096,
+                    count: 0
+                }
+            ),
+            "expected MaxTopics error, got {err:?}"
+        );
+    });
+}
+
+/// Publishing many distinct documents on their collection topic only stays well
+/// under `max_topics`, delivers every document to a connected subscriber, and
+/// leaves room for new collections afterwards.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn collection_only_publishes_well_past_topic_limit_deliver_every_document() {
+    run(async {
+        let hub = hub().await;
+        let mut pub_cfg = PincEndpointConfig::new(seed(), loopback());
+        pub_cfg.max_connections = 8;
+        pub_cfg.max_topics = 8;
+        pub_cfg.hubs = vec![hub.clone()];
+        let publisher = TestNode::with_config(pub_cfg).await;
+
+        let mut sub_cfg = PincEndpointConfig::new(seed(), loopback());
+        sub_cfg.max_connections = 8;
+        sub_cfg.max_topics = 8;
+        sub_cfg.hubs = vec![hub];
+        let mut subscriber = TestNode::with_config(sub_cfg).await;
+
+        let collection = DefraTopic::collection("c-bounded");
+        assert!(subscriber
+            .transport
+            .subscribe(collection.clone())
+            .await
+            .unwrap());
+        assert!(publisher
+            .transport
+            .subscribe(collection.clone())
+            .await
+            .unwrap());
+        connect(&publisher.transport, &subscriber.transport).await;
+        joined(&mut subscriber, &collection.to_string()).await;
+
+        const DOC_COUNT: usize = 32;
+        for idx in 0..DOC_COUNT {
+            let msg = PushLogBroadcast::new(
+                format!("doc-{idx}"),
+                Bytes::from(vec![1, 2, idx as u8]),
+                "c-bounded".to_owned(),
+                "creator1".to_owned(),
+                Bytes::from(format!("payload-{idx}").into_bytes()),
+            );
+            publisher
+                .transport
+                .publish(collection.clone(), msg)
+                .await
+                .unwrap();
+        }
+
+        let mut received = std::collections::BTreeSet::new();
+        p2p::rt::time::timeout(IO_TIMEOUT, async {
+            while received.len() < DOC_COUNT {
+                if let Some(TransportEvent::GossipMessage { message, .. }) =
+                    subscriber.events.recv().await
+                {
+                    received.insert(message.doc_id);
+                }
+            }
+        })
+        .await
+        .expect("subscriber received every document");
+        assert_eq!(received.len(), DOC_COUNT);
+        assert_eq!(publisher.transport.publish_stats().topics_full, 0);
+
+        let later = DefraTopic::collection("c-later");
+        assert!(subscriber.transport.subscribe(later.clone()).await.unwrap());
+        let later_msg = PushLogBroadcast::new(
+            "doc-later".to_owned(),
+            Bytes::from(vec![9, 9, 9]),
+            "c-later".to_owned(),
+            "creator1".to_owned(),
+            Bytes::from(b"later".to_vec()),
+        );
+        publisher
+            .transport
+            .publish(later.clone(), later_msg)
+            .await
+            .unwrap();
+        let (_, topic, message) = head_hint(&mut subscriber).await;
+        assert_eq!(topic, later.to_string());
+        assert_eq!(message.doc_id, "doc-later");
+
+        subscriber.shutdown().await;
+        publisher.shutdown().await;
+    });
+}

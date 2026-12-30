@@ -29,6 +29,8 @@ pub enum Error {
     TooManyHubs { max: usize, count: usize },
     #[error("the pinc connection limit must be between 1 and {max}, not {count}")]
     MaxConnections { max: usize, count: usize },
+    #[error("the pinc topic limit must be between 1 and {max}, not {count}")]
+    MaxTopics { max: usize, count: usize },
     #[error(
         "pinc hub {ticket} names {count} addresses: a hub is named by one, its UDP socket or a stream carrier"
     )]
@@ -73,6 +75,10 @@ pub enum Error {
         #[source]
         source: pinc::Error,
     },
+    #[error("stream code {code} is reserved; application codes start at {min}")]
+    ReservedStreamCode { code: u64, min: u64 },
+    #[error("stream code {code} is too large; application codes end at {max}")]
+    StreamCodeTooLarge { code: u64, max: u64 },
     #[error("connection closed")]
     ConnectionClosed {
         #[source]

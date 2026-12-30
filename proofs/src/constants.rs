@@ -55,6 +55,12 @@ const DEPTH_CUT_CONFIGS: [&str; 3] = [
 
 pub const CONSTANTS: &[Constant] = &[
     Constant {
+        file: "crates/database/pinc/src/protocol_stream.rs",
+        name: "APP_CODE_MIN",
+        value: Count(16),
+        models: &[Exact("proofs/tla/StreamApplicationCode.tla", "AppCodeMin")],
+    },
+    Constant {
         file: "crates/database/pinc/src/services.rs",
         name: "MAX_TOPIC_NAME",
         value: Count(255),
@@ -80,6 +86,30 @@ pub const CONSTANTS: &[Constant] = &[
         name: "DEFAULT_MAX_STREAMS_PER_PEER",
         value: Count(16),
         models: &[Scaled("proofs/tla/StreamLimit.tla", "Limit")],
+    },
+    Constant {
+        file: "crates/database/pinc/src/config.rs",
+        name: "MAX_TOPICS",
+        value: Count(4096),
+        models: &[Exact(
+            "proofs/lean/BroadcastTopics.lean",
+            "maxTopicsCeiling",
+        )],
+    },
+    Constant {
+        file: "crates/database/pinc/src/topics.rs",
+        name: "MAX_FANOUT",
+        value: Count(64),
+        models: &[Exact(
+            "proofs/lean/BroadcastTopics.lean",
+            "maxFanoutCeiling",
+        )],
+    },
+    Constant {
+        file: "crates/database/p2p/src/sync/coordinator/failure_gate.rs",
+        name: "BROADCAST_FAILURE_SUMMARY_WINDOW",
+        value: Secs(60),
+        models: &[Scaled("proofs/tla/BroadcastFailureGate.tla", "Window")],
     },
     Constant {
         file: PENDING,
@@ -150,6 +180,18 @@ pub const CONSTANTS: &[Constant] = &[
         name: "PERSISTED_RETRY_SWEEP_INTERVAL",
         value: Secs(2),
         models: &[],
+    },
+    Constant {
+        file: "crates/foundation/keyring/src/yubikey.rs",
+        name: "DEVICE_LOCK_WAIT",
+        value: Secs(30),
+        models: &[Scaled("proofs/tla/YubiKeyIdentity.tla", "Deadline")],
+    },
+    Constant {
+        file: "crates/foundation/keyring/src/yubikey.rs",
+        name: "PIN_RETRY_FLOOR",
+        value: Count(2),
+        models: &[Scaled("proofs/tla/YubiKeyIdentity.tla", "Floor")],
     },
     Constant {
         file: "crates/engine/storage/src/stores/retry_info.rs",

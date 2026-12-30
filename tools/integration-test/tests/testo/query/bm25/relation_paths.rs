@@ -223,6 +223,64 @@ fn a_nested_one_to_many_selection_scores_each_child() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.bm25.nested_page")]
+fn nested_pages_rank_the_sum_of_all_fields() {
+    let query = |fields: &str, page: &str| {
+        format!(
+            r#"query {{
+                File(filter: {{name: {{_eq: "auth.rs"}}}}) {{
+                    functions(order: {{_alias: {{score: DESC}}}} {page}) {{
+                        _docID qualifiedName
+                        score: BM25(query: "rust", fields: [{fields}])
+                    }}
+                }}
+            }}"#
+        )
+    };
+    let ranked = |fields: &str, page: &str, names: &[&str]| {
+        let rows: Value = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "_docID": m::all(json!([m::doc_id(), m::same(name)])),
+                    "qualifiedName": name,
+                    "score": m::same(&format!("{fields}:{name}")),
+                })
+            })
+            .collect();
+        request(
+            &query(fields, page),
+            json!({ "File": [{ "functions": rows }] }),
+        )
+    };
+
+    let name = r#""name""#;
+    let content = r#""content""#;
+    let both = r#""name", "content""#;
+    let mut actions = files();
+    actions.extend([
+        function("auth.rs", "rust rust rust", "A", 1, "plain text file"),
+        function("auth.rs", "plain text file", "B", 2, "rust rust text"),
+        function("auth.rs", "rust plain text", "C", 3, "rust plain text"),
+        Request {
+            request: query("", "limit: 1").into(),
+            expected_error: Some("parse error: BM25 requires a non-empty 'fields' argument".into()),
+            ..Default::default()
+        }
+        .into(),
+        ranked(name, "", &["A", "C", "B"]),
+        ranked(content, "", &["B", "C", "A"]),
+        ranked(name, "limit: 1", &["A"]),
+        ranked(name, "limit: 1 offset: 1", &["C"]),
+        ranked(both, "", &["C", "A", "B"]),
+        ranked(both, "limit: 1", &["C"]),
+        ranked(both, "limit: 1 offset: 1", &["A"]),
+        ranked(both, "limit: 1 offset: 3", &[]),
+    ]);
+    case(integration_test::scenario_id!(), actions);
+}
+
+#[test]
 #[mantra_macros::req_test("defra.bm25.nested_selection")]
 fn a_nested_one_to_one_selection_scores_the_parent() {
     case(

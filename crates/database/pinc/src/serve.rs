@@ -170,6 +170,7 @@ where
                     registered,
                     &self.edge,
                     &connection,
+                    node_to_peer_id(&self.ep.id()),
                     peer_id,
                     send,
                     recv,
@@ -465,11 +466,12 @@ where
         let Some(node_identity) = self.identity.as_deref() else {
             return p2p::message::IdentityResponse::identity_unconfigured(&request.message_id);
         };
-        match identity::new_token(
+        match identity::new_token_with_format(
             node_identity,
             std::time::Duration::from_secs(60 * 60 * 24),
             Some(peer_id.to_string()),
             None,
+            identity::TokenFormat::FullKey,
         ) {
             Ok(token) => p2p::message::IdentityResponse::success(&request.message_id, token),
             Err(error) => p2p::message::IdentityResponse::error(
@@ -549,6 +551,7 @@ async fn serve_protocol<H>(
     registered: &Registered,
     edge: &edge::Edge,
     connection: &Connection<H>,
+    local: PeerId,
     peer: PeerId,
     send: SendStream<H>,
     recv: RecvStream<H>,
@@ -561,6 +564,7 @@ async fn serve_protocol<H>(
     let deadline = registered.protocol.deadline;
     let (send, recv, pump_send, pump_recv, cancel) = bridge(send, recv, HANDLER_SEND_AHEAD);
     let mut stream = InboundStream {
+        local,
         peer: peer.clone(),
         request: ProtocolRequest::new(request, lease, stream_lease),
         deadline: Instant::now() + deadline,

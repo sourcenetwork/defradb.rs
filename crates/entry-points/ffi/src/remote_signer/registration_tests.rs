@@ -487,3 +487,82 @@ fn presented(node: usize, identity: usize, did: &str) -> Option<String> {
         .context()
         .bearer_token_for(did)
 }
+
+/// One key has one spelling: a block records its signer's hex as written, so
+/// the identity keeps the key's canonical form. Capitals are refused. An
+/// uncompressed point, which a Secure Enclave emits, is the same key: it
+/// registers as the same DID, kept compressed.
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.key_spelling")]
+fn a_key_is_kept_in_its_canonical_spelling() {
+    let key = HostKey::new();
+    let did = cstr(&key.did);
+    let key_type = cstr("secp256r1");
+    let lowercase = hex::encode(&key.public);
+    let uncompressed = crypto::Secp256r1PublicKey::from_bytes(&key.public)
+        .unwrap()
+        .underlying()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    assert_eq!(uncompressed.len(), 65);
+
+    let capitals = lowercase.to_uppercase();
+    assert_ne!(capitals, lowercase, "a compressed point holds a letter");
+    let public = cstr(&capitals);
+    let error = refused(register_remote_hex(
+        did.as_ptr(),
+        public.as_ptr(),
+        key_type.as_ptr(),
+        key.handle(),
+        sign,
+    ));
+    assert!(
+        error.contains("public key hex must be lowercase"),
+        "{error}"
+    );
+    assert!(
+        defra_core::signing::get_identity(&key.did).is_none(),
+        "a refused registration held nothing"
+    );
+
+    let stored = |identity: usize| {
+        let config = defra_core::signing::get_identity(&key.did).expect("the identity is stored");
+        assert_eq!(ok(defra_identity_did(identity)), key.did);
+        assert_eq!(config.public_key_bytes, key.public);
+        assert_eq!(config.public_key_hex, lowercase);
+        defra_identity_free(identity);
+    };
+    let public = cstr(&hex::encode(&uncompressed));
+    stored(registered(register_remote_hex(
+        did.as_ptr(),
+        public.as_ptr(),
+        key_type.as_ptr(),
+        key.handle(),
+        sign,
+    )));
+    stored(registered(register_remote_bytes(
+        did.as_ptr(),
+        uncompressed.as_ptr(),
+        uncompressed.len(),
+        key_type.as_ptr(),
+        key.handle(),
+        Some(sign),
+        None,
+    )));
+    stored(register_hex(key));
+
+    // A point that is not on the curve is still refused.
+    let mut off_curve = uncompressed.clone();
+    off_curve[64] ^= 1;
+    let error = refused(register_remote_bytes(
+        did.as_ptr(),
+        off_curve.as_ptr(),
+        off_curve.len(),
+        key_type.as_ptr(),
+        key.handle(),
+        Some(sign),
+        None,
+    ));
+    assert!(error.contains("invalid public key bytes"), "{error}");
+}

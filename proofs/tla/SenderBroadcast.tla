@@ -23,11 +23,13 @@
 \* writes waiting, so every new task scans them all (#1099).
 \* What must always happen: every committed write is published, or reported.
 \*
-\* The fix (#2489): a committed write waits for room in the pending set, the
-\* window runs without a slot, and the slot is taken only for the publish.
-\* Each wait has a deadline; when it passes, the announcement is dropped,
-\* counted and reported as the node event `p2p-broadcast-dropped`. Every
-\* announcement with room runs on one lane task, never a task of its own.
+\* The fix (#2489, #3940): a committed write waits for room in the pending set,
+\* the window runs without a slot, and the slot is taken only for the publish.
+\* Each wait has a deadline; when it passes, or when the publish itself fails
+\* (for example topics full, transport error, or partial topic failure), the
+\* announcement is dropped, counted and reported as the node event
+\* `p2p-broadcast-dropped`. Every announcement with room runs on one lane task,
+\* never a task of its own.
 \*
 \* Code it models:
 \*   crates/database/p2p/src/sync/coordinator/mod.rs  spawn_non_authoritative_broadcast_task, spawn_non_authoritative_broadcast_task_boxed  (wait for room, deadline)
@@ -67,6 +69,7 @@ CONSTANTS
   Slots,            \* how many publishes may run at once
   Shed,             \* TRUE: a full pending set drops the work at once (main)
   ReportExpiry,     \* TRUE: a wait that passes its deadline is reported
+  ReportPublishFailure, \* TRUE: a failed publish is reported as p2p-broadcast-dropped
   SlotAfterWindow,  \* TRUE: the slot is taken after the window, not before
   BoundRoom,        \* TRUE: a write waits for room in the pending set
   OneLane           \* TRUE: pending work runs on one lane task, not one task each
@@ -75,8 +78,8 @@ CONSTANTS
 ASSUME Writes # {}
 \* The pending set and the slots each hold at least one.
 ASSUME Room \in Nat /\ Room >= 1 /\ Slots \in Nat /\ Slots >= 1
-\* The five guards are each on or off.
-ASSUME {Shed, ReportExpiry, SlotAfterWindow, BoundRoom, OneLane} \subseteq BOOLEAN
+\* The six guards are each on or off.
+ASSUME {Shed, ReportExpiry, ReportPublishFailure, SlotAfterWindow, BoundRoom, OneLane} \subseteq BOOLEAN
 
 \* Where one write's announcement is.
 Phases == {
@@ -87,7 +90,7 @@ Phases == {
   "slotwindow",   \* pending, holding a slot through its window (the bug)
   "publishing",   \* pending, holding a slot, publishing
   "published",    \* announced over gossip
-  "reported",     \* dropped past a deadline, reported as a node event
+  "reported",     \* dropped past a deadline or failed to publish, reported as a node event
   "lost"          \* dropped and never reported
 }
 
@@ -115,6 +118,9 @@ Tasks == IF OneLane THEN 1 ELSE Cardinality(Pending)
 
 \* What a wait that passed its deadline becomes.
 Expired == IF ReportExpiry THEN "reported" ELSE "lost"
+
+\* What a publish that fails becomes.
+PublishFailed == IF ReportPublishFailure THEN "reported" ELSE "lost"
 
 \* Each write is in one known phase.
 TypeOK == phase \in [Writes -> Phases]
@@ -207,6 +213,14 @@ Publish(w) ==
   \* Its announcement went out.
   /\ phase' = [phase EXCEPT ![w] = "published"]
 
+\* A publish fails (topics full, transport error, or partial topic failure);
+\* its slot and room free, and the fix reports p2p-broadcast-dropped.
+FailPublish(w) ==
+  \* It is publishing.
+  /\ phase[w] = "publishing"
+  \* It did not go out: reported by the fix, forgotten by the broken variant.
+  /\ phase' = [phase EXCEPT ![w] = PublishFailed]
+
 \* Every write committed and settled: the run is over.
 Done ==
   \* No write is uncommitted or in flight.
@@ -216,11 +230,11 @@ Done ==
 
 \* One step: some actor acts, or the run is over.
 Next ==
-  \* A commit, a reservation, a shed, a deadline, a window ending, a slot or a publish.
+  \* A commit, a reservation, a shed, a deadline, a window ending, a slot, a publish or a publish failure.
   \/ \E w \in Writes :
        \/ Commit(w) \/ Reserve(w) \/ ShedFull(w) \/ ExpireRoom(w)
        \/ EndWindow(w) \/ EndSlotWindow(w) \/ AcquireSlot(w) \/ ExpireSlot(w)
-       \/ Publish(w)
+       \/ Publish(w) \/ FailPublish(w)
   \* Or the run is over.
   \/ Done
 

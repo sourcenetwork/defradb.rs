@@ -1,3 +1,10 @@
+# `defra.query.simple.large_read_ownership`: A rendered field moves into the response
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["owned_document_rendering_is_byte_identical", "owned_rendering_refuses_unrenderable_json_like_borrowed_rendering", "a_large_read_makes_a_bounded_number_of_whole_value_allocations"]
+
+A simple query returns the same JSON bytes for each selected field and its aliases. Stored JSON deeper than 128 containers fails with `stored JSON exceeds 128 containers; replace the whole field`. With compiled queries disabled, a 20 MiB String read makes at most three allocations at least half the value's size, including stored-value read buffers. This bound covers a scan without limits, joins, ordering or ACP wrappers.
+
 # `go.query.simple.select.unknown-field`: Selecting an undefined field is rejected
 
 - **Parents:** ["go.query.simple.select"]
@@ -270,6 +277,13 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 
 When one `SUM` names both Int and floating-point sources, it adds in floating point from the first value, in the requested order. A declared floating-point source selects that arithmetic even if it is empty or comes last. For example, with `testScores: [9007199254740992, 1, 1]` and `pageRatings: [0.5]`, both `SUM(testScores: {}, pageRatings: {})` and `SUM(pageRatings: {}, testScores: {})` return `9007199254740992`. An inline Float32 array still adds its own values in Float32 before contributing its subtotal; a Float32 field of a related document is widened before it is added.
 
+# `defra.query.aggregate.filtered-any-size`: Filtered totals work at any number of matches
+
+- **Parents:** ["go.query.simple.aggregate"]
+- **Scenarios:** ["query::filtered_totals::filtered_totals_cover_every_match_of_a_large_collection"]
+
+`COUNT`, `SUM` and `AVG` with a `filter` cover every matching document, however many match, and so does `COUNT(GROUP: {})` in a filtered selection with `groupBy`. With 8,000 documents whose `amount` runs from 0 to 7999, of which the first three in every twenty match, `COUNT` returns `1200`, `SUM` of `amount` returns `4789200`, `AVG` returns `3991`, and grouping the matches by the filtered field returns one group with a count of `1200`.
+
 # `go.query.simple.aggregate.average`: `AVG`
 
 - **Parents:** ["go.query.simple.aggregate"]
@@ -534,6 +548,15 @@ A selection nested inside `_version`'s `links` or `heads` is returned as `_commi
 
 On a field with `@index(vector: {dimensions: 3, hnsw: {metric: COSINE}})`, `User(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with `sim: SIMILARITY(vector: {...})` returns the k nearest documents after skipping m, reading only those through the index (`@explain(type: execute)` shows a positive index-fetch count and k doc fetches; Go reports 1, defradb.rs the index entries the search read, see `defra.explain.execute.vector_index_fetches`). Updated vectors are re-ranked, deleted documents are excluded, and similarity ignores magnitude (`[10,0,0]` and `[1,0,0]` both score 1).
 
+# `defra.query.simple.similarity.flat_index_limits`: Flat cosine indexes rank their stored f32 vectors
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_flat_index_limits::a_flat_cosine_page_omits_a_directionless_vector_but_exhaustive_scoring_keeps_it", "query::simple::with_similarity_flat_index_limits::a_flat_cosine_short_page_falls_back_to_an_omitted_vector", "query::simple::with_similarity_flat_index_limits::a_flat_cosine_tie_uses_the_short_id_break_where_exhaustive_scoring_orders_exactly", "query::simple::with_similarity_flat_index_limits::a_flat_cosine_page_scales_before_narrowing"]
+
+Flat is a defradb.rs-only vector index. Flat COSINE omits vectors whose supplied squared length is non-finite or below 1e-30, including zero vectors. It scales usable vectors to unit length using the supplied values before narrowing the components to `f32`, even if narrowing first would cross the cutoff or overflow.
+
+When the index fills the page, an omitted vector can be absent although exhaustive scoring would rank it. When the index runs out before filling the page, the query falls back to the collection and includes omitted vectors in scoring. If two index scores tie at the page boundary, the lower short ID wins the candidate slot. When both candidates fit, the query orders them by `SIMILARITY` recomputed from the document values, which can distinguish them in `f64`.
+
 # `defra.query.simple.similarity.hnsw_repeated_vectors`: HNSW keeps routes beyond the search breadth
 
 - **Parents:** ["go.query.simple.similarity"]
@@ -625,6 +648,13 @@ This also applies inside explicit transactions. Malformed GraphQL still reports
 `Syntax Error GraphQL` when the request contains variables. Rust reports the
 first variable-position mismatch; Go may report several. The Go baseline
 does not recognize the executable `@skip` directive.
+
+# `defra.query.aggregate.sum.signed_boundary`: Top-level sums keep the signed boundary
+
+- **Parents:** ["go.query.simple.aggregate"]
+- **Scenarios:** ["query::float_json_boundary::top_level_sum_signed_boundary", "query::float_json_boundary::top_level_sum_signed_boundary_volcano"]
+
+A top-level `SUM` over a Float value of `2^63` returns that finite value rather than `i64::MAX`. An Int sum of `i64::MAX` remains that exact integer. Whole Float totals inside the signed range and empty Float sums retain integer JSON spelling.
 
 # `defra.query.simple.similarity.stored_values`: `SIMILARITY` scores the 32-bit values a `[Float32!]` field stores
 

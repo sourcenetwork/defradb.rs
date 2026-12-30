@@ -9,6 +9,8 @@ mod blob_pieces;
 #[cfg(feature = "p2p")]
 mod broadcast_chunk_filter;
 #[cfg(feature = "p2p")]
+mod broadcast_dagless_batch;
+#[cfg(feature = "p2p")]
 mod broadcast_marker_handoff;
 #[cfg(feature = "p2p")]
 mod broadcast_mutator_broadcast;
@@ -95,3 +97,5 @@ mod synced_definition_cache;
 mod text_merge;
 mod update_journal;
 mod vector_codes_only;
+#[cfg(feature = "p2p")]
+mod version_identity;

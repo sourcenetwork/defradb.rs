@@ -103,7 +103,8 @@ async fn wait_for_purge(node: &Node, ids: &[&str]) {
 #[serial_test::serial]
 #[mantra_macros::req_test("defra.acp.create_gate.refused_cleanup")]
 async fn a_final_refusal_releases_the_doc_id_and_unique_value() {
-    edge::compat(async {
+    // Boxed: a plain test thread's stack is too small for copies of this body.
+    edge::compat(Box::pin(async {
         let hosted = embedded::Embedded::start().await;
         let root = tempfile::tempdir().unwrap();
         let provider: Arc<dyn vera::VeraProvider> = Arc::new(
@@ -219,7 +220,7 @@ async fn a_final_refusal_releases_the_doc_id_and_unique_value() {
             .await
             .unwrap();
         // The publisher can pass the preflight without presenting the credential
-        // needed to register the object. The committed row stays hidden and owed.
+        // needed to register the object. The committed row stays owed.
         let restart = book("After restart", 1, &author);
         let restart_id = created(
             node.execute_request(publisher_request(&publisher, None, &restart))
@@ -371,6 +372,6 @@ async fn a_final_refusal_releases_the_doc_id_and_unique_value() {
         node.shutdown().await.unwrap();
         drop(node);
         hosted.stop().await;
-    })
+    }))
     .await;
 }

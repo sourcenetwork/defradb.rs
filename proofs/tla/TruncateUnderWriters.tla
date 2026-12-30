@@ -38,7 +38,9 @@
 \* (INV_DoneRemovesAll).
 \*
 \* Creates, deletes and merges from peers can still refuse a purge; they are
-\* outside this model, as in Truncate.tla's contention.
+\* outside this model, as in Truncate.tla's contention. A delete in a
+\* `@dagless` collection can also commit before the marks: it takes the
+\* document's identity away, and the purge then finds nothing left to remove.
 \*
 \* Code it models:
 \*   crates/database/db/src/collection/ops/truncate/all.rs

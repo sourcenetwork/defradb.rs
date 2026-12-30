@@ -1,15 +1,8 @@
 use super::composite::{CompositeMergeContext, CompositeMergeState};
 use super::*;
 use crate::collection::value::same_register_field;
+use crate::collection::{DELETED_MARKER, LEGACY_DELETED_MARKER, TRUNCATE_MARKER};
 use crate::merge::replica::ReplicaStep;
-
-/// Marker byte indicating a document is deleted (matches Go's DeletedObjectMarker).
-const DELETED_MARKER: u8 = 0x01;
-
-/// Build the deletion marker key: /del/{collection_id}/{doc_short_id}
-fn build_deleted_key(collection_id: &str, doc_short_id: u64) -> Vec<u8> {
-    storage::keys::deleted_doc_key(collection_id, doc_short_id)
-}
 
 impl DbMergeHandler {
     /// Record, in the genesis merge's transaction, what the node owes or
@@ -275,24 +268,27 @@ impl DbMergeHandler {
         // BEFORE any field block is persisted, so a rejected block leaves no
         // partial write.
 
+        // A late merge must not re-index a tombstone (source-inc/gents#700).
+        // If truncate only hid it, finish cleanup before replacing the one
+        // copy of the text needed to remove its postings.
+        let marker = datastore
+            .get(&collection.deleted_key(context.doc_short_id))
+            .await
+            .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
+        let doc_is_tombstoned = marker.is_some();
+        if matches!(
+            marker.as_deref(),
+            Some([LEGACY_DELETED_MARKER | TRUNCATE_MARKER])
+        ) {
+            self.handle_deletion(datastore, context, collection).await?;
+        }
+
         let priorities = (!state.active_result).then_some(&state.field_priorities);
         collection
             .save_with_datastore_priorities(datastore, &doc, context.doc_short_id, priorities)
             .await
             .map_err(MergeError::Database)?;
         state.reads.wrote_document();
-
-        // A merged write onto a logically-deleted document must not touch the
-        // indexes: the document is dead, and indexing it re-mints exactly the
-        // stale unique entry that blocks the value forever (source-inc/gents#700's
-        // out-of-order create-after-delete arrival). Go skips index sync when
-        // the merged doc reads back absent for the same reason.
-        let deleted_marker_key =
-            build_deleted_key(collection.collection_id(), context.doc_short_id);
-        let doc_is_tombstoned = datastore
-            .has(&deleted_marker_key)
-            .await
-            .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
         if old_doc.is_none() && !doc_is_tombstoned {
             if context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
@@ -632,48 +628,45 @@ impl DbMergeHandler {
         context: &CompositeMergeContext<'_, '_>,
         collection: &Collection,
     ) -> std::result::Result<(), MergeError> {
-        if let Ok(doc_id) = DocID::from_string(context.doc_id_str) {
-            if let Ok(Some(old_doc)) = collection
-                .get_with_datastore(datastore, context.doc_short_id, &doc_id)
+        let deleted_key = collection.deleted_key(context.doc_short_id);
+        let doc_id = DocID::from_string(context.doc_id_str)
+            .map_err(|e| MergeError::MergeFailed(format!("Invalid doc_id: {e}")))?;
+        if let Some(old_doc) = collection
+            .indexed_document(datastore, context.doc_short_id, &doc_id, &deleted_key)
+            .await
+            .map_err(MergeError::Database)?
+        {
+            collection
+                .release_series(datastore, &old_doc)
+                .await
+                .map_err(MergeError::Database)?;
+            let short_id = collection.resolved_root_id();
+            let index_manager =
+                IndexManager::from_collection(short_id, collection.schema(), collection.crdts())
+                    .map_err(MergeError::Database)?
+                    .over_collection(collection)
+                    .with_drains(Some(&self.db.owed.requests))
+                    .for_replicated_writes();
+            if let Err(e) = index_manager
+                .on_document_delete(
+                    datastore,
+                    &old_doc,
+                    context.doc_short_id,
+                    collection.schema(),
+                )
                 .await
             {
-                collection
-                    .release_series(datastore, &old_doc)
-                    .await
-                    .map_err(MergeError::Database)?;
-                let short_id = collection.resolved_root_id();
-                if let Ok(index_manager) =
-                    IndexManager::from_collection(short_id, collection.schema(), collection.crdts())
-                        .map(|manager| {
-                            manager
-                                .over_collection(collection)
-                                .with_drains(Some(&self.db.owed.requests))
-                                .for_replicated_writes()
-                        })
-                {
-                    if let Err(e) = index_manager
-                        .on_document_delete(
-                            datastore,
-                            &old_doc,
-                            context.doc_short_id,
-                            collection.schema(),
-                        )
-                        .await
-                    {
-                        let message = if context.mode.is_standalone() {
-                            "Failed to delete indexes after merge"
-                        } else {
-                            "Failed to delete indexes after batch merge"
-                        };
-                        return Err(MergeError::MergeFailed(format!("{message}: {e}")));
-                    }
-                }
+                let message = if context.mode.is_standalone() {
+                    "Failed to delete indexes after merge"
+                } else {
+                    "Failed to delete indexes after batch merge"
+                };
+                return Err(MergeError::MergeFailed(format!("{message}: {e}")));
             }
         }
 
         // The document's ACP object stays, as on a local delete: it still
         // decides who reads the history this node keeps.
-        let deleted_key = build_deleted_key(collection.collection_id(), context.doc_short_id);
         datastore
             .set(&deleted_key, &[DELETED_MARKER])
             .await
