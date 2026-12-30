@@ -12,7 +12,7 @@
 //! let added: usize = transact(&store, retry, None, Box::new(attempt)).await?;
 //! ```
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -43,44 +43,54 @@ where
     S: Store + ?Sized,
     T: Any,
 {
-    let retried = Arc::new(AtomicBool::new(false));
-    let attempt: RetryAttempt = match layer {
-        Some(layer) => Box::new(Counted {
-            inner: attempt,
-            layer,
-            retried: Arc::clone(&retried),
-        }),
-        None => attempt,
+    let counting = layer.map(|layer| (layer, Arc::new(AtomicBool::new(false))));
+    let checked = Checked {
+        inner: attempt,
+        expected: TypeId::of::<T>(),
+        counting: counting.clone(),
     };
-    let outcome = store.transact_retry(options, attempt).await;
-    if let Some(layer) = layer {
+    let outcome = store.transact_retry(options, Box::new(checked)).await;
+    if let Some((layer, retried)) = counting {
         match &outcome {
             Err(RetryAttemptError::Exhausted(_)) => telemetry::record_retry_exhaustion(layer),
             Ok(_) if retried.load(Ordering::Relaxed) => telemetry::record_retry_success(layer),
             _ => {}
         }
     }
-    outcome?.downcast::<T>().map(|value| *value).map_err(|_| {
-        RetryAttemptError::Storage(Error::Other(
-            "a transaction attempt returned a value of another type".into(),
-        ))
-    })
+    outcome?
+        .downcast::<T>()
+        .map(|value| *value)
+        .map_err(|_| wrong_type())
 }
 
-/// An attempt whose re-runs after a conflict count in a retry layer.
-struct Counted {
+fn wrong_type() -> RetryAttemptError {
+    RetryAttemptError::Storage(Error::Other(
+        "a transaction attempt returned a value of another type".into(),
+    ))
+}
+
+/// Check the erased result while the engine can still abort the attempt.
+struct Checked {
     inner: RetryAttempt,
-    layer: RetryLayer,
-    retried: Arc<AtomicBool>,
+    expected: TypeId,
+    counting: Option<(RetryLayer, Arc<AtomicBool>)>,
 }
 
-impl RetryAttemptFn for Counted {
+impl RetryAttemptFn for Checked {
     fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
-        if txn.previous_conflict().is_some() {
-            telemetry::record_retry_attempt(self.layer);
-            self.retried.store(true, Ordering::Relaxed);
+        if let Some((layer, retried)) = &self.counting {
+            if txn.previous_conflict().is_some() {
+                telemetry::record_retry_attempt(*layer);
+                retried.store(true, Ordering::Relaxed);
+            }
         }
-        self.inner.run(txn)
+        Box::pin(async move {
+            let value = self.inner.run(txn).await?;
+            if value.as_ref().type_id() != self.expected {
+                return Err(wrong_type());
+            }
+            Ok(value)
+        })
     }
 }
 
@@ -88,7 +98,7 @@ impl RetryAttemptFn for Counted {
 mod tests {
     use super::*;
     use crate::backends::RegolithStore;
-    use crate::corekv::{engine_retry_options, RetryAttemptValue};
+    use crate::corekv::{engine_retry_options, OnCommit, RetryAttemptValue, TxnCallbacks};
     use std::sync::atomic::AtomicUsize;
 
     /// Writes `key`; its first run loses to a write of the key it read.
@@ -144,6 +154,72 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(matches!(error, RetryAttemptError::Storage(Error::Other(_))));
+            let read = store.new_txn(true).await.unwrap();
+            assert_eq!(
+                read.get(b"transact-key").await.unwrap().as_deref(),
+                Some(&b"theirs"[..])
+            );
+            read.discard();
+        })
+        .unwrap()
+    }
+
+    struct WritesWithHook {
+        committed: Arc<AtomicUsize>,
+    }
+
+    impl RetryAttemptFn for WritesWithHook {
+        fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+            Box::pin(async move {
+                let mut io = txn.begin_attempt_io()?;
+                io.set(b"fresh", b"mine").await?;
+                let committed = Arc::clone(&self.committed);
+                let mut callbacks = TxnCallbacks::default();
+                callbacks.on_commit(OnCommit::Sync(Box::new(move || {
+                    committed.fetch_add(1, Ordering::SeqCst);
+                })))?;
+                txn.finish_attempt_io(io, callbacks)?;
+                Ok(Box::new(7usize) as RetryAttemptValue)
+            })
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.txn.retry_result")]
+    fn a_mismatched_result_cannot_commit_writes_or_hooks() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let committed = Arc::new(AtomicUsize::new(0));
+            let attempt = || {
+                Box::new(WritesWithHook {
+                    committed: Arc::clone(&committed),
+                })
+            };
+
+            let error = transact::<_, String>(&store, engine_retry_options(1), None, attempt())
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                RetryAttemptError::Storage(Error::Other(message))
+                    if message == "a transaction attempt returned a value of another type"
+            ));
+            let read = store.new_txn(true).await.unwrap();
+            assert!(read.get(b"fresh").await.unwrap().is_none());
+            read.discard();
+            assert_eq!(committed.load(Ordering::SeqCst), 0);
+
+            let value: usize = transact(&store, engine_retry_options(1), None, attempt())
+                .await
+                .unwrap();
+            assert_eq!(value, 7);
+            let read = store.new_txn(true).await.unwrap();
+            assert_eq!(
+                read.get(b"fresh").await.unwrap().as_deref(),
+                Some(&b"mine"[..])
+            );
+            read.discard();
+            assert_eq!(committed.load(Ordering::SeqCst), 1);
         })
         .unwrap()
     }

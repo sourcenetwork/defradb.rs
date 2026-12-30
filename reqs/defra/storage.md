@@ -640,6 +640,14 @@ The HTTP client sends a write (a commit, a REST write, a GraphQL mutation) again
 
 `defradb client` exits 0 on success, 1 for an error with no commit outcome (as Go's does for every error), 3 when the server answered `"outcome": "aborted"`, and 4 when it answered `"outcome": "indeterminate"` or when the client concluded `indeterminate` itself for a request that commits ([`defra.txn.commit_outcome.indeterminate`](#defratxncommit_outcomeindeterminate-a-commit-the-node-cannot-vouch-for-says-indeterminate): a 408 or a 5xx other than 503 with no `outcome`, or an answer that did not come back whole after the request was sent). The server's answer is the `outcome` of a REST error body, or the `extensions.outcome` of a GraphQL mutation's errors, where `indeterminate` wins over `aborted` when they differ. Status 2 stays clap's usage error. Every failure still prints `Error: <message>` on stderr. The status is read from the typed outcome, the one the client parsed out of the `outcome` field (`query::txn::WriteOutcome`) or the one it concluded, not from any response header.
 
+# `defra.txn.retry_result`: A retry result must match before commit
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["corekv::transact::tests::a_mismatched_result_cannot_commit_writes_or_hooks"]
+- **Scope:** "Native test in crates/engine/storage/src/corekv/transact.rs: Testo cannot return a wrongly typed erased value from a storage attempt."
+
+An attempt returning a value of another type fails with `a transaction attempt returned a value of another type` before committing. Its writes and commit hooks do not run. A matching attempt commits once and returns its value. Independent writes remain visible.
+
 # `defra.txn.commit_outcome.statement_atomicity`: A failed statement in an explicit transaction leaves nothing of itself
 
 - **Parents:** ["defra.txn.commit_outcome"]

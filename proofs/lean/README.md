@@ -164,6 +164,10 @@ Patched self-relations (`PatchedSelfLink`): `patch` and `many` depend only on `p
 A local link reads the patched opposite. A sibling keeps its own definition, and only
 a singular opposite on a primary link calls for uniqueness.
 
+Transactional result types (`RetryResult`): Only a matching result from a winning attempt can publish writes or hooks. See `crates/engine/storage/src/corekv/transact.rs`.
+
+- `wrong`, `winner`, `conflict`: `[propext]`
+
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):
