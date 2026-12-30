@@ -288,14 +288,14 @@ Elements of JSON arrays are indexed: `_any: {_eq|_gt: ...}` matches top-level el
 # `go.txn.docs.uncommitted-invisible`: Uncommitted document writes are invisible
 
 - **Parents:** ["go.txn.docs"]
-- **Scenarios:** ["txn.txn-add-doc-without-commit-empty-results", "txn.txn-delete-doc-without-commit-does-not-delete", "txn.txn-request-without-commit-empty-results", "txn.txn-update-doc-with-filter-without-commit-does-not-update-document", "txn.txn-update-doc-without-commit-does-not-update-document"]
+- **Scenarios:** ["txn.txn-add-doc-without-commit-empty-results", "txn.txn-delete-doc-without-commit-does-not-delete", "txn.txn-request-without-commit-empty-results", "txn.txn-update-doc-with-filter-without-commit-does-not-update-document", "txn.txn-update-doc-without-commit-does-not-update-document", "basic::rest_id_pages::document_id_pages_count_and_list_the_same_transaction"]
 
 Before commit, documents added, updated (by ID or filter), deleted or created by a mutation inside a transaction are not visible to queries outside it, which still return the previous state.
 
 # `go.txn.docs.read-own-writes`: Transactions see their own document writes
 
 - **Parents:** ["go.txn.docs"]
-- **Scenarios:** ["txn.txn-delete-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-with-filter-exhibits-transactional-isolation-succeeds"]
+- **Scenarios:** ["txn.txn-delete-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-with-filter-exhibits-transactional-isolation-succeeds", "basic::rest_id_pages::document_id_pages_count_and_list_the_same_transaction"]
 
 Inside a transaction, `UpdateDoc`, update-with-filter and `DeleteDoc` operate on documents created earlier in the same transaction, and the result is visible after commit.
 

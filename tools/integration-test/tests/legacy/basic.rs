@@ -18,6 +18,7 @@ mod smoke;
 mod transactions;
 mod truncate_parallel;
 
+mod rest_id_pages;
 mod rest_transactions;
 
 mod transaction_ownership;
