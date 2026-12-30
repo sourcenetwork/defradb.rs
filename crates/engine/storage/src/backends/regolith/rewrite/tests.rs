@@ -425,6 +425,52 @@ fn a_plain_store_of_the_previous_release_is_not_rewritten() {
     .unwrap()
 }
 
+#[test]
+#[mantra_macros::req_test("defra.node_options.index_stamp_width")]
+fn unsupported_index_stamp_widths_are_refused() {
+    for width in [10, 0, 3, 5, 31, 33] {
+        let expected = Entries::from([
+            (b"d/plain".to_vec(), b"preserve".to_vec()),
+            (stamp_key(), vec![0xab; width]),
+        ]);
+        for read_only in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = store_path(&dir);
+            let db = Db::open(&path, Options::default()).unwrap();
+            for (key, value) in &expected {
+                db.put(key, value).unwrap();
+            }
+            db.close().unwrap();
+            drop(db);
+
+            let result = if read_only {
+                RegolithTxn::open_read_only(&path, RegolithStoreOptions::default()).map(drop)
+            } else {
+                RegolithStore::open(&path).map(drop)
+            };
+            let Err(error) = result else {
+                panic!("accepted width {width}, read_only={read_only}");
+            };
+            let Error::Backend(message) = error else {
+                panic!("expected a backend error, got {error}");
+            };
+            assert_eq!(
+                message,
+                format!("unsupported index format stamp width: {width} bytes")
+            );
+
+            let db = Db::open_read_only(&path, Options::default()).unwrap();
+            let mut records = db.iter().into_iter();
+            for (key, value) in &expected {
+                let (stored_key, stored_value) = records.next().unwrap().unwrap();
+                assert_eq!(&stored_key, key);
+                assert_eq!(&*stored_value, value.as_slice());
+            }
+            assert!(records.next().is_none());
+        }
+    }
+}
+
 /// A wrapper store whose database never wrote its stamp is found by its
 /// first entry when keys are configured.
 #[test]

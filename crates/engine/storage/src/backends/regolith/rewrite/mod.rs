@@ -258,7 +258,11 @@ fn inspect<'k>(db: &Db, keys: Option<&'k AtRestKeys>) -> Result<Option<WrapperKe
                 )),
             }
         }
-        Some(_) => Ok(None),
+        Some(stamp) if stamp.len() == 4 => Ok(None),
+        Some(stamp) => Err(Error::Backend(format!(
+            "unsupported index format stamp width: {} bytes",
+            stamp.len()
+        ))),
         None => {
             let Some(keys) = keys else { return Ok(None) };
             match db.iter().into_iter().next() {

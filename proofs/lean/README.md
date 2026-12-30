@@ -88,6 +88,11 @@ trip with their kind and payload unchanged, the tag determines the accepted
 kind, and a legacy-sized proof cannot be accepted as hybrid. Rust anchors:
 `crates/database/pinc/src/local_link/proof.rs` `Message::parse`, `Message::body`.
 
+Index stamp width (`IndexStampWidth`): only the two known stamp widths identify a stored layout.
+See `crates/engine/storage/src/backends/regolith/rewrite/mod.rs`.
+
+- `unknown`: `[propext]`
+- `absent`, `supported`: *(no axioms)*
 Disconnect isolation (`PincRevocationIsolation`) proves that disconnect,
 bounded-gate eviction and explicit reconnect preserve operator revocations,
 including both deny/disconnect orderings. Rust anchors:

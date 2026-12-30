@@ -95,6 +95,13 @@ A node whose data directory holds the Badger datastore Go DefraDB writes there (
 
 Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The database reads it, so every client meets the same answer: the embedded node, its HTTP API, the CLI and FFI. A node out of development mode refuses a dump, a purge, a backup export or import, a store backup (the last three when node access control is off: `defra.backup.car.access`, `defra.backup.store.access`), a lens module named by a file path on its disk, and a node access control purge; a client's own `--development` flag changes none of that. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
 
+# `defra.node_options.index_stamp_width`: A native store rejects an unknown index stamp width
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["backends::regolith::rewrite::tests::unsupported_index_stamp_widths_are_refused"]
+- **Scope:** "Native test in crates/engine/storage/src/backends/regolith/rewrite/tests.rs: Testo cannot construct an on-disk engine with a deliberately malformed format stamp."
+
+A stored index format stamp has four bytes in the current layout or 32 in the legacy layout. A different length stops both ordinary and read-only open with `backend error: unsupported index format stamp width: <n> bytes`. Neither path rewrites the records. A missing stamp still uses the existing format probe.
 # `defra.node_options.development.dump`: Only a development node serves the dump
 
 - **Parents:** ["defra.node_options.development"]
