@@ -144,7 +144,10 @@ pub enum SetOp {
 #[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SqlStatement {
-    Query(String),
+    Query {
+        graphql: String,
+        columns: Vec<expr::SelectColumn>,
+    },
     Mutation {
         graphql: String,
         table_name: String,

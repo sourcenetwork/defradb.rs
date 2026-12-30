@@ -315,7 +315,7 @@ pub(super) fn describe_query(query: &mut Query) -> crate::Result<Option<JoinPlan
 }
 
 // Fold SQL aliases, never the Defra collection or field names.
-fn alias_name(ident: &Ident) -> Cow<'_, str> {
+pub(super) fn alias_name(ident: &Ident) -> Cow<'_, str> {
     if ident.quote_style.is_none() && ident.value.bytes().any(|b| b.is_ascii_uppercase()) {
         Cow::Owned(ident.value.to_ascii_lowercase())
     } else {

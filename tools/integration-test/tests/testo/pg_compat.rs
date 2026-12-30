@@ -18,6 +18,7 @@ mod join_width;
 mod jsonb;
 mod predicate_depth;
 mod prepared;
+mod projection_sources;
 mod regclass;
 mod tls;
 

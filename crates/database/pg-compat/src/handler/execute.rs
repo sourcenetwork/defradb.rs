@@ -100,8 +100,8 @@ impl DefraQueryHandler {
         let caller = auth::session_caller(client);
 
         match statement {
-            SqlStatement::Query(graphql) => {
-                self.handle_query_single(&graphql, txn_id.as_deref(), caller.as_ref())
+            SqlStatement::Query { graphql, columns } => {
+                self.handle_query_single(&graphql, &columns, txn_id.as_deref(), caller.as_ref())
                     .await
             }
             SqlStatement::Mutation {

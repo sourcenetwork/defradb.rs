@@ -1,14 +1,15 @@
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, OrderByKind,
-    SelectItem, SetExpr, Statement, TableObject, Value,
+    Select, SelectItem, SetExpr, Statement, TableObject, Value,
 };
 
 use crate::error::PgCompatError;
 
 use super::aggregate;
 use super::expr::{
-    bind_where, expr_to_field_name, graphql_string, translate_limit_expr, translate_order,
-    translate_projection, translate_synthetic_query, translate_where, typed_graphql_value,
+    bind_where, expr_to_field_name, graphql_string, projection_fields, translate_limit_expr,
+    translate_order, translate_projection, translate_synthetic_query, translate_where,
+    typed_graphql_value, SelectColumn,
 };
 use super::join;
 use super::params::statement_table;
@@ -22,7 +23,15 @@ pub(crate) enum DescribeTarget {
     NoData,
     Synthetic,
     Table(String),
+    Projection(String, Vec<SelectColumn>),
     Join(join::JoinPlan),
+}
+
+// GROUP BY alone uses the ordinary projection. Grouped HAVING must still
+// reach aggregate validation even if no aggregate was projected.
+fn uses_aggregate_path(select: &Select) -> bool {
+    (select.having.is_some() && aggregate::has_group_by(select))
+        || aggregate::is_aggregate_query(select)
 }
 
 /// Check the parsed FROM shape before the SELECT/RETURNING fallback: a query
@@ -34,6 +43,18 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
     if let Statement::Query(query) = &mut statement {
         if let Some(plan) = join::describe_query(query)? {
             return Ok(DescribeTarget::Join(plan));
+        }
+        let mut body = query.body.as_ref();
+        while let SetExpr::Query(inner) = body {
+            body = inner.body.as_ref();
+        }
+        if let SetExpr::Select(select) = body {
+            if select.from.len() == 1 && !uses_aggregate_path(select) {
+                return Ok(DescribeTarget::Projection(
+                    extract_table_name(&select.from[0].relation)?,
+                    translate_projection(&select.projection)?,
+                ));
+            }
         }
     }
     match &statement {
@@ -92,13 +113,7 @@ pub(crate) fn translate_query(
         ));
     }
 
-    // Validate grouped HAVING even when no recognized aggregate is projected.
-    if select.having.is_some() && aggregate::has_group_by(select) {
-        return aggregate::translate_group_by(select, query, field_types);
-    }
-
-    // Check for aggregates in projection
-    if aggregate::is_aggregate_query(select) {
+    if uses_aggregate_path(select) {
         if aggregate::has_group_by(select) {
             return aggregate::translate_group_by(select, query, field_types);
         }
@@ -110,7 +125,7 @@ pub(crate) fn translate_query(
 
     let table_name = extract_table_name(&select.from[0].relation)?;
 
-    let fields = translate_projection(&select.projection)?;
+    let columns = translate_projection(&select.projection)?;
 
     let mut args = Vec::new();
 
@@ -130,7 +145,7 @@ pub(crate) fn translate_query(
                 ..
             } => {
                 if !exprs.is_empty() {
-                    let order = translate_order(exprs)?;
+                    let order = translate_order(exprs, &columns)?;
                     args.push(format!("order: {}", order));
                 }
             }
@@ -153,10 +168,15 @@ pub(crate) fn translate_query(
         format!("({})", args.join(", "))
     };
 
-    let stmt = SqlStatement::Query(format!(
-        "query {{ {}{} {{ {} }} }}",
-        table_name, args_str, fields
-    ));
+    let stmt = SqlStatement::Query {
+        graphql: format!(
+            "query {{ {}{} {{ {} }} }}",
+            table_name,
+            args_str,
+            projection_fields(&columns)
+        ),
+        columns,
+    };
 
     if is_distinct {
         return Ok(SqlStatement::Distinct {
