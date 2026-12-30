@@ -239,6 +239,8 @@ Once a document is purged its DocID no longer resolves on this node, and neither
 
 A purge always deletes every block reachable from the document's heads that no other document owns: for a document created as `{"name":"Alice","age":40}` and updated once, both composite blocks, both first-version field blocks and the updated field block (five blocks) are gone. A field block is content-addressed, so two documents with the same `name` share one `name` block. Purging one of them keeps the shared block; purging the other later removes it. Purging both in one call removes it as well, whether the shared block is a current head or is reached only through an older version. A block another document comes to own while the purge runs (a merge that finds the block already stored) is kept. In a `@branchable` collection the history stays: the collection DAG links every version's composite (one collection block per document commit), so the purge keeps every block of the document's history, in the caller's transaction as in its own, and the collection's `_commits` and its sync stay whole; only the purged owner edges go. There is no option to keep or prune history.
 
+For a branchable collection with one create and one update, `_commits { cid fieldName links { cid } }` still returns the same two collection CIDs (`fieldName: null`), each linked to the same document composite, after a purge, a committed transaction purge or a filtered truncate. The old DocID no longer resolves; the document's own rows need not remain in the result. Discarding the purge keeps the DocID and history.
+
 # `defra.purge.no_conflict`: A purge does not fail on a concurrent block store or owner write
 
 - **Parents:** ["defra.purge"]

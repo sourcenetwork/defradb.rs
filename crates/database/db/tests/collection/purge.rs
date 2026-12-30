@@ -685,9 +685,8 @@ async fn branchable_users() -> Arc<DB> {
     db
 }
 
-/// The document composites the branchable collection's DAG links, from its
-/// heads back through every collection block.
-async fn collection_linked(db: &Arc<DB>) -> RapidHashSet<Cid> {
+/// Pair each collection block with the document composite it links.
+async fn collection_links(db: &Arc<DB>) -> Vec<(Cid, Cid)> {
     let collection = db.get_collection("Users").unwrap().unwrap();
     let txn = db.new_txn(true).await.unwrap();
     let heads = db::block::heads::live_collection_heads(
@@ -700,19 +699,52 @@ async fn collection_linked(db: &Arc<DB>) -> RapidHashSet<Cid> {
     let blockstore = txn.blockstore().unwrap();
     let mut stack = heads;
     let mut seen = RapidHashSet::default();
-    let mut linked = RapidHashSet::default();
+    let mut linked = Vec::new();
     while let Some(cid) = stack.pop() {
         if !seen.insert(cid) {
             continue;
         }
         let bytes = blockstore.get(&cid.to_bytes()).await.unwrap().unwrap();
         let block = defra_core::Block::from_dag_cbor(&bytes).unwrap();
-        linked.extend(block.links.iter().flatten().map(|link| link.link));
+        linked.extend(block.links.iter().flatten().map(|link| (cid, link.link)));
         stack.extend(block.heads.iter().flatten().copied());
     }
     drop(blockstore);
     let _ = txn.discard();
+    linked.sort_unstable();
     linked
+}
+
+/// Compare the reader with the stored DAG, not with the number of document
+/// rows: purging the owner can remove those rows from `_commits`.
+async fn collection_rows(db: &Arc<DB>) -> Vec<(Cid, Cid)> {
+    use query::QueryExecutor;
+    let runner = query::QueryRunner::with_provider(
+        db::LensedAutoCommitFetcher::new(db.clone()),
+        db::DbCollectionProvider::new_arc(db.clone()),
+    );
+    let result = runner
+        .execute(query::QueryRequest::new(
+            "{ _commits { cid fieldName links { cid } } }",
+        ))
+        .await;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let data = result.data.unwrap();
+    let mut pairs = Vec::new();
+    for row in data["_commits"].as_array().unwrap() {
+        if !row.get("fieldName").expect("missing fieldName").is_null() {
+            continue;
+        }
+        let [link] = row["links"].as_array().unwrap().as_slice() else {
+            panic!("expected one composite link: {row}");
+        };
+        pairs.push((
+            row["cid"].as_str().unwrap().parse().unwrap(),
+            link["cid"].as_str().unwrap().parse().unwrap(),
+        ));
+    }
+    pairs.sort_unstable();
+    pairs
 }
 
 /// A branchable collection's DAG links every version of its documents, so a
@@ -724,14 +756,25 @@ async fn collection_linked(db: &Arc<DB>) -> RapidHashSet<Cid> {
 #[mantra_macros::req_test("defra.collection.truncate.filter_branchable")]
 fn purge_keeps_a_branchable_collections_history() {
     workers::block_on(async {
-        for mode in ["purge", "purge in a transaction", "filtered truncate"] {
+        for mode in [
+            "purge",
+            "purge in a transaction",
+            "filtered truncate",
+            "discard",
+        ] {
             let db = branchable_users().await;
             let alice = create(&db, "Alice", 40).await;
             set_age(&db, &alice, 41).await;
             let blocks = history(&db, &alice).await;
-            let linked = collection_linked(&db).await;
+            let linked = collection_links(&db).await;
             assert_eq!(linked.len(), 2, "one collection block per version");
-            assert!(linked.is_subset(&blocks));
+            assert_ne!(linked[0].0, linked[1].0);
+            assert_ne!(linked[0].1, linked[1].1);
+            assert!(linked
+                .iter()
+                .all(|(_, composite)| blocks.contains(composite)));
+            assert_eq!(collection_rows(&db).await, linked);
+            let discarded = mode == "discard";
 
             let purged = match mode {
                 "purge" => db
@@ -749,17 +792,6 @@ fn purge_keeps_a_branchable_collections_history() {
                     )
                     .await
                     .unwrap();
-                    let txn = db.new_txn(true).await.unwrap();
-                    assert!(
-                        db::docid::map::get_doc_ref(
-                            &txn.systemstore().unwrap(),
-                            &alice.to_string()
-                        )
-                        .await
-                        .unwrap()
-                        .is_none(),
-                        "the truncated document no longer resolves ({mode})"
-                    );
                     None
                 }
                 _ => {
@@ -771,13 +803,29 @@ fn purge_keeps_a_branchable_collections_history() {
                         .purge_by_doc_ids_as(&context, "Users", std::slice::from_ref(&alice))
                         .await
                         .unwrap();
-                    registry.commit(&handle).await.unwrap();
+                    if discarded {
+                        registry.discard(&handle).await.unwrap();
+                    } else {
+                        registry.commit(&handle).await.unwrap();
+                    }
                     Some(purged)
                 }
             };
 
             if let Some(purged) = purged {
                 assert_eq!(purged, 1);
+            }
+            let read = db.new_txn(true).await.unwrap();
+            let doc = db::docid::map::get_doc_ref(&read.systemstore().unwrap(), &alice.to_string())
+                .await
+                .unwrap();
+            assert_eq!(doc.is_some(), discarded, "Alice's mapping ({mode})");
+            read.discard().unwrap();
+            assert_eq!(collection_rows(&db).await, linked, "{mode}");
+            assert_eq!(collection_links(&db).await, linked, "{mode}");
+            if discarded {
+                assert_eq!(history(&db, &alice).await, blocks);
+                continue;
             }
             for cid in &blocks {
                 assert!(
@@ -789,7 +837,6 @@ fn purge_keeps_a_branchable_collections_history() {
                     "{cid} no longer names Alice"
                 );
             }
-            assert_eq!(collection_linked(&db).await, linked);
         }
     })
     .unwrap()
