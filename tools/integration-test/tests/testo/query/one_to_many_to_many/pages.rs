@@ -91,6 +91,22 @@ fn a_book_page_does_not_change_the_count_or_the_chapter_page() {
 #[mantra_macros::req_test("defra.query.nested_list_page")]
 fn a_zero_limit_keeps_all_matches_for_the_deferred_page() {
     let mut actions = library();
+    actions.push(read(
+        "{ Author { COUNT(books:{}) books(order:{title:ASC},offset:1,limit:0){title} } }",
+        json!({"Author":[{"COUNT":2,"books":[{"title":"Two"}]}]}),
+    ));
+    actions.push(read(
+        r#"{ Author {
+            COUNT(books:{})
+            books(filter:{title:{_eq:"One"}}){title}
+            all:books(order:{title:ASC},limit:0){title}
+        } }"#,
+        json!({"Author":[{
+            "COUNT":2,
+            "books":[{"title":"One"}],
+            "all":[{"title":"One"},{"title":"Two"}]
+        }]}),
+    ));
     actions.push(
         Request {
             request: "{ Author { books(order:{title:ASC}) { chapters(limit:0){title} } } }".into(),
@@ -167,6 +183,10 @@ fn conflicting_pages_require_distinct_response_keys() {
         (
             "{ Author { books { page:chapters(limit:1){title} page:author{name} } } }",
             r#"Fields "page" conflict because chapters and author are different fields"#,
+        ),
+        (
+            "{ Author { books { title } books } }",
+            r#"Fields "books" conflict because only one has a sub selection."#,
         ),
     ] {
         actions.push(

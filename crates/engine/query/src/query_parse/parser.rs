@@ -14,7 +14,8 @@ use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
 use crate::mapper::{
-    AggregateType, Field as SelectField, GeneralJoin, Limit, Mutation, Requestable, Select,
+    Aggregate, AggregateType, Field as SelectField, Filter, FilterSource, GeneralJoin, Limit,
+    Mutation, Requestable, Select,
 };
 
 use super::aggregates::{parse_aggregate_field, parse_group_by_value, parse_top_level_aggregate};
@@ -1220,8 +1221,12 @@ fn projection_names(field: &Requestable) -> (&str, &str) {
     }
 }
 
-/// Compare parsed arguments, not the order in which they were written or the
-/// child projections. Filter equality alone ignores pending input validation.
+/// Filter equality compares the matched rows, not the inputs still awaiting validation.
+fn filter_input(filter: &Filter) -> (&FilterSource, Option<&JsonValue>) {
+    (filter.source(), filter.not_object_value())
+}
+
+/// Compare parsed arguments, not their order or the child projections.
 fn same_relation_arguments(a: &Select, b: &Select) -> bool {
     a.collection_name == b.collection_name
         && a.limit == b.limit
@@ -1237,12 +1242,29 @@ fn same_relation_arguments(a: &Select, b: &Select) -> bool {
         && a.arrival_after == b.arrival_after
         && a.json_field == b.json_field
         && a.filter == b.filter
-        && a.filter
-            .as_ref()
-            .map(|f| (f.source(), f.not_object_value()))
-            == b.filter
-                .as_ref()
-                .map(|f| (f.source(), f.not_object_value()))
+        && a.filter.as_ref().map(filter_input) == b.filter.as_ref().map(filter_input)
+}
+
+/// Only the repeated request is scratch space. Consume each named target once,
+/// working from the end so matching requests in the same order take linear time.
+fn same_aggregate_arguments(first: &Aggregate, mut repeat: Aggregate) -> bool {
+    if first.targets.len() != repeat.targets.len()
+        || first.filter != repeat.filter
+        || first.filter.as_ref().map(filter_input) != repeat.filter.as_ref().map(filter_input)
+    {
+        return false;
+    }
+    for target in first.targets.iter().rev() {
+        let Some(index) = repeat.targets.iter().rposition(|candidate| {
+            target == candidate
+                && target.filter.as_ref().map(filter_input)
+                    == candidate.filter.as_ref().map(filter_input)
+        }) else {
+            return false;
+        };
+        repeat.targets.swap_remove(index);
+    }
+    true
 }
 
 /// One response key gets one mapping slot, join and page. Merge children
@@ -1277,6 +1299,18 @@ fn push_unique(
                 for child in right.fields {
                     push_unique(&mut left.fields, &mut left.document_mapping, child)?;
                 }
+            }
+            (Requestable::Aggregate(left), Requestable::Aggregate(right)) => {
+                if !same_aggregate_arguments(left, right) {
+                    return Err(conflict());
+                }
+            }
+            (Requestable::Field(_), Requestable::Select(_))
+            | (Requestable::Select(_), Requestable::Field(_)) => {
+                return Err(QueryError::parse(format!(
+                    "Fields \"{}\" conflict because only one has a sub selection.",
+                    slot.key
+                )));
             }
             (Requestable::Field(_), Requestable::Field(_)) => {}
             (left, right) if *left == right => {}
@@ -1408,6 +1442,10 @@ fn parse_projection<'source>(
         None => SelectField::new(&field.name),
     }))
 }
+
+#[cfg(test)]
+#[path = "projection_tests.rs"]
+mod projection_tests;
 
 #[cfg(test)]
 #[path = "mutation_tests.rs"]

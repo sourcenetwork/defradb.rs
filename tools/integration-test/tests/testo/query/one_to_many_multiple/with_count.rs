@@ -128,6 +128,33 @@ fn query_one_to_many_multiple_with_count_on_multiple_joins() {
                 ..Default::default()
             }
             .into(),
+            Request {
+                request: r#"{
+                    Author(order: {name: ASC}) {
+                        name
+                        total: COUNT(books: {}, articles: {})
+                        total: COUNT(articles: {}, books: {})
+                    }
+                }"#.into(),
+                expected_data: json!({"Author": [
+                    {"name": "Cornelia Funke", "total": 3},
+                    {"name": "John Grisham", "total": 4}
+                ]}),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"query($f: BookFilterArg) {
+                    Author {
+                        total: COUNT(books: {filter: {}})
+                        total: COUNT(books: {filter: $f})
+                    }
+                }"#.into(),
+                variables: Some(json!({"f": {}})),
+                expected_error: Some(r#"Fields "total" conflict because they have differing arguments."#.into()),
+                ..Default::default()
+            }
+            .into(),
         ],
         ..Default::default()
     }

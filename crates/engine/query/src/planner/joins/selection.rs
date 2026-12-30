@@ -5,7 +5,7 @@ use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
 
 use crate::document::DocumentMapping;
-use crate::mapper::{Field, Requestable, Select};
+use crate::mapper::{Field, Limit, Requestable, Select};
 
 use super::shared::SelectionJoinInfo;
 
@@ -86,25 +86,31 @@ pub(super) fn build_selection_join_info<'a, I>(
     selects: I,
 ) -> RapidHashMap<String, SelectionJoinInfo>
 where
-    I: IntoIterator<Item = &'a Select>,
+    I: DoubleEndedIterator<Item = &'a Select>,
 {
-    // Collect info about selection joins so aggregates can share when compatible.
-    // Go shares joins when: same relation, same filter, no limit on selection.
-    selects
-        .into_iter()
-        .map(|s| {
-            let filter_json = s
-                .filter
-                .as_ref()
-                .map(|f| serde_json::to_string(f.conditions()).unwrap_or_default());
-            let has_limit = s.limit.as_ref().is_some_and(|l| l.limit.is_some());
-            (
-                s.field.name.clone(),
-                SelectionJoinInfo {
-                    filter_json,
-                    has_limit,
-                },
-            )
-        })
-        .collect()
+    let mut joins = RapidHashMap::default();
+    // compute_relation_aggregates reads the direct key first, then the last alias.
+    // A different alias with an unbounded page cannot make that key safe to reuse.
+    for s in selects.rev() {
+        if s.field.output_name() != s.field.name && joins.contains_key(&s.field.name) {
+            continue;
+        }
+        // A group or a subset of document IDs is not the full set of matching rows.
+        let can_share = s.group_by.is_none()
+            && s.doc_ids.is_none()
+            && s.limit.as_ref().and_then(Limit::relation_bound).is_none();
+        let filter_json = s
+            .filter
+            .as_ref()
+            .filter(|_| can_share)
+            .map(|f| serde_json::to_string(f.conditions()).unwrap_or_default());
+        joins.insert(
+            s.field.name.clone(),
+            SelectionJoinInfo {
+                filter_json,
+                can_share,
+            },
+        );
+    }
+    joins
 }

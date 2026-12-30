@@ -10,7 +10,7 @@ use web_time::Instant;
 
 use crate::error::Result;
 use crate::executor::GqlWarning;
-use crate::mapper::{Requestable, Select};
+use crate::mapper::{Limit, Requestable, Select};
 use crate::planner::index_selection::estimate_select;
 use crate::planner::Planner;
 
@@ -388,8 +388,7 @@ impl<'a> RelationWindow<'a> {
                     .filter(|_| child.field.name != "GROUP" && child.general_join.is_none());
                 let offset = page.map_or(0, |p| usize::try_from(p.offset).unwrap_or(usize::MAX));
                 let end = page
-                    .and_then(|p| p.limit)
-                    .filter(|&limit| limit != 0)
+                    .and_then(Limit::relation_bound)
                     .and_then(|limit| usize::try_from(limit).ok())
                     .map(|limit| offset.saturating_add(limit));
                 let children = Self::collect(child);
