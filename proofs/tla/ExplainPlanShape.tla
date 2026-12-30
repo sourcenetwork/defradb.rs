@@ -1,7 +1,13 @@
 ------------------------- MODULE ExplainPlanShape -------------------------
-\* Rust: tools/integration-test/src/scenario/matcher/explain.rs is_plan_node, trim_pattern, find_target, match_explain_graph, match_explain_scan
-\* A scan reports two fetches. A cursor can request one or five rows;
-\* neither page size is a fetch count. An attribute may also contain a scan.
+\* Rust: tools/integration-test/src/scenario/matcher/explain.rs
+\* `is_plan_node`, `trim_pattern`, `find_target`, `match_explain_graph`, `match_explain_scan`.
+\* The scenario matcher compares a plan with a scan under a cursor or
+\* all-documents wrapper. The scan fetches two rows. A cursor can request
+\* one or five rows, and an unrelated attribute can also contain a scan.
+\* The matcher must keep each wrapper and its scan child, search through
+\* the wrapper to find the scan, and report the scan's fetch count. It must
+\* never follow an attribute as a plan edge or treat the requested page size
+\* as part of the plan shape or as the number of rows fetched.
 EXTENDS Naturals, Sequences                                                  \* Preserve wrapper and child order.
 CONSTANT Mode                                                                \* One matcher fault for each RED.
 VARIABLES phase,key,size,shape,found,fetches                                  \* Pattern, named target and scan count.
