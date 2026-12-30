@@ -383,6 +383,47 @@ fn test_concurrent_saves_to_unique_index_different_values() {
 }
 
 #[test]
+fn test_overlapping_unique_saves_keep_first_committer_as_holder() {
+    on_workers(|| async {
+        use storage::corekv::{Error, IterOptions, Reader};
+
+        let index = UniqueIndex::new(1, unique_index_description());
+        let values = [NormalValue::String("shared@test.com".to_string())];
+
+        for second_commits_first in [true, false] {
+            let store = RegolithStore::in_memory().unwrap();
+            let mut first = store.new_txn(false).await.unwrap();
+            let mut second = store.new_txn(false).await.unwrap();
+            index.save(&mut first, 1, &values).await.unwrap();
+            index.save(&mut second, 2, &values).await.unwrap();
+
+            let (winner, stale, winner_id, loser_id) = if second_commits_first {
+                (second, first, 2, 1)
+            } else {
+                (first, second, 1, 2)
+            };
+            winner.commit().await.unwrap();
+            let error = stale.commit().await.unwrap_err();
+            assert!(matches!(error, Error::TxnConflictDetails(_)), "{error:?}");
+
+            let snapshot = store.new_txn(true).await.unwrap();
+            let holder = index.conflicting_doc_id(&snapshot, &values).await.unwrap();
+            assert_eq!(holder, Some(winner_id));
+            let opts = IterOptions::default().with_prefix(index.key_prefix());
+            let mut entries = snapshot.iterator(opts).await.unwrap();
+            assert_eq!(entries.count().await.unwrap(), 1);
+
+            let mut fresh = store.new_txn(false).await.unwrap();
+            let error = index.save(&mut fresh, loser_id, &values).await.unwrap_err();
+            assert!(
+                matches!(error, Error::UniqueConstraintViolation),
+                "{error:?}"
+            );
+        }
+    });
+}
+
+#[test]
 fn test_concurrent_save_and_delete() {
     on_workers(|| async {
         use std::sync::Arc;
