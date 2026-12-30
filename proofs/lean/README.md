@@ -240,6 +240,11 @@ Retry clock after a delivery (`RetrySchedule.Delivery`):
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`
 - `RetrySchedule.bump_climbs`: *(no axioms)*
 
+Named SQL index registration (`PgIndexName`): Preserve an existing index and its owner across optional replays, ordinary collisions and concurrent registration.
+See `crates/database/pg-compat/src/handler/execute.rs`.
+
+- `replay`, `idempotent`: *(no axioms)*
+
 Convergence:
 
 - `lwwState_merge_assoc`: `[propext]`

@@ -146,6 +146,7 @@ pub(super) fn translate_create_index(
         index_name,
         table_name,
         columns,
+        if_not_exists: ci.if_not_exists,
     })
 }
 

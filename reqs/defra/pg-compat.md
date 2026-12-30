@@ -101,6 +101,13 @@ Any other aggregate argument that is not a column, `*` for `COUNT`, or a `COUNT`
 
 - **Parents:** ["defra"]
 
+# `defra.pg_compat.index_name`: Named indexes have one owner in the public catalog
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::index_name::named_index_replay_preserves_the_original_owner"]
+
+When `CREATE INDEX` registers a name in the PostgreSQL catalog, a second declaration of that name, even on another table, fails with `42P07` and `relation "<name>" already exists`. `IF NOT EXISTS` instead succeeds without replacing the original entry or adding a duplicate. A different name can still be registered. This concerns the advertised catalog, not physical index creation.
+
 # `defra.pg_compat.catalog.routing`: A catalog statement runs only when all its operations are supported
 
 - **Parents:** ["defra.pg_compat.catalog"]

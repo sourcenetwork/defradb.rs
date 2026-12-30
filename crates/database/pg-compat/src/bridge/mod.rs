@@ -166,6 +166,7 @@ pub enum SqlStatement {
         index_name: Option<String>,
         table_name: String,
         columns: Vec<String>,
+        if_not_exists: bool,
     },
     AlterTable {
         table_name: String,
