@@ -228,31 +228,27 @@ fn test_basic_txn_success_callback_not_called_on_discard() {
 }
 
 #[test]
-fn test_basic_txn_double_commit_returns_error() {
+fn discarding_an_overwrite_preserves_the_committed_value() {
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();
-        let txn = BasicTxn::new(&store, 1, false).await.unwrap();
+        let first = BasicTxn::new(&store, 1, false).await.unwrap();
+        first.datastore().set(b"key", b"saved").await.unwrap();
+        first.commit().await.unwrap();
 
-        // First commit succeeds
-        txn.commit().await.unwrap();
+        let second = BasicTxn::new(&store, 2, false).await.unwrap();
+        second.datastore().set(b"key", b"pending").await.unwrap();
+        assert_eq!(
+            second.datastore().get(b"key").await.unwrap(),
+            Some(Bytes::from_static(b"pending"))
+        );
+        second.discard().unwrap();
 
-        // Cannot commit twice - txn is consumed after first commit
-        // This is enforced by Rust's ownership system
-    })
-    .unwrap()
-}
-
-#[test]
-fn test_basic_txn_discard_already_discarded_returns_error() {
-    workers::block_on(async {
-        let store = RegolithStore::in_memory().unwrap();
-        let txn = BasicTxn::new(&store, 1, false).await.unwrap();
-
-        // First discard succeeds
-        txn.discard().unwrap();
-
-        // Cannot discard twice - txn is consumed after first discard
-        // This is enforced by Rust's ownership system
+        let reader = BasicTxn::new(&store, 3, true).await.unwrap();
+        assert_eq!(
+            reader.datastore().get(b"key").await.unwrap(),
+            Some(Bytes::from_static(b"saved"))
+        );
+        reader.discard().unwrap();
     })
     .unwrap()
 }
