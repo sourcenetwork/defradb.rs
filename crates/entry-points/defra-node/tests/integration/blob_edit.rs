@@ -1,5 +1,6 @@
 //! A program that embeds the node changes a part of a Blob value.
 
+use crate::blob_reader::POLICY;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use db::write::blob_writer::WrittenBlob;
 use defra_core::ValueId;
@@ -353,6 +354,97 @@ fn an_edit_outside_the_value_is_refused() {
             "{err}"
         );
 
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn only_who_may_read_the_document_edits_its_value() {
+    workers::block_on(async {
+        let node = Node::builder().build().await.unwrap();
+        let owner = caller();
+        let policy = node
+            .with_identity(owner.clone())
+            .add_dac_policy(POLICY, None)
+            .await
+            .unwrap();
+        node.with_identity(owner.clone())
+            .add_collection(&format!(
+                "type Recording @policy(id: \"{policy}\", resource: \"recordings\") {{ title: String audio: Blob }}"
+            ))
+            .await
+            .unwrap();
+        let value = xorshift(18, 100_000);
+        let response = node
+            .with_identity(owner.clone())
+            .execute_request(query::QueryRequest::new(format!(
+                r#"mutation {{ add_Recording(input: {{title: "talk", audio: "{}"}}) {{ _docID }} }}"#,
+                STANDARD.encode(&value)
+            )))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let doc_id = response.data.unwrap()["add_Recording"][0]["_docID"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let cut = edited(&node, &owner, &doc_id, 10, 100_000, &[]).await;
+        assert_eq!(cut.id, ValueId::of(&value[..10]));
+
+        let stranger = node
+            .with_identity(caller())
+            .edit_blob("Recording", &doc_id, "audio", None, 0, 10)
+            .await;
+        let nobody = node
+            .anonymous()
+            .edit_blob("Recording", &doc_id, "audio", None, 0, 10)
+            .await;
+        for refused in [stranger, nobody] {
+            let refused = refused.err().expect("an edit was opened").to_string();
+            assert!(refused.contains("document not found"), "{refused}");
+        }
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn who_may_not_write_documents_edits_nothing() {
+    workers::block_on(async {
+        let (owner, reader) = (caller(), caller());
+        let node = Node::builder()
+            .with_node_acp_owner(owner.to_string())
+            .build()
+            .await
+            .unwrap();
+        node.with_identity(owner.clone())
+            .add_collection("type Recording { title: String audio: Blob }")
+            .await
+            .unwrap();
+        node.with_identity(owner.clone())
+            .add_nac_actor_relationship("reader", &reader.to_string())
+            .await
+            .unwrap();
+        let doc_id = create(&node, &owner, "talk", &xorshift(19, 100_000)).await;
+
+        node.with_identity(reader.clone())
+            .read_blob("Recording", &doc_id, "audio", None)
+            .await
+            .expect("a reader opens");
+        let refused = node
+            .with_identity(reader)
+            .edit_blob("Recording", &doc_id, "audio", None, 0, 10)
+            .await
+            .err()
+            .expect("an edit was opened")
+            .to_string();
+        assert!(
+            refused.contains("not authorized to perform operation"),
+            "{refused}"
+        );
         node.shutdown().await.unwrap();
     })
     .unwrap();
