@@ -76,6 +76,15 @@ Creating a document with null for a nillable Int, Float32, Float64, Boolean, Str
 
 A `JSON` field stores and returns an object, a list of scalars, a list of objects, a number (returned as float64, e.g. 250), a string, a boolean or null.
 
+# `defra.mutation.relation.change_primary`: Replacing or clearing a one-to-one link
+
+- **Parents:** ["go.mutation.relation"]
+- **Scenarios:** ["mutation::update::field_kinds::one_to_one::change_link::clearing_the_primary_reference_unlinks_both_sides", "mutation::update::field_kinds::one_to_one::change_link::replacing_the_primary_reference_moves_the_reverse_link"]
+
+Changing an author's `_publishedID` from one book to another clears the old
+book's `author` and links the new book back to the author. Setting `_publishedID`
+to null clears both ends of the link. Neither update deletes a book.
+
 # `go.mutation.relation.one_to_one_unique`: A one-to-one primary can link only one document
 
 - **Parents:** ["go.mutation.relation"]

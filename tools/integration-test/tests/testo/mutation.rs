@@ -120,6 +120,7 @@ mod update {
             mod with_alias;
         }
         mod one_to_one {
+            mod change_link;
             mod with_alias;
             mod with_self_ref;
             mod with_simple;
