@@ -64,12 +64,15 @@ fn average_needs_coverage_count_and_sum_even_without_other_outputs() {
     }
 }
 
-fn commits(fields: &[&str], missing_at_two: Option<&str>) -> Vec<CommitRow> {
+fn commits(fields: &[&str], through: i64, missing_at_two: Option<&str>) -> Vec<CommitRow> {
     let mut rows = Vec::new();
     for (height, start, end, count, sum) in [
         (1, "1970-01-01T00:00:00Z", "1970-01-01T00:00:01Z", 1, 6),
         (2, "1970-01-01T00:00:01Z", "1970-01-01T00:00:02Z", 3, 10),
     ] {
+        if height > through {
+            break;
+        }
         for (field, value) in [
             ("window_start", NormalValue::String(start.into())),
             ("window_end", NormalValue::String(end.into())),
@@ -105,6 +108,18 @@ fn earlier_values_cannot_fill_gaps_in_the_next_child_window() {
             &["window_start", "window_end", "count", "sum"][..],
         ),
         (
+            "count: Int",
+            "window_end count",
+            "count: Int",
+            &["window_start", "window_end", "count"][..],
+        ),
+        (
+            "sum: Int",
+            "window_end sum",
+            "sum: Int",
+            &["window_start", "window_end", "sum"][..],
+        ),
+        (
             "min: Int",
             "window_end min",
             "min: Int",
@@ -120,7 +135,7 @@ fn earlier_values_cannot_fill_gaps_in_the_next_child_window() {
         let plan = chain(fields, selection, output).unwrap();
         for &missing in required {
             let err = db
-                .build_source_samples(&plan, commits(required, Some(missing)))
+                .build_source_samples(&plan, commits(required, 2, Some(missing)))
                 .unwrap_err();
             let reason = err.to_string();
             assert!(
@@ -133,13 +148,27 @@ fn earlier_values_cannot_fill_gaps_in_the_next_child_window() {
 }
 
 #[test]
+fn an_incomplete_child_window_cannot_close_the_parent() {
+    let db = database();
+    let plan = chain("sum: Int count: Int", "window_end count sum", "avg: Float").unwrap();
+    let rows = commits(&["window_start", "window_end", "sum", "count"], 1, None);
+    let samples = db.build_source_samples(&plan, rows).unwrap();
+    assert_eq!(samples.len(), 1);
+    // The wall clock is at 10s, but the child has covered only 1s of 2s.
+    let windows = db
+        .aggregate_samples_into_windows(&plan, samples, complete_through())
+        .unwrap();
+    assert!(windows.is_empty());
+}
+
+#[test]
 fn chained_average_weights_counts_but_sum_needs_no_count() {
     let db = database();
     let average = chain("sum: Int count: Int", "window_end count sum", "avg: Float").unwrap();
     let sum = chain("sum: Int", "window_end sum", "sum: Int").unwrap();
     let window = |plan: &DownsamplePlan, fields: &[&str]| {
         let samples = db
-            .build_source_samples(plan, commits(fields, None))
+            .build_source_samples(plan, commits(fields, 2, None))
             .unwrap();
         let [result]: [_; 1] = db
             .aggregate_samples_into_windows(plan, samples, complete_through())
