@@ -75,6 +75,13 @@ SQL accepts up to 50 levels of `AND` and `OR` per expression. A flat chain of 51
 
 Going over either limit fails before execution with SQLSTATE `42601` and `SQL parse error: expression exceeds maximum nesting depth of 50`. The same error applies to statement `Describe`.
 
+# `defra.pg_compat.filter_chain`: Flat predicates do not acquire extra nesting
+
+- **Parents:** ["defra.pg_compat.predicate_depth"]
+- **Scenarios:** ["pg_compat::filter_chain::long_boolean_chains_keep_their_groups"]
+
+Within the SQL nesting limit, adjacent `AND` terms or adjacent `OR` terms share a single list when filtering rows. Changing operators still starts a separate group. A chain of 25 equalities joined by `OR` matches the corresponding `IN` list. The same row predicate applies to `SELECT`, `UPDATE` and `DELETE`.
+
 # `defra.pg_compat.having.compound_predicates`: HAVING respects Boolean precedence
 
 - **Parents:** ["defra"]
