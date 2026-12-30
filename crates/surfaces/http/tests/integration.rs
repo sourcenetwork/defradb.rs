@@ -20,6 +20,8 @@ mod go_route_paths;
 mod graphql_sse_recovery;
 #[path = "integration/identity_extractor_tests.rs"]
 mod identity_extractor_tests;
+#[path = "integration/json_media_space.rs"]
+mod json_media_space;
 #[path = "integration/node_identity_registry.rs"]
 mod node_identity_registry;
 #[path = "integration/pool_failures.rs"]

@@ -71,6 +71,30 @@ impl BodyLimits {
     }
 }
 
+// Axum's JSON extractor delegates to mime, which does not accept the optional
+// whitespace before the first parameter separator (RFC 9110 section 5.6.6).
+// Leave the entire parameter tail alone, including quoted semicolons.
+fn normalize_json_content_type(mut request: axum::extract::Request) -> axum::extract::Request {
+    let Some(header) = request
+        .headers_mut()
+        .get_mut(axum::http::header::CONTENT_TYPE)
+    else {
+        return request;
+    };
+    let Some((media, parameters)) = header.to_str().ok().and_then(|value| value.split_once(';'))
+    else {
+        return request;
+    };
+    let trimmed = media.trim_end_matches([' ', '\t']);
+    if trimmed.len() == media.len() || !trimmed.eq_ignore_ascii_case("application/json") {
+        return request;
+    }
+    let bytes = axum::body::Bytes::from(format!("{trimmed};{parameters}"));
+    *header = axum::http::HeaderValue::from_maybe_shared(bytes)
+        .expect("removing whitespace leaves a valid header value");
+    request
+}
+
 /// Apply a body cap to a single method handler, or leave it uncapped.
 fn capped(route: MethodRouter<AppState>, limit: Option<usize>) -> MethodRouter<AppState> {
     match limit {
@@ -345,6 +369,9 @@ pub(crate) fn create_router_with_state_and_body_limits(
         )
         .route("/node/options", get(handlers::utility::get_node_options))
         .route("/node/identity", get(handlers::utility::get_node_identity))
+        .layer(tower::util::MapRequestLayer::new(
+            normalize_json_content_type,
+        ))
         .with_state(state);
 
     crate::go_paths::API_PREFIXES
@@ -372,6 +399,22 @@ mod tests {
     use regolith::sync::Notify;
     use std::time::Duration;
     use tower::ServiceExt;
+
+    #[test]
+    fn json_separator_normalization_keeps_quoted_parameter_bytes() {
+        let request = Request::post("/api/v0/graphql")
+            .header(
+                "content-type",
+                "Application/JSON \t; note=\"one ; two\"; charset=utf-8",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let normalized = normalize_json_content_type(request);
+        assert_eq!(
+            normalized.headers()["content-type"],
+            r#"Application/JSON; note="one ; two"; charset=utf-8"#
+        );
+    }
 
     struct BlockingAddCollectionsP2P {
         started: Arc<Notify>,

@@ -35,6 +35,14 @@ With the HTTPS server feature enabled, the native HTTP client offers `X25519MLKE
 
 Every TLS connection the node opens offers `X25519MLKEM768` first in TLS 1.3: the shared `net` HTTP client (used by the CLI client, Vera JSON-RPC, OpenTelemetry export and native embedding requests), the direct socket dialer and PINC `wss://` carrier configuration, and the gRPC channel used by Orbis. The Vera light client's HTTP requests use reqwest with Rustls and AWS-LC; neither enables `prefer-post-quantum` itself, but `net` enables it on the one Rustls build the node links, so through Cargo feature unification they offer the hybrid group as well. Local TLS servers record the negotiated group for the HTTP client, the PINC `wss://` configuration, the shared provider and gRPC; the reqwest path negotiates the same group through its default Rustls provider. One upstream exception remains: the Vera light client's header WebSocket uses `tokio-tungstenite` without a TLS feature or connector, so a `wss://` header stream cannot make a TLS handshake and offers no group until `sourcenetwork/vera.rs#450` adds TLS or an injected stream.
 
+# `defra.http.json_media_space`: JSON media parameters may follow spaces or tabs
+
+- **Parents:** ["defra.http"]
+- **Scenarios:** ["json_media_space::json_parameters_accept_separator_whitespace", "json_media_space::other_media_and_broken_subtypes_do_not_execute"]
+- **Scope:** "Native tests in crates/surfaces/http/tests/integration/json_media_space.rs: Testo cannot choose raw Content-Type spelling or count calls at the HTTP extraction boundary."
+
+A JSON request may put spaces or horizontal tabs between its media subtype and the first `;`. The same request must reach the handler once, with the same response as without the space. The parameter text is unchanged. A space inside the subtype or a non-JSON media type still gives 415 before execution.
+
 # `defra.http.max_concurrent_requests`: The server serves no more than its set number of requests at once
 
 - **Parents:** ["defra.http"]

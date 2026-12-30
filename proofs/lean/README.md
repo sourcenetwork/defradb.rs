@@ -137,6 +137,11 @@ Relation aggregate predicates (`AggregatePredicate`):
 - `AggregatePredicate.error_stays_error`: `[propext]`
 - `AggregatePredicate.wrong_dispatch`: *(no axioms)*
 
+JSON parameter separators (`HttpJsonSpace`): Trimming separator padding preserves the subtype and every quoted parameter byte.
+See `crates/surfaces/http/src/router/routes.rs`.
+
+- `separators`, `keep_parameters`, `reject`: *(no axioms)*
+
 Provider ranking (`ProviderHealth.Ranking`):
 
 - `ProviderHealth.rank_perm`, `rank_keeps_healthy_source_first`, `stale_starts_over`, `forget_keeps_fresh`, `forget_drops_stale`: `[propext]`
