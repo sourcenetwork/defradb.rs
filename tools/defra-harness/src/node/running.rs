@@ -43,7 +43,7 @@ pub async fn start_node(
     }
     // Readiness is the ready line on stdout at INFO, so an override of either
     // hides it and the start waits out its deadline on a healthy node.
-    reject_log_overrides(&config)?;
+    reject_log_overrides(&config, node.kind())?;
     std::fs::create_dir_all(&config.rootdir)?;
     std::fs::create_dir_all(&config.log_dir)?;
 
@@ -83,27 +83,47 @@ pub async fn start_node(
     })
 }
 
-/// Whether a log flag's value stops the ready line reaching the tracker.
-type HidesReady = fn(&str) -> bool;
+/// Rust emits the readiness event from the HTTP server module. The longest
+/// matching target prefix wins, with the last directive breaking a tie.
+fn ready_target_level(overrides: &str) -> Option<&str> {
+    overrides
+        .split(';')
+        .filter_map(|directive| directive.split_once(','))
+        .filter(|(prefix, _)| !prefix.is_empty() && "defra_http::server".starts_with(prefix))
+        .max_by_key(|(prefix, _)| prefix.len())
+        .and_then(|(_, settings)| settings.rsplit(',').next()?.strip_prefix("level="))
+}
 
 /// Refuse log overrides that would hide the ready line the start waits for.
-fn reject_log_overrides(config: &NodeConfig) -> Result<()> {
-    const READY_HIDING: [(&str, HidesReady); 2] = [
-        ("log-output", |value| value != "stdout"),
-        ("log-level", |value| {
-            !matches!(value.to_ascii_lowercase().as_str(), "info" | "debug")
-        }),
-    ];
-    for (name, hides_ready) in READY_HIDING {
-        for (flag, value) in super::extra_arg_flags(&config.extra_args) {
-            let Some(value) = value.filter(|value| flag == name && hides_ready(value)) else {
-                continue;
+fn reject_log_overrides(config: &NodeConfig, kind: NodeKind) -> Result<()> {
+    let flags = super::extra_arg_flags(&config.extra_args);
+    let last = |name: &str| {
+        flags
+            .iter()
+            .rev()
+            .find(|(flag, _)| *flag == name)
+            .and_then(|(_, value)| *value)
+    };
+    if let Some(output) = last("log-output").filter(|output| *output != "stdout") {
+        crate::error::bail!(
+            "node {}: --log-output {output} in extra_args hides the ready line the harness waits for",
+            config.name
+        );
+    }
+    let target = match kind {
+        NodeKind::Rust => last("log-overrides").and_then(ready_target_level),
+        NodeKind::Go => None,
+    };
+    if let Some(level) = target.or_else(|| last("log-level")) {
+        if !level.eq_ignore_ascii_case("info") && !level.eq_ignore_ascii_case("debug") {
+            let flag = if target.is_some() {
+                "log-overrides"
+            } else {
+                "log-level"
             };
             crate::error::bail!(
-                "node {}: --{} {} in extra_args hides the ready line the harness waits for",
-                config.name,
-                name,
-                value
+                "node {}: --{flag} in extra_args hides the ready line the harness waits for (level {level})",
+                config.name
             );
         }
     }
@@ -328,6 +348,10 @@ mod tests {
             vec!["--log-output", "stderr"],
             vec!["--log-level=error"],
             vec!["--log-level", "fatal"],
+            vec!["--log-overrides=defra_http,level=error"],
+            vec!["--log-overrides", "defra_http::server,level=FATAL"],
+            vec!["--log-overrides=defra_http::server,level=error;defra_http,level=info"],
+            vec!["--log-overrides=defra_http,level=info;defra_http,level=error"],
         ] {
             let node = StubNode::new("exec sleep 30");
             let mut config = test_config("log-override");
@@ -338,8 +362,15 @@ mod tests {
             };
             assert!(error.to_string().contains("ready line"), "{error:?}");
         }
-        // The managed values are the ones the harness itself passes.
-        for extra in [vec!["--log-output=stdout"], vec!["--log-level=info"]] {
+        // A more specific or later directive can restore the HTTP event.
+        for extra in [
+            vec!["--log-output=stdout"],
+            vec!["--log-level=info"],
+            vec!["--log-overrides=db,level=error"],
+            vec!["--log-overrides=defra_http,level=error;defra_http::server,level=info"],
+            vec!["--log-overrides=defra_http,level=fatal;defra_http,level=debug"],
+            vec!["--log-level=error", "--log-overrides=defra_http,level=info"],
+        ] {
             let node = StubNode::new("echo 'Providing HTTP API at 127.0.0.1:0'; exec sleep 30");
             let mut config = test_config("log-override-allowed");
             config.extra_args = extra.iter().map(|arg| arg.to_string()).collect();
@@ -347,6 +378,15 @@ mod tests {
                 .await
                 .unwrap_or_else(|error| panic!("{extra:?} keeps the ready line: {error:?}"));
         }
+    }
+
+    #[test]
+    fn rust_target_overrides_do_not_apply_to_go_readiness() {
+        let mut config = test_config("go-logs");
+        config.extra_args = vec!["--log-overrides=defra_http,level=error".into()];
+        assert!(reject_log_overrides(&config, NodeKind::Go).is_ok());
+        config.extra_args.push("--log-level=error".into());
+        assert!(reject_log_overrides(&config, NodeKind::Go).is_err());
     }
 
     #[tokio::test]
