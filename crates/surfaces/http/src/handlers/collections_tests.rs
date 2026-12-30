@@ -222,6 +222,30 @@ async fn collection_doc_ids_rejects_limit_above_max() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.collection_version.delete_transaction")]
+async fn version_deletion_refuses_transaction_headers_before_dispatch() {
+    // Resolving the missing collection service would return 503, not 400.
+    for selector in ["17", "malformed"] {
+        let response = router_with_rest()
+            .oneshot(
+                Request::delete("/api/v0/collections/versions")
+                    .header("content-type", "application/json")
+                    .header("x-defradb-tx", selector)
+                    .body(Body::from(r#"["v1","v2"]"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["error"],
+            "collection version deletion does not run in a transaction"
+        );
+    }
+}
+
+#[nuclei::test]
 async fn delete_collections_by_query_returns_ok_for_single_name() {
     let router = router_with_collection_mgmt();
     let response = router

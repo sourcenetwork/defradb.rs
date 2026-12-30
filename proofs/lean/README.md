@@ -142,6 +142,11 @@ branch order. It does not model deduplication or group flushing. The TLA+
 model and the `branch_order_cannot_choose_the_first_row` scenario cover
 those cases.
 
+Collection version deletion (`VersionDeleteScope`): A rejected transaction cannot delete a version.
+See `crates/surfaces/http/src/handlers/collections.rs`.
+
+- `selected`, `standalone`, `discard`: *(no axioms)*
+
 Relation aggregate predicates (`AggregatePredicate`):
 
 - `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`
