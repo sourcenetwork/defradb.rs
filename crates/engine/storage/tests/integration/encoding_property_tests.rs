@@ -425,6 +425,98 @@ fn test_float64_zero_descending_no_negative_zero() {
 // ============================================================================
 
 #[test]
+#[mantra_macros::req_test("defra.storage.integer_marker")]
+fn test_uvarint_ascending_rejects_markers_below_zero() {
+    for marker in 0..0x88 {
+        let err = encoding::decode_uvarint_ascending(&[marker]).unwrap_err();
+        let length = i16::from(marker) - 0x88;
+        assert!(matches!(err, storage::Error::Other(_)));
+        assert!(
+            err.to_string()
+                .contains(&format!("invalid uvarint length: {length}")),
+            "marker {marker:#04x}: {err}"
+        );
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.storage.integer_marker")]
+fn test_varint_rejects_oversized_negative_markers() {
+    let mut buf = [0xff; 1 + 0x88];
+    for marker in 0..0x80 {
+        buf[0] = marker;
+        let length = 0x88 - usize::from(marker);
+        let input = &buf[..=length];
+        for decode in [
+            encoding::decode_varint_ascending,
+            encoding::decode_varint_descending,
+        ] {
+            let err = decode(input).unwrap_err();
+            assert!(matches!(err, storage::Error::Other(_)));
+            assert!(
+                err.to_string()
+                    .contains(&format!("invalid varint length: {length}")),
+                "marker {marker:#04x}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.storage.integer_marker")]
+fn test_integer_marker_boundaries_and_truncation() {
+    assert_eq!(
+        encoding::decode_varint_ascending(&[0x87, 0xff]).unwrap(),
+        (&[][..], -1)
+    );
+    assert_eq!(
+        encoding::decode_uvarint_ascending(&[0x88]).unwrap(),
+        (&[][..], 0)
+    );
+
+    let err = encoding::decode_varint_ascending(&[0x87]).unwrap_err();
+    assert!(err
+        .to_string()
+        .contains("insufficient bytes to decode varint"));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.storage.integer_marker")]
+fn test_integer_extrema_preserve_key_suffix() {
+    let suffix = &[0x87, 0xff][..];
+    for v in [i64::MIN, i64::MAX] {
+        let mut asc = encoding::encode_varint_ascending(vec![], v);
+        asc.extend_from_slice(suffix);
+        assert_eq!(
+            encoding::decode_varint_ascending(&asc).unwrap(),
+            (suffix, v)
+        );
+
+        let mut desc = encoding::encode_varint_descending(vec![], v);
+        desc.extend_from_slice(suffix);
+        assert_eq!(
+            encoding::decode_varint_descending(&desc).unwrap(),
+            (suffix, v)
+        );
+    }
+    for v in [u64::MIN, u64::MAX] {
+        let mut asc = encoding::encode_uvarint_ascending(vec![], v);
+        asc.extend_from_slice(suffix);
+        assert_eq!(
+            encoding::decode_uvarint_ascending(&asc).unwrap(),
+            (suffix, v)
+        );
+
+        let mut desc = encoding::encode_uvarint_descending(vec![], v);
+        desc.extend_from_slice(suffix);
+        assert_eq!(
+            encoding::decode_uvarint_descending(&desc).unwrap(),
+            (suffix, v)
+        );
+    }
+}
+
+#[test]
 fn test_varint_boundary_values() {
     let boundary_values = vec![
         i64::MIN,

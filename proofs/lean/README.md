@@ -46,6 +46,7 @@ The model proves:
 | `NodeSigningChoice.begin_and_execute_agree`, `owner_before_disagreed`, `default_owner_unchanged` | A transaction the node begins and every request the node runs in it, signed or not, agree on its owner: the node's principal, no one on an identity-only node. The old owner (the DID whenever the node had one) disagreed on an identity-only node; a default build owns its transactions as before. | `crates/entry-points/defra-node/src/lib.rs`, `crates/entry-points/defra-node/src/signed_query/mod.rs`, `crates/entry-points/defra-node/src/ops/request.rs` |
 | `RequestDrain.start_keeps_permit`, `finish_keeps_permit`, `dropped_waiter_keeps_permit`, `expired_task_loses_permit`, `task_guard_survives_cancellation`, `caller_guard_is_abandoned`, `begin_open_has_owner`, `abandoned_begin_is_closed` | A running worker keeps its admission, and an edge-admitted commit task owns its guard when the caller stops waiting. | `crates/entry-points/defra-node/src/signed_query/mod.rs`, `crates/entry-points/defra-node/src/transaction.rs` |
 | `lwwState_merge_comm`, `lwwState_merge_assoc`, `lwwState_merge_idem` | LWW is a join over the deterministic priority/value key. | `crates/building-blocks/crdt/src/field/lww.rs` |
+| `IntegerMarker.bounded` / `lower` / `unsigned` | Negative signed markers use one through eight payload bytes. Small unsigned values cannot wrap below the zero marker. | `crates/engine/storage/src/encoding/varint/decode.rs` |
 | `word64Add_comm`, `word64Add_assoc` | Int64 counter accumulation is order-independent under wrapping addition. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `word64Add_not_idempotent` | Raw counter merge is not idempotent. Duplicate suppression is not local to `CounterField::merge`. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `appliedSet_merge_*` | The durable merged-CID/applied set is the idempotent layer used for duplicate suppression. | `crates/database/db/src/merge/merge_handler/field_ops.rs` |
@@ -87,6 +88,11 @@ Local-link identity (`PincLocalLinkIdentity`) proves that valid messages round
 trip with their kind and payload unchanged, the tag determines the accepted
 kind, and a legacy-sized proof cannot be accepted as hybrid. Rust anchors:
 `crates/database/pinc/src/local_link/proof.rs` `Message::parse`, `Message::body`.
+
+Integer key markers (`IntegerMarker`):
+
+- `bounded`, `lower`: `[propext, Classical.choice, Quot.sound]`
+- `unsigned`: `[propext, Quot.sound]`
 
 Disconnect isolation (`PincRevocationIsolation`) proves that disconnect,
 bounded-gate eviction and explicit reconnect preserve operator revocations,

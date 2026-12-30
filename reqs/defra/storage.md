@@ -2,6 +2,14 @@
 
 Requirements that start in defradb.rs rather than in a Go integration test.
 
+# `defra.storage.integer_marker`: Storage integers start with a valid length marker
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["encoding_property_tests::test_uvarint_ascending_rejects_markers_below_zero", "encoding_property_tests::test_varint_rejects_oversized_negative_markers", "encoding_property_tests::test_integer_marker_boundaries_and_truncation", "encoding_property_tests::test_integer_extrema_preserve_key_suffix"]
+- **Scope:** "Native storage tests in crates/engine/storage/tests/integration/encoding_property_tests.rs: Testo cannot supply raw integer key prefixes or observe a decoder's unconsumed suffix."
+
+An ascending unsigned integer cannot start below `0x88`. Such a marker returns `invalid uvarint length: <length>`, where the length is the marker minus `0x88`. In either signed direction a marker below `0x80` would require more than eight bytes and returns `invalid varint length: <width>`, where the width is `0x88` minus the marker. A short payload for a valid marker is still a truncation error. Decoding a valid integer leaves the rest of the key untouched.
+
 # `defra.storage`: Store sizing
 
 - **Parents:** ["defra"]

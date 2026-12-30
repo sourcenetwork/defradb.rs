@@ -1,6 +1,6 @@
 use crate::corekv::{Error, Result};
 
-use super::super::{INT_SMALL, INT_ZERO};
+use super::super::{INT_MAX_WIDTH, INT_SMALL, INT_ZERO};
 
 /// Decode a signed varint from ascending encoding
 pub fn decode_varint_ascending(buf: &[u8]) -> Result<(&[u8], i64)> {
@@ -13,6 +13,9 @@ pub fn decode_varint_ascending(buf: &[u8]) -> Result<(&[u8], i64)> {
     let length = buf[0] as i16 - INT_ZERO as i16;
     if length < 0 {
         let length = (-length) as usize;
+        if length > usize::from(INT_MAX_WIDTH) {
+            return Err(Error::Other(format!("invalid varint length: {length}")));
+        }
         let rem = &buf[1..];
         if rem.len() < length {
             return Err(Error::Other(
@@ -52,6 +55,9 @@ pub fn decode_uvarint_ascending(buf: &[u8]) -> Result<(&[u8], u64)> {
     let length = buf[0] as i16 - INT_ZERO as i16;
     let rest = &buf[1..];
 
+    if length < 0 {
+        return Err(Error::Other(format!("invalid uvarint length: {length}")));
+    }
     if length <= INT_SMALL as i16 {
         return Ok((rest, length as u64));
     }
