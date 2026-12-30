@@ -12,6 +12,7 @@ mod commits {
         mod simple;
         mod update;
     }
+    mod cid_order;
     mod simple;
     mod with_cid;
     mod with_cid_immutable;

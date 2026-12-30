@@ -116,7 +116,7 @@ A malformed CID string (`"fhbnjfahfhfhanfhga"`, `"bafybeidfhbnjfahfhfhanfhga"`) 
 # `go.query.commits.order`: Ordering commits
 
 - **Parents:** ["go.query.commits"]
-- **Scenarios:** ["query.commits.with-doc-idand-order-and-multi-updates-cid-asc", "query.commits.with-doc-idand-order-cid-asc", "query.commits.with-doc-idand-order-cid-desc", "query.commits.with-doc-idand-order-height-asc", "query.commits.with-doc-idand-order-height-desc", "query_commit_cid_order::cid_order_compares_complete_rows_even_at_the_same_height"]
+- **Scenarios:** ["query.commits.with-doc-idand-order-and-multi-updates-cid-asc", "query.commits.with-doc-idand-order-cid-asc", "query.commits.with-doc-idand-order-cid-desc", "query.commits.with-doc-idand-order-height-asc", "query.commits.with-doc-idand-order-height-desc", "query::commits::cid_order::cid_order_compares_complete_rows_even_at_the_same_height"]
 - **Scope:** "the original Go CID examples exclude signed-docs and encrypted-docs; the companion captures the current history instead of fixing the IDs"
 
 `_commits(docID: X, order: {height: ASC|DESC})` sorts commits by height (after three updates: 1,1,1,2,2,3,3,4,4 ascending); `order: {cid: ASC|DESC}` compares the bytes of the CID strings returned by GraphQL, not the decoded block identifiers.
