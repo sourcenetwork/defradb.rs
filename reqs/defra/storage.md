@@ -35,6 +35,14 @@ Index behaviour beyond what Go's integration suite checks.
 
 Secondary index entries occupy a keyspace disjoint from document and schema-version keys. Querying and dropping an index or truncating its collection leaves other collections' documents and definitions intact, including for collection short IDs whose legacy index prefixes overlapped other key families.
 
+# `defra.index.ordered_kind`: Ordered index construction follows the declared kind
+
+- **Parents:** ["defra.index"]
+- **Scenarios:** ["db::index::ordered_kind::ordered_dispatch_keeps_the_effective_flag_and_runtime_metadata", "storage::index::tests::ordered_constructors_reject_only_the_incompatible_uniqueness"]
+- **Scope:** "Only native callers can supply an in-memory description whose ordered kind disagrees with its legacy flag."
+
+An explicit ordered kind decides whether an index is unique. Without a kind the legacy `unique` flag decides. Both direct construction and loading a collection choose the corresponding index and report that flag without losing the index ID, fields, sort direction or auto-generated marker. A fallible storage constructor for the opposite kind still returns an error.
+
 # `defra.index.unique_writer`: Unique-index errors name only the writer
 
 - **Parents:** ["defra.index"]

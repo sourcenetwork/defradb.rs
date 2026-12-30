@@ -13,6 +13,11 @@ Chained downsample windows (`SparseRollup`):
 - `coverage`: `[propext, Classical.choice, Quot.sound]`.
 - `waitForTail`, `gap`, `empty`: `[propext]`.
 
+Ordered index construction (`OrderedKind`):
+
+- `agrees`: `[propext]`.
+- `rejects`: no axioms.
+
 Subscription root routing (`SubscriptionRootOpen`):
 
 - `similarity_refused`, `underscore_is_collection`, `encrypted_refused`, `unknown_collection_refused`, `existing_underscore_opens`, `semantic_error_stays_streamed`, `inline_stays_streamed`, `unknown_underscore_message`, `ambiguous_operations_refused`: no axioms.

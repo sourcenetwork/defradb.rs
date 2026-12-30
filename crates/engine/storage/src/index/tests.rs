@@ -89,6 +89,27 @@ async fn get_entries(txn: &dyn crate::corekv::Reader, prefix: &[u8]) -> Vec<(Vec
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.ordered_kind")]
+fn ordered_constructors_reject_only_the_incompatible_uniqueness() {
+    use schema::{IndexKind, OrderedIndexDescription};
+
+    for unique in [true, false] {
+        let mut desc = test_index_description(!unique).as_auto_generated();
+        desc.kind = Some(IndexKind::Ordered(OrderedIndexDescription { unique }));
+        let simple = SimpleIndex::try_new(1, desc.clone());
+        let constrained = UniqueIndex::try_new(1, desc.clone());
+        desc.unique = unique;
+        if unique {
+            assert!(simple.is_err());
+            assert_eq!(constrained.unwrap().description(), &desc);
+        } else {
+            assert!(constrained.is_err());
+            assert_eq!(simple.unwrap().description(), &desc);
+        }
+    }
+}
+
+#[test]
 fn test_simple_index_save() {
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();

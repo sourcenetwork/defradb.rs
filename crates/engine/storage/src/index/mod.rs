@@ -72,6 +72,12 @@ pub use unique::UniqueIndex;
 
 use crate::corekv::Result;
 
+/// Honor an explicit ordered kind without normalizing away runtime metadata.
+fn resolve_ordered_uniqueness(desc: &mut schema::IndexDescription) {
+    if let Some(schema::IndexKind::Ordered(ordered)) = desc.kind {
+        desc.unique = ordered.unique;
+    }
+}
 /// Validate that a doc short ID is valid for use in index entries.
 ///
 /// Short IDs start at 1; 0 marks "unset" and never identifies a document.
