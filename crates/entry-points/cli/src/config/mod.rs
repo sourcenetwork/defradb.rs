@@ -242,6 +242,19 @@ impl Config {
                 source: ConfigYamlError::from(source),
             })?;
         let mut ignored_keys = go_layout::apply(&mut value);
+        // Without the feature, deserialization would silently drop this field.
+        #[cfg(not(feature = "postgres"))]
+        if value
+            .get("api")
+            .and_then(|api| api.get("pg_address"))
+            .and_then(yaml_value::YamlValue::as_str)
+            .is_some_and(|address| !address.is_empty())
+        {
+            ignored_keys.push(
+                "api.pg_address is ignored: rebuild with the postgres feature to serve PostgreSQL"
+                    .into(),
+            );
+        }
         let mut pending_net_errors = Vec::new();
         removed_keys::apply(&mut value, path, &mut ignored_keys, &mut pending_net_errors);
         let config: Self = value.into_typed().map_err(|source| Error::ParseConfig {

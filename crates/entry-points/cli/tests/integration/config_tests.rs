@@ -286,6 +286,50 @@ fn every_global_config_flag_has_an_enforcement_path() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.cli.config.pg_listener")]
+fn a_postgres_address_warns_only_when_this_build_cannot_serve_it() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_str().unwrap();
+    let cli = Cli::try_parse_from(["defradb", "--rootdir", dir, "version"]).unwrap();
+    let warning =
+        "api.pg_address is ignored: rebuild with the postgres feature to serve PostgreSQL";
+    for (yaml, addr) in [
+        ("api: {}", ""),
+        (r#"api: {pg_address: ""}"#, ""),
+        (r#"api: {pg_address: "127.0.0.1:55432"}"#, "127.0.0.1:55432"),
+    ] {
+        fs::write(root.path().join("config.yaml"), yaml).unwrap();
+        let config = Config::load(&cli).unwrap();
+        #[cfg(feature = "postgres")]
+        assert_eq!(config.api.pg_address, addr);
+        let expected = usize::from(!cfg!(feature = "postgres") && !addr.is_empty());
+        assert_eq!(
+            config
+                .ignored_keys
+                .iter()
+                .filter(|w| w.contains("api.pg_address"))
+                .count(),
+            expected,
+            "{yaml}"
+        );
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_defradb"))
+            .args(["--rootdir", dir, "version"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            printed.matches(warning).count(),
+            expected,
+            "{yaml}: {printed}"
+        );
+    }
+}
+#[test]
 fn test_config_defaults() {
     let config = Config::default();
     assert!(config.rootdir.as_os_str().is_empty());

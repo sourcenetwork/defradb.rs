@@ -19,6 +19,14 @@ A node started from a Go config with `net.p2pdisabled: false` runs P2P on pinc a
 
 A Rust key that is present in the same section wins over its Go spelling. Keys only Go has (`api.audience`, `log.caller`, `net.p2pblocksynctimeout`, and libp2p's `net.p2paddresses`, `net.pubsubenabled` and `net.relay`) are ignored, with one warning each when the value is not Go's default (`""`, `false`, `30`, `[/ip4/127.0.0.1/tcp/9171]`, `true`, `false`). `datastore.badger.valuelogfilesize` and viper's `""` rootdir key are dropped without a warning. `log.format: csv` still fails to load, with a parse error naming `csv`: defradb.rs has no CSV log format.
 
+# `defra.cli.config.pg_listener`: A configured PostgreSQL listener needs a build with PostgreSQL support
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["config_tests::a_postgres_address_warns_only_when_this_build_cannot_serve_it"]
+- **Scope:** "Native CLI test in crates/entry-points/cli/tests/integration/config_tests.rs: Testo cannot inspect both the feature-gated configuration and ignored-key warnings."
+
+Without the `postgres` feature, a nonempty `api.pg_address` in `config.yaml` emits one warning: `api.pg_address is ignored: rebuild with the postgres feature to serve PostgreSQL`. With the feature, the CLI keeps the address without that warning. A missing or empty address is quiet in either build.
+
 # `defra.cli.config.unknown_net_key`: An unknown `net` key fails the load
 
 - **Parents:** ["defra.cli.config.go_layout"]
