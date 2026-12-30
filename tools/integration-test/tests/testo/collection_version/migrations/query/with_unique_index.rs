@@ -231,6 +231,23 @@ fn migration_keeping_unique_values_distinct_keeps_the_index() {
             }
             .into(),
             query_age(25, json!([{ "age": 25, "name": "Andy" }])),
+            // An indexed lookup alone would miss a partially stored duplicate.
+            Request {
+                request: "query { Users { name age } }".into(),
+                expected_data: json!({ "Users": m::unordered(json!([
+                    { "age": 25, "name": "Andy" },
+                    { "age": 35, "name": "John" },
+                ])) }),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "age": 20, "name": "Sam" })),
+                ..Default::default()
+            }
+            .into(),
+            query_age(20, json!([{ "age": 20, "name": "Sam" }])),
             AddDoc {
                 collection: "Users".into(),
                 doc_map: Some(json!({ "age": 26, "name": "Jane" })),
