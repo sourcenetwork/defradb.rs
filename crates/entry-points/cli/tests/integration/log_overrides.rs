@@ -42,15 +42,16 @@ fn target_overrides_filter_emitted_events() {
         assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stderr).unwrap()
     };
-    let basic = run("", "", None);
-    assert!(
-        basic.contains("db-info") && basic.contains("other-info"),
-        "{basic}"
-    );
-    assert!(!basic.contains("-debug"), "{basic}");
+    for basic in [run("", "", None), run(";;", "", Some("info"))] {
+        assert!(
+            basic.contains("db-info") && basic.contains("other-info"),
+            "{basic}"
+        );
+        assert!(!basic.contains("-debug"), "{basic}");
+    }
     for log in [
-        run("db,level=debug", "", None),
-        run("", "db,level=debug", None),
+        run("db,level=debug;", "", None),
+        run("", ";db,level=error;;db,level=debug;", None),
         run(
             "db,level=error;db,level=debug",
             "db,level=info",
@@ -85,6 +86,7 @@ fn invalid_directives_stop_the_command() {
     let root = tempfile::tempdir().unwrap();
     for bad in [
         "db",
+        " ",
         ",level=debug",
         "db,format=json",
         "db,level=bad",
@@ -94,7 +96,7 @@ fn invalid_directives_stop_the_command() {
             .env_clear()
             .env("DEFRA_ROOTDIR", root.path())
             .arg("version")
-            .arg(format!("--log-overrides=other,level=info;{bad}"))
+            .arg(format!("--log-overrides=other,level=info;;{bad};"))
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");

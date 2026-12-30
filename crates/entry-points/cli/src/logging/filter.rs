@@ -34,10 +34,10 @@ pub(super) fn apply_overrides(
     mut targets: Targets,
     spec: &str,
 ) -> Result<Targets, FilterParseError> {
-    if spec.is_empty() {
-        return Ok(targets);
-    }
     for directive in spec.split(';') {
+        if directive.is_empty() {
+            continue;
+        }
         let invalid = || FilterParseError::InvalidOverride {
             directive: directive.to_owned(),
         };
