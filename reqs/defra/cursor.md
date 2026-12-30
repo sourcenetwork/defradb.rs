@@ -11,10 +11,11 @@ A `_cursor { <Collection>(first|after|last|before, order, filter) { … } _pageI
 
 A token is the JSON object `{"d":"<docID>","k":{<order field>: <value>, …}}`, encoded with base64url without padding, so it never contains `+`, `/` or `=`. It has no other member: the always-empty `"o"` older builds wrote is gone, and `k` is omitted when there are no key values. With User `{name: String, age: Int @index}` holding Alice 25, Bob 30 and Carol 35, `User(first: 2, order: {age: ASC})` returns `startCursor` `{"d":"<Alice's docID>","k":{"age":25}}` and `endCursor` `{"d":"<Bob's docID>","k":{"age":30}}`, encoded. A token an older build issued, `{"d":…,"k":{"age":25},"o":""}`, is still accepted: `first: 2, after` it returns Bob and Carol, the same page as the token without `o`.
 
-In ascending age order, the last two rows before 40 are [20, 30]. The
-start token names 20 and the end token names 30, even when the scan reads
-in reverse or the cursor walks all matching rows. Both flags are true:
-before the start lies 10, and after the end come 40 and 50.
+For ages [10, 20, 30, 40, 50] in ascending order, the last two before
+40 are [20, 30], and the last two before 50 are [30, 40]. Each page's
+tokens name its first and last returned rows, whether the scan reads
+in reverse or the cursor walks forward to the boundary. Both flags are
+true because each page has a row on either side.
 
 # `defra.cursor.in_filter_order`: An unsorted `_in` filter keeps the requested order
 
@@ -33,7 +34,8 @@ Under an `order`, the order of the values in an `_in` filter never decides the o
 For ages inserted as 20, 50, 10, 40, 30, descending pages of two give
 [50, 40], [30, 20], [10]. Asking for the last two before the start of the
 middle page returns [50, 40] again, whether the age index is ascending or
-descending.
+descending. The last two before its end (20) are [40, 30], with tokens
+for 40 and 30 and both `hasPrev` and `hasNext` true.
 
 # `defra.cursor.page_info`: `_pageInfo` returns what was selected, under its own names
 
