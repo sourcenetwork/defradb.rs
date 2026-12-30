@@ -165,6 +165,8 @@ testo query::simple::with_similarity::query_simple_with_two_similarity_and_filte
 testo query::simple::with_similarity_or_alias::similarity_alias_under_or_keeps_rows_the_alias_matches
 # Without an index, Go's badger validates the filter scan and aborts the second explicit commit of an equal value with "transaction conflict. Please retry"; Rust's scan is a query read that decides nothing (AGENTS.md § Reads and writes), so both commit.
 testo txn::unique_isolation::without_an_index_both_commit
+# Rust's next root sees the delete and updates no rows. Go rejects the request and rolls back the deletion.
+testo mutation::mix::delete_update::a_delete_leaves_no_row_for_the_next_update
 # Go writes a field with no heads in plaintext (store.go:91); Rust gives it a document key when every field of the document is encrypted.
 testo encryption::new_field::doc_encryption_new_field_on_encrypted_doc_is_encrypted
 testo encryption::new_field::doc_encryption_new_field_when_every_written_field_was_listed_is_encrypted

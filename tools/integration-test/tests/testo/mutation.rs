@@ -73,6 +73,7 @@ mod delete {
     mod with_null_input;
 }
 mod mix {
+    mod delete_update;
     mod with_multiple_operations;
     mod with_txn;
 }

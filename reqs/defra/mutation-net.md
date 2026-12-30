@@ -196,6 +196,19 @@ A write to a discarded transaction fails with `transaction not found` and nothin
 
 Several aliased `add_User` fields in one mutation execute serially in the order they appear, so an unordered `User` query returns them in that insertion order; a fragment spread executes where it is spread, not where the fragment is defined.
 
+# `defra.mutation.delete_update_order`: An update after a delete sees no live row
+
+- **Parents:** ["go.mutation"]
+- **Scenarios:** ["mutation::mix::delete_update::a_delete_leaves_no_row_for_the_next_update", "mutation::mix::delete_update::an_update_before_the_delete_is_in_the_history", "mutation::mix::delete_update::a_later_request_cannot_update_a_deleted_row"]
+
+Deleting Ada by ID and updating the same ID to Bea in the next root of one
+mutation returns the deleted ID and an empty update list. Ada stays deleted
+with just the create and delete commits. Go v1.2.0 instead reports `document
+not found or not authorized to access` and rolls back both roots. In the
+reverse order both roots return the ID, and the deleted row is Bea with
+three commits. A separate update after deletion returns no rows and adds no
+commit.
+
 # `go.mutation.request_validation`: Malformed mutation requests
 
 - **Parents:** ["go.mutation"]
