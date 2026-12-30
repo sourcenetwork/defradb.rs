@@ -18,7 +18,9 @@
 //! neither served nor built here, once it is held already, or once no peer
 //! serves it. While the peer that pushed it directly, or a connected one,
 //! cannot be reached, it is kept and asked for again after a backoff, across
-//! restarts (`defra.view.sync.admission.staged_reclaim`); a sender that only
+//! restarts (`defra.view.sync.admission.staged_reclaim`), or at once when a
+//! peer connects or the version is pushed again
+//! (`proofs/tla/ViewFetchWake.tla`); a sender that only
 //! broadcast it is not waited for (`proofs/tla/ViewStagedOwner.tla`). A drop
 //! deletes a page of items per transaction and is finished after a restart;
 //! one decided before the version was pushed again does nothing
@@ -50,6 +52,7 @@ use views::sync::{
 use workers::Target;
 
 use super::group::fetch_page;
+use super::wait::FetchWait;
 use crate::view_pull::{admission_target, view_pull_protocol, ViewPullExchange};
 use crate::{P2PError, P2PResult};
 
@@ -87,8 +90,15 @@ pub struct PushIntake {
     signer: MessageSigner,
     edge: edge::Edge,
     switches: Arc<dyn ViewSwitchDriver>,
-    fetches: HopscotchMap<Cid, String, RandomState>,
+    fetches: HopscotchMap<Cid, Fetch, RandomState>,
     active: Semaphore,
+}
+
+/// A fetch that runs, by the header it fetches.
+#[derive(Clone)]
+struct Fetch {
+    collection: String,
+    wait: Arc<FetchWait>,
 }
 
 /// The headers fetched so far to compare one version.
@@ -160,6 +170,14 @@ impl PushIntake {
         }
     }
 
+    /// Ends the wait of every fetch, as a peer connected that may serve what
+    /// it needs.
+    pub fn peer_connected(&self) {
+        for (_, fetch) in self.fetches.iter() {
+            fetch.wait.end();
+        }
+    }
+
     /// Takes `version`, which `peer` sent, `direct` in a push it is answered
     /// about and otherwise in a broadcast, for the view `collection`
     /// (short ID `view`) and the gate took. `building` says its definition
@@ -176,6 +194,10 @@ impl PushIntake {
         building: bool,
         direct: bool,
     ) -> P2PResult<bool> {
+        let header_cid = match &version {
+            PushedVersion::Whole(version) => version.header_cid,
+            PushedVersion::HeaderOnly { header_cid, .. } => *header_cid,
+        };
         let taken = match version {
             PushedVersion::Whole(version) => {
                 self.take_whole(peer, collection, view, version, direct)
@@ -186,6 +208,11 @@ impl PushIntake {
                     .await?
             }
         };
+        if taken != TakenVersion::Staged {
+            if let Some(fetch) = self.fetches.get(&header_cid) {
+                fetch.wait.end();
+            }
+        }
         if building {
             self.switches.switch_started(view);
         }
@@ -253,26 +280,29 @@ impl PushIntake {
         Ok(taken)
     }
 
-    /// Starts the fetch of the staged version `header`, unless one runs.
+    /// Starts the fetch of the staged version `header`, or ends the wait of
+    /// the one that runs.
     fn spawn_fetch(self: &Arc<Self>, view: u32, header: Cid, collection: String) {
-        if self
-            .fetches
-            .insert_if_absent(header, collection.clone())
-            .is_some()
-        {
+        let fetch = Fetch {
+            collection,
+            wait: Arc::default(),
+        };
+        if let Some(running) = self.fetches.insert_if_absent(header, fetch.clone()) {
+            running.wait.end();
             return;
         }
+        let collection = fetch.collection.clone();
         self.publish_staged(&collection);
         let intake = Arc::clone(self);
         self.edge
             .spawn_service(async move {
                 loop {
-                    intake.fetch(view, header).await;
+                    intake.fetch(view, header, &fetch.wait).await;
                     intake.fetches.remove(&header);
                     if !intake.is_staged(view, header).await
                         || intake
                             .fetches
-                            .insert_if_absent(header, collection.clone())
+                            .insert_if_absent(header, fetch.clone())
                             .is_some()
                     {
                         break;
@@ -302,13 +332,13 @@ impl PushIntake {
         let count = self
             .fetches
             .iter()
-            .filter(|(_, staged)| staged == collection)
+            .filter(|(_, fetch)| fetch.collection == collection)
             .count();
         telemetry::set_view_staged(collection, count as u64);
     }
 
     /// Fetches the staged version `header` until it is admitted or dropped.
-    async fn fetch(self: &Arc<Self>, view: u32, header: Cid) {
+    async fn fetch(self: &Arc<Self>, view: u32, header: Cid, wait: &FetchWait) {
         let mut backoffs = 0u32;
         while self.db.strong_count() > 0 {
             let step = {
@@ -319,11 +349,11 @@ impl PushIntake {
                 Ok(Some(Round::Progress)) => backoffs = 0,
                 Ok(None) => return,
                 Ok(Some(Round::Unserved | Round::Unreachable | Round::Refused)) => {
-                    self.backoff(&mut backoffs).await
+                    self.backoff(&mut backoffs, wait).await
                 }
                 Err(error) => {
                     tracing::debug!(%header, %error, "a staged view version's fetch failed");
-                    self.backoff(&mut backoffs).await;
+                    self.backoff(&mut backoffs, wait).await;
                 }
             }
         }
@@ -702,13 +732,15 @@ impl PushIntake {
 
     /// Waits a jittered backoff, doubling from [`FIRST_BACKOFF`] up to
     /// [`MAX_BACKOFF`].
-    async fn backoff(&self, backoffs: &mut u32) {
+    async fn backoff(&self, backoffs: &mut u32, wait: &FetchWait) {
         let doubled = FIRST_BACKOFF.saturating_mul(1 << (*backoffs).min(16));
         let base = doubled.min(MAX_BACKOFF);
         *backoffs = backoffs.saturating_add(1);
         let jitter = RandomState::new().hash_one(*backoffs) % 1000;
         let delay = (base / 2 + base.mul_f64(jitter as f64 / 2000.0)).min(MAX_BACKOFF);
-        self.edge.sleep(delay).await;
+        if wait.wait(self.edge.sleep(delay)).await {
+            *backoffs = 0;
+        }
     }
 
     /// Runs `make`'s database call on a worker.

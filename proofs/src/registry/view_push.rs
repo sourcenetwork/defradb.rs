@@ -42,6 +42,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/database/db/tests/view/staged_drop.rs a_broadcast_does_not_undo_a_direct_push",
     },
     Property {
+        family: "View push",
+        name: "PROP_FetchedSoon: a peer that connects, or pushes a staged version again, ends the wait before its next fetch round, also when it does so while a round runs",
+        axis: Tla,
+        anchor: "crates/surfaces/p2p-adapter/src/view_push/wait.rs FetchWait; crates/surfaces/p2p-adapter/src/view_push/intake.rs PushIntake::fetch, PushIntake::spawn_fetch, PushIntake::peer_connected; crates/database/pinc/src/endpoint.rs",
+        model_ref: "MC_ViewFetchWake_{Green,Red_ToldLost,Red_ConnectSilent,Red_PushSilent,Red_ReportedFirst}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/surfaces/p2p-adapter/src/view_push/wait.rs a_wait_ends_when_told",
+    },
+    Property {
         // Refusals are final, transient failures keep the per-group marker,
         // and a replay sends every head of both generations.
         family: "View push",
