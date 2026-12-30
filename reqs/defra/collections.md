@@ -162,7 +162,7 @@ Copying or moving a field onto another position fails with `moving fields is not
 # `go.collection_version.patch.copy_field`: Copying a field as a new field
 
 - **Parents:** ["go.collection_version.patch"]
-- **Scenarios:** ["collection_version.updates.copy.field.collection-version-updates-copy-field-and-replace-name-and-invalid-kind-substitution", "collection_version.updates.copy.field.collection-version-updates-copy-field-introspection-with-remove-id-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-replace-name-and-kind-substitution"]
+- **Scenarios:** ["collection_version.updates.copy.field.collection-version-updates-copy-field-and-replace-name-and-invalid-kind-substitution", "collection_version.updates.copy.field.collection-version-updates-copy-field-introspection-with-remove-id-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-replace-name-and-kind-substitution", "collection_version::updates::copy::field::existing::copying_a_field_does_not_copy_existing_values", "db::definition::copied_field::a_copy_with_the_original_id_gets_independent_storage"]
 
 Copying a field to the end of the field list and renaming it (optionally replacing its kind by name) adds a new queryable field with no values for existing documents; an invalid substituted kind fails with `no type found for given name. Field: Age, Kind: NotAValidKind`.
 
@@ -605,6 +605,17 @@ A failed initial refresh checkpoint or registration-plan cancellation must also 
 If both the outcome read and its reconciliation transaction fail, the durable batch remains owed. Once storage recovers, node maintenance can settle the action, including after restart, without taking an active request's lease or letting a new execution reuse the unsettled action keys. When the interrupted request's error was not recorded, an unlanded action retains `view execution was interrupted before its outcome could be recorded`. ACP cleanup is separate from that status: the batch records ownership information before attempting materialization. A provider call whose receipt was lost remains unresolved unless evidence identifies this attempt's registration. Provider cleanup still requires authority for the exact command; neither a matching owner DID nor an unsupported unregister operation proves cleanup.
 
 When an indeterminate commit landed without dispatching its commit callbacks, both operations restore the collection cache from durable state before publishing COMPLETED for every recovered action, including when the first outcome read fails. A missing durable action record must not silently suppress completion events. A failed cache reload does not announce completion or undo the landed operation.
+
+# `defra.view.refresh.by_id`: Refresh one materialized view by ID
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::simple::refresh_selectors::refresh_by_collection_and_version_id_updates_only_the_patched_view"]
+
+After a patch, a materialized view's collection ID and active version ID are
+different. Refreshing by `collection_id` alone or by `version_id` alone with
+the corresponding ID updates only that view to the source rows at refresh
+time. Another view of the same source keeps its previous rows, and neither
+view reflects later source writes until refreshed.
 
 # `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
 
