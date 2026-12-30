@@ -8,5 +8,6 @@ mod positions;
 mod pull;
 mod push_gate;
 mod single_blocks;
+mod staged_drop;
 mod switch_ends;
 mod view_tree;

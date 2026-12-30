@@ -9,23 +9,26 @@
 //! is a head already, or an ancestor of one, changes nothing there, so an
 //! old version never brings back superseded output
 //! (`defra.view.sync.admission.existence`). Its header is stored either way,
-//! and a staging marker it had is deleted with its items
-//! (`ViewPush`'s `Arrive` and `Admit`), so a version admitted or held
-//! already leaves `Staged`.
+//! and it leaves `Staged`: a staging marker it had goes with its item keys
+//! (`ViewPush`'s `Arrive` and `Admit`, `ViewStagedDrop`'s `AfterAdmission`).
+//!
+//! A pulled or pushed version brings its items' bytes. A staged one has them
+//! in the blockstore already, so its admission writes none of them.
 
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::view_block::{GroupHeader, GroupingId};
 use storage::corekv::{IterOptions, Key};
-use storage::keys::view::{ViewGroupHeadKey, ViewPositionKey};
+use storage::keys::view::{ViewGenerationKey, ViewGroupHeadKey, ViewPositionKey};
 use storage::merge::head_set::{Set, Write};
 use storage::namespace::Namespace;
 
 use super::ancestry::{Found, Headers};
 use super::received::ReceivedVersion;
-use super::staging::unstage;
+use super::staging::{still_staged, unstage, Staged};
 use super::target::live_generations;
 use crate::error::{Error, Result};
+use crate::generation::GenerationRecord;
 use crate::single::{choose_head, serve_winner, Head, Served};
 use crate::tree::TreeEdits;
 
@@ -53,6 +56,99 @@ pub async fn admit_versions(
     view: u32,
     definition: &str,
     versions: &[ReceivedVersion],
+    ancestors: &[(Cid, Vec<u8>)],
+) -> Result<Vec<Admitted>> {
+    let candidates: Vec<Candidate<'_>> = versions
+        .iter()
+        .map(|version| Candidate {
+            header_cid: version.header_cid,
+            header: &version.header,
+            header_bytes: &version.header_bytes,
+            grouping_id: version.grouping_id,
+            items: Items::Sent(&version.items),
+        })
+        .collect();
+    admit_candidates(
+        headstore,
+        datastore,
+        view,
+        definition,
+        &candidates,
+        ancestors,
+    )
+    .await
+}
+
+/// Admits `staged`, a staged version seen whole, from the item blocks stored
+/// for it, in the caller's transaction, with `ancestors` the headers fetched
+/// to compare it. Its marker is read again with a validated get: `None`, and
+/// nothing admitted, when it is no longer the one `staged` was read under,
+/// since its blocks may be gone (`ViewStagedDrop`'s `AdmitStaged`) or it is
+/// not whole.
+pub async fn admit_staged(
+    headstore: &NamespaceView,
+    datastore: &NamespaceView,
+    staged: &Staged,
+    ancestors: &[(Cid, Vec<u8>)],
+) -> Result<Option<Admitted>> {
+    if !staged.is_whole() || !still_staged(datastore, staged).await? {
+        return Ok(None);
+    }
+    let candidate = Candidate {
+        header_cid: staged.header_cid,
+        header: &staged.header,
+        header_bytes: &staged.marker.header,
+        grouping_id: staged
+            .header
+            .grouping_id()
+            .map_err(|error| Error::CorruptGroupHead(format!("{}: {error}", staged.header_cid)))?,
+        items: Items::Stored(staged),
+    };
+    let outcomes = admit_candidates(
+        headstore,
+        datastore,
+        staged.view,
+        &staged.header.view.to_string(),
+        &[candidate],
+        ancestors,
+    )
+    .await?;
+    Ok(outcomes.first().copied())
+}
+
+/// A version being admitted.
+struct Candidate<'version> {
+    header_cid: Cid,
+    header: &'version GroupHeader,
+    header_bytes: &'version [u8],
+    grouping_id: GroupingId,
+    items: Items<'version>,
+}
+
+/// Where a version's items are.
+enum Items<'version> {
+    /// They came with it, by output index: each CID and its bytes.
+    Sent(&'version [(Cid, Vec<u8>)]),
+    /// Their blocks are stored.
+    Stored(&'version Staged),
+}
+
+impl Items<'_> {
+    /// Their CIDs, by output index.
+    fn cids(&self) -> Vec<Cid> {
+        match self {
+            Items::Sent(items) => items.iter().map(|(cid, _)| *cid).collect(),
+            Items::Stored(staged) => staged.items.values().copied().collect(),
+        }
+    }
+}
+
+async fn admit_candidates(
+    headstore: &NamespaceView,
+    datastore: &NamespaceView,
+    view: u32,
+    definition: &str,
+    versions: &[Candidate<'_>],
     ancestors: &[(Cid, Vec<u8>)],
 ) -> Result<Vec<Admitted>> {
     let generations = live_generations(headstore, view, definition, true).await?;
@@ -84,14 +180,14 @@ pub async fn admit_versions(
             admitted |= Box::pin(group.admit(version, &mut headers, tree)).await?;
         }
         blockstore
-            .set(&version.header_cid.to_bytes(), &version.header_bytes)
+            .set(&version.header_cid.to_bytes(), version.header_bytes)
             .await?;
-        if admitted {
-            for (cid, bytes) in &version.items {
+        if let (true, Items::Sent(items)) = (admitted, &version.items) {
+            for (cid, bytes) in *items {
                 blockstore.set(&cid.to_bytes(), bytes).await?;
             }
         }
-        unstage(datastore, view, version).await?;
+        unstage(datastore, view, version.header_cid, version.header.count).await?;
         outcomes.push(if admitted {
             Admitted::New
         } else {
@@ -167,6 +263,51 @@ pub async fn held_everywhere(
     Ok(Some(true))
 }
 
+/// Whether the version `header_cid`, whose header is `header`, is a head of
+/// its group in any output of its definition this node serves or builds,
+/// whoever fills it, from reads that decide nothing: its item blocks are then
+/// that output's. One that becomes a head later puts its blocks, which the
+/// transaction deleting them conflicts with (`ViewStagedDrop`'s `PageRead`
+/// and `Refused`).
+pub(super) async fn is_head_anywhere(
+    headstore: &NamespaceView,
+    datastore: &NamespaceView,
+    view: u32,
+    header_cid: Cid,
+    header: &GroupHeader,
+) -> Result<bool> {
+    let grouping_id = header
+        .grouping_id()
+        .map_err(|error| Error::CorruptGroupHead(format!("{header_cid}: {error}")))?;
+    let definition = header.view.to_string();
+    let record = match headstore
+        .get_parts(&ViewGenerationKey::new(view).bytes(), &[])
+        .await?
+    {
+        Some(bytes) => GenerationRecord::decode(&bytes)?,
+        None => return Ok(false),
+    };
+    for generation in [record.serving, record.building]
+        .into_iter()
+        .flatten()
+        .filter(|generation| generation.version_id == definition)
+    {
+        let group = Group {
+            headstore,
+            datastore,
+            view,
+            generation: generation.id,
+            grouping_id,
+        };
+        let key = ViewGroupHeadKey::new(view, generation.id, grouping_id);
+        let heads = group.heads(&key, false).await?;
+        if heads.iter().any(|head| head.cid == header_cid) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// One group of one generation.
 struct Group<'stores> {
     headstore: &'stores NamespaceView,
@@ -181,7 +322,7 @@ impl Group<'_> {
     /// whether it did.
     async fn admit(
         &self,
-        version: &ReceivedVersion,
+        version: &Candidate<'_>,
         headers: &mut Headers<'_>,
         tree: &mut TreeEdits,
     ) -> Result<bool> {
@@ -221,7 +362,7 @@ impl Group<'_> {
         };
         let served = Served {
             head: cid,
-            items: version.items.iter().map(|(item, _)| *item).collect(),
+            items: version.items.cids(),
         };
         serve_winner(
             self.headstore,
