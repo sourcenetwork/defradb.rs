@@ -57,6 +57,8 @@
             // Node::subscribe holds; no testo client can hold a subscription
             // across Node::shutdown.
             { path: "crates/entry-points/defra-node/src/", source: "content", pattern: "*/shutdown_bus_tests.rs" },
+            // Only a native reader and span processor can force SDK shutdown errors.
+            { path: "crates/building-blocks/telemetry/src/handle/", source: "content", pattern: "*/tests.rs" },
             // External ACP view cleanup tests exercise provider races that no
             // testo client can order across the provider and transaction.
             { path: "crates/database/db/tests/access/", source: "content", pattern: "*.rs" },

@@ -47,6 +47,10 @@ impl TelemetryHandle {
     /// Prefer this over relying on `Drop` — see the module docs for the
     /// blocking-thread + panic-safety reasons.
     ///
+    /// Each provider error is reported on stderr after both attempts. A provider
+    /// already stopped is identified separately. Success is not an acknowledgment
+    /// that every export arrived.
+    ///
     /// Unlike the `Drop` path this does NOT swallow panics: a panic in the
     /// SDK's shutdown (e.g. a poisoned batch-thread join) propagates to the
     /// caller, who chose this explicit path and can react.
@@ -55,21 +59,48 @@ impl TelemetryHandle {
     #[cfg_attr(not(feature = "otlp"), allow(unused_mut, unused_variables))]
     pub fn shutdown(mut self) {
         #[cfg(feature = "otlp")]
-        self.shutdown_providers();
+        self.shutdown_providers(&mut std::io::stderr());
     }
 
     #[cfg(feature = "otlp")]
-    fn shutdown_providers(&mut self) {
+    fn shutdown_providers(&mut self, output: &mut dyn std::io::Write) {
         if let Some(installation) = self.metric_installation.take() {
             crate::metrics::uninstall(installation);
         }
-        if let Some(provider) = self.meter_provider.take() {
-            let _ = provider.shutdown();
-        }
-        if let Some(provider) = self.tracer_provider.take() {
-            let _ = provider.shutdown();
-        }
+        let meter = self
+            .meter_provider
+            .take()
+            .map(|provider| provider.shutdown());
+        let tracer = self
+            .tracer_provider
+            .take()
+            .map(|provider| provider.shutdown());
+        report_shutdown(output, "meter", meter);
+        report_shutdown(output, "tracer", tracer);
     }
+}
+
+#[cfg(feature = "otlp")]
+fn report_shutdown(
+    output: &mut dyn std::io::Write,
+    provider: &str,
+    result: Option<opentelemetry_sdk::error::OTelSdkResult>,
+) {
+    use opentelemetry_sdk::error::OTelSdkError;
+
+    let Some(Err(error)) = result else { return };
+    // Do not send a teardown diagnostic through the exporter being stopped.
+    // A closed stderr must not panic, especially during unwinding.
+    let _ = match error {
+        OTelSdkError::AlreadyShutdown => writeln!(
+            output,
+            "warning: OpenTelemetry {provider} was already shut down"
+        ),
+        error => writeln!(
+            output,
+            "warning: OpenTelemetry {provider} shutdown failed: {error}"
+        ),
+    };
 }
 
 /// Safety net: even if a caller forgets [`TelemetryHandle::shutdown`] or
@@ -90,7 +121,7 @@ impl Drop for TelemetryHandle {
             // the panic is swallowed — but we surface it so a dead batch
             // thread isn't completely silent.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.shutdown_providers();
+                self.shutdown_providers(&mut std::io::stderr());
             }));
             if let Err(panic) = result {
                 let msg = panic_message(&panic);
@@ -105,3 +136,6 @@ impl Default for TelemetryHandle {
         Self::noop()
     }
 }
+
+#[cfg(all(test, feature = "otlp"))]
+mod tests;

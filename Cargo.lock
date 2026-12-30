@@ -10032,6 +10032,7 @@ dependencies = [
  "async-trait",
  "edge",
  "kovan",
+ "mantra-macros",
  "net",
  "opentelemetry 0.33.1",
  "opentelemetry-http 0.33.1",
