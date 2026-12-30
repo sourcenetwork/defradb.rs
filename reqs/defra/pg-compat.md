@@ -142,6 +142,14 @@ A `NULL` bound, including `LIMIT +$1` or `OFFSET +$1` bound to `NULL`, means no 
 
 In a primary-key probe, binding the text `123` to `$1::regclass` describes and executes the same query as `'123'::regclass`. A numeric-looking name still identifies a relation, not an integer. Each binding looks up its own name: a missing relation returns no keys, while binding `NaN` for a table named `"NaN"` returns its primary-key columns.
 
+# `defra.pg_compat.write_lookup`: Failed schema reads stop typed translation
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["wire::failed_write_schema_lookup_cannot_dispatch_an_untyped_mutation"]
+- **Scope:** "`crates/database/pg-compat/tests/wire.rs` connects a fallible provider and a recording executor to the PostgreSQL listener. The Testo node cannot inject a provider error or inspect undispatched mutations."
+
+A write or a predicate that needs field types must stop before execution when the provider cannot supply them. A failed lookup returns `XX000` with the provider diagnostic, and an absent relation returns `42P01` with `relation "<name>" does not exist`. A successful lookup preserves string conversion, including a numeric literal for a text field. Table-free `SELECT 1` does not need a schema.
+
 # `defra.pg_compat.parameters`: Parameter values follow their destination columns
 
 - **Parents:** ["defra"]

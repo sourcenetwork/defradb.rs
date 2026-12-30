@@ -237,6 +237,11 @@ Convergence:
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
+Schema lookup before SQL dispatch (`PgWriteLookup`): Preserve provider failures and missing relations before translating schema-dependent values.
+See `crates/database/pg-compat/src/handler/execute.rs`.
+
+- `ready`, `diagnostics`: `[propext]`
+
 Generic `CrdtField` core:
 
 - `CrdtField.swap`: *(no axioms)*

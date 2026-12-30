@@ -895,9 +895,8 @@ fn an_idle_connection_closes_at_once_when_the_edge_starts_closing() {
 
 /// The real server's query executor holds a request until the test releases
 /// it. An explicit transaction it begins is `txn`; `abandoned` says it was
-/// dropped without a COMMIT or ROLLBACK. `dispatched` holds who each request
-/// acted as and when its authorization runs out, as the query runner checks
-/// it at dispatch. Both cascades begin, discover users, delete parents,
+/// dropped without a COMMIT or ROLLBACK. `dispatched` records each request
+/// with its original query and context. Both cascades begin, discover users, delete parents,
 /// delete children and attempt commit. `CommitConflict` also looks up
 /// nested `Posts` after user discovery, before either delete.
 struct GatedExecutor {
@@ -905,7 +904,7 @@ struct GatedExecutor {
     release: Arc<Event>,
     abandoned: AtomicBool,
     cascade: Option<(CascadeCase, AtomicUsize)>,
-    dispatched: SegQueue<(Option<String>, Option<u64>)>,
+    dispatched: SegQueue<QueryRequest>,
 }
 
 enum CascadeCase {
@@ -936,10 +935,7 @@ impl GatedExecutor {
 impl QueryExecutor for GatedExecutor {
     async fn execute(&self, request: QueryRequest) -> QueryResponse {
         assert!(self.cascade.is_none(), "cascade escaped its transaction");
-        self.dispatched.push((
-            request.context.identity().map(str::to_owned),
-            request.context.authorization_expiration(),
-        ));
+        self.dispatched.push(request);
         self.started.set();
         self.release.wait().await;
         QueryResponse::success(serde_json::json!({"Users": []}))
@@ -1262,6 +1258,84 @@ fn a_full_listener_keeps_its_clients_and_refuses_an_extra_socket() {
         send(&mut active, &sync_message()).await;
         assert_eq!(timeout(LIMIT, receive(&mut active)).await.unwrap().0, b'Z');
         shut_down(scope, active, server).await;
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.write_lookup")]
+fn failed_write_schema_lookup_cannot_dispatch_an_untyped_mutation() {
+    struct Provider(StaticCollectionProvider);
+
+    #[async_trait]
+    impl query::CollectionProvider for Provider {
+        async fn get_collection(
+            &self,
+            name: &str,
+        ) -> query::Result<Option<Arc<schema::CollectionVersion>>> {
+            match name {
+                "Broken" => Err(query::QueryError::internal("write schema unavailable")),
+                "Users" | "Missing" => self.0.get_collection(name).await,
+                _ => panic!("unexpected schema lookup for {name}"),
+            }
+        }
+
+        async fn list_collections(&self) -> query::Result<Vec<String>> {
+            self.0.list_collections().await
+        }
+    }
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let (address, server) = server_with_schema(
+            &edge,
+            &scope,
+            executor.clone(),
+            Arc::new(Provider(users_schema())),
+        )
+        .await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut client).await;
+        for sql in [
+            "INSERT INTO Broken (name) VALUES (42)",
+            "UPDATE Broken SET name = 42 WHERE name = 7",
+            "DELETE FROM Broken WHERE name = 42",
+            "SELECT name FROM Broken WHERE name = 42",
+            "SELECT name FROM Users UNION SELECT name FROM Broken",
+        ] {
+            let (kinds, body) = statement(&mut client, sql).await;
+            assert_eq!(kinds, b"EZ", "{sql}");
+            let (code, message) = error_fields(&body);
+            assert_eq!(code, "XX000", "{sql}: {message}");
+            assert!(
+                message.contains("write schema unavailable"),
+                "{sql}: {message}"
+            );
+            assert!(executor.dispatched.is_empty(), "{sql}");
+        }
+        let (kinds, body) = statement(&mut client, "INSERT INTO Missing (name) VALUES (42)").await;
+        assert_eq!(kinds, b"EZ");
+        assert_eq!(
+            error_fields(&body),
+            (
+                "42P01".into(),
+                r#"relation "Missing" does not exist"#.into()
+            )
+        );
+        assert_eq!(statement(&mut client, "SELECT 1").await.0, b"TDCZ");
+        assert!(executor.dispatched.is_empty());
+        assert_eq!(
+            statement(&mut client, "INSERT INTO Users (name) VALUES (42)")
+                .await
+                .0,
+            b"CZ"
+        );
+        let write = executor.dispatched.pop().unwrap();
+        assert!(write.query.contains(r#"name: "42""#), "{}", write.query);
+        assert!(executor.dispatched.is_empty());
+        shut_down(scope, client, server).await;
     })
     .unwrap();
 }
@@ -1912,7 +1986,12 @@ fn a_statement_carries_its_session_expiry_to_dispatch() {
         assert_eq!(kinds, b"TCZ");
 
         assert_eq!(
-            std::iter::from_fn(|| executor.dispatched.pop()).collect::<Vec<_>>(),
+            std::iter::from_fn(|| executor.dispatched.pop())
+                .map(|request| (
+                    request.context.identity().map(str::to_owned),
+                    request.context.authorization_expiration(),
+                ))
+                .collect::<Vec<_>>(),
             vec![(Some(did), Some(now + 300)), (None, None)]
         );
 

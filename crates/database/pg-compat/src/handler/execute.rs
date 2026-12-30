@@ -341,23 +341,28 @@ impl DefraQueryHandler {
             }
         }
         let primary = match bridge::statement_table(&statement) {
-            Some(name) => self.field_types_for(&name).await,
+            Some(name) => Some(self.field_types_for(&name).await?),
             None => None,
         };
         bridge::translate_statement(&statement, primary.as_ref()).map_err(super::translation_error)
     }
 
-    pub(super) async fn field_types_for(&self, table: &str) -> Option<FieldTypeMap> {
+    pub(super) async fn field_types_for(&self, table: &str) -> PgWireResult<FieldTypeMap> {
         use schema::FieldKind;
 
-        let collection = self.collections.get_collection(table).await.ok()??;
+        let collection = self
+            .collections
+            .get_collection(table)
+            .await
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?
+            .ok_or_else(|| pg_error("42P01", format!("relation \"{table}\" does not exist")))?;
         let mut types = FieldTypeMap::with_capacity(collection.fields.len());
         for field in &collection.fields {
             if let FieldKind::Scalar(scalar) = &field.kind {
                 types.insert(field.name.clone(), *scalar);
             }
         }
-        Some(types)
+        Ok(types)
     }
 
     async fn handle_upsert(

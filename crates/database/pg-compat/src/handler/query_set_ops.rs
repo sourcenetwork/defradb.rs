@@ -12,7 +12,7 @@ use super::{pg_error, DefraQueryHandler};
 impl DefraQueryHandler {
     async fn translate_set_arm(&self, query: &sqlparser::ast::Query) -> PgWireResult<String> {
         let types = match bridge::extract_table_from_set_expr(&query.body) {
-            Some(name) => self.field_types_for(&name).await,
+            Some(name) => Some(self.field_types_for(&name).await?),
             None => None,
         };
         match bridge::dml::translate_query(query, types.as_ref())
