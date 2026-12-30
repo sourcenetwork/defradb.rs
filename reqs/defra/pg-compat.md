@@ -9,6 +9,13 @@ In an aborted transaction, an empty simple query or portal execution still retur
 
 Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalog.pg_type WHERE (`, portal `Describe` reports SQLSTATE `42601`. If the client skips `Describe`, `Execute` reports the same SQLSTATE.
 
+# `defra.pg_compat.check_constraints`: Unsupported checks cannot be silently dropped
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::check_constraints::an_unsupported_check_cannot_publish_a_table_or_cascade"]
+
+A column or table `CHECK` on `CREATE TABLE` or `ALTER TABLE` reports SQLSTATE `42601` with `unsupported SQL: CHECK constraints are not supported`. Nothing from the refused statement is installed, including an earlier foreign key. The same name remains available for a plain table, and existing rows and unconstrained writes remain unaffected.
+
 # `defra.pg_compat.jsonb_results`: JSONB result cells preserve JSON types
 
 - **Parents:** ["defra"]

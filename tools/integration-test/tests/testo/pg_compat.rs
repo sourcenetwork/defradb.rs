@@ -11,6 +11,7 @@ use testo::prelude::*;
 mod abort;
 mod cascade;
 mod catalog;
+mod check_constraints;
 mod conflict_target;
 mod frames;
 mod generated_columns;
