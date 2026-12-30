@@ -22,6 +22,19 @@ How operators size the persistent store without selecting engine-specific names.
 
 A sizing the store cannot hold is refused before the store opens. It is checked when a command opens the store, after `defradb start` has applied its own flags, so a valid flag replaces an invalid value in `config.yaml`, and a command that opens no store is not refused for it. A budget below 16 MiB is refused with `invalid config: store memory budget <bytes> bytes is below the minimum of 16777216 bytes`. A zero write buffer is refused with `invalid config: store write buffer size must be greater than 0 bytes`. A budget whose block cache and memtable bound exceed it, as explicit sizes can make it, is refused with `invalid config: store memory budget <budget> bytes cannot hold a <cache>-byte block cache and the <bound> bytes of memtables 2 <write>-byte write buffers with <chunk>-byte arena chunks may take`. A budget whose arena chunks take the whole memtable half, which explicit regolith options with large arena chunks can make, is refused with `store memory budget <budget> bytes leaves no room for a write buffer beside 2 write buffers' <chunk>-byte arena chunks`. A profile other than `server` with `--store memory` is refused with `invalid config: store profile <profile> sizes an on-disk store; a memory store keeps the memory preset, so leave datastore.store_profile (--store-profile) at server`, and an unknown profile with `invalid config: invalid store profile '<name>': expected 'server', 'embedded', or 'wasm'`. A `NodeBuilder` given non-default tuning or a profile other than `server` together with explicit `with_regolith_options` fails to build with `store tuning and a store profile do not apply over explicit regolith options; size the regolith options themselves`, with a data path or without one.
 
+# `defra.storage.compaction_filter`: Store opens refuse compaction filters
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["compaction_filter::a_filter_is_refused_before_any_store_is_created", "compaction_filter::neither_open_mode_runs_a_filter_on_an_existing_store", "compaction_filter::supported_options_keep_values_visible_through_compaction"]
+- **Scope:** "Testo cannot install a compaction callback, seed a range deletion or retain a raw engine snapshot. The native store tests in crates/engine/storage/tests/integration/compaction_filter.rs exercise these open options directly."
+
+An embedder cannot install an engine filter that removes or rewrites values
+behind readers. A memory, disk or read-only open with a compaction filter
+fails with `backend error: RegolithStore does not support compaction filters` before creating directories,
+recovering a store or running the filter. Without a filter, a configured key
+limit is honored. A committed value survives compaction, including in an
+older snapshot and after reopening the store.
+
 # `defra.index`: Secondary indexes
 
 - **Parents:** ["defra"]

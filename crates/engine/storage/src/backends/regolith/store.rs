@@ -68,6 +68,7 @@ impl RegolithStore {
     where
         P: AsRef<Path>,
     {
+        options.validate_open()?;
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {

@@ -16,6 +16,7 @@ pub struct RegolithStoreOptions {
     /// needs a different memory budget picks it up by construction rather
     /// than by a caller remembering to tune it. The at-rest keys are not in
     /// here: the open installs them (`engine_with_keys`).
+    /// Opening with a compaction filter is refused; it can alter live values.
     pub engine: Options,
     /// Commit-time validation. DefraLevel uses the installed key classifier
     /// to allow identical content-addressed block writes. Other key families
@@ -97,6 +98,17 @@ impl RegolithStoreOptions {
         self.files_env
             .clone()
             .unwrap_or_else(|| self.engine.get_env().clone())
+    }
+
+    // A filter sees only one entry, not the other keys that determine
+    // whether an existing reader or a later merge still needs it.
+    pub(super) fn validate_open(&self) -> Result<()> {
+        if self.engine.get_compaction_filter().is_some() {
+            return Err(crate::corekv::Error::Backend(
+                "RegolithStore does not support compaction filters".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn engine_with_keys(&self) -> Options {
