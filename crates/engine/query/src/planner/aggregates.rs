@@ -3,8 +3,6 @@
 //! Contains methods for adding aggregate nodes (count, sum, avg, min, max)
 //! and similarity nodes to query plans.
 
-use rapidhash::RapidHashMap;
-
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::{AggregateType, Requestable, Select};
@@ -13,7 +11,7 @@ use crate::plan::{
     AverageNode, AvgSourceMeta, BM25Node, CountNode, CountSourceMeta, MaxNode, MaxSourceMeta,
     MinNode, MinSourceMeta, SimilarityNode, SumNode, SumSourceMeta,
 };
-use crate::planner::PlanNode;
+use crate::planner::{AggregateInputs, PlanNode};
 use schema::{FieldKind, ScalarArrayKind};
 
 use super::builder::Planner;
@@ -141,9 +139,9 @@ impl Planner {
         mut plan: Box<dyn PlanNode>,
         select: &Select,
         mapping: &DocumentMapping,
-        aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
+        aggregate_internal_keys: &AggregateInputs,
     ) -> Result<Box<dyn PlanNode>> {
-        for field in &select.fields {
+        for (position, field) in select.fields.iter().enumerate() {
             if let Requestable::Aggregate(agg) = field {
                 let agg_index = mapping
                     .try_find_index_from_render_key(agg.output_name())
@@ -185,8 +183,8 @@ impl Planner {
                         }
                     } else if !host_name.is_empty() {
                         let internal_index = aggregate_internal_keys
-                            .get(agg.output_name())
-                            .and_then(|(_, key)| mapping.try_find_index_from_render_key(key));
+                            .get(&(position, 0))
+                            .and_then(|key| mapping.try_find_index_from_render_key(key));
                         if let Some(idx) =
                             internal_index.or_else(|| mapping.first_index_of_name(host_name))
                         {

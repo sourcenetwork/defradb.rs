@@ -79,17 +79,13 @@ pub(super) fn collect_synthetic_order_selects(
     synthetic_order_selects
 }
 
-/// Collect info about selection joins so aggregates can share when compatible.
-///
-/// Go shares joins when: same relation, same filter, no limit on selection.
+/// A display join can supply an aggregate only if it preserves the matching rows.
 pub(super) fn build_selection_join_info<'a, I>(
     selects: I,
-) -> RapidHashMap<String, SelectionJoinInfo>
+) -> RapidHashMap<&'a str, SelectionJoinInfo<'a>>
 where
     I: IntoIterator<Item = &'a Select>,
 {
-    // Collect info about selection joins so aggregates can share when compatible.
-    // Go shares joins when: same relation, same filter, no limit on selection.
     selects
         .into_iter()
         .map(|s| {
@@ -97,12 +93,15 @@ where
                 .filter
                 .as_ref()
                 .map(|f| serde_json::to_string(f.conditions()).unwrap_or_default());
-            let has_limit = s.limit.as_ref().is_some_and(|l| l.limit.is_some());
+            let covers_rows = s.group_by.is_none()
+                && s.doc_ids.is_none()
+                && s.limit.as_ref().is_none_or(|l| l.limit.is_none());
             (
-                s.field.name.clone(),
+                s.field.name.as_str(),
                 SelectionJoinInfo {
+                    output_name: s.field.output_name(),
                     filter_json,
-                    has_limit,
+                    covers_rows,
                 },
             )
         })

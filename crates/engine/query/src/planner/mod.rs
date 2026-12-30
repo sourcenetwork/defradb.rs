@@ -31,3 +31,7 @@ pub use index_selection::{
     ConditionValue, FieldCondition, IndexScanParams, IndexScanType, ScanValueFilter,
 };
 pub use traits::{ExecInfo, PlanNode};
+
+/// Render key for a relation join, keyed by the field and target positions
+/// within one selection. A single aggregate can read several different joins.
+pub type AggregateInputs = rapidhash::RapidHashMap<(usize, usize), String>;

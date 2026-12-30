@@ -52,17 +52,17 @@ impl QueryRunner {
         mut results: Vec<JsonValue>,
         select: &Select,
         mapping: &crate::document::DocumentMapping,
-        aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
+        aggregate_internal_keys: &crate::planner::AggregateInputs,
         float32_targets: &RapidHashMap<String, Float32Sum>,
     ) -> Result<Vec<JsonValue>> {
         let mut aggregates_info = Vec::new();
-        for requestable in &select.fields {
+        for (position, requestable) in select.fields.iter().enumerate() {
             let Requestable::Aggregate(agg) = requestable else {
                 continue;
             };
             let mut targets = Vec::new();
             let mut float_sum = false;
-            for target in &agg.targets {
+            for (target_index, target) in agg.targets.iter().enumerate() {
                 // GROUP targets are handled by GroupByNode and aggregate nodes.
                 if target.host_name.is_empty() || target.host_name == "GROUP" {
                     continue;
@@ -76,9 +76,8 @@ impl QueryRunner {
                 // Bind once per target, not once per row. An output alias
                 // named like a different target does not supply its value.
                 let input = aggregate_internal_keys
-                    .get(agg.output_name())
-                    .filter(|(host, _)| host == &target.host_name)
-                    .map(|(_, key)| key.as_str())
+                    .get(&(position, target_index))
+                    .map(String::as_str)
                     .or_else(|| mapping.aggregate_input(&target.host_name))
                     .unwrap_or(&target.host_name);
                 targets.push((target, precision, input));

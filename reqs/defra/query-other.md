@@ -522,6 +522,13 @@ For books with scores 1 and 5 and respective publisher ranks 5 and 1, `SUM(books
 
 A filter on a joined publisher does not let a null score consume a place in an ordered `AVG` page. With scores `null, 10, 20` in position order and `filter: {publisher: {}}`, a limit of one gives `10`, and adding offset one gives `20`. `COUNT` still counts all three matching books.
 
+# `defra.query.one_to_many.aggregate.inputs`: Each aggregate target reads its own joined rows
+
+- **Parents:** ["go.query.one_to_many.aggregate"]
+- **Scenarios:** ["query::one_to_many::with_aggregate_inputs::the_count_reads_the_matching_selection_alias", "query::one_to_many::with_aggregate_inputs::both_targets_read_their_own_full_join"]
+
+With book scores 1 and 4, showing the low score under `low` and both under `all` leaves `COUNT(books: {})` at 2 in either selection order. With article ratings 7 and 9, summing both relations gives 21 in either target order even when the displayed lists show only 1 and 7. Private join fields never appear in the response.
+
 # `defra.query.one_to_many.aggregate.beside-paged-selection`: Aggregates beside a paged selection read every matching child
 
 - **Parents:** ["go.query.one_to_many.aggregate"]

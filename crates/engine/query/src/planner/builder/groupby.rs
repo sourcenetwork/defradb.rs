@@ -10,8 +10,7 @@ use crate::plan::groupby::ChildSelectMeta;
 use crate::plan::{
     AllDocsNode, GroupAlias, GroupByNode, InnerAggregateDef, LimitNode, OrderByNode, SelectNode,
 };
-use crate::planner::PlanNode;
-use rapidhash::RapidHashMap;
+use crate::planner::{AggregateInputs, PlanNode};
 
 impl super::Planner {
     /// Apply GroupBy/OrderBy/Limit nodes to the plan.
@@ -28,7 +27,7 @@ impl super::Planner {
         index_provides_ordering: bool,
         join_provides_ordering: bool,
         ordered_prefix: usize,
-        aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
+        aggregate_internal_keys: &AggregateInputs,
     ) -> Result<Box<dyn PlanNode>> {
         let has_group_by = select.group_by.is_some();
         let mut groups_keep_source_order = true;

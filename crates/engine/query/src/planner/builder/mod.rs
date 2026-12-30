@@ -51,10 +51,8 @@ pub struct PlanResult {
     /// Each entry is (parent_relation_field_name, child_field_name).
     /// These fields appear in the document but should be stripped from output.
     pub ordering_only_fields: Vec<(String, String)>,
-    /// Internal render keys for aggregate relation data when there's a collision
-    /// with a relation selection (e.g., both `_count(published: {})` and `published(limit: 2)`).
-    /// Maps: aggregate_output_name -> (relation_field_name, internal_key)
-    pub aggregate_internal_keys: RapidHashMap<String, (String, String)>,
+    /// Exact inputs for targets reading a selected alias or a private join.
+    pub aggregate_internal_keys: super::AggregateInputs,
     /// Warnings raised while planning, for the response's `extensions` member.
     pub warnings: Vec<GqlWarning>,
 }
