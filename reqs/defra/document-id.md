@@ -6,6 +6,14 @@ A document's ID is `bae-` and a UUIDv5 of the CID of its genesis composite block
 
 An offline Regolith checkpoint (`defra.backup.checkpoint`) preserves the original stored IDs and genesis blocks when moving a current-format Rust datastore.
 
+# `defra.document.id.key`: A document ID stays the same key after a round trip
+
+- **Parents:** ["defra.document.id"]
+- **Scenarios:** ["doc_id_tests::test_doc_id_roundtrips_share_one_map_key"]
+- **Scope:** "Document integration test, not Testo: a client sees the text, not the native key that can also retain the source CID"
+
+Two Rust document IDs compare equal and name the same map entry if their version and UUID agree. The original ID can still report its source CID. Reading its text or bytes does not recover that CID and does not change the key. A different UUID still names a different entry.
+
 # `defra.document.id.node_signed`: A node-signed create commits the ID it returned
 
 - **Parents:** ["defra.document.id"]

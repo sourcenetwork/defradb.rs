@@ -1,5 +1,7 @@
 //! Document ID type with content-addressed generation
 
+use std::hash::{Hash, Hasher};
+
 use cid::Cid;
 use defra_core::doc_id::ParsedDocId;
 use serde::{Deserialize, Serialize};
@@ -25,7 +27,7 @@ pub const SDN_NAMESPACE_V0: Uuid = Uuid::from_bytes([
 ///
 /// The string format is: `{base32(version)}-{uuid}`
 /// Example: `bae-c94acbfa-dd53-40d0-97f3-29ce16c333fc`
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocID {
     version: u16,
     uuid: Uuid,
@@ -33,7 +35,26 @@ pub struct DocID {
     cid: Option<Cid>,
 }
 
+impl PartialEq for DocID {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for DocID {}
+
+impl Hash for DocID {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
 impl DocID {
+    // Text and bytes carry this pair, but cannot recover the optional source CID.
+    fn key(&self) -> (u16, &Uuid) {
+        (self.version, &self.uuid)
+    }
+
     /// The `_docID` of a JSON object, if it has one.
     pub fn from_json_str(json: &str) -> Result<Option<Self>> {
         let object: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json)?;

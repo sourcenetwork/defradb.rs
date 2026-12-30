@@ -4,6 +4,7 @@ use cid::Cid;
 use defra_core::SHA2_256_CODE;
 use document::{DocID, DOC_ID_V0, SDN_NAMESPACE_V0};
 use multihash::Multihash;
+use rapidhash::RapidHashMap;
 use sha2::{Digest, Sha256};
 
 /// Raw binary codec identifier (multicodec 0x55)
@@ -76,7 +77,7 @@ fn test_string_roundtrip() {
     let parsed = DocID::from_string(&s).unwrap();
     assert_eq!(doc_id.version(), parsed.version());
     assert_eq!(doc_id.uuid(), parsed.uuid());
-    // Note: CID is not preserved in string roundtrip
+    assert_eq!(doc_id, parsed);
     assert!(parsed.cid().is_none());
 }
 
@@ -89,6 +90,34 @@ fn test_bytes_roundtrip() {
     let parsed = DocID::from_bytes(&bytes).unwrap();
     assert_eq!(doc_id.version(), parsed.version());
     assert_eq!(doc_id.uuid(), parsed.uuid());
+    assert_eq!(doc_id, parsed);
+    assert!(parsed.cid().is_none());
+}
+
+#[mantra_macros::req_test("defra.document.id.key")]
+#[test]
+fn test_doc_id_roundtrips_share_one_map_key() {
+    let cid = test_cid();
+    let original = DocID::new_v0(cid);
+    let from_string = DocID::from_string(&original.to_string()).unwrap();
+    let from_bytes = DocID::from_bytes(&original.to_bytes()).unwrap();
+    assert_eq!(original.cid(), Some(&cid));
+    assert_eq!(from_string.cid(), None);
+    assert_eq!(from_bytes.cid(), None);
+    assert_eq!(original, from_string);
+    assert_eq!(original, from_bytes);
+
+    let other = DocID::new_v0_from_seed("another document");
+    assert_ne!(original, other);
+
+    let mut documents = RapidHashMap::default();
+    documents.insert(original, "first");
+    assert_eq!(documents.get(&from_string), Some(&"first"));
+    assert_eq!(documents.get(&from_bytes), Some(&"first"));
+    assert_eq!(documents.insert(from_string, "updated"), Some("first"));
+    assert_eq!(documents.len(), 1);
+    assert_eq!(documents.insert(other, "second"), None);
+    assert_eq!(documents.get(&from_bytes), Some(&"updated"));
 }
 
 #[test]
