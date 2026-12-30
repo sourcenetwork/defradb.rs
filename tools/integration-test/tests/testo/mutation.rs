@@ -112,6 +112,7 @@ mod update {
         mod blob;
         mod bool;
         mod date_time;
+        mod date_time_required;
         mod float;
         mod int;
         mod json;
