@@ -834,7 +834,7 @@ async fn a_refused_documents_head_block_is_missing_from_a_car_reply() {
     .await;
 
     let config = PincEndpointConfig::new(
-        defra_pinc::generate_seed().expect("peer key"),
+        defra_pinc::PeerSeeds::generate().expect("peer key"),
         std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
     );
     let (requester, mut replies, _replicators, task) =
