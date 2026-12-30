@@ -49,11 +49,23 @@ const CURSOR_PREFIX: &str = "/system/document_format/cursor/";
 const PAGE_BYTES: usize = 1 << 20;
 
 impl DB {
+    /// Decide before recovery writes whether the document layout needs
+    /// conversion. Only a missing or older stamp permits it.
+    pub(crate) async fn check_document_format(&self) -> Result<bool> {
+        match self.stored_document_format().await? {
+            Some(stored) if stored > CURRENT_DOCUMENT_FORMAT => {
+                Err(Error::UnsupportedDocumentFormat {
+                    stored,
+                    current: CURRENT_DOCUMENT_FORMAT,
+                })
+            }
+            Some(CURRENT_DOCUMENT_FORMAT) => Ok(false),
+            _ => Ok(true),
+        }
+    }
+
     /// Brings documents written before part IDs existed into the field format.
     pub(crate) async fn migrate_document_parts(&self) -> Result<()> {
-        if self.stored_document_format().await? == Some(CURRENT_DOCUMENT_FORMAT) {
-            return Ok(());
-        }
         self.run_parts_attempt(Work::PartIds).await?;
         let collections: Vec<Collection> = self.collections.peek(|map| {
             map.values()

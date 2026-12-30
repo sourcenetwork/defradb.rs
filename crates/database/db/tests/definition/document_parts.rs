@@ -136,6 +136,83 @@ async fn assert_migrated(store: &RegolithStore) {
     );
 }
 
+/// Catalog reloads can repair indexes. The index guard must therefore run
+/// even without a full open, and before interpreting the document stamp.
+#[test]
+#[mantra_macros::req_test("defra.storage.document_format")]
+fn a_newer_index_refuses_catalog_loading_before_document_repair() {
+    use db::definition::migration::format::{CURRENT_INDEX_FORMAT, INDEX_FORMAT_KEY};
+
+    workers::block_on(async {
+        let future=CURRENT_INDEX_FORMAT+1;
+        let refused=|error:db::Error| {
+            assert!(matches!(error,db::Error::UnsupportedIndexFormat {stored:Some(stored), current:CURRENT_INDEX_FORMAT} if stored==future),"{error}");
+        };
+        for document in [CURRENT_DOCUMENT_FORMAT,CURRENT_DOCUMENT_FORMAT+1] {
+            let store=RegolithStore::in_memory().unwrap();
+            let db=Arc::new(DB::open(store.clone()).await.unwrap());
+            db.add_collection(&defra_core::RequestContext::ambient(),SDL).await.unwrap();
+            let txn=db.new_txn(false).await.unwrap();
+            txn.systemstore().unwrap().set(INDEX_FORMAT_KEY,&future.to_be_bytes()).await.unwrap();
+            txn.systemstore().unwrap().set(DOCUMENT_FORMAT_KEY,&document.to_be_bytes()).await.unwrap();
+            txn.force_commit().await.unwrap();
+            let before=raw(&store,b"").await;
+            refused(db.load_collections().await.unwrap_err());
+            refused(db.reload_cache().await.unwrap_err());
+            drop(db);
+            let Err(owned)=DB::open(store.clone()).await else { panic!("owned open accepted a future index") };
+            refused(owned);
+            let Err(shared)=DB::open_from_arc(Arc::new(store.clone())).await else { panic!("shared open accepted a future index") };
+            refused(shared);
+            assert_eq!(raw(&store,b"").await,before);
+        }
+    }).unwrap();
+}
+
+/// Make recovery observable: leave a missing part map and a saved cursor
+/// pointing at the only document. Neither may change on a refused open.
+#[test]
+#[mantra_macros::req_test("defra.storage.document_format")]
+fn newer_documents_refuse_open_before_recovery() {
+    workers::block_on(async {
+        let future = CURRENT_DOCUMENT_FORMAT + 1;
+        for populated in [false, true] {
+            let store = RegolithStore::in_memory().unwrap();
+            let db = Arc::new(DB::open(store.clone()).await.unwrap());
+            if populated {
+                db.add_collection(&defra_core::RequestContext::ambient(), SDL).await.unwrap();
+                let users = db.require_collection("Users").unwrap();
+                let doc = Document::from_json_str(r#"{"name":"Alice", "age":21}"#, users.schema_arc()).unwrap();
+                AutoCommitMutator::new(Arc::clone(&db)).create("Users",doc).await.unwrap();
+                let parts = raw(&store, b"s/parts/").await;
+                assert!(!parts.is_empty());
+                let docs = raw(&store,b"d/d/").await;
+                assert_eq!(docs.len(),1);
+                let mut txn = store.new_txn(false).await.unwrap();
+                for (key,_) in parts { txn.delete(&key).await.unwrap(); }
+                let cursor = format!("s/system/document_format/cursor/{}",users.collection_id());
+                txn.set(cursor.as_bytes(), &docs[0].0[1..]).await.unwrap();
+                txn.commit().await.unwrap();
+            }
+            let txn = db.new_txn(false).await.unwrap();
+            txn.systemstore().unwrap().set(DOCUMENT_FORMAT_KEY,&future.to_be_bytes()).await.unwrap();
+            txn.force_commit().await.unwrap();
+            let before = raw(&store,b"").await;
+            for reload in [false, true] {
+                let result = if reload { db.reload_cache().await } else { db.load_collections().await };
+                assert!(matches!(result, Err(db::Error::UnsupportedDocumentFormat { stored, current: CURRENT_DOCUMENT_FORMAT }) if stored == future));
+                assert_eq!(raw(&store,b"").await,before);
+            }
+            drop(db);
+            for shared in [false, true] {
+                let result = if shared { DB::open_from_arc(Arc::new(store.clone())).await } else { DB::open(store.clone()).await };
+                assert!(matches!(result, Err(db::Error::UnsupportedDocumentFormat { stored, current: CURRENT_DOCUMENT_FORMAT }) if stored == future));
+                assert_eq!(raw(&store,b"").await,before);
+            }
+        }
+    }).unwrap();
+}
+
 #[test]
 fn documents_written_before_part_ids_get_field_operands_and_read_the_same() {
     workers::block_on(async {

@@ -88,8 +88,16 @@ impl crate::database::DB {
     /// This also finalizes relations by:
     /// - Auto-generating `_id` fields for non-array relation fields
     /// - Auto-determining primary sides for one-to-many relations
-    #[instrument(skip(self), name = "db.load_collections")]
     pub async fn load_collections(&self) -> Result<()> {
+        self.load_compatible_collections().await.map(drop)
+    }
+
+    /// Check the layout before even loading the catalog. Direct reloads must
+    /// refuse newer stores too; only startup acts on the migration decision.
+    #[instrument(skip(self), name = "db.load_collections")]
+    pub(crate) async fn load_compatible_collections(&self) -> Result<bool> {
+        self.check_index_format().await?;
+        let migrate_documents = self.check_document_format().await?;
         let cache_epoch = self.collections.epoch();
         let txn = self.new_txn(true).await?;
         let prefix = CollectionNameKey::name_prefix();
@@ -305,7 +313,7 @@ impl crate::database::DB {
             }
         }
 
-        Ok(())
+        Ok(migrate_documents)
     }
 
     /// Reload the collection cache from persistent storage.

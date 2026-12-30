@@ -750,14 +750,14 @@ impl DB {
     /// half the callers.
     async fn finish_open(&self) -> Result<()> {
         self.check_stored_crdts().await?;
-        self.load_collections().await?;
-        // Before any migration or recovery can rewrite an incompatible store,
-        // decide whether this build can read its index keys at all.
-        self.check_index_format().await?;
+
+        let migrate_documents = self.load_compatible_collections().await?;
         self.recover_view_acp_cleanup_claims().await?;
         self.initialize_collection_roots().await?;
         self.initialize_migrations().await?;
-        self.migrate_document_parts().await?;
+        if migrate_documents {
+            self.migrate_document_parts().await?;
+        }
         crate::definition::version_index_repair::repair_orphaned_collection_version_indexes(self)
             .await?;
         // Counters need the part IDs migrate_document_parts assigns to older collections.

@@ -87,25 +87,19 @@ fn uses_json_leaves(index: &IndexDescription, schema: &CollectionVersion) -> boo
 }
 
 impl DB {
-    /// Refuse a newer index layout before any startup migration writes.
-    pub(crate) async fn check_index_format(&self) -> Result<()> {
+    /// Return the checked stamp so migration acts on the layout it validated.
+    pub(crate) async fn check_index_format(&self) -> Result<Option<u32>> {
         let stored = self.stored_index_format().await?;
-        let compatible = match stored {
-            Some(format) => format <= CURRENT_INDEX_FORMAT,
-            None => true,
-        };
-        if compatible {
-            Ok(())
-        } else {
-            Err(index_format_error(stored))
+        if stored.is_some_and(|format| format > CURRENT_INDEX_FORMAT) {
+            return Err(index_format_error(stored));
         }
+        Ok(stored)
     }
 
     /// Rebuild indexes written by an older encoding and indexes kept in a
     /// different mode. The format stamp is written after every rebuild succeeds.
     pub(crate) async fn migrate_index_format(&self) -> Result<()> {
-        let stored = self.stored_index_format().await?;
-        self.check_index_format().await?;
+        let stored = self.check_index_format().await?;
         match stored {
             Some(CURRENT_INDEX_FORMAT) => return self.rebuild_indexes_owed(false).await,
             Some(5..=7) => self.rebuild_indexes_owed(true).await?,
