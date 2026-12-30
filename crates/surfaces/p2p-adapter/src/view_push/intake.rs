@@ -17,7 +17,10 @@
 //! staged instead. The staged version is dropped once its definition is
 //! neither served nor built here, once it is held already, or once no peer
 //! serves it; while a peer is unreachable it is kept and asked again after a
-//! backoff, across restarts (`defra.view.sync.admission.staged_reclaim`).
+//! backoff, across restarts (`defra.view.sync.admission.staged_reclaim`). A
+//! drop deletes a page of items per transaction and is finished after a
+//! restart; one decided before the version was pushed again does nothing
+//! (`proofs/tla/ViewStagedDrop.tla`).
 //!
 //! Everything here runs at the network edge; each database read and
 //! transaction crosses to a database worker.
@@ -99,7 +102,8 @@ struct Fetched {
 
 /// What one round of asking peers for a staged version's next page did.
 enum Round {
-    /// A page was recorded.
+    /// The version changed: a page was recorded, it was admitted, or it was
+    /// pushed again. Look at it again.
     Progress,
     /// Every peer asked answered, and none serves the version.
     Unserved,
@@ -306,16 +310,9 @@ impl PushIntake {
             match step {
                 Ok(Some(Round::Progress)) => backoffs = 0,
                 Ok(None) => return,
-                Ok(Some(Round::Unserved)) => {
-                    if let Err(error) = self.drop_staged(view, header, StagedDrop::Abandoned).await
-                    {
-                        tracing::debug!(%header, %error, "a staged view version was not dropped");
-                    } else {
-                        return;
-                    }
-                    self.backoff(&mut backoffs).await;
+                Ok(Some(Round::Unserved | Round::Unreachable | Round::Refused)) => {
+                    self.backoff(&mut backoffs).await
                 }
-                Ok(Some(Round::Unreachable | Round::Refused)) => self.backoff(&mut backoffs).await,
                 Err(error) => {
                     tracing::debug!(%header, %error, "a staged view version's fetch failed");
                     self.backoff(&mut backoffs).await;
@@ -324,8 +321,8 @@ impl PushIntake {
         }
     }
 
-    /// One step of a staged version's fetch: `None` once it is admitted or
-    /// dropped, else what asking for its next page did.
+    /// One step of a staged version's fetch: `None` once nothing of it is
+    /// staged, else what the step did, never [`Round::Unserved`].
     async fn fetch_step(self: &Arc<Self>, view: u32, header: Cid) -> P2PResult<Option<Round>> {
         let db = self.db()?;
         let Some(staged) = self
@@ -337,6 +334,14 @@ impl PushIntake {
             return Ok(None);
         };
         let db = self.db()?;
+        if staged.is_dropping() {
+            self.on_worker(admission_target(view), move || async move {
+                db.finish_view_drop(view, header, &staged.marker.collection)
+                    .await
+            })
+            .await?;
+            return Ok(Some(Round::Progress));
+        }
         let check = staged.clone();
         let held = self
             .on_worker(Target::LeastLoaded, move || async move {
@@ -345,33 +350,40 @@ impl PushIntake {
             .await?;
         match held {
             None => {
-                self.drop_with(staged, false, StagedDrop::Definition)
-                    .await?;
-                return Ok(None);
+                return self
+                    .drop_with(staged, false, StagedDrop::Definition)
+                    .await
+                    .map(Some);
             }
             Some(true) => {
-                self.drop_with(staged, true, StagedDrop::Ancestor).await?;
-                return Ok(None);
+                return self
+                    .drop_with(staged, true, StagedDrop::Ancestor)
+                    .await
+                    .map(Some);
             }
             Some(false) => {}
         }
         let pusher = defra_pinc::parse_canonical_peer_id(&staged.marker.peer).ok();
-        if let Some(version) = staged.whole() {
-            let ancestors = self
-                .ancestors(pusher.as_ref(), &staged.marker.collection, view, &version)
-                .await;
+        if staged.is_whole() {
+            let ancestors = self.ancestors(pusher.as_ref(), &staged).await;
             let db = self.db()?;
             let outcome = self
                 .on_worker(admission_target(view), move || async move {
-                    db.admit_view_staged(view, version, ancestors).await
+                    db.admit_view_staged(staged, ancestors).await
                 })
                 .await?;
             return Ok(match outcome {
-                Admitted::New | Admitted::Superseded => None,
-                Admitted::NoGeneration => Some(Round::Refused),
+                Some(Admitted::NoGeneration) => Some(Round::Refused),
+                Some(Admitted::New | Admitted::Superseded) | None => Some(Round::Progress),
             });
         }
-        Ok(Some(Box::pin(self.round(&staged, pusher)).await?))
+        match Box::pin(self.round(&staged, pusher)).await? {
+            Round::Unserved => self
+                .drop_with(staged, false, StagedDrop::Abandoned)
+                .await
+                .map(Some),
+            round => Ok(Some(round)),
+        }
     }
 
     /// The peers asked for a version: `pusher`, then every other connected
@@ -504,48 +516,33 @@ impl PushIntake {
         }
     }
 
-    /// Drops the staged version `header`, counting it under `case`.
-    async fn drop_staged(&self, view: u32, header: Cid, case: StagedDrop) -> P2PResult<()> {
-        let db = self.db()?;
-        let staged = self
-            .on_worker(Target::LeastLoaded, move || async move {
-                db.view_staged(view, header).await
-            })
-            .await?;
-        match staged {
-            Some(staged) => self.drop_with(staged, false, case).await,
-            None => Ok(()),
-        }
-    }
-
+    /// Drops `staged`, counting it under `case`, unless it was pushed again
+    /// since it was read.
     async fn drop_with(
         &self,
         staged: Staged,
         keep_header: bool,
         case: StagedDrop,
-    ) -> P2PResult<()> {
+    ) -> P2PResult<Round> {
         let db = self.db()?;
-        let view = staged.view;
-        tracing::debug!(header = %staged.header_cid, case = case.label(), "a staged view version is dropped");
-        self.on_worker(admission_target(view), move || async move {
-            db.drop_view_staged(staged, keep_header).await
-        })
-        .await?;
-        telemetry::record_view_staged_dropped(case);
-        Ok(())
+        let (view, header) = (staged.view, staged.header_cid);
+        let dropped = self
+            .on_worker(admission_target(view), move || async move {
+                db.drop_view_staged(staged, keep_header).await
+            })
+            .await?;
+        if dropped {
+            tracing::debug!(%header, case = case.label(), "a staged view version was dropped");
+            telemetry::record_view_staged_dropped(case);
+        }
+        Ok(Round::Progress)
     }
 
-    /// The headers comparing `version` with its group's heads needs that
+    /// The headers comparing `staged` with its group's heads needs that
     /// this node lacks, fetched from `pusher` and then, while any is still
     /// missing, from every other connected peer, round by round within
     /// [`ANCESTRY_LIMIT`] each; whatever no peer gave is left out.
-    async fn ancestors(
-        &self,
-        pusher: Option<&PeerId>,
-        collection: &str,
-        view: u32,
-        version: &ReceivedVersion,
-    ) -> Vec<(Cid, Vec<u8>)> {
+    async fn ancestors(&self, pusher: Option<&PeerId>, staged: &Staged) -> Vec<(Cid, Vec<u8>)> {
         let mut fetched = Fetched::default();
         let peers = match self.peers(pusher).await {
             Ok(peers) => peers,
@@ -555,7 +552,7 @@ impl PushIntake {
             }
         };
         for peer in &peers {
-            let walk = self.walk_ancestors(peer, collection, view, version, &mut fetched);
+            let walk = self.walk_ancestors(peer, staged, &mut fetched);
             let whole = self
                 .edge
                 .timeout(ANCESTRY_LIMIT, walk)
@@ -565,7 +562,7 @@ impl PushIntake {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(error) => {
-                    tracing::debug!(%peer, header = %version.header_cid, %error, "a view version's history was fetched in part");
+                    tracing::debug!(%peer, header = %staged.header_cid, %error, "a view version's history was fetched in part");
                 }
             }
         }
@@ -577,13 +574,12 @@ impl PushIntake {
     async fn walk_ancestors(
         &self,
         peer: &PeerId,
-        collection: &str,
-        view: u32,
-        version: &ReceivedVersion,
+        staged: &Staged,
         fetched: &mut Fetched,
     ) -> P2PResult<bool> {
-        let versions = Arc::new(vec![version.clone()]);
-        let definition = version.header.view;
+        let versions = Arc::new(vec![(staged.header_cid, staged.header.clone())]);
+        let (view, definition) = (staged.view, staged.header.view);
+        let collection = staged.marker.collection.as_str();
         let shape = self.shape(collection).await?;
         let mut whole = false;
         let mut unavailable = BTreeSet::new();
