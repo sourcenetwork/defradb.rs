@@ -175,18 +175,17 @@ impl Planner {
         }
     }
 
-    /// The collection `field` of `collection` relates to, if it is a relation.
+    /// The collection `field` of `collection` relates to, if it is a relation,
+    /// found as the join that reads it finds it.
     fn related(
         &self,
         collection: Option<&CollectionVersion>,
         field: &str,
     ) -> Option<std::sync::Arc<CollectionVersion>> {
-        let target = collection?
-            .field_by_name(field)?
-            .kind
-            .relation_collection_id()?
-            .to_string();
-        self.get_collection(&target)
+        let collection = collection?;
+        let relation = collection.field_by_name(field)?;
+        self.resolve_relation_target_collection(collection, relation, field)
+            .ok()
     }
 }
 

@@ -48,7 +48,11 @@ document. We prove:
   whatever order the documents are read in (`single_any_order`);
 * that needs the Single scope: a lens that keeps only the first document it
   reads gives a document different outputs in different read orders
-  (`red_stateful_lens_needs_order`).
+  (`red_stateful_lens_needs_order`);
+* every related list is found, so it is ordered, however its field names the
+  type it lists (`every_related_list_is_found`): looking the name up as a
+  collection ID alone misses a list of the same type, and one of a type
+  defined in the same set (`red_lookup_by_id_misses_self_references`).
 
 With no user keys at all (`tieAll`), the full order is plain docID order, so
 these also cover a nested `limit` with no `order`.
@@ -61,7 +65,10 @@ before `order_children` runs). For a view's query,
 `crates/engine/query/src/planner/view_source.rs` (`Planner::view_source_select`,
 `break_ties`) appends the docID key to the top-level order, to each related
 list's order and to each relation aggregate target's order, or orders by docID
-alone where there is no order, so both sorts compare the full order. It
+alone where there is no order, so both sorts compare the full order. A list's
+type is found as the join that reads it finds it (`Planner::related`, through
+`resolve_relation_target_collection` in
+`crates/engine/query/src/planner/joins/child_plan.rs`). It
 leaves the top level of a view as the query has it when the view is `OnDemand`,
 its query is not All scope and its lens is Single
 (`crates/engine/query/src/runner/view_order.rs`, `view_orders`), whether or not
@@ -680,6 +687,94 @@ def keepFirst (fed : List Bool) : List (Bool × Bool) :=
 theorem red_stateful_lens_needs_order :
     groupOf false (keepFirst [false, true]) ≠ groupOf false (keepFirst [true, false]) := by
   -- Run both read orders.
+  decide
+
+/-! ## Finding the type a related list holds
+
+A list gets its docID key only once the planner knows which collection it
+lists. A field names that collection in one of three ways. -/
+
+/-- A collection the node lists. -/
+structure Listed where
+  -- Its collection ID.
+  id : Nat
+  -- The set of types it was defined with, and its place in that set.
+  place : Option (Nat × Nat)
+  deriving DecidableEq
+
+/-- How a relation field names the type it lists. -/
+inductive Target where
+  -- By its collection ID.
+  | byId (id : Nat)
+  -- As the field's own type.
+  | self
+  -- By its place in the set the field's type was defined in.
+  | member (place : Nat)
+
+/-- The collection a field of `parent` lists, as the planner finds it. -/
+def findTarget (listed : List Listed) (parent : Listed) : Target → Option Listed
+  -- Look the ID up.
+  | .byId id => listed.find? fun c => c.id == id
+  -- The field's own type is the collection at hand.
+  | .self => some parent
+  -- Look for the collection with that place in the same set.
+  | .member place => match parent.place with
+    -- The parent is in a set: search it.
+    | some (set, _) => listed.find? fun c => c.place == some (set, place)
+    -- The parent is in none: the field names nothing.
+    | none => none
+
+/-- What a field names, when the node lists it. -/
+def Names (listed : List Listed) (parent : Listed) : Target → Listed → Prop
+  -- An ID names the collection that has it.
+  | .byId id, c => c ∈ listed ∧ c.id = id
+  -- The field's own type names the parent.
+  | .self, c => c = parent
+  -- A place names the collection there, in the parent's set.
+  | .member place, c => c ∈ listed ∧ ∃ set own,
+      parent.place = some (set, own) ∧ c.place = some (set, place)
+
+/-- **Every related list whose type the node lists is found**, so its docID
+    key is added, however the field names the type. -/
+theorem every_related_list_is_found (listed : List Listed) (parent c : Listed) (t : Target)
+    (named : Names listed parent t c) : (findTarget listed parent t).isSome := by
+  -- One case for each way to name a type.
+  cases t with
+  -- By ID: `c` itself is one the search accepts.
+  | byId id =>
+    exact List.find?_isSome.mpr ⟨c, named.1, by simpa using named.2⟩
+  -- The same type: always found.
+  | self => rfl
+  -- By place: `c` is one the search of the parent's set accepts.
+  | member place =>
+    obtain ⟨held, set, own, parent_place, c_place⟩ := named
+    simp only [findTarget, parent_place]
+    exact List.find?_isSome.mpr ⟨c, held, by simp [c_place]⟩
+
+/-- The lookup before this rule: whatever the field names was taken for a
+    collection ID, and neither of the other two is one. -/
+def findById (listed : List Listed) : Target → Option Listed
+  -- Look the ID up.
+  | .byId id => listed.find? fun c => c.id == id
+  -- No collection has the empty ID a self-reference carries.
+  | .self => none
+  -- No collection has a place in a set for its ID.
+  | .member _ => none
+
+/-- `Domain`, the first type of set 9, and `Route`, the second. -/
+def domain : Listed := { id := 1, place := some (9, 0) }
+/-- The second type of the same set. -/
+def route : Listed := { id := 2, place := some (9, 1) }
+
+/-- **RED: looking up by ID alone misses both.** A list of the same type and a
+    list of `Route` in `Domain` got no docID key, so each node listed them in
+    the order it had read them. -/
+theorem red_lookup_by_id_misses_self_references :
+    findById [domain, route] .self = none
+      ∧ findById [domain, route] (.member 1) = none
+      ∧ findTarget [domain, route] domain .self = some domain
+      ∧ findTarget [domain, route] domain (.member 1) = some route := by
+  -- Run all four lookups.
   decide
 
 end ViewOutputOrder
