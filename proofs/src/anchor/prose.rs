@@ -1099,9 +1099,8 @@ EXTENDS Naturals
     /// is empty would check no file and pass, so both panic.
     fn git_listing(folder: &Path) -> String {
         let listing = git(folder)
-            .args(["ls-files", "-z"])
-            // A repository above `folder` must not answer for it.
-            .env("GIT_CEILING_DIRECTORIES", folder.parent().unwrap_or(folder))
+            // A repository above `folder` must not answer for it, so name its own.
+            .args(["--git-dir=.git", "ls-files", "-z"])
             // git's error text in English, whatever the caller's locale.
             .env("LC_ALL", "C")
             .output()
@@ -1120,22 +1119,28 @@ EXTENDS Naturals
         String::from_utf8(listing.stdout).expect("tracked paths are UTF-8")
     }
 
+    fn init(folder: &Path) {
+        let status = git(folder).args(["init", "--quiet"]).status().unwrap();
+        assert!(status.success());
+    }
+
     #[test]
     #[should_panic(expected = "fatal: not a git repository")]
     fn a_folder_without_a_repository_is_not_listed() {
-        let folder = tempfile::tempdir().unwrap();
-        git_listing(folder.path());
+        let outer = tempfile::tempdir().unwrap();
+        init(outer.path());
+        // git splits its path lists on `:`, so the listing must not rely on one. Windows can't create the name.
+        let parent = if cfg!(unix) { "with:colon" } else { "parent" };
+        let folder = outer.path().join(parent).join("copy");
+        fs::create_dir_all(&folder).unwrap();
+        git_listing(&folder);
     }
 
     #[test]
     #[should_panic(expected = "`git ls-files` listed no files: run this test in a git checkout")]
     fn an_empty_repository_is_not_listed() {
         let folder = tempfile::tempdir().unwrap();
-        let init = git(folder.path())
-            .args(["init", "--quiet"])
-            .status()
-            .unwrap();
-        assert!(init.success());
+        init(folder.path());
         git_listing(folder.path());
     }
 
