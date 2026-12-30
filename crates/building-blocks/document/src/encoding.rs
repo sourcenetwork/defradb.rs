@@ -382,17 +382,13 @@ pub fn widen_f32(value: f32) -> f64 {
 
 /// Narrow the values of a `Float32` field to `f32`, on write and on read.
 ///
-/// A write arrives with `f64` values (`Float64`, `Float64Array`,
-/// `NillableFloat64ElementArray`, or a `JsonArray`), and CBOR decodes every
-/// stored float as `f64`, so a `Float32` field reads back the same way. Narrowing
-/// them makes a write store, and a read document carry, exact `f32` values, and
-/// renders them as `f32`. Other kinds and values pass unchanged.
+/// Writes can supply `f64` values and CBOR decodes stored floats as `f64`.
+/// Keep other kinds, incompatible shapes and overflowing fields unchanged.
 pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalValue {
     try_retype_float32(value, kind).unwrap_or_else(std::convert::identity)
 }
 
-/// On overflow return the original field, including every array element, so
-/// an infallible loader can leave it intact for validation.
+/// On overflow return the original field, including every array element.
 pub(crate) fn try_retype_float32(
     value: NormalValue,
     kind: &schema::FieldKind,
@@ -406,58 +402,59 @@ pub(crate) fn try_retype_float32(
         (!value.is_finite() || result.is_finite()).then_some(result)
     }
 
-    let converted = match (kind, &value) {
-        (FieldKind::Scalar(scalar), NormalValue::Float64(number))
-            if scalar.base_kind() == ScalarKind::NillableFloat32 =>
-        {
-            narrow(*number).map(NormalValue::Float32)
+    fn narrow_array<I>(values: I, nullable: bool) -> Option<NormalValue>
+    where
+        I: Iterator<Item = Option<f64>>,
+    {
+        if nullable {
+            values
+                .map(|v| match v {
+                    Some(number) => narrow(number).map(Some),
+                    None => Some(None),
+                })
+                .collect::<Option<_>>()
+                .map(NormalValue::NillableFloat32ElementArray)
+        } else {
+            values
+                .map(|v| v.and_then(narrow))
+                .collect::<Option<_>>()
+                .map(NormalValue::Float32Array)
         }
-        (
-            FieldKind::ScalarArray(ScalarArrayKind::Float32Array),
-            NormalValue::Float64Array(values),
-        ) => values
-            .iter()
-            .copied()
-            .map(narrow)
-            .collect::<Option<_>>()
-            .map(NormalValue::Float32Array),
-        (
-            FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array),
-            NormalValue::Float64Array(values),
-        ) => values
-            .iter()
-            .map(|&v| narrow(v).map(Some))
-            .collect::<Option<_>>()
-            .map(NormalValue::NillableFloat32ElementArray),
-        (
-            FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array),
-            NormalValue::NillableFloat64ElementArray(values),
-        ) => values
-            .iter()
-            .map(|v| match v {
-                Some(number) => narrow(*number).map(Some),
-                None => Some(None),
-            })
-            .collect::<Option<_>>()
-            .map(NormalValue::NillableFloat32ElementArray),
-        (
-            FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array),
-            NormalValue::JsonArray(values),
-        ) if !values.is_empty() => {
-            let mut floats = Vec::with_capacity(values.len());
-            for item in values {
-                if item.is_null() {
-                    floats.push(None);
-                } else if let Some(number) = item.as_f64() {
-                    let Some(float) = narrow(number) else {
-                        return Err(value);
-                    };
-                    floats.push(Some(float));
-                } else {
-                    return Ok(value);
-                }
-            }
-            Some(NormalValue::NillableFloat32ElementArray(floats))
+    }
+
+    let nullable = match kind {
+        FieldKind::Scalar(scalar) if scalar.base_kind() == ScalarKind::NillableFloat32 => {
+            return match &value {
+                NormalValue::Float64(n) => narrow(*n).map(NormalValue::Float32).ok_or(value),
+                NormalValue::NillableFloat64(Some(n)) => narrow(*n)
+                    .map(|v| NormalValue::NillableFloat32(Some(v)))
+                    .ok_or(value),
+                _ => Ok(value),
+            };
+        }
+        FieldKind::ScalarArray(ScalarArrayKind::Float32Array) => false,
+        FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array) => true,
+        _ => return Ok(value),
+    };
+
+    // Decide compatibility before checking range: a mixed list passes through
+    // even when an overflowing number precedes the incompatible element.
+    let converted = match &value {
+        NormalValue::Float64Array(values) | NormalValue::NillableFloat64Array(Some(values)) => {
+            narrow_array(values.iter().copied().map(Some), nullable)
+        }
+        NormalValue::NillableFloat64ElementArray(values)
+            if nullable || values.iter().all(Option::is_some) =>
+        {
+            narrow_array(values.iter().copied(), nullable)
+        }
+        NormalValue::JsonArray(values)
+            if !values.is_empty()
+                && values
+                    .iter()
+                    .all(|v| v.is_number() || (nullable && v.is_null())) =>
+        {
+            narrow_array(values.iter().map(serde_json::Value::as_f64), nullable)
         }
         _ => return Ok(value),
     };

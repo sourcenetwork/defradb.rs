@@ -133,6 +133,27 @@ fn overflowing_values() -> impl Iterator<Item = (&'static str, NormalValue)> {
     [1e39, -1e39].into_iter().flat_map(|large| {
         [
             ("score", NormalValue::Float64(large)),
+            ("score", NormalValue::NillableFloat64(Some(large))),
+            (
+                "scores",
+                NormalValue::JsonArray(vec![json!(1), json!(large)]),
+            ),
+            (
+                "scores",
+                NormalValue::JsonArray(vec![json!(large), json!(1)]),
+            ),
+            (
+                "scores",
+                NormalValue::NillableFloat64Array(Some(vec![0.1, large])),
+            ),
+            (
+                "maybe",
+                NormalValue::NillableFloat64Array(Some(vec![large, 0.1])),
+            ),
+            (
+                "scores",
+                NormalValue::NillableFloat64ElementArray(vec![Some(large)]),
+            ),
             ("scores", NormalValue::Float64Array(vec![0.1, large])),
             ("maybe", NormalValue::Float64Array(vec![0.1, large])),
             // A leading null makes the CBOR decoder return a JsonArray.
@@ -148,6 +169,14 @@ fn overflowing_values() -> impl Iterator<Item = (&'static str, NormalValue)> {
     })
 }
 
+fn assert_overflow(err: document::Error, name: &str) {
+    assert!(matches!(
+        err,
+        document::Error::InvalidFieldValue { field, message }
+            if field == name && message == "value out of Float32 range"
+    ));
+}
+
 #[test]
 #[mantra_macros::req_test("defra.document.float32_overflow")]
 fn from_cbor_rejects_finite_overflow_only_under_float32() {
@@ -161,11 +190,7 @@ fn from_cbor_rejects_finite_overflow_only_under_float32() {
         assert_eq!(read.to_map().unwrap(), written.to_map().unwrap());
 
         let err = Document::from_cbor(&bytes, float32_collection()).unwrap_err();
-        assert!(matches!(
-            err,
-            document::Error::InvalidFieldValue { field, message }
-                if field == name && message.contains("Float32")
-        ));
+        assert_overflow(err, name);
     }
 }
 
@@ -207,10 +232,91 @@ fn set_refuses_float32_overflow_without_replacing_the_previous_value() {
     )
     .unwrap();
 
+    doc.clean();
     for (name, value) in overflowing_values() {
         let previous = doc.get(name).unwrap().clone();
-        assert!(doc.set(name, value).is_err());
+        assert_overflow(doc.set(name, value).unwrap_err(), name);
         assert_eq!(doc.get(name), Some(&previous));
+        assert!(!doc.is_dirty());
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.float32_overflow")]
+fn json_float32_range_depends_on_the_whole_array() {
+    for field in ["scores", "maybe"] {
+        for array in ["[1,1e39]", "[1e39,1]"] {
+            let input = format!(r#"{{"{field}":{array}}}"#);
+            assert_overflow(
+                Document::from_json_str(&input, float32_collection()).unwrap_err(),
+                field,
+            );
+        }
+        for array in [vec![json!("x"), json!(1e39)], vec![json!(1e39), json!("x")]] {
+            let input = json!({(field): array}).to_string();
+            let doc = Document::from_json_str(&input, float32_collection()).unwrap();
+            assert_eq!(doc.get(field), Some(&NormalValue::JsonArray(array)));
+        }
+    }
+    let doc = Document::from_json_str(
+        r#"{"scores":[1,0.1],"maybe":[1,null,0.1]}"#,
+        float32_collection(),
+    )
+    .unwrap();
+    assert_eq!(
+        doc.get("scores"),
+        Some(&NormalValue::Float32Array(vec![1.0, 0.1]))
+    );
+    assert_eq!(
+        doc.get("maybe"),
+        Some(&NormalValue::NillableFloat32ElementArray(vec![
+            Some(1.0),
+            None,
+            Some(0.1)
+        ]))
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.float32_overflow")]
+fn wrapped_float32_values_preserve_nulls_and_narrow_present_numbers() {
+    use NormalValue::{
+        Float64Array, JsonArray, NillableFloat32, NillableFloat32ElementArray, NillableFloat64,
+        NillableFloat64Array, NillableFloat64ElementArray,
+    };
+    let mut doc = Document::new(float32_collection());
+    doc.set("score", NillableFloat64(Some(0.1))).unwrap();
+    assert_eq!(doc.get("score"), Some(&NillableFloat32(Some(0.1))));
+    doc.set("maybe", NillableFloat64Array(Some(vec![0.1])))
+        .unwrap();
+    assert_eq!(
+        doc.get("maybe"),
+        Some(&NillableFloat32ElementArray(vec![Some(0.1)]))
+    );
+    for (field, value) in [
+        ("score", NillableFloat64(None)),
+        ("maybe", NillableFloat64Array(None)),
+        ("scores", JsonArray(vec![json!(1e39), json!(null)])),
+        (
+            "scores",
+            NillableFloat64ElementArray(vec![None, Some(1e39)]),
+        ),
+        ("score", Float64Array(vec![1e39])),
+        ("scores", NillableFloat64(Some(1e39))),
+    ] {
+        doc.set(field, value.clone()).unwrap();
+        assert_eq!(doc.get(field), Some(&value));
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.float32_overflow")]
+fn existing_non_finite_numbers_are_not_float32_overflow() {
+    let mut doc = Document::new(float32_collection());
+    for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        doc.set("score", NormalValue::Float64(n)).unwrap();
+        let stored = doc.get("score").unwrap().as_float32().unwrap();
+        assert!(stored.is_nan() && n.is_nan() || f64::from(stored) == n);
     }
 }
 

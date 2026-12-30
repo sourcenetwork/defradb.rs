@@ -1,7 +1,7 @@
 use super::{Axis, Property, Tier};
 
 pub(super) const CRATES: &str = "document";
-const ANCHOR: &str = "crates/building-blocks/document/src/encoding.rs retype_float32 / crates/building-blocks/document/src/document.rs set_from / load / from_cbor";
+const ANCHOR: &str = "crates/building-blocks/document/src/encoding.rs try_retype_float32 / try_retype_stored_value / crates/building-blocks/document/src/document.rs set_from / stored_field / load / from_cbor";
 const CASES: &str = "crates/building-blocks/document/tests/integration/float32_tests.rs from_cbor_rejects_finite_overflow_only_under_float32 / from_cbor_narrows_widened_float32_extremes_exactly / load_preserves_the_entire_wide_value_on_float32_overflow / set_refuses_float32_overflow_without_replacing_the_previous_value";
 
 pub(super) const PROPERTIES: &[Property] = &[
