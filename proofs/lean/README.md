@@ -49,6 +49,7 @@ The model proves:
 | `word64Add_comm`, `word64Add_assoc` | Int64 counter accumulation is order-independent under wrapping addition. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `word64Add_not_idempotent` | Raw counter merge is not idempotent. Duplicate suppression is not local to `CounterField::merge`. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `appliedSet_merge_*` | The durable merged-CID/applied set is the idempotent layer used for duplicate suppression. | `crates/database/db/src/merge/merge_handler/field_ops.rs` |
+| `CTypeByte.keep` / `refuse` / `noAlias` | A JSON CRDT code must fit a byte. An unknown byte stays intact; a wider code cannot alias a field type. | `crates/foundation/schema/src/ctype.rs` |
 | `composite_merge_*` | Composite local state merges componentwise from the LWW and applied-set components. | `crates/building-blocks/crdt/src/stored.rs` |
 | `CrdtField.swap` / `two_converge` / `three_converge` | Generic reusable core (`DefraConvergence/CrdtField.lean`): for ANY commutative-associative merge, the fold is order-independent (replicas applying the same multiset converge). | — (field-agnostic) |
 | `CrdtField.dup_absorb` / `nonidem_has_dup_witness` | Idempotence is the dedup dividing line: idempotent ⇒ re-delivery-safe (no dedup); ¬idempotent ⇒ a duplicate changes the result (must dedup). | — |
@@ -165,6 +166,10 @@ A local link reads the patched opposite. A sibling keeps its own definition, and
 a singular opposite on a primary link calls for uniqueness.
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
+
+Numeric CRDT codes (`CTypeByte`):
+
+- `keep`, `refuse`, `noAlias`: *(no axioms)*
 
 Hybrid pinc identity (`PincHybridIdentity`):
 
