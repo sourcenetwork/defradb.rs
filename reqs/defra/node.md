@@ -125,6 +125,13 @@ A lens (adding a lens, setting a migration, a collection patch's migration) whos
 
 An admin's node access control purge (`defra_acp_nac_purge`, Go's `PurgeNACState`) on a node in development mode resets node access control to `not configured`. On a node out of development mode it fails with `NAC purge is only allowed in dev mode` and node access control stays `enabled`. This holds for an embedded node (`NodeBuilder`, FFI) and `defradb start` alike.
 
+# `defra.node_options.reroute_capacity`: Movable work can use another peer with byte capacity
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::tests::an_unkeyed_move_tries_another_peer_when_the_lightest_has_no_bytes"]
+- **Scope:** "Native test in crates/foundation/workers/src/pool/tests.rs: Testo cannot step a stuck-poll scan while holding item and byte permits on chosen workers."
+
+If the lightest healthy peer lacks byte or item capacity, a monitor moving an unkeyed job tries other healthy workers on the same node. A successful move transfers the admission once. If none accepts, the original job keeps its place and permits. Keyed work stays on its chosen fallback and bound work on its owner.
 # `defra.node_options.nac_owner`: A node started with a node ACP owner is owned by that DID
 
 - **Parents:** ["defra.node_options"]

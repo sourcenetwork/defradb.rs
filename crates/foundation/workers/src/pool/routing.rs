@@ -153,24 +153,29 @@ impl PoolShared {
     /// Moves a queued job off the stuck worker `from` to a free worker on the
     /// same node with room; hands it back when there is none.
     pub(crate) fn reroute(&self, mut job: Job, from: &WorkerShared) -> Result<(), Job> {
-        let target = match job.key {
-            Some(key) => self.key_worker(key),
-            None => match self
+        let bytes = job.admitted.bytes();
+        let transfer = if let Some(key) = job.key {
+            let target = self.key_worker(key);
+            if target.id == from.id {
+                return Err(job);
+            }
+            target.try_admit(bytes).map(|permit| (target, permit))
+        } else {
+            let peers = self
                 .node_workers(from.id.node)
                 .into_iter()
                 .flatten()
                 .map(|index| &self.workers[*index])
-                .filter(|worker| !stuck(worker))
-                .min_by_key(|worker| worker.load())
-            {
-                Some(worker) => worker,
-                None => return Err(job),
-            },
+                .filter(|worker| worker.id != from.id && !stuck(worker));
+            let Some(first) = peers.clone().min_by_key(|worker| worker.load()) else {
+                return Err(job);
+            };
+            // A low item count does not imply room in the byte budget.
+            std::iter::once(first)
+                .chain(peers.filter(|worker| worker.id != first.id))
+                .find_map(|peer| peer.try_admit(bytes).map(|permit| (peer, permit)))
         };
-        if target.id == from.id {
-            return Err(job);
-        }
-        let Some(admitted) = target.try_admit(job.admitted.bytes()) else {
+        let Some((target, admitted)) = transfer else {
             return Err(job);
         };
         job.admitted = admitted;

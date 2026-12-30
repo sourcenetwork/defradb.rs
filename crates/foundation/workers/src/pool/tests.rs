@@ -21,11 +21,15 @@ use crate::{block_on, current_worker, placement};
 
 /// Shared state of `workers` unpinned workers on one node, no threads.
 pub(super) fn bare(workers: usize, clock: Arc<ManualClock>) -> Arc<PoolShared> {
+    bare_with_config(workers, clock, Config::default())
+}
+
+fn bare_with_config(workers: usize, clock: Arc<ManualClock>, config: Config) -> Arc<PoolShared> {
     let config = Config {
         workers: Workers::Count(workers),
         placement: Placement::Unpinned,
         inbox_items: 4,
-        ..Config::default()
+        ..config
     };
     let topology = Topology::single(workers);
     let plan = placement::plan(&topology, &config);
@@ -151,6 +155,62 @@ fn a_stuck_workers_movable_work_moves_and_its_bound_work_stays() {
     assert_eq!(shared.workers[0].load(), 1, "the bound job keeps its place");
     assert_eq!(shared.workers[1].load(), 2);
     drop((free, keyed, bound));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.reroute_capacity")]
+fn an_unkeyed_move_tries_another_peer_when_the_lightest_has_no_bytes() {
+    for (target, full, moved) in [
+        (Target::LeastLoaded, false, true),
+        (Target::LeastLoaded, true, false),
+        (Target::Key(0), false, false),
+    ] {
+        let clock = Arc::new(ManualClock::default());
+        let shared = bare_with_config(
+            3,
+            clock.clone(),
+            Config {
+                inbox_bytes: 100,
+                ..Config::default()
+            },
+        );
+        let [source, light, other] = &shared.workers[..] else {
+            unreachable!()
+        };
+        let held = [
+            light.try_admit(100).unwrap(),
+            other.try_admit(1).unwrap(),
+            other.try_admit(if full { 99 } else { 1 }).unwrap(),
+        ];
+        let waiting = queue(&shared, 0, target);
+        source.heartbeat.begin(0, 1, "blocker");
+        clock.advance(20_000);
+        monitor::scan(&shared, clock.now_micros(), None);
+        assert_eq!(source.stats().moved_out, u64::from(moved));
+        assert_eq!(
+            [source.load(), light.load(), other.load()],
+            if moved { [0, 1, 3] } else { [1, 1, 2] }
+        );
+        assert_eq!(source.try_admit(100).is_some(), moved);
+        assert!(light.try_admit(1).is_none());
+        let owner = if moved { other } else { source };
+        let job = owner.take_free().expect("the original job is still queued");
+        assert_eq!(job.admitted.worker().id, owner.id);
+        assert_eq!(job.admitted.bytes(), 1);
+        assert_eq!(
+            job.key,
+            if matches!(target, Target::Key(_)) {
+                Some(0)
+            } else {
+                None
+            }
+        );
+        drop((job, waiting, held));
+        for worker in &shared.workers {
+            assert_eq!(worker.load(), 0);
+            assert!(worker.try_admit(100).is_some());
+        }
+    }
 }
 
 #[test]
