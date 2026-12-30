@@ -203,22 +203,26 @@ impl Action for ParseSyntax {
             .block_on(edge.spawn(run_session(edge.clone(), *self)))
             .unwrap()
             .into_iter();
-        for code in [Some(b"C42601"), Some(b"C26000"), Some(b"C26000"), None] {
+        for code in [b"C42601", b"C26000", b"C26000"] {
             let (tag, body) = messages.next().unwrap();
-            if let Some(code) = code {
-                assert_eq!(tag, b'E');
-                assert!(
-                    body.split(|&b| b == 0).any(|field| field == code),
-                    "{body:?}"
-                );
-            } else {
-                assert_eq!(tag, b'1');
-                assert!(body.is_empty());
-            }
+            assert_eq!(tag, b'E');
+            assert!(
+                body.split(|&b| b == 0).any(|field| field == code),
+                "{body:?}"
+            );
             let (tag, body) = messages.next().unwrap();
             assert_eq!(tag, b'Z');
             assert_eq!(body, b"I");
         }
+        for sql in ["SELECT $1", "ABORT", "TABLE t"] {
+            let (tag, body) = messages.next().unwrap();
+            assert_eq!(tag, b'1', "expected ParseComplete for {sql}: {body:?}");
+            assert!(body.is_empty());
+            let (tag, body) = messages.next().unwrap();
+            assert_eq!(tag, b'Z');
+            assert_eq!(body, b"I");
+        }
+        assert!(messages.next().is_none());
     }
 }
 
@@ -241,8 +245,13 @@ impl Session for ParseSyntax {
             (b'S', b""),
             (b'P', valid),
             (b'S', b""),
+            // Parse accepts the transaction alias and does not bind TABLE's source.
+            (b'P', b"abort\0ABORT\0\0\0"),
+            (b'S', b""),
+            (b'P', b"table\0TABLE t\0\0\0"),
+            (b'S', b""),
         ];
-        let mut messages = Vec::with_capacity(8);
+        let mut messages = Vec::with_capacity(12);
         for group in requests.split_inclusive(|(tag, _)| *tag == b'S') {
             send_requests(&mut client, group).await?;
             loop {
