@@ -64,6 +64,7 @@ The model proves:
 | `HttpClient.credentials_stay_with_their_origin` / `at_most_limit_plus_one_exchanges` / `endless_redirects_fail` / `same_origin_redirect_keeps_credentials` / `cross_origin_redirect_strips_credentials` | Across any chain of redirects, a credential from the request or the client's defaults is sent only to the request's own origin (scheme, host and port), a proxy credential only on its own hop; a request makes at most eleven exchanges. The witnesses `per_hop_defaults_leak`, `host_only_downgrade_leaks`, `host_only_port_leaks` and `unlimited_runs_past_the_limit` show each guard is needed. | `crates/building-blocks/net/src/http/client.rs` |
 | `HttpClient.BodyDeadline.ends_after_timeout` / `at_most_one_timeout` / `deadline_wins_over_a_ready_piece` / `never_waits_past_the_deadline` / `no_timeout_before_the_deadline` / `no_limit_no_timeout` | A body stream gives one timeout once the limit passes, even with a piece ready, then only its end; `old_reads_after_timeout` and `late_reads_past_the_deadline` are the code before each fix. | `crates/building-blocks/net/src/http/response.rs` |
 | `RetrySchedule.restart_rung_le_one` / `restart_never_later` / `restart_within_first_rung` / `restart_respects_backpressure` / `bump_climbs` | A delivery returns a peer's retry clock to the first rung at most, never later than its deadline, and never before the receiver's backpressure deadline; a failed pass climbs one rung. | `crates/engine/storage/src/stores/retry_info.rs` |
+| `FloatAlias.alias` / `requiredScalar` / `named` | The short and long Float64 spellings keep list shape and nullability. `Float!` is kind 24, not a relation. | `crates/foundation/schema/src/field_kind.rs` |
 | `TxnAdmission.embedder_admits_every` / `byIdentity_admits_iff` / `byIdentity_turns_away_stranger` / `admits_beginner` / `default_is_byIdentity` | An embedder registry lets every request into its transactions; an identity registry, the default, lets in exactly the identity that began one; the beginner always gets in. | `crates/database/db/src/txn/registry/mod.rs` |
 | `PincHybridIdentity.invalid_ed25519_half_is_refused` / `invalid_ml_dsa_65_half_is_refused` / `missing_hybrid_public_key_is_refused` / `mismatched_hybrid_public_key_is_refused` / `mismatched_legacy_public_key_is_refused` / `mismatch_is_checked_before_length` / `legacy_origin_without_key_still_verifies` / `hybrid_node_id_encoding` / `legacy_node_id_encoding` / `context_is_the_domain_separator` / `same_seed_same_identity` | A hybrid origin needs both signatures, its source key and a key binding to the node id; a legacy origin needs only its Ed25519 half and may omit its key, but a key it carries must bind to its node id. A key that does not bind is refused before any length check. A hybrid node id prints as `04.` and 64 hex characters, a legacy one without the prefix. The derivation uses the exact Rust domain separator and is deterministic for one seed. | `crates/database/pinc/src/identity.rs`, `crates/database/pinc/src/serve.rs`, `crates/database/pinc/src/topics.rs` |
 | `ProviderHealth.rank_perm` / `rank_keeps_healthy_source_first` / `rank_all_healthy` / `next_delay_in_range` / `stale_starts_over` / `forget_keeps_fresh` / `forget_drops_stale` | Ranking a root's fetch providers only reorders them and keeps a healthy announcer first; a fast-failure cool-down stays within 2..30 s, starts over once stale, and pruning drops exactly the stale entries. | `crates/database/p2p/src/sync/coordinator/provider_health.rs` |
@@ -208,6 +209,11 @@ Retry clock after a delivery (`RetrySchedule.Delivery`):
 
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`
 - `RetrySchedule.bump_climbs`: *(no axioms)*
+
+Required Float metadata (`FloatAlias`):
+
+- `alias`, `named`: `[propext]`
+- `requiredScalar`: *(no axioms)*
 
 Convergence:
 

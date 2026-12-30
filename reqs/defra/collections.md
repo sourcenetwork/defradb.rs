@@ -339,6 +339,14 @@ A field of an unknown type beside a list refused with (3) adds its own line (`no
 
 Accepting a form the table refuses, refusing one it accepts, or changing a refusal's text or code (`defra.collection_version.define.field_type_code`) is a breaking change.
 
+# `defra.collection_version.define.float_alias`: A required Float in field metadata is a number, not a relation
+
+- **Parents:** ["go.collection_version.define"]
+- **Scenarios:** ["field_kind_tests::required_float_alias_is_a_scalar_in_field_metadata"]
+- **Scope:** "Schema integration test, not Testo: SDL resolves type aliases before producing field metadata, so a client cannot supply the original string to the decoder"
+
+In a field description, `Kind: "Float!"` means the same required number as `Kind: "Float64!"`. Both write back as kind `24`. Nullable `Float`, the two list forms and `Float32!` keep their own kinds. Do not interpret a longer name such as `FloatReading` as a scalar.
+
 # `defra.collection_version.define.field_type_code`: A refused field type declaration carries a code
 
 - **Parents:** ["go.collection_version.define"]

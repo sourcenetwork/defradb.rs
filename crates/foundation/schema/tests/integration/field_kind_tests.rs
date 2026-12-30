@@ -282,6 +282,33 @@ fn test_go_compat_deserialize_string() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.collection_version.define.float_alias")]
+fn required_float_alias_is_a_scalar_in_field_metadata() {
+    for spelling in ["Float!", "Float64!"] {
+        let field: schema::FieldDescription = serde_json::from_value(serde_json::json!({
+            "Name": "score", "Kind": spelling
+        }))
+        .unwrap();
+        assert_eq!(field.kind, FieldKind::Scalar(ScalarKind::Float64));
+        assert!(!field.kind.is_relation());
+        assert_eq!(serde_json::to_value(field).unwrap()["Kind"], 24);
+    }
+
+    for (short, long) in [
+        ("Float", "Float64"),
+        ("[Float]", "[Float64]"),
+        ("[Float!]", "[Float64!]"),
+    ] {
+        let read = |name| serde_json::from_value::<FieldKind>(serde_json::json!(name)).unwrap();
+        assert_eq!(read(short), read(long));
+    }
+    let narrow: FieldKind = serde_json::from_str(r#""Float32!""#).unwrap();
+    assert_eq!(narrow, FieldKind::Scalar(ScalarKind::Float32));
+    let named: FieldKind = serde_json::from_str(r#""FloatReading""#).unwrap();
+    assert!(named.is_relation());
+}
+
+#[test]
 fn test_go_compat_deserialize_self_string() {
     // Go uses "Self" from request.SelfTypeName
     let result: FieldKind = serde_json::from_str(r#""Self""#).unwrap();

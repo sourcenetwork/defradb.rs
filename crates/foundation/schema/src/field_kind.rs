@@ -687,7 +687,7 @@ fn parse_string_kind(s: &str) -> Result<FieldKind, String> {
         "DateTime" => Ok(FieldKind::Scalar(ScalarKind::NillableDateTime)),
         "DateTime!" => Ok(FieldKind::Scalar(ScalarKind::DateTime)),
         "Float" | "Float64" => Ok(FieldKind::Scalar(ScalarKind::NillableFloat64)),
-        "Float64!" => Ok(FieldKind::Scalar(ScalarKind::Float64)),
+        "Float!" | "Float64!" => Ok(FieldKind::Scalar(ScalarKind::Float64)),
         "Float32" => Ok(FieldKind::Scalar(ScalarKind::NillableFloat32)),
         "Float32!" => Ok(FieldKind::Scalar(ScalarKind::Float32)),
         "String" => Ok(FieldKind::Scalar(ScalarKind::NillableString)),
