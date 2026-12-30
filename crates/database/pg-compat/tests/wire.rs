@@ -294,6 +294,24 @@ impl QueryExecutor for UnusedExecutor {
         unreachable!("the test statements never execute")
     }
 
+    async fn on_abort_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnAbort,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn on_commit_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnCommit,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
         unreachable!("the test statements never begin a transaction")
     }
@@ -1016,6 +1034,24 @@ impl QueryExecutor for GatedExecutor {
         self.execute(request).await
     }
 
+    async fn on_abort_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnAbort,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn on_commit_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnCommit,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
         if let Some((_, step)) = &self.cascade {
             assert_eq!(step.fetch_add(1, Ordering::SeqCst), 0, "cascade retried");
@@ -1377,6 +1413,24 @@ fn resumed_upsert_counts_all_returned_rows_in_each_portal() {
             panic!("implicit upsert used an explicit transaction")
         }
 
+        async fn on_abort_in_txn(
+            &self,
+            _context: &defra_core::RequestContext,
+            _handle: &TransactionHandle,
+            _callback: storage::corekv::OnAbort,
+        ) -> query::Result<()> {
+            Ok(())
+        }
+
+        async fn on_commit_in_txn(
+            &self,
+            _context: &defra_core::RequestContext,
+            _handle: &TransactionHandle,
+            _callback: storage::corekv::OnCommit,
+        ) -> query::Result<()> {
+            Ok(())
+        }
+
         async fn begin_txn(&self, _: bool) -> query::Result<TransactionHandle> {
             Ok(TransactionHandle::new("batch".to_owned()))
         }
@@ -1690,6 +1744,24 @@ fn failed_upsert_batch_never_commits_its_prefix() {
             self.execute(request).await
         }
 
+        async fn on_abort_in_txn(
+            &self,
+            _context: &defra_core::RequestContext,
+            _handle: &TransactionHandle,
+            _callback: storage::corekv::OnAbort,
+        ) -> query::Result<()> {
+            Ok(())
+        }
+
+        async fn on_commit_in_txn(
+            &self,
+            _context: &defra_core::RequestContext,
+            _handle: &TransactionHandle,
+            _callback: storage::corekv::OnCommit,
+        ) -> query::Result<()> {
+            Ok(())
+        }
+
         async fn begin_txn(&self, _: bool) -> query::Result<TransactionHandle> {
             assert_eq!(
                 defra_core::RequestContext::ambient().identity(),
@@ -1938,6 +2010,24 @@ impl QueryExecutor for PatchGate {
         _handle: &TransactionHandle,
     ) -> QueryResponse {
         self.answer(request)
+    }
+
+    async fn on_abort_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnAbort,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn on_commit_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnCommit,
+    ) -> query::Result<()> {
+        Ok(())
     }
 
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
@@ -2340,6 +2430,59 @@ fn a_session_its_token_ends_drops_its_open_transaction() {
             "the expired session's transaction stays registered"
         );
 
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// What a block registered is not published when the session's login token
+/// expires with the block open: the expiry ends the session as an abandoned
+/// transaction does, not as a commit.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.ddl_transaction")]
+fn a_session_its_token_ends_publishes_nothing_it_staged() {
+    const REFERENCES: &str = "SELECT tc.table_name FROM information_schema.table_constraints tc \
+        JOIN information_schema.constraint_column_usage ccu \
+        ON (tc.constraint_name = ccu.constraint_name) WHERE (tc.constraint_type = 'FOREIGN KEY')";
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+        let (signer, did, now) = alice();
+        let exp = now + 2;
+        let token = token_expiring_at(&signer, &address.to_string(), exp);
+
+        let (mut client, kinds, _) = login(address, &did, &token).await;
+        assert_eq!(kinds.first(), Some(&b'R'), "the login is accepted");
+        assert_eq!(statement(&mut client, "BEGIN").await.0, b"CZ");
+        let alter =
+            "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+        assert_eq!(statement(&mut client, alter).await.0, b"CZ");
+        while unix_now() < exp {
+            edge.sleep(Duration::from_millis(100)).await;
+        }
+        let (kinds, error) = statement(&mut client, "SELECT 1").await;
+        assert_eq!(kinds.first(), Some(&b'E'), "{kinds:?}");
+        assert!(
+            String::from_utf8_lossy(&error).contains("auth token has expired"),
+            "{}",
+            String::from_utf8_lossy(&error)
+        );
+        assert!(executor.abandoned.load(Ordering::SeqCst));
+
+        let mut reader = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut reader).await;
+        assert_eq!(
+            statement(&mut reader, REFERENCES).await.0,
+            b"TCZ",
+            "a block its session's expiry ended published its reference"
+        );
+
+        drop((client, reader));
         scope.close();
         assert!(scope.drain(LIMIT).await.is_complete());
         assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
@@ -2976,6 +3119,159 @@ fn a_reference_of_the_table_a_create_table_made_binds_the_collection_it_is_now()
             assert!(scope.drain(LIMIT).await.is_complete());
             assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
         }
+    })
+    .unwrap();
+}
+
+/// An executor that commits as the database does: once the commit is durable
+/// it runs the commit hooks in the order they were registered, and a statement
+/// run in the transaction registers a hook of its own that waits for
+/// `release`, as one that settles an access-control registration does.
+/// `reached` is set when that hook starts, which is after the commit is
+/// durable and before the hooks after it have run.
+struct HooksInOrder {
+    hooks: SegQueue<storage::corekv::OnCommit>,
+    reached: Arc<Event>,
+    release: Arc<Event>,
+}
+
+#[async_trait]
+impl QueryExecutor for HooksInOrder {
+    async fn execute(&self, _request: QueryRequest) -> QueryResponse {
+        QueryResponse::success(serde_json::json!({"Users": []}))
+    }
+
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        Ok(TransactionHandle::new("txn".to_owned()))
+    }
+
+    async fn on_abort_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnAbort,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn on_commit_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        callback: storage::corekv::OnCommit,
+    ) -> query::Result<()> {
+        self.hooks.push(callback);
+        Ok(())
+    }
+
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        while let Some(hook) = self.hooks.pop() {
+            match hook {
+                storage::corekv::OnCommit::OrderedAsync(hook) => hook().await.unwrap(),
+                _ => unreachable!("only asynchronous hooks are registered"),
+            }
+        }
+        Ok(())
+    }
+
+    async fn execute_in_txn(
+        &self,
+        request: QueryRequest,
+        _handle: &TransactionHandle,
+    ) -> QueryResponse {
+        let (reached, release) = (self.reached.clone(), self.release.clone());
+        self.hooks
+            .push(storage::corekv::OnCommit::OrderedAsync(Box::new(
+                move || {
+                    Box::pin(async move {
+                        reached.set();
+                        release.wait().await;
+                        Ok(())
+                    })
+                },
+            )));
+        self.execute(request).await
+    }
+
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Ok(())
+    }
+
+    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+
+    fn collections_in_txn(
+        &self,
+        _context: defra_core::RequestContext,
+        _handle: &TransactionHandle,
+    ) -> query::Result<Arc<dyn query::CollectionProvider>> {
+        Ok(Arc::new(users_schema()))
+    }
+
+    async fn schema(&self) -> query::Result<String> {
+        Ok(String::new())
+    }
+}
+
+/// What a block registered is public as the first thing its commit does once
+/// it is durable, ahead of the hooks its statements registered: a session that
+/// reads while one of those hooks is still running finds the reference the
+/// committed rows came with.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.ddl_transaction")]
+fn a_commit_publishes_what_its_block_registered_when_it_is_durable() {
+    const REFERENCES: &str = "SELECT tc.table_name FROM information_schema.table_constraints tc \
+        JOIN information_schema.constraint_column_usage ccu \
+        ON (tc.constraint_name = ccu.constraint_name) WHERE (tc.constraint_type = 'FOREIGN KEY')";
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (reached, release) = (Arc::new(Event::new()), Arc::new(Event::new()));
+        let executor = Arc::new(HooksInOrder {
+            hooks: SegQueue::new(),
+            reached: reached.clone(),
+            release: release.clone(),
+        });
+        let (address, server) =
+            server_with_schema(&edge, &scope, executor, Arc::new(users_schema())).await;
+        let mut writer = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut writer).await;
+        let mut reader = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut reader).await;
+
+        assert_eq!(statement(&mut writer, "BEGIN").await.0, b"CZ");
+        assert_eq!(
+            statement(&mut writer, "SELECT name FROM Users").await.0,
+            b"TCZ"
+        );
+        let alter =
+            "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+        assert_eq!(statement(&mut writer, alter).await.0, b"CZ");
+        assert_eq!(
+            statement(&mut reader, REFERENCES).await.0,
+            b"TCZ",
+            "nothing is public before the commit"
+        );
+
+        send(&mut writer, &message(b'Q', b"COMMIT\0")).await;
+        timeout(LIMIT, reached.wait())
+            .await
+            .expect("the commit is durable and runs the statement's hook");
+        assert_eq!(
+            statement(&mut reader, REFERENCES).await.0,
+            b"TDCZ",
+            "the reference is public before the hooks the statements registered have run"
+        );
+        release.set();
+        assert_eq!(
+            timeout(LIMIT, until_ready(&mut writer)).await.unwrap().0,
+            b"CZ"
+        );
+
+        drop((writer, reader));
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
     })
     .unwrap();
 }

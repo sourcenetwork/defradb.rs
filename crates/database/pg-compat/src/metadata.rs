@@ -1,4 +1,6 @@
-#[derive(Debug, Clone)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ForeignKeyInfo {
     pub constraint_name: String,
     pub from_table: String,
@@ -14,7 +16,7 @@ pub struct ForeignKeyInfo {
     pub to_collection: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IndexInfo {
     pub index_name: String,
     pub table_name: String,
@@ -22,7 +24,7 @@ pub struct IndexInfo {
     pub columns: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrimaryKeyInfo {
     pub table_name: String,
     pub columns: Vec<String>,
@@ -37,22 +39,23 @@ pub struct ParsedForeignKey {
     pub on_delete_cascade: bool,
 }
 
-#[derive(Default, Debug, Clone)]
-pub struct DdlMetadata {
-    pub foreign_keys: Vec<ForeignKeyInfo>,
-    pub indexes: Vec<IndexInfo>,
-    pub primary_keys: Vec<PrimaryKeyInfo>,
+/// One thing a DDL statement declared. A statement inside a transaction keeps
+/// its changes with that transaction until it commits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DdlChange {
+    ForeignKey(ForeignKeyInfo),
+    Index(IndexInfo),
+    PrimaryKey(PrimaryKeyInfo),
 }
 
-impl DdlMetadata {
-    pub fn add_foreign_key(
-        &mut self,
+impl DdlChange {
+    pub fn foreign_key(
         from_table: &str,
         from_collection: Option<String>,
         fk: &ParsedForeignKey,
         to_collection: Option<String>,
-    ) {
-        self.foreign_keys.push(ForeignKeyInfo {
+    ) -> Self {
+        Self::ForeignKey(ForeignKeyInfo {
             constraint_name: fk.constraint_name.clone(),
             from_table: from_table.to_string(),
             from_column: fk.from_column.clone(),
@@ -61,20 +64,42 @@ impl DdlMetadata {
             on_delete_cascade: fk.on_delete_cascade,
             from_collection,
             to_collection,
-        });
+        })
     }
+}
 
-    pub fn add_index(&mut self, info: IndexInfo) {
-        self.indexes.push(info);
-    }
+/// What every session reads: the changes of every statement that is
+/// autocommitted or whose transaction committed.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct DdlMetadata {
+    pub foreign_keys: Vec<ForeignKeyInfo>,
+    pub indexes: Vec<IndexInfo>,
+    pub primary_keys: Vec<PrimaryKeyInfo>,
+}
 
-    pub fn add_primary_key(&mut self, info: PrimaryKeyInfo) {
-        self.primary_keys.push(info);
+impl DdlMetadata {
+    /// Append `change` to the list of its own kind.
+    pub fn apply(&mut self, change: &DdlChange) {
+        match change {
+            DdlChange::ForeignKey(fk) => self.foreign_keys.push(fk.clone()),
+            DdlChange::Index(index) => self.indexes.push(index.clone()),
+            DdlChange::PrimaryKey(key) => self.primary_keys.push(key.clone()),
+        }
     }
 
     pub fn primary_key_for(&self, table_name: &str) -> Option<&PrimaryKeyInfo> {
         self.primary_keys
             .iter()
             .find(|pk| pk.table_name == table_name)
+    }
+
+    /// Every `ON DELETE CASCADE` reference, when at least one points at
+    /// `table`: a delete of `table` follows them, and through its descendants.
+    pub fn cascade_references(&self, table: &str) -> Option<Vec<ForeignKeyInfo>> {
+        let edges = self.foreign_keys.iter().filter(|fk| fk.on_delete_cascade);
+        edges
+            .clone()
+            .any(|fk| fk.to_table == table)
+            .then(|| edges.cloned().collect())
     }
 }

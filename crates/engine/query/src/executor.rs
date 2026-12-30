@@ -883,6 +883,41 @@ pub trait QueryExecutor: MaybeSendSync {
         context.mirror(self.discard_txn(handle)).await
     }
 
+    /// Register `callback` to run if the transaction `handle` names commits,
+    /// as [`TransactionContext::on_commit`](crate::TransactionContext::on_commit)
+    /// does for work the transaction's own statements owe: it runs once the
+    /// commit is durable, and never if the commit fails. An executor without
+    /// commit callbacks refuses.
+    async fn on_commit_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnCommit,
+    ) -> crate::Result<()> {
+        let _ = (context, handle, callback);
+        Err(
+            TransactionError::not_supported("commit callbacks are not supported by this executor")
+                .into(),
+        )
+    }
+
+    /// Register `callback` to run if the transaction `handle` names ends
+    /// without committing: a rollback, an abandoned transaction, or a commit
+    /// that fails. It never runs if the commit succeeds. An executor without
+    /// callbacks refuses.
+    async fn on_abort_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnAbort,
+    ) -> crate::Result<()> {
+        let _ = (context, handle, callback);
+        Err(
+            TransactionError::not_supported("abort callbacks are not supported by this executor")
+                .into(),
+        )
+    }
+
     /// Ask whether an explicit transaction's lost commit landed. Only its
     /// owner gets a state; any other caller gets the same `unknown` answer as
     /// an ID that does not exist.

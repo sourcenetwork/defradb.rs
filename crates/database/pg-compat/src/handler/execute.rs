@@ -14,7 +14,7 @@ use tracing::{debug, warn};
 
 use crate::bridge::{self, FieldTypeMap, MutationKind, SqlStatement, UpsertRow};
 use crate::encode;
-use crate::metadata::{IndexInfo, ParsedForeignKey, PrimaryKeyInfo};
+use crate::metadata::{DdlChange, IndexInfo, ParsedForeignKey, PrimaryKeyInfo};
 
 use super::auth;
 use super::{
@@ -76,7 +76,8 @@ impl DefraQueryHandler {
         match crate::bridge::catalog_classification(sql) {
             crate::bridge::CatalogStatement::Planned(plan) => {
                 debug!(sql, "Handling system catalog query");
-                return self.handle_catalog_plan(*plan).await;
+                let staged = Self::staged_ddl(client)?;
+                return self.handle_catalog_plan(*plan, &staged).await;
             }
             crate::bridge::CatalogStatement::Unsupported => {
                 return Err(pg_error(
@@ -128,15 +129,12 @@ impl DefraQueryHandler {
                         selector,
                         returning: delete_returning,
                     } => {
-                        // Keep the same foreign keys from dispatch through discovery.
+                        // Keep the same foreign keys from dispatch through discovery,
+                        // those the session's own transaction registered among them.
                         // Do not hold an Atom guard across database awaits.
-                        let references = self.ddl_metadata.peek(|meta| {
-                            let edges = meta.foreign_keys.iter().filter(|fk| fk.on_delete_cascade);
-                            edges
-                                .clone()
-                                .any(|fk| fk.to_table == table_name)
-                                .then(|| edges.cloned().collect())
-                        });
+                        let staged = Self::staged_ddl(client)?;
+                        let references =
+                            self.ddl_view(&staged, |meta| meta.cascade_references(&table_name));
                         let Some(references) = references else {
                             return self
                                 .handle_mutation_single(
@@ -219,24 +217,22 @@ impl DefraQueryHandler {
                 // Nothing waits between this and the registration but the
                 // session's own end.
                 self.check_session(client)?;
-                self.ddl_metadata.rcu(|current| {
-                    let mut next = current.clone();
-                    if !primary_key_columns.is_empty() {
-                        next.add_primary_key(PrimaryKeyInfo {
-                            table_name: table_name.clone(),
-                            columns: primary_key_columns.clone(),
-                        });
-                    }
-                    for fk in &inline_foreign_keys {
-                        next.add_foreign_key(
-                            &table_name,
-                            bound_to(&bound, &table_name),
-                            fk,
-                            bound_to(&bound, &fk.to_table),
-                        );
-                    }
-                    next
-                });
+                let mut changes = Vec::with_capacity(1 + inline_foreign_keys.len());
+                if !primary_key_columns.is_empty() {
+                    changes.push(DdlChange::PrimaryKey(PrimaryKeyInfo {
+                        table_name: table_name.clone(),
+                        columns: primary_key_columns,
+                    }));
+                }
+                changes.extend(inline_foreign_keys.iter().map(|fk| {
+                    DdlChange::foreign_key(
+                        &table_name,
+                        bound_to(&bound, &table_name),
+                        fk,
+                        bound_to(&bound, &fk.to_table),
+                    )
+                }));
+                self.register_ddl(client, &changes)?;
                 Ok(created)
             }
             SqlStatement::CreateIndex {
@@ -244,16 +240,13 @@ impl DefraQueryHandler {
                 table_name,
                 columns,
             } => {
-                if let Some(name) = &index_name {
-                    self.ddl_metadata.rcu(|current| {
-                        let mut next = current.clone();
-                        next.add_index(IndexInfo {
-                            index_name: name.clone(),
-                            table_name: table_name.clone(),
-                            columns: columns.clone(),
-                        });
-                        next
+                if let Some(index_name) = index_name {
+                    let index = DdlChange::Index(IndexInfo {
+                        index_name,
+                        table_name,
+                        columns,
                     });
+                    self.register_ddl(client, &[index])?;
                 }
                 debug!(sql, "DDL CREATE INDEX accepted");
                 Ok(encode::encode_empty_response("CREATE INDEX"))
@@ -273,18 +266,18 @@ impl DefraQueryHandler {
                 // Nothing waits between this and the registration but the
                 // session's own end.
                 self.check_session(client)?;
-                self.ddl_metadata.rcu(|current| {
-                    let mut next = current.clone();
-                    for fk in &foreign_keys {
-                        next.add_foreign_key(
+                let changes: Vec<_> = foreign_keys
+                    .iter()
+                    .map(|fk| {
+                        DdlChange::foreign_key(
                             &table_name,
                             bound_to(&bound, &table_name),
                             fk,
                             bound_to(&bound, &fk.to_table),
-                        );
-                    }
-                    next
-                });
+                        )
+                    })
+                    .collect();
+                self.register_ddl(client, &changes)?;
                 debug!(sql, "DDL ALTER TABLE accepted");
                 Ok(encode::encode_empty_response("ALTER TABLE"))
             }
