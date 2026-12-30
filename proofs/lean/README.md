@@ -162,6 +162,11 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+Unnamed portal pages (`UnnamedPortalPages`): A suspended result resumes at the unread suffix, including when the final fetch is empty.
+See `crates/database/pg-compat/src/wire/connection.rs`.
+
+- `resume`, `finish`: *(no axioms)*
+
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`

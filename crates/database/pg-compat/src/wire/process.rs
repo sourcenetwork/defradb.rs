@@ -230,7 +230,7 @@ where
         // on success or error. An extended Execute alone does not.
         if may_end_block && connection.transaction_status() == TransactionStatus::Idle {
             connection.portal_store().clear_portals();
-            connection.suspended_rows.clear();
+            connection.clear_pages();
         }
         if let Err(mut error) = handled {
             // Do not expose the internal key in missing-portal diagnostics.
@@ -401,7 +401,7 @@ where
         }
         PgWireConnectionState::AwaitingSync => {
             if let PgWireFrontendMessage::Sync(sync) = message {
-                connection.suspended_rows.clear();
+                connection.clear_pages();
                 extended.on_sync(connection, sync).await?;
                 connection.set_state(PgWireConnectionState::ReadyForQuery);
             }
@@ -429,18 +429,23 @@ where
             _ => {}
         },
         _ => match message {
-            PgWireFrontendMessage::Query(query) => simple.on_query(connection, query).await?,
+            PgWireFrontendMessage::Query(query) => {
+                // Even inside a transaction a Simple Query replaces the unnamed result.
+                connection
+                    .portal_store()
+                    .rm_portal(pgwire::api::DEFAULT_NAME);
+                connection.forget_page(None);
+                simple.on_query(connection, query).await?;
+            }
             PgWireFrontendMessage::Parse(parse) => extended.on_parse(connection, parse).await?,
             PgWireFrontendMessage::Bind(bind) => {
-                if let Some(name) = &bind.portal_name {
-                    connection.suspended_rows.remove(name);
-                }
+                connection.forget_page(bind.portal_name.as_deref());
                 extended.on_bind(connection, bind).await?;
             }
             PgWireFrontendMessage::Execute(execute) => {
-                let name = connection.begin_execute(&execute)?;
+                connection.begin_execute(&execute)?;
                 let result = extended.on_execute(connection, execute).await;
-                connection.end_execute(name, result.is_ok());
+                connection.end_execute(result.is_ok());
                 result?;
             }
             PgWireFrontendMessage::Describe(describe) => {
@@ -449,12 +454,12 @@ where
             PgWireFrontendMessage::Flush(flush) => extended.on_flush(connection, flush).await?,
             PgWireFrontendMessage::Sync(sync) => {
                 // pgwire drops all portals on Sync.
-                connection.suspended_rows.clear();
+                connection.clear_pages();
                 extended.on_sync(connection, sync).await?;
             }
             PgWireFrontendMessage::Close(close) => {
-                if let (TARGET_TYPE_BYTE_PORTAL, Some(name)) = (close.target_type, &close.name) {
-                    connection.suspended_rows.remove(name);
+                if close.target_type == TARGET_TYPE_BYTE_PORTAL {
+                    connection.forget_page(close.name.as_deref());
                 }
                 extended.on_close(connection, close).await?;
             }
