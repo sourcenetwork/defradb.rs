@@ -184,6 +184,7 @@ uses `[propext]`; the other two theorems use no axioms.
 
 Explain prediction (`ExplainPrediction`):
 
+- `ExplainPlanShape.keep_wrapper`, `scan_reachable`, `ignore_attribute`: `[propext]`. Scenario checks keep the children of cursor and all-documents nodes and ignore page size.
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
