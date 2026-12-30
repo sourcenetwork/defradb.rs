@@ -2,7 +2,7 @@
 //! deterministic: spawning, wakes from other threads, panics, per-key order,
 //! timers on a manual clock, yields, shutdown and self-wait detection.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -15,6 +15,7 @@ use regolith::sync::Event;
 
 use super::*;
 use crate::clock::ManualClock;
+use crate::hook::{Hook, HookProgress};
 
 fn tuning(monitored: bool) -> Tuning {
     Tuning {
@@ -168,6 +169,64 @@ fn one_task_per_key_runs_and_the_next_starts_when_it_finishes() {
     settle(&mut worker);
     assert!(second_started.load(Ordering::SeqCst));
     drop((first, second));
+}
+
+struct WakeIn(Rc<Cell<Option<Duration>>>);
+
+impl Hook for WakeIn {
+    fn poll(&mut self, _budget: usize) -> HookProgress {
+        HookProgress {
+            wake_in: self.0.get(),
+            ..HookProgress::default()
+        }
+    }
+
+    fn idle(&mut self, _waker: &Waker) {}
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node.worker_idle_deadline")]
+fn an_idle_worker_waits_for_the_earlier_hook_or_timer() {
+    let clock = Arc::new(ManualClock::default());
+    clock.advance(100);
+    let wake_in = Rc::new(Cell::new(Some(Duration::from_micros(10))));
+    let hook = Box::new(WakeIn(wake_in.clone()));
+    let mut worker = Worker::new(shared(), clock.clone(), tuning(true), Some(hook)).unwrap();
+    let mut slept = spawn_local(sleep(Duration::from_micros(30)).unwrap()).unwrap();
+    settle(&mut worker);
+    assert_eq!(worker.next_due(), Some(110));
+    assert_eq!(worker.wait_for(), Some(Duration::from_micros(10)));
+
+    clock.advance(4);
+    assert_eq!(worker.next_due(), Some(110));
+    assert_eq!(worker.wait_for(), Some(Duration::from_micros(6)));
+
+    wake_in.set(Some(Duration::from_micros(40)));
+    settle(&mut worker);
+    assert_eq!(worker.next_due(), Some(130));
+    assert_eq!(worker.wait_for(), Some(Duration::from_micros(26)));
+
+    // Clear a winning hook deadline so the timer cannot mask a stale request.
+    wake_in.set(Some(Duration::from_micros(5)));
+    settle(&mut worker);
+    assert_eq!(worker.next_due(), Some(109));
+    wake_in.set(None);
+    settle(&mut worker);
+    assert_eq!(worker.next_due(), Some(130));
+    assert_eq!(worker.wait_for(), Some(Duration::from_micros(26)));
+    assert_eq!(ready(&mut slept), None);
+
+    clock.advance(26);
+    wake_in.set(Some(Duration::from_micros(10)));
+    settle(&mut worker);
+    assert_eq!(ready(&mut slept), Some(Ok(())));
+    assert_eq!(worker.next_due(), Some(140));
+    assert_eq!(worker.wait_for(), Some(Duration::from_micros(10)));
+
+    wake_in.set(None);
+    settle(&mut worker);
+    assert_eq!(worker.next_due(), None);
+    assert_eq!(worker.wait_for(), None);
 }
 
 #[test]

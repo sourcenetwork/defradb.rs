@@ -17,6 +17,18 @@ Every subscription names who may publish to it: a list of pinc peer ids, or any 
 
 An application payload is at most one pinc topic message, 65,536 bytes (`Node::max_p2p_topic_payload()`); a larger payload fails with `invalid request: application topic payload is <size> bytes, over the 65536 byte limit` and is not sent. A subscriber receives each message with the application topic name, the publisher's pinc peer id, and the original bytes. A subscription holds 64 undelivered messages; a message for a full subscription is dropped and counted (`P2pTopicSubscription::dropped_full`). Dropping a subscription removes it from the node, which then stays joined to the pinc topic. When the node shuts down, every subscription an embedder still holds returns the messages it already holds and then ends (`recv` returns `None`), and a new subscription is refused. The end is final: once `recv` has returned `None`, it and `try_recv` return nothing more, and the receiver is closed so a delivery under way at the shutdown cannot queue another message for it; such an offer is dropped, uncounted. The race needs a registry snapshot held across `close`, which no testo action can schedule, so the unit test `a_message_queued_after_the_end_is_not_handed_over` covers it. pinc drops a message whose publisher this node revoked (`deny_p2p_peer`) before the node sees it; a message pinc handed over before the revocation is still delivered. Application messages share the node's admission lane for P2P events with replication. These operations require pinc and fail with `application topics require the pinc transport` on a node with no P2P.
 
+# `defra.node.worker_idle_deadline`: An idle worker wakes for the earlier of a hook poll and a task timer
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["worker::tests::an_idle_worker_waits_for_the_earlier_hook_or_timer"]
+- **Scope:** "Testo cannot set a worker's hook, advance its clock between polls or read its idle deadline and remaining wait. `worker::tests::an_idle_worker_waits_for_the_earlier_hook_or_timer` in `crates/foundation/workers/src/worker/tests.rs` drives the worker directly."
+
+An idle worker reports the earlier of the next poll its hook requests and the
+next task timer. Time passing shortens the wait without moving the deadline.
+Each hook poll replaces the previous request, so a poll requesting no wake
+leaves only the task timer. With no timer the hook alone sets the deadline;
+with neither, the worker reports no deadline or timed wait.
+
 # `defra.node.query_timeout`: The query timeout bounds every step of a GraphQL request
 
 - **Parents:** ["defra"]
