@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, OrderByKind,
     SelectItem, SetExpr, Statement, TableObject, Value,
@@ -289,7 +291,7 @@ fn translate_upsert(
             let mut fields = Vec::new();
             for assign in &do_update.assignments {
                 let col = assignment_target_name(&assign.target)?;
-                let type_hint = field_types.and_then(|ft| ft.get(col.as_str()));
+                let type_hint = field_types.and_then(|ft| ft.get(col.as_ref()));
                 let val = typed_graphql_value(&assign.value, type_hint)?;
                 fields.push(format!("{}: {}", col, val));
             }
@@ -395,7 +397,7 @@ pub(super) fn translate_update(
     for assign in assignments {
         let col = assignment_target_name(&assign.target)?;
         validate_assignment_value(&col, &assign.value)?;
-        let type_hint = field_types.and_then(|ft| ft.get(col.as_str()));
+        let type_hint = field_types.and_then(|ft| ft.get(col.as_ref()));
         let val = typed_graphql_value(&assign.value, type_hint)?;
         input_fields.push(format!("{}: {}", col, val));
     }
@@ -496,9 +498,16 @@ fn try_extract_docid(expr: &Expr) -> Option<&str> {
     }
 }
 
-fn assignment_target_name(target: &AssignmentTarget) -> Result<String, PgCompatError> {
+pub(crate) fn assignment_target_name(target: &AssignmentTarget) -> crate::Result<Cow<'_, str>> {
     match target {
-        AssignmentTarget::ColumnName(name) => Ok(object_name_to_string(name)),
+        AssignmentTarget::ColumnName(name) => {
+            if let [part] = name.0.as_slice() {
+                if let Some(ident) = part.as_ident() {
+                    return Ok(Cow::Borrowed(&ident.value));
+                }
+            }
+            Ok(Cow::Owned(object_name_to_string(name)))
+        }
         _ => Err(PgCompatError::UnsupportedSql(
             "only simple column assignments are supported".into(),
         )),
