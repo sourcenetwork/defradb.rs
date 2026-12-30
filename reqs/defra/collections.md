@@ -493,6 +493,18 @@ Removing a collection's source transform by patch (`{"op": "remove", "path": "/U
 
 A migration whose lens gives two documents the same value of a unique index still commits, and the index lists as a failed build: with `Users { name: String, age: Int @index(unique: true) }` holding `{name: "Andy", age: 20}` and `{name: "John", age: 30}`, a patch whose `set-default` lens sets `age` to 5 makes the listing of `Users_age_ASC` show `Action` 3 (index backfill), `Status` 2 (errored) and the `Reason` `can not index a doc's field(s) that violates unique index. DocID: <docID>, age: 5`. Reads return the migrated values (`Users(filter: {age: {_eq: 5}})` returns both documents) by scanning (0 index fetches), and the failed index is not maintained by writes, as Go abandons a failed index, so it refuses no write: `{name: "Fred", age: 5}` and then `{name: "Gina", age: 5}` can both be created, the index still lists as failed, and `age: 5` returns all four documents. Switching the active version back to the first one while the index lists as failed rebuilds the index from the old values: it lists as completed (`Status` 3, empty `Reason`) and `Users(filter: {age: {_eq: 20}})` returns `Andy` through 1 index fetch. A migration that keeps the values distinct (an `increment` lens adding 5) leaves the index completed and used (`age: 25` returns `Andy` through 1 index fetch).
 
+# `defra.view.root_aggregates`: A root aggregate sees the same rows as a view query
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::simple::root_aggregates::a_live_view_reduces_its_projected_rows", "view::simple::root_aggregates::a_cached_view_reduces_only_its_last_refresh", "view::simple::root_aggregates::a_view_filter_can_read_a_field_outside_the_measure", "view::simple::root_aggregates::an_empty_view_reduces_like_an_empty_collection", "view::simple::root_aggregates::three_view_rows_agree_with_the_source"]
+
+A view over prices 2 and 5 reports `COUNT` 2, `SUM` 7, `MIN` 2, `MAX` 5 and
+`AVG` 3.5. A target filter for prices above 3 gives count 1 and sum 5. A
+filter can use a different view field from the one being summed. A live view
+uses its current rows. Adding price 8 does not change a materialized view's
+answers until refresh, when count and sum become 3 and 15. For an empty view
+count, sum and average are zero and both extrema are null.
+
 # `defra.view.unique_clash`: A lensed view whose items share a unique value
 
 - **Parents:** ["go.view"]

@@ -257,14 +257,18 @@ impl QueryRunner {
                 )
             );
 
+        // A view has no ordinary document rows. Both root aggregates and
+        // row queries need the planner's live source or materialized cache.
+        let is_view = collection.query.is_some();
+
         // Handle top-level aggregates specially - return single value, not array
         if is_top_level_aggregate {
-            if aggregate_filter_has_relations
+            if is_view
+                || aggregate_filter_has_relations
                 || aggregate_filter_can_use_index
                 || aggregate_filter_is_point_read
                 || collection.chunk_of.is_some()
             {
-                // Use planner path to join relation data before filtering
                 return self
                     .execute_top_level_aggregate_with_planner(
                         select,
@@ -431,10 +435,6 @@ impl QueryRunner {
                 }
             }
         }
-
-        // Views must always use the planner because they don't store data directly -
-        // the planner creates a ViewNode that executes the underlying query.
-        let is_view = collection.query.is_some();
 
         // Use Planner if there are nested selections, filter through relations,
         // order through relations, aggregates on relations, aggregate filters with relations,

@@ -250,7 +250,7 @@ impl QueryRunner {
         }
     }
 
-    /// Execute a top-level aggregate with filters that reference relations.
+    /// Reduce planned rows, including views and filters that need joins.
     ///
     /// This function uses the planner to build a join plan so relation data is
     /// available for filter evaluation, then counts the filtered results.
