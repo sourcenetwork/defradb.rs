@@ -9,34 +9,46 @@ const STAMPS: [(&str, &str); 4] = [
     ("apr", "2026-04-20T08:15:00Z"),
 ];
 
-/// `collection` with `stamp` of `kind`, indexed, holding the four `STAMPS`,
-/// paged two at a time by `stamp`: [jan, feb], then [mar, apr].
-fn pages_by_stamp(collection_name: &str, kind: &str) {
+// A is 22:30 UTC, before B as an instant but after B as text.
+const OFFSET_STAMPS: [(&str, &str); 2] = [
+    ("A", "2026-01-01T00:30:00+02:00"),
+    ("B", "2025-12-31T23:00:00Z"),
+];
+
+fn pages_by_stamp(
+    collection_name: &str,
+    kind: &str,
+    stamps: &[(&str, &str)],
+    first: &[&str],
+    second: &[&str],
+) {
+    let size = first.len();
     let mut actions = vec![collection(&format!(
         "type {collection_name} {{ name: String stamp: {kind} @index }}"
     ))];
     actions.extend(
-        STAMPS
+        stamps
+            .iter()
             .map(|(name, stamp)| doc_in(collection_name, json!({ "name": name, "stamp": stamp }))),
     );
     actions.extend([
         capture_end(
             query(
-                format!("query {{ _cursor {{ {collection_name}(first: 2, order: [{{stamp: ASC}}]) {{ name }} _pageInfo {{ endCursor hasNext }} }} }}"),
+                format!("query {{ _cursor {{ {collection_name}(first: {size}, order: [{{stamp: ASC}}]) {{ name }} _pageInfo {{ endCursor hasNext }} }} }}"),
                 json!({ "_cursor": {
-                    collection_name: names(&["jan", "feb"]),
+                    collection_name: names(first),
                     "_pageInfo": { "endCursor": { "$match": "nonemptyString" }, "hasNext": true },
                 } }),
             ),
-            "feb",
+            "boundary",
         ),
         query(
             around(
-                &format!("query {{ _cursor {{ {collection_name}(first: 2, after: \""),
-                "feb",
-                "\", order: [{stamp: ASC}]) { name } } }",
+                &format!("query {{ _cursor {{ {collection_name}(first: {size}, after: \""),
+                "boundary",
+                "\", order: [{stamp: ASC}]) { name } _pageInfo { hasNext } } }",
             ),
-            json!({ "_cursor": { collection_name: names(&["mar", "apr"]) } }),
+            json!({ "_cursor": { collection_name: names(second), "_pageInfo": {"hasNext":false} } }),
         )
         .into(),
     ]);
@@ -46,11 +58,29 @@ fn pages_by_stamp(collection_name: &str, kind: &str) {
 #[test]
 #[mantra_macros::req_test("defra.cursor.seek")]
 fn a_date_like_string_pages_as_a_string() {
-    pages_by_stamp("Event", "String");
+    pages_by_stamp("Event", "String", &STAMPS, &["jan", "feb"], &["mar", "apr"]);
 }
 
 #[test]
 #[mantra_macros::req_test("defra.cursor.seek")]
 fn a_datetime_pages_across_the_boundary() {
-    pages_by_stamp("Reading", "DateTime");
+    pages_by_stamp(
+        "Reading",
+        "DateTime",
+        &STAMPS,
+        &["jan", "feb"],
+        &["mar", "apr"],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cursor.seek")]
+fn offset_text_resumes_in_lexical_order() {
+    pages_by_stamp("Event", "String", &OFFSET_STAMPS, &["B"], &["A"]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cursor.seek")]
+fn offset_datetimes_resume_in_instant_order() {
+    pages_by_stamp("Reading", "DateTime", &OFFSET_STAMPS, &["A"], &["B"]);
 }

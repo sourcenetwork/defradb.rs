@@ -46,6 +46,16 @@ fn node(name: &str) -> Actions {
     .into()
 }
 
+fn networked(name: &str) -> Actions {
+    NewNode {
+        network: true,
+        development: Some(true),
+        common: on(name),
+        ..Default::default()
+    }
+    .into()
+}
+
 fn collection(node: &str, sdl: &str) -> Actions {
     AddCollection {
         sdl: sdl.into(),
@@ -232,6 +242,83 @@ fn an_import_into_an_empty_node_gives_back_the_same_documents() {
     actions.extend([node("db1"), import("db1", "")]);
     actions.extend(the_library("db1"));
     run(actions);
+}
+
+/// Restoring a total must not turn it into a new increment. The source
+/// can send the same history again, then extend it with a fresh increment.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+fn a_restored_counter_counts_only_new_peer_increments() {
+    let increment = |amount: i64| -> Actions {
+        UpdateDoc {
+            collection: "Meter".into(),
+            doc_id: Text::reference("meter"),
+            doc_map: json!({ "total": amount }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into()
+    };
+    let sync = || -> Actions {
+        SyncDocs {
+            collection: "Meter".into(),
+            doc_ids: vec![Text::reference("meter")],
+            concurrency: 1,
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into()
+    };
+    let reading = "query { Meter { _docID total _version { cid } } }";
+    let restored = || {
+        query(
+            "db1",
+            reading,
+            json!({ "Meter": [{
+                "_docID": m::r("meter"), "total": 3, "_version": m::r("history")
+            }] }),
+        )
+    };
+    run(vec![
+        networked("db0"),
+        collection("db0", "type Meter { total: Int @crdt(type: pncounter) }"),
+        add("db0", "Meter", json!({ "total": 1 }), "meter"),
+        increment(2),
+        Request {
+            request: reading.into(),
+            expected_data: json!({ "Meter": [{
+                "_docID": m::r("meter"), "total": 3,
+                "_version": [{ "cid": m::cid() }, { "cid": m::cid() }]
+            }] }),
+            common: Common {
+                capture: captures([("history", "/data/Meter/0/_version")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        export("db0", ""),
+        networked("db1"),
+        import("db1", ""),
+        restored(),
+        ConnectPeers {
+            target: "db0".into(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        sync(),
+        restored(),
+        sync(),
+        restored(),
+        increment(4),
+        sync(),
+        query(
+            "db1",
+            "query { Meter { _docID total } }",
+            json!({ "Meter": [{ "_docID": m::r("meter"), "total": 7 }] }),
+        ),
+    ]);
 }
 
 /// Imported into a node that has its own documents in the same collection,
@@ -2725,15 +2812,6 @@ fn an_import_refuses_a_branchable_collection_over_a_plain_one() {
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.resume")]
 fn a_peer_brings_an_update_a_refused_import_held() {
-    let networked = |name: &str| -> Actions {
-        NewNode {
-            network: true,
-            development: Some(true),
-            common: on(name),
-            ..Default::default()
-        }
-        .into()
-    };
     run(vec![
         networked("db0"),
         collection("db0", "type User { name: String age: Int }"),

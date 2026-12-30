@@ -29,10 +29,29 @@ pub(super) async fn request(
     }
 }
 
+async fn begin_read_only(client: &Client, api: &str) -> String {
+    request(
+        client,
+        api,
+        Method::POST,
+        "/tx?read_only=true",
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await["id"]
+        .to_string()
+}
+
 #[nuclei::test]
 async fn rust_rest_transactions_preserve_isolation() {
     edge::compat(async move {
-        let cluster = TestCluster::builder().rust_nodes(1).build().await.unwrap();
+        let cluster = TestCluster::builder()
+            .rust_nodes(1)
+            .with_store("regolith")
+            .build()
+            .await
+            .unwrap();
         let api = cluster.api_url(0);
         let client = Client::builder(edge::testing::edge())
             .timeout(std::time::Duration::from_secs(10))
@@ -188,17 +207,7 @@ async fn rust_rest_transactions_preserve_isolation() {
         )
         .await;
 
-        let begin = request(
-            &client,
-            api,
-            Method::POST,
-            "/tx?read_only=true",
-            None,
-            None,
-            StatusCode::OK,
-        )
-        .await;
-        let transaction = begin["id"].to_string();
+        let transaction = begin_read_only(&client, api).await;
         request(
             &client,
             api,
@@ -219,6 +228,47 @@ async fn rust_rest_transactions_preserve_isolation() {
             StatusCode::OK,
         )
         .await;
+        // Commit a fresh snapshot, independent of the refused write and discard.
+        let snapshot = begin_read_only(&client, api).await;
+        let inside = request(
+            &client,
+            api,
+            Method::GET,
+            &path,
+            Some(&snapshot),
+            None,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(inside["_docID"], ids[0]);
+        assert_eq!(inside["name"], "one");
+
+        // The JSON helper maps both an empty body and a JSON null to Value::Null.
+        let response = client
+            .post(format!("{api}/api/v0/tx/{snapshot}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.bytes().await.unwrap().is_empty());
+
+        let expired = request(
+            &client,
+            api,
+            Method::GET,
+            &path,
+            Some(&snapshot),
+            None,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        let reason = expired["error"].as_str().unwrap();
+        assert!(
+            reason.contains("transaction") && reason.contains("not found"),
+            "{reason}"
+        );
+        let outside = request(&client, api, Method::GET, &path, None, None, StatusCode::OK).await;
+        assert_eq!(outside, inside);
         let rows = request(
             &client,
             api,
