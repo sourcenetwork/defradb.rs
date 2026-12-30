@@ -29,6 +29,9 @@ pub struct HttpAuth {
     /// An API path (`/api/v0/...`) to `GET` instead of sending `request`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub get: Option<Text>,
+    /// The transaction whose ID to send in `x-defradb-tx`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub txn: Option<usize>,
     /// Claims replacing the valid token's, `null` removing one. `exp`, `nbf`
     /// and `iat` count seconds from now.
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -67,14 +70,18 @@ impl HttpAuth {
             .map(|path| format!("{base}{}", path.as_str()));
         let url = format!("{base}/api/v0/graphql");
         let body = json!({ "query": self.request });
+        let txn = state.txn_id(self.txn);
         let edge = network_edge();
         let (status, body) = state
             .block_on(edge.clone().spawn(async move {
                 let client = net::http::Client::new(edge);
-                let request = match get {
+                let mut request = match get {
                     Some(url) => client.get(&url),
                     None => client.post(&url).json(&body),
                 };
+                if let Some(txn) = txn {
+                    request = request.header("x-defradb-tx", txn);
+                }
                 let response = request
                     .header(AUTHORIZATION, authorization)
                     .send()
