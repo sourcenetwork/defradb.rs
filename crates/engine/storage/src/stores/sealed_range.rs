@@ -66,6 +66,12 @@ pub fn sealed_range(offset: u64, len: u64, stored: u64) -> Option<Range<u64>> {
     Some(start..stop.min(stored))
 }
 
+/// The end of the block that plain byte `end - 1` is in. A reader that goes on takes
+/// a block to its end, or it would open it again.
+pub fn block_end(end: u64) -> u64 {
+    end.div_ceil(PLAIN).saturating_mul(PLAIN)
+}
+
 /// `len` plain bytes of the sealed value `seal` names, from plain `offset`.
 pub async fn read_sealed(
     store: &PieceStore,
@@ -97,21 +103,23 @@ pub async fn read_sealed(
         return Ok(Vec::new());
     };
     let first = range.start / BLOCK;
-    let bytes = ValueRange::new(store.clone(), list)
+    let mut plain = ValueRange::new(store.clone(), list)
         .read(range.start, range.end - range.start)
         .await?;
-    let mut plain = Vec::with_capacity(bytes.len());
-    for (index, block) in bytes.chunks(BLOCK as usize).enumerate() {
+    let mut opened = 0;
+    for (index, start) in (0..plain.len()).step_by(BLOCK as usize).enumerate() {
         let number = first + index as u64;
-        let opened = crypto::encryption::aes::decrypt_aes(
-            None,
-            block,
+        let stop = plain.len().min(start + BLOCK as usize);
+        let text = crypto::encryption::aes::decrypt_aes_in_place(
+            &mut plain[start..stop],
             key.as_bytes(),
             &number.to_be_bytes(),
         )
         .map_err(|_| PieceError::SealBroken { root: seal.root })?;
-        plain.extend_from_slice(&opened);
+        plain.copy_within(start + text.start..start + text.end, opened);
+        opened += text.len();
     }
+    plain.truncate(opened);
     let end = offset.saturating_add(len).min(size);
     let skip = (offset - first * PLAIN) as usize;
     plain.truncate(skip + (end - offset) as usize);
