@@ -18,6 +18,7 @@ mod lensed_autocommit_suite;
 mod lensed_fetcher_suite;
 mod limit_pushdown;
 mod lookup;
+mod mixed_ids;
 mod plan_close;
 mod probe_budget;
 mod routing;

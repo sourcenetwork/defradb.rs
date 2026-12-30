@@ -171,7 +171,7 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 # `go.query.simple.doc-id.argument`: `docID` argument, single or list
 
 - **Parents:** ["go.query.simple.doc-id"]
-- **Scenarios:** ["query.simple.returns-nothin-given-empty-doc-ids-filter", "query.simple.test-query-with-doc-ids-filter-duplicate-doc-ids", "query.simple.test-query-with-doc-ids-filter-single-target-found", "query.simple.test-query-with-doc-ids-filter-single-target-not-found", "query.simple.with-doc-idfilter-multiple-documents-target-found", "query.simple.with-doc-idfilter-single-document-target-found", "query.simple.with-doc-idfilter-target-not-found", "query.simple.with-doc-ids-filter-all-found-from-multiple-targets", "query.simple.with-doc-ids-filter-one-found-from-multiple-targets"]
+- **Scenarios:** ["query.simple.returns-nothin-given-empty-doc-ids-filter", "query.simple.test-query-with-doc-ids-filter-duplicate-doc-ids", "query.simple.test-query-with-doc-ids-filter-single-target-found", "query.simple.test-query-with-doc-ids-filter-single-target-not-found", "query.simple.with-doc-idfilter-multiple-documents-target-found", "query.simple.with-doc-idfilter-single-document-target-found", "query.simple.with-doc-idfilter-target-not-found", "query.simple.with-doc-ids-filter-all-found-from-multiple-targets", "query.simple.with-doc-ids-filter-one-found-from-multiple-targets", "db::read::mixed_ids::mixed_ids_keep_both_hits_and_report_each_missing_spelling"]
 
 `Users(docID: "bae-...")` or `docID: [...]` returns only the listed documents that exist, once each even when an ID is repeated; an unknown DocID returns an empty list without error, and `docID: []` returns an empty list.
 
