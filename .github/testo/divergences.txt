@@ -333,3 +333,5 @@ testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_throu
 # Go also lists a parent as an orphan when its child's foreign key is indexed only
 # as the first field of a composite index, so John comes back twice; Rust once.
 testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans
+# Go takes any 32 bytes that decode to a curve point as an Ed25519 public key; Rust refuses the points of small order.
+testo signature::public_key::small_order_ed25519_public_keys_are_refused
