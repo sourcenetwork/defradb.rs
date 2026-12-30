@@ -18,6 +18,15 @@ An ordinary single-table SQL `SELECT` with `LIMIT 0` returns no rows, including 
 
 If `People` has no `missing` field, both `SELECT missing FROM People LIMIT 0` and `(SELECT missing FROM People) LIMIT 0` fail with SQLSTATE `XX000` and `Cannot query field "missing" on type "People".`.
 
+# `defra.pg_compat.jsonb_results`: JSONB result cells preserve JSON types
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::jsonb::jsonb_results_preserve_types", "encode::tests::jsonb_cells_round_trip"]
+
+For a collection field returned as `jsonb` (OID 3802, text format), `SELECT` and `RETURNING` send each non-null value as one JSON document. Parsing it once recovers the original type and value. Strings are quoted and escaped, so `"123"` is distinct from `123` and `"null"` is not a null. Booleans are `true` and `false`. Numbers, arrays and objects are not wrapped in strings.
+
+A missing field or a top-level null returns SQL `NULL`, not the text `null`. Ordinary `text` stays unquoted and ordinary `boolean` stays `t` or `f`. None of these values causes a SQL error.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]
