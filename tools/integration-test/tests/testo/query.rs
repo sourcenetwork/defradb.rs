@@ -65,6 +65,7 @@ mod subscription_introspection;
 mod unselected_fields;
 mod variable_positions;
 mod inline_array {
+    mod float32_lists;
     mod simple;
     mod with_average;
     mod with_average_filter;
