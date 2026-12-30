@@ -1570,3 +1570,83 @@ fn sagax_constant_only_selections_render_without_a_column() {
     })
     .unwrap();
 }
+
+const EVENT_SDL: &str = "type Event { name: String rank: Int @index at: DateTime }";
+
+/// [`EVENT_SDL`] with the date behind indexes of its own, alone and beside another field.
+const INDEXED_EVENT_SDL: &str = r#"
+type Event @index(includes: [{field: "name"}, {field: "at"}]) {
+    name: String
+    rank: Int
+    at: DateTime @index
+}
+"#;
+
+/// Three times whose text sorts the other way round from the moments they name, a null and a
+/// missing one.
+fn events() -> Vec<DocFields> {
+    let time = |text: &str| {
+        NormalValue::Time(chrono::DateTime::parse_from_rfc3339(text).expect("a valid time"))
+    };
+    let event = |name: &str, rank: i64| {
+        vec![
+            ("name", NormalValue::String(name.to_owned())),
+            ("rank", NormalValue::Int(rank)),
+        ]
+    };
+    let mut docs = vec![
+        event("offset", 1),
+        event("whole", 2),
+        event("fraction", 3),
+        event("null", 4),
+        event("missing", 5),
+    ];
+    docs[0].push(("at", time("2026-01-01T00:30:00+01:00")));
+    docs[1].push(("at", time("2026-01-01T00:00:00Z")));
+    docs[2].push(("at", time("2026-01-01T00:00:00.5Z")));
+    docs[3].push(("at", NormalValue::Null));
+    docs
+}
+
+/// A plan returns a stored date as it is and leaves every comparison of one to the existing
+/// engine, whose filters match the moment a date names: read as text, the three times of
+/// [`events`] filter the other way round.
+#[test]
+fn sagax_returns_dates_and_never_compares_them() {
+    workers::block_on(async {
+        let returned = [
+            "query { Event(order: {name: ASC}) { name at } }",
+            "query { Event(filter: {rank: {_geq: 2}}, order: {name: ASC}) { when: at } }",
+            r#"query { Event(filter: {name: {_eq: "offset"}}) { at } }"#,
+            r#"query { Event(filter: {name: {_neq: "whole"}}, order: {name: DESC}, limit: 3) { at } }"#,
+        ];
+        let compared = [
+            "query { Event(order: {at: ASC}) { name at } }",
+            "query { Event(order: [{at: DESC}, {name: ASC}], limit: 2) { name } }",
+            r#"query { Event(filter: {at: {_lt: "2026-01-01T00:00:00Z"}}) { name } }"#,
+            r#"query { Event(filter: {_not: {at: {_eq: "2025-12-31T23:30:00Z"}}}, order: {name: ASC}) { name } }"#,
+            "query { Event(filter: {at: {_neq: null}}, order: {name: ASC}) { name } }",
+            r#"query { COUNT(Event: {filter: {at: {_geq: "2026-01-01T00:00:00Z"}}}) }"#,
+            r#"query { COUNT(Event: {filter: {_or: [{rank: {_eq: 5}}, {at: {_lt: "2026-01-01T00:00:00Z"}}]}}) }"#,
+            "query { MAX(Event: {field: at}) }",
+            "query { Event(groupBy: [at], order: {at: ASC}) { at COUNT(GROUP: {}) } }",
+            "query { Event(order: {name: ASC}) { name: at } }",
+            "query { Event(order: {_alias: {name: DESC}}) { name: rank } }",
+            "query { Event(groupBy: [name, rank], order: {name: DESC}) { name: rank rank: name } }",
+            "query { Event(groupBy: [name], order: {_alias: {name: ASC}}) { name: COUNT(GROUP: {}) } }",
+        ];
+        for sdl in [EVENT_SDL, INDEXED_EVENT_SDL] {
+            assert_eq!(
+                same_answer_and_path(sdl, "Event", events(), &returned).await,
+                vec![true; returned.len()],
+                "{sdl}"
+            );
+            assert_eq!(
+                same_answer_and_path(sdl, "Event", events(), &compared).await,
+                vec![false; compared.len()],
+                "{sdl}"
+            );
+        }
+    })
+    .unwrap();
+}
