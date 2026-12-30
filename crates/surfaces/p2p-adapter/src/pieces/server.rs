@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use acp::Identity;
 use p2p::access::{
-    BlockAcpMeta, BlockClass, BlockClassifier, LateBoundServeAcp, ReplicatorRegistry,
+    BlockAcpMeta, BlockClass, BlockClassifier, LateBoundServeAcp, PeerReadGate, PeerReadVerdict,
+    ReplicatorRegistry,
 };
 use p2p::transport::PeerId;
 use query::fetcher::{BlobHeld, BlobMissing};
@@ -21,6 +22,7 @@ pub(crate) struct PieceServer {
     serve: Arc<LateBoundServeAcp>,
     replicators: Arc<OnceCell<Arc<ReplicatorRegistry>>>,
     merges: Arc<OnceCell<Arc<db::merge::DbMergeHandler>>>,
+    peer_reads: Option<Arc<dyn PeerReadGate>>,
 }
 
 impl PieceServer {
@@ -30,6 +32,7 @@ impl PieceServer {
         serve: Arc<LateBoundServeAcp>,
         replicators: Arc<OnceCell<Arc<ReplicatorRegistry>>>,
         merges: Arc<OnceCell<Arc<db::merge::DbMergeHandler>>>,
+        peer_reads: Option<Arc<dyn PeerReadGate>>,
     ) -> Self {
         Self {
             db,
@@ -37,6 +40,7 @@ impl PieceServer {
             serve,
             replicators,
             merges,
+            peer_reads,
         }
     }
 
@@ -96,6 +100,10 @@ impl PieceServer {
         if allowed.as_ref() != Some(&meta) && !self.allows(peer, &doc_id, &meta).await {
             return refused(&doc_id);
         }
+        // Asked last, and for a full replicator too: the app may refuse what the node allows.
+        if !self.app_allows(peer, &doc_id, &meta).await {
+            return refused(&doc_id);
+        }
         let pool_db = Arc::clone(&self.db);
         let merges = Arc::clone(merges);
         let served = workers::run_on(
@@ -136,6 +144,16 @@ impl PieceServer {
             ..meta.clone()
         };
         serve.gate.may_read(&identity, &narrowed).await
+    }
+
+    /// Asked for every answer, so a peer that loses access gets no further piece.
+    async fn app_allows(&self, peer: &PeerId, doc_id: &str, meta: &BlockAcpMeta) -> bool {
+        let Some(gate) = self.peer_reads.as_ref() else {
+            return true;
+        };
+        gate.decide(peer.as_str(), &meta.collection_id, Some(doc_id))
+            .await
+            != PeerReadVerdict::Refused
     }
 }
 

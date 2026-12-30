@@ -5,13 +5,15 @@
 \* value the two groups' documents share, so it belongs to both of them;
 \* another block holds a value only one document uses; a third block is of the
 \* collection but no document of it owns it here; a fourth is of another
-\* collection the app's check does not govern at all. A chunk collection of the
-\* governed collection holds the split text of those two documents.
+\* collection the app's check does not govern at all, and the large value of
+\* each governed document is asked for piece by piece. A chunk collection of
+\* the governed collection holds the split text of those two documents.
 \*
-\* Who acts: the peer, which asks the node for a document by id (doc sync) or
-\* for a block by id (a CAR request, with or without a rooted grant), and the
-\* node, which answers from its store through one check the app supplies. The
-\* peer also leaves its group and joins a group between asks, and then asks
+\* Who acts: the peer, which asks the node for a document by id (doc sync),
+\* for a block by id (a CAR request, with or without a rooted grant), or for
+\* the pieces of a large value, and the node, which answers from its store
+\* through one check the app supplies. The peer also leaves its group and joins
+\* a group between asks, and then asks
 \* the same thing again: the node answers each ask afresh, keeping no verdict
 \* from the asks before it.
 \*
@@ -37,7 +39,9 @@
 \*   src/peer_read_gate.rs DbPeerReadGate::decide and DbPeerReadGate::answer
 \*   serve a shared block when any one owner may be received, and resolve a
 \*   chunk collection to its parent collection so its answers follow the
-\*   parent's documents.
+\*   parent's documents. crates/surfaces/p2p-adapter/src/pieces/server.rs
+\*   PieceServer::answer and PieceServer::app_allows ask the check for every
+\*   answer about a large value's pieces, after the node's own check.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -46,6 +50,7 @@ CONSTANTS
   UnattributedGuard,  \* "Refuse": a block of the governed collection that no document owns is refused | "Skip": it is served
   UngovernedServes,   \* "Served": a block of a collection the check does not govern is served | "Refused": it is refused
   ChunkFollowsParent, \* "Resolved": a chunk collection's answers follow its parent collection | "Own": the chunk collection is asked itself and counts as not governed
+  PieceCheck,         \* "Checked": a request for a piece of a large value asks the check | "Skip": it is answered without it
   VerdictKept         \* "Fresh": the check is asked for every answer | "Cached": a repeated ask is answered with a kept verdict
 
 \* The doc sync switch takes one of its two values.
@@ -58,6 +63,8 @@ ASSUME UnattributedGuard \in {"Refuse", "Skip"}
 ASSUME UngovernedServes \in {"Served", "Refused"}
 \* The chunk switch takes one of its two values.
 ASSUME ChunkFollowsParent \in {"Resolved", "Own"}
+\* The piece switch takes one of its two values.
+ASSUME PieceCheck \in {"Checked", "Skip"}
 \* The kept-verdict switch takes one of its two values.
 ASSUME VerdictKept \in {"Fresh", "Cached"}
 
@@ -87,6 +94,8 @@ Parent(chunk) == IF chunk = "chunk_a" THEN "doc_a" ELSE "doc_b"
 
 \* Asking a governed document's heads by doc sync.
 DocSyncs == { [path |-> "doc_sync", collection |-> "governed", item |-> doc] : doc \in Docs }
+\* Asking for a piece of a governed document's large value.
+PieceAsks == { [path |-> "piece", collection |-> "governed", item |-> doc] : doc \in Docs }
 \* Asking a chunk's heads by doc sync.
 ChunkDocSyncs == { [path |-> "doc_sync", collection |-> "chunk", item |-> chunk] : chunk \in Chunks }
 \* Asking a governed block by CAR, with no rooted grant.
@@ -98,7 +107,7 @@ FreeAsks == { [path |-> "car_granted", collection |-> "ungoverned", item |-> "bl
 \* Asking a chunk's block by CAR under a rooted grant.
 ChunkGrantAsks == { [path |-> "car_granted", collection |-> "chunk", item |-> chunk] : chunk \in Chunks }
 \* Every question the peer can put to the node.
-Requests == DocSyncs \cup ChunkDocSyncs \cup CarAsks \cup GrantAsks \cup FreeAsks \cup ChunkGrantAsks
+Requests == DocSyncs \cup PieceAsks \cup ChunkDocSyncs \cup CarAsks \cup GrantAsks \cup FreeAsks \cup ChunkGrantAsks
 \* The questions the peer asks again, which a node that keeps a verdict could
 \* answer from it: one governed document and one governed block.
 RepeatRequests ==
@@ -112,7 +121,7 @@ RepeatRequests ==
 Allowed(r, groups) ==
   CASE r.collection = "ungoverned" -> TRUE
     [] r.collection = "chunk" -> OwnerAllowed(Parent(r.item), groups)
-    [] r.path = "doc_sync" -> OwnerAllowed(r.item, groups)
+    [] r.path \in {"doc_sync", "piece"} -> OwnerAllowed(r.item, groups)
     [] OTHER -> \E doc \in BlockOwners[r.item] : OwnerAllowed(doc, groups)
 
 \* Whether the node serves a governed block when its check runs: an owned
@@ -123,8 +132,9 @@ GovernedBlockServed(blk, groups) ==
   ELSE \E doc \in BlockOwners[blk] : OwnerAllowed(doc, groups)
 
 \* What the node answers, request by request, with the switches set as in the
-\* config and the peer in these groups: doc sync, CAR, CAR under a rooted
-\* grant, a chunk of the governed collection, and the ungoverned collection.
+\* config and the peer in these groups: doc sync, a large value's pieces, CAR,
+\* CAR under a rooted grant, a chunk of the governed collection, and the
+\* ungoverned collection.
 NodeServes(r, groups) ==
   CASE r.collection = "ungoverned" -> UngovernedServes = "Served"
     [] r.collection = "chunk" ->
@@ -134,6 +144,9 @@ NodeServes(r, groups) ==
          ELSE OwnerAllowed(Parent(r.item), groups)
     [] r.path = "doc_sync" ->
          IF DocSyncCheck = "Skip" THEN TRUE
+         ELSE OwnerAllowed(r.item, groups)
+    [] r.path = "piece" ->
+         IF PieceCheck = "Skip" THEN TRUE
          ELSE OwnerAllowed(r.item, groups)
     [] r.path = "car" -> GovernedBlockServed(r.item, groups)
     [] OTHER ->

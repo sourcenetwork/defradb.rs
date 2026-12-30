@@ -106,12 +106,14 @@ impl PincPeer {
         let classifier = DbBlockClassifier::new_arc(Arc::clone(&database));
         let piece_replicators = Arc::new(regolith::sync::OnceCell::new());
         let piece_merges = Arc::new(regolith::sync::OnceCell::new());
+        let peer_reads = DbPeerReadGate::new_arc(Arc::clone(&database));
         let piece_server = pieces::PieceServer::new(
             Arc::clone(&database),
             Arc::clone(&classifier),
             Arc::clone(&serve_acp),
             Arc::clone(&piece_replicators),
             Arc::clone(&piece_merges),
+            peer_reads.clone(),
         );
         endpoint
             .stream_protocols
@@ -150,7 +152,7 @@ impl PincPeer {
             Arc::new(replication_filter::QueryReplicationFilterMatcher::new()),
             Arc::clone(&classifier),
             Arc::clone(&serve_acp),
-            DbPeerReadGate::new_arc(Arc::clone(&database)),
+            peer_reads,
         )
         .await
         {

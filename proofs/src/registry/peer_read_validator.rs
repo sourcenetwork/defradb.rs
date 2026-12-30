@@ -41,4 +41,16 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        // A request for a piece of a governed document's large value is judged
+        // like that document: a document the peer may not receive has no piece
+        // served, and one it may receive still has its pieces served.
+        family: "Peer read validator",
+        name: "INV_NoRefusedDocumentServed / INV_AllowedStillServed on pieces",
+        axis: Tla,
+        anchor: "crates/surfaces/p2p-adapter/src/pieces/server.rs PieceServer::answer, PieceServer::app_allows",
+        model_ref: "MC_PeerReadValidator_{Green,Red_PieceSkipsCheck}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];

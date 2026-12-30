@@ -80,7 +80,8 @@ without asking the validator or calling the truncator.
 An embedder may give a node a `db::peer_read::PeerReadValidator`
 (`AccessHooks::with_peer_read_validator`, re-exported from `defra_node`),
 asked `may_receive` for every answer this node gives a peer: each document
-of a doc sync reply, each block of a CAR reply, and a collection commit,
+of a doc sync reply, each block of a CAR reply, each answer about a large
+value's pieces, and a collection commit,
 which names no document (`doc_id: None`). It is not asked for what this
 node pushes on its own, to a replicator or on a topic. The request carries
 the peer id the transport proves and never one a request names, the
@@ -128,6 +129,19 @@ blocks of a document the validator refuses, whether or not it holds a
 rooted grant for the block, and receives the blocks of a document the peer
 may receive. A block of a governed collection whose document cannot be
 found here is refused.
+
+# `defra.peer_read_validator.piece`: A refused document's large value does not arrive
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scenarios:** ["blob::peers::a_value_the_app_refuses_does_not_arrive", "pieces::server_tests::the_app_may_refuse_a_full_replicator", "pieces::server_tests::the_app_grants_nothing_the_node_refuses"]
+
+A peer that asks for the pieces of a document's large value is answered
+only while the validator lets it receive that document. It is asked for
+every request, after this node's own access check, and for a full
+replicator too, whose requests that check never refuses. A refused peer
+gets the answer it gets for a document this node never held, so its read
+ends with `not available offline`, and the pieces it already fetched stay
+readable there.
 
 # `defra.peer_read_validator.shared_block`: A shared block is served with an allowed document
 
