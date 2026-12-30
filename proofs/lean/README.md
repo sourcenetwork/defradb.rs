@@ -61,6 +61,7 @@ The model proves:
 | `VectorDropPending.page_is_ordered_prefix` / `page_within_cap` / `runs_delete_only_selected_positions` / `sparse_page_work_within_cap` | A vector cleanup page takes the ordinary keys first and gives the pending log only the room left; inclusive truncations cover exactly the picked rows, so holes do not spend any of the page. | `crates/database/db/src/index/vector/store/kv.rs` |
 | `DocumentMaterialization.active_age_after_delete_keeps_deleted` / `delete_active_age_converge` | Document status is a component of materialization: active field rematerialization may update retained bytes, but cannot clear a tombstone. | `crates/database/db/src/merge/merge_handler/composite_persist.rs`; `crates/foundation/defra-core/src/block_delta.rs` |
 | `RetrySchedule.new_valid` / `new_accepts_valid` / `cap_mem` / `cap_positive` / `cap_follows_ladder` / `cap_repeats_last` / `default_accepted` | A replicator retry ladder is accepted exactly when it is non-empty and positive, kept as given, and every retry waits one of its rungs: rung `n` for attempt `n`, then the last rung for every attempt past it. | `crates/engine/storage/src/stores/retry_info.rs` |
+| `CounterOperand.replay` / `nativeBytes` / `sameBytes` | A floating counter encodes the increment at the applied width so the peer adds the same operand. Native increment bytes stay unchanged. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `HttpClient.credentials_stay_with_their_origin` / `at_most_limit_plus_one_exchanges` / `endless_redirects_fail` / `same_origin_redirect_keeps_credentials` / `cross_origin_redirect_strips_credentials` | Across any chain of redirects, a credential from the request or the client's defaults is sent only to the request's own origin (scheme, host and port), a proxy credential only on its own hop; a request makes at most eleven exchanges. The witnesses `per_hop_defaults_leak`, `host_only_downgrade_leaks`, `host_only_port_leaks` and `unlimited_runs_past_the_limit` show each guard is needed. | `crates/building-blocks/net/src/http/client.rs` |
 | `HttpClient.BodyDeadline.ends_after_timeout` / `at_most_one_timeout` / `deadline_wins_over_a_ready_piece` / `never_waits_past_the_deadline` / `no_timeout_before_the_deadline` / `no_limit_no_timeout` | A body stream gives one timeout once the limit passes, even with a piece ready, then only its end; `old_reads_after_timeout` and `late_reads_past_the_deadline` are the code before each fix. | `crates/building-blocks/net/src/http/response.rs` |
 | `RetrySchedule.restart_rung_le_one` / `restart_never_later` / `restart_within_first_rung` / `restart_respects_backpressure` / `bump_climbs` | A delivery returns a peer's retry clock to the first rung at most, never later than its deadline, and never before the receiver's backpressure deadline; a failed pass climbs one rung. | `crates/engine/storage/src/stores/retry_info.rs` |
@@ -118,6 +119,10 @@ View ACP cleanup and action recovery:
 - `ViewActionOutcome.completion_count`: `[propext]`; `completion_status`: `[propext, Quot.sound]`. Recovery reports every completed action.
 - `ViewOutcomeVisibility.eventPresenceImpliesCacheRestored`, `nonlandedDoesNotAnnounce`: `[propext]`; `failedReloadDoesNotAnnounce`: *(no axioms)*. Recovery announces only durable state whose live catalog was restored.
 - `ViewAcpCleanupGeneration.legacy_is_distinct`, `encoded_token_fits`: `[propext, Quot.sound]`; `encoding_is_injective`: `[propext]`; `allocation_order_is_preserved`: *(no axioms)*. Durable cleanup tokens remain distinct from legacy tokens and preserve engine allocation order.
+
+Integer increments on floating counters (`CounterOperand`):
+
+- `replay`, `nativeBytes`, `sameBytes`: *(no axioms)*
 
 HTTP client redirects (`HttpClient.Redirect`):
 

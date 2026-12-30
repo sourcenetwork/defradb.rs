@@ -326,6 +326,14 @@ With `{agent_did: {_in: ["did:a", "did:b"]}}`, documents for `did:a` and `did:b`
 
 Adding the replicator fails, and nothing is pushed, when the filter names a field the collection lacks (`... not found ...`), gives an `_in` value of the wrong type (`["did:a", 42]` on a String: `... does not match the field type`), or reaches a field that is not `@immutable`, even inside an `_or` (`... must be marked @immutable`).
 
+# `defra.mutation.crdt.integer-float-delta`: Integer increments on floating counters
+
+- **Parents:** ["go.mutation.crdt"]
+- **Scenarios:** ["field_contract::integer_increments_round_trip_at_the_float_counter_width"]
+- **Scope:** "CRDT crate test: Testo coerces a mutation input to its schema type and cannot feed an integer operation directly to a floating counter or inspect the resulting block bytes."
+
+An integer increment accepted by a `Float32` or `Float64` counter produces the same block data as the corresponding floating increment. Adding 2 to 0.5 sends 2, not the new total. A peer applying that block to 0.5 gets 2.5 just as the writer does. Text is not a numeric increment.
+
 # `defra.crdt.lww_projection`: Last-write-wins register values
 
 - **Parents:** ["go.net.crdt"]

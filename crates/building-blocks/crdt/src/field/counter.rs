@@ -208,6 +208,26 @@ impl FieldCrdt for CounterField {
         }
     }
 
+    fn block_data(
+        &self,
+        value: &NormalValue,
+        op: Option<&FieldOp>,
+    ) -> crate::Result<Option<Vec<u8>>> {
+        // The applied total tells us the field width. Encode only the delta,
+        // using the same integer conversion as the local counter operand.
+        let data = self.write(value, op).data;
+        match (value, data) {
+            (NormalValue::Float32(_), NormalValue::Int(n)) => {
+                self.encode(&NormalValue::Float32(*n as f32))
+            }
+            (NormalValue::Float64(_), NormalValue::Int(n)) => {
+                self.encode(&NormalValue::Float64(*n as f64))
+            }
+            _ => self.encode(data),
+        }
+        .map(Some)
+    }
+
     /// Go encodes an increment as the CBOR number of the field's kind.
     fn decode(&self, field: &FieldDescription, mut data: &[u8]) -> crate::Result<NormalValue> {
         let decode = |error: ciborium::de::Error<std::io::Error>| FieldCrdtError::Decode {

@@ -94,6 +94,47 @@ fn text_meets_the_contract() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.mutation.crdt.integer-float-delta")]
+fn integer_increments_round_trip_at_the_float_counter_width() {
+    for ctype in [CType::PCounter, CType::PnCounter] {
+        let counter = crdt(ctype);
+        for (kind, base, delta, sum) in [
+            (
+                FieldKind::float32(),
+                NormalValue::Float32(0.5),
+                NormalValue::Float32(2.0),
+                NormalValue::Float32(2.5),
+            ),
+            (
+                FieldKind::float64(),
+                NormalValue::Float64(0.5),
+                NormalValue::Float64(2.0),
+                NormalValue::Float64(2.5),
+            ),
+        ] {
+            let field = field(kind, ctype);
+            for input in [NormalValue::Int(2), delta.clone()] {
+                let op = counter.op(input, false).unwrap();
+                let local = counter.apply(&field, Some(&base), &op).unwrap();
+                assert_eq!(local, sum);
+                let data = counter.block_data(&local, Some(&op)).unwrap().unwrap();
+                let incoming = counter.block_state(&field, 2, &data).unwrap();
+                assert_eq!(data, wire(&delta));
+                assert_eq!(counter.materialize(incoming.part()).as_ref(), Some(&delta));
+                let mut peer = counter.state(&field, 1, &base).unwrap();
+                counter.merge(&mut peer, incoming).unwrap();
+                assert_eq!(counter.materialize(peer.part()), Some(local));
+            }
+            let invalid = FieldOp::Increment(NormalValue::String("2".into()));
+            assert!(matches!(
+                counter.apply(&field, Some(&base), &invalid),
+                Err(FieldCrdtError::NonNumericIncrement(_))
+            ));
+        }
+    }
+}
+
+#[test]
 fn only_the_positive_counter_refuses_a_negative_value() {
     let negative = |ctype, creating| crdt(ctype).op(NormalValue::Int(-1), creating);
     assert!(negative(CType::PCounter, false).is_err());
