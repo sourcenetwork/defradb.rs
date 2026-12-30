@@ -374,16 +374,16 @@ impl Planner {
         }
 
         // An aggregate of the documents themselves, or of their groups, reads
-        // the fields of its own selector: the dates, the filter's and the
-        // order's, whether or not the query selects them.
+        // the fields of its own selector, whether or not the query selects
+        // them: the order's, and for a date calculation the dates and the filter's.
         for (agg, host) in super::super::aggregates::own_document_aggregates(select) {
-            if !agg.aggregate_type.is_date_extreme()
-                && !agg.targets.iter().any(|target| target.duration.is_some())
-            {
-                continue;
-            }
+            let of_dates = agg.aggregate_type.is_date_extreme()
+                || agg.targets.iter().any(|target| target.duration.is_some());
             for target in &agg.targets {
-                if !super::super::aggregates::target_reads_own_documents(target, host) {
+                if !(target.host_name == "GROUP"
+                    || of_dates
+                        && super::super::aggregates::target_reads_own_documents(target, host))
+                {
                     continue;
                 }
                 if let Some(spec) = &target.duration {
@@ -397,6 +397,7 @@ impl Planner {
                 let filter_fields = target
                     .filter
                     .iter()
+                    .filter(|_| of_dates)
                     .flat_map(|filter| filter.referenced_fields());
                 let order_fields = target.order.iter().flat_map(|order| {
                     order
@@ -404,7 +405,7 @@ impl Planner {
                         .iter()
                         .filter_map(|condition| condition.fields.first().cloned())
                 });
-                let named = target.field_name.iter().cloned();
+                let named = target.field_name.iter().filter(|_| of_dates).cloned();
                 for name in named.chain(filter_fields).chain(order_fields) {
                     if scan_mapping.first_index_of_name(&name).is_none()
                         && collection.field_by_name(&name).is_some()

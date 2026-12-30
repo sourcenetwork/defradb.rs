@@ -301,15 +301,12 @@ impl Planner {
                 } else {
                     None
                 };
-                // The documents of a group are ordered before the limit takes its
-                // page, for the aggregates that are new: a duration, EARLIEST and
-                // LATEST. The numeric aggregates of a group read them as stored.
-                let target_order = agg.targets.first().and_then(|target| {
-                    (target.host_name == "GROUP"
-                        && (agg.aggregate_type.is_date_extreme() || target.duration.is_some()))
-                    .then(|| target.order.clone())
-                    .flatten()
-                });
+                // The documents of a group are ordered before the limit takes its page.
+                let target_order = agg
+                    .targets
+                    .first()
+                    .filter(|target| target.host_name == "GROUP")
+                    .and_then(|target| target.order.clone());
 
                 match agg.aggregate_type {
                     AggregateType::Count => {
@@ -393,7 +390,12 @@ impl Planner {
                     }
                     AggregateType::Average => {
                         let mut node =
-                            AverageNode::new(plan, mapping.clone(), field_index, agg_index);
+                            AverageNode::new(plan, mapping.clone(), field_index, agg_index)
+                                .with_nulls_paged(
+                                    agg.targets
+                                        .first()
+                                        .is_some_and(|target| target.duration.is_some()),
+                                );
                         if is_array_aggregate {
                             node = node.with_child_aggregate_source(
                                 array_field_index,

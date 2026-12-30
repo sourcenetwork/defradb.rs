@@ -242,6 +242,12 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
         ));
     }
 
+    if select.group_by.is_some() && orders_a_group_by_a_relation(select) {
+        return Err(QueryError::invalid_argument(
+            "an order by a field of a related document is not available in an aggregate over a GROUP",
+        ));
+    }
+
     // Validate _group references only appear within groupBy context
     let has_group_by = select.group_by.is_some();
     for requestable in &select.fields {
@@ -303,6 +309,23 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
     }
 
     Ok(())
+}
+
+/// Whether an aggregate over the groups of `select` orders their documents by a
+/// field of a related document, which a group doesn't hold.
+fn orders_a_group_by_a_relation(select: &Select) -> bool {
+    select.fields.iter().any(|field| {
+        let Requestable::Aggregate(aggregate) = field else {
+            return false;
+        };
+        aggregate.targets.iter().any(|target| {
+            target.host_name == "GROUP"
+                && target
+                    .order
+                    .as_ref()
+                    .is_some_and(|order| order.has_relation_order())
+        })
+    })
 }
 
 /// Whether a grouped `GROUP` below `select` calculates with dates over a part

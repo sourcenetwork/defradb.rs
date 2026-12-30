@@ -441,6 +441,27 @@ With `GROUP(groupBy: [Verified]) { AVG(GROUP: {field: Age}) }`, an outer `AVG(GR
 
 `COUNT`, `SUM`, `AVG`, `MIN` and `MAX(GROUP: {..., offset: m, limit: n})` aggregate only the window of the group's documents after skipping `m` and taking `n`, independently of a `GROUP(limit: ...)` selected alongside.
 
+# `defra.query.simple.group.aggregate.order`: `order` inside a group aggregate
+
+- **Parents:** ["go.query.simple.group.aggregate"]
+- **Scenarios:** ["query::simple::with_group_aggregate_order::an_aggregate_over_a_group_takes_the_first_in_order", "query::simple::with_group_aggregate_order::an_aggregate_over_a_group_orders_by_a_field_it_does_not_select", "query::simple::with_group_aggregate_order::an_aggregate_over_a_group_orders_by_the_field_an_alias_shadows", "query::simple::with_group_aggregate_order::aggregates_over_one_group_keep_their_own_order", "query::simple::with_group_aggregate_order::groups_are_ordered_and_filtered_by_an_ordered_aggregate"]
+
+`SUM`, `AVG`, `MIN` and `MAX(GROUP: {field, order, limit: n, offset: m})` order the group's documents before skipping `m` and taking `n`. With `Item { title kind points }` holding, in the group `bug`, `a` (3), `b` (5), `c` (no points), `d` (9) and `e` (4), `SUM(GROUP: {field: points, order: {points: DESC}, limit: 1})` returns `9`, and `order: {title: DESC}` returns `4`, whether or not the query selects `title`. `order` names a field of the documents, even when another selection has that name as its alias. Each aggregate has its own order, and none changes the order of a `GROUP` selected beside it.
+
+# `defra.query.simple.group.aggregate.nulls`: A document without a value in a paged group aggregate
+
+- **Parents:** ["go.query.simple.group.aggregate"]
+- **Scenarios:** ["query::simple::with_group_aggregate_order::an_average_over_a_group_leaves_out_documents_without_a_value_before_the_page", "query::simple::with_group_aggregate_order::a_document_without_a_value_takes_a_place_in_the_page_of_a_sum"]
+
+A document whose field is null sorts first in ascending order. `SUM`, `MIN` and `MAX` let it take a place in the page, so in the group `bug` above `SUM(GROUP: {field: points, order: {points: ASC}, limit: 1})` returns `0`. `AVG` leaves it out before the page is taken, with or without an `order`: `limit: 1` returns `3`, `limit: 2` returns `3.5`, and `limit: 1, offset: 2` without an order returns `9`.
+
+# `defra.query.simple.group.aggregate.order-relation`: Ordering a group aggregate by a related document is refused
+
+- **Parents:** ["go.query.simple.group.aggregate"]
+- **Scenarios:** ["query::simple::with_group_aggregate_order::an_order_by_a_related_document_is_refused"]
+
+`SUM(GROUP: {field: points, order: {project: {name: DESC}}, limit: 1})` fails with `an order by a field of a related document is not available in an aggregate over a GROUP`, for every aggregate, instead of taking the documents as they are stored.
+
 # `go.query.simple.group.aggregate.alias-filter`: Filtering group rows by an aliased aggregate
 
 - **Parents:** ["go.query.simple.group.aggregate"]

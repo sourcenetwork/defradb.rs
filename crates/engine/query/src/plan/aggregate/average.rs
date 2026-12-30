@@ -39,6 +39,9 @@ pub struct AverageNode {
     aggregate_filter: Option<Filter>,
     aggregate_limit: Option<Limit>,
     aggregate_order: Option<OrderBy>,
+    /// Whether a document without a value takes a place in the page. It does
+    /// for a duration; the average of a field leaves it out first, as Go does.
+    nulls_paged: bool,
     child_aggregate_source: Option<(usize, String)>,
     child_target: Option<AggregateTarget>,
     exec_info: ExecInfo,
@@ -66,6 +69,7 @@ impl AverageNode {
             aggregate_filter: None,
             aggregate_limit: None,
             aggregate_order: None,
+            nulls_paged: false,
             child_aggregate_source: None,
             child_target: None,
             exec_info: ExecInfo::default(),
@@ -98,6 +102,11 @@ impl AverageNode {
         self
     }
 
+    pub fn with_nulls_paged(mut self, nulls_paged: bool) -> Self {
+        self.nulls_paged = nulls_paged;
+        self
+    }
+
     pub fn with_order(mut self, order: OrderBy) -> Self {
         self.aggregate_order = Some(order);
         self
@@ -126,11 +135,16 @@ impl AverageNode {
                     true
                 }
             })
+            .filter(|d| {
+                self.nulls_paged
+                    || self.aggregate_limit.is_none()
+                    || Self::extract_numeric(d.get(self.field_index)).is_some()
+            })
             .collect();
 
         if let Some(ref order) = self.aggregate_order {
             filtered.sort_by(|a, b| {
-                OrderByNode::compare_docs_static(a, b, order, &self.document_mapping)
+                OrderByNode::compare_docs_by_field(a, b, order, &self.document_mapping)
             });
         }
 
