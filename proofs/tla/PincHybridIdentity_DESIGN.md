@@ -2,20 +2,22 @@
 
 ## Claim
 
-A pinc node keeps accepting legacy Ed25519 origins while deriving a hybrid
-Ed25519 and ML-DSA-65 identity from one stored peer seed. A hybrid proof is
-accepted only when both signatures verify, the source public key is present,
-and that key binds to the claimed node id. A legacy origin can omit its key
-and use its node-id bytes; if it carries a key, that key must bind to the ID.
+A pinc node keeps accepting legacy Ed25519 origins while building a hybrid
+Ed25519 and ML-DSA-65 identity from two independently stored peer seeds. The
+ML-DSA-65 seed is never derived from the Ed25519 seed, so stealing the Ed25519
+seed does not yield the ML-DSA-65 half. A hybrid proof is accepted only when
+both signatures verify, the source public key is present, and that key binds
+to the claimed node id. A legacy origin can omit its key and use its node-id
+bytes; if it carries a key, that key must bind to the ID.
 
 ## Source anchors
 
-- `crates/database/pinc/src/identity.rs:12` defines
-  `HYBRID_SEED_CONTEXT` as `defradb/pinc/hybrid-ml-dsa-65-seed/v1`.
-- `crates/database/pinc/src/identity.rs:61` feeds that domain separator and the
-  stored seed to SHA-256 for the ML-DSA-65 seed.
-- `crates/database/pinc/src/identity.rs` derives both identity halves and the
-  tagged node id from one seed.
+- `crates/database/pinc/src/seed.rs` defines `PeerSeeds`, persists both 32-byte
+  seeds, and migrates a legacy 32-byte Ed25519 key file by generating one
+  independent ML-DSA-65 seed.
+- `crates/database/pinc/src/identity.rs` concatenates the two stored seeds
+  without deriving either half and builds the tagged node id from both public
+  keys.
 - `crates/database/pinc/src/serve.rs` verifies a signed sender with the checks
   represented by the model.
 - `crates/database/pinc/src/topics.rs` authenticates and verifies origins,
@@ -33,14 +35,16 @@ hybrid node ids, and the 64- or 5,357-byte local-link proof forms. Acceptance is
 computed from these operators over representative node, key and signature
 records. Literal expected results check error precedence as well as success.
 RED cases also exercise text parsing, proof lengths and restart stability.
+Two stored seed pairs share an Ed25519 seed and differ in the ML-DSA-65 seed; a
+thief who steals the Ed25519 seed computes what it can from it. One RED case
+derives the ML-DSA-65 seed, so the thief obtains it.
 P-256 (`02.`) and ML-DSA-65 (`03.`) are valid in pinc but outside this model.
 
 `proofs/lean/PincHybridIdentity.lean` models `NodeId::matches`, `verify`,
 `verify_node`, `verify_origin`, exact key/signature lengths, the hybrid node-id
-encoding, and the current deterministic one-seed identity. It treats the hash
-digest and signature half outcomes as crypto boundaries. The independent
-ML-DSA-65 seed and stolen-Ed25519-seed property are tracked by #4443 and will
-replace this one-seed section when that change lands.
+encoding, and the identity named by two stored seeds: the same pair names the
+same identity, and changing only the ML-DSA-65 seed changes it. It treats the
+hash digest and signature half outcomes as crypto boundaries.
 
 `PincLocalLinkIdentity.lean` proves the local-link kind/payload round trip,
 that the tag alone determines the decoded kind, and that a legacy-sized
@@ -50,8 +54,7 @@ above. The actual radio-link tests exercise both laws together.
 
 ## Boundary
 
-The model does not prove Ed25519 or ML-DSA-65 soundness, SHA-256 collision
-resistance, BLAKE3 collision resistance, the pinc wire handshake, or transport
+The model does not prove Ed25519 or ML-DSA-65 soundness, BLAKE3 collision resistance, the pinc wire handshake, or transport
 authentication. Those are properties of the cryptographic libraries and
 upstream pinc.
 
