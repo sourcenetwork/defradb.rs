@@ -320,6 +320,14 @@ A collection patch that adds or removes a `FullTextIndexes` entry, points it at 
 
 With `type User { name: String @index(unique: true) age: Int }`, an explicit transaction runs `User(filter: {name: {_eq: "alice"}}) { name }` (or `{_in: ["alice"]}`) and gets `[]`, then adds `{name: "bob", age: 3}` or a document with no name, `{age: 3}`. An autocommit `add_User(input: {name: "alice", age: 1})` then succeeds, and committing the transaction succeeds too: a query read decides nothing, so it is not checked at commit, exactly as a filter on a field without an index. `User { name age }` then returns alice and the transaction's document. A transaction that adds `{name: "alice", age: 2}` instead still fails its commit with `transaction conflict. Please retry`, and only the autocommit alice is stored. The same holds for the unique index behind a one-to-one relation: with `Book { publisher: Publisher @primary }` and `Publisher { published: Book }`, two explicit transactions each add a book for a different publisher and run `Publisher { name published { name } }`, and both commit, leaving both books stored. Go checks these reads and fails the second commit in both cases; that is a deliberate divergence.
 
+# `defra.index.definition.ordered_unique`: Asking for a unique ordered index survives normalization
+
+- **Parents:** ["go.index.definition"]
+- **Scenarios:** ["index_kind_tests::uniqueness_survives_either_order_of_normalization", "index_kind_tests::non_ordered_indexes_ignore_a_uniqueness_request"]
+- **Scope:** "Native schema tests in crates/foundation/schema/tests/integration/index_kind_tests.rs: Testo cannot change the order of calls to the Rust index builder."
+
+An ordered index built with `as_unique()` is unique immediately, even if it was already normalized. Repeating the request changes nothing. Its legacy flag and its stored ordered configuration agree. Vector and full-text indexes remain nonunique.
+
 # `defra.index.definition.create-duplicate`: Creating an index the collection already has is refused
 
 - **Parents:** ["go.index.definition"]

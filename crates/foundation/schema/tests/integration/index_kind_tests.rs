@@ -145,6 +145,38 @@ fn normalizing_reconciles_the_two_styles() {
     assert_eq!(by_flag, by_kind.normalized());
 }
 
+#[test]
+#[mantra_macros::req_test("defra.index.definition.ordered_unique")]
+fn uniqueness_survives_either_order_of_normalization() {
+    let index = IndexDescription::new("by_name").with_field("name", true);
+    let before = index.clone().as_unique().normalized();
+    let after = index.normalized().as_unique();
+    assert!(after.unique);
+    assert!(after.resolved_unique());
+    assert_eq!(
+        after.kind,
+        Some(IndexKind::Ordered(OrderedIndexDescription { unique: true }))
+    );
+    assert_eq!(after.clone().normalized(), before);
+    assert_eq!(after.clone().as_unique(), after);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.definition.ordered_unique")]
+fn non_ordered_indexes_ignore_a_uniqueness_request() {
+    for kind in [
+        IndexKind::Vector(vector_description()),
+        IndexKind::FullText(FullTextIndexDescription::new("body")),
+    ] {
+        let mut index = IndexDescription::new("by_body");
+        index.kind = Some(kind);
+        let requested = index.clone().as_unique();
+        assert!(!requested.unique);
+        assert!(!requested.resolved_unique());
+        assert_eq!(requested.normalized(), index);
+    }
+}
+
 /// A vector index is never unique, whichever way it is asked.
 #[test]
 fn a_vector_index_is_never_unique() {

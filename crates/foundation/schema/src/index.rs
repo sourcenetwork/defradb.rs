@@ -154,7 +154,6 @@ impl IndexDescription {
         self
     }
 
-    /// Set the index as unique.
     /// The vector configuration, when this is a vector index.
     pub fn vector(&self) -> Option<&VectorIndexDescription> {
         match self.kind.as_ref()? {
@@ -230,8 +229,12 @@ impl IndexDescription {
         self
     }
 
+    /// Mark an ordered index unique. Vector and full-text indexes are never unique.
     pub fn as_unique(mut self) -> Self {
-        self.unique = true;
+        self.unique = self.is_ordered();
+        if let Some(IndexKind::Ordered(ordered)) = &mut self.kind {
+            ordered.unique = true;
+        }
         self
     }
 

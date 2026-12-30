@@ -76,6 +76,8 @@
             // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
             // The embedded node's tests are already covered by crates/engine/vera-embedded/.
             { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },
+            // Native ordered-index builders can apply uniqueness before or after normalization.
+            { path: "crates/foundation/schema/tests/integration/", source: "content", pattern: "*/index_kind_tests.rs" },
             // Testo cannot install pre-limit JSON histories or inject a
             // prepared operation into a native create.
             { path: "crates/database/db/src/read/", source: "content", pattern: "*/versioned_replay_tests.rs" },
