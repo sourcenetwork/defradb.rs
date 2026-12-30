@@ -32,6 +32,7 @@ fn report(state: &State, node: &str) -> crate::Result<Value> {
             "received": stats.received,
             "refused": stats.refused,
             "unsent": stats.unsent,
+            "failed": stats.failed,
         }),
         None => json!({ "enabled": false }),
     })

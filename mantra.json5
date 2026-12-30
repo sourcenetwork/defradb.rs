@@ -40,6 +40,9 @@
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
+            // No client can damage the rows only the compiled engine reads, slow
+            // one run of a query, or see the warning a failure writes.
+            { path: "crates/database/db/tests/", source: "content", pattern: "*/sagax_fallback.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },

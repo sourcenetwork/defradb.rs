@@ -13,6 +13,7 @@ use super::turn::request_actor;
 use super::{CollectionProvider, DocFetcher, QueryRunner};
 use crate::executor::{QueryRequest, QueryResponse, QueryResponseError};
 use crate::mapper::Select;
+use crate::sagax_bridge::exec::{execute_lowered, Compiled};
 use crate::sagax_bridge::remembered::{RememberedQuery, RequestView};
 use crate::txn::TxnTurn;
 
@@ -69,7 +70,10 @@ impl QueryRunner {
         {
             return Some(refusal);
         }
-        let value = match self.run_remembered(remembered, fetcher.as_ref()).await {
+        let value = match self
+            .run_remembered(&request.query, remembered, fetcher.as_ref())
+            .await
+        {
             Ok(Some(value)) => value,
             Ok(None) => return None,
             Err(error) => {
@@ -110,7 +114,10 @@ impl QueryRunner {
         if let Some(denial) = check_nac_scoped(self, &request.identity, &check).await {
             return Some(denial);
         }
-        let value = match self.run_remembered(remembered, self.fetcher.as_ref()).await {
+        let value = match self
+            .run_remembered(&request.query, remembered, self.fetcher.as_ref())
+            .await
+        {
             Ok(Some(value)) => value,
             Ok(None) => return None,
             Err(error) => {
@@ -142,30 +149,40 @@ impl QueryRunner {
             })
     }
 
-    /// The rows of `remembered` read through `fetcher`. `Ok(None)` falls back
-    /// to the usual path when the fetcher declines raw execution; execution
-    /// and timeout errors propagate immediately rather than retrying from
-    /// scratch.
+    /// The rows of `remembered`, the query held for `text`, read through
+    /// `fetcher`. `Ok(None)` falls back to the usual path when the fetcher
+    /// declines raw execution, or when the compiled engine fails, which
+    /// forgets the query. Other errors and a timeout propagate immediately
+    /// rather than retrying from scratch.
     async fn run_remembered(
         &self,
+        text: &str,
         remembered: &RememberedQuery,
         fetcher: &dyn DocFetcher,
     ) -> crate::error::Result<Option<JsonValue>> {
+        let Some(sagax) = self.compiled_queries() else {
+            return Ok(None);
+        };
         let value = match await_with_timeout(
-            crate::sagax_bridge::exec::execute_lowered(&remembered.lowered, fetcher),
+            execute_lowered(sagax, &remembered.lowered, fetcher),
             self.deadline(),
             self.deadline_pool.as_ref(),
         )
         .await
         {
-            Ok(Some(value)) => value,
-            Ok(None) | Err(crate::error::QueryError::IndexOwed(_)) => return Ok(None),
+            Ok(Compiled::Answered(value)) => value,
+            Ok(Compiled::Failed) => {
+                sagax.forget(text);
+                self.end_compiled_runs();
+                return Ok(None);
+            }
+            Ok(Compiled::Declined) | Err(crate::error::QueryError::IndexOwed(_)) => {
+                return Ok(None)
+            }
             Err(err) => return Err(err),
         };
-        if let Some(sagax) = &self.sagax {
-            sagax.count_answered();
-            sagax.count_repeated();
-        }
+        sagax.count_answered();
+        sagax.count_repeated();
         Ok(Some(value))
     }
 
@@ -180,8 +197,7 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
     ) {
         let Some(sagax) = self
-            .sagax
-            .as_ref()
+            .compiled_queries()
             .filter(|sagax| sagax.remembered_budget() > 0)
         else {
             return;

@@ -20,12 +20,13 @@ use regolith::sync::{ArrayQueue, Atom, OnceCell};
 use sagax::{
     ArtifactOrigin, CacheConfig, CompilePolicy, Dialect, Digest32, EngineBuilder, JobNotifier,
     KeptPlan, PlanArtifact, PlanDisseminationCallback, PlanEvent, PlanEventKind, PlanKey,
-    PreparedPlan, Result as SagaxResult, SagaxEngine, Workspace,
+    PreparedPlan, Result as SagaxResult, SagaxEngine, SagaxError, Workspace,
 };
 use schema::CollectionVersion;
 
 use self::binding::{Bindings, CollectionBinding};
 use self::dialect::{DefraDialect, DefraFallbackDecoder};
+use self::lower::LoweredQuery;
 use self::remembered::RememberedQuery;
 use self::sharing::SharingCounters;
 use crate::error::{QueryError, Result};
@@ -136,6 +137,8 @@ pub struct CompiledQueryStats {
     pub refused: u64,
     /// Query shapes this node compiled that did not reach its peers.
     pub unsent: u64,
+    /// Compiled runs the engine failed in, each answered the usual way instead.
+    pub failed: u64,
 }
 
 /// Keeps a hot counter on a cache line of its own.
@@ -318,6 +321,7 @@ pub struct SagaxRuntime {
     sharing: Arc<SharingCounters>,
     answered: CacheLine<AtomicU64>,
     repeated: CacheLine<AtomicU64>,
+    failed: AtomicU64,
     remembered: inputs::Cache<String, Arc<RememberedQuery>>,
     remembered_budget: usize,
 }
@@ -389,6 +393,7 @@ impl SagaxRuntime {
             sharing: Arc::default(),
             answered: CacheLine(AtomicU64::new(0)),
             repeated: CacheLine(AtomicU64::new(0)),
+            failed: AtomicU64::new(0),
             remembered: inputs::Cache::new(remembered_budget, None),
             remembered_budget,
         })
@@ -412,6 +417,27 @@ impl SagaxRuntime {
             0,
             self.remembered.generation(),
         )
+    }
+
+    /// Drops what is remembered for this exact request text.
+    pub(crate) fn forget(&self, text: &str) {
+        self.remembered.invalidate(|held: &String| held == text);
+    }
+
+    /// Records a compiled run the engine failed in: counted, and logged with
+    /// the collection and the plan's shape, which holds no value.
+    pub(crate) fn record_failure(&self, lowered: &LoweredQuery, error: &SagaxError) {
+        self.failed.fetch_add(1, Ordering::Relaxed);
+        let (kind, detail) = exec::describe_failure(error);
+        telemetry::record_compiled_query_failure(&lowered.collection_name, kind);
+        let shape = sagax::decode_plan(&lowered.plan_bytes).ok();
+        tracing::warn!(
+            collection = %lowered.collection_name,
+            shape = ?shape,
+            error = kind,
+            detail,
+            "compiled query failed; answering it the usual way"
+        );
     }
 
     /// Count one query answered from a remembered request.
@@ -486,6 +512,7 @@ impl SagaxRuntime {
             received: self.sharing.received.load(Ordering::Relaxed),
             refused: self.sharing.refused.load(Ordering::Relaxed),
             unsent: self.sharing.unsent.load(Ordering::Relaxed),
+            failed: self.failed.load(Ordering::Relaxed),
         }
     }
 

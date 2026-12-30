@@ -35,7 +35,9 @@
 \* crates/engine/query/src/sagax_bridge/remembered.rs RememberedQuery::serves
 \* is the decision. crates/engine/query/src/runner/remembered.rs has the rest:
 \* answer_remembered asks the decision through serves_request and then reads
-\* with run_remembered, and remember stores a query. In
+\* with run_remembered, and remember stores a query. When the compiled run of
+\* a remembered query fails, run_remembered forgets the query and the request
+\* does the work itself (SagaxFallback.tla has the rest of that story). In
 \* crates/engine/query/src/runner/executor.rs, run_prepared picks the
 \* remembered query up.
 
@@ -122,6 +124,21 @@ Repeat(r) == /\ at[r] = "picked"
              \* Nothing else changes.
              /\ UNCHANGED <<kept, view, took>>
 
+\* A request that may use what it picked up runs it, and the compiled engine
+\* fails. Whatever is remembered for the text is forgotten, and the request is
+\* answered by doing the work itself, remembering nothing.
+Fail(r) == /\ at[r] = "picked"
+           \* The decision says yes for what this request sees.
+           /\ Serves(took[r], view[r])
+           \* The answer is its own.
+           /\ answer' = [answer EXCEPT ![r] = Fresh(view[r])]
+           \* The remembered query for the text is gone.
+           /\ kept' = Nothing
+           \* The request is finished.
+           /\ at' = [at EXCEPT ![r] = "done"]
+           \* Nothing else changes.
+           /\ UNCHANGED <<view, took>>
+
 \* A request that may not use what it picked up does all the work itself. When
 \* it is answered, and what is remembered now would not serve a request like
 \* it, it remembers its own plan in its place.
@@ -145,6 +162,7 @@ Work(r) == /\ at[r] = "picked"
 \* One step of the system: some request does one of its steps.
 Next == \E r \in Requests : \/ Arrive(r)
                             \/ Repeat(r)
+                            \/ Fail(r)
                             \/ Work(r)
 
 \* The whole behaviour: start as in Init, then take steps (or stand still).

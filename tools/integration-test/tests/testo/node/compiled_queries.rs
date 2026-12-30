@@ -295,7 +295,7 @@ fn a_node_reports_the_queries_it_compiled() {
     actions.extend([shape_request(), shape_request(), shape_request()]);
     actions.push(report(
         "db",
-        json!({ "enabled": true, "answered": 3, "prepared": 1 }),
+        json!({ "enabled": true, "answered": 3, "prepared": 1, "failed": 0 }),
     ));
     actions.push(
         CompiledQueryReport {
@@ -309,6 +309,62 @@ fn a_node_reports_the_queries_it_compiled() {
         id: integration_test::scenario_id!(),
         actions: actions.into_iter().map(Into::into).collect(),
         client_types: Some(&[ClientType::InProcess]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// The compiled engine adds integers in 64 bits and fails past them, where
+/// the usual path answers with a float.
+const INTEGER_SUM: &str = "query { SUM(Reading: {field: a}) }";
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.compiled_queries.fallback")]
+fn a_query_the_compiled_engine_fails_on_is_answered_and_counted() {
+    let add = |name: &str, a: i64| -> Actions {
+        AddDoc {
+            collection: "Reading".into(),
+            doc_map: Some(json!({ "name": name, "a": a })),
+            ..Default::default()
+        }
+        .into()
+    };
+    let sum = |expected: Value| -> Actions {
+        Request {
+            request: INTEGER_SUM.into(),
+            expected_data: json!({ "SUM": expected }),
+            ..Default::default()
+        }
+        .into()
+    };
+    let past_i64 = json!(9_223_372_036_854_775_808.0_f64);
+    let actions: Vec<Actions> = vec![
+        NewNode {
+            common: on("db"),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: READINGS_SDL.into(),
+            ..Default::default()
+        }
+        .into(),
+        add("small", 1),
+        sum(json!(1)),
+        sum(json!(1)),
+        report("db", json!({ "answered": 2, "repeated": 1, "failed": 0 })),
+        add("large", i64::MAX),
+        // The remembered run fails: the text is forgotten and answered anew.
+        sum(past_i64.clone()),
+        report("db", json!({ "answered": 2, "failed": 1 })),
+        sum(past_i64),
+        report("db", json!({ "answered": 2, "failed": 2 })),
+    ];
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: actions.into_iter().map(Into::into).collect(),
+        client_types: Some(&[ClientType::InProcess]),
+        expects_compiled_query_failures: true,
         ..Default::default()
     }
     .execute();

@@ -85,6 +85,7 @@ use identity::Did;
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::document::DocumentMapping;
@@ -230,6 +231,11 @@ pub struct QueryRunner {
     pub(crate) backstop_doctor: Option<Arc<BackstopDoctor>>,
     /// Optional embedded `sagax` vectorized/JIT query runtime.
     pub(crate) sagax: Option<Arc<crate::sagax_bridge::SagaxRuntime>>,
+    /// Set once a compiled run of the request this runner serves failed in
+    /// the engine; shared by every runner derived for that request. A request
+    /// is one GraphQL request or one statement of an atomic operation; one
+    /// run again for a missing input may try the compiled engine once more.
+    compiled_failed: Option<Arc<AtomicBool>>,
     /// Whether this runner executes inside an explicit transaction rather than
     /// a standalone autocommit read.
     pub(crate) in_explicit_txn: bool,
@@ -288,6 +294,7 @@ impl QueryRunner {
             #[cfg(test)]
             backstop_doctor: None,
             sagax: None,
+            compiled_failed: None,
             in_explicit_txn: false,
             committed_collection_provider: None,
             context: None,
@@ -402,21 +409,39 @@ impl QueryRunner {
     /// for that request's own state, and its ACP acts with the credentials
     /// the request carries.
     pub fn for_request(&self, context: RequestContext) -> Self {
-        let mut runner = self.clone();
+        self.clone().bound_to(context)
+    }
+
+    fn bound_to(mut self, context: RequestContext) -> Self {
         // Compiled and remembered queries build the entire response outside
         // the plan's bounded row collector.
         if context.result_memory_bytes().is_some() {
-            runner.sagax = None;
+            self.sagax = None;
         }
-        runner.acp = acp::bound_to_request(&self.acp, &context);
-        runner.context = Some(context);
+        if self.sagax.is_some() && self.compiled_failed.is_none() {
+            self.compiled_failed = Some(Arc::default());
+        }
+        self.acp = acp::bound_to_request(&self.acp, &context);
+        self.context = Some(context);
+        self
+    }
+
+    /// This runner with compiled runs of its own, for a request inside the
+    /// one it serves or one nothing has scoped: no failure before it ends
+    /// them.
+    pub(crate) fn with_own_compiled_runs(&self) -> Self {
+        let mut runner = self.clone();
+        runner.compiled_failed = self.sagax.is_some().then(Arc::default);
         runner
     }
 
     /// This runner serving `request`, in its context; a request built
     /// without one runs in [`RequestContext::ambient`].
     pub(crate) fn for_query(&self, request: &crate::executor::QueryRequest) -> Self {
-        self.for_request(request.context.clone().or_ambient())
+        let mut runner = self.clone();
+        // A request of its own, even on a runner another one scoped.
+        runner.compiled_failed = None;
+        runner.bound_to(request.context.clone().or_ambient())
     }
 
     /// The context of the request this runner serves.
@@ -692,6 +717,31 @@ impl QueryRunner {
         let runtime =
             crate::sagax_bridge::SagaxRuntime::new(crate::sagax_bridge::SagaxConfig::default())?;
         Ok(self.with_sagax(Arc::new(runtime)))
+    }
+
+    /// The compiled queries this request may use: none once one of its
+    /// compiled runs failed.
+    pub(crate) fn compiled_queries(&self) -> Option<&Arc<crate::sagax_bridge::SagaxRuntime>> {
+        self.sagax.as_ref().filter(|_| !self.compiled_run_failed())
+    }
+
+    /// Whether this runner already serves a request's compiled runs.
+    pub(crate) fn scopes_compiled_runs(&self) -> bool {
+        self.compiled_failed.is_some()
+    }
+
+    /// Whether a compiled run of this request failed in the engine.
+    pub(crate) fn compiled_run_failed(&self) -> bool {
+        self.compiled_failed
+            .as_ref()
+            .is_some_and(|failed| failed.load(Ordering::Relaxed))
+    }
+
+    /// Ends compiled runs for this request.
+    pub(crate) fn end_compiled_runs(&self) {
+        if let Some(failed) = &self.compiled_failed {
+            failed.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Return the attached `sagax` runtime, if configured.
