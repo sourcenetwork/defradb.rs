@@ -65,7 +65,7 @@ impl FieldValue {
     }
 
     /// Validate that a value is compatible with a CRDT type.
-    fn validate_compatibility(crdt_type: CType, value: &NormalValue) -> Result<()> {
+    pub fn validate_compatibility(crdt_type: CType, value: &NormalValue) -> Result<()> {
         match crdt_type {
             CType::PnCounter | CType::PCounter => {
                 // Counters require numeric values
