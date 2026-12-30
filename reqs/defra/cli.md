@@ -184,6 +184,15 @@ A `--member` that is not a peer id fails the start, exit code 1, before an addre
 
 `open` is whether the hub runs with `--open`, `members` the number of distinct peers it lists with `--member` (ids naming one peer, repeated or in another case, count once; the `members` of its `pinc hub running` log line counts the same way), `refusals` each counted peer's refusals by peer id (`defra.cli.hub.members`), `uncounted_refusals` the refusals of the peers past `max_counted_peers`, together, and `carriers_opened` how many stream carriers its relay took, WebSocket or TCP, which is zero for a hub started without `--ws` or `--tcp` (`defra.cli.hub.ws`, `defra.cli.hub.tcp`). It is the only route: any other method on it, HEAD included, answers 405, and the hub reads no request body.
 
+# `defra.cli.definition_input`: Read a patch or lens configuration from stdin
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["definition_input::a_positional_dash_reads_one_definition_from_stdin"]
+- **Scope:** "The native binary scenario in `crates/entry-points/cli/tests/integration/definition_input.rs` supplies a pipe, captures outgoing HTTP bodies and checks refusal while stdin remains open. Testo cannot hold the CLI pipe open."
+
+For `client collection patch`, a lone `-` in the patch or migration position reads that value from stdin. Using it in both positions fails with `patch and migration cannot both read stdin` before reading or sending a request. `client lens add` and `client lens set` accept `-` in the configuration position. Each sends the same request as inline JSON. File options always name paths, including a file named `-`.
+
+
 # `defra.cli.client.url`: Client `--url` accepts an HTTP URL or a bare socket address
 
 - **Parents:** ["defra"]

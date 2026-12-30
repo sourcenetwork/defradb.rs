@@ -5,16 +5,20 @@ use super::{
 };
 use crate::commands::client::document::write_client;
 use crate::commands::client::http_client::HttpClient;
-use crate::commands::client::ClientContext;
-use crate::commands::client::{get_data_from_args, validate_identifier};
+use crate::commands::client::{definition_input, validate_identifier, ClientContext};
 use crate::error::{Error, Result};
 
 impl CollectionPatchArgs {
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
-        let patch = get_data_from_args(&self.patch, &self.patch_file)?;
+        if self.patch.as_deref() == Some("-") && self.migration.as_deref() == Some("-") {
+            return Err(Error::MissingInput(
+                "patch and migration cannot both read stdin".into(),
+            ));
+        }
+        let patch = definition_input(&self.patch, &self.patch_file)?;
         let migration = match self.migration.is_some() || self.lens_file.is_some() {
             true => Some(serde_json::from_str::<serde_json::Value>(
-                &get_data_from_args(&self.migration, &self.lens_file)?,
+                &definition_input(&self.migration, &self.lens_file)?,
             )?),
             false => None,
         };
