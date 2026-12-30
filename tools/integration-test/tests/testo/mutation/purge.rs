@@ -7,8 +7,10 @@
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, PurgeDocs, Request, TxnBegin, TxnCommit, TxnDiscard,
 };
+use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::{json, Value};
 
 const USERS: &str = "type User { name: String age: Int }";
@@ -75,6 +77,66 @@ fn purge_removes_the_unique_index_entry() {
         names(json!([{ "name": "alice" }])),
     ])
     .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.purge.fulltext")]
+fn purging_a_deleted_document_preserves_the_survivors_score() {
+    const SCORE: &str =
+        r#"query { User { _docID score: BM25(query: "harvest", fields: ["name"]) } }"#;
+    let survivor = || json!([{ "_docID": m::r("harvest"), "score": m::r("single_score") }]);
+    let mut case = TestCase::from_actions(vec![
+        collection("type User { name: String @fulltext age: Int }"),
+        add("harvest", 40, "harvest"),
+        Request {
+            request: SCORE.into(),
+            expected_data: json!({"User": [{"_docID": m::r("harvest"), "score": m::positive()}]}),
+            common: Common {
+                capture: captures([("single_score", "/data/User/0/score")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        add("orchard", 50, "orchard"),
+        Request {
+            request: "mutation { delete_User(filter: {age: {_eq: 50}}) { name } }".into(),
+            expected_data: json!({"delete_User": [{"name": "orchard"}]}),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: SCORE.into(),
+            expected_data: json!({"User": survivor()}),
+            ..Default::default()
+        }
+        .into(),
+        PurgeDocs {
+            expected_count: Some(1),
+            ..purge(&["orchard"])
+        }
+        .into(),
+        Request {
+            request: r#"query { User(showDeleted: true) { _docID score: BM25(query: "harvest", fields: ["name"]) } }"#.into(),
+            expected_data: json!({"User": survivor()}),
+            ..Default::default()
+        }
+        .into(),
+        PurgeDocs {
+            expected_count: Some(0),
+            ..purge(&["orchard"])
+        }
+        .into(),
+        Request {
+            request: SCORE.into(),
+            expected_data: json!({"User": survivor()}),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    // Go does not support @fulltext, so it cannot reach the purge action.
+    case.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
+    case.execute();
 }
 
 #[test]

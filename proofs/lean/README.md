@@ -8,6 +8,11 @@ The proof split is intentional:
 
 ## Lean Theorems
 
+Chained downsample windows (`SparseRollup`):
+
+- `coverage`: `[propext, Classical.choice, Quot.sound]`.
+- `waitForTail`, `gap`, `empty`: `[propext]`.
+
 Subscription root routing (`SubscriptionRootOpen`):
 
 - `similarity_refused`, `underscore_is_collection`, `encrypted_refused`, `unknown_collection_refused`, `existing_underscore_opens`, `semantic_error_stays_streamed`, `inline_stays_streamed`, `unknown_underscore_message`, `ambiguous_operations_refused`: no axioms.
@@ -43,6 +48,7 @@ The model proves:
 | `lwwState_merge_comm`, `lwwState_merge_assoc`, `lwwState_merge_idem` | LWW is a join over the deterministic priority/value key. | `crates/building-blocks/crdt/src/field/lww.rs` |
 | `word64Add_comm`, `word64Add_assoc` | Int64 counter accumulation is order-independent under wrapping addition. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `word64Add_not_idempotent` | Raw counter merge is not idempotent. Duplicate suppression is not local to `CounterField::merge`. | `crates/building-blocks/crdt/src/field/counter.rs` |
+| `OptionalList.present` / `missing` / `reject` | A present optional list uses the required-list number tokens and errors. An absent list, not a failed conversion, renders as null. | `crates/building-blocks/document/src/encoding.rs` |
 | `appliedSet_merge_*` | The durable merged-CID/applied set is the idempotent layer used for duplicate suppression. | `crates/database/db/src/merge/merge_handler/field_ops.rs` |
 | `composite_merge_*` | Composite local state merges componentwise from the LWW and applied-set components. | `crates/building-blocks/crdt/src/stored.rs` |
 | `CrdtField.swap` / `two_converge` / `three_converge` | Generic reusable core (`DefraConvergence/CrdtField.lean`): for ANY commutative-associative merge, the fold is order-independent (replicas applying the same multiset converge). | — (field-agnostic) |
@@ -54,6 +60,7 @@ The model proves:
 | `VectorMemoryBudget.take_within_limit` / `take_conserves` / `replace_within_limit` / `replace_conserves` | A vector-budget charge and a replacement of one copy's charge by another's never pass the limit, and the counter changes by exactly the room taken or replaced. | `crates/database/db/src/index/vector/budget.rs` |
 | `VectorCacheReclamation.run_accounted` / `run_within` / `read_table_is_counted` / `no_room_while_read` / `readers_drain` / `freed_table_frees_nothing` / `reload_reserves` | Through any order of reclaiming, readers leaving, other caches taking and giving room, and reloads: the budget's counter is exactly what is in memory and never passes the limit, a reclaimed code table stays counted and its room is refused to others while a search reads it, its bytes leave the counter once when the last reader lets go, and a reload afterwards takes room again only if it fits. | `crates/database/db/src/index/vector/engine/diskann/cache.rs`; `crates/database/db/src/index/vector/budget.rs` |
 | `VectorDropPending.page_is_ordered_prefix` / `page_within_cap` / `runs_delete_only_selected_positions` / `sparse_page_work_within_cap` | A vector cleanup page takes the ordinary keys first and gives the pending log only the room left; inclusive truncations cover exactly the picked rows, so holes do not spend any of the page. | `crates/database/db/src/index/vector/store/kv.rs` |
+| `OrderedUnion.noPrefix` / `keepPrefix` / `swap` | A union of index scans supplies no ordered prefix. A single scan keeps its prefix. For two matching ages, swapping the branches changes neither the ascending nor the descending winner. | `crates/engine/query/src/planner/builder/mod.rs`; `crates/engine/query/src/planner/builder/index_methods.rs` |
 | `DocumentMaterialization.active_age_after_delete_keeps_deleted` / `delete_active_age_converge` | Document status is a component of materialization: active field rematerialization may update retained bytes, but cannot clear a tombstone. | `crates/database/db/src/merge/merge_handler/composite_persist.rs`; `crates/foundation/defra-core/src/block_delta.rs` |
 | `RetrySchedule.new_valid` / `new_accepts_valid` / `cap_mem` / `cap_positive` / `cap_follows_ladder` / `cap_repeats_last` / `default_accepted` | A replicator retry ladder is accepted exactly when it is non-empty and positive, kept as given, and every retry waits one of its rungs: rung `n` for attempt `n`, then the last rung for every attempt past it. | `crates/engine/storage/src/stores/retry_info.rs` |
 | `HttpClient.credentials_stay_with_their_origin` / `at_most_limit_plus_one_exchanges` / `endless_redirects_fail` / `same_origin_redirect_keeps_credentials` / `cross_origin_redirect_strips_credentials` | Across any chain of redirects, a credential from the request or the client's defaults is sent only to the request's own origin (scheme, host and port), a proxy credential only on its own hop; a request makes at most eleven exchanges. The witnesses `per_hop_defaults_leak`, `host_only_downgrade_leaks`, `host_only_port_leaks` and `unlimited_runs_past_the_limit` show each guard is needed. | `crates/building-blocks/net/src/http/client.rs` |
@@ -95,7 +102,14 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 `#print axioms` status checked with Lean 4.18:
 
+- `CliRootdir.same_destination`, `CliRootdir.external_unchanged`: *(no axioms)*. Relative and absolute spellings of the root agree, and an absolute child keeps its own destination.
+
 - `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
+
+Downsample refresh order (`WindowHeightPrefix`):
+
+- `orderedPair`, `reverse`, `sameBucket`: `[propext]`.
+- `closedPrefix`: `[propext, Quot.sound]`.
 
 View ACP cleanup and action recovery:
 
@@ -119,6 +133,22 @@ HTTP body deadline (`HttpClient.BodyDeadline`):
 - `HttpClient.BodyDeadline.deadline_wins_over_a_ready_piece`, `never_waits_past_the_deadline`, `no_timeout_before_the_deadline`, `no_limit_no_timeout`: `[propext]`
 - `HttpClient.BodyDeadline.old_reads_after_timeout`, `keep_times_out_twice`, `late_reads_past_the_deadline`, `shipped_times_out_once`: *(no axioms)*
 
+Index union ordering (`OrderedUnion`):
+
+- `noPrefix`, `keepPrefix`: *(no axioms)*
+- `swap`: `[propext]`
+
+The Lean model checks the prefix choice and the winner of two ages in either
+branch order. It does not model deduplication or group flushing. The TLA+
+model and the `branch_order_cannot_choose_the_first_row` scenario cover
+those cases.
+
+Relation aggregate predicates (`AggregatePredicate`):
+
+- `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`
+- `AggregatePredicate.error_stays_error`: `[propext]`
+- `AggregatePredicate.wrong_dispatch`: *(no axioms)*
+
 Provider ranking (`ProviderHealth.Ranking`):
 
 - `ProviderHealth.rank_perm`, `rank_keeps_healthy_source_first`, `stale_starts_over`, `forget_keeps_fresh`, `forget_drops_stale`: `[propext]`
@@ -140,6 +170,16 @@ Collection cache (`CollectionCacheLayers`):
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
+
+Patched self-relations (`PatchedSelfLink`): `patch` and `many` depend only on `propext`,
+`sibling` uses no axioms and `duplicate` uses `propext` and `Quot.sound`.
+A local link reads the patched opposite. A sibling keeps its own definition, and only
+a singular opposite on a primary link calls for uniqueness.
+
+Postgres JSONB results (`PgJsonbResult`):
+
+- `round_trip`, `sql_null`, `wrong_codec`: `[propext]`
+- `native`: no axioms
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
@@ -165,8 +205,11 @@ theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
 Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
 uses `[propext]`; the other two theorems use no axioms.
 
-Explain prediction (`ExplainPrediction`):
+Explain plan shape (`ExplainPlanShape`):
 
+- `keep_wrapper`, `scan_reachable`, `ignore_attribute`: `[propext]`.
+
+Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
@@ -179,6 +222,11 @@ Piece list (`PieceList`):
 - `decode_encode`, `spec_survives_decode`, `encode_injective`, `decode_refuses_empty_entry`, `decode_refuses_over_ceiling`, `locate_iff`, `locate_inside`, `region_some_iff`, `region_first_le_last`, `region_inside`, `root_commits`: `[propext, Classical.choice, Quot.sound]`
 - `neg_constant_digest_collides`, `cuts_whole`: `[propext]`
 - `valueId_cut_independent`: *(no axioms)*
+
+Optional float lists (`OptionalList`):
+
+- `present`, `missing`: *(no axioms)*
+- `reject`: `[propext, Quot.sound]`
 
 Retry ladder (`RetrySchedule.Ladder`):
 
@@ -227,6 +275,8 @@ Field instantiations:
 - `MixedField.mixed_lww_component_dup_safe`: `[propext, Classical.choice, Quot.sound]`
 - `DocumentMaterialization.active_age_after_delete_keeps_deleted`: *(no axioms)*
 - `DocumentMaterialization.delete_active_age_converge`: *(no axioms)*
+- `PurgeFulltext.purge_live`, `PurgeFulltext.purge_deleted`, `PurgeFulltext.purge_legacy`: `[propext]`
+- `PurgeFulltext.purge_marked`, `PurgeFulltext.purge_again`, `PurgeFulltext.double_removal`: *(no axioms)*
 - `DiskAnnCodes.get_returns_inserted`: `[propext, Quot.sound]`
 - `DiskAnnCodes.get_in_bounds`: `[propext, Quot.sound]`
 - `DiskAnnCodes.insert_refuses_other_length`: `[propext]`
@@ -243,6 +293,7 @@ Field instantiations:
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_conserves`: *(no axioms)*
 - `VectorDropPending.page_is_ordered_prefix`, `page_within_cap`, `runs_delete_only_selected_positions`, `sparse_page_work_within_cap`: `[propext, Quot.sound]`
+- `Float32Range.same_rows`: `[propext, Classical.choice, Quot.sound]`; `Float32Range.strict_loses`: `[propext]`
 - `FloatJsonBoundary.signed_range`, `FloatJsonBoundary.outside_range`: `[propext, Quot.sound]`
 - `FloatJsonBoundary.exact_boundary`, `FloatJsonBoundary.saturating_boundary_loses_value`: `[propext]`
 - `FloatJsonBoundary.signed_zero`, `FloatJsonBoundary.casting_zero_loses_sign`: *(no axioms)*

@@ -17,7 +17,7 @@ use nuclei::net::{TcpListener, TcpStream};
 use nuclei::time::{timeout, Instant};
 use pgwire::api::query::SimpleQueryHandler;
 use pgwire::api::results::{Response, Tag};
-use pgwire::api::{ClientInfo, ClientPortalStore, PgWireServerHandlers};
+use pgwire::api::{ClientInfo, ClientPortalStore, ErrorHandler, PgWireServerHandlers};
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::PgWireBackendMessage;
 use query::{
@@ -525,6 +525,141 @@ fn a_direct_tls_session_serves_queries() {
         drop(client);
         let served = timeout(Duration::from_secs(5), server).await;
         assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+    })
+    .unwrap();
+}
+
+/// A startup is not a typed message. Its first length byte is not a tag, so a
+/// 16 MiB length meets the startup limit, not the typed-frame check, which
+/// would read bytes 1..5 and report `invalid frontend message length`.
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.length")]
+fn a_startup_is_not_checked_as_a_typed_frame() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (mut client, server) = direct_tls_connection(&edge).await;
+
+        send(&mut client, &[0x01, 0, 0, 0, 0, 3, 0, 0]).await;
+        let (code, message) = refusal(&mut client).await;
+        assert_eq!(code, "08P01");
+        assert!(message.starts_with("Invalid message length"), "{message}");
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A startup shorter than its length word and protocol version is refused
+/// when the length word arrives. Without its minimum, pgwire keeps waiting for
+/// eight bytes that never come, until the startup deadline.
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.length")]
+fn a_short_startup_is_refused_before_the_startup_deadline() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (mut client, server) = direct_tls_connection(&edge).await;
+
+        send(&mut client, &7_u32.to_be_bytes()).await;
+        assert_eq!(
+            refusal(&mut client).await,
+            (
+                "08P01".to_string(),
+                "invalid frontend message length".to_string()
+            )
+        );
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A TLS session started directly, before any startup bytes.
+async fn direct_tls_connection(
+    edge: &Edge,
+) -> (
+    net::tls::ClientTlsStream<TcpStream>,
+    Task<pg_compat::Result<()>>,
+) {
+    let (acceptor, client_config, _certificate) = tls_pair();
+    let (client, server) =
+        connection_with_tls(edge, Defaults, Some(TlsAcceptor::from(acceptor)), false).await;
+    let client = TlsConnector::from(Arc::new(client_config))
+        .connect(
+            ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+            client,
+        )
+        .await
+        .unwrap();
+    (client, server)
+}
+
+/// The fatal error that ends the session, then the end of the stream. The
+/// error must arrive within `LIMIT`, far short of the startup deadline.
+async fn refusal<S>(client: &mut S) -> (String, String)
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
+    let (kind, body) = timeout(LIMIT, receive(client))
+        .await
+        .expect("the server answers at once");
+    assert_eq!(kind, b'E');
+    assert!(body.starts_with(b"SFATAL\0"), "{body:?}");
+    let mut rest = Vec::new();
+    // A TLS peer may end the stream without a close_notify, so only the bytes
+    // and the deadline are checked, not the kind of end.
+    let _ended = timeout(LIMIT, client.read_to_end(&mut rest))
+        .await
+        .expect("the server closes the connection after its error");
+    assert!(rest.is_empty(), "{rest:?}");
+    error_fields(&body)
+}
+
+/// Counts the errors pgwire's error handler is given.
+struct CountedErrors(Arc<AtomicUsize>);
+
+impl ErrorHandler for CountedErrors {
+    fn on_error<C>(&self, _client: &C, _error: &mut PgWireError)
+    where
+        C: ClientInfo,
+    {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct CountingErrors(Arc<AtomicUsize>);
+
+impl PgWireServerHandlers for CountingErrors {
+    fn error_handler(&self) -> Arc<impl ErrorHandler> {
+        Arc::new(CountedErrors(Arc::clone(&self.0)))
+    }
+}
+
+/// A malformed first packet, before any SSL or GSS request has been answered,
+/// ends the session with the framing error and reaches the error handler.
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.length")]
+fn a_malformed_first_packet_is_refused_before_ssl_negotiation() {
+    // A paused clock can advance to the deadline before the OS delivers TCP data.
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        for (packet, message) in [
+            // Shorter than the length word and a protocol version.
+            (7_u32, "invalid frontend message length"),
+            // One byte over the 16 MiB a startup may declare.
+            (
+                16 * 1024 * 1024 + 1,
+                "Invalid message length, expected max 16777216, actual: 16777217",
+            ),
+        ] {
+            let errors = Arc::new(AtomicUsize::new(0));
+            let (mut client, server) = connection(&edge, CountingErrors(Arc::clone(&errors))).await;
+
+            send(&mut client, &packet.to_be_bytes()).await;
+            assert_eq!(
+                refusal(&mut client).await,
+                ("08P01".to_string(), message.to_string())
+            );
+            assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+            assert_eq!(errors.load(Ordering::SeqCst), 1, "{message}");
+        }
     })
     .unwrap();
 }
@@ -1103,6 +1238,32 @@ async fn anonymous_startup(client: &mut TcpStream) {
     timeout(LIMIT, until_ready(client))
         .await
         .expect("the server completes startup");
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.budget")]
+fn a_full_listener_keeps_its_clients_and_refuses_an_extra_socket() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (address, server) = real_server(&edge, &scope, Arc::new(UnusedExecutor)).await;
+        let mut held = Vec::with_capacity(pg_compat::PgServer::MAX_CONNECTIONS);
+        for _ in 0..pg_compat::PgServer::MAX_CONNECTIONS {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            anonymous_startup(&mut client).await;
+            held.push(client);
+        }
+        let mut extra = TcpStream::connect(address).await.unwrap();
+        assert_eq!(
+            timeout(LIMIT, extra.read(&mut [0])).await.unwrap().unwrap(),
+            0
+        );
+        let mut active = held.pop().unwrap();
+        send(&mut active, &sync_message()).await;
+        assert_eq!(timeout(LIMIT, receive(&mut active)).await.unwrap().0, b'Z');
+        shut_down(scope, active, server).await;
+    })
+    .unwrap();
 }
 
 /// Runs `sql` on `client`: the kinds of the messages answering it and the
