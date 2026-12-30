@@ -12,7 +12,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Axis::Lean,
         anchor: ANCHOR,
         model_ref: "PgFilterChain.associative / PgFilterChain.splice",
-        tiers: &[Tier::Contract],
+        tiers: &[Tier::Boundary],
         bound_by: CASES,
     },
     Property {
@@ -22,7 +22,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: ANCHOR,
         model_ref:
             "MC_PgFilterChain_{Green,Red_Pair,Red_Mix,Red_Not,Red_First,Red_Middle,Red_Last}.cfg",
-        tiers: &[Tier::Contract],
+        tiers: &[Tier::Boundary],
         bound_by: CASES,
     },
 ];
