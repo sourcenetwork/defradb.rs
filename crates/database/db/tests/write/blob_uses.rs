@@ -119,7 +119,7 @@ fn a_value_an_earlier_build_recorded_can_be_named_after_the_upgrade() {
         txn.set(EARLIER, &[]).await.unwrap();
         txn.commit().await.unwrap();
 
-        let db = open(&store).await;
+        drop(open(&store).await);
 
         assert_eq!(keys_under(&store, VALUE).await, recorded);
         assert_eq!(keys_under(&store, MARKER).await.len(), 1);
