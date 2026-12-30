@@ -29,6 +29,7 @@ mod pg_compat;
 mod proximity;
 mod quarantine;
 mod query;
+mod query_commit_cid_order;
 mod searchable_encryption;
 mod signature;
 mod subscription;
