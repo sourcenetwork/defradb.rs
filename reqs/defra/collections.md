@@ -162,9 +162,11 @@ Copying or moving a field onto another position fails with `moving fields is not
 # `go.collection_version.patch.copy_field`: Copying a field as a new field
 
 - **Parents:** ["go.collection_version.patch"]
-- **Scenarios:** ["collection_version.updates.copy.field.collection-version-updates-copy-field-and-replace-name-and-invalid-kind-substitution", "collection_version.updates.copy.field.collection-version-updates-copy-field-introspection-with-remove-id-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-replace-name-and-kind-substitution", "collection_version::updates::copy::field::existing::copying_a_field_does_not_copy_existing_values", "db::definition::copied_field::a_copy_with_the_original_id_gets_independent_storage"]
+- **Scenarios:** ["collection_version.updates.copy.field.collection-version-updates-copy-field-and-replace-name-and-invalid-kind-substitution", "collection_version.updates.copy.field.collection-version-updates-copy-field-introspection-with-remove-id-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-replace-name-and-kind-substitution", "collection_version::updates::copy::field::existing::copying_a_field_does_not_copy_existing_values", "collection_version::updates::copy::field::existing::a_copy_with_the_original_id_gets_independent_storage"]
 
-Copying a field to the end of the field list and renaming it (optionally replacing its kind by name) adds a new queryable field with no values for existing documents; an invalid substituted kind fails with `no type found for given name. Field: Age, Kind: NotAValidKind`.
+Copying a field to the end of the field list and renaming it (optionally replacing its kind by name) adds a new queryable field with no values for existing documents. Writing the copy leaves the original field's value intact. Where the original field was never written, both fields read as `null` until written. An invalid substituted kind fails with `no type found for given name. Field: Age, Kind: NotAValidKind`.
+
+When the patch leaves the original `FieldID` on the renamed copy, Rust assigns the copy a distinct, non-empty `FieldID` and keeps the source ID unchanged. Go refuses this patch as a mutation of an existing field.
 
 # `go.collection_version.patch.immutable_identity`: IDs and sources are immutable
 
@@ -606,6 +608,17 @@ If both the outcome read and its reconciliation transaction fail, the durable ba
 
 When an indeterminate commit landed without dispatching its commit callbacks, both operations restore the collection cache from durable state before publishing COMPLETED for every recovered action, including when the first outcome read fails. A missing durable action record must not silently suppress completion events. A failed cache reload does not announce completion or undo the landed operation.
 
+# `defra.view.refresh.by_id`: Refresh one materialized view by ID
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::simple::refresh_selectors::refresh_by_collection_and_version_id_updates_only_the_patched_view"]
+
+After a patch, a materialized view's collection ID and active version ID are
+different. Refreshing by `collection_id` alone or by `version_id` alone with
+the corresponding ID updates only that view to the source rows at refresh
+time. Another view of the same source keeps its previous rows, and neither
+view reflects later source writes until refreshed.
+
 # `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
 
 - **Scenarios:** ["view::simple::refresh_atomic::failed_refresh_preserves_previous_rows", "view::simple::refresh_atomic::refresh_replaces_previous_rows"]
@@ -797,10 +810,11 @@ With collection ownership enabled, the replacement belongs to its creator. Reade
 - **Parents:** ["go.view"]
 - **Scenarios:** ["downsample_windows::value_wins_in_either_selection_order", "downsample_windows::a_passthrough_field_is_not_a_measure", "downsample_windows::a_missing_or_ambiguous_measure_is_refused"]
 
-A raw `@downsample` source uses the selected numeric field `value` regardless
-of selection order. Otherwise exactly one selected numeric field must remain
-after excluding the timestamp and fields copied through to the target.
-With none or more than one, adding the view fails with `downsample source
+A raw `@downsample` source excludes the timestamp, nonnumeric fields and
+fields copied through to the target, even a copied `value`. Among the
+remaining selected numeric fields, `value` wins regardless of selection
+order. Without an eligible `value`, exactly one field must remain.
+If none or more than one remain, adding the view fails with `downsample source
 '<collection>' must select exactly one numeric measure field`.
 
 # `defra.downsample.refresh.background`: A node refreshes `@downsample` views itself
