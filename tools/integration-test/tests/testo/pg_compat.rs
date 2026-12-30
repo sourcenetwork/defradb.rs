@@ -67,6 +67,86 @@ fn run_having(action: Having) {
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
+struct ReturningColumns;
+
+impl Action for ReturningColumns {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        const QUERIES: &[&str] = &[
+            "CREATE TABLE Items (name TEXT)",
+            "INSERT INTO Items (name) VALUES ('Ada') RETURNING absent",
+            "INSERT INTO Items (name) VALUES ('Ada') RETURNING name, absent",
+            "INSERT INTO Items (name) VALUES ('Ada') ON CONFLICT (name) DO NOTHING RETURNING absent",
+            r#"INSERT INTO Items (name) VALUES ('Ada') RETURNING "name _docID""#,
+            r#"INSERT INTO Items (name) VALUES ('Ada') RETURNING "*""#,
+            "INSERT INTO Items (name) VALUES ('Ada') RETURNING absent AS name",
+            "INSERT INTO Items (name) VALUES ('Ada') RETURNING Items.name",
+            "INSERT INTO Items (name) VALUES ('Ada') RETURNING *",
+            "INSERT INTO Items (name) VALUES ('Ada') RETURNING 1 + 1",
+            "SELECT name FROM Items",
+            "INSERT INTO Items (name) VALUES ('Ada') RETURNING name",
+            "UPDATE Items SET name = 'changed' WHERE name = 'Ada' RETURNING absent",
+            "DELETE FROM Items WHERE name = 'Ada' RETURNING name, absent",
+            "INSERT INTO Items (name) VALUES ('Bea') RETURNING name, _docID",
+            "SELECT name FROM Items ORDER BY name",
+        ];
+        let edge = edge::testing::edge();
+        let mut results = state
+            .block_on(edge.spawn(run_session(edge.clone(), (QUERIES, &QUERIES[1..10]))))
+            .unwrap()
+            .into_iter();
+        let mut next = || results.next().unwrap();
+        next().unwrap();
+        let missing = |response, sql| {
+            assert_error(response, sql, "42703", r#"column "absent" does not exist"#)
+        };
+        let refused = |next: &mut dyn FnMut() -> Response| {
+            for sql in &QUERIES[1..4] {
+                missing(next(), sql);
+            }
+            assert_error(
+                next(),
+                QUERIES[4],
+                "42703",
+                r#"column "name _docID" does not exist"#,
+            );
+            assert_error(next(), QUERIES[5], "42703", r#"column "*" does not exist"#);
+            for sql in &QUERIES[6..10] {
+                assert_error(
+                    next(),
+                    sql,
+                    "42601",
+                    "unsupported SQL: RETURNING requires unqualified column names",
+                );
+            }
+        };
+        refused(&mut next);
+        assert!(next().unwrap().rows.is_empty());
+        assert_eq!(next().unwrap().column(), ["Ada"]);
+        missing(next(), QUERIES[12]);
+        missing(next(), QUERIES[13]);
+        let returned = next().unwrap();
+        let [row] = returned.rows.as_slice() else {
+            panic!("expected one row: {returned:?}")
+        };
+        assert_eq!(row[0].as_deref(), Some("Bea"));
+        assert!(row[1].as_deref().is_some_and(|id| !id.is_empty()));
+        assert_eq!(next().unwrap().column(), ["Ada", "Bea"]);
+        refused(&mut next);
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.returning_columns")]
+fn returning_binds_every_column_before_writing() {
+    testo::action::execute::<State, ReturningColumns, ReturningColumns>(
+        State::default(),
+        &[ActionInstance::Sync(ReturningColumns)],
+    );
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
 struct ParenthesizedAggregates;
 
 impl Action for ParenthesizedAggregates {

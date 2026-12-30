@@ -1,3 +1,11 @@
+# `defra.pg_compat.returning_columns`: Every RETURNING column must exist before a write
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::returning_binds_every_column_before_writing", "wire::unknown_returning_columns_never_reach_the_executor"]
+- **Scope:** "The native test in crates/database/pg-compat/tests/wire.rs counts executor calls. Testo sees persisted rows and errors, but cannot tell whether the listener dispatched a write that was later rolled back."
+
+`INSERT`, `UPDATE`, `DELETE` and `INSERT ... ON CONFLICT` refuse the entire statement when any `RETURNING` column is missing. Both execution and `Describe` report `42703` naming the missing column. No write is dispatched and no partial row is returned. A quoted identifier is one name, including `"*"`. `RETURNING name, _docID` returns the stored name and document ID. Only unqualified column names are supported. Aliases, qualified names, expressions and wildcards fail with `42601` rather than being interpreted as column names.
+
 # `defra.pg_compat.empty_describe`: An empty statement has no result fields
 
 - **Parents:** ["defra"]

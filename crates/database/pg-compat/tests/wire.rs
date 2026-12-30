@@ -1454,6 +1454,31 @@ async fn check_paging_limits(client: &mut TcpStream) {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.returning_columns")]
+fn unknown_returning_columns_never_reach_the_executor() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut client).await;
+        for fields in ["absent", "name, absent", "absent, name", r#""*""#] {
+            let sql = format!("INSERT INTO Users (name) VALUES ('Ada') RETURNING {fields}");
+            let (kinds, body) = statement(&mut client, &sql).await;
+            assert_eq!(kinds, b"EZ", "{sql}");
+            assert!(body.split(|&b| b == 0).any(|part| part == b"C42703"));
+            assert!(executor.dispatched.is_empty(), "{sql}");
+        }
+        drop(client);
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.pg_compat.upsert.values_batch")]
 fn delete_returning_survives_collection_removal_after_dispatch() {
     struct UntilDispatch(Arc<GatedExecutor>, StaticCollectionProvider);
