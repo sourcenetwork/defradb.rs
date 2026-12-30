@@ -99,10 +99,12 @@ A filter combining one or several indexed fields with non-indexed fields (field 
 # `go.index.order.composite`: `order` against a composite index
 
 - **Parents:** ["go.index.order"]
-- **Scenarios:** ["index::composite_order_only::order_only_scans_forward_and_backward_but_sorts_a_partial_match", "index::composite_order_only::order_only_with_compiled_queries_off", "index.order-query-with-composite-index-order-mismatch-asc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-asc-and-desc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-desc-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-end-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-middle-should-not-use-index"]
+- **Scenarios:** ["index::composite_order_only::order_only_scans_forward_and_backward_but_sorts_a_partial_match", "index::composite_order_only::order_only_with_compiled_queries_off", "index::composite_order_only::compiled_queries_answer_all_three_orders", "index.order-query-with-composite-index-order-mismatch-asc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-asc-and-desc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-desc-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-end-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-middle-should-not-use-index"]
 
-An unfiltered `order` on the fields of a composite index in index order scans forward when all directions match and backward when all are reversed. Both return ties on the first field in the requested order of the second, with one index fetch per document and no separate sort.
+An unfiltered `order` on the fields of a composite index in index order scans forward when all directions match and backward when all are reversed. Both return ties on the first field in the requested order of the second, without a separate sort. Without `limit`, each scan makes one index fetch per document.
 A multi-field `order` whose directions match neither the composite index nor its exact reverse, or that puts a non-indexed field in the middle or end, does not use the index (0 index fetches) and still returns correctly ordered results. For an index on `name ASC, age DESC`, ordering by `name ASC, age ASC` requires a separate sort.
+
+On the default Rust node, the compiled query engine answers all three data queries: matching, reversed and partially matching. Execute explain reports the Volcano plan and fetch counts, not the compiled engine's choice of plan.
 
 # `go.index.order.relation`: `order` on related or relation ID fields
 
