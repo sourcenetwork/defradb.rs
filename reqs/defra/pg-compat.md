@@ -18,6 +18,13 @@ For a collection field returned as `jsonb` (OID 3802, text format), `SELECT` and
 
 A missing field or a top-level null returns SQL `NULL`, not the text `null`. Ordinary `text` stays unquoted and ordinary `boolean` stays `t` or `f`. None of these values causes a SQL error.
 
+# `defra.pg_compat.create_table_source`: A table cannot silently lose its source query
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::create_table::create_table_as_never_creates_an_empty_substitute"]
+
+A `CREATE TABLE` with an `AS` query is unsupported. Both inferred columns and an explicit typed column list report SQLSTATE `42601` with `unsupported SQL: CREATE TABLE AS is not supported` before any table is created. A subsequent plain `CREATE TABLE` with the same name and a typed column still creates an empty table.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]

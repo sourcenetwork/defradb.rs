@@ -27,6 +27,12 @@ fn cascade_action(
 pub(super) fn translate_create_table(
     ct: &sqlparser::ast::CreateTable,
 ) -> Result<SqlStatement, PgCompatError> {
+    if ct.query.is_some() {
+        return Err(PgCompatError::UnsupportedSql(
+            "CREATE TABLE AS is not supported".into(),
+        ));
+    }
+
     let table_name = object_name_to_string(&ct.name);
 
     let mut fields = Vec::new();
