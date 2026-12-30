@@ -73,6 +73,9 @@
             // validator or drive the local and peer policy-CID patch paths.
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/governance/rooted.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/broadcast_mutator_broadcast.rs" },
+            // A sync request does not expose the parsed nanoseconds or the C caller's millisecond clamp.
+            { path: "crates/entry-points/ffi/src/", source: "content", pattern: "*/duration.rs" },
+            { path: "crates/entry-points/ffi/src/api/", source: "content", pattern: "*/sized_tests.rs" },
             // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
             // The embedded node's tests are already covered by crates/engine/vera-embedded/.
             { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },

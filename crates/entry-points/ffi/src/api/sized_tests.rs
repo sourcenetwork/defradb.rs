@@ -211,6 +211,7 @@ fn a_sync_timeout_is_milliseconds() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.p2p.sync_duration")]
 fn a_sync_timeout_too_long_for_a_go_duration_is_the_longest_one() {
     for ms in [i64::MAX, i64::MAX / 1_000_000 + 1, 10_000_000_000_000] {
         let Ok(Some(limit)) = timeout(ms) else {
@@ -219,9 +220,7 @@ fn a_sync_timeout_too_long_for_a_go_duration_is_the_longest_one() {
         let limit = limit.to_str().unwrap();
         let nanos = crate::duration::parse_go_duration(limit)
             .unwrap_or_else(|error| panic!("{ms} ms: {error}"));
-        // About 292 years: within a millisecond of `i64::MAX` nanoseconds (the
-        // parser works in floating point, so the last digits may round).
-        assert!(nanos > i64::MAX - 1_000_000, "{ms} ms: {nanos} ns");
+        assert_eq!(nanos, (i64::MAX / 1_000_000) * 1_000_000, "{ms} ms");
     }
 }
 

@@ -24,6 +24,7 @@ pub mod dac_bypass {
     pub use crate::ambient::{get_dac_bypass, set_dac_bypass};
 }
 pub mod doc_id;
+pub mod duration;
 pub mod encryption;
 pub mod error;
 pub mod ipld;

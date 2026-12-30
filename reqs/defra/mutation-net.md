@@ -558,6 +558,15 @@ A node that holds none of a document with 31 updates, told of its next head, fet
 
 A node holding none of a document with 31 updates hears of five new heads of it back to back, while its first fetch is still bringing the history. It fetches them one at a time, each fetch naming the heads the fetch before it completed, and names blocks it holds without their history as present, so it is sent no block it already holds (`car_received_already_held` zero).
 
+# `defra.p2p.sync_duration`: Sync timeouts keep integral nanoseconds
+
+- **Parents:** ["go.net.sync"]
+- **Scenarios:** ["duration::tests::parses_go_durations", "duration::tests::truncates_each_component_to_whole_nanoseconds_before_adding", "duration::tests::preserves_exact_nanoseconds_across_the_signed_duration_range", "api::sized_tests::a_sync_timeout_too_long_for_a_go_duration_is_the_longest_one"]
+- **Scope:** "FFI crate tests, not Testo: a client cannot inspect the parsed deadline in nanoseconds or the clamped C timeout before the sync starts"
+
+Each component of a sync timeout contributes its own whole nanoseconds. For example, `0.6ns0.6ns` contributes zero, `2.5ms` contributes 2500000 and `9007199254740993ns` keeps its last nanosecond. Values from `-9223372036854775808ns` through `9223372036854775807ns` fit. Outside that range the call fails with `time: invalid duration`. Millisecond callers exceeding the largest whole-millisecond timeout get exactly 9223372036854000000 nanoseconds. A nonpositive string timeout still means no deadline for the C caller; HTTP still treats a negative duration as an expired deadline.
+
+
 # `defra.net.sync.documents_complete`: A document sync returns once every asked document merged
 
 - **Parents:** ["go.net.sync.documents"]
