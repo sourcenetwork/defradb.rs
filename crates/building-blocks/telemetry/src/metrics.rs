@@ -614,6 +614,9 @@ impl<CallbackImplementation> WithInstrumentsCallback for CallbackImplementation 
 mod tests {
     use super::*;
 
+    #[cfg(feature = "otlp")]
+    mod handle;
+
     #[test]
     fn every_storage_event_has_its_own_label_and_counter() {
         let events = [
