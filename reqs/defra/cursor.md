@@ -26,8 +26,7 @@ Under an `order`, the order of the values in an `_in` filter never decides the o
 `first: n` returns the first n rows in the requested order and `last: n` the last n. `after` a token returns the rows that follow its row and `before` a token the rows that precede it; the token's own row is never in the page. With User `{name: String, age: Int @index}` holding a 20, b 30, c 40 and d 50, `last: 2, before` c's token, `order: [{age: ASC}]` returns [a, b]. With no `order`, rows page by `_docID` and need no index. Rows that share an indexed value still page one by one: four Users aged 30 come back as two pages of two, each user once. With `order: [{_docID: DESC}]` the pages follow the same order as a plain `User(order: {_docID: DESC})` query, forward and backward.
 
 If A, B, C and D all have age 30 and appear in that order, `last: 2` before C
-returns A then B, and before B returns only A. The reverse scan visits B then A
-before the page is put back in the requested order.
+returns A then B, and before B returns only A.
 
 # `defra.cursor.page_info`: `_pageInfo` returns what was selected, under its own names
 
