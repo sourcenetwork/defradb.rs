@@ -297,3 +297,20 @@ fn admits_only_a_header_that_fits_its_view() {
         ViewBlockError::ParentsUnsorted
     ));
 }
+
+#[test]
+fn a_header_naming_more_outputs_than_indexes_is_refused() {
+    let mut most = header(vec![]);
+    most.count = GroupHeader::MAX_OUTPUTS;
+    let bytes = most.encode().expect("encodes");
+    assert!(GroupHeader::admit(&bytes, &GroupShape::Source).is_ok());
+    most.count += 1;
+    let bytes = most.encode().expect("encodes");
+    assert!(matches!(
+        view_block_error(GroupHeader::admit(&bytes, &GroupShape::Source).expect_err("refused")),
+        ViewBlockError::TooManyOutputs {
+            count: 4_294_967_296,
+            limit: 4_294_967_295
+        }
+    ));
+}

@@ -93,12 +93,25 @@ impl GroupHeader {
         Ok(header)
     }
 
-    /// Both of the receiver's checks on a header for a view of `shape`: its
-    /// bytes are canonical ([`GroupHeader::accept`]), and its kind and key fit
-    /// the view ([`GroupShape::check`]).
+    /// The most outputs a version can hold: an output index is 32 bits, and
+    /// the last one marks a group with no output (`ViewStagingMarker`'s
+    /// `index_fits`).
+    pub const MAX_OUTPUTS: u64 = u32::MAX as u64;
+
+    /// The receiver's checks on a header for a view of `shape`: its bytes are
+    /// canonical ([`GroupHeader::accept`]), its kind and key fit the view
+    /// ([`GroupShape::check`]), and it names no more than
+    /// [`GroupHeader::MAX_OUTPUTS`] outputs.
     pub fn admit(bytes: &[u8], shape: &GroupShape) -> Result<Self> {
         let header = Self::accept(bytes)?;
         shape.check(header.kind, &header.key)?;
+        if header.count > Self::MAX_OUTPUTS {
+            return Err(ViewBlockError::TooManyOutputs {
+                count: header.count,
+                limit: Self::MAX_OUTPUTS,
+            }
+            .into());
+        }
         Ok(header)
     }
 
