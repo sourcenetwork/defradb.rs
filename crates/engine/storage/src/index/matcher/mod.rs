@@ -219,25 +219,17 @@ fn like_match(text: &str, pattern: &str) -> bool {
     }
 
     for &text_byte in text_bytes {
-        let mut prev = dp[0];
+        let mut diagonal = dp[0];
         dp[0] = false;
         for j in 0..p_len {
-            let temp = dp[j + 1];
-            if pattern_bytes[j] == b'%' {
-                dp[j + 1] = prev || dp[j + 1];
-            } else if text_byte == pattern_bytes[j] {
-                dp[j + 1] = prev;
+            let above = dp[j + 1];
+            dp[j + 1] = if pattern_bytes[j] == b'%' {
+                // Skip the wildcard on this row, or extend its match by one byte.
+                dp[j] || above
             } else {
-                dp[j + 1] = false;
-            }
-            prev = temp;
-        }
-    }
-
-    // Propagate through trailing % wildcards (each matches empty string)
-    for j in 0..p_len {
-        if pattern_bytes[j] == b'%' && dp[j] {
-            dp[j + 1] = true;
+                diagonal && text_byte == pattern_bytes[j]
+            };
+            diagonal = above;
         }
     }
 

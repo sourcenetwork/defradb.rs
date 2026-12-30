@@ -141,6 +141,36 @@ fn test_like_matcher_multi_wildcard() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.query.like_wildcard")]
+fn an_internal_percent_can_consume_no_characters() {
+    for (pattern, text, expected) in [
+        ("a%b", "ab", true),
+        ("a%b", "axb", true),
+        ("a%b", "ac", false),
+        ("a%%b%c", "abc", true),
+        ("%a%b%", "ab", true),
+        ("a%_b", "a_b", true),
+        ("a%_b", "axb", false),
+        ("é%猫", "é猫", true),
+    ] {
+        let value = NormalValue::String(text.into());
+        assert_eq!(
+            LikeMatcher::new(pattern).unwrap().matches(&value),
+            expected,
+            "{pattern} against {text}"
+        );
+        assert_eq!(
+            NlikeMatcher::new(pattern).unwrap().matches(&value),
+            !expected,
+            "NOT {pattern} against {text}"
+        );
+    }
+    for value in [NormalValue::Int(42), NormalValue::Null] {
+        assert!(!LikeMatcher::new("%").unwrap().matches(&value));
+        assert!(!NlikeMatcher::new("%").unwrap().matches(&value));
+    }
+}
+#[test]
 fn test_like_matcher_underscore_literal() {
     // '_' is treated as literal character (Go behavior)
     let matcher = LikeMatcher::new("Al_ce").unwrap();

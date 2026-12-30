@@ -61,6 +61,14 @@ With a unique composite index on two fields, every comparison operator on the fi
 
 A unique composite index allows several documents with null in either or both fields; `_eq: null` on either field returns all of them, and documents updated from null values are found by their new values.
 
+# `defra.index.query.like_wildcard`: A percent wildcard inside a storage pattern may match nothing
+
+- **Parents:** ["go.index.query"]
+- **Scenarios:** ["index::matcher::tests::an_internal_percent_can_consume_no_characters"]
+- **Scope:** "Native matcher tests in crates/engine/storage/src/index/matcher/tests.rs: Testo does not call the storage matchers directly."
+
+For the storage matchers, `a%b` matches both `ab` and `axb` but not `ac`. Negation reverses the answer for strings. Each `%` may consume zero or more characters, `_` stays literal, and non-strings match neither operator.
+
 # `defra.index.query.composite-none`: `_none` on a later field of a composite index
 
 - **Parents:** ["go.index.query"]
