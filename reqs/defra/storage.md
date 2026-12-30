@@ -214,6 +214,17 @@ Saved in a caller's transaction, the documents are not visible outside it until 
 
 After purging alice from a `User { name: String, age: Int }` collection, a full scan of `User` returns no row for alice and no trace of a document that cannot be resolved. With a unique index on `name`, the purged document's index entries are gone too: adding a new document with `name: "alice"` afterwards succeeds instead of failing with `can not index a doc's field(s) that violates unique index`.
 
+# `defra.purge.fulltext`: Delete and purge remove a document from full-text search once
+
+- **Parents:** ["defra.purge"]
+- **Scenarios:** ["mutation::purge::purging_a_deleted_document_preserves_the_survivors_score", "db::collection::purge::purge_removes_fulltext_postings_and_statistics_once", "db::collection::purge::purge_after_interrupted_truncate_removes_only_outstanding_entries", "db::collection::purge::peer_writes_after_interrupted_truncate_do_not_lose_the_indexed_value"]
+
+With `harvest` and `orchard` in an `@fulltext` field, deleting `orchard` leaves one indexed document, an average field length of one word and no posting for `orchard`. Purging the deleted document succeeds, counts one and removes it even from `showDeleted: true`, without changing those statistics or the remaining document's positive `BM25` score for `harvest`. Purging `orchard` while it is still live gives the same result. Repeating either purge succeeds with count zero and changes nothing. Purging from a missing collection fails with `collection '<name>' not found`.
+
+If full truncate stops after hiding the documents but before removing their values, purging a marked document by ID still removes its outstanding postings and corpus contribution. A document deleted before the truncate is not subtracted again. Retrying the truncate does not change which contributions remain to be removed. If a peer's edit or delete arrives first, it removes the old contribution without making the hidden document searchable again. A later purge leaves the remaining documents' scores unchanged.
+
+These rules hold when the interruption preceded an upgrade, including for a nonempty field made entirely of stop words. Its document counts toward corpus size even though it has no posting. An interrupted truncate of a `@dagless` collection also leaves cleanup due for the retained rows.
+
 # `defra.purge.mappings`: Purge removes every DocID alias of the document
 
 - **Parents:** ["defra.purge"]
@@ -509,11 +520,26 @@ As in Go DefraDB, a one-to-many relation field such as `Author.published` is an 
 
 Over the index suite's ten users (ages 20, 23, 28, 30, 32, 33, 42, 44, 48, 55), `User(filter: {age: {_geq: 28, _leq: 33}}) { name }` on `age: Int @index` returns Fred, John, Islam, Andy with `indexFetches: 4`; `filter: {age: {_gt: 28, _lt: 44}}` on `age: Int @index(direction: DESC)` returns Addo, Andy, Islam, John with `indexFetches: 4`; and the empty range `{_gt: 44, _lt: 30}` returns `[]` with `indexFetches: 0`. Both bounds limit the index scan, not just the lower one.
 
+# `defra.index.range_filter.float32`: Float32 ranges agree with a full scan
+
+- **Parents:** ["defra.index.range_filter"]
+- **Scenarios:** ["index::float32_range::rounded_endpoints_match_the_unindexed_filter"]
+
+A `Float32` score of 1 matches `_gt: 0.99999999` and `_lt: 1.00000001`, but neither strict comparison against 1. The stored binary value of `0.1` is `0.10000000149011612`, so it matches `_gt: 0.1` but not `_gt: 0.10000000149011612`. The same document IDs match without an index, with a score index, or with a descending score after an equality prefix. Go narrows the threshold itself; Rust keeps the precision of the filter.
+
 # `defra.txn`: Transactions
 
 - **Parents:** ["defra"]
 
 Transaction behaviour beyond what Go's integration suite checks.
+
+# `defra.txn.after_close`: A closed database refuses new transactions
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["db::database::close_tests::a_closed_database_refuses_read_and_write_transactions"]
+
+Once `DB::close` succeeds, `DB::new_txn` returns `Error::DatabaseClosed` for
+both read-only and read-write transactions on that database.
 
 # `defra.http.write-outcome`: A refused write says whether it ran
 
@@ -641,6 +667,16 @@ What a document is, how it is named (`defra.document.id`, in `document-id.md`), 
 - **Scenarios:** ["mutation::add::field_kinds::typed_nillable_arrays::string_and_datetime_lists_fill_nillable_element_arrays"]
 
 A `[String]` field given a string list (`["bafyA", "bafyB", "bafyC"]`) and a `[DateTime]` field given a time list (`2026-07-07T12:00:00Z`, `2026-07-08T12:00:00Z`) are stored with every element present, in order.
+
+# `defra.document.float32_reopen`: Reopening a store preserves Float32 fields
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["db::read::float32_reopen::float32_fields_keep_their_types_and_null_positions_after_reopen"]
+
+After a store reopens, the document keeps its ID. Its `Float32` scalar and
+lists still have their declared types, including the positions of null
+elements. Reading them through GraphQL returns the same numbers and nulls.
+A `Float64` field in the same document retains its greater precision.
 
 # `defra.document.datetime_array_roundtrip`: An unrelated update preserves stored DateTime arrays
 

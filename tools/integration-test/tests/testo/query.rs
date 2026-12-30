@@ -53,6 +53,7 @@ mod bm25 {
 mod cyclic_fragments;
 mod exact_sum;
 mod export_directive;
+mod filtered_totals;
 mod float_json_boundary;
 mod general_join;
 mod mutation_introspection;
@@ -150,6 +151,7 @@ mod one_to_many {
     mod with_limit;
     mod with_limit_aggregate;
     mod with_limited_selection_aggregates;
+    mod with_logical_aggregate_filters;
     mod with_max;
     mod with_min;
     mod with_order_filter;
