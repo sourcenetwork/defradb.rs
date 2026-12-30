@@ -612,6 +612,14 @@ A document created in an explicit transaction whose commit answered success read
 
 A commit refused before anything is durable (a write conflict, a unique-index violation, a validation or ACP refusal, any error before the storage commit, or a storage refusal regolith documents as applying nothing: a stall, a closed store, a content mismatch, a panicking callback, or a typed write-latch refusal) answers `"outcome": "aborted"`, and none of its writes is visible. Every commit failure that is not `indeterminate` below is such a refusal: it keeps its HTTP status and text and carries `"outcome": "aborted"`, as `GET /api/v0/tx/{id}` then does. A store latched by an earlier failed log sync refuses every later explicit or autocommit write commit with `WalLatched`, and such a refusal is reported `aborted` because it applies nothing; a read-only commit reads its snapshot and is not a write refusal. When the latched source was full storage, the refusal keeps its 507 and `STORAGE_FULL` beside `aborted` on a REST write; a GraphQL mutation keeps the 200 its errors come in and carries `STORAGE_FULL` with `extensions.outcome: "aborted"` instead. A commit that loses a write conflict answers HTTP 409 with `{"error": "transaction conflict. Please retry", "outcome": "aborted"}`, and the CLI exits with status 3. `GET /api/v0/tx/{id}` then answers `{"outcome": "aborted"}`. This is also the class #3587's variant mapping gives a write refusal decided before any commit (invalid input, denial, a closed database), so both routes end in one classifier: the carried class wins where a commit decided one, and the variant mapping answers only refusals that never reached a commit.
 
+# `defra.txn.callback_failure`: A callback refusal states whether the store must reopen
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["backends::regolith::transaction::callback_tests::a_callback_failure_keeps_its_name_and_latch_state"]
+- **Scope:** "Native test in crates/engine/storage/src/backends/regolith/transaction.rs: Testo cannot supply a native storage callback or observe its latch state."
+
+The storage error reports `the <callback> you provided panicked while committing`. Only a latched failure adds `; the database is read-only until it is reopened`. Both carry the callback name and latch flag, refuse the commit before applying it and are not retryable conflicts. A write-ahead log failure remains distinct.
+
 # `defra.txn.commit_outcome.indeterminate`: A commit the node cannot vouch for says `indeterminate`
 
 - **Parents:** ["defra.txn.commit_outcome"]

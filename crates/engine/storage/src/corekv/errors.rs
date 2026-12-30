@@ -183,6 +183,16 @@ pub enum Error {
     #[error("write-ahead log left in an unknown state: {0}")]
     WalLatched(#[source] super::IoFailure),
 
+    /// A callback failed before apply. Only a latched failure requires reopening.
+    #[error(
+        "the {callback} you provided panicked while committing{}",
+        if *.latched { "; the database is read-only until it is reopened" } else { "" }
+    )]
+    CallbackPanicked {
+        callback: &'static str,
+        latched: bool,
+    },
+
     /// Serialization error occurred.
     ///
     /// This wraps errors from serializing or deserializing data.
@@ -287,6 +297,7 @@ impl Error {
             | Self::TxnConflictDetails(_)
             | Self::TxnRetryExhausted(_)
             | Self::WalLatched(_)
+            | Self::CallbackPanicked { .. }
             | Self::CommitIndeterminate(_)) => refused,
             other => Self::CommitIndeterminate(Box::new(other)),
         }
@@ -299,7 +310,9 @@ impl Error {
     pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
         match self {
             Self::Io(cause) => cause.commit_outcome(),
-            Self::WalLatched(_) => Some(defra_core::CommitOutcome::NotCommitted),
+            Self::WalLatched(_) | Self::CallbackPanicked { .. } => {
+                Some(defra_core::CommitOutcome::NotCommitted)
+            }
             Self::CommitIndeterminate(_) => Some(defra_core::CommitOutcome::Indeterminate),
             Self::TxnConflict | Self::TxnConflictDetails(_) | Self::TxnRetryExhausted(_) => {
                 Some(defra_core::CommitOutcome::NotCommitted)
@@ -327,6 +340,9 @@ impl From<regolith::Error> for Error {
         match error {
             regolith::Error::Io(cause) => cause.into(),
             regolith::Error::WalLatched { source } => Self::WalLatched(source.into()),
+            regolith::Error::CallbackPanicked { callback, latched } => {
+                Self::CallbackPanicked { callback, latched }
+            }
             other => Self::Backend(other.to_string()),
         }
     }

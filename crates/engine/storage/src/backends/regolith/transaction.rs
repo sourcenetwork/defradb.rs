@@ -666,6 +666,24 @@ mod callback_tests {
     use regolith::sync::SegQueue;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[test]
+    #[mantra_macros::req_test("defra.txn.callback_failure")]
+    fn a_callback_failure_keeps_its_name_and_latch_state() {
+        for (callback, latched) in [("before_commit", false), ("KeyClassifier", true)] {
+            let engine = regolith::Error::CallbackPanicked { callback, latched };
+            let failure = commit_failure(TransactionError::Engine(engine));
+            let copy = failure.clone();
+            assert_eq!(copy, Error::CallbackPanicked { callback, latched });
+            assert!(!copy.is_txn_conflict());
+            assert!(!copy.is_retriable());
+            assert_eq!(
+                copy.commit_outcome(),
+                Some(defra_core::CommitOutcome::NotCommitted)
+            );
+            assert_eq!(copy.at_commit(), failure);
+        }
+    }
+
     fn counting(count: &Arc<AtomicUsize>) -> TxnCallback {
         let count = Arc::clone(count);
         Box::new(move || {

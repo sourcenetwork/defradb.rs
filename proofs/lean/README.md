@@ -159,6 +159,11 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
+Callback refusal scope (`CallbackRefusal`): Storage preserves a refused callback’s identity and whether it latched the store. See `crates/engine/storage/src/corekv/errors.rs`.
+
+- `identity`: *(no axioms)*
+- `local_fault`, `latched`: `[propext]`
+
 Patched self-relations (`PatchedSelfLink`): `patch` and `many` depend only on `propext`,
 `sibling` uses no axioms and `duplicate` uses `propext` and `Quot.sound`.
 A local link reads the patched opposite. A sibling keeps its own definition, and only
