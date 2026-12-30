@@ -139,6 +139,13 @@ An admin's node access control purge (`defra_acp_nac_purge`, Go's `PurgeNACState
 
 The owner is recorded only when node ACP is first set up on the store. A later start naming another owner still starts, keeps the first owner and logs the warning `node ACP keeps the owner it was first set up with; the owner given at startup is ignored`: the first owner still adds a node ACP relationship, and the newly named one adding one fails with `not authorized to perform operation. Permission: add-nac-relation`.
 
+# `defra.node_options.key_fallback`: One fallback selection uses one set of eligible peers
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::routing::tests::one_key_selection_reads_each_available_peer_once"]
+- **Scope:** "Native test in crates/foundation/workers/src/pool/routing.rs: Testo cannot change worker health between the observations made by one routing decision."
+
+While the keyed owner is stuck, a routing decision selects a same-node peer from the workers it observed healthy. It does not return the stuck owner because an ordinal vanished between counting and selection. An unchanged candidate list gives the same key the same fallback; no eligible peer leaves it on the owner.
 # `defra.node_options.genesis_readers`: A C host names, per collection, the genesis field that grants a reader
 
 - **Parents:** ["defra.node_options"]
