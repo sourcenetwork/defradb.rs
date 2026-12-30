@@ -298,6 +298,69 @@ fn a_related_list_without_order_is_in_docid_order() {
     .unwrap();
 }
 
+/// A list of the view's own source type, and one of a type defined in a cycle
+/// with it, are in docID order too, whatever order the children were written
+/// in, and a `limit` keeps the first of them.
+#[test]
+#[mantra_macros::req_test("defra.view.order.nested")]
+fn a_list_of_a_self_reference_is_in_docid_order() {
+    const CATEGORY: &str = "type Category { name: String parent: Category children: [Category] }";
+    const SHELF: &str = r#"type Shelf {
+            name: String
+            books: [Book]
+            first: Book @primary @relation(name: "first_book")
+        }
+        type Book {
+            name: String
+            shelf: Shelf
+            firstOf: Shelf @relation(name: "first_book")
+        }"#;
+    workers::block_on(async {
+        for (sdl, root, list, child, link) in [
+            (CATEGORY, "Category", "children", "Category", "_parentID"),
+            (SHELF, "Shelf", "books", "Book", "_shelfID"),
+        ] {
+            for storage in STORAGES {
+                let node = Node::with_sdl(sdl).await;
+                let parent = node.create(root, r#"{name: "root"}"#).await;
+                let mut children = Vec::new();
+                for name in ["p", "q", "r", "s", "t"] {
+                    let id = node
+                        .create(child, &format!(r#"{{name: "{name}", {link}: "{parent}"}}"#))
+                        .await;
+                    children.push((id, name));
+                }
+                let written = children.clone();
+                children.sort();
+                assert_ne!(children, written, "{root}: written in docID order");
+                for (view, clause, count) in [("AllView", "", 5), ("FirstView", "(limit: 2)", 2)] {
+                    node.view(
+                        &format!(
+                            r#"{root}(filter: {{name: {{_eq: "root"}}}}) {{ name {list}{clause} {{ name }} }}"#
+                        ),
+                        &format!(
+                            "type {view} @storage(mode: {storage}) \
+                             {{ name: String {list}: [{view}Child] }} \
+                             interface {view}Child {{ name: String }}"
+                        ),
+                    )
+                    .await;
+                    let expected: Vec<Value> = children[..count]
+                        .iter()
+                        .map(|(_, name)| json!({ "name": name }))
+                        .collect();
+                    assert_eq!(
+                        node.rows(view, &format!("name {list} {{ name }}")).await,
+                        json!([{ "name": "root", list: expected }]),
+                        "{view} {root} {storage}"
+                    );
+                }
+            }
+        }
+    })
+    .unwrap();
+}
+
 /// An aggregate's own `limit` takes the documents docID order puts first.
 #[test]
 #[mantra_macros::req_test("defra.view.order.nested")]

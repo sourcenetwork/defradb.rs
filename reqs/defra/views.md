@@ -159,7 +159,7 @@ In a view's query, an `order` clause sorts documents with equal sort values by a
 
 - **Parents:** ["defra.view.order"]
 
-A related list in a view's query with no `order` clause, such as `Author { name books { title } }`, lists its children in ascending docID order in every view item, however and whenever the children were written. With a `limit` or `offset` and no `order`, as in `books(limit: 2)`, it keeps the children that docID order puts first. An aggregate over related documents, such as `SUM(books: {field: price})`, adds them up in ascending docID order, so a float sum is the same on every node; one with a `limit` or `offset` of its own, such as `SUM(books: {field: price, limit: 2})`, takes the documents its `order`, then docID, puts first.
+A related list in a view's query with no `order` clause, such as `Author { name books { title } }`, lists its children in ascending docID order in every view item, however and whenever the children were written. With a `limit` or `offset` and no `order`, as in `books(limit: 2)`, it keeps the children that docID order puts first. An aggregate over related documents, such as `SUM(books: {field: price})`, adds them up in ascending docID order, so a float sum is the same on every node; one with a `limit` or `offset` of its own, such as `SUM(books: {field: price, limit: 2})`, takes the documents its `order`, then docID, puts first. The same holds for a list of documents of the same type, such as `children` in `type Category { name: String parent: Category children: [Category] }`, and of a type defined together with it, each naming the other.
 
 # `defra.view.order.lens_input`: A lens is fed the query's outputs in the query's order
 
