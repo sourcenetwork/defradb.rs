@@ -348,6 +348,9 @@ fn build_cursor_seek_key(
 }
 
 #[cfg(test)]
+mod round_trip;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use schema::{IndexDescription, IndexedFieldDescription};
