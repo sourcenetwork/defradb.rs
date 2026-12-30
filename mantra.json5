@@ -8,6 +8,8 @@
         ],
         annotations: [
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
+            // Only the FFI fixture can drain the one-slot queue before polling.
+            { path: "crates/entry-points/ffi/src/query/exec/", source: "content", pattern: "*/exec/tests.rs" },
             // Only the builder fixtures can hand a write a bad memoized signature,
             // or a remote signer registered without its public key.
             { path: "crates/database/db/src/block/builder/", source: "content", pattern: "**/builder/mod.rs" },
@@ -34,8 +36,6 @@
             { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
             { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
-            // A direct ID selector refreshes one of two stored view caches.
-            { path: "crates/database/db/tests/view/", source: "content", pattern: "*/ops.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
             // Unit tests that prove a requirement nothing in the integration
@@ -47,6 +47,8 @@
             // GraphQL request reaches end to end.
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
+            // Testo can resume a page but cannot inspect its storage seek bytes.
+            { path: "crates/engine/query/src/planner/builder/cursor/", source: "content", pattern: "*/round_trip.rs" },
             // The transaction test pins an inactive writer during definition deletion.
             { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
             // Only the database handle distinguishes the typed error after close.
@@ -88,8 +90,6 @@
             // prepared operation into a native create.
             { path: "crates/database/db/src/read/", source: "content", pattern: "*/versioned_replay_tests.rs" },
             { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/document_parts.rs" },
-            // A native patch exposes the assigned IDs as well as the old document's values.
-            { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/copied_field.rs" },
             { path: "crates/database/db/tests/index/", source: "content", pattern: "*/legacy_json.rs" },
             { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },

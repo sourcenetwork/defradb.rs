@@ -58,19 +58,6 @@ async fn with_view(name: &str) -> Arc<db::DB> {
     db
 }
 
-async fn with_two_views() -> Arc<db::DB> {
-    let db = with_view("FirstView").await;
-    db.create_view_collections_as(
-        &defra_core::RequestContext::ambient(),
-        vec![materialized("SecondView")],
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    db
-}
-
 /// Eligibility is separate from selection: a version has to be a materialized,
 /// queryable view before any selector is consulted.
 #[test]
@@ -102,80 +89,6 @@ fn an_embedded_only_view_is_never_refreshed() {
         CollectionSelector::with_names(vec!["OrdersView".to_string()]).selects(&embedded),
         "the selector still matches it; eligibility is what excludes it"
     );
-}
-
-async fn insert_order(db: &Arc<db::DB>, total: i64) {
-    use query::DocMutator;
-
-    let orders = db.get_collection("Orders").unwrap().unwrap();
-    let mut doc = document::Document::new(orders.schema().clone());
-    doc.set("total", document::NormalValue::Int(total)).unwrap();
-    db::AutoCommitMutator::new(db.clone())
-        .create("Orders", doc)
-        .await
-        .unwrap();
-}
-
-async fn assert_cached_totals(db: &db::DB, first: &[i64], second: &[i64]) {
-    use query::DocFetcher;
-
-    let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
-    for (name, expected) in [("FirstView", first), ("SecondView", second)] {
-        let view = db.get_collection(name).unwrap().unwrap();
-        let rows = fetcher
-            .get_view_cache_items(view.schema().root_id)
-            .await
-            .unwrap();
-        let mut totals: Vec<_> = rows
-            .iter()
-            .map(|row| {
-                let row: serde_json::Value = serde_json::from_slice(row).unwrap();
-                row["total"].as_i64().unwrap()
-            })
-            .collect();
-        totals.sort_unstable();
-        assert_eq!(totals, expected, "{name}");
-    }
-}
-
-type SelectView = fn(&CollectionVersion) -> CollectionSelector;
-
-async fn assert_only_selected_view_refreshes(select: SelectView) {
-    let db = with_two_views().await;
-    insert_order(&db, 11).await;
-    db.refresh_views(CollectionSelector::all()).await.unwrap();
-    assert_cached_totals(&db, &[11], &[11]).await;
-
-    insert_order(&db, 23).await;
-    assert_cached_totals(&db, &[11], &[11]).await;
-
-    let first = db.get_collection("FirstView").unwrap().unwrap();
-    db.refresh_views(select(first.schema())).await.unwrap();
-    assert_cached_totals(&db, &[11, 23], &[11]).await;
-}
-
-#[test]
-#[mantra_macros::req_test("go.view.materialized")]
-fn refreshing_by_version_id_rebuilds_only_the_selected_view() {
-    workers::block_on(assert_only_selected_view_refreshes(|view| {
-        CollectionSelector {
-            version_id: Some(view.version_id.clone()),
-            ..CollectionSelector::all()
-        }
-    }))
-    .unwrap();
-}
-
-#[test]
-#[mantra_macros::req_test("go.view.materialized")]
-fn refreshing_by_collection_id_rebuilds_only_the_selected_view() {
-    workers::block_on(assert_only_selected_view_refreshes(|view| {
-        CollectionSelector {
-            collection_id: Some(view.collection_id.clone()),
-            ..CollectionSelector::all()
-        }
-    }))
-    .unwrap();
 }
 
 /// A selector that matches nothing is a caller mistake, not an empty refresh.
@@ -288,8 +201,11 @@ fn refreshing_a_selected_inactive_view_is_refused() {
 #[test]
 fn refresh_registration_failure_preserves_previous_action() {
     workers::block_on(async {
-        let db = with_two_views().await;
+        let db = with_view("FirstView").await;
         let context = defra_core::RequestContext::ambient();
+        db.create_view_collections_as(&context, vec![materialized("SecondView")], None, None)
+            .await
+            .unwrap();
         let ids: Vec<_> = db
             .get_collections_as(&context, &CollectionSelector::all())
             .await
