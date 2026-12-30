@@ -16,6 +16,8 @@ mod filter_origin_injection;
 mod go_request_contracts;
 #[path = "integration/go_route_paths.rs"]
 mod go_route_paths;
+#[path = "integration/graphql_get_variables.rs"]
+mod graphql_get_variables;
 #[path = "integration/graphql_sse_recovery.rs"]
 mod graphql_sse_recovery;
 #[path = "integration/identity_extractor_tests.rs"]

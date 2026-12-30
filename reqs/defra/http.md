@@ -21,6 +21,14 @@ Only a Rust node answers this document; a Go node answers with Go's own, so the 
 
 Go runs a mutation sent as a GET, so the refusals diverge under go-http (`.github/testo/divergences.txt`); the query scenario runs under every client.
 
+# `defra.http.get_variables`: An empty variables parameter supplies no bindings
+
+- **Parents:** ["defra.http"]
+- **Scenarios:** ["graphql_get_variables::empty_variables_mean_no_bindings", "graphql_get_variables::malformed_nonempty_variables_do_not_execute"]
+- **Scope:** "Native tests in crates/surfaces/http/tests/integration/graphql_get_variables.rs: Testo cannot send a raw variables parameter with GraphqlGet or inspect the executor’s bindings."
+
+For `GET /graphql`, omitting `variables` and sending `variables=` run the same read with no variable bindings. A nonempty parameter must still contain JSON. An object supplies its bindings; malformed input, including a space alone, returns a GraphQL error without executing the read.
+
 # `defra.http.hybrid_key_exchange`: HTTPS prefers hybrid TLS key exchange
 
 - **Parents:** ["defra.http"]

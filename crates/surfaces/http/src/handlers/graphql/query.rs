@@ -224,6 +224,7 @@ pub struct GraphqlQueryParams {
     pub query: String,
     #[serde(rename = "operationName")]
     pub operation_name: Option<String>,
+    #[serde(default, deserialize_with = "empty_string_as_none")]
     pub variables: Option<String>,
 }
 
