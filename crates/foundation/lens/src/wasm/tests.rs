@@ -150,6 +150,53 @@ fn a_document_call_and_a_json_batch_run_the_lens() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.lens.output_order")]
+fn completed_outputs_precede_the_terminal_stage_error() {
+    // Echo documents until the input closes, then return a guest error. The
+    // inverse fails immediately, with no preceding document to deliver.
+    let wasm = wat::parse_str(
+        r#"(module
+        (import "lens" "next" (func $next (result i32)))
+        (memory (export "memory") 1)
+        (data (i32.const 1) "\ff\08\00\00\00rejected")
+        (func (export "alloc") (param i32) (result i32) i32.const 1024)
+        (func (export "transform") (result i32) (local $ptr i32)
+            call $next local.tee $ptr i32.load8_u i32.const 127 i32.eq
+            if (result i32) i32.const 1 else local.get $ptr end)
+        (func (export "inverse") (result i32) i32.const 1))"#,
+    )
+    .unwrap();
+    let store = WasmTransformStore::new().unwrap();
+    let config = LensConfig::new("v1", "v2", LensModule::from_bytes(wasm));
+    let id = block_on(store.add(config)).unwrap();
+    let rejected = |err: Error| {
+        assert!(
+            matches!(err, Error::WasmExecution(ref message) if message == "WASM error: rejected"),
+            "{err}"
+        )
+    };
+
+    for deferred in [false, true] {
+        let (input, docs) = futures::channel::mpsc::unbounded();
+        input.unbounded_send(doc(7)).unwrap();
+        if !deferred {
+            input.close_channel();
+        }
+        let mut output = store.transform(&id, Box::pin(docs)).unwrap();
+        assert_eq!(block_on(output.next()).unwrap().unwrap(), doc(7));
+        drop(input);
+        rejected(block_on(output.next()).unwrap().unwrap_err());
+        assert!(block_on(output.next()).is_none());
+    }
+    assert_eq!(
+        block_on(store.transform_doc(&id, doc(7), false)).unwrap(),
+        doc(7)
+    );
+    rejected(block_on(store.transform_doc(&id, doc(7), true)).unwrap_err());
+    rejected(block_on(store.transform_json(&id, vec![json!({"n": 7})])).unwrap_err());
+}
+
+#[test]
 fn a_streamed_output_must_be_objects() {
     let store = WasmTransformStore::new().unwrap();
     let id = block_on(store.add(identity_config())).unwrap();

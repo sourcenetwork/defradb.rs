@@ -2,6 +2,15 @@
 
 - **Parents:** ["defra"]
 
+# `defra.lens.output_order`: Completed lens outputs precede a stage error
+
+- **Parents:** ["defra.lens"]
+- **Scenarios:** ["wasm::tests::completed_outputs_precede_the_terminal_stage_error"]
+- **Scope:** "The native case in `crates/foundation/lens/src/wasm/tests.rs` controls exactly when the guest input closes. Testo cannot vary the poll that observes the error."
+
+An output stream returns completed documents in order before reporting a later stage error once and ending. A single-document call returns its first completed document, or the error if none was produced. A batch must still report the error rather than return partial success.
+
+
 # `defra.lens.nan_canonical`: Lens float results have one NaN representation
 
 - **Parents:** ["defra.lens"]
