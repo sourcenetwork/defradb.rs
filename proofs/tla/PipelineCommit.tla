@@ -3,9 +3,14 @@
 \* The writer must never lose sight of its own rows or expose any of them to another client at Flush.
 \* Sync must never publish a failed group, lose a successful group or take ownership away from an explicit transaction.
 \* A disconnect before Sync must never commit a staged write.
-\* Rust: crates/database/pg-compat/src/handler/execute.rs execute_statement
-\* Rust: crates/database/pg-compat/src/handler/protocol.rs on_sync
-\* Rust: crates/database/pg-compat/src/wire/process.rs run, dispatch
+\* Rust: crates/database/pg-compat/src/handler/execute.rs
+\* `execute_statement`, `execute_sql`, `commit_pipeline`
+\* Rust: crates/database/pg-compat/src/handler/mod.rs
+\* `take_transaction`, `abandon_open_txn`
+\* Rust: crates/database/pg-compat/src/handler/protocol.rs
+\* `on_sync`
+\* Rust: crates/database/pg-compat/src/wire/process.rs
+\* `run`, `dispatch`
 EXTENDS Naturals                                         \* Count newly written notes.
 CONSTANT Mode                                            \* Break one rule per RED.
 VARIABLES phase, owner, finish, n, pending, other, writer  \* Stage and observe the two connections.

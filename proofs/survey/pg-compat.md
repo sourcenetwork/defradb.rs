@@ -16,8 +16,11 @@ joins/aggregates/set-ops/distinct/subquery lowering, and synthetic catalog queri
   crate. The only pg-compat-specific rule is `token_did == username`.
 - **Upsert decision** (`handler/execute.rs`): check-query → exists ? Update : Insert.
   Read-then-write, not atomic at this layer; atomicity (if any) lives in the executor/txn.
-- **Txn control**: BEGIN/COMMIT/ROLLBACK store/clear a `txn_id` in connection metadata;
-  semantics owned by `query`/`db` (TransactionHandle), not here.
+- **Txn control**: Each connection's handler owns its optional `TransactionHandle`.
+  Extended writes can open an implicit group while the wire status is idle.
+  Sync or a Simple Query ends that group; BEGIN gives the caller control.
+  The handler takes the handle before committing and abandons it on disconnect.
+  `query`/`db` own transaction execution.
 
 ## Candidates
 | name | kind | property | already-modeled | priority |

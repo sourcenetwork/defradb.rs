@@ -15,6 +15,7 @@ enum Case {
     Commit,
     Rollback,
     Error,
+    SimpleError,
     Disconnect,
     Read,
 }
@@ -79,18 +80,24 @@ impl Session for Pipeline {
         }
         insert(&mut writer, "first").await?;
         match case {
-            Case::Portal | Case::Error => {
+            Case::Portal | Case::Error | Case::SimpleError => {
                 let code = if matches!(case, Case::Portal) {
                     send_requests(&mut writer, &[(b'E', b"missing\0\0\0\0\0")]).await?;
                     b"C26000"
                 } else {
-                    execute(&mut writer, "SELECT (").await?;
+                    if matches!(case, Case::SimpleError) {
+                        send_query(&mut writer, "SELECT (").await?;
+                    } else {
+                        execute(&mut writer, "SELECT (").await?;
+                    }
                     b"C42601"
                 };
                 let mut error = Vec::new();
                 assert_eq!(read_message(&mut writer, &mut error).await?, b'E');
                 assert!(error.split(|&b| b == 0).any(|field| field == code));
-                send_requests(&mut writer, &[(b'S', &[])]).await?;
+                if !matches!(case, Case::SimpleError) {
+                    send_requests(&mut writer, &[(b'S', &[])]).await?;
+                }
                 expect(&mut writer, b'Z', b"I").await?;
                 let mut fresh = connect(&edge, address).await?;
                 assert!(notes(&mut fresh).await?.is_empty());
@@ -173,6 +180,12 @@ fn explicit_transaction_survives_sync_until_rollback() {
 #[mantra_macros::req_test("defra.pg_compat.transaction.pipeline")]
 fn a_failed_statement_discards_an_earlier_write_at_sync() {
     run(Case::Error);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.transaction.pipeline")]
+fn a_failed_simple_query_discards_the_group_without_sync() {
+    run(Case::SimpleError);
 }
 
 #[test]
