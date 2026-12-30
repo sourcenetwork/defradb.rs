@@ -159,7 +159,7 @@ A related list in a view's query with no `order` clause, such as `Author { name 
 
 - **Parents:** ["defra.view.order"]
 
-A lens reads its view query's outputs in the query's own order: the top-level `order` clause's keys, then ascending docID, or ascending docID alone when there is no top-level `order`. A view over `User(order: {name: ASC}) { name }` whose lens keeps only the first document it reads returns the user whose name sorts first, on every node, whatever the users' docIDs; without the `order` it returns the user with the smallest docID. The same holds under every `ViewStorage` setting.
+A lens reads its view query's outputs in the query's own order: the top-level `order` clause's keys, then ascending docID, or ascending docID alone when there is no top-level `order`. A view over `User(order: {name: ASC}) { name }` whose lens keeps only the first document it reads returns the user whose name sorts first, on every node, whatever the users' docIDs; without the `order` it returns the user with the smallest docID. The same holds under every `ViewStorage` setting, with one exception: the build of a stored view whose scope is Single, its lens included (`defra.view.grouping.combined`), may feed its lens the source documents in any order. No output of such a view depends on more than one source document, so each document's outputs, every view block and the view-level tree are the same whatever order the documents were read in, and a query returns the groups in grouping ID order, not the order they were built in.
 
 # `defra.view.order.read_order`: Read order within and across groups
 

@@ -12,9 +12,10 @@ use document::Document;
 use query::mutator::DocMutator;
 use schema::CollectionVersion;
 use storage::corekv::IterOptions;
-use storage::keys::view::ViewGroupHeadKey;
+use storage::keys::view::{ViewGroupHeadKey, ViewPositionKey};
 use storage::merge::head_set::Set;
 use storage::RegolithStore;
+use views::tree::PersistedRoot;
 
 const USERS: &str = "type Users { name: String age: Int }";
 
@@ -71,6 +72,44 @@ async fn group_heads(db: &DB, view: &CollectionVersion) -> Vec<Vec<(Cid, u64)>> 
     }
     iter.close().await.unwrap();
     groups
+}
+
+/// The view item every position of the serving generation names, with its
+/// grouping ID and output index, in key order.
+async fn item_cids(db: &DB, view: &CollectionVersion) -> Vec<([u8; 32], u32, Cid)> {
+    let txn = db.new_txn(true).await.unwrap();
+    let generation = views::generation::serving_generation(&txn.headstore().unwrap(), view.root_id)
+        .await
+        .unwrap()
+        .expect("the view serves a generation");
+    let prefix = ViewPositionKey::generation_prefix(view.root_id, generation);
+    let mut iter = txn
+        .datastore()
+        .unwrap()
+        .iterator(IterOptions::new().with_prefix(prefix))
+        .await
+        .unwrap();
+    let mut items = Vec::new();
+    while let Some(pair) = iter.next().await.unwrap() {
+        let key = ViewPositionKey::parse(&pair.key).unwrap();
+        let item = Cid::try_from(&pair.value[..]).unwrap();
+        items.push((key.grouping_id.0, key.output_index, item));
+    }
+    iter.close().await.unwrap();
+    items
+}
+
+/// The view-level tree root the serving generation keeps.
+async fn tree_root(db: &DB, view: &CollectionVersion) -> PersistedRoot {
+    let txn = db.new_txn(true).await.unwrap();
+    let headstore = txn.headstore().unwrap();
+    let generation = views::generation::serving_generation(&headstore, view.root_id)
+        .await
+        .unwrap()
+        .expect("the view serves a generation");
+    views::tree::persisted_root(&headstore, view.root_id, generation)
+        .await
+        .unwrap()
 }
 
 async fn header(db: &DB, cid: &Cid) -> GroupHeader {
@@ -134,16 +173,27 @@ fn a_view_item_holds_its_output_and_names_its_header() {
     .unwrap();
 }
 
+/// The build reads each node's users in the order they were written there, and
+/// still writes the same headers, view items and view-level tree.
 #[test]
+#[mantra_macros::req_test("defra.view.order.lens_input")]
 fn two_nodes_with_the_same_sources_write_the_same_view_blocks() {
     workers::block_on(async {
-        let (first, view, _) = node(&["Ann", "Bob"]).await;
-        let (second, other, _) = node(&["Ann", "Bob"]).await;
+        let names = ["Ann", "Bob", "Cid", "Dee", "Eve", "Fay"];
+        let mut reversed = names;
+        reversed.reverse();
+        let (first, view, _) = node(&names).await;
+        let (second, other, _) = node(&reversed).await;
         assert_eq!(view.version_id, other.version_id);
-        assert_eq!(
-            group_heads(&first, &view).await,
-            group_heads(&second, &other).await
-        );
+        let headers = group_heads(&first, &view).await;
+        assert_eq!(headers.len(), names.len());
+        assert_eq!(headers, group_heads(&second, &other).await);
+        let items = item_cids(&first, &view).await;
+        assert_eq!(items.len(), names.len());
+        assert_eq!(items, item_cids(&second, &other).await);
+        let root = tree_root(&first, &view).await;
+        assert!(matches!(root, PersistedRoot::Kept(Some(_))));
+        assert_eq!(root, tree_root(&second, &other).await);
     })
     .unwrap();
 }

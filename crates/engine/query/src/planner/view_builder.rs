@@ -63,7 +63,8 @@ impl Planner {
         // e.g. circular view references where an embedded type omits a relation.
         self.validate_nested_select_fields(select, collection)?;
 
-        let source_select = self.view_source_select(&query_source.query)?;
+        let source_select =
+            self.view_source_select(&select.collection_name, &query_source.query)?;
         let source_fields_json = crate::select_decode::fields_of(&query_source.query);
 
         // Build the source plan
@@ -129,7 +130,7 @@ impl Planner {
                         lens_store.clone(),
                         transform_id,
                     );
-                    if self.view_sources {
+                    if self.view_sources.is_some() {
                         lens_node = lens_node.with_sources();
                     }
                     let lens_node = Box::new(lens_node);
