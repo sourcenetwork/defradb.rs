@@ -129,9 +129,10 @@ Updating `[Boolean!]`, `[Float!]`, `[Int!]` or `[String!]` with a same-size, sho
 # `go.mutation.update.nillable_arrays`: Updating arrays with null elements
 
 - **Parents:** ["go.mutation.update"]
-- **Scenarios:** ["mutation.update.field_kinds.with-array-of-nillable-booleans", "mutation.update.field_kinds.with-array-of-nillable-floats", "mutation.update.field_kinds.with-array-of-nillable-ints", "mutation.update.field_kinds.with-array-of-strings-ints"]
+- **Scenarios:** ["mutation.update.field_kinds.with-array-of-nillable-booleans", "mutation.update.field_kinds.with-array-of-nillable-floats", "mutation.update.field_kinds.with-array-of-nillable-ints", "mutation.update.field_kinds.with-array-of-strings-ints", "mutation::update::field_kinds::array_nillable_clear::clear_boolean_list", "mutation::update::field_kinds::array_nillable_clear::clear_float_list", "mutation::update::field_kinds::array_nillable_clear::clear_int_list", "mutation::update::field_kinds::array_nillable_clear::clear_string_list"]
 
 Updating a `[Boolean]`, `[Float]`, `[Int]` or `[String]` field from e.g. `[1, null, 3]` to `[null, 2, 3, null, 8]` returns the new list with nulls in their positions.
+Setting the whole field to `null` clears the list. A query by document ID returns `null`, `[]` or `[null]` according to which value was last written.
 
 # `go.mutation.upsert.apply`: Upsert adds on no match and updates on one match
 
