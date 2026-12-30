@@ -88,6 +88,18 @@ impl DefraQueryHandler {
         let Some(parsed) = bridge::parse_statement(sql).map_err(super::translation_error)? else {
             return Ok(Response::EmptyQuery);
         };
+        // Translation keeps only the ordinary index metadata. Check the modifier
+        // while the parsed statement and the session transaction are both available.
+        if matches!(&parsed, sqlparser::ast::Statement::CreateIndex(index) if index.concurrently) {
+            return Err(if client.metadata().contains_key(TXN_ID_KEY) {
+                pg_error(
+                    "25001",
+                    "CREATE INDEX CONCURRENTLY cannot run inside a transaction block".into(),
+                )
+            } else {
+                pg_error("0A000", "CREATE INDEX CONCURRENTLY is not supported".into())
+            });
+        }
         let statement = match self.translate_sql(parsed).await {
             Ok(stmt) => stmt,
             Err(e) => {

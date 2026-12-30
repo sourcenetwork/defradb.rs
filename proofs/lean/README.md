@@ -227,6 +227,11 @@ Convergence:
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
+Concurrent index refusal (`ConcurrentIndex`): An unsupported build cannot reserve a catalog name.
+See `crates/database/pg-compat/src/handler/execute.rs`.
+
+- `refused`, `distinct`, `reusable`: *(no axioms)*
+
 Generic `CrdtField` core:
 
 - `CrdtField.swap`: *(no axioms)*
