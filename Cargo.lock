@@ -6423,6 +6423,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "mantra-macros",
  "nuclei",
  "rcgen",
  "regolith",

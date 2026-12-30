@@ -211,6 +211,11 @@ Retry ladder (`RetrySchedule.Ladder`):
 - `RetrySchedule.cap_follows_ladder`, `cap_repeats_last`: `[propext, Quot.sound]`
 - `RetrySchedule.default_accepted`: `[propext, Quot.sound]`
 
+Declared HTTP response length (`HttpDeclaredLength`): The declaration stays fixed before and after any sequence of body reads, including HEAD and EOF.
+See `crates/building-blocks/net/src/http/response.rs`.
+
+- `drain`, `head`, `unknown`: *(no axioms)*
+
 Retry clock after a delivery (`RetrySchedule.Delivery`):
 
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`

@@ -227,6 +227,54 @@ fn a_body_streams_in_pieces() {
         .unwrap();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.net.declared_length")]
+fn declared_length_is_stable_across_reads_and_head() {
+    edge::testing::edge()
+        .block_on(async {
+            let edge = edge::testing::edge();
+            let listener = nuclei::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.get_ref().local_addr().unwrap();
+            let service =
+                tower::service_fn(|request: http::Request<hyper::body::Incoming>| async move {
+                    let response = http::Response::builder();
+                    let abc = Bytes::from_static(b"abc");
+                    match request.uri().path() {
+                        "/fixed" => response.header("content-length", "3").body(Full::new(abc)),
+                        "/zero" => response
+                            .header("content-length", "0")
+                            .body(Full::new(Bytes::new())),
+                        "/chunked" => response
+                            .header("transfer-encoding", "chunked")
+                            .body(Full::new(abc)),
+                        _ => unreachable!(),
+                    }
+                });
+            let _server = edge.spawn(net::server::serve(listener, None, service, edge.clone()));
+
+            let client = plain();
+            for (request, length, body) in [
+                (client.get(url(address, "/fixed")), Some(3), "abc"),
+                (client.head(url(address, "/fixed")), Some(3), ""),
+                (client.get(url(address, "/zero")), Some(0), ""),
+                (client.get(url(address, "/chunked")), None, "abc"),
+            ] {
+                let mut response = request.send().await.unwrap();
+                assert_eq!(response.content_length(), length);
+                let mut remaining = body.as_bytes();
+                while let Some(chunk) = response.chunk().await.unwrap() {
+                    remaining = remaining
+                        .strip_prefix(&chunk[..])
+                        .expect("expected body bytes");
+                    assert_eq!(response.content_length(), length);
+                }
+                assert!(remaining.is_empty());
+                assert_eq!(response.content_length(), length);
+            }
+        })
+        .unwrap();
+}
+
 /// A streamed body arrives whole, whether its length is declared or it is
 /// sent chunked; it cannot be copied to send again, and a redirect that
 /// would resend it is handed back rather than followed.

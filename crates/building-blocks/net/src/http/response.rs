@@ -66,14 +66,13 @@ impl Response {
         &self.url
     }
 
-    /// The body's length, when the server said it.
+    /// The server's declared length, even for HEAD or after reading the body.
+    /// This is not the number of bytes remaining in the stream.
     pub fn content_length(&self) -> Option<u64> {
-        self.body.size_hint().exact().or_else(|| {
-            self.headers
-                .get(CONTENT_LENGTH)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse().ok())
-        })
+        self.headers
+            .get(CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok())
     }
 
     /// This response, or [`Error::Status`] when its status is a client or

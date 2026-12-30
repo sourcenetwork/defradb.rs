@@ -118,6 +118,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+mantra-macros = "0.9"
 edge = { path = "../../foundation/edge", features = ["testing"] }
 rcgen = "0.14"
 futures = { workspace = true }

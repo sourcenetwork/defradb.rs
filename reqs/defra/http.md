@@ -46,6 +46,15 @@ A place is freed when the request is answered, not when its handler ends. Every 
 
 testo cannot reach this: it has no action that holds a request inside the server's handler while another one is sent, which the check needs. The Rust test above drives the router `Server::router` builds for the node and holds its GraphQL handlers open, so nothing is covered only by a unit test.
 
+# `defra.net.declared_length`: Declared response length stays constant while reading
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["declared_length_is_stable_across_reads_and_head"]
+- **Scope:** "Native tests in crates/building-blocks/net/tests/client.rs: Testo cannot inspect a response before and after each HTTP body frame or choose chunked framing."
+
+The HTTP client’s `content_length()` reports the server’s declared `Content-Length`, including zero, before, during and after reading. `HEAD` reports the same declared length even without a body. A chunked response without that header has no declared length, including at end of stream.
+
+
 # `defra.http.http2`: TLS clients negotiate HTTP/2 when the build serves it
 
 - **Parents:** ["defra.http"]
