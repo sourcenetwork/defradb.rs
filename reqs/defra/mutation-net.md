@@ -105,6 +105,13 @@ Creating or updating a document whose relation ID (`_publishedID`, `published`, 
 
 The collection's update-with-filter accepts a filter as GraphQL text, a map, or an optional filter, plus a JSON updater (`{"name": "Eric"}`), and updates matching documents; no filter updates every document. An int filter `_eq: 9007199254740993` updates only that document, not its neighbour 9007199254740992.
 
+# `defra.mutation.update.required_timestamp`: A refused null update keeps the stored timestamp
+
+- **Parents:** ["go.mutation.update"]
+- **Scenarios:** ["mutation::update::field_kinds::date_time_required::rejected_null_update_preserves_required_timestamp_and_prior_edit"]
+
+An update can omit a `DateTime!` field and change another field. Setting the required timestamp to null fails with `null value provided for non-nillable field. Name: <field>`. The rejected update changes no fields, even when it also supplies a valid name. The document keeps its ID, timestamp and prior edit.
+
 # `go.mutation.update.set_null`: Setting a scalar to null
 
 - **Parents:** ["go.mutation.update"]
@@ -129,9 +136,10 @@ Updating `[Boolean!]`, `[Float!]`, `[Int!]` or `[String!]` with a same-size, sho
 # `go.mutation.update.nillable_arrays`: Updating arrays with null elements
 
 - **Parents:** ["go.mutation.update"]
-- **Scenarios:** ["mutation.update.field_kinds.with-array-of-nillable-booleans", "mutation.update.field_kinds.with-array-of-nillable-floats", "mutation.update.field_kinds.with-array-of-nillable-ints", "mutation.update.field_kinds.with-array-of-strings-ints"]
+- **Scenarios:** ["mutation.update.field_kinds.with-array-of-nillable-booleans", "mutation.update.field_kinds.with-array-of-nillable-floats", "mutation.update.field_kinds.with-array-of-nillable-ints", "mutation.update.field_kinds.with-array-of-strings-ints", "mutation::update::field_kinds::array_nillable_clear::clear_boolean_list", "mutation::update::field_kinds::array_nillable_clear::clear_float_list", "mutation::update::field_kinds::array_nillable_clear::clear_int_list", "mutation::update::field_kinds::array_nillable_clear::clear_string_list"]
 
 Updating a `[Boolean]`, `[Float]`, `[Int]` or `[String]` field from e.g. `[1, null, 3]` to `[null, 2, 3, null, 8]` returns the new list with nulls in their positions.
+Setting the whole field to `null` clears the list. A query by document ID returns `null`, `[]` or `[null]` according to which value was last written.
 
 # `go.mutation.upsert.apply`: Upsert adds on no match and updates on one match
 
