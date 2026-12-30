@@ -3,30 +3,31 @@ use super::{Axis::*, Property, Tier::*};
 /// The crates this family's models cover.
 pub(super) const CRATES: &str = "storage, crypto, db";
 
-// AES itself is not modeled: the keystream is any function of a counter and a
-// place in its block. That the crate's keystream is the one AES-GCM uses is
-// pinned by the tests that seal with one call and open ranges with the other.
+// AES itself is not modeled: a cipher is any pair of functions that adds 28 bytes
+// to a block and undoes itself. That the crate's cipher seals the block's number
+// in is pinned by the test that moves a stored block.
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
-        // A range opens stored bytes by a shift and a keystream position, so a
+        // A range works out which blocks to open and which bytes to cut off, so a
         // slip in either answers wrong bytes with no error.
         family: "Sealed blob range",
-        name: "range_is_the_plain_range / whole_range_is_the_value / past_the_end_is_refused / too_short_is_refused — a range of a sealed value answers exactly the value's own bytes at that place, cut off at the value's end, and never a byte of the nonce or the tag; a range that starts past the end is refused, and so are stored bytes too short to hold a nonce and a tag",
+        name: "range_is_the_plain_range / past_the_end_is_refused / too_short_is_refused / an_empty_value_answers_nothing / neg_without_the_number — a range of a sealed value answers exactly the value's own bytes at that place, cut off at the value's end, and never a byte of a nonce or a tag; a range that starts past the end is refused, and so are stored bytes too short for one block; without the number sealed in, a moved block would be read as if it were in place",
         axis: Lean,
-        anchor: "crates/engine/storage/src/stores/sealed_range.rs read_sealed, OVERHEAD; crates/foundation/crypto/src/encryption/aes.rs decrypt_aes_range",
-        model_ref: "SealedBlobRange.range_is_the_plain_range / whole_range_is_the_value / past_the_end_is_refused / an_empty_value_answers_nothing / too_short_is_refused / neg_without_the_shift (lake build)",
+        anchor: "crates/engine/storage/src/stores/sealed_range.rs read_sealed, plain_len",
+        model_ref: "SealedBlobRange.range_is_the_plain_range / past_the_end_is_refused / too_short_is_refused / an_empty_value_answers_nothing / neg_without_the_number (lake build)",
         tiers: &[Contract],
-        bound_by: "crates/engine/storage/src/stores/sealed_range_tests.rs the_whole_value_opens_and_checks_the_tag, ranges_at_the_start_inside_across_and_to_the_last_byte, a_range_past_the_end_is_clamped_to_it, a_range_starting_at_the_end_is_refused; tools/integration-test/tests/testo/blob/encrypted.rs an_encrypted_large_value_reads_back_whole_and_by_range",
+        bound_by: "crates/engine/storage/src/stores/sealed_range_tests.rs ranges_across_blocks_read_back, a_moved_block_does_not_open, a_changed_byte_fails_a_range, a_range_past_the_end_is_clamped_to_it, a_range_starting_at_the_end_is_refused; tools/integration-test/tests/testo/blob/encrypted.rs an_encrypted_large_value_reads_back_whole_and_by_range",
     },
     Property {
-        // Two blocks under one counter would give away how they differ.
+        // The plain length is worked out from the stored one, and an unchanged
+        // block must keep its stored bytes for a later version to reuse them.
         family: "Sealed blob range",
-        name: "sealed_length / never_the_tag_counter / one_counter_one_block — a sealed value is stored 28 bytes longer than it is, its 12-byte nonce and its 16-byte tag, no block of it is hidden under the counter the tag uses, and no two of its blocks share one",
+        name: "full_block_is_64_kib / stored_length / size_from_stored / block_is_where_it_is_looked_for / a_changed_block_leaves_the_others — a sealed value is stored 28 bytes longer for every block, that length alone gives the plain length back, block i starts at i times 64 KiB, and other bytes in one block leave the stored bytes of the others as they were",
         axis: Lean,
-        anchor: "crates/foundation/crypto/src/encryption/aes.rs encrypt_aes, decrypt_aes_range; crates/database/db/src/write/blob_cut.rs seal_and_cut",
-        model_ref: "SealedBlobRange.overhead_is_nonce_and_tag / sealed_length / never_the_tag_counter / one_counter_one_block / neg_from_the_tag_counter (lake build)",
+        anchor: "crates/engine/storage/src/stores/sealed_range.rs seal_blocks, sealed_len, plain_len; crates/database/db/src/write/blob_cut.rs seal_and_cut",
+        model_ref: "SealedBlobRange.full_block_is_64_kib / stored_length / size_from_stored / block_is_where_it_is_looked_for / a_changed_block_leaves_the_others (lake build)",
         tiers: &[Contract],
-        bound_by: "crates/foundation/crypto/src/encryption/aes.rs ranges_of_a_sealed_value_decrypt_to_the_plaintext; tools/integration-test/tests/testo/blob/encrypted.rs a_large_value_in_an_encrypted_field_is_sealed_under_its_own_key",
+        bound_by: "crates/engine/storage/src/stores/sealed_range_tests.rs lengths_around_a_block_border, plain_len_refuses_lengths_no_value_has, the_whole_value_opens_and_checks_the_tag; tools/integration-test/tests/testo/blob/encrypted.rs a_large_value_in_an_encrypted_field_is_sealed_under_its_own_key",
     },
     Property {
         // Two seals of the same bytes differ, and an immutable field is compared

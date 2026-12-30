@@ -5,7 +5,7 @@ use std::sync::Arc;
 use defra_core::{PieceKey, SealRef};
 use pieces::{CutSpec, PieceCutter, PieceList, PieceSizes};
 
-use super::{read_sealed, sealed_ranges};
+use super::{plain_len, read_sealed, seal_blocks, sealed_len, sealed_ranges, PLAIN};
 use crate::backends::RegolithStore;
 use crate::corekv::engine_retry_options;
 use crate::stores::piece_range::RangeError;
@@ -33,18 +33,19 @@ fn key(seed: u8) -> PieceKey {
     PieceKey::new([seed; 32])
 }
 
-/// A sealed value's stored bytes: nonce, ciphertext and tag.
+/// A sealed value's stored bytes: its blocks, each nonce, ciphertext and tag.
 fn sealed_bytes(plain: &[u8], key: &PieceKey) -> Vec<u8> {
-    crypto::encryption::aes::encrypt_aes(plain, key.as_bytes(), &[], true)
-        .expect("seal")
-        .0
+    seal_blocks(plain, key).expect("seal")
 }
 
-/// Stores `plain` sealed with `key`, and the seal naming it.
-async fn stored_sealed(pieces: &PieceStore, plain: &[u8], key: &PieceKey) -> (SealRef, Vec<u32>) {
-    let sealed = sealed_bytes(plain, key);
+/// Stores `sealed` under `key`, and the seal naming it.
+async fn stored_sealed_bytes(
+    pieces: &PieceStore,
+    sealed: &[u8],
+    key: &PieceKey,
+) -> (SealRef, Vec<u32>) {
     let sizes = small_sizes();
-    let cut = PieceCutter::cut(&sealed, sizes);
+    let cut = PieceCutter::cut(sealed, sizes);
     for piece in &cut {
         pieces.put(piece.bytes()).await.unwrap();
     }
@@ -59,6 +60,11 @@ async fn stored_sealed(pieces: &PieceStore, plain: &[u8], key: &PieceKey) -> (Se
         },
         lens,
     )
+}
+
+/// Stores `plain` sealed with `key`, and the seal naming it.
+async fn stored_sealed(pieces: &PieceStore, plain: &[u8], key: &PieceKey) -> (SealRef, Vec<u32>) {
+    stored_sealed_bytes(pieces, &sealed_bytes(plain, key), key).await
 }
 
 fn open_store() -> (Arc<RegolithStore>, PieceStore) {
@@ -109,6 +115,132 @@ fn ranges_at_the_start_inside_across_and_to_the_last_byte() {
         }
     })
     .unwrap();
+}
+
+#[test]
+fn ranges_across_blocks_read_back() {
+    workers::block_on(async {
+        let (_, pieces) = open_store();
+        let plain = value(200_000, 0x8888_9999_aaaa_bbbb);
+        let (seal, _) = stored_sealed(&pieces, &plain, &key(10)).await;
+        let size = plain.len() as u64;
+        let border = PLAIN;
+        let last = size - 1;
+
+        for (offset, len) in [
+            (0, 10),
+            (border - 5, 5),
+            (border, 5),
+            (border - 5, 16),
+            (border - 5, 2 * border + 10),
+            (last, 1),
+        ] {
+            let kept = len.min(size - offset);
+            let bytes = read_sealed(&pieces, seal, offset, len)
+                .await
+                .expect("a range");
+            assert_eq!(
+                bytes,
+                plain[offset as usize..(offset + kept) as usize],
+                "range ({offset}, {len})"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn lengths_around_a_block_border() {
+    workers::block_on(async {
+        let seal_key = key(11);
+        for len in [0, 1, PLAIN - 1, PLAIN, PLAIN + 1, 2 * PLAIN, 2 * PLAIN + 1] {
+            let (_, pieces) = open_store();
+            let plain = value(len as usize, 0xcccc_dddd_eeee_ffff);
+            let sealed = sealed_bytes(&plain, &seal_key);
+
+            assert_eq!(
+                sealed.len() as u64,
+                sealed_len(len),
+                "sealed length of {len}"
+            );
+            assert_eq!(
+                plain_len(sealed.len() as u64),
+                Some(len),
+                "plain length of {len}"
+            );
+
+            let (seal, _) = stored_sealed_bytes(&pieces, &sealed, &seal_key).await;
+            let bytes = read_sealed(&pieces, seal, 0, len)
+                .await
+                .expect("the whole value");
+            assert_eq!(bytes, plain, "value of {len}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_moved_block_does_not_open() {
+    workers::block_on(async {
+        let (_, pieces) = open_store();
+        let seal_key = key(12);
+        let plain = value(140_000, 0x1212_3434_5656_7878);
+        let sealed = sealed_bytes(&plain, &seal_key);
+        let block = sealed_len(PLAIN) as usize;
+        let (first, rest) = sealed.split_at(block);
+        let (second, tail) = rest.split_at(block);
+        let mut moved = Vec::with_capacity(sealed.len());
+        moved.extend_from_slice(second);
+        moved.extend_from_slice(first);
+        moved.extend_from_slice(tail);
+        let (seal, _) = stored_sealed_bytes(&pieces, &moved, &seal_key).await;
+
+        for offset in [0, PLAIN] {
+            let error = read_sealed(&pieces, seal, offset, 10)
+                .await
+                .expect_err("a moved block does not open");
+            let crate::Error::Piece(failure) = error else {
+                panic!("a broken block keeps its piece cause: {error}");
+            };
+            assert!(matches!(failure.cause(), PieceError::SealBroken { .. }));
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_changed_byte_fails_a_range() {
+    workers::block_on(async {
+        let (_, pieces) = open_store();
+        let seal_key = key(13);
+        let plain = value(140_000, 0x1313_2424_3535_4646);
+        let mut sealed = sealed_bytes(&plain, &seal_key);
+        let block = sealed_len(PLAIN) as usize;
+        // A ciphertext byte of the second block.
+        sealed[block + 100] ^= 1;
+        let (seal, _) = stored_sealed_bytes(&pieces, &sealed, &seal_key).await;
+
+        let error = read_sealed(&pieces, seal, PLAIN + 10, 5)
+            .await
+            .expect_err("a changed byte fails its block");
+        let crate::Error::Piece(failure) = error else {
+            panic!("a changed byte keeps its piece cause: {error}");
+        };
+        assert!(matches!(failure.cause(), PieceError::SealBroken { .. }));
+
+        let bytes = read_sealed(&pieces, seal, 0, 10)
+            .await
+            .expect("the first block is untouched");
+        assert_eq!(bytes, plain[..10]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn plain_len_refuses_lengths_no_value_has() {
+    for stored in [0, 27, 65536 + 27, 65536 + 28] {
+        assert_eq!(plain_len(stored), None, "stored length {stored}");
+    }
 }
 
 #[test]
@@ -191,32 +323,15 @@ fn a_wrong_key_refuses_the_whole_read() {
         let right = key(7);
         let wrong = key(8);
         let sealed = sealed_bytes(&plain, &right);
-        let sizes = small_sizes();
-        let cut = PieceCutter::cut(&sealed, sizes);
-        for piece in &cut {
-            pieces.put(piece.bytes()).await.unwrap();
-        }
-        let list = PieceList::from_pieces(CutSpec::fastcdc_v1(sizes), &cut).unwrap();
-        let root = pieces.put_list(&list).await.unwrap();
-        // The wrong key is stored under its own id, so only the tag refuses it.
-        pieces.put_seal(root, &wrong).await.unwrap();
+        let (seal, _) = stored_sealed_bytes(&pieces, &sealed, &wrong).await;
 
-        let error = read_sealed(
-            &pieces,
-            SealRef {
-                root,
-                key: wrong.id(),
-            },
-            0,
-            20_000,
-        )
-        .await
-        .expect_err("a wrong key refuses the read");
-
-        assert!(
-            error.to_string().contains("does not open with its key"),
-            "{error}"
-        );
+        let error = read_sealed(&pieces, seal, 0, 20_000)
+            .await
+            .expect_err("a wrong key refuses the read");
+        let crate::Error::Piece(failure) = error else {
+            panic!("a wrong key keeps its piece cause: {error}");
+        };
+        assert!(matches!(failure.cause(), PieceError::SealBroken { .. }));
     })
     .unwrap();
 }

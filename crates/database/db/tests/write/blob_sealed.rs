@@ -1,5 +1,5 @@
 //! A `Blob` field whose block is encrypted is cut over its sealed bytes: the
-//! pieces and their list hold nonce, ciphertext and tag, the piece key is
+//! pieces and their list hold the value's sealed blocks, the piece key is
 //! stored under the value's root, and the value's identity stays the plain
 //! value's.
 
@@ -155,22 +155,21 @@ async fn assert_opens(db: &Arc<DB>, doc_id: &DocID, plain: &[u8]) -> ListRoot {
         .seal()
         .expect("the audio value is sealed");
     let root = seal.root;
-    let key = db
-        .piece_store()
-        .seal(seal)
-        .await
-        .unwrap()
-        .expect("the sealed value has its key stored");
+    assert!(
+        db.piece_store().seal(seal).await.unwrap().is_some(),
+        "the sealed value has its key stored"
+    );
     let list = db.piece_store().require_list(root).await.unwrap();
     assert_eq!(
         list.total_len(),
-        plain.len() as u64 + 28,
-        "the list holds nonce, ciphertext and tag"
+        storage::stores::sealed_range::sealed_len(plain.len() as u64),
+        "the list holds the sealed blocks"
     );
-    let sealed = joined_pieces(db, root).await;
-    let opened = crypto::encryption::aes::decrypt_aes(None, &sealed, key.as_bytes(), &[])
-        .expect("the key opens the sealed bytes");
-    assert_eq!(opened, plain, "the sealed bytes open to the plain value");
+    let opened =
+        storage::stores::sealed_range::read_sealed(db.piece_store(), seal, 0, plain.len() as u64)
+            .await
+            .expect("the key opens the sealed blocks");
+    assert_eq!(opened, plain, "the sealed blocks open to the plain value");
     root
 }
 
