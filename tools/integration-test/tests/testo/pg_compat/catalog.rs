@@ -453,7 +453,7 @@ async fn bind_text(client: &mut TcpStream, query: &str, text: &str) -> Result<Re
     execute_portal(client).await
 }
 
-async fn bind_portal(
+pub(super) async fn bind_portal(
     client: &mut TcpStream,
     statement: &str,
     value: Option<&str>,

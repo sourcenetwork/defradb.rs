@@ -20,15 +20,20 @@ fn join_requests_must_fit_before_dispatch() {
             "SELECT a.id FROM Accounts a JOIN Entries e ON a.id = e.owner {predicate}"
         ));
         let bound = BoundJoin::bind(&mut query, &super::tests::collections()).unwrap();
-        let filters = &bound.filters[0];
+        let filters = &bound.filters[0].predicates;
         let expected = format!("query {{ Accounts{args} {{ id name }} }}");
         assert_eq!(
-            join_request("Accounts", filters, "id name", Budget(expected.len())).unwrap(),
+            join_request("Accounts", filters, "id name", "", Budget(expected.len())).unwrap(),
             expected
         );
-        let PgWireError::UserError(error) =
-            join_request("Accounts", filters, "id name", Budget(expected.len() - 1)).unwrap_err()
-        else {
+        let PgWireError::UserError(error) = join_request(
+            "Accounts",
+            filters,
+            "id name",
+            "",
+            Budget(expected.len() - 1),
+        )
+        .unwrap_err() else {
             panic!("expected a working memory refusal");
         };
         assert_eq!(error.code, "54000");

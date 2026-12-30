@@ -12,7 +12,7 @@ fn simple_select_all() {
     let stmt = sql_to_graphql("SELECT name, age FROM User").unwrap();
     assert_eq!(
         stmt,
-        SqlStatement::Query("query { User { name age } }".into())
+        SqlStatement::Query("query { User { name age } }".into(), None)
     );
 }
 
@@ -48,7 +48,10 @@ fn select_with_where() {
     let stmt = sql_to_graphql("SELECT name FROM User WHERE age > 25").unwrap();
     assert_eq!(
         stmt,
-        SqlStatement::Query("query { User(filter: {age: {_gt: 25}}) { name } }".into())
+        SqlStatement::Query(
+            "query { User(filter: {age: {_gt: 25}}) { name } }".into(),
+            None
+        )
     );
 }
 
@@ -57,7 +60,10 @@ fn select_with_where() {
 fn unary_plus_in_numeric_predicates_preserves_the_value() {
     assert_eq!(
         sql_to_graphql("SELECT name FROM User WHERE age IN (+22, 3, + -4)").unwrap(),
-        SqlStatement::Query("query { User(filter: {age: {_in: [22, 3, -4]}}) { name } }".into())
+        SqlStatement::Query(
+            "query { User(filter: {age: {_in: [22, 3, -4]}}) { name } }".into(),
+            None
+        )
     );
     for query in [
         "SELECT name FROM User WHERE age = +22",
@@ -130,11 +136,17 @@ fn quoted_operands_follow_the_column_before_signs_apply() {
     }
     assert_eq!(
         translate("SELECT name FROM t WHERE active = 'Alice'").unwrap(),
-        SqlStatement::Query(r#"query { t(filter: {active: {_eq: "Alice"}}) { name } }"#.into())
+        SqlStatement::Query(
+            r#"query { t(filter: {active: {_eq: "Alice"}}) { name } }"#.into(),
+            None
+        )
     );
     assert_eq!(
         translate("SELECT name FROM t WHERE name = '3.50'").unwrap(),
-        SqlStatement::Query(r#"query { t(filter: {name: {_eq: "3.50"}}) { name } }"#.into())
+        SqlStatement::Query(
+            r#"query { t(filter: {name: {_eq: "3.50"}}) { name } }"#.into(),
+            None
+        )
     );
     assert_eq!(
         translate("UPDATE t SET f = '3.50', n = '007'").unwrap(),
@@ -193,7 +205,7 @@ fn select_with_order() {
     let stmt = sql_to_graphql("SELECT name FROM User ORDER BY name").unwrap();
     assert_eq!(
         stmt,
-        SqlStatement::Query("query { User(order: {name: ASC}) { name } }".into())
+        SqlStatement::Query("query { User(order: {name: ASC}) { name } }".into(), None)
     );
 }
 
@@ -202,7 +214,7 @@ fn select_with_limit_offset() {
     let stmt = sql_to_graphql("SELECT name FROM User LIMIT 10 OFFSET 5").unwrap();
     assert_eq!(
         stmt,
-        SqlStatement::Query("query { User(limit: 10, offset: 5) { name } }".into())
+        SqlStatement::Query("query { User(limit: 10, offset: 5) { name } }".into(), None)
     );
 }
 
@@ -216,7 +228,7 @@ fn ordinary_windows_interpret_the_sign_only_at_the_bound() {
         "SELECT name FROM User WHERE name = '+1' LIMIT '+1' OFFSET '+1'",
         &bound,
     ] {
-        let SqlStatement::Query(gql) = sql_to_graphql(query).unwrap() else {
+        let SqlStatement::Query(gql, None) = sql_to_graphql(query).unwrap() else {
             panic!("expected a query");
         };
         assert!(gql.contains("name: {_eq: \"+1\"}"), "{gql}");
@@ -236,7 +248,10 @@ fn select_with_string_where() {
     let stmt = sql_to_graphql("SELECT name FROM User WHERE name = 'Alice'").unwrap();
     assert_eq!(
         stmt,
-        SqlStatement::Query("query { User(filter: {name: {_eq: \"Alice\"}}) { name } }".into())
+        SqlStatement::Query(
+            "query { User(filter: {name: {_eq: \"Alice\"}}) { name } }".into(),
+            None
+        )
     );
 }
 
@@ -244,7 +259,7 @@ fn select_with_string_where() {
 fn select_with_and() {
     let stmt = sql_to_graphql("SELECT name FROM User WHERE age > 25 AND name = 'Alice'").unwrap();
     match stmt {
-        SqlStatement::Query(gql) => {
+        SqlStatement::Query(gql, None) => {
             assert!(gql.contains("_and"));
             assert!(gql.contains("_gt: 25"));
             assert!(gql.contains("_eq: \"Alice\""));
@@ -787,7 +802,7 @@ fn a_boolean_filter_translates_to_a_boolean() {
     );
     let translated =
         crate::bridge::sql_to_graphql_typed(&bound, Some(&types)).expect("the filter translates");
-    let SqlStatement::Query(translated) = translated else {
+    let SqlStatement::Query(translated, None) = translated else {
         panic!("a SELECT is a query");
     };
     assert!(
@@ -800,7 +815,7 @@ fn a_boolean_filter_translates_to_a_boolean() {
     );
     let translated =
         crate::bridge::sql_to_graphql_typed(&bound, Some(&types)).expect("the filter translates");
-    let SqlStatement::Query(translated) = translated else {
+    let SqlStatement::Query(translated, None) = translated else {
         panic!("a SELECT is a query");
     };
     assert!(
@@ -1036,7 +1051,7 @@ fn numeric_text_patterns_stay_quoted() {
         }
         let sql = substitute_params(&template, &[Some("123".into())]);
         for map in [Some(&types), None] {
-            let SqlStatement::Query(query) = sql_to_graphql_typed(&sql, map).unwrap() else {
+            let SqlStatement::Query(query, None) = sql_to_graphql_typed(&sql, map).unwrap() else {
                 panic!("expected Query");
             };
             assert!(query.contains(&format!("{filter}: \"123\"")), "{query}");
@@ -1048,7 +1063,7 @@ fn numeric_text_patterns_stay_quoted() {
 fn ilike_basic() {
     let stmt = sql_to_graphql("SELECT name FROM User WHERE name ILIKE '%alice%'").unwrap();
     match stmt {
-        SqlStatement::Query(gql) => {
+        SqlStatement::Query(gql, None) => {
             assert!(gql.contains("_ilike: \"%alice%\""), "got: {}", gql);
         }
         _ => panic!("expected Query"),
@@ -1059,7 +1074,7 @@ fn ilike_basic() {
 fn not_ilike() {
     let stmt = sql_to_graphql("SELECT name FROM User WHERE name NOT ILIKE '%bob%'").unwrap();
     match stmt {
-        SqlStatement::Query(gql) => {
+        SqlStatement::Query(gql, None) => {
             assert!(gql.contains("_nilike: \"%bob%\""), "got: {}", gql);
         }
         _ => panic!("expected Query"),
@@ -1070,7 +1085,7 @@ fn not_ilike() {
 fn between_basic() {
     let stmt = sql_to_graphql("SELECT name FROM User WHERE age BETWEEN 10 AND 30").unwrap();
     match stmt {
-        SqlStatement::Query(gql) => {
+        SqlStatement::Query(gql, None) => {
             assert!(gql.contains("_and:"), "got: {}", gql);
             assert!(gql.contains("_ge: 10"), "got: {}", gql);
             assert!(gql.contains("_le: 30"), "got: {}", gql);
@@ -1083,7 +1098,7 @@ fn between_basic() {
 fn not_between() {
     let stmt = sql_to_graphql("SELECT name FROM User WHERE age NOT BETWEEN 10 AND 30").unwrap();
     match stmt {
-        SqlStatement::Query(gql) => {
+        SqlStatement::Query(gql, None) => {
             assert!(gql.contains("_or:"), "got: {}", gql);
             assert!(gql.contains("_lt: 10"), "got: {}", gql);
             assert!(gql.contains("_gt: 30"), "got: {}", gql);
@@ -1096,7 +1111,7 @@ fn not_between() {
 fn not_condition() {
     let stmt = sql_to_graphql("SELECT name FROM User WHERE NOT (age > 25)").unwrap();
     match stmt {
-        SqlStatement::Query(gql) => {
+        SqlStatement::Query(gql, None) => {
             assert!(gql.contains("_le: 25"), "got: {}", gql);
         }
         _ => panic!("expected Query"),
@@ -3226,7 +3241,7 @@ fn an_in_list_takes_the_column_type() {
         "SELECT * FROM users WHERE active IN ($1)",
         &[Some("true".into())],
     );
-    let SqlStatement::Query(translated) =
+    let SqlStatement::Query(translated, None) =
         crate::bridge::sql_to_graphql_typed(&bound, Some(&types)).expect("an IN translates")
     else {
         panic!("a SELECT is a query");
@@ -3239,7 +3254,7 @@ fn an_in_list_takes_the_column_type() {
         "SELECT * FROM users WHERE active BETWEEN $1 AND $1",
         &[Some("true".into())],
     );
-    let SqlStatement::Query(translated) =
+    let SqlStatement::Query(translated, None) =
         crate::bridge::sql_to_graphql_typed(&bound, Some(&types)).expect("a BETWEEN translates")
     else {
         panic!("a SELECT is a query");
@@ -3356,7 +3371,7 @@ fn a_negative_text_operand_is_quoted_whole() {
     );
     let translated = crate::bridge::sql_to_graphql_typed(&bound, Some(&types))
         .expect("a text filter translates");
-    let SqlStatement::Query(translated) = translated else {
+    let SqlStatement::Query(translated, None) = translated else {
         panic!("a SELECT is a query");
     };
     assert!(

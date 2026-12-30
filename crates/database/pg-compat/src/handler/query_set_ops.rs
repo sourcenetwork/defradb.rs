@@ -10,7 +10,10 @@ use crate::encode;
 use super::{pg_error, DefraQueryHandler};
 
 impl DefraQueryHandler {
-    async fn translate_set_arm(&self, query: &sqlparser::ast::Query) -> PgWireResult<String> {
+    async fn translate_set_arm(
+        &self,
+        query: &sqlparser::ast::Query,
+    ) -> PgWireResult<(String, Option<serde_json::Value>)> {
         let types = match bridge::extract_table_from_set_expr(&query.body) {
             Some(name) => self.field_types_for(&name).await,
             None => None,
@@ -18,7 +21,7 @@ impl DefraQueryHandler {
         match bridge::dml::translate_query(query, types.as_ref())
             .map_err(super::translation_error)?
         {
-            SqlStatement::Query(graphql) => Ok(graphql),
+            SqlStatement::Query(graphql, variables) => Ok((graphql, variables)),
             _ => Err(pg_error("0A000", "set operation requires SELECT".into())),
         }
     }
@@ -38,16 +41,19 @@ impl DefraQueryHandler {
                 crate::error::PgCompatError::UnsupportedSetOperand,
             ));
         }
-        let left_graphql = self.translate_set_arm(left_query).await?;
-        let right_graphql = self.translate_set_arm(right_query).await?;
+        let (left_graphql, left_variables) = self.translate_set_arm(left_query).await?;
+        let (right_graphql, right_variables) = self.translate_set_arm(right_query).await?;
         debug!(left = %left_graphql, right = %right_graphql, "Executing set operation");
-
-        // Execute both
-        let left_response = self.execute_graphql(&left_graphql, txn_id, caller).await?;
-        let right_response = self.execute_graphql(&right_graphql, txn_id, caller).await?;
 
         let left_table = super::extract_table_name_from_graphql(&left_graphql);
         let right_table = super::extract_table_name_from_graphql(&right_graphql);
+        let left_fields_str = super::extract_fields_from_graphql(&left_graphql);
+        let mut left = query::QueryRequest::new(left_graphql);
+        left.variables = left_variables;
+        let mut right = query::QueryRequest::new(right_graphql);
+        right.variables = right_variables;
+        let left_response = self.execute_request(left, txn_id, caller).await?;
+        let right_response = self.execute_request(right, txn_id, caller).await?;
 
         let left_docs = left_response
             .data
@@ -73,7 +79,6 @@ impl DefraQueryHandler {
             .ok()
             .flatten();
 
-        let left_fields_str = super::extract_fields_from_graphql(&left_graphql);
         let requested = encode::extract_requested_fields(&left_fields_str);
 
         // Apply set operation
@@ -147,7 +152,7 @@ impl DefraQueryHandler {
 
         debug!(graphql = %outer_graphql, "Executing subquery outer");
 
-        self.handle_query_single(&outer_graphql, txn_id, caller)
+        self.handle_query_single(&outer_graphql, None, txn_id, caller)
             .await
     }
 }

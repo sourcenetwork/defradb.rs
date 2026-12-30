@@ -134,7 +134,7 @@ impl Session for JsonFamily {
             "CREATE TABLE Staff (store JSON REFERENCES Stores(code) ON DELETE CASCADE)",
         )
         .await?;
-        // SQL string literals would store JSON strings, not objects.
+        // Seed both collections independently of the SQL input translator.
         for (table, column) in [("Stores", "code"), ("Staff", "store")] {
             self.0
                 .add_docs(

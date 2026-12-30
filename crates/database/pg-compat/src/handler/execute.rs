@@ -88,7 +88,12 @@ impl DefraQueryHandler {
         let Some(parsed) = bridge::parse_statement(sql).map_err(super::translation_error)? else {
             return Ok(Response::EmptyQuery);
         };
-        let statement = match self.translate_sql(parsed).await {
+        let txn_id = client.metadata().get(TXN_ID_KEY).cloned();
+        let caller = auth::session_caller(client);
+        let statement = match self
+            .translate_sql(parsed, txn_id.as_deref(), caller.as_ref())
+            .await
+        {
             Ok(stmt) => stmt,
             Err(e) => {
                 warn!(error = %e, sql, "SQL translation failed");
@@ -96,16 +101,14 @@ impl DefraQueryHandler {
             }
         };
 
-        let txn_id = client.metadata().get(TXN_ID_KEY).cloned();
-        let caller = auth::session_caller(client);
-
         match statement {
-            SqlStatement::Query(graphql) => {
-                self.handle_query_single(&graphql, txn_id.as_deref(), caller.as_ref())
+            SqlStatement::Query(graphql, variables) => {
+                self.handle_query_single(&graphql, variables, txn_id.as_deref(), caller.as_ref())
                     .await
             }
             SqlStatement::Mutation {
                 graphql,
+                variables,
                 table_name,
                 mutation_name,
                 kind,
@@ -115,6 +118,7 @@ impl DefraQueryHandler {
                 // cascade discovery, so a concurrent DROP cannot erase it.
                 let mutation = Mutation {
                     graphql: &graphql,
+                    variables,
                     name: &mutation_name,
                     returning: self
                         .returning_collection(&table_name, returning.as_deref())
@@ -249,7 +253,7 @@ impl DefraQueryHandler {
                 self.handle_aggregate(
                     &table_name,
                     &aggregates,
-                    filter.as_deref(),
+                    filter.as_ref(),
                     txn_id.as_deref(),
                     caller.as_ref(),
                 )
@@ -268,7 +272,7 @@ impl DefraQueryHandler {
                     &group_columns,
                     &aggregates,
                     &non_agg_columns,
-                    filter.as_deref(),
+                    filter.as_ref(),
                     having_filter.as_ref(),
                     txn_id.as_deref(),
                     caller.as_ref(),
@@ -324,6 +328,8 @@ impl DefraQueryHandler {
     async fn translate_sql(
         &self,
         statement: sqlparser::ast::Statement,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<SqlStatement> {
         use sqlparser::ast::{SetExpr, Statement};
 
@@ -341,6 +347,25 @@ impl DefraQueryHandler {
             }
         }
         let primary = match bridge::statement_table(&statement) {
+            // Resolve filter operands against the same schema as the write.
+            // A transaction may have a different JSON field from the live schema.
+            Some(name)
+                if txn_id.is_some()
+                    || matches!(
+                        statement,
+                        Statement::Insert(_) | Statement::Update { .. } | Statement::Delete(_)
+                    ) =>
+            {
+                let collection = self
+                    .session_collections(txn_id, caller)?
+                    .get_collection(&name)
+                    .await
+                    .map_err(|e| PgWireError::ApiError(Box::new(e)))?
+                    .ok_or_else(|| {
+                        pg_error("42P01", format!("relation \"{name}\" does not exist"))
+                    })?;
+                Some(Self::scalar_types(&collection))
+            }
             Some(name) => self.field_types_for(&name).await,
             None => None,
         };
@@ -348,16 +373,19 @@ impl DefraQueryHandler {
     }
 
     pub(super) async fn field_types_for(&self, table: &str) -> Option<FieldTypeMap> {
-        use schema::FieldKind;
-
         let collection = self.collections.get_collection(table).await.ok()??;
+        Some(Self::scalar_types(&collection))
+    }
+
+    fn scalar_types(collection: &schema::CollectionVersion) -> FieldTypeMap {
+        use schema::FieldKind;
         let mut types = FieldTypeMap::with_capacity(collection.fields.len());
         for field in &collection.fields {
             if let FieldKind::Scalar(scalar) = &field.kind {
                 types.insert(field.name.clone(), *scalar);
             }
         }
-        Some(types)
+        types
     }
 
     async fn handle_upsert(
@@ -469,7 +497,8 @@ impl DefraQueryHandler {
         for row in rows {
             let exists = if let Some(check) = &row.check_graphql {
                 debug!(check_graphql = %check, "Upsert: checking for existing row");
-                let check_response = Self::execute_on(executor, check, txn_id, caller).await?;
+                let check_response =
+                    Self::execute_on(executor, check, &row.check_inputs, txn_id, caller).await?;
                 if check_response.has_errors() {
                     // A failed existence check is not a miss: inserting on it
                     // would turn a failed statement into an apparent success.
@@ -485,10 +514,10 @@ impl DefraQueryHandler {
                 false
             };
 
-            let (graphql, mutation_name) = match (exists, &row.update_graphql) {
+            let (graphql, inputs, mutation_name) = match (exists, &row.update_graphql) {
                 (true, Some(update_graphql)) => {
                     debug!(graphql = %update_graphql, "Upsert: row exists, updating");
-                    (update_graphql, update_name.as_str())
+                    (update_graphql, &row.update_inputs, update_name.as_str())
                 }
                 (true, None) => {
                     debug!("Upsert: DO NOTHING and the row exists, skipping it");
@@ -496,11 +525,15 @@ impl DefraQueryHandler {
                 }
                 _ => {
                     debug!(graphql = %row.insert_graphql, "Upsert: no existing row, inserting");
-                    (&row.insert_graphql, insert_name.as_str())
+                    (
+                        &row.insert_graphql,
+                        &row.insert_inputs,
+                        insert_name.as_str(),
+                    )
                 }
             };
 
-            let mut response = Self::execute_on(executor, graphql, txn_id, caller).await?;
+            let mut response = Self::execute_on(executor, graphql, inputs, txn_id, caller).await?;
             if response.has_errors() {
                 return Err(upsert_error(&response.errors));
             }
