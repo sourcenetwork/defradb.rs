@@ -269,7 +269,7 @@ impl VersionedFetcher {
                 for link in links {
                     let doc_composite_cid = link.link;
                     // Load the document composite block to get its doc_id and priority
-                    if let Ok(doc_block) = self.load_block(txn, &doc_composite_cid).await {
+                    if let Some(doc_block) = self.find_block(txn, &doc_composite_cid).await? {
                         if let Some(doc_id) = self
                             .resolve_doc_ids(txn, &doc_composite_cid, &doc_block)
                             .await?
@@ -305,7 +305,7 @@ impl VersionedFetcher {
                 for head_cid in heads {
                     if !visited.contains(head_cid) {
                         visited.insert(*head_cid);
-                        if let Ok(head_block) = self.load_block(txn, head_cid).await {
+                        if let Some(head_block) = self.find_block(txn, head_cid).await? {
                             queue.push_back((*head_cid, head_block));
                         }
                     }
@@ -316,9 +316,8 @@ impl VersionedFetcher {
         // Reconstruct each document at its specific composite CID
         let mut documents = Vec::new();
         for (_priority, composite_cid) in doc_composites.values() {
-            let composite_block = match self.load_block(txn, composite_cid).await {
-                Ok(b) => b,
-                Err(_) => continue,
+            let Some(composite_block) = self.find_block(txn, composite_cid).await? else {
+                continue;
             };
             let doc_id = match self
                 .resolve_doc_ids(txn, composite_cid, &composite_block)

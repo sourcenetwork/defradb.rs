@@ -24,6 +24,7 @@ mod plan_close;
 mod probe_budget;
 mod routing;
 mod seek;
+mod snapshot_read;
 mod vector;
 mod versioned;
 
