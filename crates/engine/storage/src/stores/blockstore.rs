@@ -333,6 +333,10 @@ impl Reader for BlockstoreTxn {
         self.txn.get_parts(key, parts).await
     }
 
+    async fn get_for_update(&self, key: &[u8]) -> Result<Option<Bytes>> {
+        self.txn.get_for_update(key).await
+    }
+
     async fn has(&self, key: &[u8]) -> Result<bool> {
         self.txn.has(key).await
     }

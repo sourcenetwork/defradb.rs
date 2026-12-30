@@ -11,15 +11,18 @@
 \* Who acts: the import, which goes through the file in order, document by
 \* document, then the relationships in batches, then records the backup; the
 \* uploader, who may stop the upload at any point and send the file again
-\* later; and a stranger, an identity the backup grants nothing, who may
-\* query the node at any moment.
+\* later; a stranger, an identity the backup grants nothing, who may query
+\* the node at any moment; and a client of the node, who may purge once a
+\* document the node holds, just before the import merges it.
 \*
-\* The file holds four documents, in this order:
+\* The file holds five documents, in this order:
 \*   - "first": its owner relationship is in the first batch of
 \*     relationships;
 \*   - "late": its owner relationship is in the second batch, at the 65th
 \*     relationship or later, where the file may also carry a forged
 \*     relationship that refuses the whole batch;
+\*   - "held": the node holds it with its owner before this import starts,
+\*     and its owner relationship is in the first batch;
 \*   - "open": no relationship names it, so it is public in the backup;
 \*   - "chained": a document an earlier file of the same chain created and
 \*     the node recorded, public there and public in this file too; the node
@@ -34,6 +37,11 @@
 \* upload or a refused batch leaves them where they are, and the same caller's
 \* next run of the file, which finds those documents created already, marks
 \* nothing again and takes them away once its relationships are stored.
+\*
+\* A purge takes a document away with its owner and its mark. If it lands
+\* after the import looked for the document and before the import merges it,
+\* that merge creates the document again, so the merge writes the mark in its
+\* own transaction when it finds the document gone.
 \*
 \* What must never happen:
 \*   1. the stranger reads a document the backup does not make public, at any
@@ -82,6 +90,9 @@
 \*     which documents are fresh; Restore::flush writes the marks;
 \*     Restore::end releases the marks only after the relationships, then
 \*     records; Restore::stopped and Restore::abort release nothing
+\*   crates/database/db/src/backup/car_import/held.rs ImportMerges::begin
+\*     and created_since  a merge that finds its document purged writes the
+\*     mark in the merge's own transaction
 \*   crates/database/db/src/backup/car_import/awaited.rs write  the marks
 \*     and their index; release  the pages that take this file's marks away
 \*   crates/database/db/src/backup/car_import/state.rs store_relationships
@@ -101,6 +112,7 @@ CONSTANTS
   ReleaseLate,   \* TRUE when the marks are taken away only once every relationship batch is stored
   Release,       \* TRUE when the import takes the marks away before it records the backup
   ReleaseOnStop, \* TRUE in a RED: a stopped or refused run takes the marks away as it ends
+  CloseInMerge,  \* TRUE when a merge that finds its document purged marks it in the same transaction
   FreshOnly,     \* TRUE when only a document whose genesis the node had not merged is marked
   Forged,        \* TRUE when the second batch of relationships carries a forged relationship
   MaxRuns        \* how many times the uploader sends the file at most
@@ -110,26 +122,27 @@ ASSUME Honoured \in BOOLEAN
 ASSUME ReleaseLate \in BOOLEAN
 ASSUME Release \in BOOLEAN
 ASSUME ReleaseOnStop \in BOOLEAN
+ASSUME CloseInMerge \in BOOLEAN
 ASSUME FreshOnly \in BOOLEAN
 ASSUME Forged \in BOOLEAN
 ASSUME MaxRuns \in Nat \ {0}
 
 \* The file's documents, in file order: the place of each in the file.
-Order == <<"first", "late", "open", "chained">>
+Order == <<"first", "late", "held", "open", "chained">>
 
 \* Every document the file holds.
-Docs == {"first", "late", "open", "chained"}
+Docs == {"first", "late", "held", "open", "chained"}
 
 \* The documents whose owner the file holds: anyone the backup grants nothing
 \* may never read them.
-Owned == {"first", "late"}
+Owned == {"first", "late", "held"}
 
 \* The documents the backup makes public: no relationship names them.
 PublicInBackup == {"open", "chained"}
 
 \* The owners each relationship batch stores: the first batch holds the first
 \* 64 relationships, the second the rest.
-BatchOwners(b) == IF b = 1 THEN {"first"} ELSE {"late"}
+BatchOwners(b) == IF b = 1 THEN {"first", "held"} ELSE {"late"}
 
 \* How many relationship batches the file holds.
 Batches == 2
@@ -143,9 +156,10 @@ VARIABLES
   step,     \* in "docs", what the run does next to that document: "mark", "merge" or "markafter"
   batch,    \* in "rels", the next relationship batch
   runs,     \* how many times the uploader has sent the file
-  recorded  \* TRUE once the backup is recorded
+  recorded, \* TRUE once the backup is recorded
+  purged    \* TRUE once a client purged a document: it does so once at most
 
-vars == <<exists, owner, awaited, phase, cursor, step, batch, runs, recorded>>
+vars == <<exists, owner, awaited, phase, cursor, step, batch, runs, recorded, purged>>
 
 \* Every variable holds a value of the expected kind.
 TypeOK ==
@@ -158,6 +172,7 @@ TypeOK ==
   /\ batch \in 1..Batches
   /\ runs \in 1..MaxRuns
   /\ recorded \in BOOLEAN
+  /\ purged \in BOOLEAN
 
 \* What a stranger reads: a document the node holds, with no owner (an owner
 \* grants the stranger nothing here), and no awaited mark that local access
@@ -171,16 +186,17 @@ Readable(d) ==
 Current == Order[cursor]
 
 \* Whether the run marks `d`: a document the import creates, and, with the
-\* fresh-only guard, only one whose genesis the node had not merged. Every
-\* document here but "chained" is one this file creates; "chained" is one the
-\* chain created, which the import also counts as its own.
+\* fresh-only guard, only one whose genesis the node had not merged. "held"
+\* is on the node already, and "chained" is one the chain created, which the
+\* import also counts as its own.
 Marks(d) == ~FreshOnly \/ d \notin exists
 
 \* The node before the import: the chain's earlier file left "chained"
-\* committed, recorded and public.
+\* committed, recorded and public, and "held" is a document of the node's
+\* own, with its owner.
 Init ==
-  /\ exists = {"chained"}
-  /\ owner = {}
+  /\ exists = {"chained", "held"}
+  /\ owner = {"held"}
   /\ awaited = {}
   /\ phase = "docs"
   /\ cursor = 1
@@ -188,6 +204,7 @@ Init ==
   /\ batch = 1
   /\ runs = 1
   /\ recorded = FALSE
+  /\ purged = FALSE
 
 \* Moves the run past the current document: to the next one, or, after the
 \* last, to the relationships.
@@ -210,11 +227,14 @@ MarkDoc ==
                 THEN awaited \cup {Current}
                 ELSE awaited
   /\ step' = "merge"
-  /\ UNCHANGED <<exists, owner, phase, cursor, batch, runs, recorded>>
+  /\ UNCHANGED <<exists, owner, phase, cursor, batch, runs, recorded, purged>>
 
 \* The document's merge commits: the node holds it. A document the node
-\* holds already is merged again and changes nothing. In the "after" RED the
-\* mark is written in a step of its own right after this commit.
+\* holds already is merged again and changes nothing. One a purge took away
+\* since the import looked is created again, and the merge writes its mark in
+\* the same transaction (ImportMerges::created_since); a RED leaves that out.
+\* In the "after" RED the mark is written in a step of its own right after
+\* this commit.
 MergeDoc ==
   /\ phase = "docs"
   /\ step = "merge"
@@ -224,7 +244,26 @@ MergeDoc ==
           /\ UNCHANGED <<phase, cursor, batch>>
      ELSE /\ step' = "mark"
           /\ NextDoc
-  /\ UNCHANGED <<owner, awaited, runs, recorded>>
+  /\ awaited' = IF CloseInMerge /\ purged /\ Current \notin exists
+                THEN awaited \cup {Current}
+                ELSE awaited
+  /\ UNCHANGED <<owner, runs, recorded, purged>>
+
+\* A client purges the document the import is about to merge, after the
+\* import decided whether to mark it: the node forgets the document, its
+\* owner and its mark. "chained" is left out: purged, it is a document this
+\* import creates again and closes until it ends, which is what "open" shows.
+Purge ==
+  /\ phase = "docs"
+  /\ step = "merge"
+  /\ ~purged
+  /\ Current \in exists
+  /\ Current # "chained"
+  /\ purged' = TRUE
+  /\ exists' = exists \ {Current}
+  /\ owner' = owner \ {Current}
+  /\ awaited' = awaited \ {Current}
+  /\ UNCHANGED <<phase, cursor, step, batch, runs, recorded>>
 
 \* The "after" RED's late mark, written once the document is committed.
 MarkAfterDoc ==
@@ -233,7 +272,7 @@ MarkAfterDoc ==
   /\ awaited' = awaited \cup {Current}
   /\ step' = "mark"
   /\ NextDoc
-  /\ UNCHANGED <<exists, owner, runs, recorded>>
+  /\ UNCHANGED <<exists, owner, runs, recorded, purged>>
 
 \* One relationship batch in one transaction (state::store_relationships):
 \* its owners are stored together, or, when it carries the forged
@@ -253,7 +292,7 @@ StoreBatch ==
                   /\ batch' = batch
              ELSE /\ phase' = phase
                   /\ batch' = batch + 1
-  /\ UNCHANGED <<exists, cursor, step, runs, recorded>>
+  /\ UNCHANGED <<exists, cursor, step, runs, recorded, purged>>
 
 \* Where the import may take a mark away: only once every batch is stored,
 \* or, in the early-release RED, already while the batches are stored.
@@ -266,7 +305,7 @@ ReleaseOne ==
   /\ phase \in ReleasePhases
   /\ \E d \in awaited:
        awaited' = awaited \ {d}
-  /\ UNCHANGED <<exists, owner, phase, cursor, step, batch, runs, recorded>>
+  /\ UNCHANGED <<exists, owner, phase, cursor, step, batch, runs, recorded, purged>>
 
 \* The import records the backup once no mark of it is left (or, in the
 \* no-release RED, without taking any away).
@@ -275,7 +314,7 @@ Record ==
   /\ (awaited = {} \/ ~Release)
   /\ recorded' = TRUE
   /\ phase' = "done"
-  /\ UNCHANGED <<exists, owner, awaited, cursor, step, batch, runs>>
+  /\ UNCHANGED <<exists, owner, awaited, cursor, step, batch, runs, purged>>
 
 \* The uploader stops the upload at any point of a run, as long as it will
 \* send the file again. A stopped run settles what it merged and releases
@@ -285,7 +324,7 @@ Stop ==
   /\ runs < MaxRuns
   /\ phase' = "stopped"
   /\ awaited' = IF ReleaseOnStop THEN {} ELSE awaited
-  /\ UNCHANGED <<exists, owner, cursor, step, batch, runs, recorded>>
+  /\ UNCHANGED <<exists, owner, cursor, step, batch, runs, recorded, purged>>
 
 \* The same caller sends the file again, from its start, after a stop or a
 \* refusal.
@@ -297,7 +336,7 @@ Replay ==
   /\ cursor' = 1
   /\ step' = "mark"
   /\ batch' = 1
-  /\ UNCHANGED <<exists, owner, awaited, recorded>>
+  /\ UNCHANGED <<exists, owner, awaited, recorded, purged>>
 
 \* Once recorded, or refused with no run left, nothing happens.
 Done ==
@@ -307,7 +346,7 @@ Done ==
 \* The import's own steps.
 ImportStep == MarkDoc \/ MergeDoc \/ MarkAfterDoc \/ StoreBatch \/ ReleaseOne \/ Record
 
-Next == ImportStep \/ Stop \/ Replay \/ Done
+Next == ImportStep \/ Purge \/ Stop \/ Replay \/ Done
 
 \* The import keeps going while it can, and a caller whose upload stopped or
 \* was refused sends the file again while it may; stopping is the uploader's

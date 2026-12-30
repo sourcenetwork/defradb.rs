@@ -304,6 +304,12 @@ impl Reader for NamespacedRetryAttemptIO {
             .await
     }
 
+    async fn get_for_update(&self, key: &[u8]) -> Result<Option<Bytes>> {
+        self.inner()
+            .get_for_update(&self.namespace.prefix_key(key))
+            .await
+    }
+
     async fn has(&self, key: &[u8]) -> Result<bool> {
         self.inner().has(&self.namespace.prefix_key(key)).await
     }
@@ -392,6 +398,11 @@ impl Reader for NamespacedTxn {
     async fn get_parts(&self, key: &[u8], parts: &[u32]) -> Result<Option<Bytes>> {
         let prefixed = self.namespace.prefix_key(key);
         self.txn.get_parts(&prefixed, parts).await
+    }
+
+    async fn get_for_update(&self, key: &[u8]) -> Result<Option<Bytes>> {
+        let prefixed = self.namespace.prefix_key(key);
+        self.txn.get_for_update(&prefixed).await
     }
 
     async fn has(&self, key: &[u8]) -> Result<bool> {

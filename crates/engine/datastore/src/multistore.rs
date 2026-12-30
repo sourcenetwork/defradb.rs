@@ -387,6 +387,16 @@ impl SharedTxn {
             .await
     }
 
+    pub(crate) async fn get_for_update_engine(
+        &self,
+        namespace: Namespace,
+        key: &[u8],
+    ) -> Result<Option<Bytes>> {
+        self.txn()?
+            .get_for_update(&prefix_key(namespace, key))
+            .await
+    }
+
     /// Check if a key exists with namespace prefix.
     pub async fn has(&self, namespace: Namespace, key: &[u8]) -> crate::Result<bool> {
         self.has_engine(namespace, key)
@@ -737,6 +747,12 @@ impl NamespaceView {
         (self.txn.get_parts_engine(self.namespace, key, parts).await).map_err(crate::Error::Engine)
     }
 
+    /// Read a value whose read decides this transaction even when it writes
+    /// nothing ([`storage::corekv::Reader::get_for_update`]).
+    pub async fn get_for_update(&self, key: &[u8]) -> crate::Result<Option<Bytes>> {
+        (self.txn.get_for_update_engine(self.namespace, key).await).map_err(crate::Error::Engine)
+    }
+
     /// Check if a key exists.
     pub async fn has(&self, key: &[u8]) -> crate::Result<bool> {
         (self.txn.has_engine(self.namespace, key).await).map_err(crate::Error::Engine)
@@ -792,6 +808,10 @@ impl Reader for NamespaceView {
 
     async fn get_parts(&self, key: &[u8], parts: &[u32]) -> Result<Option<Bytes>> {
         self.txn.get_parts_engine(self.namespace, key, parts).await
+    }
+
+    async fn get_for_update(&self, key: &[u8]) -> Result<Option<Bytes>> {
+        self.txn.get_for_update_engine(self.namespace, key).await
     }
 
     async fn has(&self, key: &[u8]) -> Result<bool> {

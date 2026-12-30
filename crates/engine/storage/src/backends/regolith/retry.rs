@@ -499,6 +499,59 @@ mod retry_read_tests {
             read.discard();
         });
     }
+
+    /// An attempt that writes nothing and reads for update a key another
+    /// writer changes before its first run commits.
+    struct ReadsForUpdate {
+        store: RegolithStore,
+        runs: Arc<AtomicUsize>,
+    }
+    impl crate::corekv::RetryAttemptFn for ReadsForUpdate {
+        fn run<'a>(
+            &'a mut self,
+            retry: &'a mut dyn RetryTxn,
+        ) -> crate::corekv::RetryAttemptFuture<'a> {
+            Box::pin(async move {
+                let run = self.runs.fetch_add(1, Ordering::SeqCst);
+                let io = retry.begin_attempt_io()?;
+                let expected: &[u8] = if run == 0 { b"old" } else { b"new" };
+                assert_eq!(io.get_for_update(b"flag").await?.as_deref(), Some(expected));
+                if run == 0 {
+                    let other = self.store.engine().begin(&TxnOptions::new());
+                    other.put(b"flag", b"new").unwrap();
+                    other.commit().unwrap();
+                }
+                retry.finish_attempt_io(io, TxnCallbacks::default())?;
+                Ok(Box::new(()) as RetryAttemptValue)
+            })
+        }
+    }
+
+    /// Unlike a plain read, a read for update of an attempt that writes
+    /// nothing is validated at its commit: the first run conflicts and the
+    /// second reads the new value.
+    #[test]
+    fn a_write_free_attempts_read_for_update_conflicts_with_an_update_of_it() {
+        crate::backends::test_suite::on_workers(|| async {
+            let store = RegolithStore::in_memory().unwrap();
+            let mut seed = store.new_txn(false).await.unwrap();
+            seed.set(b"flag", b"old").await.unwrap();
+            seed.commit().await.unwrap();
+            let runs = Arc::new(AtomicUsize::new(0));
+            store
+                .transact_retry(
+                    RetryOptions::new(2),
+                    Box::new(ReadsForUpdate {
+                        store: store.clone(),
+                        runs: Arc::clone(&runs),
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(runs.load(Ordering::SeqCst), 2);
+        });
+    }
+
     fn counting(count: &Arc<AtomicUsize>) -> TxnCallback {
         let count = Arc::clone(count);
         Box::new(move || {

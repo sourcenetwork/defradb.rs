@@ -1057,6 +1057,13 @@ pub(super) enum Restored {
     Skipped,
 }
 
+/// What a test runs between `store_relationships`' read of a held
+/// relationship and its commit.
+#[cfg(test)]
+type AfterHeldRead = Arc<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+#[cfg(test)]
+static AFTER_HELD_READ: std::sync::OnceLock<AfterHeldRead> = std::sync::OnceLock::new();
+
 /// Restores `relationships` in one transaction that first checks the caller
 /// may still import, answering what it made of each, in their order
 /// (`defra.backup.car.import.access_control`). One on a document the backup
@@ -1187,23 +1194,28 @@ pub(super) async fn store_relationships(
                             }
                             .into());
                         }
-                        // A validated point read: a revocation of it that
-                        // commits first conflicts with this transaction,
-                        // which runs again and skips it.
-                        Mark::Unmarked => match store
-                            .has_relationship(
-                                policy_id,
-                                &relationship.resource,
-                                &relationship.object_id,
-                                &relationship.relation,
-                                &relationship.subject,
-                            )
-                            .await
-                            .map_err(corrupt)?
-                        {
-                            true => Restored::Accepted,
-                            false => Restored::Skipped,
-                        },
+                        // A read for update: a batch of relationships the
+                        // node held writes nothing, and a plain read of a
+                        // transaction that writes nothing is judged at its
+                        // snapshot alone. This one is validated at the
+                        // commit, so a revocation of it that commits first
+                        // conflicts with this transaction, which runs again
+                        // and skips it.
+                        Mark::Unmarked => {
+                            let held = store
+                                .has_relationship_for_update(policy_id, relationship)
+                                .await
+                                .map_err(corrupt)?;
+                            #[cfg(test)]
+                            if let Some(after) = AFTER_HELD_READ.get() {
+                                after().await;
+                            }
+                            if held {
+                                Restored::Accepted
+                            } else {
+                                Restored::Skipped
+                            }
+                        }
                     };
                     restored.push(decided);
                 }
@@ -1225,6 +1237,85 @@ mod tests {
 
     use super::{order_fields, relate_field, set_lenses};
     use crate::{NacConfig, NacManager, DB};
+
+    /// A held relationship revoked after the relationship transaction read
+    /// it and before that transaction commits is skipped, not accepted: the
+    /// read takes part in the commit's validation, so the revocation makes
+    /// the transaction run again (`defra.backup.car.import.access_control`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.access_control")]
+    fn a_relationship_revoked_before_its_accepting_write_commits_is_skipped() {
+        use acp::ZanzibarStore as _;
+
+        workers::block_on(async {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let database = Arc::new(
+                DB::from_arc_with_options(
+                    Arc::clone(&store),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .unwrap(),
+            );
+            let parsed = acp::policy_yaml::parse_policy_yaml(
+                "name: Secret Rows\nresources:\n  - name: users\n    relations:\n      - name: reader\n        types:\n          - actor\n    permissions:\n      - name: read\n        expr: reader\n",
+            )
+            .unwrap();
+            let policy = acp::policy_yaml::build_policy(&parsed, 1).unwrap();
+            let acp_store = PersistentZanzibarStore::from_store(Arc::clone(&store));
+            acp_store.store_policy(&policy).await.unwrap();
+            let did = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+            let subject = acp::Subject::Entity(identity::Did::new(did).unwrap());
+            let tuple = acp::Relationship::new("users", "doc-1", "reader", subject);
+            acp_store.store_relationship(&policy.id, &tuple).await.unwrap();
+            let relationship = car::record::RelationshipState::new(
+                policy.id.clone(),
+                "users".into(),
+                "doc-1".into(),
+                "reader".into(),
+                did.into(),
+            );
+            let header = defra_core::block::generate_cid_from_bytes(b"header").unwrap();
+            // The revocation commits once the first attempt read the
+            // relationship, before that attempt commits.
+            let read = Arc::new(regolith::sync::Event::new());
+            let revoked = Arc::new(regolith::sync::Event::new());
+            let (reading, revoking) = (Arc::clone(&read), Arc::clone(&revoked));
+            assert!(super::AFTER_HELD_READ
+                .set(Arc::new(move || {
+                    let (reading, revoking) = (Arc::clone(&reading), Arc::clone(&revoking));
+                    Box::pin(async move {
+                        if !revoking.is_set() {
+                            reading.set();
+                            revoking.wait().await;
+                        }
+                    })
+                }))
+                .is_ok());
+            let caller = RequestContext::default();
+            let (branchable, foreign) = (Default::default(), Default::default());
+            let (restored, ()) = futures::join!(
+                super::store_relationships(
+                    &caller,
+                    &database,
+                    header,
+                    &[],
+                    &branchable,
+                    &foreign,
+                    std::slice::from_ref(&relationship),
+                ),
+                async {
+                    read.wait().await;
+                    acp_store
+                        .delete_relationship(&policy.id, &tuple)
+                        .await
+                        .unwrap();
+                    revoked.set();
+                }
+            );
+            assert_eq!(restored.unwrap(), vec![super::Restored::Skipped]);
+        })
+        .unwrap();
+    }
 
     /// A lens the import would set is a write of the import's: one whose
     /// caller's `backup-import` was revoked is refused with the error a

@@ -65,14 +65,16 @@ impl MergeRetryAttempt {
         // A backup import's merge is its write, on this path and the batch's
         // alike: check in this transaction that the caller may still import,
         // before reading the block, so a `backup-import` revoked mid-import
-        // commits nothing after it (`defra.backup.car.import`). The refusal
-        // is carried as itself: the import stops on it as it does on the
-        // error a refused import gives.
+        // commits nothing after it (`defra.backup.car.import`), and decide
+        // there what merging the document makes of it. The refusal is
+        // carried as itself: the import stops on it as it does on the error
+        // a refused import gives.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(caller) = &self.handler.import_caller {
-            crate::backup::allowed_in(caller, &self.handler.db, &txn)
-                .await
-                .map_err(MergeError::import_refused)?;
+        if let Some(import) = &self.handler.import {
+            let doc_id = self.doc_id.as_deref();
+            import
+                .begin(&self.handler.db, &txn, doc_id.as_slice())
+                .await?;
         }
         let datastore = txn.datastore()?;
         let headstore = txn.headstore()?;

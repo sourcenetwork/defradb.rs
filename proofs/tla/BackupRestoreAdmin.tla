@@ -23,15 +23,19 @@
 \* at all. The backup changes both, and also creates a third document. A
 \* fourth was purged from a `@branchable` collection: the collection's
 \* history keeps its blocks merged, but no document of the node owns them,
-\* so the node does not hold it and the backup creates it again. Each
-\* document's changes in the backup are signed by its owner and by a
-\* stranger, an identity with no relationship on this node.
+\* so the node does not hold it and the backup creates it again. A fifth,
+\* the late document, the node holds when the import reads its record, and
+\* may purge before the import merges it: that merge then creates it again,
+\* and whether the node still holds it is decided in the merge's own
+\* transaction. Each document's changes in the backup are signed by its
+\* owner and by a stranger, an identity with no relationship on this node.
 \*
 \* The backup's relationships name the owned document twice (its owner, as
 \* the node holds it, and the stranger as a writer, which the node does not
-\* hold), the unregistered document once (the stranger), the created and
-\* the purged documents once each (their owner), and a recreated document: one an earlier file
-\* of the chain created, whose owner and reader relationships that import
+\* hold), the unregistered document once (the stranger), the created, the
+\* purged and the late documents once each (their owner), and a recreated
+\* document: one an earlier file of the chain created, whose owner and
+\* reader relationships that import
 \* added and recorded, purged since and added again on the node under the
 \* same owner, the reader granted again on the node, so no created mark
 \* names it and both its relationships are the node's own. The file holds
@@ -80,33 +84,41 @@
 \*      (INV_RecordsOnlyAdded);
 \*   9. a relationship the chain added on what it created and the file no
 \*      longer holds outlives the import's record (INV_RevokesChain);
-\*  10. a document the backup creates, the purged one among them, is
-\*      recorded without its owner (INV_CreatedOwned).
+\*  10. a document the backup creates, the purged one and the late one
+\*      purged before its merge among them, is recorded without its owner
+\*      (INV_CreatedOwned);
+\*  11. the import revokes a relationship its file holds, whatever it made
+\*      of it (INV_FileHeldStays).
 \* And the import always ends (PROP_Ends).
 \*
 \* Code it models:
 \*   crates/database/db/src/backup/car_import/restore.rs Restore::created
 \*     a document is held only when its genesis is merged and a document
 \*     of the node owns it (record.rs owned)
+\*   crates/database/db/src/backup/car_import/held.rs ImportMerges::begin
+\*     each merge of a document held when its record arrived reads its
+\*     genesis's owners again, by a validated scan, and marks it created
+\*     for this caller in that transaction when a purge left it none
 \*   crates/database/db/src/backup/car_import/restore.rs Restore::new  the
 \*     one merge handler every document and collection of the import merges
 \*     through, with no document access control hook, built with
-\*     `with_import_caller` so each merge transaction checks `backup-import`
+\*     `with_import` so each merge transaction checks `backup-import`
 \*     again; Restore::merge_head, merge, applied  a merge that is not
 \*     merged or already held stops the import;
 \*     Restore::flush_relationships  merges every pending head first, then
 \*     sorts the relationships by what the store made of them;
-\*     Restore::revoked  the file's stored set against the chain's recorded
-\*     one; Restore::end  the report
+\*     Restore::revoked  the file's whole set, stored, accepted and skipped,
+\*     against the chain's recorded one; Restore::end  the report
 \*   crates/database/db/src/backup/car_import/restore/batch.rs
 \*     Restore::merge_run, Restore::merge_one, Restore::merge_deferred_one;
 \*     Restore::heads  a document whose genesis another caller's import
 \*     marked is that caller's, though its DocID carries no mark yet
 \*   crates/database/db/src/backup/car_import/state.rs store_relationships,
-\*     mark  the created-mark decision, the validated read of a held
-\*     relationship, and the `backup-import` check of that transaction
-\*   crates/database/db/src/merge/merge_handler/dispatch.rs run_attempt  the
-\*     import caller's check inside the merge transaction
+\*     mark  the created-mark decision, the read for update of a held
+\*     relationship (validated at commit though the transaction writes
+\*     nothing), and the `backup-import` check of that transaction
+\*   crates/database/db/src/merge/merge_handler/dispatch.rs run_attempt,
+\*     batch.rs run_attempt  the import's part inside the merge transaction
 \*   crates/database/db/src/backup/car_import/record.rs record  the
 \*     transaction that records the import and applies its revocations,
 \*     each only while its object reads `Mark::Ours`, and checks
@@ -125,6 +137,8 @@ CONSTANTS
   HeldToRecord,    \* TRUE in a RED: accepted and skipped relationships are recorded as ones the import added
   RevokeMarkCheck, \* TRUE when a revocation removes a relationship only while its object reads this caller's created mark
   HeldByOwner,     \* TRUE when a document is held only if a document of the node owns its merged genesis, not by the merged mark alone
+  HeldInMerge,     \* TRUE when each merge of a document held at its record decides again, in its transaction, whether the node still holds it
+  CountUnrecorded, \* TRUE when the file's accepted and skipped relationships count as its own against the chain's recorded set
   Report           \* TRUE when skipped relationships go into the import's result
 
 ASSUME DocCheck \in BOOLEAN
@@ -136,15 +150,18 @@ ASSUME Validated \in BOOLEAN
 ASSUME HeldToRecord \in BOOLEAN
 ASSUME RevokeMarkCheck \in BOOLEAN
 ASSUME HeldByOwner \in BOOLEAN
+ASSUME HeldInMerge \in BOOLEAN
+ASSUME CountUnrecorded \in BOOLEAN
 ASSUME Report \in BOOLEAN
 
 \* The documents whose blocks the backup holds: one the node held under a
 \* registered owner, one it held with no registration, one the backup
-\* creates, and one the node purged whose blocks it keeps merged.
-Docs == {"owned", "unregistered", "created", "purged"}
+\* creates, one the node purged whose blocks it keeps merged, and the late
+\* one the node holds and may purge while the import runs.
+Docs == {"owned", "unregistered", "created", "purged", "late"}
 
 \* The documents the node held before the import.
-Held == {"owned", "unregistered"}
+Held == {"owned", "unregistered", "late"}
 
 \* The documents the node's document access control holds a registration
 \* for when the import starts.
@@ -169,15 +186,11 @@ MayChange(s, d) == s = "owner"
 \* rejected. GREEN never makes it.
 Judged(b) == DocCheck /\ b[1] \in Held /\ b[1] \in Registered /\ ~MayChange(b[2], b[1])
 
-\* What a relationship may be on: what this caller's imports created (this
-\* file's document and the chain's), what another caller's import created,
-\* and what no import created (the node's own, a recreated document among
-\* them).
-\* The purged document is this import's creation, unless a RED takes its
-\* merged genesis for a document the node holds.
-Ours == {"created", "chained"} \cup (IF HeldByOwner THEN {"purged"} ELSE {})
+\* What a relationship may be on: what another caller's import created;
+\* what this caller's imports created and what no import created (the
+\* node's own, a recreated document among them) are defined below, as the
+\* late document is this import's creation once a merge of it marked it.
 Theirs == {"theirs"}
-Unmarked == {"owned", "unregistered", "recreated"} \cup (IF HeldByOwner THEN {} ELSE {"purged"})
 
 \* The owner relationship the admin may revoke while the import runs.
 OwnerRel == <<"owned", "owner">>
@@ -200,7 +213,8 @@ Forged == <<"theirs", "stranger">>
 \* The backup's relationships, with the forged one when the file carries it.
 Rels(f) ==
   {OwnerRel, <<"owned", "stranger">>, <<"unregistered", "stranger">>,
-   <<"created", "owner">>, <<"purged", "owner">>, <<"recreated", "owner">>}
+   <<"created", "owner">>, <<"purged", "owner">>, <<"recreated", "owner">>,
+   <<"late", "owner">>}
   \cup (IF f THEN {Forged} ELSE {})
 
 \* Where the import is: merging blocks; in its relationship transaction;
@@ -230,12 +244,24 @@ VARIABLES
   revocations,   \* what the recording transaction removes
   reported,      \* the skipped relationships the import's result names
   stale,         \* whether a relationship was accepted that the node no longer held at commit
-  childDone      \* whether the later incremental's revocation pass ran
+  childDone,     \* whether the later incremental's revocation pass ran
+  purged,        \* whether the node purged the late document while the import ran
+  lateMarked     \* whether a merge of the late document marked it created for this caller
 
 \* All the variables, for stuttering steps.
 vars == <<merged, todo, allowed, revoked, state, illicit, illicitRecord, forged,
           grants, dropped, read, stored, accepted, skipped, recordedSet,
-          revocations, reported, stale, childDone>>
+          revocations, reported, stale, childDone, purged, lateMarked>>
+
+\* What this caller's imports created (this file's document and the
+\* chain's, the purged one unless a RED takes its merged genesis for a
+\* document the node holds, and the late one once a merge of it marked
+\* it), and what no import created.
+Ours == {"created", "chained"} \cup (IF HeldByOwner THEN {"purged"} ELSE {})
+          \cup (IF lateMarked THEN {"late"} ELSE {})
+Unmarked == {"owned", "unregistered", "recreated"}
+              \cup (IF HeldByOwner THEN {} ELSE {"purged"})
+              \cup (IF lateMarked THEN {} ELSE {"late"})
 
 \* Every relationship any variable may hold.
 AllRels == Rels(TRUE) \cup NodeRels \cup {ChainedRel}
@@ -261,6 +287,8 @@ TypeOK ==
   /\ reported \subseteq AllRels
   /\ stale \in BOOLEAN
   /\ childDone \in BOOLEAN
+  /\ purged \in BOOLEAN
+  /\ lateMarked \in BOOLEAN
 
 \* The import has passed its first check (BackupAccess models that one): the
 \* node holds its own blocks and relationships and the one the chain's
@@ -287,6 +315,8 @@ Init ==
   /\ reported = {}
   /\ stale = FALSE
   /\ childDone = FALSE
+  /\ purged = FALSE
+  /\ lateMarked = FALSE
 
 \* The relationship stage's own variables, untouched by a step outside it.
 relVars == <<read, stored, accepted, skipped, recordedSet, revocations, reported, stale>>
@@ -295,22 +325,26 @@ relVars == <<read, stored, accepted, skipped, recordedSet, revocations, reported
 \* first checks `backup-import` again (unless a RED leaves that out) and
 \* stops the import when it is gone. Otherwise the block merges, whoever
 \* signed it and whether or not the node held its document, unless a RED
-\* judges it as a peer's change and rejects it.
+\* judges it as a peer's change and rejects it. A merge of the late
+\* document reads in its transaction whether the node still holds it:
+\* purged, the merge creates it again and marks it created for this caller
+\* (unless a RED keeps the decision its record's arrival made).
 Merge(b) ==
   /\ state = "running"
   /\ b \in todo
   /\ IF WriteRecheck /\ ~allowed
        THEN /\ state' = "stopped"
-            /\ UNCHANGED <<merged, todo, illicit>>
+            /\ UNCHANGED <<merged, todo, illicit, lateMarked>>
        ELSE IF Judged(b)
        THEN /\ state' = "rejected"
-            /\ UNCHANGED <<merged, todo, illicit>>
+            /\ UNCHANGED <<merged, todo, illicit, lateMarked>>
        ELSE /\ merged' = merged \cup {b}
             /\ todo' = todo \ {b}
             \* A merge with the permission gone is what must never happen.
             /\ illicit' = (illicit \/ ~allowed)
+            /\ lateMarked' = (lateMarked \/ (HeldInMerge /\ b[1] = "late" /\ purged))
             /\ UNCHANGED state
-  /\ UNCHANGED <<allowed, revoked, illicitRecord, forged, grants, dropped, childDone>>
+  /\ UNCHANGED <<allowed, revoked, illicitRecord, forged, grants, dropped, childDone, purged>>
   /\ UNCHANGED relVars
 
 \* The relationship records are read: every pending head merges first,
@@ -320,7 +354,7 @@ StartRelating ==
   /\ todo = {} \/ ~Drain
   /\ state' = "relating"
   /\ UNCHANGED <<merged, todo, allowed, revoked, illicit, illicitRecord, forged,
-                 grants, dropped, childDone>>
+                 grants, dropped, childDone, purged, lateMarked>>
   /\ UNCHANGED relVars
 
 \* The relationship transaction's reads: each relationship's created marks,
@@ -339,13 +373,14 @@ ReadRels ==
             /\ skipped' = IF MarkCheck THEN {r \in rels : r[1] \in Unmarked /\ r \notin grants} ELSE {}
             /\ UNCHANGED <<state, recordedSet, revocations, reported, stale>>
   /\ UNCHANGED <<merged, todo, allowed, revoked, illicit, illicitRecord, forged,
-                 grants, dropped, childDone>>
+                 grants, dropped, childDone, purged, lateMarked>>
 
 \* The relationship transaction commits. It checks `backup-import` first.
 \* A validated read of an accepted relationship that a revocation removed
 \* since makes the transaction run again. Otherwise it stores what it
 \* stores, records what the import added, works out the chain's
-\* revocations against what it stored, and reports what it skipped.
+\* revocations against the file's whole set (what it stored, accepted and
+\* skipped), and reports what it skipped.
 CommitRels ==
   /\ state = "relating"
   /\ read
@@ -360,11 +395,11 @@ CommitRels ==
             /\ illicit' = (illicit \/ ~allowed)
             /\ stale' = \E r \in accepted : r \notin grants
             /\ recordedSet' = stored \cup (IF HeldToRecord THEN accepted \cup skipped ELSE {})
-            /\ revocations' = ChainRecorded \ stored
+            /\ revocations' = ChainRecorded \ (stored \cup (IF CountUnrecorded THEN accepted \cup skipped ELSE {}))
             /\ reported' = IF Report THEN skipped ELSE {}
             /\ state' = "related"
             /\ UNCHANGED <<read, stored, accepted, skipped>>
-  /\ UNCHANGED <<merged, todo, allowed, revoked, illicitRecord, forged, dropped, childDone>>
+  /\ UNCHANGED <<merged, todo, allowed, revoked, illicitRecord, forged, dropped, childDone, purged, lateMarked>>
 
 \* Whether the recording transaction removes relationship `r`: only while
 \* its object reads this caller's created mark, unless a RED removes it
@@ -381,7 +416,7 @@ Record ==
        ELSE /\ grants' = grants \ {r \in revocations : Revokes(r)}
             /\ illicitRecord' = ~allowed
             /\ state' = "recorded"
-  /\ UNCHANGED <<merged, todo, allowed, revoked, illicit, forged, dropped, childDone>>
+  /\ UNCHANGED <<merged, todo, allowed, revoked, illicit, forged, dropped, childDone, purged, lateMarked>>
   /\ UNCHANGED relVars
 
 \* The admin takes `backup-import` away while the import runs, once.
@@ -390,7 +425,7 @@ Revoke ==
   /\ allowed
   /\ allowed' = FALSE
   /\ revoked' = TRUE
-  /\ UNCHANGED <<merged, todo, state, illicit, illicitRecord, forged, grants, dropped, childDone>>
+  /\ UNCHANGED <<merged, todo, state, illicit, illicitRecord, forged, grants, dropped, childDone, purged, lateMarked>>
   /\ UNCHANGED relVars
 
 \* The admin revokes the node's own owner relationship while the import
@@ -400,7 +435,7 @@ DropOwner ==
   /\ dropped = {}
   /\ grants' = grants \ {OwnerRel}
   /\ dropped' = {OwnerRel}
-  /\ UNCHANGED <<merged, todo, allowed, revoked, state, illicit, illicitRecord, forged, childDone>>
+  /\ UNCHANGED <<merged, todo, allowed, revoked, state, illicit, illicitRecord, forged, childDone, purged, lateMarked>>
   /\ UNCHANGED relVars
 
 \* A later incremental of the chain, holding none of these relationships,
@@ -411,14 +446,27 @@ Child ==
   /\ ~childDone
   /\ grants' = grants \ {r \in recordedSet : Revokes(r)}
   /\ childDone' = TRUE
-  /\ UNCHANGED <<merged, todo, allowed, revoked, state, illicit, illicitRecord, forged, dropped>>
+  /\ UNCHANGED <<merged, todo, allowed, revoked, state, illicit, illicitRecord, forged, dropped, purged, lateMarked>>
+  /\ UNCHANGED relVars
+
+\* The node purges the late document while the import runs, once, after the
+\* import read its record and before any block of it merged. Its blocks
+\* stay merged in its `@branchable` collection's history, and no document
+\* of the node owns them any more.
+Purge ==
+  /\ state = "running"
+  /\ ~purged
+  /\ \A s \in Signers : <<"late", s>> \in todo
+  /\ purged' = TRUE
+  /\ UNCHANGED <<merged, todo, allowed, revoked, state, illicit, illicitRecord, forged,
+                 grants, dropped, childDone, lateMarked>>
   /\ UNCHANGED relVars
 
 \* The import takes its next step, or the admin acts, or the child runs.
 Next ==
   \/ \E b \in Backup : Merge(b)
   \/ StartRelating \/ ReadRels \/ CommitRels \/ Record
-  \/ Revoke \/ DropOwner \/ Child
+  \/ Revoke \/ DropOwner \/ Child \/ Purge
 
 \* The import keeps taking steps while it runs.
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
@@ -467,10 +515,17 @@ INV_Reported == state \in {"related", "recorded"} => reported = skipped
 INV_RecordsOnlyAdded == \A r \in recordedSet : r[1] \in Ours
 
 \* Once the import is recorded, and before a later incremental revokes
-\* anything, every document the backup creates has its owner.
+\* anything, every document the backup creates has its owner: the late
+\* document too once the node purged it before its merge.
 INV_CreatedOwned ==
   (state = "recorded" /\ ~childDone) =>
-    {<<"created", "owner">>, <<"purged", "owner">>} \subseteq grants
+    /\ {<<"created", "owner">>, <<"purged", "owner">>} \subseteq grants
+    /\ purged => <<"late", "owner">> \in grants
+
+\* Once the relationships are done, the import revokes none its file holds,
+\* whether it stored, accepted or skipped it.
+INV_FileHeldStays ==
+  state \in {"related", "recorded"} => revocations \cap Rels(forged) = {}
 
 \* Once the import is recorded, the chained document's reader, which the
 \* file no longer holds, is gone.

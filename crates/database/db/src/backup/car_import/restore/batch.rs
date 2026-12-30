@@ -226,6 +226,7 @@ impl Restore {
         if let Err(failure) = self.merge_deferred().await {
             keep(&mut failed, failure);
         }
+        self.merges.settled().await;
         // The marks of what these documents created, now that their heads
         // merged and before a relationship on any of them is stored. A batch
         // with a refused head writes them too: the heads that merged are the
@@ -388,6 +389,7 @@ impl Restore {
             doc_id: block.doc_id.clone(),
             collection_id: block.collection_id.clone(),
             created: merge_of.created,
+            held: None,
             place: merge_of.place,
         };
         if field_head(&block.block_data) {
@@ -529,6 +531,7 @@ impl Restore {
         held_bytes: &mut usize,
     ) -> std::result::Result<(), Failure> {
         let fail = |error: crate::Error| Failure { place, error };
+        let mut held_genesis = None;
         let doc_id = match &span.genesis {
             Some(genesis) => {
                 let doc_id = self.doc_id(genesis).await.map_err(fail)?;
@@ -563,6 +566,21 @@ impl Restore {
                             break;
                         }
                     }
+                }
+                // One the node held, one another caller's run claimed, or
+                // one an earlier run or file of the chain created: whether
+                // the node still holds it is decided again in each merge of
+                // it, so a purge that commits before then has the merge
+                // create it (`defra.backup.car.import.populated`), closed
+                // until its owner lands
+                // (`defra.backup.car.import.access_control`). One this run
+                // creates awaits its owner from the write before its merge.
+                if !(span.created && span.fresh) {
+                    let awaiting = self
+                        .awaiting_owner(&doc_id, &span.collection_id, *genesis)
+                        .map_err(fail)?;
+                    self.merges.held(doc_id.clone(), *genesis, awaiting).await;
+                    held_genesis = Some(*genesis);
                 }
                 doc_id
             }
@@ -610,6 +628,7 @@ impl Restore {
                         doc_id: doc_id.clone(),
                         collection_id: span.collection_id.clone(),
                         created: span.created,
+                        held: held_genesis,
                         place,
                     },
                 );
@@ -715,22 +734,34 @@ impl Restore {
         if created {
             self.creating.insert(doc_id.to_owned());
         }
-        if !fresh || !self.local_acp {
-            return Ok(());
+        if let (true, Some(genesis)) = (fresh, genesis) {
+            let awaiting = self.awaiting_owner(doc_id, collection_id, genesis)?;
+            self.awaiting.extend(awaiting);
+        }
+        Ok(())
+    }
+
+    /// What records that the document `doc_id` awaits its owner, when local
+    /// document access control judges it: its collection has a policy.
+    pub(super) fn awaiting_owner(
+        &self,
+        doc_id: &str,
+        collection_id: &str,
+        genesis: Cid,
+    ) -> crate::Result<Option<super::super::awaited::Awaiting>> {
+        if !self.local_acp {
+            return Ok(None);
         }
         let policy = self
             .database
             .find_collection_by_id(collection_id)?
             .and_then(|collection| collection.schema().policy.clone());
-        if let Some(policy) = policy {
-            self.awaiting.push(super::super::awaited::Awaiting {
-                policy_id: policy.id,
-                resource: policy.resource_name,
-                object_id: doc_id.to_owned(),
-                genesis,
-            });
-        }
-        Ok(())
+        Ok(policy.map(|policy| super::super::awaited::Awaiting {
+            policy_id: policy.id,
+            resource: policy.resource_name,
+            object_id: doc_id.to_owned(),
+            genesis: Some(genesis),
+        }))
     }
 
     /// The ID of the document whose genesis is `genesis`. Whether this backup

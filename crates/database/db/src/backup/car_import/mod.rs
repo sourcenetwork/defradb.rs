@@ -11,6 +11,7 @@
 //! (`proofs/tla/BackupRestoreResume.tla`).
 
 mod awaited;
+mod held;
 mod record;
 mod report;
 mod restore;

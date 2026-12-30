@@ -3264,6 +3264,115 @@ fn a_stopped_import_keeps_closed_what_a_branchable_purge_removed() {
     run_on(&[ClientType::InProcess], actions);
 }
 
+/// A second backup that names another owner for a document the node holds,
+/// the same DocID added on another node by another identity, grants that
+/// identity nothing: its owner relationship is skipped and reported, the
+/// node's owner keeps the document, and the other identity neither reads
+/// it nor grants it (`defra.backup.car.import.access_control`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_second_backup_naming_another_owner_for_a_held_document_grants_nothing() {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut ada = as_seed("db0", 1);
+    ada.capture = captures([("ada", "/docID")]);
+    // The same policy, collection and document on `node`, added by `seed`.
+    let populated = |node: &str, seed: u64, first: bool| -> Vec<Actions> {
+        vec![
+            self::node(node),
+            AddDACPolicy {
+                policy: POLICY.into(),
+                expected_data: if first {
+                    Value::Null
+                } else {
+                    json!({ "policyID": m::r("policy") })
+                },
+                common: if first {
+                    policy.clone()
+                } else {
+                    as_seed(node, seed)
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: Text::concat([
+                    Text::from(r#"type Users @policy(id: ""#),
+                    Text::reference("policy"),
+                    Text::from(r#"", resource: "users") { name: String }"#),
+                ]),
+                common: as_seed(node, seed),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "Ada" })),
+                expected_data: if first {
+                    Value::Null
+                } else {
+                    json!({ "docID": m::r("ada") })
+                },
+                common: if first {
+                    ada.clone()
+                } else {
+                    as_seed(node, seed)
+                },
+                ..Default::default()
+            }
+            .into(),
+            export(node, node),
+        ]
+    };
+    let mut actions = populated("db0", 1, true);
+    actions.extend(populated("db2", 2, false));
+    actions.extend([
+        node("db1"),
+        import("db1", "db0"),
+        ImportBackup {
+            file: "db2".into(),
+            expected_data: json!({
+                "skipped": 1,
+                "skippedRelationships": [{
+                    "policy": m::r("policy"),
+                    "resource": "users",
+                    "object": m::r("ada"),
+                    "relation": "owner",
+                    "subject": identity::did(2),
+                }],
+            }),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [] }),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [{ "name": "Ada" }] }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            target_identity_seed: Some(3),
+            collection: "Users".into(),
+            doc_id: Text::reference("ada"),
+            relation: "reader".into(),
+            expected_error: Some("actor is not a manager of relation".into()),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    run(actions);
+}
+
 /// A full-text index comes back on an empty node and scores as it did.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.faithful")]
