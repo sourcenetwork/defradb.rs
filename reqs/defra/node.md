@@ -171,6 +171,14 @@ A node compiles the queries it runs and keeps the compiled form, so a query of a
 
 A node whose store is on disk keeps the compiled queries it writes in the directory `compiled-queries` inside the store's directory, in files ending in `.sgax`, and reads them back at its next start, before it answers its first query, so a query it compiled before the restart is not compiled again. Adding or changing a collection ends every compiled query written before the change, on disk and in memory: each is compiled again when it next earns it. A query is written only once it is compiled to machine code. The files in that directory never add up to more than the limit, 512 MiB unless the node is started with another: `NodeBuilder::with_compiled_query_cache_bytes(<bytes>)`, `api.compiled_query_cache_bytes` in the config file, or `defradb start --compiled-query-cache-bytes <bytes>`; when the limit is reached the node removes the files it used least recently. A limit under 16 MiB fails the startup of a node whose store is on disk with `compiled query cache size must be at least 16777216 bytes; turn compiled queries off instead`. A node whose store is in memory keeps its compiled queries in memory only and writes no file. The directory holds nothing the node cannot make again: removing it while the node is stopped loses no data, and the node compiles its queries again. A node whose store is encrypted at rest encrypts the query shapes it keeps and signs its files with keys derived from the at-rest key; files written under another key are ignored and replaced. Wiping a node removes the directory with its store. A node on the embedded storage profile keeps smaller limits unless it is given one: 16 MiB on disk and 4 MiB in memory.
 
+# `defra.node_options.sleep_ticks`: A worker sleep never rounds a positive interval down
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["worker::tests::fractional_sleeps_wait_for_the_first_whole_clock_tick"]
+- **Scope:** "Native test in crates/foundation/workers/src/worker/tests.rs: Testo cannot advance a worker clock one microsecond at a time."
+
+A worker sleep waits until the first whole microsecond covering the requested duration. Zero is immediately ready, 999 and 1000 nanoseconds take one tick, and 1500 nanoseconds take two. Deadlines beyond the clock range stop at its last tick instead of wrapping. Local and off-worker delays use that same rounding when submitted, before deducting time spent in the queue.
+
 # `defra.node_options.compiled_queries.cache.reopen`: A node closed and opened again on its store finds its compiled queries free
 
 - **Parents:** ["defra.node_options.compiled_queries.cache"]

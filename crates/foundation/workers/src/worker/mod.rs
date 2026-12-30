@@ -152,6 +152,11 @@ pub(super) fn drop_quietly<T>(value: T) {
     let _ = panic::catch_unwind(AssertUnwindSafe(move || drop(value)));
 }
 
+/// Relative deadlines must wait through any partial tick. Elapsed time uses `micros`.
+pub(crate) fn deadline_ticks(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos().div_ceil(1_000)).unwrap_or(u64::MAX)
+}
+
 /// A duration in whole microseconds, the pool clock's unit.
 pub(crate) fn micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
