@@ -12,7 +12,8 @@ use super::{
     DagFetchLimiter, SyncAccessState, SyncCoordinator, SyncRuntime, SyncSubscriptionState,
 };
 use crate::access::{
-    AccessMode, BlockClassifier, DefaultBlockClassifier, LateBoundServeAcp, ReplicatorRegistry,
+    AccessMode, BlockClassifier, DefaultBlockClassifier, LateBoundServeAcp, PeerReadGate,
+    ReplicatorRegistry,
 };
 use crate::error::Result;
 use crate::network::Network;
@@ -206,7 +207,7 @@ impl SyncCoordinator {
         T: P2PTransport,
         B: Blockstore + 'static,
     {
-        Self::with_head_provider_and_serve_gate_erased(
+        Self::with_head_provider_serve_gate_erased(
             DynTransport::from_transport(transport),
             DynBlockstore::into_dyn_arc(blockstore),
             network,
@@ -218,12 +219,53 @@ impl SyncCoordinator {
             filter_matcher,
             classifier,
             serve_acp,
+            None,
+        )
+        .await
+    }
+
+    /// Create a new sync coordinator with a document head provider, an
+    /// explicit serve gate and the app's say over which documents a peer may
+    /// receive. The gate is bound here, before the first event is handled, so
+    /// no request is served without it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn with_peer_read_gate<T, B>(
+        transport: T,
+        blockstore: Arc<B>,
+        network: Network,
+        config: SyncConfig,
+        access_mode: AccessMode,
+        replicators: Arc<ReplicatorRegistry>,
+        collection_store: Arc<dyn P2PCollectionStorage>,
+        head_provider: Arc<dyn DocumentHeadProvider>,
+        filter_matcher: Arc<dyn ReplicationFilterMatcher>,
+        classifier: Arc<dyn BlockClassifier>,
+        serve_acp: Arc<LateBoundServeAcp>,
+        peer_read: Option<Arc<dyn PeerReadGate>>,
+    ) -> Result<(Self, SyncEventReceiver)>
+    where
+        T: P2PTransport,
+        B: Blockstore + 'static,
+    {
+        Self::with_head_provider_serve_gate_erased(
+            DynTransport::from_transport(transport),
+            DynBlockstore::into_dyn_arc(blockstore),
+            network,
+            config,
+            access_mode,
+            replicators,
+            collection_store,
+            head_provider,
+            filter_matcher,
+            classifier,
+            serve_acp,
+            peer_read,
         )
         .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn with_head_provider_and_serve_gate_erased(
+    async fn with_head_provider_serve_gate_erased(
         transport: DynTransport,
         blockstore: Arc<DynBlockstore>,
         network: Network,
@@ -235,6 +277,7 @@ impl SyncCoordinator {
         filter_matcher: Arc<dyn ReplicationFilterMatcher>,
         classifier: Arc<dyn BlockClassifier>,
         serve_acp: Arc<LateBoundServeAcp>,
+        peer_read: Option<Arc<dyn PeerReadGate>>,
     ) -> Result<(Self, SyncEventReceiver)> {
         let local_peer_id = transport.local_peer_id().to_string();
         let broadcaster = Broadcaster::new(transport.clone());
@@ -373,6 +416,7 @@ impl SyncCoordinator {
                 authorizer,
                 classifier,
                 serve_acp,
+                peer_read,
                 rooted_authorization: Arc::new(
                     crate::sync::car_authorization::RootedAuthorizationProgress::new(),
                 ),

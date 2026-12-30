@@ -56,27 +56,39 @@ impl SyncCoordinator {
             "Received BranchableSync request"
         );
 
-        let heads = match self
-            .subscriptions
-            .head_provider
-            .get_collection_heads(&request.collection_id)
+        let heads = if !self
+            .may_serve_to(peer_id.as_str(), &request.collection_id, None)
             .await
         {
-            Ok(heads) => {
-                tracing::debug!(
-                    collection_id = %request.collection_id,
-                    head_count = heads.len(),
-                    "Found collection heads for BranchableSync response"
-                );
-                heads.iter().map(|cid| cid.to_bytes()).collect()
-            }
-            Err(e) => {
-                tracing::warn!(
-                    collection_id = %request.collection_id,
-                    error = %e,
-                    "Failed to get collection heads"
-                );
-                Vec::new()
+            tracing::debug!(
+                peer_id = %peer_id,
+                collection_id = %request.collection_id,
+                "BranchableSync: hiding collection heads the peer-read validator refuses"
+            );
+            Vec::new()
+        } else {
+            match self
+                .subscriptions
+                .head_provider
+                .get_collection_heads(&request.collection_id)
+                .await
+            {
+                Ok(heads) => {
+                    tracing::debug!(
+                        collection_id = %request.collection_id,
+                        head_count = heads.len(),
+                        "Found collection heads for BranchableSync response"
+                    );
+                    heads.iter().map(|cid| cid.to_bytes()).collect()
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        collection_id = %request.collection_id,
+                        error = %e,
+                        "Failed to get collection heads"
+                    );
+                    Vec::new()
+                }
             }
         };
 

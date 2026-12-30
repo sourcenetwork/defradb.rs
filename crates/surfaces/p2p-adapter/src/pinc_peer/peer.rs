@@ -13,8 +13,8 @@ use super::events::spawn_event_handler;
 use super::shutdown::{Consumers, PincPeerShutdown};
 use crate::manage::hooks::ManageHooksCell;
 use crate::{
-    DbBlockClassifier, DbBlockReadGate, DbTransportDocPusher, DbTransportVersionSyncer,
-    P2POperations, PincP2PAdapter, TransportDocPusher,
+    DbBlockClassifier, DbBlockReadGate, DbPeerReadGate, DbTransportDocPusher,
+    DbTransportVersionSyncer, P2POperations, PincP2PAdapter, TransportDocPusher,
 };
 
 pub type PincBlockstore = blockstore::DefraBlockstore;
@@ -117,34 +117,34 @@ impl PincPeer {
                 .placed_on(database.pool()),
         );
         let serve_acp = Arc::new(LateBoundServeAcp::new());
-        let (mut coordinator, sync_events) =
-            match p2p::sync::SyncCoordinator::with_head_provider_and_serve_gate(
-                dyn_transport.clone(),
-                Arc::clone(&blockstore),
-                p2p::network::Network::on(edge.clone()),
-                sync,
-                access_mode,
-                replicators,
-                p2p::sync::pooled_collection_store(
-                    Arc::new(
-                        p2p::sync::P2PCollectionStore::new(Arc::clone(&store))
-                            .with_max_txn_retries(database.options().max_txn_retries()),
-                    ),
-                    database.pool(),
+        let (mut coordinator, sync_events) = match p2p::sync::SyncCoordinator::with_peer_read_gate(
+            dyn_transport.clone(),
+            Arc::clone(&blockstore),
+            p2p::network::Network::on(edge.clone()),
+            sync,
+            access_mode,
+            replicators,
+            p2p::sync::pooled_collection_store(
+                Arc::new(
+                    p2p::sync::P2PCollectionStore::new(Arc::clone(&store))
+                        .with_max_txn_retries(database.options().max_txn_retries()),
                 ),
-                Arc::new(db::merge::create_head_provider(Arc::clone(&database))),
-                Arc::new(replication_filter::QueryReplicationFilterMatcher::new()),
-                DbBlockClassifier::new_arc(Arc::clone(&database)),
-                Arc::clone(&serve_acp),
-            )
-            .await
-            {
-                Ok(coordinator) => coordinator,
-                Err(error) => {
-                    stop_endpoint(&transport, endpoint_task).await;
-                    return Err(error.into());
-                }
-            };
+                database.pool(),
+            ),
+            Arc::new(db::merge::create_head_provider(Arc::clone(&database))),
+            Arc::new(replication_filter::QueryReplicationFilterMatcher::new()),
+            DbBlockClassifier::new_arc(Arc::clone(&database)),
+            Arc::clone(&serve_acp),
+            DbPeerReadGate::new_arc(Arc::clone(&database)),
+        )
+        .await
+        {
+            Ok(coordinator) => coordinator,
+            Err(error) => {
+                stop_endpoint(&transport, endpoint_task).await;
+                return Err(error.into());
+            }
+        };
 
         let failure_rx = db::merge::attach_failure_channel(&mut coordinator, 1024);
         let coordinator = Arc::new(coordinator);

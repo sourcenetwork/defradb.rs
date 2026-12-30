@@ -451,6 +451,11 @@ impl State {
             .and_then(|slot| slot.spec.merge_hold.clone())
     }
 
+    /// The peer-read validator node `name` was started with, running or stopped.
+    pub fn peer_read(&self, name: &str) -> Option<Arc<crate::peer_read_field::PeerReadByField>> {
+        self.slot(name).and_then(|slot| slot.spec.peer_read.clone())
+    }
+
     /// The compiled-query gate node `name` was started with, running or stopped.
     pub fn query_gate(
         &self,
