@@ -92,7 +92,11 @@ impl DefraQueryHandler {
         let mut budget = Budget(self.join_memory_bytes);
         let mut docs: Vec<Vec<Value>> = Vec::with_capacity(plan.tables.len());
         let mut slice = WorkSlice::default();
-        for (idx, (table, mut predicates)) in plan.tables.iter().zip(filters).enumerate() {
+        for (idx, (table, slot)) in plan.tables.iter().zip(filters).enumerate() {
+            let predicate::Slot {
+                mut predicates,
+                inputs,
+            } = slot;
             // Temporary predicates only overlap request construction. The
             // request itself stays live while the engine collects rows.
             let response = {
@@ -138,15 +142,25 @@ impl DefraQueryHandler {
                 }
                 let fields = build_field_list(plan, idx, group);
                 scratch.debit(fields.capacity())?;
-                let graphql = join_request(table, &predicates, &fields, scratch)?;
+                let declarations = inputs.declarations();
+                let variables = inputs.into_variables();
+                let mut request_budget = Budget(budget.0);
+                if let Some(values) = &variables {
+                    request_budget.document(values)?;
+                    scratch.debit(budget.0 - request_budget.0)?;
+                    scratch.debit(declarations.capacity())?;
+                }
+                let graphql = join_request(table, &predicates, &fields, &declarations, scratch)?;
+                drop(declarations);
                 drop(fields);
                 drop(predicates);
-                let result_bytes = budget.0.saturating_sub(graphql.capacity());
+                let result_bytes = request_budget.0.saturating_sub(graphql.capacity());
                 debug!(%graphql, "JOIN: querying table");
                 #[cfg(test)]
                 self.join_reads
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut request = Self::session_request(query::QueryRequest::new(graphql), caller);
+                request.variables = variables;
                 request.context = request.context.with_result_memory_bytes(result_bytes);
                 Self::execute_request_on(self.executor.as_ref(), request, txn_id).await?
             };
@@ -216,12 +230,15 @@ fn join_request(
     table: &str,
     filters: &[Filter<'_>],
     fields: &str,
+    declarations: &str,
     mut scratch: Budget,
 ) -> PgWireResult<String> {
     let available = scratch.0;
-    write_request(&mut scratch, table, filters, fields).map_err(|_| Budget::exceeded())?;
+    write_request(&mut scratch, table, filters, fields, declarations)
+        .map_err(|_| Budget::exceeded())?;
     let mut request = Vec::with_capacity(available - scratch.0);
-    write_request(&mut request, table, filters, fields).expect("writing to a Vec cannot fail");
+    write_request(&mut request, table, filters, fields, declarations)
+        .expect("writing to a Vec cannot fail");
     Ok(String::from_utf8(request).expect("GraphQL is UTF-8"))
 }
 
@@ -230,13 +247,14 @@ fn write_request(
     table: &str,
     filters: &[Filter<'_>],
     fields: &str,
+    declarations: &str,
 ) -> io::Result<()> {
     let (prefix, suffix) = match filters.len() {
         0 => ("", ""),
         1 => ("(filter: {", "})"),
         _ => ("(filter: {_and: [{", "}]})"),
     };
-    write!(out, "query {{ {table}{prefix}")?;
+    write!(out, "query{declarations} {{ {table}{prefix}")?;
     for (i, filter) in filters.iter().enumerate() {
         if i != 0 {
             out.write_all(b"}, {")?;
@@ -1161,7 +1179,12 @@ mod walk_tests {
         let rendered: Vec<_> = bound
             .filters
             .iter()
-            .map(|slot| slot.iter().map(Filter::render).collect::<Vec<_>>())
+            .map(|slot| {
+                slot.predicates
+                    .iter()
+                    .map(Filter::render)
+                    .collect::<Vec<_>>()
+            })
             .collect();
         assert_eq!(
             rendered,

@@ -12,10 +12,16 @@ use sqlparser::ast::{BinaryOperator, Expr, Query, UnaryOperator, Visit, Visitor}
 
 use super::bind::Column;
 use super::{pg_error, Budget, JoinClause, JoinPlan, JoinType, Key, OnTypes, WorkSlice};
-use crate::bridge::expr::{bind_filter, peel_nested, Filter};
+use crate::bridge::expr::{bind_filter, peel_nested, Filter, JsonInputs};
 use crate::bridge::FieldTypeMap;
 use crate::encode::pg_type_name;
 use crate::handler::translation_error;
+
+#[derive(Default)]
+pub(super) struct Slot<'a> {
+    pub predicates: Vec<Filter<'a>>,
+    pub inputs: JsonInputs,
+}
 
 /// Split only top-level conjunctions. A disjunction or negation must be
 /// evaluated as a unit, with the types belonging to that input occurrence.
@@ -23,8 +29,8 @@ pub(super) fn filters<'plan>(
     plan: &JoinPlan,
     predicate: Option<&'plan Expr>,
     schemas: &[Arc<CollectionVersion>],
-) -> PgWireResult<Vec<Vec<Filter<'plan>>>> {
-    let mut slots: Vec<_> = (0..schemas.len()).map(|_| Vec::new()).collect();
+) -> PgWireResult<Vec<Slot<'plan>>> {
+    let mut slots: Vec<_> = (0..schemas.len()).map(|_| Slot::default()).collect();
     let Some(predicate) = predicate else {
         return Ok(slots);
     };
@@ -40,7 +46,9 @@ pub(super) fn filters<'plan>(
     // An unmatched LEFT input would pass a null-accepting predicate. It is
     // safe to push only if another conjunct on that input demands a match.
     for (index, join) in plan.joins.iter().enumerate() {
-        if join.join_type == JoinType::Left && !slots[index + 1].is_empty() && !rejects_null[index]
+        if join.join_type == JoinType::Left
+            && !slots[index + 1].predicates.is_empty()
+            && !rejects_null[index]
         {
             return Err(pg_error(
                 "42601",
@@ -159,7 +167,7 @@ impl PredicateScope<'_> {
     fn bind<'plan>(
         &mut self,
         expr: &'plan Expr,
-        slots: &mut [Vec<Filter<'plan>>],
+        slots: &mut [Slot<'plan>],
         rejects_null: &mut [bool],
     ) -> PgWireResult<()> {
         let expr = peel_nested(expr);
@@ -175,13 +183,15 @@ impl PredicateScope<'_> {
         if let ControlFlow::Break(error) = expr.visit(self) {
             return Err(error);
         }
-        let filter = bind_filter(expr, Some(&self.types)).map_err(translation_error)?;
         let owner = self.owner.take().unwrap_or(0);
+        let slot = &mut slots[owner];
+        let filter =
+            bind_filter(expr, Some(&self.types), &mut slot.inputs).map_err(translation_error)?;
         self.types.clear();
         if owner != 0 && self.plan.joins[owner - 1].join_type == JoinType::Left {
             rejects_null[owner - 1] |= !matches_null_row(expr, false);
         }
-        slots[owner].push(filter);
+        slot.predicates.push(filter);
         Ok(())
     }
 }

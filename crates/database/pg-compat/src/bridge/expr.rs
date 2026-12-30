@@ -18,31 +18,45 @@ pub(crate) fn peel_nested(mut expr: &Expr) -> &Expr {
     expr
 }
 
-pub(crate) fn translate_where(
+#[derive(Debug, PartialEq)]
+pub(crate) struct SqlFilter {
+    pub text: String,
+    pub inputs: JsonInputs,
+}
+
+pub(super) fn translate_where(
     expr: &Expr,
     types: Option<&FieldTypeMap>,
-) -> Result<String, PgCompatError> {
-    Ok(bind_filter(expr, types)?.render())
+) -> Result<SqlFilter, PgCompatError> {
+    let mut inputs = JsonInputs::default();
+    let text = bind_filter(expr, types, &mut inputs)?.render();
+    Ok(SqlFilter { text, inputs })
 }
 
 pub(crate) fn bind_filter<'a>(
     expr: &'a Expr,
     types: Option<&FieldTypeMap>,
+    inputs: &mut JsonInputs,
 ) -> Result<Filter<'a>, PgCompatError> {
-    predicate(expr, types, false)
+    predicate(expr, types, false, inputs)
 }
 
 pub(super) fn bind_where(
     expr: &Expr,
     types: Option<&FieldTypeMap>,
 ) -> Result<JsonValue, PgCompatError> {
-    predicate(expr, types, false)
+    predicate(expr, types, false, &mut ())
 }
 
-// SELECT/UPDATE inline their filter, DELETE shares bound variables with
+// SELECT/UPDATE bind JSON operands; DELETE binds the entire filter for
 // cascade discovery. Keep SQL typing and three-valued logic identical.
 trait WhereFilter<'a>: Sized {
-    fn literal(expr: &'a Expr, hint: Option<&ScalarKind>) -> Result<Self, PgCompatError>;
+    type Inputs;
+    fn literal(
+        expr: &'a Expr,
+        hint: Option<&ScalarKind>,
+        inputs: &mut Self::Inputs,
+    ) -> Result<Self, PgCompatError>;
     fn null() -> Self;
     fn is_null(&self) -> bool;
     fn list(values: Vec<Self>) -> Self;
@@ -114,8 +128,14 @@ impl Filter<'_> {
 }
 
 impl<'a> WhereFilter<'a> for Filter<'a> {
-    fn literal(expr: &'a Expr, hint: Option<&ScalarKind>) -> Result<Self, PgCompatError> {
-        let filter = typed_literal(expr, hint)?;
+    type Inputs = JsonInputs;
+
+    fn literal(
+        expr: &'a Expr,
+        hint: Option<&ScalarKind>,
+        inputs: &mut JsonInputs,
+    ) -> Result<Self, PgCompatError> {
+        let filter = inputs.bind("predicate", expr, hint)?;
         // Check the final sign: the magnitude of i64::MIN only fits when negative.
         // DELETE instead binds JSON and can represent positive u64 values.
         if matches!(
@@ -164,8 +184,14 @@ fn is_integer_token(text: &str) -> bool {
 }
 
 impl WhereFilter<'_> for JsonValue {
-    fn literal(expr: &Expr, hint: Option<&ScalarKind>) -> Result<Self, PgCompatError> {
-        let text = typed_graphql_value(expr, hint)?;
+    type Inputs = ();
+
+    fn literal(expr: &Expr, hint: Option<&ScalarKind>, _: &mut ()) -> Result<Self, PgCompatError> {
+        let literal = typed_literal(expr, hint)?;
+        if let Some(value) = quoted_json(&literal, hint)? {
+            return Ok(value);
+        }
+        let text = literal.render();
         // Never let serde_json round an out-of-range integer to a float.
         if is_integer_token(&text) {
             return if text.starts_with('-') {
@@ -207,13 +233,16 @@ fn predicate<'a, F>(
     expr: &'a Expr,
     types: Option<&FieldTypeMap>,
     invert: bool,
+    inputs: &mut F::Inputs,
 ) -> Result<F, PgCompatError>
 where
     F: WhereFilter<'a>,
 {
     let expr = peel_nested(expr);
     match expr {
-        Expr::BinaryOp { left, op, right } => translate_binary_op(left, op, right, types, invert),
+        Expr::BinaryOp { left, op, right } => {
+            translate_binary_op(left, op, right, types, invert, inputs)
+        }
         Expr::IsNull(inner) | Expr::IsNotNull(inner) => {
             let field = field_name(inner)?;
             let op = if matches!(expr, Expr::IsNull(_)) ^ invert {
@@ -235,7 +264,7 @@ where
             let mut has_null = false;
             let mut values = Vec::with_capacity(list.len());
             for item in list {
-                let value = F::literal(item, hint)?;
+                let value = F::literal(item, hint, inputs)?;
                 if value.is_null() {
                     has_null = true;
                 } else {
@@ -295,7 +324,7 @@ where
                     "single-character wildcard on LIKE or ILIKE".into(),
                 ));
             }
-            let pat = F::literal(pattern, Some(&ScalarKind::String))?;
+            let pat = F::literal(pattern, Some(&ScalarKind::String), inputs)?;
             let op = match (matches!(expr, Expr::ILike { .. }), *negated ^ invert) {
                 (false, false) => "_like",
                 (false, true) => "_nlike",
@@ -318,14 +347,14 @@ where
             } else {
                 ("_and", "_ge", "_le")
             };
-            let l = comparison(field, lower, F::literal(low, hint)?);
-            let r = comparison(field, upper, F::literal(high, hint)?);
+            let l = comparison(field, lower, F::literal(low, hint, inputs)?);
+            let r = comparison(field, upper, F::literal(high, hint, inputs)?);
             Ok(F::combine(join, l, r))
         }
         Expr::UnaryOp {
             op: sqlparser::ast::UnaryOperator::Not,
             expr: inner,
-        } => predicate(inner, types, !invert),
+        } => predicate(inner, types, !invert, inputs),
         _ => Err(PgCompatError::UnsupportedSql(format!(
             "unsupported WHERE expression: {}",
             expr
@@ -339,14 +368,15 @@ fn translate_binary_op<'a, F>(
     right: &'a Expr,
     types: Option<&FieldTypeMap>,
     invert: bool,
+    inputs: &mut F::Inputs,
 ) -> Result<F, PgCompatError>
 where
     F: WhereFilter<'a>,
 {
     match op {
         BinaryOperator::And | BinaryOperator::Or => {
-            let l = predicate(left, types, invert)?;
-            let r = predicate(right, types, invert)?;
+            let l = predicate(left, types, invert, inputs)?;
+            let r = predicate(right, types, invert, inputs)?;
             let join = if matches!(op, BinaryOperator::And) ^ invert {
                 "_and"
             } else {
@@ -355,12 +385,21 @@ where
             Ok(F::combine(join, l, r))
         }
         _ => {
-            let field = field_name(left)?;
+            let (left, right) = if matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq)
+                && matches!(
+                    peel_nested(right),
+                    Expr::Identifier(_) | Expr::CompoundIdentifier(_)
+                ) {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            let field = field_name(peel_nested(left))?;
             let gql_op = sql_op_to_graphql(op, invert)?;
             // The column's declared type decides how its value is written, so
             // a Boolean filter stays a Boolean.
             let hint = types.and_then(|types| types.get(field));
-            Ok(comparison(field, gql_op, F::literal(right, hint)?))
+            Ok(comparison(field, gql_op, F::literal(right, hint, inputs)?))
         }
     }
 }
@@ -445,6 +484,18 @@ pub(crate) fn typed_graphql_value(
     Ok(typed_literal(expr, type_hint)?.render())
 }
 
+fn quoted_json(
+    literal: &Filter<'_>,
+    hint: Option<&ScalarKind>,
+) -> Result<Option<JsonValue>, PgCompatError> {
+    match (literal, hint.map(|kind| kind.base_kind())) {
+        (Filter::Text(text), Some(ScalarKind::NillableJson)) => serde_json::from_str(text)
+            .map(Some)
+            .map_err(|_| PgCompatError::InvalidJson),
+        _ => Ok(None),
+    }
+}
+
 /// Bind JSON as data: object keys need not be GraphQL names. An upsert can
 /// use the same value for its insert, existence check and update predicate.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -457,24 +508,32 @@ impl JsonInputs {
         expr: &Expr,
         hint: Option<&ScalarKind>,
     ) -> Result<String, PgCompatError> {
+        match self.bind(prefix, expr, hint)? {
+            Filter::Raw(value) => Ok(value.into_owned()),
+            literal => Ok(literal.render()),
+        }
+    }
+
+    fn bind<'a>(
+        &mut self,
+        prefix: &str,
+        expr: &'a Expr,
+        hint: Option<&ScalarKind>,
+    ) -> Result<Filter<'a>, PgCompatError> {
         let literal = typed_literal(expr, hint)?;
-        let (Filter::Text(text), Some(ScalarKind::NillableJson)) =
-            (&literal, hint.map(|kind| kind.base_kind()))
-        else {
-            return Ok(literal.render());
+        let Some(value) = quoted_json(&literal, hint)? else {
+            return Ok(literal);
         };
-        let value: JsonValue =
-            serde_json::from_str(text).map_err(|_| PgCompatError::InvalidJson)?;
         if value.is_null() {
-            return Ok("null".into());
+            return Ok(Filter::null());
         }
         let name = format!("{prefix}{}", self.0.len());
         let reference = format!("${name}");
         self.0.insert(name, std::sync::Arc::new(value));
-        Ok(reference)
+        Ok(Filter::Raw(reference.into()))
     }
 
-    pub(super) fn declarations(&self) -> String {
+    pub(crate) fn declarations(&self) -> String {
         if self.0.is_empty() {
             return String::new();
         }

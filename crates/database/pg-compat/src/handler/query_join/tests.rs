@@ -790,7 +790,12 @@ fn join_filters_resolve_slots_before_pushdown() {
     let rendered: Vec<_> = bound
         .filters
         .iter()
-        .map(|slot| slot.iter().map(Filter::render).collect::<Vec<_>>())
+        .map(|slot| {
+            slot.predicates
+                .iter()
+                .map(Filter::render)
+                .collect::<Vec<_>>()
+        })
         .collect();
     assert_eq!(
         rendered,

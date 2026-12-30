@@ -186,13 +186,16 @@ impl DefraQueryHandler {
     async fn handle_query_single(
         &self,
         graphql: &str,
+        variables: Option<serde_json::Value>,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         debug!(graphql, "Translated to GraphQL query");
 
         let table_name = extract_table_name_from_graphql(graphql);
-        let response = self.execute_graphql(graphql, txn_id, caller).await?;
+        let mut request = QueryRequest::new(graphql);
+        request.variables = variables;
+        let response = self.execute_request(request, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(pg_error("XX000", format_errors(&response.errors)));

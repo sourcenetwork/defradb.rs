@@ -144,7 +144,7 @@ pub enum SetOp {
 #[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SqlStatement {
-    Query(String),
+    Query(String, Option<serde_json::Value>),
     Mutation {
         graphql: String,
         variables: Option<serde_json::Value>,
@@ -186,7 +186,7 @@ pub enum SqlStatement {
     Aggregate {
         table_name: String,
         aggregates: Vec<AggregateExpr>,
-        filter: Option<String>,
+        filter: Option<expr::SqlFilter>,
     },
     /// GROUP BY query with aggregates.
     GroupBy {
@@ -194,7 +194,7 @@ pub enum SqlStatement {
         group_columns: Vec<String>,
         aggregates: Vec<AggregateExpr>,
         non_agg_columns: Vec<String>,
-        filter: Option<String>,
+        filter: Option<expr::SqlFilter>,
         having_filter: Option<HavingPredicate>,
     },
     /// JOIN query — multiple tables joined in memory.

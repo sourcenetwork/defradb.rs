@@ -63,7 +63,7 @@ pub(crate) fn operands(
     let left = super::dml::translate_query(left, None)?;
     let right = super::dml::translate_query(right, None)?;
     match (left, right) {
-        (SqlStatement::Query(left), SqlStatement::Query(right)) => Ok((left, right)),
+        (SqlStatement::Query(left, None), SqlStatement::Query(right, None)) => Ok((left, right)),
         _ => Err(PgCompatError::UnsupportedSetOperand),
     }
 }

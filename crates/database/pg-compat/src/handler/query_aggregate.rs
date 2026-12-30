@@ -8,16 +8,27 @@ use pgwire::error::PgWireResult;
 use rapidhash::{HashSetExt, RapidHashSet};
 use tracing::debug;
 
+use crate::bridge::expr::SqlFilter;
 use crate::bridge::{AggFunc, AggregateExpr, ConstantArgument, HavingOp, HavingPredicate};
 
 use super::DefraQueryHandler;
+
+fn declarations(filter: Option<&SqlFilter>) -> String {
+    filter.map(|f| f.inputs.declarations()).unwrap_or_default()
+}
+
+fn aggregate_request(graphql: String, filter: Option<&SqlFilter>) -> query::QueryRequest {
+    let mut request = query::QueryRequest::new(graphql);
+    request.variables = filter.and_then(|f| f.inputs.variables());
+    request
+}
 
 impl DefraQueryHandler {
     pub(super) async fn handle_aggregate(
         &self,
         table_name: &str,
         aggregates: &[AggregateExpr],
-        filter: Option<&str>,
+        filter: Option<&SqlFilter>,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
@@ -38,17 +49,25 @@ impl DefraQueryHandler {
                 inner_args.push(format!("field: \"{}\"", field));
             }
             if let Some(f) = filter {
-                inner_args.push(format!("filter: {{{}}}", f));
+                inner_args.push(format!("filter: {{{}}}", f.text));
             }
             let inner = if inner_args.is_empty() {
                 String::new()
             } else {
                 inner_args.join(", ")
             };
-            let graphql = format!("query {{ {}({}: {{{}}}) }}", gql_name, table_name, inner);
+            let graphql = format!(
+                "query{} {{ {}({}: {{{}}}) }}",
+                declarations(filter),
+                gql_name,
+                table_name,
+                inner
+            );
             debug!(graphql = %graphql, "Executing aggregate query");
 
-            let response = self.execute_graphql(&graphql, txn_id, caller).await?;
+            let response = self
+                .execute_request(aggregate_request(graphql, filter), txn_id, caller)
+                .await?;
 
             if response.has_errors() {
                 return Err(super::pg_error(
@@ -79,19 +98,27 @@ impl DefraQueryHandler {
         &self,
         table_name: &str,
         agg: &AggregateExpr,
-        filter: Option<&str>,
+        filter: Option<&SqlFilter>,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<serde_json::Value> {
         let field = agg.field.as_deref().unwrap_or("_docID");
         let filter_part = match filter {
-            Some(f) => format!("(filter: {{{}}})", f),
+            Some(f) => format!("(filter: {{{}}})", f.text),
             None => String::new(),
         };
-        let graphql = format!("query {{ {}{} {{ {} }} }}", table_name, filter_part, field);
+        let graphql = format!(
+            "query{} {{ {}{} {{ {} }} }}",
+            declarations(filter),
+            table_name,
+            filter_part,
+            field
+        );
         debug!(graphql = %graphql, "Executing COUNT(DISTINCT) via field query");
 
-        let response = self.execute_graphql(&graphql, txn_id, caller).await?;
+        let response = self
+            .execute_request(aggregate_request(graphql, filter), txn_id, caller)
+            .await?;
 
         if response.has_errors() {
             return Err(super::pg_error(
@@ -134,7 +161,7 @@ impl DefraQueryHandler {
         group_columns: &[String],
         aggregates: &[AggregateExpr],
         _non_agg_columns: &[String],
-        filter: Option<&str>,
+        filter: Option<&SqlFilter>,
         having_filter: Option<&HavingPredicate>,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
@@ -149,7 +176,7 @@ impl DefraQueryHandler {
 
         let mut args = vec![format!("groupBy: [{}]", group_by_str)];
         if let Some(f) = filter {
-            args.push(format!("filter: {{{}}}", f));
+            args.push(format!("filter: {{{}}}", f.text));
         }
 
         let mut select_fields = Vec::new();
@@ -167,7 +194,8 @@ impl DefraQueryHandler {
         }
 
         let graphql = format!(
-            "query {{ {}({}) {{ {} }} }}",
+            "query{} {{ {}({}) {{ {} }} }}",
+            declarations(filter),
             table_name,
             args.join(", "),
             select_fields.join(" ")
@@ -175,7 +203,9 @@ impl DefraQueryHandler {
 
         debug!(graphql = %graphql, "Executing GROUP BY query");
 
-        let response = self.execute_graphql(&graphql, txn_id, caller).await?;
+        let response = self
+            .execute_request(aggregate_request(graphql, filter), txn_id, caller)
+            .await?;
 
         if response.has_errors() {
             return Err(super::pg_error(

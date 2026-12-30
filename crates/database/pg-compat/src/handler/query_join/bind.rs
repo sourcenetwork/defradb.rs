@@ -7,7 +7,6 @@ use schema::{CollectionVersion, FieldKind, ScalarKind};
 use serde_json::Value;
 
 use super::{pg_error, predicate, JoinItem, JoinPlan};
-use crate::bridge::expr::Filter;
 use crate::bridge::join::{JoinColumn, JoinTable};
 use crate::bridge::{AggFunc, JoinType};
 use crate::encode::pg_type_name;
@@ -33,7 +32,7 @@ pub(super) struct BoundJoin<'plan> {
     pub plan: &'plan JoinPlan,
     pub on: Vec<OnTypes>,
     pub projection: Projection<'plan>,
-    pub filters: Vec<Vec<Filter<'plan>>>,
+    pub filters: Vec<predicate::Slot<'plan>>,
 }
 
 pub(super) struct OnTypes {
@@ -161,7 +160,7 @@ impl<'plan> BoundJoin<'plan> {
             };
             let clause = &mut plan.joins[idx];
             // A pushed WHERE on this side has been checked to reject unmatched rows.
-            if clause.join_type == JoinType::Left && !filters[joined].is_empty() {
+            if clause.join_type == JoinType::Left && !filters[joined].predicates.is_empty() {
                 clause.join_type = JoinType::Inner;
             }
             clause

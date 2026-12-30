@@ -102,8 +102,8 @@ impl DefraQueryHandler {
         };
 
         match statement {
-            SqlStatement::Query(graphql) => {
-                self.handle_query_single(&graphql, txn_id.as_deref(), caller.as_ref())
+            SqlStatement::Query(graphql, variables) => {
+                self.handle_query_single(&graphql, variables, txn_id.as_deref(), caller.as_ref())
                     .await
             }
             SqlStatement::Mutation {
@@ -253,7 +253,7 @@ impl DefraQueryHandler {
                 self.handle_aggregate(
                     &table_name,
                     &aggregates,
-                    filter.as_deref(),
+                    filter.as_ref(),
                     txn_id.as_deref(),
                     caller.as_ref(),
                 )
@@ -272,7 +272,7 @@ impl DefraQueryHandler {
                     &group_columns,
                     &aggregates,
                     &non_agg_columns,
-                    filter.as_deref(),
+                    filter.as_ref(),
                     having_filter.as_ref(),
                     txn_id.as_deref(),
                     caller.as_ref(),
@@ -347,9 +347,15 @@ impl DefraQueryHandler {
             }
         }
         let primary = match bridge::statement_table(&statement) {
-            // Never fall back to writing an untyped string if the destination
-            // schema cannot be resolved in this transaction.
-            Some(name) if matches!(statement, Statement::Insert(_) | Statement::Update { .. }) => {
+            // Resolve filter operands against the same schema as the write.
+            // A transaction may have a different JSON field from the live schema.
+            Some(name)
+                if txn_id.is_some()
+                    || matches!(
+                        statement,
+                        Statement::Insert(_) | Statement::Update { .. } | Statement::Delete(_)
+                    ) =>
+            {
                 let collection = self
                     .session_collections(txn_id, caller)?
                     .get_collection(&name)

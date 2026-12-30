@@ -45,6 +45,52 @@ async fn stored(client: &mut TcpStream) -> Result<Vec<(i32, Option<Value>)>, Wir
     Ok(rows)
 }
 
+async fn check_json_predicates(client: &mut TcpStream) -> Result<(), WireError> {
+    for (query, expected) in [
+        (r#"SELECT seq FROM Items WHERE payload = '{"odd-key":[true,null,9007199254740993],"n":7}'"#, "1"),
+        (r#"SELECT seq FROM Items WHERE '"7"' = payload"#, "2"),
+        ("SELECT seq FROM Items WHERE payload = '7'", "3"),
+        ("SELECT DISTINCT seq FROM Items WHERE payload = '7'", "3"),
+        ("SELECT COUNT(*) FROM Items WHERE payload IN ('7', '\"7\"')", "2"),
+        ("SELECT COUNT(DISTINCT seq) FROM Items WHERE payload = '7'", "1"),
+        ("SELECT i.seq FROM Items i JOIN Items j ON i.seq = j.seq WHERE i.payload = '7' AND j.payload = '7'", "3"),
+        ("SELECT seq FROM Items WHERE payload = '7' UNION SELECT seq FROM Items WHERE payload = 'false'", "3"),
+    ] {
+        assert_eq!(sql(client, query).await?.column(), [expected], "{query}");
+    }
+    assert_eq!(
+        sql(
+            client,
+            "SELECT label, COUNT(*) FROM Items WHERE payload = '7' GROUP BY label"
+        )
+        .await?
+        .rows,
+        [vec![Some("seven".to_owned()), Some("1".to_owned())]]
+    );
+    let select = "SELECT seq FROM Items WHERE payload = $1";
+    send_parse(client, select).await?;
+    for (parameter, expected) in [(r#""7""#, "2"), ("7", "3")] {
+        bind_portal(client, "", Some(parameter)).await?;
+        send_requests(client, &[(b'E', &[0; 5]), (b'S', &[])]).await?;
+        assert_eq!(read_rows(client).await?.column(), [expected]);
+    }
+    let before = stored(client).await?;
+    for query in [
+        "SELECT seq FROM Items WHERE payload = '{oops'",
+        "UPDATE Items SET payload = '0' WHERE payload = '{oops'",
+        "DELETE FROM Items WHERE payload = '{oops'",
+    ] {
+        assert_error(
+            sql(client, query).await,
+            query,
+            "22P02",
+            "invalid input syntax for type json",
+        );
+        assert_eq!(stored(client).await?, before, "{query}");
+    }
+    Ok(())
+}
+
 impl Session for JsonInput {
     type Output = ();
 
@@ -84,10 +130,11 @@ impl Session for JsonInput {
                 .column(),
             ["{oops"]
         );
+        check_json_predicates(&mut client).await?;
         sql(&mut client, "BEGIN").await?;
         sql(
             &mut client,
-            "UPDATE Items SET payload = '[true,4]' WHERE seq = 1",
+            r#"UPDATE Items SET payload = '[true,4]' WHERE payload = '{"n":7,"odd-key":[true,null,9007199254740993]}'"#,
         )
         .await?;
         sql(
@@ -131,6 +178,14 @@ impl Session for JsonInput {
         }
         sql(
             &mut client,
+            r#"DELETE FROM Items WHERE payload = '{"a b":"it''s $1"}'"#,
+        )
+        .await?;
+        let mut remaining = expected.to_vec();
+        remaining.remove(2);
+        assert_eq!(stored(&mut client).await?, remaining);
+        sql(
+            &mut client,
             "CREATE TABLE Entries (keyval JSON, result JSONB)",
         )
         .await?;
@@ -146,9 +201,12 @@ impl Session for JsonInput {
         )
         .await?;
         assert_eq!(
-            sql(&mut client, "SELECT result FROM Entries")
-                .await?
-                .column(),
+            sql(
+                &mut client,
+                "SELECT result FROM Entries WHERE keyval = '11'"
+            )
+            .await?
+            .column(),
             [r#"{"value":9}"#]
         );
         Ok(())

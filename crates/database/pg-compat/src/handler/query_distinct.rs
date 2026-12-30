@@ -22,8 +22,8 @@ impl DefraQueryHandler {
     where
         C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
     {
-        let graphql = match &inner {
-            SqlStatement::Query(g) => g.clone(),
+        let (graphql, variables) = match inner {
+            SqlStatement::Query(g, variables) => (g, variables),
             _ => {
                 return Err(pg_error(
                     "0A000",
@@ -33,8 +33,10 @@ impl DefraQueryHandler {
         };
 
         let table_name = super::extract_table_name_from_graphql(&graphql);
+        let mut request = query::QueryRequest::new(&graphql);
+        request.variables = variables;
         let response = self
-            .execute_graphql(&graphql, txn_id.as_deref(), caller.as_ref())
+            .execute_request(request, txn_id.as_deref(), caller.as_ref())
             .await?;
 
         if response.has_errors() {

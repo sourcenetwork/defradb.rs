@@ -7,8 +7,8 @@ use crate::error::PgCompatError;
 
 use super::aggregate;
 use super::expr::{
-    bind_where, expr_to_field_name, graphql_string, translate_limit_expr, translate_order,
-    translate_projection, translate_synthetic_query, translate_where, JsonInputs,
+    bind_filter, bind_where, expr_to_field_name, graphql_string, translate_limit_expr,
+    translate_order, translate_projection, translate_synthetic_query, JsonInputs,
 };
 use super::join;
 use super::params::statement_table;
@@ -114,8 +114,9 @@ pub(crate) fn translate_query(
 
     let mut args = Vec::new();
 
+    let mut inputs = JsonInputs::default();
     if let Some(ref selection) = select.selection {
-        let filter = translate_where(selection, field_types)?;
+        let filter = bind_filter(selection, field_types, &mut inputs)?.render();
         args.push(format!("filter: {{{}}}", filter));
     }
 
@@ -153,10 +154,16 @@ pub(crate) fn translate_query(
         format!("({})", args.join(", "))
     };
 
-    let stmt = SqlStatement::Query(format!(
-        "query {{ {}{} {{ {} }} }}",
-        table_name, args_str, fields
-    ));
+    let stmt = SqlStatement::Query(
+        format!(
+            "query{} {{ {}{} {{ {} }} }}",
+            inputs.declarations(),
+            table_name,
+            args_str,
+            fields
+        ),
+        inputs.into_variables(),
+    );
 
     if is_distinct {
         return Ok(SqlStatement::Distinct {
@@ -425,7 +432,7 @@ pub(super) fn translate_update(
     let mut args = Vec::new();
 
     if let Some(sel) = selection {
-        args.push(mutation_selector(sel, field_types)?);
+        args.push(mutation_selector(sel, field_types, &mut inputs)?);
     }
 
     args.push(format!("input: {}", input_str));
@@ -491,11 +498,12 @@ pub(super) fn translate_delete(
 fn mutation_selector(
     expr: &Expr,
     field_types: Option<&FieldTypeMap>,
+    inputs: &mut JsonInputs,
 ) -> Result<String, PgCompatError> {
     if let Some(doc_id) = try_extract_docid(expr) {
         return Ok(format!("docID: {}", graphql_string(doc_id)));
     }
-    let filter = translate_where(expr, field_types)?;
+    let filter = bind_filter(expr, field_types, inputs)?.render();
     Ok(format!("filter: {{{filter}}}"))
 }
 
