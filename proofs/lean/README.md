@@ -8,6 +8,11 @@ The proof split is intentional:
 
 ## Lean Theorems
 
+Chained downsample windows (`SparseRollup`):
+
+- `coverage`: `[propext, Classical.choice, Quot.sound]`.
+- `waitForTail`, `gap`, `empty`: `[propext]`.
+
 Subscription root routing (`SubscriptionRootOpen`):
 
 - `similarity_refused`, `underscore_is_collection`, `encrypted_refused`, `unknown_collection_refused`, `existing_underscore_opens`, `semantic_error_stays_streamed`, `inline_stays_streamed`, `unknown_underscore_message`, `ambiguous_operations_refused`: no axioms.
@@ -101,6 +106,11 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 - `Ed25519KeyAdmission.first_bytes_are_one_then_zeros`: *(no axioms)*; `first_refused`, `small_order_refused`, `admit_sound`: `[propext, Quot.sound]`; `accept_needs_admission`, `small_order_accepts_nothing`: `[propext]`. Bytes become an Ed25519 public key only when they are a canonical, non-small-order point, and no signature is accepted for a refused key.
 
+Downsample refresh order (`WindowHeightPrefix`):
+
+- `orderedPair`, `reverse`, `sameBucket`: `[propext]`.
+- `closedPrefix`: `[propext, Quot.sound]`.
+
 View ACP cleanup and action recovery:
 
 - `ViewAcpAbort.commit_keeps`, `abort_cleans_unused`, `abort_keeps_twin`: *(no axioms)*. Transaction aborts undo only registrations no committed view uses; commits retain their registrations.
@@ -150,6 +160,11 @@ Collection cache (`CollectionCacheLayers`):
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
+
+Patched self-relations (`PatchedSelfLink`): `patch` and `many` depend only on `propext`,
+`sibling` uses no axioms and `duplicate` uses `propext` and `Quot.sound`.
+A local link reads the patched opposite. A sibling keeps its own definition, and only
+a singular opposite on a primary link calls for uniqueness.
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 

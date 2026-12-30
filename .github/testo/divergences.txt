@@ -30,6 +30,10 @@ testo txn::patch_collection::txn_failed_patch_rolls_back_only_its_own_changes
 # Go accepts removing this indexed field; Rust refuses it. Go's indexed-field
 # patch behavior is tracked at https://github.com/sourcenetwork/defradb/issues/4722.
 testo index::remove_indexed_field::removing_an_indexed_field_names_the_index_and_keeps_the_collection_usable
+# Go cannot create the one-to-one index because the self-relation patch has no _mentorID.
+testo index::patch_self_relation::a_patched_mentor_is_unique_after_restart
+# Go accepts the list opposite but rejects _mentorID on the first linked write.
+testo index::patch_self_relation::a_patched_mentor_can_have_many_mentees
 # Go accepts a patch adding a `Blob` field with no piece settings, and its `Blob` is
 # the nillable blob, kind 13; Rust refuses it with "@pieces is required on a Blob field",
 # since every `Blob` field states how it is cut.
