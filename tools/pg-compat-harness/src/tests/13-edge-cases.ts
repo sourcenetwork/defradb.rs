@@ -16,11 +16,9 @@ import {
   makeMessage,
   makeTodo,
 } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Empty result set — query that matches nothing
   results.push(
     await test("empty result set", async () => {
@@ -328,8 +326,6 @@ export async function run(): Promise<TestResult[]> {
       await db.delete(ProjectTable).where(eq(ProjectTable.id, proj.id));
     })
   );
-
-  return results;
 }
 
 async function test(

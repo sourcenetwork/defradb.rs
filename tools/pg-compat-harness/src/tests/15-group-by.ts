@@ -4,11 +4,9 @@ import { db } from "../db";
 import { count, sum, eq, gt, inArray } from "drizzle-orm";
 import { TodoTable, SessionTable, ProjectTable } from "../schema";
 import { makeProject, makeSession, makeTodo } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Seed: 1 project, 3 sessions, todos distributed across sessions
   const proj = makeProject({ name: "group-test-project" });
   await db.insert(ProjectTable).values(proj);
@@ -121,8 +119,6 @@ export async function run(): Promise<TestResult[]> {
       if (result.length !== 0) throw new Error(`Expected 0 groups, got ${result.length}`);
     })
   );
-
-  return results;
 }
 
 async function test(

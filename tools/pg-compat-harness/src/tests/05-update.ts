@@ -4,11 +4,9 @@ import { db } from "../db";
 import { eq } from "drizzle-orm";
 import { ProjectTable, SessionTable, TodoTable } from "../schema";
 import { makeProject, makeSession, makeTodo } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Seed
   const proj = makeProject({ name: "update-test" });
   await db.insert(ProjectTable).values(proj);
@@ -99,8 +97,6 @@ export async function run(): Promise<TestResult[]> {
       if (rows[0].status !== "completed") throw new Error("Status not updated");
     })
   );
-
-  return results;
 }
 
 async function test(

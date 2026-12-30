@@ -4,11 +4,9 @@ import { db } from "../db";
 import { eq, and, inArray, notInArray } from "drizzle-orm";
 import { ProjectTable, SessionTable } from "../schema";
 import { makeProject, makeSession } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Seed: projects with varying sessions
   const projects = [
     makeProject({ name: "Subquery proj A", worktree: "/path/a" }),
@@ -110,8 +108,6 @@ export async function run(): Promise<TestResult[]> {
         throw new Error(`Expected project C, got ${ours[0].name}`);
     })
   );
-
-  return results;
 }
 
 async function test(

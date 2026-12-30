@@ -5,11 +5,9 @@ import { db } from "../db";
 import { eq, desc } from "drizzle-orm";
 import { ProjectTable, SessionTable } from "../schema";
 import { makeProject, makeSessions } from "../fixtures";
-import type { TestResult } from "../run";
+import type { Cleanup, TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<Cleanup> {
   // Seed 120 sessions
   const proj = makeProject({ name: "pagination-test" });
   await db.insert(ProjectTable).values(proj);
@@ -101,11 +99,10 @@ export async function run(): Promise<TestResult[]> {
     })
   );
 
-  // Cleanup
-  await db.delete(SessionTable).where(eq(SessionTable.project_id, proj.id));
-  await db.delete(ProjectTable).where(eq(ProjectTable.id, proj.id));
-
-  return results;
+  return async () => {
+    await db.delete(SessionTable).where(eq(SessionTable.project_id, proj.id));
+    await db.delete(ProjectTable).where(eq(ProjectTable.id, proj.id));
+  };
 }
 
 async function test(

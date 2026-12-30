@@ -4,11 +4,9 @@ import { db } from "../db";
 import { eq, and, asc } from "drizzle-orm";
 import { TodoTable, SessionTable, ProjectTable } from "../schema";
 import { makeProject, makeSession, makeTodo } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Seed: todos with overlapping status/priority values
   const proj = makeProject({ name: "distinct-test-project" });
   await db.insert(ProjectTable).values(proj);
@@ -77,8 +75,6 @@ export async function run(): Promise<TestResult[]> {
       if (rows.length !== 2) throw new Error(`Expected 2 distinct, got ${rows.length}`);
     })
   );
-
-  return results;
 }
 
 async function test(

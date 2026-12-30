@@ -4,11 +4,9 @@ import { db } from "../db";
 import { eq, inArray } from "drizzle-orm";
 import { ProjectTable, SessionTable, MessageTable } from "../schema";
 import { makeProject, makeSession, makeMessage } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Seed: 3 projects, varying sessions
   const projects = [
     makeProject({ name: "Join project A" }),
@@ -134,8 +132,6 @@ export async function run(): Promise<TestResult[]> {
       if (rows.length !== 3) throw new Error(`Expected 3 rows, got ${rows.length}`);
     })
   );
-
-  return results;
 }
 
 async function test(

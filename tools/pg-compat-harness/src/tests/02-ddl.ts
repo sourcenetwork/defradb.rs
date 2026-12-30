@@ -6,13 +6,11 @@
 
 import { sql } from "../db";
 import { join } from "path";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
 const ROOT = new URL("../../", import.meta.url).pathname;
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Drop all tables first (reverse dependency order) — raw SQL cleanup
   results.push(
     await test("drop existing tables", async () => {
@@ -142,8 +140,6 @@ export async function run(): Promise<TestResult[]> {
         throw new Error(`Expected composite PK (session_id, position), got: ${cols.join(", ")}`);
     })
   );
-
-  return results;
 }
 
 async function test(

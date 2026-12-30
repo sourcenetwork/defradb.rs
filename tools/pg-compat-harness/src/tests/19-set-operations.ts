@@ -5,11 +5,9 @@ import { eq, inArray } from "drizzle-orm";
 import { union, unionAll, intersect, intersectAll, except, exceptAll } from "drizzle-orm/pg-core";
 import { ProjectTable } from "../schema";
 import { makeProject } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Seed: projects for set operations
   const projects = [
     makeProject({ name: "Set proj A" }),
@@ -116,8 +114,6 @@ export async function run(): Promise<TestResult[]> {
       })
     );
   }
-
-  return results;
 }
 
 async function test(

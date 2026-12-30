@@ -4,11 +4,9 @@ import { db, sql } from "../db";
 import { eq } from "drizzle-orm";
 import { ProjectTable, SessionTable, MessageTable } from "../schema";
 import { makeProject, makeSession, makeMessage } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Transaction that commits
   results.push(
     await test("transaction commit", async () => {
@@ -118,8 +116,6 @@ export async function run(): Promise<TestResult[]> {
       await sql`DELETE FROM project WHERE id = ${proj.id}`;
     })
   );
-
-  return results;
 }
 
 async function test(

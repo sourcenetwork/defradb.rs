@@ -22,11 +22,9 @@ import {
   makePermission,
   makeSessionShare,
 } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Step 1: Initialize project
   results.push(
     await test("lifecycle: create project", async () => {
@@ -237,8 +235,6 @@ export async function run(): Promise<TestResult[]> {
       if (perms.length !== 0) throw new Error("Permissions not cascaded");
     })
   );
-
-  return results;
 }
 
 async function test(
