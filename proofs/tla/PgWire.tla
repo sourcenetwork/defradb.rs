@@ -53,7 +53,9 @@
 \*      - INV_NothingAfterEnd;
 \*   8. when TLS is required, the startup handler lets a client in without
 \*      TLS - INV_TlsRequired;
-\*   9. the client closed, or a fatal error or a cancel request ended the
+\*   9. a fatal error sends ReadyForQuery while still awaiting startup, or
+\*      skips it during authentication - INV_FatalStartupState;
+\*  10. the client closed, or a fatal error or a cancel request ended the
 \*      connection, and the task never ends - LIVE_Ends.
 \*
 \* What the startup handler must uphold (a contract, with its own RED
@@ -62,8 +64,9 @@
 \* InvalidPassword, UnsupportedProtocolVersion, FailedToCoercePasswordMessage
 \* and I/O errors, which pgwire's ErrorInfo maps to FATAL. A handler that
 \* returned a plain ERROR would leave the connection in ReadyForQuery with
-\* nobody logged in, since report() treats the startup message like any
-\* simple message.
+\* nobody logged in. Only a FATAL error in AwaitingStartup closes immediately
+\* after ErrorResponse. A bad password arrives later, during authentication:
+\* report still sends ReadyForQuery before closing in that case.
 \*
 \* Correspondence with the Rust code (crates/database/pg-compat/src/wire/ unless
 \* named; line numbers are process.rs unless named):
@@ -81,9 +84,8 @@
 \*   |                    | connection.next); SSLRequest is accepted or refused and   |
 \*   |                    | GSS is refused                                            |
 \*   | pc = "loop"        | run's loop                                                |
-\*   | LoopStep           | one turn: the read (process.rs:174-194), the extended    |
-\*   |                    | flag (195-198), dispatch (202-211, 319-409), report on   |
-\*   |                    | an error (218-221, 414-449), the close check (222-224)   |
+\*   | LoopStep           | one turn of run: read, compute the extended flag,         |
+\*   |                    | dispatch, report an error and check is_closed             |
 \*   | TimeOut            | a timeout_at wait finds the deadline passed: `else       |
 \*   |                    | { return Ok(()) }` (process.rs:75-77, 93-96, 124-129)   |
 \*   |                    | and `.and_then(Result::ok).flatten()` (process.rs:181-  |
@@ -113,7 +115,10 @@
 \*   |                    | wait, as a fresh sleep per read would give)              |
 \*   | StartupOnly        | the `starting` check (process.rs:174-180) (RED: reads of|
 \*   |                    | started connection also under the deadline)              |
-\*   | WaitForSync        | report's `if wait_for_sync` (process.rs:434-435) (RED:   |
+\*   | CloseBeforeReady   | report closes after ErrorResponse on a fatal error in   |
+\*   |                    | AwaitingStartup, before changing state or sending Ready  |
+\*   |                    | (process.rs:457-464). RED: fall through to Ready.        |
+\*   | WaitForSync        | report's `if wait_for_sync` (process.rs:466-475) (RED:   |
 \*   |                    | always ReadyForQuery)                                    |
 \*   | SyncOnly           | AwaitingSync handles only Sync (process.rs:346-352)      |
 \*   |                    | (RED: handles every message)                             |
@@ -123,11 +128,11 @@
 \*   |                    | 198) (RED: from the message alone)                       |
 \*   | CopyDoneLeaves     | set_state(ReadyForQuery) on every CopyDone               |
 \*   |                    | (process.rs:355-365) (RED: stays in the copy)            |
-\*   | CloseOnEnd         | report closes on a fatal error (process.rs:445-447),     |
-\*   |                    | dispatch closes after a cancel (process.rs:336-340)      |
+\*   | CloseOnEnd         | both fatal exits of report (process.rs:463, 477-479);    |
+\*   |                    | dispatch closes after a cancel (process.rs:366)          |
 \*   |                    | (RED: neither closes)                                    |
 \*   | StopOnClose        | `if connection.is_closed() { return Ok(()) }`            |
-\*   |                    | (process.rs:222-224) (RED: the loop reads on, the CI bug)|
+\*   |                    | (process.rs:239) (RED: the loop reads on, the CI bug)    |
 \*   | StartupErrorsFatal | contract: DIDAuthHandler::on_startup's errors are FATAL  |
 \*   |                    | (handler/auth.rs:41-118; pgwire error.rs ErrorInfo)      |
 \*   | SimpleCopy,        | whether a query handler may start a copy from a Query or |
@@ -174,7 +179,7 @@ EXTENDS Naturals, Sequences
 \* Naturals gives numbers; Sequences gives the client's queue of messages.
 
 CONSTANTS Limit, MaxTime, MaxMsgs, PreMsgs, PostMsgs,
-          SimpleCopy, ExtendedCopy, StartupErrorsFatal,
+          SimpleCopy, ExtendedCopy, StartupErrorsFatal, CloseBeforeReady,
           DeadlineAtAccept, SslArmed, StartupArmed, OneDeadline, StartupOnly,
           WaitForSync, SyncOnly, SyncResumes, CopyFlagFromState,
           CopyDoneLeaves, CloseOnEnd, StopOnClose, TlsMode, RequireTls
@@ -204,7 +209,7 @@ ASSUME /\ Limit \in 1..3
        /\ \A s \in {SimpleCopy, ExtendedCopy, StartupErrorsFatal, DeadlineAtAccept,
                     SslArmed, StartupArmed, OneDeadline, StartupOnly, WaitForSync,
                     SyncOnly, SyncResumes, CopyFlagFromState, CopyDoneLeaves,
-                    CloseOnEnd, StopOnClose, RequireTls} : s \in BOOLEAN
+                    CloseBeforeReady, CloseOnEnd, StopOnClose, RequireTls} : s \in BOOLEAN
        \* and every switch is on or off.
 
 VARIABLES now, dl, pc, st, inbox, sent, cph, eof, closed, fin, started,
@@ -350,7 +355,7 @@ TypeOK ==
   /\ eof \in BOOLEAN /\ closed \in BOOLEAN /\ fin \in BOOLEAN
   /\ started \in BOOLEAN /\ skipping \in BOOLEAN /\ secure \in BOOLEAN
   \* the flags are flags;
-  /\ broke \subseteq {"startedTimeout", "unauth", "skip", "copy", "afterEnd"}
+  /\ broke \subseteq {"startedTimeout", "unauth", "skip", "copy", "afterEnd", "fatalState"}
   \* and only these promises can be broken.
 
 Init ==
@@ -512,6 +517,8 @@ Dispatch(m, o) ==
       \* a query that starts a copy;
                 [] o = "copy" -> "copyE"
       \* an Execute that starts one;
+                [] o = "fatal" /\ st = "startup" /\ CloseBeforeReady -> st
+      \* report closes without setting a query state or sending ReadyForQuery;
                 [] err /\ CodeExt(m) /\ WaitForSync -> "sync"
       \* report after an extended error: AwaitingSync;
                 [] err -> "ready"
@@ -541,6 +548,10 @@ Dispatch(m, o) ==
      \* reading anything after the end breaks a promise;
                  \cup (IF h \in QueryHandlers /\ ~started THEN {"unauth"} ELSE {})
      \* so does a query handler before the startup finished;
+                 \cup (IF o = "fatal" /\ ((st = "startup" /\ sNew # "startup")
+                                         \/ (st = "auth" /\ sNew # "ready"))
+                       THEN {"fatalState"} ELSE {})
+     \* startup refusal must leave the state alone; a bad password still gets Ready;
                  \cup (IF skipping /\ h \notin {"drop", "sync", "cancel"} THEN {"skip"} ELSE {})
      \* so does handling anything but Sync during a skip;
                  \cup (IF st \in CopyStates /\ (h \in {"done", "fail"} \/ err) /\ sNew \in CopyStates
@@ -583,6 +594,10 @@ INV_StartedNeverTimedOut == "startedTimeout" \notin broke
 INV_NoQueryBeforeStartup == "unauth" \notin broke
 \* Promise: no query, extended-query or copy handler runs before the startup
 \* handler let the user in.
+
+INV_FatalStartupState == "fatalState" \notin broke
+\* Promise: before closing on a fatal error, report skips ReadyForQuery in
+\* AwaitingStartup but not in AuthenticationInProgress.
 
 INV_TlsRequired == TlsMode = "required" => ~(started /\ ~secure)
 \* Promise: when TLS is required, a client never finishes startup in plaintext.
