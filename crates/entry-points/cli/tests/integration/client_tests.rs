@@ -12,37 +12,6 @@ use cli::config::{ApiConfig, Config};
 use cli::error::Error;
 
 #[test]
-#[mantra_macros::req_test("defra.cli.client.write_selector")]
-fn document_writes_reject_conflicting_selectors() {
-    for verb in ["update", "delete"] {
-        let mut command = vec![
-            "defradb",
-            "client",
-            "document",
-            "--collection-name",
-            "Book",
-            verb,
-        ];
-        if verb == "update" {
-            command.extend(["--updater", r#"{"title":"new"}"#]);
-        }
-        let id = ["--docID", "A"];
-        let filter = ["--filter", r#"{title: {_eq: "B"}}"#];
-        for (first, second) in [(id, filter), (filter, id)] {
-            let args = command.iter().copied().chain(first);
-            Cli::try_parse_from(args.clone()).unwrap();
-            let error = Cli::try_parse_from(args.chain(second)).unwrap_err();
-            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
-            let message = error.to_string();
-            assert!(
-                message.contains("--docID") && message.contains("--filter"),
-                "{message}"
-            );
-        }
-    }
-}
-
-#[test]
 fn client_endpoint_validation_refuses_unsupported_schemes_and_missing_hosts() {
     use cli::commands::client::http_client::validate_endpoint;
 

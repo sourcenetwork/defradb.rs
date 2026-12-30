@@ -5,7 +5,7 @@ use integration_test::ClientType;
 use serde_json::json;
 use testo::prelude::Multiplier;
 
-fn client(url: &str, args: &[&str]) -> std::process::Output {
+pub(super) fn client(url: &str, args: &[&str]) -> std::process::Output {
     let root = tempfile::tempdir().unwrap();
     std::process::Command::new(integration_test::rust_binary())
         .arg("--rootdir")
