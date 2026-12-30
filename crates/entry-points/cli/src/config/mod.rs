@@ -16,6 +16,7 @@ mod workers;
 pub(crate) mod yaml_value;
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -111,6 +112,29 @@ pub fn config_names(body: &str, section: &str, key: &str) -> bool {
         .ok()
         .is_some_and(|file| file.get(section).and_then(|s| s.get(key)).is_some())
 }
+
+type StageConfig<'writer> = dyn FnMut(&mut fs::File) -> io::Result<()> + 'writer;
+
+/// Only a completed write may claim the final name. Losing a race to a
+/// completed config is success, but staging failures must still be reported.
+fn install_defaults(root: &Path, path: &Path, write: &mut StageConfig<'_>) -> Result<()> {
+    let failure = |source| Error::WriteConfig {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut staged = tempfile::NamedTempFile::new_in(root).map_err(failure)?;
+    write(staged.as_file_mut()).map_err(failure)?;
+    staged.as_file().sync_all().map_err(failure)?;
+    match staged.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(failure(error.error)),
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/default_config.rs"]
+mod default_config;
 
 impl Config {
     /// Load configuration from CLI args, environment, and config file
@@ -412,9 +436,8 @@ impl Config {
         let config_path = self.rootdir.join("config.yaml");
         if !config_path.exists() {
             let yaml = yaml_value::serialize_yaml(&Self::default())?;
-            fs::write(&config_path, yaml).map_err(|e| Error::WriteConfig {
-                path: config_path,
-                source: e,
+            install_defaults(&self.rootdir, &config_path, &mut |file| {
+                file.write_all(yaml.as_bytes())
             })?;
         }
         Ok(())

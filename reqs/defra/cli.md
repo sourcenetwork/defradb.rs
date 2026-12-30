@@ -26,6 +26,14 @@ A Rust key that is present in the same section wins over its Go spelling. Keys o
 
 A `config.yaml` whose `net` section holds a key the node has no setting for (after known Go and legacy Rust keys are handled) fails to load with ``failed to parse config file <path>: unknown field `<key>`, expected one of …``, naming the key and every key the section takes. A misspelt `net.pinc_allowed_peers` stops the start.
 
+# `defra.cli.config.install_defaults`: A first start installs a complete configuration without replacing a competing file
+
+- **Parents:** ["defra.cli.config.rootdir"]
+- **Scenarios:** ["config::default_config::a_config_installed_during_staging_wins", "config::default_config::failed_staging_leaves_no_partial_config", "config::default_config::a_new_config_is_complete_and_existing_settings_are_kept"]
+- **Scope:** "Native tests in crates/entry-points/cli/tests/unit/default_config.rs: Testo cannot pause the default writer before publication or fail a partial write."
+
+Start and setup publish all of the default `config.yaml` only if no file is already there. Settings installed while defaults are being prepared remain byte-for-byte unchanged. A failed write leaves no partial file or staging file and reports `failed to write config file <path>: <cause>`.
+
 # `defra.cli.config.legacy_rust_net`: Load pre-pinc-only Rust config files
 
 - **Parents:** ["defra.cli.pinc"]

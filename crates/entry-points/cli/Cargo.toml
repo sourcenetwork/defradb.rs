@@ -53,6 +53,7 @@ telemetry = { path = "../../building-blocks/telemetry", default-features = false
 
 # CLI
 clap = { version = "4.5", features = ["derive", "env"] }
+tempfile = "3.17"
 
 # Async runtime
 nuclei.workspace = true
@@ -148,7 +149,6 @@ defra-http = { path = "../../surfaces/http", features = ["test-utils"] }
 kovan-channel.workspace = true
 rcgen = "0.14"
 toml = "1.1"
-tempfile = "3.17"
 portpicker = "0.1"
 # Delegations a test signs as a caller of `--document-acp-type vera-embedded`.
 vera-delegation = { path = "../../engine/vera-delegation" }
