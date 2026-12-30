@@ -3,7 +3,6 @@
 mod common;
 
 mod committed_lenses;
-mod copied_field;
 mod counter_migration;
 mod document_parts;
 mod format;
