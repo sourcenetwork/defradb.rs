@@ -5,7 +5,8 @@
 
 use integration_test::actions::shared::{Lens, LensModule};
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, AddLens, AddView, GetCollections, NewNode, Request,
+    Actions, AddCollection, AddDoc, AddLens, AddView, GetCollections, NewNode, RefreshViews,
+    Request,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -555,5 +556,99 @@ fn a_view_another_view_reads_keeps_docid_order() {
         integration_test::scenario_id!(),
         Some(RUST_CLIENTS),
         actions,
+    );
+}
+
+/// `query` as a view of `storage`, over authors written as Eve, Ann, Dee, Bob
+/// and Cid, returns one row per author: stored, in the authors' docID order,
+/// and `OnDemand`, in the order they were written.
+fn rows_per_author(id: &'static str, storage: &str, query: &str, sdl: &str) {
+    let mut actions = vec![node("db0"), collection("db0", AUTHORS_AND_BOOKS)];
+    actions.extend(WRITTEN.map(|name| doc("db0", "Author", json!({ "name": name }))));
+    actions.push(view(
+        "db0",
+        query,
+        &format!("type AuthorView @storage(mode: {storage}) {{ name: String {sdl}"),
+    ));
+    let expected: [Value; 5] = if storage == "OnDemand" {
+        WRITTEN.map(|name| json!({ "name": name }))
+    } else {
+        actions.push(
+            RefreshViews {
+                collection_name: Some("AuthorView".into()),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(capture(
+            "db0",
+            "query { Author(order: {_docID: ASC}) { name } }",
+            &[
+                ("a0", "/data/Author/0/name"),
+                ("a1", "/data/Author/1/name"),
+                ("a2", "/data/Author/2/name"),
+                ("a3", "/data/Author/3/name"),
+                ("a4", "/data/Author/4/name"),
+            ],
+        ));
+        ["a0", "a1", "a2", "a3", "a4"].map(|name| json!({ "name": m::r(name) }))
+    };
+    actions.push(request(
+        "db0",
+        "query { AuthorView { name } }",
+        json!({ "AuthorView": expected }),
+    ));
+    run_on(id, Some(RUST_CLIENTS), actions);
+}
+
+const WITH_BOOKS: &str = "Author { name books { title } }";
+const BOOKS_SDL: &str = "books: [BookOf] } interface BookOf { title: String }";
+const WITH_COUNT: &str = "Author { name bookCount: COUNT(books: {}) }";
+const COUNT_SDL: &str = "bookCount: Int }";
+
+#[test]
+#[mantra_macros::req_test("defra.view.order.read_order")]
+fn an_on_demand_root_view_reads_in_the_order_written() {
+    rows_per_author(
+        integration_test::scenario_id!(),
+        "OnDemand",
+        WITH_BOOKS,
+        BOOKS_SDL,
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.order.read_order")]
+fn an_on_demand_view_counting_books_reads_in_the_order_written() {
+    rows_per_author(
+        integration_test::scenario_id!(),
+        "OnDemand",
+        WITH_COUNT,
+        COUNT_SDL,
+    );
+}
+
+/// Its rows are stored and served in the order the build gave them, so the
+/// build sorts them.
+#[test]
+#[mantra_macros::req_test("defra.view.order")]
+fn a_stored_root_view_reads_in_docid_order() {
+    rows_per_author(
+        integration_test::scenario_id!(),
+        "Materialized",
+        WITH_BOOKS,
+        BOOKS_SDL,
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.order")]
+fn a_stored_view_counting_books_reads_in_docid_order() {
+    rows_per_author(
+        integration_test::scenario_id!(),
+        "Materialized",
+        WITH_COUNT,
+        COUNT_SDL,
     );
 }
