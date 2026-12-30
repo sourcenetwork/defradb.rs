@@ -4,11 +4,13 @@ use futures::stream;
 use identity::auth::Caller;
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response};
 use pgwire::api::Type;
-use pgwire::error::PgWireResult;
+use pgwire::error::{PgWireError, PgWireResult};
 use rapidhash::{HashSetExt, RapidHashSet};
 use tracing::debug;
 
+use crate::bridge::aggregate::GroupOutput;
 use crate::bridge::{AggFunc, AggregateExpr, ConstantArgument, HavingOp, HavingPredicate};
+use crate::encode;
 
 use super::DefraQueryHandler;
 
@@ -127,13 +129,56 @@ impl DefraQueryHandler {
         Ok(serde_json::Value::Number(count.into()))
     }
 
+    pub(super) async fn group_fields(
+        &self,
+        table_name: &str,
+        projection: &[GroupOutput],
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Vec<FieldInfo>> {
+        let collection = self
+            .session_collections(txn_id, caller)?
+            .get_collection(table_name)
+            .await
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?
+            .ok_or_else(|| {
+                super::pg_error("42P01", format!("relation \"{table_name}\" does not exist"))
+            })?;
+        let mut fields = Vec::with_capacity(projection.len());
+        for output in projection {
+            let (name, ty) = match output {
+                GroupOutput::Key { source, alias } => {
+                    let ty = collection
+                        .field_by_name(source)
+                        .map(|field| crate::types::field_kind_to_pg_type(&field.kind))
+                        .unwrap_or(Type::TEXT);
+                    (alias.as_ref().unwrap_or(source), ty)
+                }
+                GroupOutput::Aggregate(agg) => {
+                    let ty = match agg.func {
+                        AggFunc::Avg => Type::FLOAT8,
+                        _ => Type::INT8,
+                    };
+                    (&agg.alias, ty)
+                }
+            };
+            fields.push(FieldInfo::new(
+                name.clone(),
+                None,
+                None,
+                ty,
+                FieldFormat::Text,
+            ));
+        }
+        Ok(fields)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn handle_group_by(
         &self,
         table_name: &str,
         group_columns: &[String],
-        aggregates: &[AggregateExpr],
-        _non_agg_columns: &[String],
+        projection: &[GroupOutput],
         filter: Option<&str>,
         having_filter: Option<&HavingPredicate>,
         txn_id: Option<&str>,
@@ -156,7 +201,7 @@ impl DefraQueryHandler {
         for col in group_columns {
             select_fields.push(col.clone());
         }
-        for agg in aggregates {
+        for agg in projection.iter().filter_map(GroupOutput::aggregate) {
             let gql_name = agg_func_name(&agg.func);
             let inner = if let Some(field) = &agg.field {
                 format!("field: \"{}\"", field)
@@ -175,7 +220,36 @@ impl DefraQueryHandler {
 
         debug!(graphql = %graphql, "Executing GROUP BY query");
 
-        let response = self.execute_graphql(&graphql, txn_id, caller).await?;
+        // Autocommit must not bind keys on one schema and fetch groups on
+        // another. Only the statement-owned read transaction is discarded.
+        let guard = match txn_id {
+            Some(_) => None,
+            None => Some(
+                query::TransactionGuard::begin_as(
+                    self.executor.as_ref(),
+                    super::session_context(caller),
+                    true,
+                )
+                .await
+                .map_err(|e| super::pg_error("XX000", e.to_string()))?,
+            ),
+        };
+        let txn_id = txn_id.or_else(|| {
+            guard
+                .as_ref()?
+                .handle()
+                .map(query::TransactionHandle::as_str)
+        });
+        let fields = self
+            .group_fields(table_name, projection, txn_id, caller)
+            .await?;
+        let response = self.execute_graphql(graphql, txn_id, caller).await?;
+        if let Some(guard) = guard {
+            guard
+                .discard()
+                .await
+                .map_err(|e| super::pg_error("XX000", e.to_string()))?;
+        }
 
         if response.has_errors() {
             return Err(super::pg_error(
@@ -184,17 +258,14 @@ impl DefraQueryHandler {
             ));
         }
 
-        let data = match &response.data {
-            Some(d) => d,
-            None => return Ok(crate::encode::encode_empty_response("SELECT 0")),
-        };
+        let docs = response
+            .data
+            .as_ref()
+            .and_then(|data| data.get(table_name))
+            .and_then(|value| value.as_array())
+            .map_or(&[][..], Vec::as_slice);
 
-        let docs = match data.get(table_name) {
-            Some(serde_json::Value::Array(arr)) => arr,
-            _ => return Ok(crate::encode::encode_empty_response("SELECT 0")),
-        };
-
-        encode_grouped_response(docs, group_columns, aggregates, having_filter)
+        encode_grouped_response(docs, fields, projection, having_filter)
     }
 }
 
@@ -254,35 +325,10 @@ fn encode_aggregate_response(values: &[(String, serde_json::Value)]) -> PgWireRe
 
 fn encode_grouped_response(
     docs: &[serde_json::Value],
-    group_columns: &[String],
-    aggregates: &[AggregateExpr],
+    field_infos: Vec<FieldInfo>,
+    projection: &[GroupOutput],
     having_filter: Option<&HavingPredicate>,
 ) -> PgWireResult<Response> {
-    let mut field_infos = Vec::new();
-    for col in group_columns {
-        field_infos.push(FieldInfo::new(
-            col.clone(),
-            None,
-            None,
-            Type::TEXT,
-            FieldFormat::Text,
-        ));
-    }
-    for agg in aggregates {
-        let pg_type = match agg.func {
-            AggFunc::Count => Type::INT8,
-            AggFunc::Avg => Type::FLOAT8,
-            _ => Type::INT8,
-        };
-        field_infos.push(FieldInfo::new(
-            agg.alias.clone(),
-            None,
-            None,
-            pg_type,
-            FieldFormat::Text,
-        ));
-    }
-
     let schema = Arc::new(field_infos);
     let mut rows = Vec::new();
 
@@ -296,22 +342,14 @@ fn encode_grouped_response(
 
         let mut encoder = DataRowEncoder::new(schema.clone());
 
-        for col in group_columns {
-            let val = doc.get(col);
-            match val {
-                Some(serde_json::Value::String(s)) => encoder.encode_field(&s.as_str())?,
-                Some(serde_json::Value::Number(n)) => {
-                    encoder.encode_field(&n.as_i64().unwrap_or(0))?
+        for (output, field) in projection.iter().zip(schema.iter()) {
+            let agg = match output {
+                GroupOutput::Key { source, .. } => {
+                    encode::encode_value(&mut encoder, doc.get(source), field.datatype())?;
+                    continue;
                 }
-                Some(serde_json::Value::Null) | None => encoder.encode_field(&None::<&str>)?,
-                Some(other) => {
-                    let s = other.to_string();
-                    encoder.encode_field(&s.as_str())?;
-                }
-            }
-        }
-
-        for agg in aggregates {
+                GroupOutput::Aggregate(agg) => agg,
+            };
             if agg.constant == Some(ConstantArgument::Distinct) {
                 encoder.encode_field(&1_i64)?;
                 continue;
@@ -451,15 +489,16 @@ mod tests {
 
         let sql = parse_with_projection("(AVG((discount))) AS mean", "AVG(discount) = 0").unwrap();
         let SqlStatement::GroupBy {
-            aggregates,
+            projection,
             having_filter: Some(filter),
             ..
         } = sql
         else {
             panic!("expected a grouped HAVING predicate");
         };
-        assert_eq!(aggregates[0].func, AggFunc::Avg);
-        assert_eq!(aggregates[0].field.as_deref(), Some("discount"));
+        let agg = projection[1].aggregate().unwrap();
+        assert_eq!(agg.func, AggFunc::Avg);
+        assert_eq!(agg.field.as_deref(), Some("discount"));
         assert!(evaluate_having(&serde_json::json!({ "AVG": 0.0 }), &filter));
     }
 

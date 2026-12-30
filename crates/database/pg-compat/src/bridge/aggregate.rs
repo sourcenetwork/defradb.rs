@@ -107,8 +107,49 @@ pub(super) fn translate_group_by(
         _ => vec![],
     };
 
-    let mut aggregates = Vec::new();
-    let mut non_agg_columns = Vec::new();
+    let projection = group_projection(select)?;
+    let filter = select
+        .selection
+        .as_ref()
+        .map(|sel| translate_where(sel, types))
+        .transpose()?;
+    let having_filter = select
+        .having
+        .as_ref()
+        .map(|expr| translate_having(expr, &projection))
+        .transpose()?;
+
+    Ok(SqlStatement::GroupBy {
+        table_name,
+        group_columns,
+        projection,
+        filter,
+        having_filter,
+    })
+}
+
+/// The SQL output order is independent of the GROUP BY order. Keep the
+/// source column for lookup even when its label names another column.
+#[derive(Debug, PartialEq)]
+pub(crate) enum GroupOutput {
+    Key {
+        source: String,
+        alias: Option<String>,
+    },
+    Aggregate(AggregateExpr),
+}
+
+impl GroupOutput {
+    pub(crate) fn aggregate(&self) -> Option<&AggregateExpr> {
+        match self {
+            Self::Aggregate(agg) => Some(agg),
+            Self::Key { .. } => None,
+        }
+    }
+}
+
+pub(crate) fn group_projection(select: &sqlparser::ast::Select) -> crate::Result<Vec<GroupOutput>> {
+    let mut projection = Vec::with_capacity(select.projection.len());
 
     for (idx, item) in select.projection.iter().enumerate() {
         let (expr, alias) = match item {
@@ -132,33 +173,13 @@ pub(super) fn translate_group_by(
             } else if agg.alias.is_empty() {
                 agg.alias = format!("agg_{}", idx);
             }
-            aggregates.push(agg);
-        } else if let Ok(field) = expr_to_field_name(expr) {
-            let col_alias = alias.unwrap_or_else(|| field.clone());
-            non_agg_columns.push(col_alias);
+            projection.push(GroupOutput::Aggregate(agg));
+        } else {
+            let source = expr_to_field_name(peel_nested(expr))?;
+            projection.push(GroupOutput::Key { source, alias });
         }
     }
-
-    let filter = select
-        .selection
-        .as_ref()
-        .map(|sel| translate_where(sel, types))
-        .transpose()?;
-
-    let having_filter = select
-        .having
-        .as_ref()
-        .map(|expr| translate_having(expr, &aggregates))
-        .transpose()?;
-
-    Ok(SqlStatement::GroupBy {
-        table_name,
-        group_columns,
-        aggregates,
-        non_agg_columns,
-        filter,
-        having_filter,
-    })
+    Ok(projection)
 }
 
 pub(super) fn aggregate_function(expr: &Expr) -> Option<(AggFunc, &Function)> {
@@ -317,7 +338,7 @@ fn unsupported_having_modifiers() -> PgCompatError {
 
 fn translate_having(
     expr: &Expr,
-    aggregates: &[AggregateExpr],
+    projection: &[GroupOutput],
 ) -> Result<HavingPredicate, PgCompatError> {
     use BinaryOperator::*;
     match expr {
@@ -325,8 +346,8 @@ fn translate_having(
             let comparison = match op {
                 And | Or => {
                     let children = Box::new((
-                        translate_having(left, aggregates)?,
-                        translate_having(right, aggregates)?,
+                        translate_having(left, projection)?,
+                        translate_having(right, projection)?,
                     ));
                     return Ok(if *op == And {
                         HavingPredicate::And(children)
@@ -350,7 +371,10 @@ fn translate_having(
                 PgCompatError::UnsupportedSql("HAVING requires an aggregate on the left".into())
             })?;
             // Grouped GraphQL returns one result key per aggregate function.
-            let mut projected = aggregates.iter().filter(|agg| agg.func == func);
+            let mut projected = projection
+                .iter()
+                .filter_map(GroupOutput::aggregate)
+                .filter(|agg| agg.func == func);
             if !projected
                 .next()
                 .is_some_and(|agg| agg.field.as_deref() == field)
@@ -386,7 +410,7 @@ fn translate_having(
             })? * sign;
             Ok(HavingPredicate::Compare(func, comparison, threshold))
         }
-        Expr::Nested(inner) => translate_having(inner, aggregates),
+        Expr::Nested(inner) => translate_having(inner, projection),
         _ => Err(PgCompatError::UnsupportedSql(format!(
             "unsupported HAVING expression: {expr}"
         ))),

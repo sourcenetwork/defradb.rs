@@ -258,16 +258,14 @@ impl DefraQueryHandler {
             SqlStatement::GroupBy {
                 table_name,
                 group_columns,
-                aggregates,
-                non_agg_columns,
+                projection,
                 filter,
                 having_filter,
             } => {
                 self.handle_group_by(
                     &table_name,
                     &group_columns,
-                    &aggregates,
-                    &non_agg_columns,
+                    &projection,
                     filter.as_deref(),
                     having_filter.as_ref(),
                     txn_id.as_deref(),

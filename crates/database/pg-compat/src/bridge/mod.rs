@@ -191,8 +191,7 @@ pub enum SqlStatement {
     GroupBy {
         table_name: String,
         group_columns: Vec<String>,
-        aggregates: Vec<AggregateExpr>,
-        non_agg_columns: Vec<String>,
+        projection: Vec<aggregate::GroupOutput>,
         filter: Option<String>,
         having_filter: Option<HavingPredicate>,
     },
