@@ -33,8 +33,15 @@ mod shared_engine;
 /// Manages compiled WASM modules and executes transforms.
 pub struct WasmTransformStore {
     engine: SharedEngine,
-    modules: HopscotchMap<TransformId, Pipeline, RandomState>,
-    configs: HopscotchMap<TransformId, LensConfig, RandomState>,
+    entries: HopscotchMap<TransformId, Arc<Registration>, RandomState>,
+    #[cfg(test)]
+    after_publish: Option<tests::AfterPublish>,
+}
+
+// Publish and retire executable code and its listing with a single map operation.
+struct Registration {
+    pipeline: Pipeline,
+    lenses: Vec<LensModule>,
 }
 
 impl WasmTransformStore {
@@ -61,16 +68,18 @@ impl WasmTransformStore {
     {
         Ok(Self {
             engine: SharedEngine::new(sandbox, ticks)?,
-            modules: HopscotchMap::with_hasher(RandomState::default()),
-            configs: HopscotchMap::with_hasher(RandomState::default()),
+            entries: HopscotchMap::with_hasher(RandomState::default()),
+            #[cfg(test)]
+            after_publish: None,
         })
     }
 
     fn empty_with_shared_engine(&self) -> Self {
         Self {
             engine: self.engine.clone(),
-            modules: HopscotchMap::with_hasher(RandomState::default()),
-            configs: HopscotchMap::with_hasher(RandomState::default()),
+            entries: HopscotchMap::with_hasher(RandomState::default()),
+            #[cfg(test)]
+            after_publish: None,
         }
     }
 
@@ -113,12 +122,43 @@ impl WasmTransformStore {
             .map(Pipeline::from)
     }
 
+    fn register(&self, id: &TransformId, config: LensConfig) -> Result<()> {
+        if self.entries.contains_key(id) {
+            debug!(transform_id = %id, "Transform already exists");
+            return Ok(());
+        }
+        let pipeline = self.compile_modules(&config.lenses)?;
+        let lenses_count = config.lenses.len();
+        let entry = Arc::new(Registration {
+            pipeline,
+            lenses: config.lenses,
+        });
+        if self.entries.insert_if_absent(id.clone(), entry).is_some() {
+            return Ok(());
+        }
+        #[cfg(test)]
+        if let Some(observe) = self.after_publish {
+            observe(self, id);
+        }
+        info!(
+            transform_id = %id,
+            source_version = %config.source_collection_version_id,
+            dest_version = %config.destination_collection_version_id,
+            lenses_count,
+            "Transform added to WASM store"
+        );
+        Ok(())
+    }
+
     /// The compiled modules of lens `id`, held for one call.
     fn pipeline(&self, id: &TransformId) -> Result<Pipeline> {
-        self.modules.get(id).ok_or_else(|| {
-            debug!(transform_id = %id, "Transform not found in WASM store");
-            Error::TransformNotFound(id.to_string())
-        })
+        self.entries
+            .get(id)
+            .map(|entry| Arc::clone(&entry.pipeline))
+            .ok_or_else(|| {
+                debug!(transform_id = %id, "Transform not found in WASM store");
+                Error::TransformNotFound(id.to_string())
+            })
     }
 
     /// Transform JSON values using a registered lens pipeline.
@@ -246,44 +286,19 @@ impl TransformStore for WasmTransformStore {
         let hash = hasher.finalize();
         let id = TransformId::new(format!("baf{}", hex::encode(&hash[..16])));
 
-        if self.modules.contains_key(&id) {
-            debug!(transform_id = %id, "Transform already exists, returning existing ID");
-            return Ok(id);
-        }
-
-        let compiled_modules = self.compile_modules(&config.lenses)?;
-        info!(
-            transform_id = %id,
-            source_version = %config.source_collection_version_id,
-            dest_version = %config.destination_collection_version_id,
-            lenses_count = config.lenses.len(),
-            "Transform added to WASM store"
-        );
-        self.modules.insert_if_absent(id.clone(), compiled_modules);
-        self.configs.insert_if_absent(id.clone(), config);
-
+        self.register(&id, config)?;
         Ok(id)
     }
 
     async fn add_with_id(&self, id: TransformId, config: LensConfig) -> Result<()> {
-        if self.modules.contains_key(&id) {
-            debug!(transform_id = %id, "Transform already exists");
-            return Ok(());
-        }
-
-        let compiled_modules = self.compile_modules(&config.lenses)?;
-        self.modules.insert_if_absent(id.clone(), compiled_modules);
-        self.configs.insert_if_absent(id.clone(), config);
-
-        info!(transform_id = %id, "Transform added to WASM store with explicit ID");
-        Ok(())
+        self.register(&id, config)
     }
 
     async fn list(&self) -> Result<RapidHashMap<String, Vec<crate::LensModule>>> {
         let result = self
-            .configs
+            .entries
             .iter()
-            .map(|(id, config)| (id.to_string(), config.lenses.clone()))
+            .map(|(id, entry)| (id.0, entry.lenses.clone()))
             .collect();
         Ok(result)
     }
@@ -313,14 +328,13 @@ impl TransformStore for WasmTransformStore {
     }
 
     fn has_transform(&self, id: &TransformId) -> bool {
-        self.modules.contains_key(id)
+        self.entries.contains_key(id)
     }
 
     async fn remove(&self, id: &TransformId) -> Result<()> {
-        if self.modules.remove(id).is_none() {
+        if self.entries.remove(id).is_none() {
             return Err(Error::TransformNotFound(id.to_string()));
         }
-        self.configs.remove(id);
         Ok(())
     }
 }

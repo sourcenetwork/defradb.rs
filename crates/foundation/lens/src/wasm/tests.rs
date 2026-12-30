@@ -93,11 +93,53 @@ fn a_call_in_flight_keeps_the_clock_until_it_ends() {
     assert!(clock.upgrade().is_none(), "the ended call let it go");
 }
 
+pub(super) type AfterPublish = fn(&WasmTransformStore, &TransformId);
+
+// Run the competing operation after publication but before add returns.
+fn remove_published(store: &WasmTransformStore, id: &TransformId) {
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            assert_eq!(
+                block_on(store.list()).unwrap()[&id.0],
+                identity_config().lenses
+            );
+            assert_eq!(
+                block_on(store.transform_doc(id, doc(7), false)).unwrap(),
+                doc(7)
+            );
+            block_on(store.remove(id)).unwrap();
+        });
+    });
+}
+
 #[test]
+#[mantra_macros::req_test("defra.lens.atomic_registration")]
+fn removal_observes_a_whole_registration() {
+    let mut store = WasmTransformStore::new().unwrap();
+    store.after_publish = Some(remove_published);
+    for explicit in [false, true] {
+        let id = if explicit {
+            let id = TransformId::new("explicit");
+            block_on(store.add_with_id(id.clone(), identity_config())).unwrap();
+            id
+        } else {
+            block_on(store.add(identity_config())).unwrap()
+        };
+        assert!(!store.has_transform(&id));
+        assert!(block_on(store.list()).unwrap().is_empty());
+        assert!(matches!(
+            block_on(store.transform_doc(&id, doc(9), false)),
+            Err(Error::TransformNotFound(_))
+        ));
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.lens.atomic_registration")]
 fn a_lens_removed_during_a_call_lives_until_the_call_ends() {
     let store = WasmTransformStore::new().unwrap();
     let id = block_on(store.add(identity_config())).unwrap();
-    let held = store.modules.get(&id).unwrap();
+    let held = store.pipeline(&id).unwrap();
     let (input, docs) = futures::channel::mpsc::unbounded::<LensDoc>();
     let mut output = store.transform(&id, Box::pin(docs)).unwrap();
 
@@ -156,7 +198,7 @@ fn a_streamed_output_must_be_objects() {
     let output = store
         .engine
         .call(
-            store.modules.get(&id).unwrap(),
+            store.pipeline(&id).unwrap(),
             futures::stream::iter([serde_json::Value::Null]),
             false,
             None,

@@ -13,6 +13,14 @@ those results into integer bits observes a positive quiet NaN with zero payload.
 This does not promise deterministic results for other operations, including
 relaxed SIMD, or canonicalize NaN constants that undergo no arithmetic.
 
+# `defra.lens.atomic_registration`: Listing and execution observe one Wasm registration
+
+- **Parents:** ["defra.lens"]
+- **Scenarios:** ["wasm::tests::removal_observes_a_whole_registration", "wasm::tests::a_lens_removed_during_a_call_lives_until_the_call_ends"]
+- **Scope:** "The native tests in crates/foundation/lens/src/wasm/tests.rs remove a registration during publication or while a call holds its pipeline. Testo cannot stop a Wasmtime store at either boundary."
+
+After registration and removal finish, the transform is either absent from both listing and lookup, or its listed modules match its executable pipeline. This holds for derived and explicit IDs. Removing the ID prevents new calls from using the removed registration without interrupting calls that already acquired it.
+
 # `defra.lens.prepared_path_bytes`: Path-only lenses execute their prepared bytes
 
 - **Parents:** ["defra.lens"]

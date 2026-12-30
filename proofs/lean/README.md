@@ -143,6 +143,11 @@ Provider ranking (`ProviderHealth.Ranking`):
 - `ProviderHealth.rank_perm`, `rank_keeps_healthy_source_first`, `stale_starts_over`, `forget_keeps_fresh`, `forget_drops_stale`: `[propext]`
 - `ProviderHealth.rank_all_healthy`, `next_delay_in_range`: `[propext, Classical.choice, Quot.sound]`
 
+Wasmtime transform publication (`TransformPublication`): Listing and lookup share a registration, while a running call owns its pipeline.
+See `crates/foundation/lens/src/wasm.rs`.
+
+- `agreement`, `held`: *(no axioms)*
+
 DAG fetch arbitration (`Arbitration`, 48 theorems):
 
 - `table_shape`, `table_is_floor` (by `decide +kernel`), `table_decreasing`, `table_wraps`, `weight_le_one`, `weight_first_ms`, `packed_word_fits`, `ppm_fits_value`, `troll_product_fits`, `expected_useful_fits`, `timestamp_lasts`, `tie_bucket_le_backoff_floor`, `useful_floor_is_one_64th`, `occupancy_half_life_ticks`, `lex_keeps_due_order`, `bucket_order_any_score`, `same_score_keeps_due_order`: *(no axioms)*
