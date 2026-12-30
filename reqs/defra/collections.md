@@ -753,10 +753,18 @@ Go resolves the renamed collection by its new name instead.
 # `go.collection.delete.with_documents`: Collections with documents cannot be deleted
 
 - **Parents:** ["go.collection.delete"]
-- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::materialized_rows_block_deletion", "db::txn::catalog::tests::an_inactive_write_attempt_conflicts_with_deletion_of_its_definition"]
+- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::materialized_rows_block_deletion", "db::txn::catalog::tests::an_inactive_write_attempt_conflicts_with_deletion_of_its_definition", "crates/surfaces/http/tests/integration/collection_version_delete.rs::populated_version_keeps_both_versions_and_the_document"]
 - **Scope:** "Testo checks the refusal for stored rows. Only the database test an_inactive_write_attempt_conflicts_with_deletion_of_its_definition can pause a write to an inactive version after it has read the definition and commit the deletion first. Clients cannot order these internal transaction steps."
 
 Deleting a collection that has documents, soft-deleted ones included, fails with `invalid patch: cannot delete a collection that has documents, first delete the documents and then delete the version`. The same applies to cached rows of a materialized view and to removing the last version even when inactive. A concurrent write and a deletion cannot both commit and leave rows without a definition.
+
+# `defra.collection_version.delete.http_batch`: HTTP deletes collection versions all or none
+
+- **Parents:** ["go.collection.delete"]
+- **Scenarios:** ["crates/surfaces/http/tests/integration/collection_version_delete.rs::deletes_both_empty_versions", "crates/surfaces/http/tests/integration/collection_version_delete.rs::missing_version_keeps_the_valid_version", "crates/surfaces/http/tests/integration/collection_version_delete.rs::populated_version_keeps_both_versions_and_the_document"]
+- **Scope:** "Native test in crates/surfaces/http/tests/integration/collection_version_delete.rs: the client scenarios do not expose the HTTP status and response body alongside the underlying version store."
+
+`DELETE /api/v0/collections/versions` accepts a JSON array of version IDs. If all can be deleted, it returns 200 with `{}` and none remain listed, even with `get_inactive=true`. An unknown ID returns 404 with `collection not found. collection version: <id>`. A collection with documents returns 422 with the refusal in `go.collection.delete.with_documents`. Either refusal leaves every version listed, including an earlier valid version, and existing documents remain queryable.
 
 # `defra.collection.delete.csv`: A deletion batch retains every comma-separated name
 
