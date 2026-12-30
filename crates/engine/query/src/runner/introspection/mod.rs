@@ -14,7 +14,7 @@ mod mutations;
 mod operators;
 
 use async_graphql::{dynamic::*, Value as GqlValue};
-use rapidhash::RapidHashMap;
+use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, FieldDescription};
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
@@ -67,6 +67,37 @@ fn similarity_targets<'a>(
     targets
 }
 
+/// `collection` as the schema shows it: without each relation field whose
+/// target is not one of `names`, the types the schema has. One field naming a
+/// type the schema lacks would fail it for every collection
+/// (`defra.view.sync.view_only.embedded_types.unlisted`).
+fn listed_fields(
+    collection: &Arc<CollectionVersion>,
+    id_to_name: &RapidHashMap<String, String>,
+    names: &RapidHashSet<&str>,
+) -> Arc<CollectionVersion> {
+    let is_listed = |field: &FieldDescription| {
+        collection::relation_target(&field.kind, id_to_name, &collection.name)
+            .is_none_or(|(target, _)| names.contains(target.as_str()))
+    };
+    if collection.fields.iter().all(is_listed) {
+        return Arc::clone(collection);
+    }
+    let mut listed = CollectionVersion::clone(collection);
+    listed.fields.retain(|field| {
+        let keep = is_listed(field);
+        if !keep {
+            tracing::warn!(
+                collection_name = %collection.name,
+                field_name = %field.name,
+                "Field left out of the GraphQL schema: this node does not list its type"
+            );
+        }
+        keep
+    });
+    Arc::new(listed)
+}
+
 /// Build an async-graphql schema from collections for introspection.
 pub fn build_introspection_schema(
     collections: &[Arc<CollectionVersion>],
@@ -110,19 +141,22 @@ pub fn build_introspection_schema(
     // Subscriptions are served over SSE; this type only describes them.
     let mut subscription_type = Subscription::new("Subscription");
 
+    let names: RapidHashSet<&str> = collections.iter().map(|c| c.name.as_str()).collect();
+
     // Create object types for each collection and add query fields
     for collection in collections {
+        let listed = listed_fields(collection, &id_to_name, &names);
         // Create object type for this collection (always register for type system)
         let targets = similarity_targets(collection, collections);
-        let obj_type = build_collection_type(collection, &id_to_name, &targets);
+        let obj_type = build_collection_type(&listed, &id_to_name, &targets);
         schema_builder = schema_builder.register(obj_type);
 
         // Create filter input type
-        let filter_type = build_filter_input_type(collection, &id_to_name);
+        let filter_type = build_filter_input_type(&listed, &id_to_name);
         schema_builder = schema_builder.register(filter_type);
 
         // Create order input type
-        let order_type = build_order_input_type(collection, &id_to_name);
+        let order_type = build_order_input_type(&listed, &id_to_name);
         schema_builder = schema_builder.register(order_type);
 
         // Create Field enum for this collection (e.g., UserField)
@@ -495,6 +529,9 @@ fn subscription_field(name: &str, ty: TypeRef, args: Vec<InputValue>) -> Subscri
 #[cfg(test)]
 #[path = "named_relation_tests.rs"]
 mod named_relation_tests;
+#[cfg(test)]
+#[path = "unlisted_type_tests.rs"]
+mod unlisted_type_tests;
 
 #[cfg(test)]
 mod tests {

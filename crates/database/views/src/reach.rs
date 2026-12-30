@@ -3,6 +3,10 @@
 //! filter, a relation's ID or an aggregate's target reaches, as deep as the
 //! select goes.
 //!
+//! What a view's output embeds is in the view's own rows, so a select that
+//! reads another view needs none of the types that view embeds
+//! (`defra.view.sync.view_only.role.view_source`).
+//!
 //! Read from the select and the definitions alone, never a source document,
 //! so a view-only peer resolves a view as a maintaining node does.
 
@@ -93,6 +97,7 @@ impl<'held> Reach<'held> {
                 self.selection(target, field);
             }
             Related::Missing => self.missing = true,
+            Related::Embedded => {}
             Related::NotARelation => self.selection(collection, field),
         }
     }
@@ -116,7 +121,7 @@ impl<'held> Reach<'held> {
         match self.related(collection, relation) {
             Related::Held(related) => self.note(related),
             Related::Missing => self.missing = true,
-            Related::NotARelation => {}
+            Related::Embedded | Related::NotARelation => {}
         }
     }
 
@@ -138,7 +143,7 @@ impl<'held> Reach<'held> {
                 }
             }
             Related::Missing => self.missing = true,
-            Related::NotARelation => {}
+            Related::Embedded | Related::NotARelation => {}
         }
     }
 
@@ -160,6 +165,7 @@ impl<'held> Reach<'held> {
                         .for_each(|inner| self.conditions(related, inner));
                 }
                 Related::Missing => self.missing = true,
+                Related::Embedded => {}
                 Related::NotARelation if key.starts_with('_') => {
                     self.relation_id(collection, key);
                     nested
@@ -178,8 +184,13 @@ impl<'held> Reach<'held> {
         if !field.kind.is_relation() {
             return Related::NotARelation;
         }
-        schema::related_collection(collection, &field.kind, self.held)
-            .map_or(Related::Missing, Related::Held)
+        schema::related_collection(collection, &field.kind, self.held).map_or_else(
+            || match collection.query.is_some() || collection.is_embedded_only {
+                true => Related::Embedded,
+                false => Related::Missing,
+            },
+            Related::Held,
+        )
     }
 }
 
@@ -189,6 +200,9 @@ enum Related<'held> {
     Held(&'held CollectionVersion),
     /// A relation to a collection this node does not hold.
     Missing,
+    /// A view's field whose type this node does not hold: the view's rows
+    /// hold its values.
+    Embedded,
     /// A field of the document itself, or no field of that name.
     NotARelation,
 }

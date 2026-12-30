@@ -6,13 +6,14 @@
 //! types all the same, and serves nothing of it.
 
 use integration_test::actions::{
-    AddCollection, AddDoc, AddView, ConnectPeers, NewNode, ReceiveView, Request, ViewBuildStatus,
-    ViewGrouping, ViewSyncRefusal, WaitForViewBuild,
+    Actions, AddCollection, AddDoc, AddView, ConnectPeers, NewNode, ReceiveView, Request,
+    ViewBuildStatus, ViewGrouping, ViewSyncRefusal, WaitForViewBuild,
 };
 use integration_test::scenario::{captures, m, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
+use testo::action::ActionInstance;
 
 const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
@@ -309,6 +310,158 @@ fn a_view_only_peer_resolves_a_view_embedding_a_related_collection_it_lacks() {
             }
             .into(),
         ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// Two networked nodes: db0 holds `Users` with John in it and `UserView`,
+/// whose output embeds `BookView { title }`. db1 first runs `first`, then
+/// receives the view.
+fn user_view_received(first: Vec<Actions>) -> Vec<Actions> {
+    let mut actions = vec![new_node("db0").into(), new_node("db1").into()];
+    actions.extend(first);
+    actions.extend([
+        AddCollection {
+            sdl: "type Users { name: String }".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({"name": "John"})),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            sdl: "type UserView { name: String books: [BookView] } \
+                  interface BookView { title: String }"
+                .into(),
+            query: "Users { name }".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        ConnectPeers {
+            target: "db1".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        ReceiveView {
+            from: "db0".into(),
+            view: "UserView".into(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { UserView { name } }".into(),
+            expected_data: json!({"UserView": [{"name": "John"}]}),
+            common: Common {
+                eventually: Some(Eventually {
+                    timeout_millis: Some(SWITCH_MILLIS),
+                    ..Default::default()
+                }),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    actions
+}
+
+/// db1 has a `BookView` collection of its own, so the one `UserView` embeds
+/// does not get the name. `UserView` loses its `books` field in db1's schema,
+/// and introspection and variables answer for every collection.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.view_only.embedded_types.unlisted")]
+fn a_view_whose_embedded_types_name_is_taken_leaves_the_schema_whole() {
+    let mut actions = user_view_received(vec![
+        AddCollection {
+            sdl: "type BookView { name: String }".into(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "BookView".into(),
+            doc_map: Some(json!({"name": "Emma"})),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    actions.extend([
+        view_fields("db1", "UserView", vec![]).into(),
+        Request {
+            request:
+                r#"query { __type(name: "BookViewMutationInputArg") { inputFields { name } } }"#
+                    .into(),
+            expected_data: json!({"__type": {"inputFields": [{"name": "name"}]}}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query($name: String) { BookView(filter: {name: {_eq: $name}}) { name } }"
+                .into(),
+            variables: Some(json!({"name": "Emma"})),
+            expected_data: json!({"BookView": [{"name": "Emma"}]}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        without_db: true,
+        actions: actions.into_iter().map(ActionInstance::Sync).collect(),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// db1 holds none of `UserView`'s sources, and its `BookView` is not active.
+/// A stored view it adds over `UserView`'s `books` is built from the rows db1
+/// serves, not waited for from a peer.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.view_only.role.view_source")]
+fn a_stored_view_over_a_received_view_builds_from_its_rows() {
+    let mut actions = user_view_received(vec![]);
+    actions.extend([
+        AddView {
+            sdl: "type OuterView { name: String books: [OuterBook] } \
+                  interface OuterBook { title: String }"
+                .into(),
+            query: "UserView { name books { title } }".into(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { OuterView { name } }".into(),
+            expected_data: json!({"OuterView": [{"name": "John"}]}),
+            common: Common {
+                eventually: Some(Eventually {
+                    timeout_millis: Some(SWITCH_MILLIS),
+                    ..Default::default()
+                }),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        without_db: true,
+        actions: actions.into_iter().map(ActionInstance::Sync).collect(),
         ..Default::default()
     }
     .execute();
