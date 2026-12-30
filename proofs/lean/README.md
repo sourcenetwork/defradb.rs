@@ -104,6 +104,13 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 - `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
 
+Closed gate admission (`EdgeGateContinuation`): only confirmed permits can authorize a driver.
+See `crates/foundation/edge/src/gate.rs`.
+
+- `count`, `release`: `[propext, Quot.sound]`
+- `refused`, `idle`: `[propext]`
+- `live`: `[propext, Classical.choice, Quot.sound]`
+
 Downsample refresh order (`WindowHeightPrefix`):
 
 - `orderedPair`, `reverse`, `sameBucket`: `[propext]`.

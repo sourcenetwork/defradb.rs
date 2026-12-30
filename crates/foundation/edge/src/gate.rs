@@ -6,25 +6,26 @@
 //! every scope, while closing a scope leaves the runtime and the other
 //! scopes accepting.
 //!
-//! Admission and close race safely without a lock: `admit` counts the work
-//! before it reads `closed`, and `close` sets `closed` before anyone reads
-//! the count, so either the admit sees the close and backs out, or the
-//! closer's drain sees the admitted work.
+//! The closed bit and permit count share one atomic word. Admission and
+//! close each take effect in one update, so an unsuccessful spawn never
+//! appears to a concurrent continuation as work it could continue.
 
 use std::future::poll_fn;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 
 use regolith::sync::{Event, Notify};
 
+// The low bit records closure. Each permit owns one unit above it.
+const CLOSED: usize = 1;
+const PERMIT: usize = 2;
+
 pub(crate) struct Gate {
     parent: Option<Arc<Gate>>,
-    closed: AtomicBool,
-    sealed: AtomicBool,
-    in_flight: AtomicUsize,
+    state: AtomicUsize,
     drained: Notify,
     closing: Event,
 }
@@ -41,71 +42,48 @@ impl Gate {
     fn under(parent: Option<Arc<Gate>>) -> Self {
         Self {
             parent,
-            closed: AtomicBool::new(false),
-            sealed: AtomicBool::new(false),
-            in_flight: AtomicUsize::new(0),
+            state: AtomicUsize::new(0),
             drained: Notify::new(),
             closing: Event::new(),
         }
     }
 
-    /// A permit for one piece of work, or `None` once this gate or one
-    /// above it closed.
+    /// Admit ordinary work only while this gate and its ancestors are open.
     pub(crate) fn admit(self: &Arc<Self>) -> Option<Permit> {
-        let parent = match &self.parent {
-            Some(parent) => Some(Box::new(parent.admit()?)),
-            None => None,
-        };
-        self.in_flight.fetch_add(1, Ordering::SeqCst);
-        let permit = Permit {
-            gate: Arc::clone(self),
-            _parent: parent,
-        };
-        if self.closed.load(Ordering::SeqCst) {
-            return None;
-        }
-        Some(permit)
+        self.acquire(false)
     }
 
-    /// A permit for work that continues a request already admitted: after
-    /// the gate closes it is granted only while admitted work is still in
-    /// flight, and never once the drain sealed the gate. `None` when it is
-    /// refused.
+    /// A closed gate can continue an admitted request until its last permit drops.
     pub(crate) fn admit_continuation(self: &Arc<Self>) -> Option<Permit> {
+        self.acquire(true)
+    }
+
+    fn acquire(self: &Arc<Self>, continuation: bool) -> Option<Permit> {
         let parent = match &self.parent {
-            Some(parent) => Some(Box::new(parent.admit_continuation()?)),
+            Some(parent) => Some(Box::new(parent.acquire(continuation)?)),
             None => None,
         };
-        loop {
-            let current = self.in_flight.load(Ordering::SeqCst);
-            if current == 0 && self.closed.load(Ordering::SeqCst) {
-                return None;
-            }
-            if self
-                .in_flight
-                .compare_exchange(current, current + 1, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            {
-                break;
-            }
-        }
-        let permit = Permit {
+        self.state
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
+                if state & CLOSED != 0 && (!continuation || state == CLOSED) {
+                    return None;
+                }
+                state.checked_add(PERMIT)
+            })
+            .ok()?;
+        Some(Permit {
             gate: Arc::clone(self),
             _parent: parent,
-        };
-        if self.sealed.load(Ordering::SeqCst) {
-            return None;
-        }
-        Some(permit)
+        })
     }
 
     pub(crate) fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        self.state.fetch_or(CLOSED, Ordering::SeqCst);
         self.closing.set();
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.state.load(Ordering::SeqCst) & CLOSED != 0
             || self
                 .parent
                 .as_ref()
@@ -113,24 +91,15 @@ impl Gate {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        self.in_flight.load(Ordering::SeqCst)
+        self.state.load(Ordering::SeqCst) / PERMIT
     }
 
-    /// Completes once nothing this gate admitted is still running. Once
-    /// closed, the first zero seals the gate and is looked at again, so a
-    /// continuation counted in from zero either sees the seal or is seen
-    /// here; both sides are SeqCst, which that store-then-load pairing needs.
+    /// Once closed, zero is permanent: neither admission can increment it.
     pub(crate) async fn drained(&self) {
         loop {
             let notified = self.drained.notified();
             if self.in_flight() == 0 {
-                if !self.closed.load(Ordering::SeqCst) {
-                    return;
-                }
-                self.sealed.store(true, Ordering::SeqCst);
-                if self.in_flight() == 0 {
-                    return;
-                }
+                return;
             }
             notified.await;
         }
@@ -164,8 +133,74 @@ pub(crate) struct Permit {
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        if self.gate.in_flight.fetch_sub(1, Ordering::SeqCst) == 1 {
+        if self.gate.state.fetch_sub(PERMIT, Ordering::SeqCst) / PERMIT == 1 {
             self.gate.drained.notify_waiters();
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use regolith::sync::Barrier;
+
+    use crate::{EdgeConfig, EdgeError, EdgeRuntime};
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.confirmed_continuation")]
+    fn a_refused_spawn_cannot_admit_a_continuation() {
+        let runtime = EdgeRuntime::start(EdgeConfig::default()).unwrap();
+        let edge = runtime.edge().clone();
+        let scope = edge.scope();
+        let child = scope.edge();
+        scope.close();
+        let polled = Arc::new(AtomicBool::new(false));
+        let start = Barrier::new(2);
+        std::thread::scope(|threads| {
+            let submitter = threads.spawn(|| {
+                futures_lite::future::block_on(start.wait());
+                for _ in 0..1024 {
+                    let refused = child.spawn(async {});
+                    assert_eq!(
+                        futures_lite::future::block_on(refused),
+                        Err(EdgeError::Closed)
+                    );
+                }
+            });
+            futures_lite::future::block_on(start.wait());
+            for _ in 0..1024 {
+                let marker = Arc::clone(&polled);
+                let driver = child.spawn_continuation(async move {
+                    marker.store(true, Ordering::Release);
+                });
+                assert_eq!(
+                    futures_lite::future::block_on(driver),
+                    Err(EdgeError::Closed)
+                );
+            }
+            submitter.join().unwrap();
+        });
+        assert!(!polled.load(Ordering::Acquire));
+        assert_eq!(child.gate.in_flight(), 0);
+        assert_eq!(edge.gate.in_flight(), 0);
+
+        let busy = edge.scope();
+        let request = busy.edge().gate.admit().unwrap();
+        busy.close();
+        let driver = busy.edge().spawn_continuation(async { 7 });
+        assert_eq!(edge.block_on(driver).unwrap(), Ok(7));
+        assert_eq!(
+            edge.block_on(busy.drain(Duration::ZERO)).unwrap().remaining,
+            1
+        );
+        drop(request);
+        assert!(edge
+            .block_on(busy.drain(Duration::ZERO))
+            .unwrap()
+            .is_complete());
+        runtime.shutdown().unwrap();
     }
 }

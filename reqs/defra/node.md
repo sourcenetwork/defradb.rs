@@ -178,6 +178,14 @@ When a node on disk shuts down from outside its workers, its worker pool stops o
 
 A node remembers each query it answered by the exact text of the request, and answers the same text again without parsing, checking or planning it. A remembered query is used only for a request with no variables, no operation name and no selected collection version, on a collection that is exactly as it was when the query was remembered and that has no policy, is not a view and is not chunked. A schema or index change therefore ends what was remembered for that collection: the next request runs the usual way and is remembered again. Node access control is checked on every request, so a caller refused on a fresh text is refused the same way on a remembered one. Remembering changes no answer and no error. Remembered queries use at most one sixteenth of the compiled queries memory limit, and when that is full the oldest are forgotten. `Node::compiled_query_stats` counts each such answer as `repeated`. A node with compiled queries off remembers nothing.
 
+# `defra.node_options.confirmed_continuation`: Only admitted work can authorize a continuation
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["gate::tests::a_refused_spawn_cannot_admit_a_continuation"]
+- **Scope:** "Native test in crates/foundation/edge/src/gate.rs: Testo cannot race a native scope close against worker admission."
+
+An ordinary spawn refused after close cannot let a continuation run. A closing scope with a real request still admits its continuation and waits for both. The first closed, idle state admits no further work.
+
 # `defra.node_options.compiled_queries.sharing`: A node tells its peers the query shapes it compiled
 
 - **Parents:** ["defra.node_options.compiled_queries"]

@@ -109,6 +109,8 @@
             // it until filtered sync's p2p service (#4044) calls it, so its
             // tests drive the walk in the `prolly` crate.
             { path: "crates/foundation/prolly/", source: "content", pattern: "*.rs" },
+            // Only admitted work can authorize a continuation.
+            { path: "crates/foundation/edge/src/", source: "content", pattern: "*/gate.rs" },
             // Prolly node publication and reclaim: nothing a client calls
             // publishes a root until filtered sync's drain (#4044) does, so
             // the stores and the drain's transaction view test them.
