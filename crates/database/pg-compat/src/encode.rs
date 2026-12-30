@@ -3,12 +3,15 @@ use std::sync::Arc;
 use futures::stream;
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response, Tag};
 use pgwire::api::Type;
-use pgwire::error::{PgWireError, PgWireResult};
+use pgwire::error::PgWireResult;
 use schema::{CollectionVersion, FieldKind};
 use serde_json::Value as JsonValue;
 
 use crate::bridge::{expr::SelectColumn, Cell};
 use crate::types::field_kind_to_pg_type;
+
+#[cfg(test)]
+mod tests;
 
 /// Build a PG response from a GraphQL JSON result and collection schema.
 ///
@@ -433,14 +436,12 @@ pub(crate) fn encode_value(
 ) -> PgWireResult<()> {
     match value {
         None | Some(JsonValue::Null) => encoder.encode_field(&None::<&str>),
+        // pgwire writes a Value as JSON, but a bare string or bool as SQL text.
+        Some(json) if *pg_type == Type::JSONB => encoder.encode_field(json),
         Some(JsonValue::Bool(b)) => encoder.encode_field(b),
         Some(JsonValue::Number(n)) => encode_number(encoder, n, pg_type),
         Some(JsonValue::String(s)) => encoder.encode_field(&s.as_str()),
-        Some(JsonValue::Array(_)) | Some(JsonValue::Object(_)) => {
-            let s = serde_json::to_string(value.unwrap())
-                .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-            encoder.encode_field(&s.as_str())
-        }
+        Some(json) => encoder.encode_field(json),
     }
 }
 

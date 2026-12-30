@@ -3,7 +3,7 @@
 - **Parents:** ["go.collection_version.define"]
 - **Scenarios:** ["collection_version.col-version-simple-adds-col-given-empty-type", "collection_version.inline-array-adds-collection-given-second-type", "collection_version.inline-array-adds-collection-given-single-type", "collection_version.simple-adds-collection-given-leading-comment", "collection_version.simple-adds-collection-given-leading-comment-with-multi-byte-char", "collection_version.simple-adds-collection-given-new-types", "collection_version.simple-adds-collection-given-type-with-string-field", "collection_version.simple-adds-collection-with-default-fields-given-empty-type"]
 
-Adding an SDL type (empty, with scalar fields, with inline arrays, several types in one SDL, or preceded by `#` comments including multi-byte characters) produces a GraphQL object type whose fields are the default system fields (`_docID`, `_version`, `_deleted`, aggregates, `_group`) plus the declared fields, as seen through `__type(name: ...)` introspection.
+Adding an SDL type (empty, with scalar fields, with inline arrays, several types in one SDL, or preceded by `#` comments including multi-byte characters) produces a GraphQL object type whose fields are the default system fields (`_docID`, `_version`, `_deleted`, aggregates, `GROUP`) plus the declared fields, as seen through `__type(name: ...)` introspection.
 
 # `go.collection_version.define.default_values`: `@default` field values
 
@@ -372,14 +372,14 @@ Two relation fields in one collection that infer the same relation name fail wit
 - **Parents:** ["go.collection_version.introspection"]
 - **Scenarios:** ["collection_version.aggregates.inline-array-adds-users-average", "collection_version.aggregates.inline-array-adds-users-boolean-count-filter", "collection_version.aggregates.inline-array-adds-users-count", "collection_version.aggregates.inline-array-adds-users-float-count-filter", "collection_version.aggregates.inline-array-adds-users-integer-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-boolean-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-float-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-integer-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-string-count-filter", "collection_version.aggregates.inline-array-adds-users-string-count-filter", "collection_version.aggregates.inline-array-adds-users-sum"]
 
-For inline array fields, `_count`, `_sum` and `_avg` expose arguments for the array field, and `_count` takes a filter input whose operator block matches the element kind (nillable and non-nillable Boolean, Int, Float, String).
+For inline array fields, `COUNT`, `SUM` and `AVG` expose arguments for the array field, and `COUNT` takes a filter input whose operator block matches the element kind (nillable and non-nillable Boolean, Int, Float, String).
 
 # `go.collection_version.introspection.aggregate_fields`: Aggregate fields on collections and relations
 
 - **Parents:** ["go.collection_version.introspection"]
 - **Scenarios:** ["collection_version.aggregates.simple-adds-users-average", "collection_version.aggregates.simple-adds-users-count", "collection_version.aggregates.simple-adds-users-sum", "collection_version.aggregates.top-level-adds-average-given-collection", "collection_version.aggregates.top-level-adds-count-given-collection", "collection_version.aggregates.top-level-adds-sum-given-collection"]
 
-Every collection type exposes `_count`, `_sum` and `_avg` with arguments naming its related many-side fields, and the top-level `Query` exposes `_count`, `_sum` and `_avg` taking the collection as argument.
+Every collection type exposes `COUNT`, `SUM` and `AVG` with arguments naming its related many-side fields, and the top-level `Query` exposes `COUNT`, `SUM` and `AVG` taking the collection as argument.
 
 # `go.collection_version.introspection.filter_inputs`: Filter input types
 
@@ -797,6 +797,13 @@ picked up by the running job, not only by a node that started with it. This
 downsample job is the only automatic view refresh path; there is no separate
 `RefreshViews` scheduler for downsampled views.
 
+# `defra.downsample.refresh.sparse`: A later child closes an earlier sparse window
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::a_later_child_closes_a_sparse_parent", "downsample_windows::a_delayed_child_completes_its_own_parent", "downsample_windows::an_unfinished_tail_keeps_its_first_child"]
+
+A two-second rollup over one-second windows waits for the second child even when the clock is past the end of the window. If that series next reports a later window instead, the earlier nonempty window is complete. Progress in another series does not count. Each parent appears once in chronological order, with only its own children's values. Empty intervals do not produce rows.
+
 # `defra.downsample.sum.integer_window`: Integer downsample sums use the completed window total
 
 - **Parents:** ["go.view"]
@@ -808,3 +815,10 @@ When the completed total is outside the signed 64-bit range, a `Float`
 target stores that total rounded to its floating-point precision. Creating
 an `Int` target over an existing such window fails with
 `downsample field '<view>.sum' can not store floating-point values`.
+
+# `defra.downsample.refresh.commit_prefix`: A refresh cannot skip an earlier commit
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::a_reverse_bucket_history_is_refused_before_publication"]
+
+If a later commit falls in an earlier window than its predecessor, the refresh refuses that series before publishing any of its pending windows, even if only one has closed. For example, a second reading that moves back by one window reports `downsample source 'Metric' moves back to an earlier window at commit height 2`. Backfilling the same history again reports the same error. Readings within one window may arrive in any order.

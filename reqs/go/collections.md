@@ -393,7 +393,7 @@ A filter in the view query limits the documents the view returns, and a filter i
 - **Parents:** ["go.view"]
 - **Go-Tests:** ["view/simple/with_introspection_test.go::TestView_Simple_GQLIntrospectionTest", "view/one_to_many/with_introspection_test.go::TestView_OneToMany_GQLIntrospectionTest"]
 
-A view's GraphQL type has its SDL fields, aggregates and `_group` but no `_docID`, `_version` or `_deleted`, and a one-to-many view exposes only the declared nested field, not the relation's ID field.
+A view's GraphQL type has its SDL fields, aggregates and `GROUP` but no `_docID`, `_version` or `_deleted`, and a one-to-many view exposes only the declared nested field, not the relation's ID field.
 
 # `go.view.transforms`: Lens transforms on views
 
@@ -447,7 +447,7 @@ A view over a one-to-many query returns nested related documents (with mixed SDL
 - **Go-Tests:** ["view/one_to_many/with_count_test.go::TestView_OneToManyWithCount_Errors", "view/one_to_many/with_count_test.go::TestView_OneToManyWithAliasedCount", "view/one_to_many/with_count_test.go::TestView_OneToManyWithCountInQueryButNotSDL"]
 - **Go-Bug-Suspect:** "The unaliased-count error test partially documents Go issue #2113."
 
-An aliased `_count` in a view query maps to an SDL field and returns the count; a count in the query but not the SDL is dropped; an unaliased `COUNT(books: {})` mapped to SDL field `COUNT` fails at query time with `aggregate must be provided with a property to aggregate`.
+An aliased `COUNT` in a view query maps to an SDL field and returns the count; a count in the query but not the SDL is dropped; an unaliased `COUNT(books: {})` mapped to SDL field `COUNT` fails at query time with `aggregate must be provided with a property to aggregate`.
 
 # `go.view.one_to_one`: One-to-one views and embedded types
 
