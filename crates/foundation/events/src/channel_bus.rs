@@ -224,20 +224,25 @@ impl Bus for ChannelBus {
     }
 
     fn close(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
+        let was_closed = self.closed.swap(true, Ordering::AcqRel);
+        // The flag stops admission, not other closers. Keep senders visible
+        // until closed so a concurrent caller can finish either registry,
+        // even if a receiver wake stalls this one. Closing again is harmless.
+        self.subscribers.rcu(|subscribers| {
+            for subscriber in subscribers.values() {
+                subscriber.queue.close();
+            }
+            RapidHashMap::new()
+        });
+        self.document_observers.rcu(|observers| {
+            for observer in observers.values() {
+                observer.close();
+            }
+            RapidHashMap::new()
+        });
+        if !was_closed {
+            tracing::info!("Event bus closed");
         }
-        // Same reasoning as `unsubscribe`: close every channel explicitly
-        // before dropping the maps that held them.
-        let old_subscribers = self.subscribers.swap(RapidHashMap::new());
-        for subscriber in old_subscribers.values() {
-            subscriber.queue.close();
-        }
-        let old_observers = self.document_observers.swap(RapidHashMap::new());
-        for observer in old_observers.values() {
-            observer.close();
-        }
-        tracing::info!("Event bus closed");
     }
 
     fn is_closed(&self) -> bool {

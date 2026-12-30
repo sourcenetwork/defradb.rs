@@ -4024,6 +4024,7 @@ dependencies = [
  "bytes",
  "cid",
  "defra-core",
+ "mantra-macros",
  "kovan",
  "rapidhash",
  "regolith",

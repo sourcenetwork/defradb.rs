@@ -139,6 +139,62 @@ fn subscriber_dropped_at_its_bound_reports_closed_and_leaves_the_bus() {
     assert_eq!(dropped.load(Ordering::Relaxed), 0);
 }
 
+#[cfg(not(target_family = "wasm"))]
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.concurrent_close")]
+fn a_second_close_finishes_disconnecting_both_registries() {
+    use regolith::sync::Event;
+    use std::time::Duration;
+    // Waking the first receiver pauses one close between the two registries.
+    struct Gate {
+        entered: Event,
+        release: Event,
+    }
+    impl Wake for Gate {
+        fn wake(self: Arc<Self>) {
+            self.entered.set();
+            workers::block_on_timeout(self.release.wait(), Duration::from_secs(10)).unwrap();
+        }
+    }
+    let bus = ChannelBus::new();
+    let mut raw = bus.subscribe(&[EventName::Update]);
+    let mut observer = bus.subscribe_document_changes();
+    let gate = Arc::new(Gate {
+        entered: Event::new(),
+        release: Event::new(),
+    });
+    let waker = Waker::from(gate.clone());
+    let mut read = Box::pin(raw.recv());
+    assert!(read
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| bus.close());
+        workers::block_on_timeout(gate.entered.wait(), Duration::from_secs(5)).unwrap();
+        assert!(bus.is_closed());
+        assert_eq!(observer.try_recv().unwrap_err(), crate::TryRecvError::Empty);
+        bus.close();
+        let observed = observer.try_recv().unwrap_err();
+        let remaining = bus.subscriber_count();
+        gate.release.set();
+        first.join().unwrap();
+        assert_eq!(observed, crate::TryRecvError::Disconnected);
+        assert_eq!(remaining, 0);
+    });
+    drop(read);
+    bus.close();
+    assert_eq!(
+        raw.try_recv().unwrap_err(),
+        crate::TryRecvError::Disconnected
+    );
+    assert_eq!(
+        observer.try_recv().unwrap_err(),
+        crate::TryRecvError::Disconnected
+    );
+    assert_eq!(bus.subscriber_count(), 0);
+}
+
 /// A subscription does not keep the bus's senders alive: dropping the bus,
 /// closed or not, ends what a subscriber still holds.
 #[test]

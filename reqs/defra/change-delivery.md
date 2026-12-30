@@ -20,6 +20,14 @@ A subscription's bounded queue drops an update it cannot hold and counts the los
 
 A subscription from `Node::subscribe` ends when `Node::shutdown` returns: the teardown closes the event bus after the node's requests and network work have drained and before the store closes, so the subscription's `recv` returns `None` instead of waiting for an update that cannot come.
 
+# `defra.events.subscription.concurrent_close`: Every close disconnects both kinds of event receiver
+
+- **Parents:** ["defra.events"]
+- **Scenarios:** ["channel_bus::tests::a_second_close_finishes_disconnecting_both_registries"]
+- **Scope:** "Native events test in crates/foundation/events/tests/unit/channel_bus.rs: Testo cannot suspend the first close inside a receiver wake and call close again."
+
+When any `ChannelBus::close` returns, no new subscription is admitted, both registries are empty and empty raw and document-change receivers report `Disconnected`. This holds for simultaneous and repeated closes, even when another closer is still waking a receiver.
+
 # `defra.events.subscription.roots`: A subscription opens only for a collection or `_commits`
 
 - **Parents:** ["defra.events"]
