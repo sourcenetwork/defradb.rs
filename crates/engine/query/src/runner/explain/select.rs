@@ -154,6 +154,9 @@ impl QueryRunner {
     ) -> Result<JsonValue> {
         // Build the plan using the Planner
         let collections_map = self.collections_map().await?;
+        let unordered_view = self
+            .unordered_view(&select.collection_name, &collections_map)
+            .await;
         let live_views = super::super::live_views::live_views(
             self.read_fetcher().as_ref(),
             &select.collection_name,
@@ -169,7 +172,8 @@ impl QueryRunner {
             .with_query_limits(self.query_limits)
             .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_cutters(self.cutters.clone())
-            .with_live_views(live_views);
+            .with_live_views(live_views)
+            .with_unordered_view(unordered_view);
         if explain_type == ExplainType::Predict {
             planner = planner.with_index_estimates(
                 estimate_select(self.read_fetcher().as_ref(), root_collection, select).await?,

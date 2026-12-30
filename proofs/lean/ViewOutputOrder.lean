@@ -43,7 +43,7 @@ document. We prove:
   whatever it computes, as long as it is deterministic (`lens_same_output`);
 * feeding the lens in plain docID order instead loses the user's order
   (`docid_feed_loses_order`);
-* a stored Single view needs no order at all: its lens handles each document
+* a Single view needs no order at all: its lens handles each document
   on its own, so each document's outputs, in their order, are the same
   whatever order the documents are read in (`single_any_order`);
 * that needs the Single scope: a lens that keeps only the first document it
@@ -62,10 +62,12 @@ before `order_children` runs). For a view's query,
 `break_ties`) appends the docID key to the top-level order, to each related
 list's order and to each relation aggregate target's order, or orders by docID
 alone where there is no order, so both sorts compare the full order. It
-leaves the top level of the Single view a build is computing as the query has
-it (`Planner::with_view_sources`), and orders every view that one reads: the
-build groups the outputs by source document
-(`crates/database/views/src/single/sources.rs`, `source_groups`). A scan
+leaves the top level of one view as the query has it, the queried view when it
+is `OnDemand` and Single (`crates/engine/query/src/runner/view_order.rs`,
+`unordered_view`; a build runs its view as `OnDemand`), and orders every view
+that one reads. A build groups the outputs by source document
+(`crates/database/views/src/single/sources.rs`, `source_groups`); a direct
+query returns them as they come, each document's together. A scan
 stops at a limit only when its index delivers that full order: an index
 orders a list only when it covers every sort key
 (`crates/engine/query/src/planner/index_selection/conditions.rs`,
@@ -571,7 +573,7 @@ theorem docid_feed_loses_order :
   -- Run both feeds.
   decide
 
-/-! ## A stored Single view needs no top-level order -/
+/-! ## A Single view needs no top-level order -/
 
 /-- What a lens that handles each document on its own writes, when it is fed
     the documents `fed` in that order: every output, with the document it

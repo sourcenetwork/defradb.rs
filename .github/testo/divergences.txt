@@ -347,8 +347,9 @@ testo collection_version::updates::replace::materialized::col_version_update_rep
 testo net::sync::collection_version::view::sync_col_version_with_view
 
 # A view's query sorts by docID where its order ties, and with no order at all
-# (defra.view.order), so its debug explain shows an orderNode Go's does not.
-testo explain::debug::with_view::debug_explain_request_with_view
+# unless the view is OnDemand and Single scope (defra.view.order), so its debug
+# explain shows an orderNode Go's does not. The copy lens declares no scope, so
+# this view is All scope.
 testo explain::debug::with_view_transform::debug_explain_request_with_view_with_transform
 
 # A view build's action names the definition it builds (its view CID) as its

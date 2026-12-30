@@ -71,6 +71,9 @@ impl QueryRunner {
         profile.precompute_fulltext_elapsed = precompute_fulltext_start.elapsed();
 
         let index_estimates = estimate_select(fetcher, &collection, select).await?;
+        let unordered_view = self
+            .unordered_view(&select.collection_name, &collections_map)
+            .await;
         let live_views = super::super::live_views::live_views(
             fetcher,
             &select.collection_name,
@@ -91,7 +94,8 @@ impl QueryRunner {
             .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_cutters(self.cutters.clone())
             .with_index_estimates(index_estimates)
-            .with_live_views(live_views);
+            .with_live_views(live_views)
+            .with_unordered_view(unordered_view);
         if !fts_scores.is_empty() {
             planner = planner.with_fts_scores(fts_scores);
         }
@@ -99,7 +103,7 @@ impl QueryRunner {
             planner = planner.with_lens_store(lens_store.clone());
         }
         if self.view_sources {
-            planner = planner.with_view_sources(&select.collection_name);
+            planner = planner.with_view_sources();
         }
         let plan_result = planner.plan_with_index_info(select)?;
         profile.plan_build_elapsed = plan_build_start.elapsed();
