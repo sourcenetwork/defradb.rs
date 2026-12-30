@@ -7,6 +7,38 @@ use std::task::{Context, Poll};
 use super::runtime;
 use crate::EdgeError;
 
+#[cfg(feature = "compat")]
+#[test]
+#[mantra_macros::req_test("defra.node_options.compat_context")]
+fn block_on_uses_and_restores_the_owned_compat_context() {
+    use tokio::runtime::{Builder, Handle};
+
+    let runtime = runtime();
+    let edge = runtime.edge();
+    let poll_id = || crate::compat(async { Handle::current().id() });
+    let owned = edge.block_on(edge.spawn(poll_id())).unwrap().unwrap();
+    assert!(Handle::try_current().is_err());
+    assert_eq!(edge.block_on(poll_id()).unwrap(), owned);
+    assert!(Handle::try_current().is_err());
+
+    let other = Builder::new_current_thread().build().unwrap();
+    let _guard = other.enter();
+    let prior = Handle::current().id();
+    assert_ne!(prior, owned);
+    assert_eq!(edge.block_on(poll_id()).unwrap(), owned);
+    assert_eq!(
+        edge.block_on(edge.spawn(poll_id())).unwrap().unwrap(),
+        owned
+    );
+    assert_eq!(Handle::current().id(), prior);
+    #[cfg(panic = "unwind")]
+    {
+        let result = edge.block_on(async { panic!("compat poll failed") });
+        assert!(matches!(result, Err(EdgeError::Panicked(_))));
+        assert_eq!(Handle::current().id(), prior);
+    }
+}
+
 #[test]
 fn block_on_inside_another_runtime_nests_and_gives_the_value() {
     let runtime = runtime();

@@ -156,6 +156,14 @@ The configured reader is the node's identity, so the node needs one it keeps: `i
 
 A node compiles the queries it runs and keeps the compiled form, so a query of a shape it has already seen costs less. Compiling changes no answer: the rows, their order, their field values and every error are the same on a node with compiled queries on and on one with them off, for every query, including one the node does not compile. Compiled queries are on unless the node is started without them: `NodeBuilder::with_compiled_queries(false)`, `api.compiled_queries: false` in the config file, or `defradb start --no-compiled-queries`. Queries that differ only in the values they compare against share one compiled form. `Node::compiled_query_stats` reports how many queries a compiled form answered, how many of those it answered from a remembered request, how many query shapes the node prepared for the first time, how many it compiled to machine code, and how many it read back from disk; on a node started without compiled queries it reports `None`.
 
+# `defra.node_options.compat_context`: Direct and spawned calls use the same compatibility runtime
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["tests::block_on::block_on_uses_and_restores_the_owned_compat_context"]
+- **Scope:** "Native test in crates/foundation/edge/src/tests/block_on.rs: Testo cannot enter and inspect native runtime contexts."
+
+With compatibility enabled, direct and spawned polls see the same owned runtime. A caller with no context gets none back, and a caller with another runtime entered finds the original one restored after the poll.
+
 # `defra.node_options.compiled_queries.cache`: Compiled queries are kept on disk, within a size limit
 
 - **Parents:** ["defra.node_options.compiled_queries"]

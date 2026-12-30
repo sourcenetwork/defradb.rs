@@ -34,6 +34,8 @@ pub(crate) type ErasedBlocking = Box<dyn FnOnce() -> ErasedValue + Send>;
 #[derive(Clone)]
 pub(crate) struct Rt {
     handle: RuntimeHandle,
+    #[cfg(feature = "compat")]
+    compat: tokio::runtime::Handle,
     pub(crate) cpus: CpuSet,
     /// The hold on those CPUs, kept while a handle can still place a thread
     /// on them.
@@ -85,6 +87,9 @@ impl Rt {
 
     #[inline(never)]
     fn drive_erased(&self, future: ErasedDrive<'_>) {
+        // Direct callers do not pass through the worker thread's startup hook.
+        #[cfg(feature = "compat")]
+        let _compat = self.compat.enter();
         self.handle.block_on(future);
     }
 
@@ -292,6 +297,8 @@ fn own(config: EdgeConfig, gate: Arc<Gate>, control: Arc<Control>, started: Star
     let shared = Shared::new(
         Rt {
             handle: runtime.handle(),
+            #[cfg(feature = "compat")]
+            compat: compat.handle().clone(),
             cpus: cores.cpus().clone(),
             cores: Arc::clone(&cores),
         },
