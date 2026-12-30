@@ -268,10 +268,7 @@ async fn load_view(txn: &LentTxn, version: u64) -> crate::Result<SchemaView> {
             );
         }
     }
-    loaded
-        .publish(txn)
-        .await
-        .map_err(crate::error::Error::QueryBoundary)?;
+    loaded.publish();
     Ok(SchemaView::new(version, collections))
 }
 

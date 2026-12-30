@@ -667,6 +667,34 @@ fn a_load_is_kept_for_the_next_read_only_transaction() {
     .unwrap()
 }
 
+/// Keeping a load copies the cache, so a view build, which loads every
+/// collection, keeps all of them in one copy.
+#[test]
+fn a_view_build_keeps_all_of_its_loads_at_once() {
+    workers::block_on(async {
+        let db = db().await;
+        for name in ["Books", "Films", "Songs"] {
+            db.add_collection(
+                &RequestContext::ambient(),
+                &format!("type {name} {{ title: String }}"),
+            )
+            .await
+            .unwrap();
+        }
+        let before = db.collections.committed.publishes();
+        assert_eq!(view(&db).await.len(), 4);
+        assert_eq!(db.collections.committed.publishes(), before + 1);
+
+        let txn = db.new_txn(true).await.unwrap();
+        let (version, committed) = txn.committed_collections().await.unwrap().unwrap();
+        for name in ["Users", "Books", "Films", "Songs"] {
+            assert!(committed.get(version, name).is_some(), "{name} is not kept");
+        }
+        txn.discard().unwrap();
+    })
+    .unwrap()
+}
+
 /// Two snapshots, one on each side of a change, each load their own
 /// definition, whichever of them loaded last.
 #[test]

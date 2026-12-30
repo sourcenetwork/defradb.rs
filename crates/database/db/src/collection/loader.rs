@@ -13,6 +13,7 @@ use tracing::{error, warn};
 
 use crate::collection::{populate_collection_root_id, Collection};
 use crate::index::IndexManager;
+use crate::read::lensed::generation_cache::GenerationCache;
 use crate::txn::DbTxn;
 
 /// Compare schema fields without cloning both definitions just to ignore
@@ -566,7 +567,7 @@ pub(crate) async fn query_collection(
     let mut loaded = LoadedCollections::default();
     let collection =
         query_collection_unpublished(txn, systemstore, collection_name, &mut loaded).await?;
-    loaded.publish(txn).await?;
+    loaded.publish();
     Ok(collection)
 }
 
@@ -574,32 +575,39 @@ pub(crate) async fn query_collection(
 /// the ones after it. Sharing copies the database's cache, so a caller that
 /// loads many collections shares them together.
 #[derive(Default)]
-pub(crate) struct LoadedCollections(Vec<(String, Arc<Collection>)>);
+pub(crate) struct LoadedCollections<'txn> {
+    /// Where the transaction may share, and the committed schema version its
+    /// snapshot sees, both as its loads found them.
+    kept: Option<(u64, &'txn GenerationCache<Collection>)>,
+    loaded: Vec<(String, Arc<Collection>)>,
+}
 
-impl LoadedCollections {
-    /// Shares them at the committed schema version `txn` sees.
-    pub(crate) async fn publish(self, txn: &DbTxn) -> query::error::Result<()> {
-        if self.0.is_empty() {
-            return Ok(());
+impl<'txn> LoadedCollections<'txn> {
+    fn add(
+        &mut self,
+        kept: (u64, &'txn GenerationCache<Collection>),
+        name: &str,
+        collection: Collection,
+    ) {
+        self.kept = Some(kept);
+        self.loaded.push((name.to_owned(), Arc::new(collection)));
+    }
+
+    /// Shares them, in one copy of the database's cache.
+    pub(crate) fn publish(self) {
+        if let Some((version, kept)) = self.kept {
+            kept.publish_all(version, &self.loaded);
         }
-        let committed = txn
-            .committed_collections()
-            .await
-            .map_err(query_exec_error)?;
-        if let Some((version, kept)) = committed {
-            kept.publish_all(version, &self.0);
-        }
-        Ok(())
     }
 }
 
 /// [`query_collection`], leaving a collection it loaded in `loaded` for the
 /// caller to publish.
-pub(crate) async fn query_collection_unpublished(
-    txn: &DbTxn,
+pub(crate) async fn query_collection_unpublished<'txn>(
+    txn: &'txn DbTxn,
     systemstore: &NamespaceView,
     collection_name: &str,
-    loaded: &mut LoadedCollections,
+    loaded: &mut LoadedCollections<'txn>,
 ) -> query::error::Result<Option<Collection>> {
     if let Some(collection) = txn.cached_collection(collection_name) {
         return Ok(Some(collection));
@@ -641,10 +649,8 @@ pub(crate) async fn query_collection_unpublished(
         // definition's name would answer a later lookup of that name with
         // this collection.
         txn.cache_collection_named(collection_name, collection.clone());
-        if committed.is_some() {
-            loaded
-                .0
-                .push((collection_name.to_owned(), Arc::new(collection.clone())));
+        if let Some(committed) = committed {
+            loaded.add(committed, collection_name, collection.clone());
         }
     }
     Ok(collection)

@@ -52,8 +52,11 @@ fn values_published_together_follow_the_rules_of_one() {
 
     assert!(cache.publish_all(2, &[pair("d", 4), pair("e", 5)]));
     assert_eq!(snapshot(&cache), (2, 2));
-    assert!(!cache.publish_all(1, &[pair("a", 6), pair("b", 7)]));
+    assert!(cache.get(1, "a").is_none());
+    assert!(!cache.publish_all(1, &[pair("d", 6), pair("e", 7)]));
     assert_eq!(snapshot(&cache), (2, 2));
+    assert_eq!(cache.get(2, "d").as_deref(), Some(&4));
+    assert_eq!(cache.get(2, "e").as_deref(), Some(&5));
 
     assert!(cache.publish_all(3, &[]));
     assert_eq!(snapshot(&cache), (2, 2), "nothing to add starts nothing");

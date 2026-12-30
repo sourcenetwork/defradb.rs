@@ -29,6 +29,9 @@ where
     V: Send + Sync + 'static,
 {
     pub(super) snapshot: Atom<Snapshot<V>>,
+    /// The copies [`publish_all`](Self::publish_all) made.
+    #[cfg(test)]
+    publishes: std::sync::atomic::AtomicU64,
 }
 
 impl<V> Default for GenerationCache<V>
@@ -38,6 +41,8 @@ where
     fn default() -> Self {
         Self {
             snapshot: Atom::new(Snapshot::default()),
+            #[cfg(test)]
+            publishes: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -77,6 +82,9 @@ where
         if values.is_empty() {
             return self.generation() <= generation;
         }
+        #[cfg(test)]
+        self.publishes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut published = false;
         self.snapshot.rcu(|snapshot| {
             let next = snapshot.with_all(
@@ -87,6 +95,12 @@ where
             next.unwrap_or_else(|| snapshot.clone())
         });
         published
+    }
+
+    /// How often [`publish_all`](Self::publish_all) copied the snapshot.
+    #[cfg(test)]
+    pub(crate) fn publishes(&self) -> u64 {
+        self.publishes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Starts the next generation of a cache whose generations are its own:
