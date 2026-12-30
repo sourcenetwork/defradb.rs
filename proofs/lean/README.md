@@ -60,6 +60,7 @@ The model proves:
 | `VectorCacheReclamation.run_accounted` / `run_within` / `read_table_is_counted` / `no_room_while_read` / `readers_drain` / `freed_table_frees_nothing` / `reload_reserves` | Through any order of reclaiming, readers leaving, other caches taking and giving room, and reloads: the budget's counter is exactly what is in memory and never passes the limit, a reclaimed code table stays counted and its room is refused to others while a search reads it, its bytes leave the counter once when the last reader lets go, and a reload afterwards takes room again only if it fits. | `crates/database/db/src/index/vector/engine/diskann/cache.rs`; `crates/database/db/src/index/vector/budget.rs` |
 | `VectorDropPending.page_is_ordered_prefix` / `page_within_cap` / `runs_delete_only_selected_positions` / `sparse_page_work_within_cap` | A vector cleanup page takes the ordinary keys first and gives the pending log only the room left; inclusive truncations cover exactly the picked rows, so holes do not spend any of the page. | `crates/database/db/src/index/vector/store/kv.rs` |
 | `StoreCompactionSlices.tile_exactly_once` / `merge_neighbours_exactly_once` / `splice_ascending` / `halving_ascending` | The slices a store compacts in cover every key exactly once, with no gap and no overlap: for any ascending cuts, after merging any neighbours, and after cutting a slice in two at a point between its first and last key. | `crates/engine/storage/src/backends/regolith/compaction/slices.rs` |
+| `OrderedUnion.noPrefix` / `keepPrefix` / `swap` | A union of index scans supplies no ordered prefix. A single scan keeps its prefix. For two matching ages, swapping the branches changes neither the ascending nor the descending winner. `swap` uses `propext`. | `crates/engine/query/src/planner/builder/mod.rs`; `crates/engine/query/src/planner/builder/index_methods.rs` |
 | `DocumentMaterialization.active_age_after_delete_keeps_deleted` / `delete_active_age_converge` | Document status is a component of materialization: active field rematerialization may update retained bytes, but cannot clear a tombstone. | `crates/database/db/src/merge/merge_handler/composite_persist.rs`; `crates/foundation/defra-core/src/block_delta.rs` |
 | `RetrySchedule.new_valid` / `new_accepts_valid` / `cap_mem` / `cap_positive` / `cap_follows_ladder` / `cap_repeats_last` / `default_accepted` | A replicator retry ladder is accepted exactly when it is non-empty and positive, kept as given, and every retry waits one of its rungs: rung `n` for attempt `n`, then the last rung for every attempt past it. | `crates/engine/storage/src/stores/retry_info.rs` |
 | `HttpClient.credentials_stay_with_their_origin` / `at_most_limit_plus_one_exchanges` / `endless_redirects_fail` / `same_origin_redirect_keeps_credentials` / `cross_origin_redirect_strips_credentials` | Across any chain of redirects, a credential from the request or the client's defaults is sent only to the request's own origin (scheme, host and port), a proxy credential only on its own hop; a request makes at most eleven exchanges. The witnesses `per_hop_defaults_leak`, `host_only_downgrade_leaks`, `host_only_port_leaks` and `unlimited_runs_past_the_limit` show each guard is needed. | `crates/building-blocks/net/src/http/client.rs` |
@@ -165,6 +166,11 @@ Patched self-relations (`PatchedSelfLink`): `patch` and `many` depend only on `p
 A local link reads the patched opposite. A sibling keeps its own definition, and only
 a singular opposite on a primary link calls for uniqueness.
 
+Postgres JSONB results (`PgJsonbResult`):
+
+- `round_trip`, `sql_null`, `wrong_codec`: `[propext]`
+- `native`: no axioms
+
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`):
@@ -183,8 +189,11 @@ theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
 Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
 uses `[propext]`; the other two theorems use no axioms.
 
-Explain prediction (`ExplainPrediction`):
+Explain plan shape (`ExplainPlanShape`):
 
+- `keep_wrapper`, `scan_reachable`, `ignore_attribute`: `[propext]`.
+
+Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
