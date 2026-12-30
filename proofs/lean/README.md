@@ -156,6 +156,11 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+PostgreSQL column type aliases (`PgTypeAliases`): Short Boolean and integer spellings preserve the named column and its canonical kind.
+See `crates/database/pg-compat/src/bridge/ddl.rs`.
+
+- `booleans`, `integers`, `text`: *(no axioms)*
+
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`

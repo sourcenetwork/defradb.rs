@@ -9,6 +9,14 @@ In an aborted transaction, an empty simple query or portal execution still retur
 
 Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalog.pg_type WHERE (`, portal `Describe` reports SQLSTATE `42601`. If the client skips `Describe`, `Execute` reports the same SQLSTATE.
 
+# `defra.pg_compat.ddl_aliases`: Short PostgreSQL column types match their long spellings
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::type_aliases::short_column_types_match_their_long_forms"]
+
+`CREATE TABLE` maps `BOOL` and `BOOLEAN` to Boolean fields and `INT2` and `SMALLINT` to integer fields. Selecting the same inserted values returns the same field names, types and data under either spelling. `INT4` remains an integer and `TEXT` remains a string.
+
+
 # `defra.pg_compat.jsonb_results`: JSONB result cells preserve JSON types
 
 - **Parents:** ["defra"]

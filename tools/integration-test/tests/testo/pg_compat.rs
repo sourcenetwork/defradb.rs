@@ -20,6 +20,7 @@ mod predicate_depth;
 mod prepared;
 mod regclass;
 mod tls;
+mod type_aliases;
 
 const LIMIT: Duration = Duration::from_secs(30);
 

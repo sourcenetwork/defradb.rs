@@ -210,17 +210,19 @@ fn sql_type_to_defra(dt: &DataType) -> Option<&'static str> {
         | DataType::Character(_)
         | DataType::Char(_) => Some("String"),
 
-        DataType::Integer(_) | DataType::Int(_) | DataType::SmallInt(_) | DataType::Int4(_) => {
-            Some("Int")
-        }
-
-        DataType::BigInt(_) | DataType::Int8(_) => Some("Int"),
+        DataType::Integer(_)
+        | DataType::Int(_)
+        | DataType::SmallInt(_)
+        | DataType::Int2(_)
+        | DataType::Int4(_)
+        | DataType::BigInt(_)
+        | DataType::Int8(_) => Some("Int"),
 
         DataType::Real | DataType::Float4 | DataType::Float(_) => Some("Float"),
 
         DataType::Double(_) | DataType::DoublePrecision | DataType::Float8 => Some("Float"),
 
-        DataType::Boolean => Some("Boolean"),
+        DataType::Boolean | DataType::Bool => Some("Boolean"),
 
         DataType::Timestamp(_, _) | DataType::Date => Some("DateTime"),
 
