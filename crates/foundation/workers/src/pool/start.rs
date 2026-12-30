@@ -167,6 +167,16 @@ impl Pool {
     }
 }
 
+/// Drop before the worker, so even a hook unwind closes admission before
+/// the worker marks its inbox exited or fails any jobs still queued there.
+struct CloseOnExit<'a>(&'a PoolShared);
+
+impl Drop for CloseOnExit<'_> {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
 /// Counts a worker out of the pool's stop latch however its thread ends.
 struct CountOut<'a>(&'a Latch);
 
@@ -226,10 +236,11 @@ fn run_worker(
         Ok(hook) => hook,
         Err(error) => return report_in.send(Err(error)),
     };
-    let worker = match Worker::new(worker_shared.clone(), shared.clock.clone(), tuning, hook) {
+    let mut worker = match Worker::new(worker_shared.clone(), shared.clock.clone(), tuning, hook) {
         Ok(worker) => worker,
         Err(error) => return report_in.send(Err(error)),
     };
+    let _close = CloseOnExit(shared);
     if watches && shared.workers.len() > 1 {
         let pool = shared.clone();
         let me = index;

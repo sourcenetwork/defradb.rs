@@ -1,5 +1,5 @@
-//! The I/O hook's time against the stuck-poll monitor: a slow hook poll after
-//! a short task is the hook's, never the task's.
+//! Worker loss on hook panic and the stuck-poll monitor's attribution of
+//! a slow hook poll to the hook, never the task.
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -14,6 +14,69 @@ use crate::clock::{Clock, ManualClock};
 use crate::config::Config;
 use crate::hook::{Hook, HookProgress};
 use crate::worker::{hook_word, task_word, Worker, WorkerStats, REPORTED};
+
+#[cfg(panic = "unwind")]
+#[test]
+#[mantra_macros::req_test("defra.node_options.worker_hook_loss")]
+fn hook_loss_closes_admission() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use crate::{block_on_timeout, Error, Placement, Pool, Submit, Target, Workers};
+
+    const WAIT: Duration = Duration::from_secs(5);
+    const TARGET: Target = Target::Worker(0);
+
+    struct PanicWhenArmed(Arc<AtomicBool>);
+
+    impl Hook for PanicWhenArmed {
+        fn poll(&mut self, _budget: usize) -> HookProgress {
+            assert!(!self.0.load(Ordering::Acquire), "armed hook panic");
+            HookProgress::default()
+        }
+
+        fn idle(&mut self, _waker: &Waker) {}
+    }
+
+    let armed = Arc::new(AtomicBool::new(false));
+    let flag = armed.clone();
+    let pool = Pool::start(Config {
+        workers: Workers::Count(1),
+        placement: Placement::Unpinned,
+        blocking_threads: 1,
+        hook: Some(Arc::new(move |_| Box::new(PanicWhenArmed(flag.clone())))),
+        ..Config::default()
+    })
+    .unwrap();
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let count = runs.clone();
+    let sentinel = move || std::future::ready(count.fetch_add(1, Ordering::Relaxed) + 1);
+    let control = pool
+        .try_submit_with(TARGET, Submit::default(), sentinel.clone())
+        .unwrap();
+    assert_eq!(control.wait_timeout(WAIT), Ok(1));
+
+    // Queue on the worker itself: the hook runs after this task poll,
+    // before the worker can take the next job from its inbox.
+    let worker = pool.clone();
+    let next = sentinel.clone();
+    let arm = pool
+        .try_submit_with(TARGET, Submit::default(), move || async move {
+            let queued = worker.try_submit_with(TARGET, Submit::default(), next);
+            armed.store(true, Ordering::Release);
+            queued
+        })
+        .unwrap();
+    let queued = arm.wait_timeout(WAIT).unwrap().unwrap();
+    block_on_timeout(pool.handle.shared.stopped.wait(), WAIT).unwrap();
+    assert_eq!(queued.wait_timeout(WAIT), Err(Error::ShutDown));
+
+    let refused = pool.try_submit_with(TARGET, Submit::default(), sentinel);
+    assert_eq!(refused.unwrap_err(), Error::ShutDown);
+    assert!(pool.is_closing());
+    assert_eq!(runs.load(Ordering::Relaxed), 1);
+}
 
 /// A hook whose first poll moves the clock past the stuck limit, as a slow
 /// block fetch would, and, when the worker is watched, runs the monitor's

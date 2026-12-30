@@ -185,6 +185,13 @@ A node remembers each query it answered by the exact text of the request, and an
 
 A node with P2P on tells its admitted peers each query shape it compiled to machine code after running it for its own clients, on the application topic `defradb/compiled-queries/1`. A peer that hears a shape it does not have prepares and compiles it in the background, so its first query of that shape finds it ready. A shape names collections, fields, operators, order and limits; it never carries a compared value, a document, or a query on a collection under an access policy. A node tells only the shapes it ran for its own clients, so a shape it only heard is never passed on, and a shape it heard never changes an answer: the node checks the shape against its own collections and refuses one that does not fit. Sharing is on unless the node is started with it off (`NodeBuilder::with_compiled_query_sharing(false)`, `api.compiled_query_sharing: false`, or `defradb start --no-compiled-query-sharing`), and a node with compiled queries off shares and accepts nothing. `Node::compiled_query_stats` reports the shapes a node shared, the shapes it received and prepared, the messages it refused, and the compiled shapes that did not reach its peers.
 
+# `defra.node_options.worker_hook_loss`: A worker pool rejects jobs after a native worker is lost
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::hook_tests::hook_loss_closes_admission"]
+- **Scope:** "Native test in crates/foundation/workers/src/pool/hook_tests.rs: Testo cannot cause a worker hook to unwind and synchronize on the worker’s exit."
+
+When a worker hook panics and the worker exits, a queued caller receives a shutdown result and a later submission is refused. A healthy pool still runs each accepted job once.
 # `defra.node.close.releases_compiled_query_cache`: Closing a node releases its compiled-queries directory
 
 - **Parents:** ["defra.node_options.compiled_queries.cache"]

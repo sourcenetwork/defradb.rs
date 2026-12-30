@@ -214,7 +214,7 @@ impl Worker {
 
     /// Runs until told to stop.
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn run(mut self) {
+    pub(crate) fn run(&mut self) {
         loop {
             let done = self.turn();
             if self.finished() {
