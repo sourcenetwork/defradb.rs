@@ -77,7 +77,9 @@ A GraphQL mutation refused by a unique index reports `extensions.code` `UNIQUE_C
 - **Parents:** ["defra.index.unique"]
 - **Scenarios:** ["index::unique_batch_rollback::graphql_add_rolls_back_on_a_late_unique_refusal", "index::unique_batch_rollback::document_add_rolls_back_on_a_late_unique_refusal"]
 
-With `type User { name: String @index(unique: true) age: Int }` and a stored `{name: "Alice", age: 1}`, adding `[{name: "Bob", age: 3}, {name: "Alice", age: 2}]` through either `add_User` or the document API fails with `can not index a doc's field(s) that violates unique index. DocID: <second document's DocID>, name: Alice`. The full collection and the lookup by name still return only the original Alice with her original DocID and age; Bob is absent. Retrying the same Bob with `{name: "Carol", age: 4}` succeeds. The full collection and each name lookup return the original Alice and the two new users with their returned DocIDs and ages.
+With `type User { name: String @index(unique: true) age: Int }` and a stored `{name: "Alice", age: 1}`, adding `[{name: "Bob", age: 3}, {name: "Alice", age: 2}]` through either `add_User` or the document API fails with `can not index a doc's field(s) that violates unique index. DocID: <second document's DocID>, name: Alice`. The in-process and Rust HTTP document clients also report `UNIQUE_CONSTRAINT_VIOLATION`.
+
+The full collection and the lookup by name still return only the original Alice with her original DocID and age. No unique index entry remains for Bob: an execution explanation of the lookup by name reports zero `indexFetches` before retry. Retrying the same Bob with `{name: "Carol", age: 4}` succeeds. The lookup for Bob now fetches one index entry. The full collection and each name lookup return the original Alice and the two new users with their returned DocIDs and ages.
 
 # `defra.txn.cooperative-requests`: Queued transaction requests share a worker
 

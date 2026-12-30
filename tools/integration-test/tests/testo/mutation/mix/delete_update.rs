@@ -1,6 +1,6 @@
 //! Later mutation roots read the changes of earlier roots in the same request.
 
-use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
+use integration_test::actions::{Actions, AddCollection, AddDoc, Request, TxnBegin, TxnCommit};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -49,11 +49,22 @@ fn run(id: &'static str, steps: impl IntoIterator<Item = Actions>) {
         history("Ada", false, &["create"]),
     ];
     actions.extend(steps);
+    actions.push(live(None, json!([])));
     TestCase {
         id,
         ..TestCase::from_actions(actions)
     }
     .execute();
+}
+
+fn live(txn: Option<usize>, rows: Value) -> Actions {
+    Request {
+        txn,
+        request: "{ User { _docID name } }".into(),
+        expected_data: json!({"User": rows}),
+        ..Default::default()
+    }
+    .into()
 }
 
 const DELETE: &str = "gone: delete_User(docID: $ids) { _docID }";
@@ -109,6 +120,46 @@ fn a_later_request_cannot_update_a_deleted_row() {
             mutation(DELETE, json!({"gone":[{"_docID":m::r("ada")}]})),
             history("Ada", true, &["create", "delete"]),
             mutation(UPDATE, json!({"changed":[]})),
+            history("Ada", true, &["create", "delete"]),
+        ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.mutation.delete_update_order")]
+fn a_filtered_update_skips_a_pending_delete() {
+    run(
+        integration_test::scenario_id!(),
+        [
+            TxnBegin {
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                txn: Some(0),
+                request: format!("mutation($ids: [ID!]!) {{ {DELETE} }}").into(),
+                variables: Some(json!({"ids":[m::r("ada")]})),
+                expected_data: json!({"gone":[{"_docID":m::r("ada")}]}),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                txn: Some(0),
+                request: r#"mutation {
+                    update_User(filter: {name: {_eq: "Ada"}}, input: {name: "Bea"}) { _docID }
+                }"#
+                .into(),
+                expected_data: json!({"update_User":[]}),
+                ..Default::default()
+            }
+            .into(),
+            live(Some(0), json!([])),
+            live(None, json!([{"_docID":m::r("ada"), "name":"Ada"}])),
+            TxnCommit {
+                txn: 0,
+                ..Default::default()
+            }
+            .into(),
             history("Ada", true, &["create", "delete"]),
         ],
     );
