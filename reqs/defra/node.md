@@ -192,6 +192,14 @@ A node with P2P on tells its admitted peers each query shape it compiled to mach
 
 A node holds its compiled-queries directory for as long as it is open, and a shutdown that succeeds (`Node::shutdown`, and with it `defradb start`'s shutdown) returns only once that directory is released: the close runs after the wait for a running round described in `defra.node_options.compiled_queries.cache`, so a close never meets a job still holding the store. A node built over the same store directory in the same process afterwards therefore never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`, over any number of open, close and reopen cycles. A close that fails fails the shutdown with `compiled queries could not close: <reason>`, and the directory stays locked until the runtime drops. A concurrent or later `Node::shutdown` caller sees that same failure, and `defradb start` exits with the error whether a purge or a signal stopped it.
 
+# `defra.node_options.sleep_drain`: Ordinary sleeps wake when the network runtime begins draining
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["tests::shutdown::a_sleep_wakes_when_the_root_starts_draining"]
+- **Scope:** "Native test in crates/foundation/edge/src/tests/shutdown.rs: Testo cannot synchronize a pending native sleep with root shutdown."
+
+A pending sleep finishes when its native runtime begins draining, so the task can finish without consuming the drain timeout. An unrelated pending task still receives the configured interval and counts as unfinished. Normal running sleeps still wait for their deadline.
+
 # `defra.node_options.compiled_queries.uncommitted_schema`: A compiled query never outlives or predates its collection's committed definition
 
 - **Parents:** ["defra.node_options.compiled_queries"]

@@ -113,6 +113,8 @@
             // publishes a root until filtered sync's drain (#4044) does, so
             // the stores and the drain's transaction view test them.
             { path: "crates/engine/storage/", source: "content", pattern: "*.rs" },
+            // Ordinary sleeps wake when the network runtime begins draining.
+            { path: "crates/foundation/edge/src/tests/", source: "content", pattern: "*/shutdown.rs" },
             { path: "crates/engine/datastore/", source: "content", pattern: "*.rs" },
             // Browser client behaviour: no testo client runs the published
             // browser client, so its wasm tests prove these requirements.

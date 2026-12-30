@@ -157,7 +157,11 @@ impl Edge {
     /// runtime is stopping.
     pub fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + 'static {
         let mut timer = Timer::after(&self.shared, Instant::now(), duration);
-        poll_fn(move |cx| timer.poll(cx).map(drop))
+        let sleep = poll_fn(move |cx| timer.poll(cx).map(drop));
+        // The drain deadline uses Timer directly and must keep its full budget.
+        #[cfg(not(target_arch = "wasm32"))]
+        let sleep = sleep.or(Arc::clone(&self.gate).root_closing());
+        sleep
     }
 
     /// `future`'s value, or [`EdgeError::Deadline`](crate::EdgeError::Deadline) once `limit` passes

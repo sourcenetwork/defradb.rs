@@ -136,6 +136,17 @@ impl Gate {
         }
     }
 
+    /// Only root shutdown interrupts an ordinary runtime sleep. A child scope
+    /// can close while the runtime still serves other scopes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn root_closing(self: Arc<Self>) {
+        let mut root = self.as_ref();
+        while let Some(parent) = root.parent.as_deref() {
+            root = parent;
+        }
+        root.closing.wait().await;
+    }
+
     /// Completes once this gate or one above it closes.
     pub(crate) async fn closing(self: Arc<Self>) {
         let chain: Vec<Arc<Gate>> =

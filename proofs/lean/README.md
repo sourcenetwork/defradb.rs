@@ -13,6 +13,11 @@ Chained downsample windows (`SparseRollup`):
 - `coverage`: `[propext, Classical.choice, Quot.sound]`.
 - `waitForTail`, `gap`, `empty`: `[propext]`.
 
+Runtime sleep and drain deadlines (`SleepDrain`): Root closure wakes ordinary sleeps without expiring the drain timer.
+See `crates/foundation/edge/src/handle.rs`.
+
+- `running`, `wake`, `budget`: *(no axioms)*
+
 Subscription root routing (`SubscriptionRootOpen`):
 
 - `similarity_refused`, `underscore_is_collection`, `encrypted_refused`, `unknown_collection_refused`, `existing_underscore_opens`, `semantic_error_stays_streamed`, `inline_stays_streamed`, `unknown_underscore_message`, `ambiguous_operations_refused`: no axioms.

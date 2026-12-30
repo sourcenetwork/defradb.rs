@@ -1,15 +1,46 @@
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{poll_once, runtime, runtime_with, set_soon, single_threaded, stuck, DropFlag};
 use crate::{EdgeConfig, EdgeError};
 
 #[test]
+#[mantra_macros::req_test("defra.node_options.sleep_drain")]
+fn a_sleep_wakes_when_the_root_starts_draining() {
+    let runtime = runtime();
+    let edge = runtime.edge().clone();
+    let sleeper = edge.clone();
+    let (started, ready) = futures::channel::oneshot::channel();
+    let (finished, mut resumed) = futures::channel::oneshot::channel();
+
+    drop(edge.spawn(async move {
+        let mut sleep = pin!(sleeper.sleep(Duration::from_secs(3600)));
+        assert_eq!(futures::poll!(sleep.as_mut()), Poll::Pending);
+        started.send(()).unwrap();
+        sleep.await;
+        finished.send(sleeper.is_closed()).unwrap();
+    }));
+
+    edge.block_on(edge.timeout(Duration::from_secs(5), ready))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(resumed.try_recv().unwrap(), None);
+
+    let drained = runtime.shutdown().unwrap();
+
+    assert_eq!(resumed.try_recv().unwrap(), Some(true));
+    assert_eq!(drained.remaining, 0);
+}
+
+#[test]
 fn shutdown_stops_accepting_drains_then_stops_the_rest() {
+    let drain = Duration::from_millis(100);
     let runtime = runtime_with(EdgeConfig {
-        drain: Duration::from_millis(100),
+        drain,
         ..EdgeConfig::default()
     });
     let edge = runtime.edge().clone();
@@ -28,7 +59,9 @@ fn shutdown_stops_accepting_drains_then_stops_the_rest() {
         stuck.await
     }));
 
+    let start = Instant::now();
     let drained = runtime.shutdown().unwrap();
+    assert!(start.elapsed() >= drain);
 
     // Stop accepting woke the closing watcher, which finished within the
     // drain; the stuck task outlived the drain, so it counts as remaining,
