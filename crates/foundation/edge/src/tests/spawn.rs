@@ -77,6 +77,26 @@ fn configured_thread_stack_size_runs_deep_stack_frames() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node_options.edge_thread_name")]
+fn a_thread_name_with_nul_is_a_startup_error() {
+    for name in ["\0edge", "ed\0ge", "edge\0", "edge-worker"] {
+        let started = EdgeRuntime::start(EdgeConfig {
+            threads: std::num::NonZeroUsize::new(1),
+            thread_name: name.to_owned(),
+            ..EdgeConfig::default()
+        });
+        if name == "edge-worker" {
+            assert_eq!(started.unwrap().shutdown(), Ok(Drained { remaining: 0 }));
+        } else {
+            let Err(EdgeError::Start(message)) = started else {
+                panic!("expected a startup error for {name:?}");
+            };
+            assert_eq!(message, "thread_name must not contain NUL");
+        }
+    }
+}
+
+#[test]
 fn too_small_thread_stack_size_fails_to_start() {
     match EdgeRuntime::start(EdgeConfig {
         threads: std::num::NonZeroUsize::new(1),

@@ -183,6 +183,9 @@ impl Owner {
         config: &EdgeConfig,
         gate: &Arc<Gate>,
     ) -> crate::Result<(Arc<Shared>, Self)> {
+        if config.thread_name.as_bytes().contains(&0) {
+            return Err(EdgeError::Start("thread_name must not contain NUL".into()));
+        }
         let control = Arc::new(Control::default());
         let (started, starting) = std::sync::mpsc::sync_channel(1);
         let thread = thread::Builder::new()

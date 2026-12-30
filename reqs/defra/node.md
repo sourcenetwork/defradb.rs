@@ -88,6 +88,13 @@ A node whose data directory holds the Badger datastore Go DefraDB writes there (
 
 `defradb start --rootdir <go rootdir>` opens `config.data_path()` in its own process, and `defradb storage stats` opens it read-only; `crates/entry-points/cli/tests/integration/go_datastore.rs` runs the binary for both commands against a rootdir whose `data` folder holds Badger's `MANIFEST` header: it asserts the non-zero exit, the message above on stderr, and that the folder still holds only that `MANIFEST` with its bytes unchanged.
 
+# `defra.node_options.edge_thread_name`: A native runtime rejects a thread name containing NUL
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["tests::spawn::a_thread_name_with_nul_is_a_startup_error"]
+- **Scope:** "Native test in crates/foundation/edge/src/tests/spawn.rs: Testo cannot configure the native runtime owner before it starts."
+
+A name with an embedded NUL returns a startup error with `thread_name must not contain NUL` before any thread starts. A valid name permits startup and clean shutdown, with or without the compatibility runtime.
 # `defra.node_options.development`: Development mode is a node option
 
 - **Parents:** ["defra.node_options"]
