@@ -73,6 +73,9 @@ fn engine_failure(action: impl std::fmt::Display, error: regolith::Error) -> cra
 
     match error {
         regolith::Error::Io(cause) => Error::Io(IoFailure::from(cause).with_context(action)),
+        regolith::Error::WalLatched { source } => {
+            Error::WalLatched(IoFailure::from(source).with_context(action))
+        }
         other => Error::Backend(format!("{action}: {other}")),
     }
 }

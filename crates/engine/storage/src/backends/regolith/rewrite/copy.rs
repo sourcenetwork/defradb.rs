@@ -158,6 +158,27 @@ mod tests {
             assert_eq!(failure.to_string(), message);
         }
 
+        let latched = engine(
+            regolith::Error::WalLatched {
+                source: io::Error::new(ErrorKind::StorageFull, "device exhausted"),
+            },
+            "write the copy",
+        );
+        assert!(latched.is_storage_full());
+        assert!(!latched.is_retriable());
+        assert_eq!(
+            latched.commit_outcome(),
+            Some(defra_core::CommitOutcome::NotCommitted)
+        );
+        let Error::WalLatched(cause) = latched else {
+            panic!("lost the latched write failure")
+        };
+        assert_eq!(cause.kind(), ErrorKind::StorageFull);
+        assert_eq!(
+            cause.to_string(),
+            "store rewrite could not write the copy: device exhausted"
+        );
+
         // This single small record stays buffered until the writer finishes.
         let dir = tempfile::tempdir().unwrap();
         let source = Db::open(dir.path().join("source"), Options::default()).unwrap();

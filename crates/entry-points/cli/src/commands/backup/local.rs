@@ -358,6 +358,12 @@ fn store_refusal(path: &Path, error: storage::Error) -> Error {
         storage::Error::Backend(message) if message.contains(LOCKED) => {
             Error::LocalImportStoreInUse(path.to_path_buf())
         }
+        storage::Error::Io(cause)
+            if cause.kind() == std::io::ErrorKind::AlreadyExists
+                && cause.to_string().contains(LOCKED) =>
+        {
+            Error::LocalImportStoreInUse(path.to_path_buf())
+        }
         _ => Error::Storage(error),
     }
 }
@@ -438,6 +444,31 @@ async fn restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.local_file")]
+    fn local_import_recognizes_only_a_held_store_lock() {
+        use std::io::{self, ErrorKind};
+
+        let path = Path::new("store");
+        let locked = format!("failed to open regolith: {LOCKED}: store");
+        let refusal = |kind, message: &str| {
+            store_refusal(path, io::Error::new(kind, message.to_owned()).into())
+        };
+        assert!(matches!(
+            refusal(ErrorKind::AlreadyExists, &locked),
+            Error::LocalImportStoreInUse(held) if held == path
+        ));
+        for (kind, message) in [
+            (ErrorKind::AlreadyExists, "unrelated file exists"),
+            (ErrorKind::PermissionDenied, locked.as_str()),
+        ] {
+            assert!(matches!(
+                refusal(kind, message),
+                Error::Storage(storage::Error::Io(cause)) if cause.kind() == kind
+            ));
+        }
+    }
 
     /// Inspect the import's own providers. Opening a node after import would
     /// install fresh providers and hide a missing install in the import.

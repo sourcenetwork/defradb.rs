@@ -50,7 +50,8 @@ An embedder may give a node a `query::access_hooks::WriteValidator` (`AccessHook
 - **Scenarios:** ["backends::regolith::rewrite::copy::tests::open_and_copy_keep_the_action_and_io_cause", "backends::regolith::rewrite::copy::tests::a_mismatched_copy_is_not_an_io_failure"]
 - **Scope:** "Native test in crates/engine/storage/src/backends/regolith/rewrite/copy.rs: Testo cannot inject typed failures into an engine open or the final write of a native store rewrite."
 
-An I/O failure while opening, reading, writing, checking or closing a store keeps the action, error kind and any operating-system code. Its diagnostic is `I/O error: <action>: <cause>`. Only a full device reports `STORAGE_FULL`; a copy that fails verification is not an I/O failure.
+During native store open or rewrite, an I/O failure keeps the action, error kind and any operating-system code. Its diagnostic is `I/O error: <action>: <cause>`. If the write-ahead log has already latched a failure, the rewrite reports the latch with the action and original cause. Only a full device reports `STORAGE_FULL`; a copy that fails verification is not an I/O failure.
+
 # `defra.write_validator.once`: The validator is asked once per mutation
 
 - **Parents:** ["defra.write_validator"]
