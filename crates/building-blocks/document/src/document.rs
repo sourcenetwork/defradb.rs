@@ -9,7 +9,7 @@ use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::encoding::{
     canonical_cbor_key_order, cbor_to_normal_value, infer_json_value, normal_value_to_cbor,
-    normal_value_to_json, retype_float32, retype_stored_value,
+    normal_value_to_json, try_retype_float32, try_retype_stored_value,
 };
 use crate::error::{Error, Result};
 use crate::field::special::DOC_ID;
@@ -297,7 +297,9 @@ impl Document {
             return Err(Error::CannotSetRelationFromSecondarySide(field_name));
         }
         let crdt_type = definition.crdt_type;
-        let value = retype_float32(value(&definition.kind)?, &definition.kind);
+        let Ok(value) = try_retype_float32(value(&definition.kind)?, &definition.kind) else {
+            return Err(Self::float32_overflow(field_name));
+        };
         // Bound native JSON CRDT values before they are copied or expanded
         // into path edits; an ordinary LWW register has no such path walk.
         if crdt_type == CType::Json {
@@ -313,15 +315,34 @@ impl Document {
     /// Insert a value decoded from storage. Reads never fail on a field the
     /// current definition lacks (data written under an older schema version);
     /// such a field is kept by name with no CRDT type.
+    /// A finite float outside the declared Float32 range stays wide, as does
+    /// the entire array if any element overflows.
     pub fn load(&mut self, field: String, value: NormalValue) {
-        let definition = self.collection.field_by_name(&field);
-        let crdt_type = definition.map_or(CType::None, |f| f.crdt_type);
-        let value = match definition {
-            Some(definition) => retype_stored_value(value, &definition.kind),
-            None => value,
-        };
+        let (crdt_type, value) = self.stored_field(&field, value);
+        let value = value.unwrap_or_else(std::convert::identity);
         self.values
             .insert(field, FieldValue::loaded(crdt_type, value));
+    }
+
+    fn stored_field(
+        &self,
+        field: &str,
+        value: NormalValue,
+    ) -> (CType, std::result::Result<NormalValue, NormalValue>) {
+        match self.collection.field_by_name(field) {
+            Some(definition) => (
+                definition.crdt_type,
+                try_retype_stored_value(value, &definition.kind),
+            ),
+            None => (CType::None, Ok(value)),
+        }
+    }
+
+    fn float32_overflow(field: String) -> Error {
+        Error::InvalidFieldValue {
+            field,
+            message: "value out of Float32 range".into(),
+        }
     }
 
     /// Set a value the definition has not vouched for, as a lens or a
@@ -466,7 +487,9 @@ impl Document {
 
     /// Decode a document from CBOR bytes.
     ///
-    /// This decodes only the values. The document will have no ID, head, or collection set.
+    /// The supplied collection restores field types. A finite float that would
+    /// become infinite at Float32 width returns [`Error::InvalidFieldValue`].
+    /// The decoded document has no ID or head.
     /// The document is marked as clean (not dirty) since it was loaded from storage.
     pub fn from_cbor(
         mut bytes: &[u8],
@@ -490,7 +513,11 @@ impl Document {
             };
 
             let normal_value = cbor_to_normal_value(v)?;
-            doc.load(key, normal_value);
+            let (crdt_type, value) = doc.stored_field(&key, normal_value);
+            let Ok(value) = value else {
+                return Err(Self::float32_overflow(key));
+            };
+            doc.values.insert(key, FieldValue::loaded(crdt_type, value));
         }
 
         doc.clean();

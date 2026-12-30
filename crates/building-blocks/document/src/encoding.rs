@@ -388,53 +388,80 @@ pub fn widen_f32(value: f32) -> f64 {
 /// them makes a write store, and a read document carry, exact `f32` values, and
 /// renders them as `f32`. Other kinds and values pass unchanged.
 pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalValue {
+    try_retype_float32(value, kind).unwrap_or_else(std::convert::identity)
+}
+
+/// On overflow return the original field, including every array element, so
+/// an infallible loader can leave it intact for validation.
+pub(crate) fn try_retype_float32(
+    value: NormalValue,
+    kind: &schema::FieldKind,
+) -> std::result::Result<NormalValue, NormalValue> {
     use schema::{FieldKind, ScalarArrayKind, ScalarKind};
-    let narrow = |value: f64| value as f32;
-    match (kind, value) {
-        (FieldKind::Scalar(scalar), NormalValue::Float64(value))
+
+    fn narrow(value: f64) -> Option<f32> {
+        let result = value as f32;
+        // The shortest decimal for f32::MAX is slightly larger than its exact
+        // widening. Check the rounded result, not the input magnitude.
+        (!value.is_finite() || result.is_finite()).then_some(result)
+    }
+
+    let converted = match (kind, &value) {
+        (FieldKind::Scalar(scalar), NormalValue::Float64(number))
             if scalar.base_kind() == ScalarKind::NillableFloat32 =>
         {
-            NormalValue::Float32(narrow(value))
+            narrow(*number).map(NormalValue::Float32)
         }
         (
             FieldKind::ScalarArray(ScalarArrayKind::Float32Array),
             NormalValue::Float64Array(values),
-        ) => NormalValue::Float32Array(values.into_iter().map(narrow).collect()),
+        ) => values
+            .iter()
+            .copied()
+            .map(narrow)
+            .collect::<Option<_>>()
+            .map(NormalValue::Float32Array),
         (
             FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array),
             NormalValue::Float64Array(values),
-        ) => NormalValue::NillableFloat32ElementArray(
-            values
-                .into_iter()
-                .map(|value| Some(narrow(value)))
-                .collect(),
-        ),
+        ) => values
+            .iter()
+            .map(|&v| narrow(v).map(Some))
+            .collect::<Option<_>>()
+            .map(NormalValue::NillableFloat32ElementArray),
         (
             FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array),
             NormalValue::NillableFloat64ElementArray(values),
-        ) => NormalValue::NillableFloat32ElementArray(
-            values.into_iter().map(|value| value.map(narrow)).collect(),
-        ),
+        ) => values
+            .iter()
+            .map(|v| match v {
+                Some(number) => narrow(*number).map(Some),
+                None => Some(None),
+            })
+            .collect::<Option<_>>()
+            .map(NormalValue::NillableFloat32ElementArray),
         (
             FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array),
             NormalValue::JsonArray(values),
-        ) => {
-            let floats = values
-                .iter()
-                .map(|value| match value {
-                    serde_json::Value::Null => Some(None),
-                    value => value.as_f64().map(|value| Some(narrow(value))),
-                })
-                .collect::<Option<Vec<_>>>();
-            match floats {
-                Some(floats) if !floats.is_empty() => {
-                    NormalValue::NillableFloat32ElementArray(floats)
+        ) if !values.is_empty() => {
+            let mut floats = Vec::with_capacity(values.len());
+            for item in values {
+                if item.is_null() {
+                    floats.push(None);
+                } else if let Some(number) = item.as_f64() {
+                    let Some(float) = narrow(number) else {
+                        return Err(value);
+                    };
+                    floats.push(Some(float));
+                } else {
+                    return Ok(value);
                 }
-                _ => NormalValue::JsonArray(values),
             }
+            Some(NormalValue::NillableFloat32ElementArray(floats))
         }
-        (_, value) => value,
-    }
+        _ => return Ok(value),
+    };
+    converted.ok_or(value)
 }
 
 /// Re-type a value read back from document storage against its declared field
@@ -452,13 +479,20 @@ pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalVal
 /// the value exactly as stored, so a malformed array stays visible to the
 /// validator instead of becoming valid.
 pub fn retype_stored_value(value: NormalValue, kind: &schema::FieldKind) -> NormalValue {
+    try_retype_stored_value(value, kind).unwrap_or_else(std::convert::identity)
+}
+
+pub(crate) fn try_retype_stored_value(
+    value: NormalValue,
+    kind: &schema::FieldKind,
+) -> std::result::Result<NormalValue, NormalValue> {
     use schema::{FieldKind, ScalarArrayKind};
     use serde_json::Value;
 
     let nullable_elements = match kind {
         FieldKind::ScalarArray(ScalarArrayKind::DateTimeArray) => false,
         FieldKind::ScalarArray(ScalarArrayKind::NillableDateTimeArray) => true,
-        _ => return retype_float32(value, kind),
+        _ => return try_retype_float32(value, kind),
     };
 
     let parse = |s: &str| DateTime::parse_from_rfc3339(s).ok();
@@ -490,7 +524,7 @@ pub fn retype_stored_value(value: NormalValue, kind: &schema::FieldKind) -> Norm
             .map(NormalValue::NillableTimeElementArray),
         _ => None,
     };
-    retyped.unwrap_or(value)
+    Ok(retyped.unwrap_or(value))
 }
 
 /// The deepest JSON container a value becomes once encoded.

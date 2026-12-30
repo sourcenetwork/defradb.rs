@@ -7,23 +7,43 @@ use schema::{CType, CollectionBuilder, FieldDescription, FieldKind, ScalarArrayK
 use serde_json::json;
 
 fn float32_collection() -> schema::CollectionVersion {
+    float_collection(
+        ScalarKind::Float32,
+        ScalarArrayKind::Float32Array,
+        ScalarArrayKind::NillableFloat32Array,
+    )
+}
+
+fn float64_collection() -> schema::CollectionVersion {
+    float_collection(
+        ScalarKind::Float64,
+        ScalarArrayKind::Float64Array,
+        ScalarArrayKind::NillableFloat64Array,
+    )
+}
+
+fn float_collection(
+    scalar: ScalarKind,
+    array: ScalarArrayKind,
+    nullable: ScalarArrayKind,
+) -> schema::CollectionVersion {
     CollectionBuilder::new("Test", "bafytest")
         .field(FieldDescription::new(
             "1",
             "score",
-            FieldKind::Scalar(ScalarKind::Float32),
+            FieldKind::Scalar(scalar),
             CType::LwwRegister,
         ))
         .field(FieldDescription::new(
             "2",
             "scores",
-            FieldKind::ScalarArray(ScalarArrayKind::Float32Array),
+            FieldKind::ScalarArray(array),
             CType::LwwRegister,
         ))
         .field(FieldDescription::new(
             "3",
             "maybe",
-            FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array),
+            FieldKind::ScalarArray(nullable),
             CType::LwwRegister,
         ))
         .build()
@@ -107,6 +127,91 @@ fn a_stored_float32_document_reads_back_as_float32() {
         bytes,
         "re-encoding is byte-identical"
     );
+}
+
+fn overflowing_values() -> impl Iterator<Item = (&'static str, NormalValue)> {
+    [1e39, -1e39].into_iter().flat_map(|large| {
+        [
+            ("score", NormalValue::Float64(large)),
+            ("scores", NormalValue::Float64Array(vec![0.1, large])),
+            ("maybe", NormalValue::Float64Array(vec![0.1, large])),
+            // A leading null makes the CBOR decoder return a JsonArray.
+            (
+                "maybe",
+                NormalValue::JsonArray(vec![json!(null), json!(large)]),
+            ),
+            (
+                "maybe",
+                NormalValue::NillableFloat64ElementArray(vec![Some(0.1), None, Some(large)]),
+            ),
+        ]
+    })
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.float32_overflow")]
+fn from_cbor_rejects_finite_overflow_only_under_float32() {
+    for (name, value) in overflowing_values() {
+        let wide = float64_collection();
+        let mut written = Document::new(wide.clone());
+        written.set(name, value).unwrap();
+        let bytes = written.to_cbor().unwrap();
+
+        let read = Document::from_cbor(&bytes, wide).unwrap();
+        assert_eq!(read.to_map().unwrap(), written.to_map().unwrap());
+
+        let err = Document::from_cbor(&bytes, float32_collection()).unwrap_err();
+        assert!(matches!(
+            err,
+            document::Error::InvalidFieldValue { field, message }
+                if field == name && message.contains("Float32")
+        ));
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.float32_overflow")]
+fn from_cbor_narrows_widened_float32_extremes_exactly() {
+    for limit in [f32::MAX, -f32::MAX] {
+        let mut written = Document::new(float64_collection());
+        written
+            .set("score", NormalValue::Float64(widen_f32(limit)))
+            .unwrap();
+        let bytes = written.to_cbor().unwrap();
+
+        let read = Document::from_cbor(&bytes, float32_collection()).unwrap();
+        assert_eq!(read.get("score"), Some(&NormalValue::Float32(limit)));
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.float32_overflow")]
+fn load_preserves_the_entire_wide_value_on_float32_overflow() {
+    let mut doc = Document::new(float32_collection());
+    for (name, value) in overflowing_values() {
+        doc.load(name.into(), value.clone());
+        assert_eq!(doc.get(name), Some(&value));
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.float32_overflow")]
+fn set_refuses_float32_overflow_without_replacing_the_previous_value() {
+    let mut doc = Document::new(float32_collection());
+    doc.set("score", NormalValue::Float32(1.2)).unwrap();
+    doc.set("scores", NormalValue::Float32Array(vec![1.2]))
+        .unwrap();
+    doc.set(
+        "maybe",
+        NormalValue::NillableFloat32ElementArray(vec![Some(1.2)]),
+    )
+    .unwrap();
+
+    for (name, value) in overflowing_values() {
+        let previous = doc.get(name).unwrap().clone();
+        assert!(doc.set(name, value).is_err());
+        assert_eq!(doc.get(name), Some(&previous));
+    }
 }
 
 #[test]
