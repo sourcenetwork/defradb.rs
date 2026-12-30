@@ -19,9 +19,8 @@ use storage::keys::view::ViewGroupHeadKey;
 use storage::merge::head_set::Set;
 use storage::namespace::Namespace;
 
-use super::received::ReceivedVersion;
 use super::target::live_generations;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// The group headers a walk reads: those given, then the blockstore's.
 pub struct Headers<'stores> {
@@ -97,7 +96,8 @@ impl<'stores> Headers<'stores> {
     }
 }
 
-/// The headers this node lacks to compare `versions` with their groups'
+/// The headers this node lacks to compare `versions`, each a header and its
+/// CID, with their groups'
 /// heads in the generations of `definition` that take other nodes'
 /// versions, from snapshot reads that
 /// decide nothing: the caller fetches them from the peer and asks again,
@@ -107,20 +107,20 @@ pub async fn missing_ancestors(
     headstore: &NamespaceView,
     view: u32,
     definition: &str,
-    versions: &[ReceivedVersion],
+    versions: &[(Cid, GroupHeader)],
     fetched: &[(Cid, GroupHeader)],
 ) -> Result<Vec<Cid>> {
     let generations = live_generations(headstore, view, definition, false).await?;
     let blockstore = headstore.sibling(Namespace::Blockstore);
-    let given = versions
-        .iter()
-        .map(|version| (version.header_cid, version.header.clone()))
-        .chain(fetched.iter().cloned());
+    let given = versions.iter().chain(fetched).cloned();
     let mut headers = Headers::new(&blockstore, given);
     let mut missing = RapidHashSet::new();
-    for version in versions {
+    for (cid, header) in versions {
+        let grouping_id = header
+            .grouping_id()
+            .map_err(|error| Error::CorruptGroupHead(format!("{cid}: {error}")))?;
         for generation in &generations {
-            let key = ViewGroupHeadKey::new(view, *generation, version.grouping_id);
+            let key = ViewGroupHeadKey::new(view, *generation, grouping_id);
             let Some(bytes) = headstore.get_parts(&key.bytes(), &[]).await? else {
                 continue;
             };
@@ -131,16 +131,12 @@ pub async fn missing_ancestors(
                 .live()
                 .filter_map(|(name, priority)| Some((Cid::try_from(name).ok()?, priority)))
                 .collect();
-            let priority = version.header.priority;
+            let priority = header.priority;
             for (head, head_priority) in heads {
                 let found = if head_priority > priority {
-                    headers
-                        .is_ancestor(&version.header_cid, priority, &head)
-                        .await?
+                    headers.is_ancestor(cid, priority, &head).await?
                 } else if head_priority < priority {
-                    headers
-                        .is_ancestor(&head, head_priority, &version.header_cid)
-                        .await?
+                    headers.is_ancestor(&head, head_priority, cid).await?
                 } else {
                     continue;
                 };

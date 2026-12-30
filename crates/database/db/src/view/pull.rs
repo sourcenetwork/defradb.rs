@@ -196,7 +196,7 @@ impl DB {
         &self,
         view: u32,
         definition: String,
-        versions: Arc<Vec<ReceivedVersion>>,
+        versions: Arc<Vec<(Cid, GroupHeader)>>,
         fetched: Arc<Vec<(Cid, GroupHeader)>>,
     ) -> Result<Vec<Cid>> {
         let txn = self.new_txn(true).await?;

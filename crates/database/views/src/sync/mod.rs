@@ -23,7 +23,7 @@ mod refusal;
 mod staging;
 mod target;
 
-pub use admit::{admit_versions, held_everywhere, Admitted};
+pub use admit::{admit_staged, admit_versions, held_everywhere, Admitted};
 pub use ancestry::{missing_ancestors, Found, Headers};
 pub use answer::{pull_answer, served_blocks, PullAnswer};
 pub use arrival::{Arrival, Verdict};
@@ -33,7 +33,7 @@ pub use pushed::{check_pushed, PushedBlocks, PushedVersion};
 pub use received::{check_ancestor, Assembly, ReceivedVersion};
 pub use refusal::Refusal;
 pub use staging::{
-    check_staged_page, drop_staged, record_staged_items, stage_version, staged_markers,
-    staged_version, Staged, StagedMarker,
+    begin_drop, check_staged_page, drop_page, record_staged_items, stage_version, staged_markers,
+    staged_version, Staged, StagedItem, StagedMarker,
 };
 pub use target::{pull_target, PullTarget};

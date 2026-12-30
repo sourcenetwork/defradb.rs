@@ -86,17 +86,18 @@
 \* inline version goes to crates/database/db/src/view/staging.rs
 \* DB::take_pushed_version, which admits it when its history is local, by
 \* crates/database/views/src/sync/admit.rs admit_versions, which also deletes
-\* any marker range it had (unstage), and otherwise stages it with its items; a
+\* any marker it had and its records (unstage), and otherwise stages it with its items; a
 \* deferred one is staged by crates/database/views/src/sync/staging.rs
 \* stage_version (the d/vt/ marker, keys/view/staging.rs ViewStagingKey).
 \* Page is PushIntake::round: the ViewGroupRequest of
 \* crates/surfaces/p2p-adapter/src/view_push/group.rs fetch_page, answered
 \* by crates/database/views/src/sync/group_page.rs group_page, each page
-\* checked by check_staged_page and recorded by record_staged_items under a
-\* validated read of the marker; its moved-on answer is
+\* checked by check_staged_page, stored and recorded by record_staged_items
+\* under a validated read of the marker; its moved-on answer is
 \* PushIntake::take_served, its not-served and invalid answers end in
-\* drop_staged. Admit is PushIntake::fetch_step, which admits only
-\* Staged::whole, all items recorded, through admit_versions. History is
+\* begin_drop and drop_page (ViewStagedDrop). Admit is PushIntake::fetch_step,
+\* which admits only a version that Staged::is_whole, all items recorded,
+\* through admit_staged. History is
 \* PushIntake::ancestors, which asks the pusher first and then every other
 \* connected peer. ArriveUnsaved is ViewPushReceiver::receive ending without
 \* a "taken" answer when PushIntake::take saved nothing.
@@ -349,8 +350,10 @@ Page(v) ==
   /\ UNCHANGED <<served, net, admitted, eligible, asked, taken>> \* the pusher and the heads stay
 
 \* Staged version v is admitted: with the guard, only once every position its
-\* output count names is recorded under its marker. Admission deletes the
-\* marker range with one blind range delete.
+\* output count names is recorded under its marker. Its blocks are stored
+\* already, so admitting it writes no item. Its marker and item records then
+\* go: at once when they are few, else a page at a time, as a drop's do.
+\* ViewStagedDrop models those pages; here they are one step.
 Admit(v) ==
   /\ v \in staged                                          \* v is staged
   /\ v \in hdrs                                            \* its header is local

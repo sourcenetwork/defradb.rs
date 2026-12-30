@@ -57,4 +57,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        family: "View encodings (#3647 stage 1)",
+        name: "decode_encode / encode_injective / state_byte_known / index_fits / red_no_state_byte",
+        axis: Lean,
+        anchor: "crates/database/views/src/sync/staging.rs Marker::encode, Marker::decode, read_text; crates/foundation/defra-core/src/view_block/header.rs GroupHeader::admit, GroupHeader::MAX_OUTPUTS",
+        model_ref: "ViewStagingMarker (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/foundation/defra-core/src/view_block/tests/header.rs a_header_naming_more_outputs_than_indexes_is_refused",
+    },
 ];
