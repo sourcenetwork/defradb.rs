@@ -51,6 +51,7 @@ mod migrations {
 }
 mod nan_canonical;
 mod nil_type;
+mod older_write;
 mod one_many;
 mod one_one_many_self_ref;
 mod patch_migration_numeric_fidelity;

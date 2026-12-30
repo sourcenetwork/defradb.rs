@@ -733,6 +733,14 @@ An old refresh cannot block a new version's refresh or overwrite or clear its ac
 
 Activating a version retires the previous refresh even when the patch starts from an inactive sibling (by setting `IsActive: true` in the patch) or the activated version is not materialized. Patching an inactive sibling without writing `IsActive` keeps the derived version inactive and does not retire the active version's refresh. If the displaced refresh queries a field absent from the sibling, it fails (for example, `Cannot query field "note" on type "UserView".`) without restoring its action. Deactivating and reactivating the same version also invalidates a refresh that already selected its generation but has not yet recorded its start.
 
+# `defra.collection_version.older_write`: Partial writes through an older collection version
+
+- **Parents:** ["go.collection_version"]
+- **Scenarios:** ["collection_version::older_write::a_name_edit_at_the_old_version_keeps_the_newer_email", "collection_version::older_write::a_pinned_batch_keeps_both_the_email_and_its_clear"]
+- **Scope:** "The native node lets a scenario inspect the stored field identity, value and priority and pin a request to an older version."
+
+When `Users` adds `email`, changing only `name` through the earlier version keeps the email, including its stored field ID, state and priority. This holds both when the earlier version is active and when a mutation batch selects it while the new version stays active. After reactivation and restart, Andy renamed to Andrew still has `a@example.org`. An explicit clear stays cleared, and a document created without an email gains none.
+
 # `defra.collection_version.transaction_branch_ids`: Branch IDs are stable inside a transaction
 
 - **Parents:** ["go.collection_version.version_branches"]
