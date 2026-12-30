@@ -1,10 +1,10 @@
-// 19-set-operations: UNION, UNION ALL, INTERSECT, EXCEPT via Drizzle.
+// 19-set-operations: UNION, INTERSECT and EXCEPT, with and without ALL.
 
 import { db } from "../db";
 import { eq, inArray } from "drizzle-orm";
-import { union, unionAll, intersect, except } from "drizzle-orm/pg-core";
-import { ProjectTable, SessionTable } from "../schema";
-import { makeProject, makeSession } from "../fixtures";
+import { union, unionAll, intersect, intersectAll, except, exceptAll } from "drizzle-orm/pg-core";
+import { ProjectTable } from "../schema";
+import { makeProject } from "../fixtures";
 import type { TestResult } from "../run";
 
 export async function run(): Promise<TestResult[]> {
@@ -87,6 +87,33 @@ export async function run(): Promise<TestResult[]> {
     })
   );
 
+  // IDs choose disjoint inputs, but the set operators see only names.
+  // Projecting IDs too would make every row distinct and hide ALL bugs.
+  const left = ["A", "A", "A", "B", "B"].map((name) => makeProject({ name }));
+  const right = ["A", "A"].map((name) => makeProject({ name }));
+  await db.insert(ProjectTable).values([...left, ...right]);
+  const names = (projects: typeof left) => db
+    .select({ name: ProjectTable.name })
+    .from(ProjectTable)
+    .where(inArray(ProjectTable.id, projects.map((project) => project.id)));
+
+  for (const [name, operation, expected] of [
+    ["INTERSECT projected duplicates", intersect, ["A"]],
+    ["INTERSECT ALL projected duplicates", intersectAll, ["A", "A"]],
+    ["EXCEPT projected duplicates", except, ["B"]],
+    ["EXCEPT ALL projected duplicates", exceptAll, ["A", "B", "B"]],
+  ] as const) {
+    results.push(
+      await test(name, async () => {
+        const rows = await operation(names(left), names(right));
+        const actual = rows.map((row) => row.name).sort();
+        if (actual.length !== expected.length || actual.some((value, i) => value !== expected[i])) {
+          throw new Error(`Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+        }
+      })
+    );
+  }
+
   return results;
 }
 
@@ -97,7 +124,10 @@ async function test(
   try {
     await fn();
     return { name, passed: true };
-  } catch (e: any) {
-    return { name, passed: false, error: e.message };
+  } catch (error) {
+    // Drizzle wraps the server's diagnostic (including unsupported ALL) in
+    // a generic query error. Report the refusal as a failed comparison.
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+    return { name, passed: false, error: cause instanceof Error ? cause.message : String(cause) };
   }
 }
