@@ -1,4 +1,11 @@
--- Rust: tools/integration-test/src/scenario/matcher/explain.rs is_plan_node, trim_pattern, find_target, match_explain_graph, match_explain_scan
+/-!
+A scenario checks an explain plan. A cursor can request five rows even when
+the scan fetches only two. The matcher must never mistake a page size or an
+attribute for a scan result, or discard a cursor or all-documents wrapper.
+
+Rust owner: tools/integration-test/src/scenario/matcher/explain.rs
+`is_plan_node`, `trim_pattern`, `find_target`, `match_explain_graph`, `match_explain_scan`.
+-/
 namespace ExplainPlanShape
 
 -- A plan path can carry extra attributes at any level. Only named plan

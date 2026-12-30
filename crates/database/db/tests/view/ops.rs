@@ -33,7 +33,6 @@ fn materialized(name: &str) -> CollectionVersion {
     view
 }
 
-/// A database holding `Orders` and the materialized view `name` over it.
 async fn open() -> Arc<db::DB> {
     Arc::new(
         db::DB::open(storage::RegolithStore::in_memory().unwrap())
@@ -42,6 +41,7 @@ async fn open() -> Arc<db::DB> {
     )
 }
 
+/// A database holding `Orders` and the materialized view `name` over it.
 async fn with_view(name: &str) -> Arc<db::DB> {
     let db = open().await;
     db.add_collection(&defra_core::RequestContext::ambient(), ORDERS_SDL)
