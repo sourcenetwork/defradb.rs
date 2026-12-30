@@ -1,15 +1,18 @@
-//! Index statements roll back on failure. A successful commit waits for
-//! the corresponding backfill or removal.
+//! Index statements roll back on failure. Create waits for backfill at
+//! commit, and a committed drop removes the index and its entries.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
-use db::{AutoCommitMutator, DbTransactionRegistry, LensedAutoCommitFetcher, DB};
+use db::index::build_gate::{GateWait, IndexBuildGate};
+use db::{AutoCommitMutator, DbOptions, DbTransactionRegistry, LensedAutoCommitFetcher, DB};
 use defra_core::RequestContext;
 use document::{Document, NormalValue};
 use query::runner::DocFetcher;
 use query::txn::TransactionRegistry;
 use query::DocMutator;
+use regolith::sync::Event;
 use schema::{IndexDescription, IndexKind, IndexedFieldDescription, OrderedIndexDescription};
 use storage::corekv::{IterOptions, Key};
 use storage::keys::datastore::{IndexDataStoreKey, IndexedField};
@@ -18,6 +21,21 @@ use storage::RegolithStore;
 
 use crate::common::failing_write_store::FailingWriteStore;
 use crate::common::schema::{users_schema, USERS_SDL};
+
+#[derive(Default)]
+struct BuildGate {
+    entered: Event,
+    open: Event,
+}
+
+impl IndexBuildGate for BuildGate {
+    fn enter<'gate>(&'gate self, _collection_id: &'gate str, _index_id: u32) -> GateWait<'gate> {
+        Box::pin(async move {
+            self.entered.set();
+            self.open.wait().await;
+        })
+    }
+}
 
 async fn assert_committed_index(
     db: &DB,
@@ -42,30 +60,45 @@ async fn assert_committed_index(
     entries.close().await.unwrap();
 
     let users = txn.get_collection("Users").await.unwrap().unwrap();
-    let expected = (!expected_keys.is_empty()).then_some(index);
-    assert_eq!(users.get_index("by_name"), expected);
+    let expected = if expected_keys.is_empty() {
+        &[][..]
+    } else {
+        std::slice::from_ref(index)
+    };
+    assert_eq!(users.get_index("by_name"), expected.first());
+    assert_eq!(
+        db.query_schema("Users").unwrap().indexes.as_slice(),
+        expected
+    );
     let actions = db.list_actions().await.unwrap();
     assert!(actions.is_empty(), "unfinished index work: {actions:?}");
 }
 
 #[test]
-fn commit_waits_for_index_backfill_and_removal() {
+fn commit_waits_for_backfill_and_a_committed_drop_removes_the_index() {
     workers::block_on(async {
-        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let gate = Arc::new(BuildGate::default());
+        let db = Arc::new(
+            DB::with_options(
+                RegolithStore::in_memory().unwrap(),
+                DbOptions::default().with_index_build_gate(gate.clone()),
+            )
+            .unwrap(),
+        );
         let context = RequestContext::default();
         db.add_collection(&context, USERS_SDL).await.unwrap();
         let users = db.require_collection("Users").unwrap();
         let root = users.resolved_root_id();
         let mutator = AutoCommitMutator::new(db.clone());
         let mut seeded = Vec::new();
-        for name in ["Ada", "Grace"] {
+        for name in ["Grace", "Ada"] {
             let mut doc = Document::new(users_schema());
             doc.set("name", name).unwrap();
             let id = mutator.create("Users", doc).await.unwrap().doc_id;
             seeded.push((name, id));
         }
 
-        let registry = DbTransactionRegistry::new(db.clone());
+        let registry = Arc::new(DbTransactionRegistry::new(db.clone()));
         let create = registry.begin_as(&context, false).await.unwrap();
         let index = registry
             .create_index_in_txn(
@@ -106,7 +139,29 @@ fn commit_waits_for_index_backfill_and_removal() {
                 );
             }
         }
-        registry.commit(&create).await.unwrap();
+        keys.sort_unstable();
+
+        let committing = Arc::clone(&registry);
+        let mut commit = workers::spawn(
+            Some(crate::common::worker_io::pool()),
+            "test",
+            move || async move { committing.commit(&create).await },
+        )
+        .unwrap();
+        let wait = Duration::from_secs(10);
+        let entered = workers::timeout(wait, gate.entered.wait()).await;
+        let early = workers::timeout(Duration::from_millis(100), &mut commit).await;
+        gate.open.set();
+        assert!(
+            matches!(early, Err(workers::Error::TimedOut)),
+            "commit finished before the backfill was released: {early:?}"
+        );
+        workers::timeout(wait, commit)
+            .await
+            .expect("commit stalled after releasing the backfill")
+            .unwrap()
+            .unwrap();
+        entered.expect("backfill never reached the build gate");
         assert_committed_index(&db, root, &index, &keys).await;
 
         let discard = registry.begin_as(&context, false).await.unwrap();
@@ -119,6 +174,7 @@ fn commit_waits_for_index_backfill_and_removal() {
             .await
             .unwrap();
         assert!(staged.indexes.is_empty());
+        assert_committed_index(&db, root, &index, &keys).await;
         registry.discard(&discard).await.unwrap();
         assert_committed_index(&db, root, &index, &keys).await;
 
@@ -127,6 +183,7 @@ fn commit_waits_for_index_backfill_and_removal() {
             .drop_index_in_txn(&context, remove.as_str(), "Users", "by_name")
             .await
             .unwrap();
+        assert_committed_index(&db, root, &index, &keys).await;
         registry.commit(&remove).await.unwrap();
         assert_committed_index(&db, root, &index, &[]).await;
 
