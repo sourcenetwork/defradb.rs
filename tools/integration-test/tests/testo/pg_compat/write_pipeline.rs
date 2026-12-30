@@ -32,7 +32,7 @@ impl Action for Case {
 
 struct Pipeline(Case, edge::Edge);
 
-async fn expect(client: &mut TcpStream, tag: u8, body: &[u8]) -> Result<(), WireError> {
+pub(super) async fn expect(client: &mut TcpStream, tag: u8, body: &[u8]) -> Result<(), WireError> {
     let mut reply = Vec::new();
     let received = read_message(client, &mut reply).await?;
     assert_eq!((received, reply.as_slice()), (tag, body));

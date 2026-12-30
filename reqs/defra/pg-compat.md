@@ -34,6 +34,13 @@ an implicit pipeline commits on success and rolls back on error. `BEGIN`
 leaves the transaction under the client's control across `Sync`, until
 `COMMIT` or `ROLLBACK`.
 
+# `defra.pg_compat.transaction.portal_sync`: Sync keeps named portals in an open transaction
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::portal_sync::sync_preserves_the_next_row_and_the_returning_count", "pg_compat::portal_sync::close_and_transaction_end_release_suspended_portals"]
+
+After `BEGIN`, reading one row of `10, 20` and sending `Sync` yields the first row, `PortalSuspended` and `ReadyForQuery T`. A later unlimited Execute returns only `20`. A paged write with `RETURNING` keeps the affected-row count across Sync. Closing the portal, committing or rolling back makes the next Execute fail with a missing-portal error, even before another Sync. Outside `BEGIN`, Sync ends the implicit transaction and releases the portal.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]
