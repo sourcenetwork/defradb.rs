@@ -37,6 +37,25 @@ fn close_writer(id: &CString) {
     ok(unsafe { defra_blob_writer_close(id.as_ptr()) });
 }
 
+fn edit(node: usize, doc_id: &str, at: u64, resume: u64) -> DefraResult {
+    let (collection, doc_id, field) = (cstr("Recording"), cstr(doc_id), cstr("audio"));
+    let opts = DefraBlobEditOptions {
+        version: std::ptr::null(),
+        identity: 0,
+    };
+    unsafe {
+        defra_blob_writer_edit(
+            node,
+            collection.as_ptr(),
+            doc_id.as_ptr(),
+            field.as_ptr(),
+            at,
+            resume,
+            &opts,
+        )
+    }
+}
+
 fn hash_of(bytes: &[u8]) -> String {
     BlobValue::inline(bytes.to_vec()).id().to_cid().to_string()
 }
@@ -82,6 +101,75 @@ fn a_written_value_is_named_by_a_create() {
     assert!(
         created.to_string().contains(&STANDARD.encode(&value)),
         "the create reads the written bytes back"
+    );
+    close(node);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn an_edit_changes_a_part_of_a_stored_value() {
+    let node = recordings();
+    let value: Vec<u8> = (0..300 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let id = open(node);
+    for chunk in value.chunks(64 * 1024) {
+        ok(write(&id, chunk));
+    }
+    let written = ok_json(finish(&id));
+
+    let created = query(
+        node,
+        &format!(
+            r#"mutation {{ add_Recording(input: {{title: "t", audio: {{hash: {}, size: {}}}}}) {{ _docID }} }}"#,
+            written["hash"], written["size"]
+        ),
+    );
+    let doc_id = created["data"]["add_Recording"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let id = cstr(&ok(edit(node, &doc_id, 1000, 1010)));
+    ok(write(&id, b"new"));
+    let expected = [&value[..1000], &b"new"[..], &value[1010..]].concat();
+    let edited = ok_json(finish(&id));
+    assert_eq!(
+        edited,
+        json!({ "hash": hash_of(&expected), "size": expected.len() })
+    );
+
+    let updated = query(
+        node,
+        &format!(
+            r#"mutation {{ update_Recording(docID: "{doc_id}", input: {{audio: {{hash: {}, size: {}}}}}) {{ audio {{ bytes }} }} }}"#,
+            edited["hash"], edited["size"]
+        ),
+    );
+    assert!(
+        updated.to_string().contains(&STANDARD.encode(&expected)),
+        "the update names the edited value"
+    );
+    close(node);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn an_edit_outside_the_value_is_refused() {
+    let node = recordings();
+    let created = query(
+        node,
+        &format!(
+            r#"mutation {{ add_Recording(input: {{title: "t", audio: "{}"}}) {{ _docID }} }}"#,
+            STANDARD.encode(b"0123456789")
+        ),
+    );
+    let doc_id = created["data"]["add_Recording"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let error = err(edit(node, &doc_id, 5, 4));
+    assert!(
+        error.contains("blob edit out of bounds: bytes 5 to 4 of a value of 10"),
+        "{error}"
     );
     close(node);
 }

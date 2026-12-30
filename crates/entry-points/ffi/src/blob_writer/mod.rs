@@ -2,15 +2,15 @@
 //!
 //! `defra_blob_writer_open` answers with a writer's ID. The caller writes the
 //! value in chunks of any size, and finishing answers its `{hash, size}`,
-//! which a write of the same identity names it by.
+//! which a write of the same identity names it by. `defra_blob_writer_edit`
+//! starts from a stored value.
 
 use std::ffi::c_char;
 use std::sync::Arc;
 
+use crate::api::blob::DefraBlobEditOptions;
 use crate::request::Request;
-use defra_node::BlobStream;
-
-use crate::state::{BlobStreamHandle, BlobStreamState, BLOB_WRITERS, NODES};
+use crate::state::{BlobStreamHandle, BlobStreamState, NodeHandle, OpenBlob, BLOB_WRITERS, NODES};
 use crate::target::{go_string, ERR_INVALID_HANDLE};
 use crate::types::DefraResult;
 use crate::{ffi_async, ffi_async_ok, ffi_entry, try_ffi};
@@ -38,23 +38,70 @@ pub unsafe fn defra_blob_writer_open(
         let node = try_ffi!(request.require_node("blob writer"));
         let database = try_ffi!(request.database());
         let context = request.context();
-        let opened = crate::call::on_node(node, move || async move {
+        let writer = crate::call::on_node(node, move || async move {
             database
                 .write_blob(&context, &collection, &field)
                 .await
                 .map_err(|error| error.to_string())
         });
-        let handle = match opened {
-            Ok(stream) => BLOB_WRITERS.insert(node, stream),
-            Err(error) => return DefraResult::error(error),
-        };
-        // The node closed in between, and its close swept the writers already.
-        if NODES.get(node, |_| ()).is_none() {
-            BLOB_WRITERS.remove(handle);
-            return DefraResult::error(ERR_INVALID_HANDLE);
+        match writer {
+            Ok(stream) => opened(node, OpenBlob::New(stream)),
+            Err(error) => DefraResult::error(error),
         }
-        DefraResult::success(handle.to_string())
     }
+}
+
+/// Opens a writer that changes the Blob `field` of `doc_id`: its value starts with
+/// the stored one's first `at` bytes and ends with its bytes from `resume` on.
+///
+/// # Safety
+///
+/// `collection`, `doc_id`, `field` and the options' `version` must be null or
+/// valid null-terminated strings.
+pub unsafe fn defra_blob_writer_edit(
+    target: usize,
+    collection: *const c_char,
+    doc_id: *const c_char,
+    field: *const c_char,
+    at: u64,
+    resume: u64,
+    opts: &DefraBlobEditOptions,
+) -> DefraResult {
+    ffi_entry! {
+        let (collection, doc_id, field) =
+            (go_string(collection), go_string(doc_id), go_string(field));
+        let version = go_string(opts.version);
+        let request = try_ffi!(Request::resolve(target, opts.identity));
+        let handle = try_ffi!(request.require_node("blob writer"));
+        let node = try_ffi!(request.node_handle());
+        let scope = try_ffi!(request.node_scope());
+        let writer = crate::call::on_node(handle, move || async move {
+            let scoped = match &scope.did {
+                Some(did) => node.with_identity(did.clone()),
+                None => node.anonymous(),
+            }
+            .with_bearer(scope.bearer.clone());
+            let version = (!version.is_empty()).then_some(version.as_str());
+            scoped
+                .edit_blob(&collection, &doc_id, &field, version, at, resume)
+                .await
+                .map_err(|error| error.to_string())
+        });
+        match writer {
+            Ok(edit) => opened(handle, OpenBlob::Edit(Box::new(edit))),
+            Err(error) => DefraResult::error(error),
+        }
+    }
+}
+
+fn opened(node: NodeHandle, writer: OpenBlob) -> DefraResult {
+    let handle = BLOB_WRITERS.insert(node, writer);
+    // The node closed in between, and its close swept the writers already.
+    if NODES.get(node, |_| ()).is_none() {
+        BLOB_WRITERS.remove(handle);
+        return DefraResult::error(ERR_INVALID_HANDLE);
+    }
+    DefraResult::success(handle.to_string())
 }
 
 /// Adds `len` bytes to the value of writer `id`. A write that fails ends the
@@ -129,7 +176,7 @@ pub unsafe extern "C" fn defra_blob_writer_close(id: *const c_char) -> DefraResu
     }
 }
 
-type OpenWriter = (BlobStreamHandle, Arc<BlobStreamState<BlobStream>>);
+type OpenWriter = (BlobStreamHandle, Arc<BlobStreamState<OpenBlob>>);
 
 fn open_writer(id: &str) -> Result<OpenWriter, DefraResult> {
     id.parse()
