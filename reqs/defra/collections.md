@@ -758,6 +758,14 @@ Go resolves the renamed collection by its new name instead.
 
 Deleting a collection that has documents, soft-deleted ones included, fails with `invalid patch: cannot delete a collection that has documents, first delete the documents and then delete the version`. The same applies to cached rows of a materialized view and to removing the last version even when inactive. A concurrent write and a deletion cannot both commit and leave rows without a definition.
 
+# `defra.collection.delete.csv`: A deletion batch retains every comma-separated name
+
+- **Parents:** ["go.collection.delete.basic"]
+- **Scenarios:** ["collection::delete_members::an_empty_member_refuses_the_whole_batch", "collection::delete_members::http_keeps_spaces_in_collection_names", "collection::delete_members::the_cli_trims_without_dropping_members"]
+- **Scope:** "HTTP names are literal. Only the CLI strips whitespace around each name."
+
+A leading, trailing or interior empty name in `DELETE /api/v0/collections?name=...` or `client collection delete` fails with `collection name can't be empty`. The CLI also rejects a member containing only spaces, before sending the request. In HTTP, `name=Users,%20Books` asks for `Users` and ` Books`. If only `Books` exists alongside `Users`, that request fails with `not found` and both original versions remain. Repeated valid names and a valid pair still succeed.
+
 # `go.collection.delete.recreate`: Re-adding a deleted collection
 
 - **Parents:** ["go.collection.delete"]

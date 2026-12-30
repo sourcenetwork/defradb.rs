@@ -1,5 +1,6 @@
 mod add_relation_with_collection;
 mod delete;
+mod delete_members;
 mod deterministic_ids;
 mod id_added_alone;
 mod retention;
