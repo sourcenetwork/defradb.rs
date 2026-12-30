@@ -170,7 +170,7 @@ fn config(rootdir: &str, keyring_path: &str) -> Config {
 
 #[test]
 fn a_keyring_path_under_the_rootdir_is_saved_relative_to_it() {
-    // As `Config::load` leaves it: a relative path joined onto the rootdir.
+    // A manually constructed config can still have a relative root.
     let relative_root = config(
         "node",
         &std::path::Path::new("node")

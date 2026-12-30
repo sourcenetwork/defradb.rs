@@ -5,11 +5,15 @@ use testo::prelude::*;
 
 use super::{
     assert_error, assert_server_error, prepared::send_requests, read_message, read_rows,
-    run_session, send_describe, sql, Session, WireError,
+    run_session, send_describe, sql, QueryOutput, Session, WireError,
 };
 
 #[derive(Clone, Copy, Debug, Serialize)]
-struct Projections;
+enum Projections {
+    Aliases,
+    Set,
+    GroupBy,
+}
 
 impl Action for Projections {
     type TState = State;
@@ -41,6 +45,11 @@ impl Session for Projections {
             ('Oslo', 'Norway', 47), ('Vienna', 'Austria', 43)",
         )
         .await?;
+        match self {
+            Self::Set => return check_sets(&mut client).await,
+            Self::GroupBy => return check_group_by(&mut client).await,
+            Self::Aliases => {}
+        }
         let collision = sql(
             &mut client,
             "SELECT city AS country FROM Places WHERE code = 47",
@@ -55,21 +64,41 @@ impl Session for Projections {
         .await?;
         assert_eq!(plain.fields, [("city".into(), 25), ("country".into(), 25)]);
         assert_eq!(plain.rows, [[Some("Oslo".into()), Some("Norway".into())]]);
-        for (query, expected) in [
+        for (query, label, expected) in [
             (
                 "SELECT city AS country FROM Places ORDER BY country",
+                "country",
+                ["Oslo", "Vienna"],
+            ),
+            (
+                "SELECT city AS Country FROM Places ORDER BY country",
+                "country",
+                ["Oslo", "Vienna"],
+            ),
+            (
+                "SELECT city AS country FROM Places ORDER BY Country",
+                "country",
                 ["Oslo", "Vienna"],
             ),
             (
                 "SELECT city AS country FROM Places ORDER BY Places.country",
+                "country",
+                ["Vienna", "Oslo"],
+            ),
+            (
+                r#"SELECT city AS "Place name" FROM Places ORDER BY "Place name" DESC"#,
+                "Place name",
                 ["Vienna", "Oslo"],
             ),
             (
                 "SELECT DISTINCT city AS location FROM Places ORDER BY location",
+                "location",
                 ["Oslo", "Vienna"],
             ),
         ] {
-            assert_eq!(sql(&mut client, query).await?.column(), expected, "{query}");
+            let result = sql(&mut client, query).await?;
+            assert_eq!(result.fields, [(label.into(), 25)], "{query}");
+            assert_eq!(result.column(), expected, "{query}");
         }
         let repeated = sql(
             &mut client,
@@ -86,29 +115,33 @@ impl Session for Projections {
             ]
         );
 
-        let ambiguous =
-            "SELECT city AS location, country AS location FROM Places ORDER BY location";
-        let message = r#"column reference "location" is ambiguous"#;
-        assert_error(
-            sql(&mut client, ambiguous).await,
-            ambiguous,
-            "42702",
-            message,
-        );
-        send_describe(&mut client, ambiguous).await?;
-        let description = read_rows(&mut client).await?;
-        assert_eq!(description.fields, locations);
-        assert!(description.rows.is_empty());
-        send_requests(
-            &mut client,
-            &[(b'B', &[0; 8]), (b'E', &[0; 5]), (b'S', &[])],
-        )
-        .await?;
-        let mut body = Vec::new();
-        assert_eq!(read_message(&mut client, &mut body).await?, b'2');
-        assert_eq!(read_message(&mut client, &mut body).await?, b'E');
-        assert_server_error(&body, "42702", message, ambiguous);
-        assert_eq!(read_message(&mut client, &mut body).await?, b'Z');
+        for (query, label) in [
+            (
+                "SELECT city AS location, country AS location FROM Places ORDER BY location",
+                "location",
+            ),
+            (
+                "SELECT city AS country, country FROM Places ORDER BY country",
+                "country",
+            ),
+        ] {
+            let message = format!("column reference \"{label}\" is ambiguous");
+            assert_error(sql(&mut client, query).await, query, "42702", &message);
+            send_describe(&mut client, query).await?;
+            let description = read_rows(&mut client).await?;
+            assert_eq!(description.fields, [(label.into(), 25), (label.into(), 25)]);
+            assert!(description.rows.is_empty());
+            send_requests(
+                &mut client,
+                &[(b'B', &[0; 8]), (b'E', &[0; 5]), (b'S', &[])],
+            )
+            .await?;
+            let mut body = Vec::new();
+            assert_eq!(read_message(&mut client, &mut body).await?, b'2');
+            assert_eq!(read_message(&mut client, &mut body).await?, b'E');
+            assert_server_error(&body, "42702", &message, query);
+            assert_eq!(read_message(&mut client, &mut body).await?, b'Z');
+        }
 
         let query = "SELECT p.city AS country, p.code AS city, p.city AS \"Place name\" FROM Places p WHERE country = $1";
         let fields = [
@@ -147,11 +180,96 @@ impl Session for Projections {
     }
 }
 
+async fn described_result(client: &mut TcpStream, query: &str) -> Result<QueryOutput, WireError> {
+    // Extended Execute sends rows, not its own RowDescription. Read the actual
+    // execution header independently through the simple query protocol.
+    let executed = sql(client, query).await?;
+    send_describe(client, query).await?;
+    let statement = read_rows(client).await?;
+    assert_eq!(statement.fields, executed.fields, "statement: {query}");
+    send_requests(
+        client,
+        &[
+            (b'B', &[0; 8]),
+            (b'D', b"P\0"),
+            (b'E', &[0; 5]),
+            (b'S', &[]),
+        ],
+    )
+    .await?;
+    let portal = read_rows(client).await?;
+    assert_eq!(portal.fields, executed.fields, "portal: {query}");
+    assert_eq!(portal.rows, executed.rows, "prepared rows: {query}");
+    Ok(executed)
+}
+
+async fn check_sets(client: &mut TcpStream) -> Result<(), WireError> {
+    let arm = "SELECT city, city FROM Places WHERE code = 47";
+    for (op, count) in [
+        ("UNION ALL", 2),
+        ("UNION", 1),
+        ("INTERSECT", 1),
+        ("EXCEPT", 0),
+    ] {
+        let query = format!("{arm} {op} {arm}");
+        let result = described_result(client, &query).await?;
+        assert_eq!(
+            result.fields,
+            [("city".into(), 25), ("city".into(), 25)],
+            "{op}"
+        );
+        assert_eq!(
+            result.rows,
+            vec![[Some("Oslo".into()), Some("Oslo".into())]; count],
+            "{op}"
+        );
+    }
+    Ok(())
+}
+
+async fn check_group_by(client: &mut TcpStream) -> Result<(), WireError> {
+    for (query, label, oid, values) in [
+        (
+            "SELECT code AS nope FROM Places GROUP BY code ORDER BY code",
+            "nope",
+            20,
+            ["43", "47"],
+        ),
+        (
+            "SELECT city AS Country FROM Places GROUP BY city ORDER BY city",
+            "country",
+            25,
+            ["Oslo", "Vienna"],
+        ),
+    ] {
+        let result = described_result(client, query).await?;
+        assert_eq!(result.fields, [(label.into(), oid)], "{query}");
+        assert_eq!(result.column(), values, "{query}");
+    }
+    Ok(())
+}
+
+fn run(case: Projections) {
+    testo::action::execute::<State, Projections, Projections>(
+        State::default(),
+        &[ActionInstance::Sync(case)],
+    );
+}
+
 #[test]
 #[mantra_macros::req_test("defra.pg_compat.projection_sources")]
 fn aliases_label_values_without_rebinding_the_source() {
-    testo::action::execute::<State, Projections, Projections>(
-        State::default(),
-        &[ActionInstance::Sync(Projections)],
-    );
+    run(Projections::Aliases);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.projection_sources")]
+fn set_operations_preserve_repeated_columns() {
+    run(Projections::Set);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.projection_sources")]
+fn group_by_without_aggregates_describes_the_projection() {
+    run(Projections::GroupBy);
 }

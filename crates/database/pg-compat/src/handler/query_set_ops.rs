@@ -4,13 +4,16 @@ use pgwire::error::PgWireResult;
 use rapidhash::RapidHashSet;
 use tracing::debug;
 
-use crate::bridge::{self, SetOp, SqlStatement};
+use crate::bridge::{self, expr::SelectColumn, SetOp, SqlStatement};
 use crate::encode;
 
 use super::{pg_error, DefraQueryHandler};
 
 impl DefraQueryHandler {
-    async fn translate_set_arm(&self, query: &sqlparser::ast::Query) -> PgWireResult<String> {
+    async fn translate_set_arm(
+        &self,
+        query: &sqlparser::ast::Query,
+    ) -> PgWireResult<(String, Vec<SelectColumn>)> {
         let types = match bridge::extract_table_from_set_expr(&query.body) {
             Some(name) => self.field_types_for(&name).await,
             None => None,
@@ -18,7 +21,7 @@ impl DefraQueryHandler {
         match bridge::dml::translate_query(query, types.as_ref())
             .map_err(super::translation_error)?
         {
-            SqlStatement::Query { graphql, .. } => Ok(graphql),
+            SqlStatement::Query { graphql, columns } => Ok((graphql, columns)),
             _ => Err(pg_error("0A000", "set operation requires SELECT".into())),
         }
     }
@@ -38,8 +41,8 @@ impl DefraQueryHandler {
                 crate::error::PgCompatError::UnsupportedSetOperand,
             ));
         }
-        let left_graphql = self.translate_set_arm(left_query).await?;
-        let right_graphql = self.translate_set_arm(right_query).await?;
+        let (left_graphql, left_columns) = self.translate_set_arm(left_query).await?;
+        let (right_graphql, _) = self.translate_set_arm(right_query).await?;
         debug!(left = %left_graphql, right = %right_graphql, "Executing set operation");
 
         // Execute both
@@ -73,14 +76,10 @@ impl DefraQueryHandler {
             .ok()
             .flatten();
 
-        let left_fields_str = super::extract_fields_from_graphql(&left_graphql);
-        let requested = encode::extract_requested_fields(&left_fields_str);
-
-        // Apply set operation
         let result_docs = apply_set_op(&left_docs, &right_docs, op);
 
         match collection {
-            Some(col) => encode::encode_response(&result_docs, &col, &requested),
+            Some(col) => encode::encode_projection(&result_docs, &col, &left_columns),
             None => Ok(encode::encode_empty_response("SELECT 0")),
         }
     }
@@ -149,7 +148,7 @@ impl DefraQueryHandler {
 
         let columns: Vec<_> = outer_fields
             .split_whitespace()
-            .map(|source| bridge::expr::SelectColumn {
+            .map(|source| SelectColumn {
                 source: source.to_owned(),
                 alias: None,
                 casts: Vec::new(),

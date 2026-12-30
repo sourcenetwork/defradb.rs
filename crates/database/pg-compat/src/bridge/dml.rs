@@ -1,6 +1,6 @@
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, OrderByKind,
-    SelectItem, SetExpr, Statement, TableObject, Value,
+    Select, SelectItem, SetExpr, Statement, TableObject, Value,
 };
 
 use crate::error::PgCompatError;
@@ -27,6 +27,13 @@ pub(crate) enum DescribeTarget {
     Join(join::JoinPlan),
 }
 
+// GROUP BY alone uses the ordinary projection. Grouped HAVING must still
+// reach aggregate validation even if no aggregate was projected.
+fn uses_aggregate_path(select: &Select) -> bool {
+    (select.having.is_some() && aggregate::has_group_by(select))
+        || aggregate::is_aggregate_query(select)
+}
+
 /// Check the parsed FROM shape before the SELECT/RETURNING fallback: a query
 /// can start with WITH, and a comma join has no JOIN keyword.
 pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
@@ -43,10 +50,7 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         }
         set_ops::check_operand_casts(body)?;
         if let SetExpr::Select(select) = body {
-            if select.from.len() == 1
-                && !aggregate::is_aggregate_query(select)
-                && !aggregate::has_group_by(select)
-            {
+            if select.from.len() == 1 && !uses_aggregate_path(select) {
                 return Ok(DescribeTarget::Projection(
                     extract_table_name(&select.from[0].relation)?,
                     translate_projection(&select.projection)?,
@@ -110,13 +114,7 @@ pub(crate) fn translate_query(
         ));
     }
 
-    // Validate grouped HAVING even when no recognized aggregate is projected.
-    if select.having.is_some() && aggregate::has_group_by(select) {
-        return aggregate::translate_group_by(select, query, field_types);
-    }
-
-    // Check for aggregates in projection
-    if aggregate::is_aggregate_query(select) {
+    if uses_aggregate_path(select) {
         if aggregate::has_group_by(select) {
             return aggregate::translate_group_by(select, query, field_types);
         }

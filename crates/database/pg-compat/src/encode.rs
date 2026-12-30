@@ -94,6 +94,16 @@ pub(crate) fn projection_schema<'source>(
     Ok(fields)
 }
 
+pub(crate) fn encode_projection(
+    data: &[JsonValue],
+    collection: &CollectionVersion,
+    columns: &[SelectColumn],
+) -> PgWireResult<Response> {
+    let mut keys = Vec::with_capacity(columns.len());
+    let fields = projection_schema(collection, columns, Some(&mut keys))?;
+    encode_rows(data, fields, keys.iter().copied(), false)
+}
+
 pub(crate) fn encode_rows<'source, Keys>(
     data: &[JsonValue],
     fields: Vec<FieldInfo>,
