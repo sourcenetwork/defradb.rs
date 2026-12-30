@@ -6,6 +6,36 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+pub(in crate::commands) type WriteOutput<'writer> =
+    dyn FnMut(&mut fs::File) -> io::Result<()> + 'writer;
+
+/// Commands can generate the same output concurrently, so each attempt owns
+/// a separate staging file. Keep the wizard's link and ownership policy.
+pub(in crate::commands) fn replace_output(
+    path: &Path,
+    write: &mut WriteOutput<'_>,
+) -> io::Result<()> {
+    let path = target(path)?;
+    match fs::metadata(&path) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular output file",
+            ));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    write(staged.as_file_mut())?;
+    staged.as_file().sync_all()?;
+    keep_owner(&path, staged.path())?;
+    keep_permissions(&path, staged.path())?;
+    staged.persist(path).map_err(|failure| failure.error)?;
+    Ok(())
+}
+
 /// Who may read the file once it is replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {

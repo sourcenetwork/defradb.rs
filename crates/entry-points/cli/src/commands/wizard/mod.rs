@@ -13,7 +13,7 @@ mod graph;
 mod health_check;
 mod keys;
 mod render;
-mod replace_file;
+pub(super) mod replace_file;
 pub(crate) mod step;
 mod terminal;
 pub(crate) mod widget;
