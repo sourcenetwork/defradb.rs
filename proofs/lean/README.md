@@ -156,6 +156,11 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+CLI log delivery (`LogDelivery`): A lost event causes one separate indication without changing the command outcome.
+See `crates/entry-points/cli/src/logging/mod.rs`.
+
+- `sticky`, `success`, `silent`: *(no axioms)*
+
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
