@@ -66,6 +66,30 @@ pub(crate) enum Filter<'a> {
     Combine(&'static str, Box<[Self; 2]>),
 }
 
+// Emit decimal digits directly. Parsing the mantissa as a float would merge
+// adjacent large integer keys. Text columns bypass this normalization.
+fn write_number(out: &mut impl Write, digits: &str) -> io::Result<()> {
+    let mut parts = digits.splitn(2, ['e', 'E']);
+    let mantissa = parts.next().unwrap().trim_start_matches('0');
+    if mantissa.is_empty() || mantissa.starts_with('.') {
+        out.write_all(b"0")?;
+    }
+    out.write_all(mantissa.as_bytes())?;
+    if mantissa.ends_with('.') {
+        out.write_all(b"0")?;
+    }
+    if let Some(exponent) = parts.next() {
+        // The document parser rejects an unsigned exponent beginning in 0 or 9.
+        out.write_all(if exponent.starts_with(['+', '-']) {
+            b"e"
+        } else {
+            b"e+"
+        })?;
+        out.write_all(exponent.as_bytes())?;
+    }
+    Ok(())
+}
+
 impl Filter<'_> {
     pub(crate) fn write(&self, out: &mut impl Write) -> io::Result<()> {
         match self {
@@ -76,8 +100,12 @@ impl Filter<'_> {
                 sign,
                 quoted,
             } => {
-                let quote = if *quoted { "\"" } else { "" };
-                write!(out, "{quote}{sign}{digits}{quote}")
+                if *quoted {
+                    write!(out, "\"{sign}{digits}\"")
+                } else {
+                    out.write_all(sign.as_bytes())?;
+                    write_number(out, digits)
+                }
             }
             Self::Number(number) => write!(out, "{number}"),
             Self::List(values) => {
