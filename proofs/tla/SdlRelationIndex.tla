@@ -14,8 +14,10 @@ vars == <<item, phase, keys, terms, label, answer>>
 A(f) == <<f, FALSE>>
 \* Explicit descending must survive substitution too.
 D(f) == <<f, TRUE>>
-\* A fixture gives its path, annotation, written terms and independently expected final order.
-CaseOf(path, own, input, want) == [path |-> path, own |-> own, input |-> input, want |-> want] \* Keep inputs apart from the oracle.
+\* The directive's direction belongs to the annotated field, independently of each include.
+Directive(path, own, desc, input, want) == \* Keep the expected final order separate from the inputs.
+  [path |-> path, own |-> own, desc |-> desc, input |-> input, want |-> want] \* A field may have no includes.
+CaseOf(path, own, input, want) == Directive(path, own, FALSE, input, want) \* Ascending unless specified.
 \* A type has no annotation. Address is the sole one-to-one relation in this schema.
 Cases == { \* Each row is one independent declaration, not a choice between different rules.
   CaseOf("Type", "", <<D("author")>>, <<D("_authorID")>>), \* Keep the descending type term.
@@ -25,6 +27,7 @@ Cases == { \* Each row is one independent declaration, not a choice between diff
   CaseOf("Inverse", "user", <<>>, <<A("user")>>), \* The other collection stores this relation.
   CaseOf("List", "books", <<>>, <<A("books")>>), \* A list has no single local key.
   CaseOf("Prepend", "title", <<D("author"), A("boss")>>, <<A("title"), D("_authorID"), A("_bossID")>>), \* Title goes first.
+  Directive("Descending", "author", TRUE, <<A("title")>>, <<D("_authorID"), A("title")>>), \* Prepend the descending ID, not a copy of the include's direction.
   CaseOf("Alias", "author", <<A("title"), D("_authorID")>>, <<A("title"), D("_authorID")>>), \* Its ID already appears.
   CaseOf("Included", "author", <<D("boss"), A("author")>>, <<D("_bossID"), A("_authorID")>>), \* Both need IDs.
   CaseOf("Cover", "", <<D("address")>>, <<D("_addressID")>>), \* A single unique ID suffices.
@@ -72,10 +75,12 @@ Missing == /\ phase = "read" /\ Len(terms) < Len(item.input) /\ Current[1] \noti
 Listed == \E i \in DOMAIN item.input : \* Look in every written position.
             (item.input[i][1] = item.own /\ Fault # "Spelling") \/ \* The object itself counts.
             (item.input[i][1] = keys[item.own] /\ Fault # "Alias") \* So does its backing ID.
+Annotated == <<IF Fault = "Field" THEN item.own ELSE keys[item.own], \* Resolve the annotated field to its stored key.
+               item.desc /\ Fault # "LeadingDirection">> \* Only a broken placement forgets the directive's direction.
 \* A field omitted from its includes gets a leading term; a type has no such field.
 Place == /\ phase = "read" /\ Len(terms) = Len(item.input) /\ phase' = "name" \* All written terms are known.
          /\ terms' = (IF item.own = "" \/ Listed \/ (Fault = "Prepend" /\ terms # <<>>) THEN terms \* Keep an explicit order.
-                      ELSE <<A(IF Fault = "Field" THEN item.own ELSE keys[item.own])>> \o terms) \* Put a missing key first.
+                      ELSE <<Annotated>> \o terms) \* Put a missing key first, with its own direction.
          /\ UNCHANGED <<item, keys, label, answer>> \* Naming waits for the final order.
 \* Simulate a prior field directive taking the default name before a type directive.
 Taken == IF item.path = "Type" THEN {"_authorID"} ELSE {} \* Only the type example starts with a collision.
