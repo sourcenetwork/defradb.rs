@@ -313,13 +313,18 @@ where
         let Ok(value) = result else {
             return;
         };
-        if let Some(bytes) = self.source.cache_bytes(key, value) {
-            if self
-                .cache
-                .insert(key.clone(), value.clone(), bytes, now, generation)
-            {
-                Stats::add(&self.core.stats.cached, 1);
-            }
+        // Cache sizing is optional. A provider panic must not strand this
+        // flight or the rest of a batch that has already been fetched.
+        let Ok(Some(bytes)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.source.cache_bytes(key, value)
+        })) else {
+            return;
+        };
+        if self
+            .cache
+            .insert(key.clone(), value.clone(), bytes, now, generation)
+        {
+            Stats::add(&self.core.stats.cached, 1);
         }
     }
 

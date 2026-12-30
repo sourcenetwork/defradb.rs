@@ -23,6 +23,7 @@ struct Fake {
     most_in_flight: AtomicUsize,
     fail_next: AtomicUsize,
     fail_hard: AtomicBool,
+    panic_on_next_size: AtomicBool,
     latency: Duration,
 }
 
@@ -89,7 +90,10 @@ impl Source for Fake {
         error == "transient"
     }
 
-    fn cache_bytes(&self, _key: &u64, _value: &u64) -> Option<usize> {
+    fn cache_bytes(&self, key: &u64, _value: &u64) -> Option<usize> {
+        if self.panic_on_next_size.swap(false, Ordering::SeqCst) {
+            panic!("the fake panics while sizing key {key}");
+        }
         Some(ENTRY)
     }
 }
@@ -347,6 +351,30 @@ async fn a_panicking_round_trip_fails_only_its_own_keys() {
     let service = service(Fake::with_latency(LATENCY), Config::default());
     assert_eq!(service.get(666).await, Err(Error::Panicked));
     assert_eq!(service.get(1).await, Ok(2), "the lane goes on");
+}
+
+#[cfg(panic = "unwind")]
+#[nuclei::test(start_paused = true)]
+#[mantra_macros::req_test("defra.node_options.input_cache_sizing")]
+async fn cache_sizing_panic_releases_every_joined_flight() {
+    let fake = Fake::with_latency(LATENCY);
+    fake.panic_on_next_size.store(true, Ordering::SeqCst);
+    let service = service(fake, cached(Config::default()));
+
+    let (batch, joined) = futures::future::join(service.get_many(vec![1, 2]), service.get(1)).await;
+    assert_eq!(batch, [Ok(2), Ok(4)]);
+    assert_eq!(joined, Ok(2));
+    assert_eq!(Stats::get(&service.stats().joined), 1);
+    assert_eq!(service.source().round_trips(), 1);
+    assert_eq!(service.cached(&1), None);
+    assert_eq!(service.cached(&2), Some(4));
+
+    assert_eq!(service.get(1).await, Ok(2));
+    assert_eq!(service.source().round_trips(), 2);
+    assert_eq!(service.cached(&1), Some(2));
+    assert_eq!(service.get(2).await, Ok(4));
+    assert_eq!(service.source().round_trips(), 2);
+    assert_eq!(Stats::get(&service.stats().deadlines), 0);
 }
 
 #[nuclei::test(start_paused = true)]

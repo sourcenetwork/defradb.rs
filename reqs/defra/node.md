@@ -149,6 +149,13 @@ The owner is recorded only when node ACP is first set up on the store. A later s
 
 The configured reader is the node's identity, so the node needs one it keeps: `identity_ptr` names it, signing need not be enabled, and the identity's key may stay on the host with a remote signer. With signing turned off and no `identity_ptr`, the node refuses to start with `genesis_readers needs a node identity this node keeps: signing is disabled and identity_ptr is unset, so no document can name this node`.
 
+# `defra.node_options.input_cache_sizing`: A cache sizing panic cannot strand a fetched answer
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["tests::cache_sizing_panic_releases_every_joined_flight"]
+- **Scope:** "Native test in crates/building-blocks/inputs/src/tests.rs: Testo cannot inject a panicking input provider and synchronize two waiters before delivery."
+
+When unwinding is enabled, failure to size an answer skips that cache entry. Both waiting callers get the answer without a timeout, the next request fetches it again, and other keys in the batch are delivered and cached normally.
 # `defra.node_options.compiled_queries`: A node compiles the queries it runs
 
 - **Parents:** ["defra.node_options"]

@@ -53,5 +53,9 @@ n0-future.workspace = true
 # Embedding requests through the browser's fetch.
 reqwest = { version = "0.13", default-features = false, features = ["json", "charset", "http2"], optional = true }
 
+[dev-dependencies]
+# Links deterministic service measurements to their native requirements.
+mantra-macros = "0.9"
+
 [lints]
 workspace = true
