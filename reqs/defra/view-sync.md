@@ -240,7 +240,7 @@ On a node maintaining an All-scope view, admitting a received version owes nothi
 
 A received version that is not admitted is kept only while something is still bringing it in, and no elapsed time ever drops it. It is dropped in the background, and leaves `Staged`, when its definition is neither the one the node serves nor the one it is building, or once nothing is bringing it in any more:
 
-- **A direct push** brings a version in until it is admitted, or until the peer that pushed it answers that it no longer serves that version and no connected peer serves it either. While that peer is offline the version is kept, since its push was acknowledged and will not be sent again. A peer whose copy is invalid does not serve it (`defra.view.sync.admission.invalid`).
+- **A direct push** brings a version in until it is admitted, or until the peer that pushed it answers that it no longer serves that version and no connected peer serves it either. While that peer is offline the version is kept, since its push was acknowledged and will not be sent again. When several peers pushed the same version, only the latest of them counts as the peer that pushed it. A peer whose copy is invalid does not serve it (`defra.view.sync.admission.invalid`).
 - **A broadcast** brings a version in until it is admitted, or until no connected peer serves it. It does not wait for its sender to come back: a broadcast is never answered, so nothing is owed to it. A version that was both pushed directly and broadcast is kept as a pushed one.
 - **A `SyncDocuments` call** brings a version in until the call ends, or the node restarts.
 - **A view-only peer's switch or refresh** brings a version in until it completes or is abandoned, across its attempts and across restarts.

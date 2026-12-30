@@ -38,7 +38,13 @@ const UNSTAGE_AT_ONCE: u64 = 256;
 pub struct StagedMarker {
     /// The view's collection ID.
     pub collection: String,
-    /// The peer the version's items are fetched from first: its sender.
+    /// The peer the version's items are fetched from first: its sender, the
+    /// latest one when several pushed it directly. Only one is kept so that a
+    /// marker does not grow with the peers that push the version. What that
+    /// gives up is small: if the latest stops serving the version while an
+    /// earlier one is away, it is dropped though the earlier one may have it.
+    /// The latest then usually serves a newer version of the group, which is
+    /// taken instead, and a pull brings what is still missing.
     pub peer: String,
     /// Whether `peer` pushed it directly, and so was told it is taken and
     /// will not send it again; a broadcast was never answered
@@ -191,7 +197,8 @@ impl Staged {
 /// it again keeps the items fetched so far and stops a drop
 /// (`ViewStagedDrop`'s `Push`). A broadcast of a version pushed directly
 /// leaves it owed to the peer that pushed it (`ViewStagedOwner`'s
-/// `Broadcast`), so the marker is read with a validated get.
+/// `Broadcast`), so the marker is read with a validated get. A direct push
+/// takes the place of any earlier sender: see [`StagedMarker::peer`].
 pub async fn stage_version(
     datastore: &NamespaceView,
     view: u32,
