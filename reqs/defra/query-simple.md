@@ -178,9 +178,9 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 # `go.query.simple.doc-id.filter`: `_docID` in `filter`
 
 - **Parents:** ["go.query.simple.doc-id"]
-- **Scenarios:** ["query.simple.with-doc-idfilter-block", "query.simple.with-doc-idfilter-in-block", "query::simple::with_doc_id_exclusions::negated_filters_return_the_complement"]
+- **Scenarios:** ["query.simple.with-doc-idfilter-block", "query.simple.with-doc-idfilter-in-block", "query::simple::with_doc_id_exclusions::negated_filters_return_the_complement", "query::simple::with_doc_id_exclusions::negated_filters_return_the_complement_volcano"]
 
-`filter: {_docID: {_eq: "<id>"}}` returns that document and `filter: {_docID: {_in: [...]}}` returns the listed ones.
+`filter: {_docID: {_eq: "<id>"}}` returns that document and `filter: {_docID: {_in: [...]}}` returns the listed ones. `_neq` excludes one ID and `_nin` excludes the listed IDs, just as wrapping the corresponding `_eq` or `_in` filter in `_not` does. Unknown IDs exclude nothing. `_nin: []` returns every document, and `_nin` listing every ID returns none.
 
 # `go.query.simple.order.single-field`: Ordering by one field
 
