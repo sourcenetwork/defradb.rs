@@ -1,3 +1,10 @@
+# `defra.pg_compat.statement.fields`: Input parameters do not create result columns
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::statement_fields::parameter_types_do_not_create_result_columns"]
+
+Statement `Describe` sends `ParameterDescription` with all input types, including a zero count for a literal command. The next message depends only on the output fields. A command without result columns sends `NoData`, even with parameters. A query or `RETURNING` clause with result columns sends `RowDescription` before execution, even when no rows match. Portal `Describe` reports the result shape without parameter metadata.
+
 # `defra.pg_compat.empty_describe`: An empty statement has no result fields
 
 - **Parents:** ["defra"]
