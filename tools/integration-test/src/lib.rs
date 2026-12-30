@@ -34,7 +34,7 @@ pub mod test_case;
 mod truncate_validator;
 pub mod wasm_lens;
 
-pub use cli_command::cli_command;
+pub use cli_command::{cli_command, CliCommand};
 pub use client_type::ClientType;
 pub use scenario::m;
 pub use scenario::ScenarioError as Error;
