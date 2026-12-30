@@ -1,5 +1,11 @@
--- Rust: crates/engine/query/src/planner/builder/mod.rs plan_with_index_info
--- Rust: crates/engine/query/src/planner/builder/index_methods.rs is_merged, try_select_index
+/-!
+The planner can read one ordered scan or combine two scans. A later branch
+can contain the smallest or largest age. The planner must never treat the
+order within each branch as the order of the union when choosing a page.
+
+Rust: crates/engine/query/src/planner/builder/mod.rs plan_with_index_info
+Rust: crates/engine/query/src/planner/builder/index_methods.rs is_merged, try_select_index
+-/
 namespace OrderedUnion
 
 -- Joining indexes for ages 55 and 19 emits the branches in the order in
