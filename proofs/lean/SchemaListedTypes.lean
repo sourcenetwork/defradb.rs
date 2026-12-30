@@ -33,7 +33,8 @@ namespace SchemaListedTypes
 inductive Kind where
   -- A value of its own: it names no other collection.
   | scalar
-  -- A relation, by the ID of the collection it points to.
+  -- A relation, by what its field names the collection it points to by: its
+  -- ID, or its name where the field kept only that.
   | relation (target : Nat)
   deriving DecidableEq, Repr
 

@@ -15,7 +15,7 @@ mod operators;
 
 use async_graphql::{dynamic::*, Value as GqlValue};
 use rapidhash::{RapidHashMap, RapidHashSet};
-use schema::{CollectionVersion, FieldDescription};
+use schema::{CollectionVersion, FieldDescription, FieldKind};
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
@@ -76,9 +76,10 @@ fn listed_fields(
     id_to_name: &RapidHashMap<String, String>,
     names: &RapidHashSet<&str>,
 ) -> Arc<CollectionVersion> {
-    let is_listed = |field: &FieldDescription| {
-        collection::relation_target(&field.kind, id_to_name, &collection.name)
-            .is_none_or(|(target, _)| names.contains(target.as_str()))
+    let is_listed = |field: &FieldDescription| match &field.kind {
+        FieldKind::Named { name, .. } => names.contains(name.as_str()),
+        kind => collection::relation_target(kind, id_to_name, &collection.name)
+            .is_none_or(|(target, _)| names.contains(target.as_str())),
     };
     if collection.fields.iter().all(is_listed) {
         return Arc::clone(collection);
