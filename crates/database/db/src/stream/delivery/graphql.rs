@@ -184,7 +184,7 @@ where
                 let scoped = match subscription_to_scoped_query_with_limits(
                     &request.query,
                     &update.doc_id,
-                    &update.cid.to_string(),
+                    update.commit().map(ToString::to_string).as_deref(),
                     request.operation_name.as_deref(),
                     request.limits,
                 ) {

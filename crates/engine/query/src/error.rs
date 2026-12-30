@@ -193,6 +193,8 @@ pub struct Missing {
 /// Query error types
 #[derive(Debug, Error)]
 pub enum QueryError {
+    #[error("signature verification failed")]
+    SignatureVerification(#[source] identity::Error),
     #[error(transparent)]
     Rest(Box<crate::rest::RestError>),
     #[error(transparent)]
@@ -507,6 +509,7 @@ impl QueryError {
             | Self::Transaction(_)
             | Self::Core(_)
             | Self::CoreContext { .. }
+            | Self::SignatureVerification(_)
             | Self::TransactionConflict(_)
             | Self::OwnerChanged(_)
             | Self::TransactionRetryExhausted(_)

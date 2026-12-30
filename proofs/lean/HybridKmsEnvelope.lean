@@ -251,4 +251,56 @@ theorem readSealed_short (rest : List Nat) (h : rest.length < aeadSize + macSize
   -- The version passes; the length check refuses.
   simp [readSealed, h]
 
+-- `ReplyOpener::open` is the same version-led read as `readSealed`.
+def openReply : List Nat → Except Refusal Sealed := readSealed
+
+-- Promise: `ReplyOpener::open` refuses another version byte before inspecting
+-- the body length or authentication tag.
+theorem openReply_otherVersion (v : Nat) (rest : List Nat) (hv : v ≠ version) :
+    openReply (v :: rest) = .error .unsupported := by
+  -- Unfold the alias and apply the version check.
+  exact readSealed_otherVersion v rest hv
+
+-- Promise: `ReplyOpener::open` refuses a version 2 value shorter than the
+-- nonce, tag and HMAC it always expects.
+theorem openReply_short (rest : List Nat) (h : rest.length < aeadSize + macSize) :
+    openReply (version :: rest) = .error .truncated := by
+  exact readSealed_short rest h
+
+-- Rust uses DOMAIN as HKDF salt. expand_multi_info concatenates bytes without
+-- delimiters. We prove separation of info inputs, not of HKDF outputs.
+def keyLabel (recipient encapsulation context : List Nat) : List Nat :=
+  recipient ++ (encapsulation ++ context)
+
+-- Promise: the two versioned wire lengths uniquely determine both splits,
+-- even if all three inputs change together.
+theorem info_injective {r r' e e' c c' : List Nat}
+    (hr : r.length = 1 + keySize) (hr' : r'.length = 1 + keySize)
+    (he : e.length = 1 + ciphertextSize) (he' : e'.length = 1 + ciphertextSize)
+    (same : keyLabel r e c = keyLabel r' e' c') :
+    r = r' ∧ e = e' ∧ c = c' := by
+  -- Peel off the fixed-size recipient first.
+  unfold keyLabel at same
+  obtain ⟨keys, rest⟩ := List.append_inj same (hr.trans hr'.symm)
+  -- Everything after the fixed-size encapsulation is the context.
+  exact ⟨keys, List.append_inj rest (he.trans he'.symm)⟩
+
+-- Promise: a different context changes the trailing bytes.
+theorem derive_keys_context_separation (r e first second : List Nat)
+    (different : first ≠ second) : keyLabel r e first ≠ keyLabel r e second := by
+  -- Cancel both common prefixes.
+  simpa [keyLabel] using different
+
+-- Promise: a different recipient changes the leading bytes.
+theorem derive_keys_recipient_separation (first second e c : List Nat)
+    (different : first ≠ second) : keyLabel first e c ≠ keyLabel second e c := by
+  -- Cancel the common suffix.
+  simpa [keyLabel] using different
+
+-- Promise: a different encapsulation changes the middle bytes.
+theorem derive_keys_encapsulation_separation (r first second c : List Nat)
+    (different : first ≠ second) : keyLabel r first c ≠ keyLabel r second c := by
+  -- Cancel the shared recipient and context.
+  simpa [keyLabel] using different
+
 end HybridKmsEnvelope

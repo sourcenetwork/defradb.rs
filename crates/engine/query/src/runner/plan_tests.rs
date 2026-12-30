@@ -8,6 +8,53 @@ use serde_json::{json, Value as JsonValue};
 use super::{build_plan, doc_to_json, ScanSource};
 
 #[test]
+#[mantra_macros::req_test("defra.query.simple.large_read_ownership")]
+fn owned_document_rendering_is_byte_identical() {
+    let mut mapping = DocumentMapping::new();
+    mapping.add(0, "_docID");
+    mapping.add(1, "body");
+    mapping.add(2, "_deleted");
+    mapping.set_type_name("Blob");
+    mapping.add_render_key(0, "_docID");
+    mapping.add_render_key(1, "body");
+    mapping.add_render_key(1, "body_alias");
+    mapping.add_render_key(2, "_deleted");
+    mapping.add_render_key(3, "__typename");
+    mapping.add_render_key(4, "missing");
+
+    let mut doc = Doc::new(2);
+    doc.set_doc_id("doc-1");
+    doc.set(1, serde_json::json!("large value"));
+
+    let borrowed = json!({
+        "_docID": doc.get(0),
+        "body": doc.get(1),
+        "body_alias": doc.get(1),
+        "_deleted": doc.is_deleted(),
+        "__typename": "Blob",
+        "missing": null,
+    });
+    let owned = doc_to_json(doc, &mapping).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&borrowed).unwrap(),
+        serde_json::to_vec(&owned).unwrap()
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.simple.large_read_ownership")]
+fn owned_rendering_refuses_unrenderable_json_like_borrowed_rendering() {
+    let mut mapping = DocumentMapping::new();
+    mapping.add(0, "data");
+    mapping.add_render_key(0, "data");
+    let mut doc = Doc::new(1);
+    doc.unrenderable_json = true;
+
+    let error = doc_to_json(doc, &mapping).unwrap_err().to_string();
+    assert_eq!(error, document::Error::StoredJsonTooDeep.to_string());
+}
+
+#[test]
 fn a_chunk_collection_is_refused_off_the_planner() {
     let sdl = "type Article { body: String @chunk(maxChars: 64) }";
     let collections = crate::parse_sdl(sdl).unwrap();
