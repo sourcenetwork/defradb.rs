@@ -129,6 +129,11 @@ impl ViewPusher {
         topic.starts_with("view/v1/")
     }
 
+    /// Has the staged versions' fetches ask at once, as a peer connected.
+    pub fn peer_connected(&self) {
+        self.receiver.peer_connected();
+    }
+
     /// Judges a broadcast `source` published on a view's topic.
     pub async fn receive_broadcast(&self, source: &PeerId, data: &[u8]) {
         receive_broadcast(&self.receiver, source, data).await;
