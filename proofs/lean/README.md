@@ -138,6 +138,11 @@ Relation aggregate predicates (`AggregatePredicate`):
 - `AggregatePredicate.error_stays_error`: `[propext]`
 - `AggregatePredicate.wrong_dispatch`: *(no axioms)*
 
+GraphQL reply presence (`QueryEnvelope`): A CLI caller receives a real result or errors, never invented data.
+See `crates/entry-points/cli/src/commands/client/http_client/types.rs`.
+
+- `missing`, `explicit`, `errors`: *(no axioms)*
+
 Provider ranking (`ProviderHealth.Ranking`):
 
 - `ProviderHealth.rank_perm`, `rank_keeps_healthy_source_first`, `stale_starts_over`, `forget_keeps_fresh`, `forget_drops_stale`: `[propext]`
