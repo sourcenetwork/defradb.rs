@@ -109,6 +109,23 @@ pub(super) fn wrap_values_for_json_path(
         .collect()
 }
 
+/// Equality on integers compares numerically, but a floating key has a
+/// different encoding. Decline the entire seek if any member is not exact.
+pub(super) fn equality_key(value: &NormalValue, kind: Option<&FieldKind>) -> Option<NormalValue> {
+    let Some(kind) = kind else {
+        return Some(value.clone());
+    };
+    if let NormalValue::Float64(f) = value {
+        if indexed_scalar_kind(kind) == Some(ScalarKind::NillableInt) {
+            // i64::MAX rounds up to 2^63 as f64. Both signs of zero match 0.
+            const END: f64 = (1_u64 << 63) as f64;
+            return ((-END..END).contains(f) && f.fract() == 0.0)
+                .then(|| NormalValue::Int(*f as i64));
+        }
+    }
+    Some(normalize_value_for_field(value.clone(), kind))
+}
+
 /// Normalize a NormalValue to match the schema field's encoding type.
 /// This ensures filter values use the same encoding as stored index values.
 /// For example, a Float32 field stores values with `encode_float32_ascending`,

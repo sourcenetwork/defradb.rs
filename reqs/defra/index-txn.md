@@ -75,6 +75,14 @@ A filter with `_eq` on the first field of a composite index and `_none` on its s
 
 A read of a composite index that gives values for only its leading fields finds every document whose leading fields match. This covers the reads no filter asks for by name: a relation join looking a parent's children up by the foreign key and a filter through that relation. When `Book` declares `@index(includes: [{field: "_authorID"}, {field: "title"}])`, joining `Author { books { title } }` returns each author's books, `Book(filter: {author: {name: {_eq: "Ann"}}})` returns Ann's books, and neither fails with `index iteration error: index key missing doc short ID suffix`. A match naming every field of the index returns every entry whose indexed fields match: one document for a unique index, and every document that shares those values for a non-unique one.
 
+# `defra.index.query.integer-equality`: Integer lookups preserve numeric equality
+
+- **Parents:** ["go.index.query"]
+- **Scenarios:** ["db::read::index_integer_equality::integer_equality_keeps_every_matching_row", "db::read::index_integer_equality::integer_equality_respects_signed_limits"]
+- **Scope:** "DB crate tests: testo cannot supply a constructed numeric filter directly to the planner or inspect its seek keys and candidates before filtering."
+
+On an indexed `Int` field, `_eq` and `_in` find every row that passes the numeric predicate, including repeated values. Integer equality keeps its exact lookup. A floating operand may use an equivalent integer key or fall back to scanning, never truncate a fraction or clamp an out-of-range number to a signed limit.
+
 # `go.index.query.combined`: Indexed and non-indexed conditions together
 
 - **Parents:** ["go.index.query"]

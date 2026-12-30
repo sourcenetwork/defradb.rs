@@ -221,6 +221,24 @@ fn test_filter_to_scan_in_with_order_follows_the_scan() {
 }
 
 #[test]
+fn integer_equality_checks_the_composite_suffix() {
+    let index = composite_index(&["room", "seq"]);
+    let fields = crate::parse_sdl("type Event { room: String seq: Int }").unwrap();
+    let seek = |seq| {
+        let filter = make_filter(map([
+            ("room".to_string(), json!({"_in": ["a", "b"]})),
+            ("seq".to_string(), json!({"_eq": seq})),
+        ]));
+        filter_to_index_scan(&filter, &index, None, &fields[0].fields, None, 0)
+    };
+    assert!(matches!(
+        seek(-0.0).unwrap().scan_type,
+        IndexScanType::InScan { suffix_values, .. } if suffix_values == [NormalValue::Int(0)]
+    ));
+    assert!(seek(2.5).is_none());
+}
+
+#[test]
 fn test_filter_to_scan_range() {
     let filter = make_filter(map([("age".to_string(), json!({"_gte": 18, "_lt": 65}))]));
     let index = single_field_index("age");

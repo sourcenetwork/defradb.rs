@@ -29,6 +29,8 @@
             // These DB tests cover arrival retention, marking and visibility.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
             { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },
+            // Constructed filters and their pre-filter index candidates.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "*/index_integer_equality.rs" },
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },

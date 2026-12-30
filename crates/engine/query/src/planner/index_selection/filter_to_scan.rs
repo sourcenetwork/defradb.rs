@@ -17,7 +17,7 @@ use super::types::{
     ConditionValue, FieldCondition, IndexScanParams, IndexScanType, ScanValueFilter,
 };
 use super::values::{
-    normalize_for_index_field, range_bound, wrap_value_for_json_path, wrap_values_for_json_path,
+    equality_key, range_bound, wrap_value_for_json_path, wrap_values_for_json_path,
 };
 
 /// Convert a filter to index scan parameters.
@@ -134,7 +134,7 @@ pub fn filter_to_index_scan(
             FilterOp::Eq if !has_eq => {
                 if let ConditionValue::Single(v) = &cond.value {
                     has_eq = true;
-                    eq_value = Some(v.clone());
+                    eq_value = Some(equality_key(v, first_field_kind)?);
                     eq_cond = Some(cond);
                     eq_json_path = cond.json_path.clone();
                 }
@@ -142,7 +142,11 @@ pub fn filter_to_index_scan(
             FilterOp::In if !has_in => {
                 if let ConditionValue::Multiple(vs) = &cond.value {
                     has_in = true;
-                    in_values = Some(vs.clone());
+                    in_values = Some(
+                        vs.iter()
+                            .map(|v| equality_key(v, first_field_kind))
+                            .collect::<Option<Vec<_>>>()?,
+                    );
                     in_cond = Some(cond);
                     in_json_path = cond.json_path.clone();
                 }
@@ -221,18 +225,6 @@ pub fn filter_to_index_scan(
     };
     let all_fields_matched =
         is_composite && has_eq && subsequent_eq_values.len() == index.fields.len() - 1;
-
-    // Normalize filter values to match schema field encoding types.
-    // e.g., a Float32 field stores with encode_float32, so lookup values must be Float32.
-    if let Some(ref mut v) = eq_value {
-        *v = normalize_for_index_field(v.clone(), first_field, collection_fields);
-    }
-    if let Some(ref mut vs) = in_values {
-        *vs = vs
-            .iter()
-            .map(|v| normalize_for_index_field(v.clone(), first_field, collection_fields))
-            .collect();
-    }
 
     // Determine scan type (narrowing scans take priority over full scans)
     // Wrap values in JsonLeafValue when JSON path is present
@@ -478,7 +470,7 @@ fn suffix_eq_values(
         if should_fallback_to_full_scan(cond, is_json_field(kind), kind) {
             return None;
         }
-        let normalized = normalize_for_index_field(v.clone(), &field_desc.name, collection_fields);
+        let normalized = equality_key(v, kind)?;
         values.push(wrap_value_for_json_path(
             normalized,
             cond.json_path.as_ref(),
