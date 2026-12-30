@@ -284,6 +284,108 @@ fn an_unfinished_tail_keeps_its_first_child() {
     .execute();
 }
 
+const EARLIEST_SAMPLE: &str = "1677-09-21T00:12:43.145224193Z";
+const START_ERROR: &str = "downsample window start is outside the signed nanosecond range";
+
+fn reading_at(ts: &str, label: &str) -> AddDoc {
+    AddDoc {
+        collection: "Metric".into(),
+        doc_map: Some(json!({"label": label, "ts": ts, "value": 7})),
+        ..Default::default()
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.downsample.window_start.range")]
+fn an_unrepresentable_window_start_refuses_the_source_write() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions: vec![
+            AddCollection {
+                sdl: METRIC_SDL.into(),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                query: METRIC_QUERY.into(),
+                sdl: ROLLUP_SDL.into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                expected_error: Some(START_ERROR.into()),
+                ..reading_at(EARLIEST_SAMPLE, "early")
+            }
+            .into(),
+            Request {
+                request: "{ Metric { label } MetricRollup { sum } }".into(),
+                expected_data: json!({"Metric": [], "MetricRollup": []}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.downsample.window_start.range")]
+fn an_unrepresentable_window_start_refuses_backfill() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions: vec![
+            AddCollection {
+                sdl: METRIC_SDL.into(),
+                ..Default::default()
+            }
+            .into(),
+            reading_at(EARLIEST_SAMPLE, "early").into(),
+            AddView {
+                query: METRIC_QUERY.into(),
+                sdl: ROLLUP_SDL.into(),
+                expected_error: Some(START_ERROR.into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "{ Metric { label value } }".into(),
+                expected_data: json!({"Metric": [{"label": "early", "value": 7}]}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.downsample.window_start.range")]
+fn pre_epoch_samples_use_the_preceding_second() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions: vec![
+            AddCollection { sdl: METRIC_SDL.into(), ..Default::default() }.into(),
+            reading_at("1677-09-21T00:12:44Z", "first").into(),
+            reading_at("1969-12-31T23:59:59.999999999Z", "last").into(),
+            AddView { query: METRIC_QUERY.into(), sdl: ROLLUP_SDL.into(), ..Default::default() }.into(),
+            Request {
+                request: "{ MetricRollup(order: {label: ASC}) { label window_start window_end } }".into(),
+                expected_data: json!({"MetricRollup": [
+                    {"label":"first", "window_start":"1677-09-21T00:12:44Z", "window_end":"1677-09-21T00:12:45Z"},
+                    {"label":"last", "window_start":"1969-12-31T23:59:59Z", "window_end":"1970-01-01T00:00:00Z"}
+                ]}),
+                ..Default::default()
+            }.into(),
+        ],
+        ..Default::default()
+    }.execute();
+}
+
 fn seed_integer_series() -> AddDoc {
     AddDoc {
         collection: "Metric".into(),
