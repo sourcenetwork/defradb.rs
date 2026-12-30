@@ -221,6 +221,23 @@ fn migration_keeping_unique_values_distinct_keeps_the_index() {
             age_index_listed(json!({ "Status": 3, "Reason": "" })),
             query_age(25, json!([{ "age": 25, "name": "Andy" }])),
             explain_age(25, 1),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "age": 25, "name": "Jane" })),
+                expected_error: Some(
+                    "can not index a doc's field(s) that violates unique index".into(),
+                ),
+                ..Default::default()
+            }
+            .into(),
+            query_age(25, json!([{ "age": 25, "name": "Andy" }])),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "age": 26, "name": "Jane" })),
+                ..Default::default()
+            }
+            .into(),
+            query_age(26, json!([{ "age": 26, "name": "Jane" }])),
         ],
     );
 }
