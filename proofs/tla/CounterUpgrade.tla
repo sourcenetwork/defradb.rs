@@ -1,6 +1,8 @@
 ------------------------- MODULE CounterUpgrade -------------------------
-\* Rust: crates/database/db/src/definition/migration/counters.rs parse, plan_move, settle
-\* Rust: crates/database/db/src/definition/migration/shortid.rs move_crdt_keys
+\* Rust: crates/database/db/src/definition/migration/counters.rs
+\* `parse`, `plan_move`, `settle`
+\* Rust: crates/database/db/src/definition/migration/shortid.rs
+\* `move_crdt_keys`
 \* One store can move a counter key and settle its total in the same open.
 \* Try a public ID, a slash, a high byte, a longer number and decoy owners.
 \* Reopening must give the same total and leave non-counter metadata alone.

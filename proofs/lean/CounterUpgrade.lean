@@ -1,5 +1,12 @@
--- Rust: crates/database/db/src/definition/migration/counters.rs parse, plan_move, settle
--- Rust: crates/database/db/src/definition/migration/shortid.rs move_crdt_keys
+/-!
+A counter must stay with the same document when its ID is shortened and its
+accumulators are settled, even when the new ID contains a slash.
+
+Rust: crates/database/db/src/definition/migration/counters.rs
+`parse`, `plan_move`, `settle`
+Rust: crates/database/db/src/definition/migration/shortid.rs
+`move_crdt_keys`
+-/
 namespace CounterUpgrade
 
 -- The first upgrade writes binary document numbers. A number can contain the
