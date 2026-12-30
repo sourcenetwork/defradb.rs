@@ -1,4 +1,4 @@
-//! Which view a request reads in no particular order.
+//! How the views a request reads order their documents.
 
 use std::sync::Arc;
 
@@ -7,30 +7,49 @@ use rapidhash::RapidHashMap;
 use schema::{CollectionVersion, QuerySource, ViewStorage};
 
 use super::QueryRunner;
+use crate::planner::ViewOrders;
 use crate::view_shape::{QueryScope, QueryShape};
 
 impl QueryRunner {
-    /// `name`, when it is an `OnDemand` view whose query is not All scope and
-    /// whose lens is Single: a query of it then reads its top-level documents
-    /// in no particular order, since each output depends on one of them, with
-    /// its related documents (`ViewOutputOrder.single_any_order`). A build
-    /// runs its view as `OnDemand` too, and one that stores its rows in the
-    /// order they come says so ([`QueryRunner::with_ordered_view`]). A view
-    /// that `name` reads is never named here, and keeps its order.
-    pub(super) async fn unordered_view(
+    /// The orders of the view `name` and of each view below it, each from its
+    /// own definition: what reads a view changes nothing about it
+    /// (`defra.view.order.view_rows`).
+    ///
+    /// An `OnDemand` view whose query is not All scope and whose lens is
+    /// Single reads its top-level documents in no particular order, since
+    /// each output depends on one of them, with its related documents
+    /// (`ViewOutputOrder.single_any_order`). A build runs its view as
+    /// `OnDemand` too, and one that stores its rows in the order they come
+    /// says so ([`QueryRunner::with_ordered_view`]).
+    pub(super) async fn view_orders(
         &self,
         name: &str,
         collections: &RapidHashMap<String, Arc<CollectionVersion>>,
-    ) -> Option<String> {
-        if self.ordered_view {
-            return None;
+    ) -> ViewOrders {
+        let mut orders = ViewOrders::default();
+        let mut next = collections.get(name);
+        while let Some(view) = next {
+            let Some(source) = &view.query else { break };
+            if !orders.seen.insert(view.name.clone()) {
+                break;
+            }
+            let shape = QueryShape::of(&source.query);
+            if shape.is_ok_and(|shape| shape.scope() != QueryScope::All)
+                && lens_is_single(source, self.lens_store.as_deref()).await
+            {
+                orders.per_document.insert(view.name.clone());
+                let ordered = self.ordered_view && view.name == name;
+                if view.view_storage == ViewStorage::OnDemand && !ordered {
+                    orders.unordered.insert(view.name.clone());
+                }
+            }
+            next = source
+                .query
+                .get("Name")
+                .and_then(|name| name.as_str())
+                .and_then(|name| collections.get(name));
         }
-        let view = collections.get(name)?;
-        let source = view.query.as_ref()?;
-        let unordered = view.view_storage == ViewStorage::OnDemand
-            && QueryShape::of(&source.query).is_ok_and(|shape| shape.scope() != QueryScope::All)
-            && lens_is_single(source, self.lens_store.as_deref()).await;
-        unordered.then(|| name.to_string())
+        orders
     }
 }
 

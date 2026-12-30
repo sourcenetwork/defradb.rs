@@ -62,10 +62,11 @@ before `order_children` runs). For a view's query,
 `break_ties`) appends the docID key to the top-level order, to each related
 list's order and to each relation aggregate target's order, or orders by docID
 alone where there is no order, so both sorts compare the full order. It
-leaves the top level of one view as the query has it, the queried view when it
-is `OnDemand`, its query is not All scope and its lens is Single
-(`crates/engine/query/src/runner/view_order.rs`, `unordered_view`), and orders
-every view that one reads. A "document" of `single_any_order` is then one root
+leaves the top level of a view as the query has it when the view is `OnDemand`,
+its query is not All scope and its lens is Single
+(`crates/engine/query/src/runner/view_order.rs`, `view_orders`), whether or not
+another view reads it. A view that reads another view sorts by row key in place
+of docID (`ViewRowOrder.lean`). A "document" of `single_any_order` is then one root
 document with its related documents, whose nested lists are still sorted. A
 build runs its view as `OnDemand`: a stored Single view's is unordered too, and
 one that stores numbered rows asks for the order (`with_ordered_view`). The

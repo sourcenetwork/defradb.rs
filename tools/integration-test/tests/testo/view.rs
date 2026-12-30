@@ -48,6 +48,7 @@ mod simple {
     mod streaming_cache;
     mod transform_cid_presence;
     mod transform_restart;
+    mod view_rows;
     mod with_alias;
     mod with_contraints;
     mod with_default_value;

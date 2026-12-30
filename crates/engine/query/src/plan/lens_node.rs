@@ -11,6 +11,7 @@ use async_trait::async_trait;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
+use crate::plan::row_key::RowKeys;
 use crate::planner::{index_selection::CursorSeek, Doc, PlanNode};
 
 use lens::{FeedStep, LensDoc, LensFeed, TransformId, TransformStore};
@@ -40,6 +41,10 @@ pub struct LensNode {
     sources: bool,
     /// The docID of the source document last fed to the lens.
     fed: Option<String>,
+    /// Gives each output its row key, when a view above sorts by it.
+    row_keys: Option<RowKeys>,
+    /// The group of the outputs of the source document last fed to the lens.
+    fed_group: Option<[u8; 32]>,
 }
 
 impl LensNode {
@@ -60,7 +65,15 @@ impl LensNode {
             current: Doc::new(0),
             sources: false,
             fed: None,
+            row_keys: None,
+            fed_group: None,
         }
+    }
+
+    /// Gives each output its row key.
+    pub(crate) fn with_row_keys(mut self, keys: RowKeys) -> Self {
+        self.row_keys = Some(keys);
+        self
     }
 
     /// Makes each output carry, as its `_docID`, the source document last
@@ -128,6 +141,10 @@ impl PlanNode for LensNode {
         let feed = LensFeed::transform(self.lens_store.as_ref(), &self.transform_id)
             .map_err(lens_failure)?;
         self.feed = Some(feed);
+        self.fed_group = None;
+        if let Some(keys) = &mut self.row_keys {
+            keys.restart();
+        }
         Ok(())
     }
 
@@ -142,6 +159,9 @@ impl PlanNode for LensNode {
                     if let Some(doc_id) = self.fed.as_deref().filter(|_| self.sources) {
                         self.current.set_doc_id(doc_id);
                     }
+                    if let Some(keys) = &mut self.row_keys {
+                        self.current.set_row_key(keys.next_key(self.fed_group));
+                    }
                     return Ok(true);
                 }
                 FeedStep::Output(Some(Err(e))) => return Err(lens_failure(e)),
@@ -150,6 +170,9 @@ impl PlanNode for LensNode {
                     let document = if self.source.next().await? {
                         if self.sources {
                             self.fed = self.source.value().doc_id().map(str::to_string);
+                        }
+                        if let Some(keys) = &self.row_keys {
+                            self.fed_group = Some(keys.group_of(self.source.value())?);
                         }
                         Some(Self::doc_to_lens_doc(
                             self.source.value(),

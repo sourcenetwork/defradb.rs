@@ -9,7 +9,9 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::{Requestable, Select};
+use crate::plan::row_key::RowKeys;
 use crate::plan::{lens_node::LensNode, view::ViewNode, SelectNode};
+use crate::planner::cached_view_builder::order_and_limit;
 use crate::planner::{PlanNode, PlanResult, Planner};
 
 impl Planner {
@@ -47,16 +49,35 @@ impl Planner {
         Ok(())
     }
 
+    /// A plan of `select`, a query of the view `collection`: one this node
+    /// stores reads its stored output, and an `OnDemand` one runs live, as a
+    /// stored one does until its first output is built.
+    pub(crate) fn plan_view(
+        &self,
+        select: &Select,
+        collection: &schema::CollectionVersion,
+        query_source: &schema::QuerySource,
+        keyed: bool,
+    ) -> Result<PlanResult> {
+        let stored = collection.view_storage.is_stored();
+        if stored && !self.live_views.contains(&collection.root_id) {
+            return self.build_cached_view_plan(select, collection);
+        }
+        self.build_view_plan(select, collection, query_source, keyed)
+    }
+
     /// Build a plan for a non-materialized view.
     ///
     /// Instead of scanning storage (which is empty for views), this parses the
     /// stored query, builds a plan for it, and wraps it in a ViewNode that
     /// remaps fields from the source query's mapping to the view's mapping.
+    /// `keyed` rows carry their row keys, for a view above that sorts by them.
     pub(crate) fn build_view_plan(
         &self,
         select: &Select,
         collection: &schema::CollectionVersion,
         query_source: &schema::QuerySource,
+        keyed: bool,
     ) -> Result<PlanResult> {
         // Validate user's query fields against the view's schema types.
         // This catches references to fields that don't exist in the view's SDL,
@@ -68,8 +89,25 @@ impl Planner {
         let source_fields_json = crate::select_decode::fields_of(&query_source.query);
 
         // Build the source plan
-        let mut source_plan_result = self.plan_with_index_info(&source_select)?;
+        let source_view = self
+            .get_collection(&source_select.collection_name)
+            .and_then(|source| Some((source.clone(), source.query.clone()?)));
+        let mut source_plan_result = match &source_view {
+            Some((source, query)) => {
+                let keyed = keyed || source_select.order_by.is_some();
+                self.plan_view(&source_select, source, query, keyed)?
+            }
+            None => self.plan_with_index_info(&source_select)?,
+        };
         let source_mapping = source_plan_result.plan.document_map().clone();
+        let mut row_keys = match keyed {
+            true => Some(RowKeys::new(self.rows_by(
+                collection,
+                &source_select,
+                &source_mapping,
+            )?)),
+            false => None,
+        };
         let keys = std::mem::take(&mut source_plan_result.aggregate_internal_keys);
         source_plan_result.plan =
             self.finish_view_rows(source_plan_result.plan, source_select, keys);
@@ -133,6 +171,9 @@ impl Planner {
                     if self.view_sources {
                         lens_node = lens_node.with_sources();
                     }
+                    if let Some(keys) = row_keys.take() {
+                        lens_node = lens_node.with_row_keys(keys);
+                    }
                     let lens_node = Box::new(lens_node);
                     // LensNode output is in target format, so ViewNode does
                     // identity mapping (but still filters nested JSON)
@@ -144,19 +185,30 @@ impl Planner {
                 (source_plan_result.plan, source_mapping)
             };
 
-        let view_plan: Box<dyn PlanNode> = Box::new(ViewNode::new(
+        let mut view_node = ViewNode::new(
             effective_source,
             view_source_mapping,
             target_mapping.clone(),
-        ));
+        );
+        if let Some(keys) = row_keys {
+            view_node = view_node.with_row_keys(keys);
+        }
+        let view_plan: Box<dyn PlanNode> = Box::new(view_node);
 
         // Always wrap viewNode in SelectNode (Go always has selectNode → viewNode).
         // Apply user's query-level filter if present.
         let plan: Box<dyn PlanNode> = if let Some(ref filter) = select.filter {
-            Box::new(SelectNode::new(view_plan, target_mapping).with_filter(filter.clone()))
+            Box::new(SelectNode::new(view_plan, target_mapping.clone()).with_filter(filter.clone()))
         } else {
-            Box::new(SelectNode::new(view_plan, target_mapping))
+            Box::new(SelectNode::new(view_plan, target_mapping.clone()))
         };
+
+        let plan = order_and_limit(
+            plan,
+            select.order_by.as_ref(),
+            select.limit.as_ref(),
+            &target_mapping,
+        );
 
         Ok(PlanResult {
             plan,

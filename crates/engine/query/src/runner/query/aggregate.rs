@@ -343,8 +343,8 @@ impl QueryRunner {
             Some(collection) => estimate_select(fetcher, collection, &filter_select).await?,
             None => None,
         };
-        let unordered_view = self
-            .unordered_view(&filter_select.collection_name, &collections_map)
+        let view_orders = self
+            .view_orders(&filter_select.collection_name, &collections_map)
             .await;
         let live_views = super::super::live_views::live_views(
             fetcher,
@@ -369,7 +369,7 @@ impl QueryRunner {
             .with_cutters(self.cutters.clone())
             .with_index_estimates(index_estimates)
             .with_live_views(live_views)
-            .with_unordered_view(unordered_view);
+            .with_view_orders(view_orders);
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
         }
