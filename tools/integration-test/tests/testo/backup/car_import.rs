@@ -2330,14 +2330,26 @@ fn an_import_from_before_a_purge_restores_the_document_a_later_backup_purged() {
 
 const UNIQUE_USERS: &str = "type User { name: String @index(unique: true) age: Int }";
 
-fn indexed_alice() -> Actions {
+fn indexed_alice(node: &str) -> Actions {
     query(
-        "db1",
+        node,
         r#"query @explain(type: execute) { User(filter: {name: {_eq: "alice"}}) { _docID age } }"#,
         m::explain_scan(json!({ "indexFetches": 1 })),
     )
 }
 
+fn refuses_duplicate(node: &str, name: &str, age: i64) -> Actions {
+    AddDoc {
+        collection: "User".into(),
+        doc_map: Some(json!({ "name": name, "age": age })),
+        expected_error: Some("can not index a doc's field(s) that violates unique index".into()),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// An empty destination restores the unique entry and rejects a local duplicate.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.faithful")]
 fn a_restored_unique_index_finds_its_document_and_refuses_a_duplicate() {
@@ -2355,18 +2367,9 @@ fn a_restored_unique_index_finds_its_document_and_refuses_a_duplicate() {
         export("db0", ""),
         node("db1"),
         import("db1", ""),
-        indexed_alice(),
+        indexed_alice("db1"),
         alice(),
-        AddDoc {
-            collection: "User".into(),
-            doc_map: Some(json!({ "name": "alice", "age": 2 })),
-            expected_error: Some(
-                "can not index a doc's field(s) that violates unique index".into(),
-            ),
-            common: on("db1"),
-            ..Default::default()
-        }
-        .into(),
+        refuses_duplicate("db1", "alice", 2),
         alice(),
         query(
             "db1",
@@ -2381,14 +2384,7 @@ fn a_restored_unique_index_finds_its_document_and_refuses_a_duplicate() {
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.populated")]
 fn a_populated_restore_indexes_the_same_winner_as_a_peer_merge() {
-    let lookup = |name: &str, id: &str, age: i64| {
-        query(
-            "db1",
-            format!(r#"query {{ User(filter: {{name: {{_eq: "{name}"}}}}) {{ _docID age }} }}"#),
-            json!({ "User": [{ "_docID": m::r(id), "age": age }] }),
-        )
-    };
-    run(vec![
+    let mut actions = vec![
         node("db0"),
         collection("db0", UNIQUE_USERS),
         add("db0", "User", json!({ "name": "bob", "age": 3 }), "bob"),
@@ -2399,21 +2395,14 @@ fn a_populated_restore_indexes_the_same_winner_as_a_peer_merge() {
             "incoming",
         ),
         add("db0", "User", json!({ "name": "zed", "age": 4 }), "zed"),
-        export("db0", ""),
+        export("db0", "incoming"),
         node("db1"),
         collection("db1", UNIQUE_USERS),
         add("db1", "User", json!({ "name": "alice", "age": 1 }), "local"),
-        import("db1", ""),
-        query(
-            "db1",
-            "query { User(order: {age: ASC}) { _docID name age } }",
-            json!({ "User": [
-                { "_docID": m::r("local"), "name": "alice", "age": 1 },
-                { "_docID": m::r("incoming"), "name": "alice", "age": 2 },
-                { "_docID": m::r("bob"), "name": "bob", "age": 3 },
-                { "_docID": m::r("zed"), "name": "zed", "age": 4 }
-            ] }),
-        ),
+        // Save both originals before either node sees the conflicting holder.
+        export("db1", "local"),
+        import("db1", "incoming"),
+        import("db0", "local"),
         // Derive the winner without consulting the unique name index.
         Request {
             request: "query { User(filter: {age: {_le: 2}}, order: {_docID: ASC}) { _docID age } }"
@@ -2432,15 +2421,39 @@ fn a_populated_restore_indexes_the_same_winner_as_a_peer_merge() {
             ..Default::default()
         }
         .into(),
-        indexed_alice(),
-        query(
-            "db1",
-            r#"query { User(filter: {name: {_eq: "alice"}}) { _docID age } }"#,
-            json!({ "User": [m::r("winner")] }),
-        ),
-        lookup("bob", "bob", 3),
-        lookup("zed", "zed", 4),
-    ]);
+    ];
+    // Each document is the resident holder once and the imported holder once.
+    for db in ["db1", "db0"] {
+        let lookup = |name: &str, row: Value| {
+            query(
+                db,
+                format!(
+                    r#"query {{ User(filter: {{name: {{_eq: "{name}"}}}}) {{ _docID age }} }}"#
+                ),
+                json!({ "User": [row] }),
+            )
+        };
+        actions.extend([
+            indexed_alice(db),
+            lookup("alice", m::r("winner")),
+            refuses_duplicate(db, "alice", 5),
+            refuses_duplicate(db, "bob", 6),
+            lookup("alice", m::r("winner")),
+            lookup("bob", json!({ "_docID": m::r("bob"), "age": 3 })),
+            lookup("zed", json!({ "_docID": m::r("zed"), "age": 4 })),
+            query(
+                db,
+                "query { User(order: {age: ASC}) { _docID name age } }",
+                json!({ "User": [
+                    { "_docID": m::r("local"), "name": "alice", "age": 1 },
+                    { "_docID": m::r("incoming"), "name": "alice", "age": 2 },
+                    { "_docID": m::r("bob"), "name": "bob", "age": 3 },
+                    { "_docID": m::r("zed"), "name": "zed", "age": 4 }
+                ] }),
+            ),
+        ]);
+    }
+    run(actions);
 }
 
 /// A full-text index comes back on an empty node and scores as it did.
