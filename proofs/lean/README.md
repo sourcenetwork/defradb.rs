@@ -40,6 +40,7 @@ The model proves:
 
 | Theorem | Meaning | Rust source |
 |---|---|---|
+| `ExactArity.complete` / `refused` | Pair every field with a value or refuse the exact lookup before encoding. | `crates/engine/storage/src/index/eq_iterator.rs` |
 | `ProjectionContext.projection_requires_database`, `foreign_owner_refused`, `absent_owner_skips` | Only the DB's owner context projects. A foreign context is refused; an absent context skips projection. | `crates/database/db/src/document_projection.rs` |
 | `NodeSigningChoice.default_build_unchanged`, `identity_only_runs_as_caller`, `identity_only_never_signs`, `identity_only_never_refused` | A node's identity and its signing are separate: an identity-only node runs each request as its caller and never signs, and a node built without `with_identity_only` runs requests as before. | `crates/entry-points/defra-node/src/lib.rs`, `crates/entry-points/defra-node/src/assemble.rs` |
 | `NodeSigningChoice.execute_as_keeps_the_caller`, `execute_as_signs_as_the_caller`, `execute_as_unsigned_without_signing`, `execute_as_refuses_a_missing_signer` | `ScopedNode::execute` signs with the node key without making the request act as the node, keeps the caller's identity and DAC bypass, stays unsigned when signing is disabled, and refuses when the configured signer is missing. | `crates/entry-points/defra-node/src/node_core/execute.rs`, `crates/entry-points/defra-node/src/signed_query/mod.rs` |
@@ -269,6 +270,7 @@ Field instantiations:
 - `GroupedSumJsonBoundary.signed_range`, `GroupedSumJsonBoundary.outside_range`, `GroupedSumJsonBoundary.upper_boundary`: `[propext, Quot.sound]`
 - `GroupedSumJsonBoundary.observed_float_stays_float`, `GroupedSumJsonBoundary.sagax_whole_ignores_observed_float`, `GroupedSumJsonBoundary.observed_positive_zero_tokens`, `GroupedSumJsonBoundary.rounded_int_max_stays_signed`: *(no axioms)*
 - `GroupedSumJsonBoundary.inclusive_upper_bound_loses_value`, `GroupedSumJsonBoundary.omitting_lower_bound_loses_value`, `GroupedSumJsonBoundary.ignoring_observed_float_loses_volcano_spelling`, `GroupedSumJsonBoundary.ignoring_source_kind_loses_signed_max`: *(no axioms)*
+- `ExactArity.complete`: `[propext]`; `ExactArity.refused`: *(no axioms)*.
 
 `nonidem_has_dup_witness` is the generic core's only classical lemma (it pulls in
 `Classical.choice` via `Classical.byContradiction`), and it is the trivial

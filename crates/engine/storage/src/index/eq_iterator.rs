@@ -46,7 +46,7 @@ impl ExactMatchIterator {
         desc: &IndexDescription,
         values: &[NormalValue],
     ) -> Result<Self> {
-        let fields = build_indexed_fields(values, desc);
+        let fields = build_indexed_fields(values, desc)?;
         let key_prefix =
             IndexDataStoreKey::new(collection_short_id, desc.id, fields).try_bytes()?;
 
@@ -73,7 +73,7 @@ impl ExactMatchIterator {
         desc: &IndexDescription,
         values: &[NormalValue],
     ) -> Result<Self> {
-        let fields = build_indexed_fields(values, desc);
+        let fields = build_indexed_fields(values, desc)?;
         let key_prefix =
             IndexDataStoreKey::new(collection_short_id, desc.id, fields).try_bytes()?;
 
@@ -192,12 +192,23 @@ impl IndexIterator for ExactMatchIterator {
 }
 
 /// Build IndexedField structs from values and index description.
-fn build_indexed_fields(values: &[NormalValue], desc: &IndexDescription) -> Vec<IndexedField> {
-    values
+fn build_indexed_fields(
+    values: &[NormalValue],
+    desc: &IndexDescription,
+) -> Result<Vec<IndexedField>> {
+    if values.len() != desc.fields.len() {
+        return Err(crate::corekv::Error::Other(format!(
+            "index '{}' exact match: expected {} values, got {}",
+            desc.name,
+            desc.fields.len(),
+            values.len()
+        )));
+    }
+    Ok(values
         .iter()
-        .zip(desc.fields.iter())
+        .zip(&desc.fields)
         .map(|(value, field_desc)| IndexedField::new(value.clone(), field_desc.descending))
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -222,6 +233,89 @@ mod tests {
         }
     }
 
+    #[test]
+    #[mantra_macros::req_test("defra.index.query.exact_arity")]
+    fn exact_lookups_require_a_full_tuple_but_prefixes_do_not() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let mut txn = store.new_txn(false).await.unwrap();
+            let simple =
+                SimpleIndex::new(1, test_index_description(false).with_field("rank", true));
+            let unique = UniqueIndex::new(2, test_index_description(true).with_field("rank", true));
+            let pair = [NormalValue::Int(7), NormalValue::Int(8)];
+            simple.save(&mut txn, 1, &pair).await.unwrap();
+            unique.save(&mut txn, 2, &pair).await.unwrap();
+            txn.commit().await.unwrap();
+            let txn = store.new_txn(true).await.unwrap();
+            let reader = txn.as_ref();
+            for values in [
+                &pair[..0],
+                &pair[..1],
+                &[
+                    NormalValue::Int(7),
+                    NormalValue::Int(8),
+                    NormalValue::Int(9),
+                ],
+            ] {
+                for result in [
+                    simple.get(reader, values).await,
+                    unique.get(reader, values).await,
+                ] {
+                    let Err(error) = result else {
+                        panic!("accepted {values:?}")
+                    };
+                    assert_eq!(
+                        error.to_string(),
+                        format!(
+                            "index 'test_index' exact match: expected 2 values, got {}",
+                            values.len()
+                        )
+                    );
+                }
+            }
+            for (id, mut exact, mut prefix, mut included) in [
+                (
+                    1,
+                    simple.get(reader, &pair).await.unwrap(),
+                    simple.scan_prefix(reader, &pair[..1], false).await.unwrap(),
+                    crate::index::InIterator::new_simple(
+                        reader,
+                        1,
+                        simple.description(),
+                        &pair[..1],
+                    )
+                    .await
+                    .unwrap(),
+                ),
+                (
+                    2,
+                    unique.get(reader, &pair).await.unwrap(),
+                    unique.scan_prefix(reader, &pair[..1], false).await.unwrap(),
+                    crate::index::InIterator::new_unique(
+                        reader,
+                        2,
+                        unique.description(),
+                        &pair[..1],
+                    )
+                    .await
+                    .unwrap(),
+                ),
+            ] {
+                for iter in [
+                    &mut exact as &mut dyn IndexIterator,
+                    &mut prefix,
+                    &mut included,
+                ] {
+                    let entry = iter.next().await.unwrap().unwrap();
+                    assert_eq!(entry.doc_short_id, id);
+                    assert_eq!(entry.values, pair);
+                    assert!(iter.next().await.unwrap().is_none());
+                    iter.close().await.unwrap();
+                }
+            }
+        })
+        .unwrap();
+    }
     #[test]
     fn test_exact_match_simple_single_result() {
         workers::block_on(async {

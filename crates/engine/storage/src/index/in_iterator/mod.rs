@@ -10,6 +10,7 @@ use schema::IndexDescription;
 
 use super::eq_iterator::ExactMatchIterator;
 use super::iterator::{IndexEntry, IndexIterator};
+use super::range_iterator::RangeIterator;
 use crate::corekv::{Reader, Result};
 
 #[cfg(test)]
@@ -17,9 +18,8 @@ mod tests;
 
 /// Iterator for IN operator queries on an index.
 ///
-/// Efficiently looks up multiple values by creating and iterating through
-/// ExactMatchIterators for each value in the set. Results are pre-fetched
-/// and cached to avoid holding transaction references.
+/// Each candidate selects an exact key on a single-field index or a leading
+/// prefix on a composite index. Results are cached without holding a transaction.
 pub struct InIterator {
     /// The values to look up
     values: Vec<NormalValue>,
@@ -85,22 +85,30 @@ impl InIterator {
     /// Pre-fetch all results into the cache.
     async fn prefetch_all(&mut self, txn: &dyn Reader, collection_short_id: u32) -> Result<()> {
         for value in &self.values {
-            let mut iter = if self.is_unique {
-                ExactMatchIterator::new_unique(
+            let values = std::slice::from_ref(value);
+            let mut range;
+            let mut exact;
+            let iter: &mut dyn IndexIterator = if self.desc.fields.len() > 1 {
+                // IN supplies a single leading field, not a complete composite key.
+                range = RangeIterator::new_prefix(
                     txn,
                     collection_short_id,
                     &self.desc,
-                    std::slice::from_ref(value),
+                    self.is_unique,
+                    values,
+                    false,
                 )
-                .await?
+                .await?;
+                &mut range
             } else {
-                ExactMatchIterator::new_simple(
-                    txn,
-                    collection_short_id,
-                    &self.desc,
-                    std::slice::from_ref(value),
-                )
-                .await?
+                exact = if self.is_unique {
+                    ExactMatchIterator::new_unique(txn, collection_short_id, &self.desc, values)
+                        .await?
+                } else {
+                    ExactMatchIterator::new_simple(txn, collection_short_id, &self.desc, values)
+                        .await?
+                };
+                &mut exact
             };
 
             while let Some(entry) = iter.next().await? {

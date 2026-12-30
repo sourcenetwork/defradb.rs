@@ -68,6 +68,14 @@ A unique composite index allows several documents with null in either or both fi
 
 A filter with `_eq` on the first field of a composite index and `_none` on its second (array) field uses the index to narrow by the first field, applies `_none` to the fetched documents, and returns the same documents as without the index (sourcenetwork/defradb#3401). `_none` on the second field alone does not use the index and still returns the right documents. The indexed `_eq` plus `_none`-on-a-later-field shape is also covered, without an unindexed twin, by `go.index.array.composite` (`index::array_composite::array_composite_index_with_filter_on_indexed_array_using_none_should_use_index`). An empty array also matches `_none`, including when the first field uses the composite index.
 
+# `defra.index.query.exact_arity`: Exact lookups require a complete index key
+
+- **Parents:** ["go.index.query"]
+- **Scenarios:** ["index::eq_iterator::tests::exact_lookups_require_a_full_tuple_but_prefixes_do_not"]
+- **Scope:** "Native tests in crates/engine/storage/src/index/eq_iterator.rs: Testo's query planner selects a prefix scan rather than passing an incomplete tuple to the exact storage API."
+
+Simple and unique exact lookups require one value per field before any key is encoded. For a two-field index named `test_index`, a single value returns `index 'test_index' exact match: expected 2 values, got 1`; three return `index 'test_index' exact match: expected 2 values, got 3`. A leading-field prefix is still legal for a prefix scan or `IN` lookup.
+
 # `defra.index.query.composite-prefix-scan`: A match on a composite index's leading fields reads them all
 
 - **Parents:** ["go.index.query"]
