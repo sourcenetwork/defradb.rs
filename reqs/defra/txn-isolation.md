@@ -65,6 +65,19 @@ In an explicit read-write transaction over `type IsolationProbe { key: String @i
 
 How a write that would put a second document on a unique index value is refused.
 
+# `defra.index.unique.upsert`: A refused upsert identifies the writer
+
+- **Parents:** ["defra.index.unique"]
+- **Scenarios:** ["index::unique_refusal_code::a_refused_upsert_add_reports_the_code_and_proposed_writer", "index::unique_refusal_code::a_refused_upsert_update_reports_the_code_and_matched_writer"]
+
+With `name` unique and `(alice, 1)` and `(bob, 3)` stored, an upsert for age 2
+that tries to add `(alice, 2)` reports `UNIQUE_CONSTRAINT_VIOLATION` and
+`can not index a doc's field(s) that violates unique index. DocID: <proposed DocID>, name: alice`.
+An upsert for age 3 that tries to rename Bob to `alice` reports the same code and
+`failed to update index: can not index a doc's field(s) that violates unique index. DocID: <Bob's DocID>, name: alice. IndexName: User_name_ASC`.
+Neither refusal changes either row. Retrying with `carol` adds a new user
+for age 2 or renames Bob without changing his DocID for age 3.
+
 # `defra.index.unique.refusal-code`: A unique refusal carries `UNIQUE_CONSTRAINT_VIOLATION`
 
 - **Parents:** ["defra.index.unique"]

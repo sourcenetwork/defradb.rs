@@ -7,8 +7,8 @@
 use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
-use integration_test::ClientType;
-use serde_json::json;
+use integration_test::{m, ClientType};
+use serde_json::{json, Value};
 
 const VIOLATION: &str = "can not index a doc's field(s) that violates unique index";
 const CODE: &str = "UNIQUE_CONSTRAINT_VIOLATION";
@@ -117,6 +117,100 @@ fn an_update_refused_by_a_unique_index_carries_its_code() {
             }
             .into(),
         ])
+    }
+    .execute();
+}
+
+fn upsert(filter_age: i64, name: &str) -> Text {
+    format!(
+        r#"mutation {{
+            upsert_User(
+                filter: {{ age: {{ _eq: {filter_age} }} }},
+                add: {{name: "{name}", age: 2}},
+                update: {{name: "{name}"}}
+            ) {{ _docID }}
+        }}"#
+    )
+    .into()
+}
+
+fn users(rows: Value) -> Actions {
+    Request {
+        request: "query { User(order: {age: ASC}) { _docID name age } }".into(),
+        expected_data: json!({ "User": rows }),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn refused_upsert_then_retry(
+    filter_age: i64,
+    error: String,
+    retry_id: Value,
+    final_rows: Value,
+) -> Vec<Actions> {
+    vec![
+        collection(),
+        add("alice", 1, Some("alice")),
+        add("bob", 3, Some("bob")),
+        Request {
+            request: upsert(filter_age, "alice"),
+            expected_error: Some(error),
+            expected_error_code: Some(CODE.into()),
+            ..Default::default()
+        }
+        .into(),
+        users(json!([
+            { "_docID": m::r("alice"), "name": "alice", "age": 1 },
+            { "_docID": m::r("bob"), "name": "bob", "age": 3 },
+        ])),
+        Request {
+            request: upsert(filter_age, "carol"),
+            expected_data: json!({ "upsert_User": [{ "_docID": retry_id }] }),
+            ..Default::default()
+        }
+        .into(),
+        users(final_rows),
+    ]
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.unique.upsert")]
+fn a_refused_upsert_add_reports_the_code_and_proposed_writer() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CODE_CLIENTS),
+        ..TestCase::from_actions(refused_upsert_then_retry(
+            2,
+            format!("{VIOLATION}. DocID: {ALICE_2}, name: alice"),
+            m::same("carol"),
+            json!([
+                { "_docID": m::r("alice"), "name": "alice", "age": 1 },
+                { "_docID": m::same("carol"), "name": "carol", "age": 2 },
+                { "_docID": m::r("bob"), "name": "bob", "age": 3 },
+            ]),
+        ))
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.unique.upsert")]
+fn a_refused_upsert_update_reports_the_code_and_matched_writer() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CODE_CLIENTS),
+        ..TestCase::from_actions(refused_upsert_then_retry(
+            3,
+            format!(
+                "failed to update index: {VIOLATION}. DocID: {BOB_3}, name: alice. IndexName: User_name_ASC"
+            ),
+            m::r("bob"),
+            json!([
+                { "_docID": m::r("alice"), "name": "alice", "age": 1 },
+                { "_docID": m::r("bob"), "name": "carol", "age": 3 },
+            ]),
+        ))
     }
     .execute();
 }
