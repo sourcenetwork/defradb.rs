@@ -41,10 +41,10 @@ pub(super) fn build_commits_filter_arg() -> InputObject {
             InputValue::new("fieldName", TypeRef::named("CommitsFieldNameFilterArg"))
                 .description(d::COMMITS_FILTER_FIELD_NAME),
         )
-        .field(InputValue::new(
-            "height",
-            TypeRef::named("CommitsHeightFilterArg"),
-        ))
+        .field(
+            InputValue::new("height", TypeRef::named("CommitsHeightFilterArg"))
+                .description("Filter commits by height."),
+        )
 }
 
 /// Build the CommitsFieldNameFilterArg input object.
@@ -60,14 +60,15 @@ pub(super) fn build_commits_field_name_filter_arg() -> InputObject {
 /// Build the CommitsHeightFilterArg input object.
 pub(super) fn build_commits_height_filter_arg() -> InputObject {
     InputObject::new("CommitsHeightFilterArg")
-        .field(InputValue::new("_eq", TypeRef::named("Int")))
-        .field(InputValue::new("_geq", TypeRef::named("Int")))
-        .field(InputValue::new("_gt", TypeRef::named("Int")))
-        .field(InputValue::new("_in", TypeRef::named_list("Int")))
-        .field(InputValue::new("_leq", TypeRef::named("Int")))
-        .field(InputValue::new("_lt", TypeRef::named("Int")))
-        .field(InputValue::new("_neq", TypeRef::named("Int")))
-        .field(InputValue::new("_nin", TypeRef::named_list("Int")))
+        .description("Filter commits by height.")
+        .field(InputValue::new("_eq", TypeRef::named("Int")).description(d::EQ_OPERATOR))
+        .field(InputValue::new("_geq", TypeRef::named("Int")).description(d::GEQ_OPERATOR))
+        .field(InputValue::new("_gt", TypeRef::named("Int")).description(d::GT_OPERATOR))
+        .field(InputValue::new("_in", TypeRef::named_list("Int")).description(d::IN_OPERATOR))
+        .field(InputValue::new("_leq", TypeRef::named("Int")).description(d::LEQ_OPERATOR))
+        .field(InputValue::new("_lt", TypeRef::named("Int")).description(d::LT_OPERATOR))
+        .field(InputValue::new("_neq", TypeRef::named("Int")).description(d::NEQ_OPERATOR))
+        .field(InputValue::new("_nin", TypeRef::named_list("Int")).description(d::NIN_OPERATOR))
 }
 
 /// Build the commitsOrderArg input object.
@@ -101,13 +102,21 @@ pub(super) fn build_commit_count_field_arg() -> Enum {
 pub(super) fn build_commit_status_enum() -> Enum {
     defra_core::DocumentStatus::ALL.into_iter().fold(
         Enum::new("CommitStatus").description(d::COMMIT_STATUS),
-        |status, value| status.item(EnumItem::new(value.commit_status_name())),
+        |status, value| {
+            status.item(
+                EnumItem::new(value.commit_status_name()).description(match value {
+                    defra_core::DocumentStatus::Active => "The document exists.",
+                    defra_core::DocumentStatus::Deleted => "The document has been deleted.",
+                }),
+            )
+        },
     )
 }
 
 /// Build the commitNumericFieldArg enum.
 pub(super) fn build_commit_numeric_field_arg() -> Enum {
     Enum::new("commitNumericFieldArg")
-        .item(EnumItem::new("delta"))
-        .item(EnumItem::new("height"))
+        .description("The commit fields an aggregate can read.")
+        .item(EnumItem::new("delta").description(d::COMMIT_DELTA))
+        .item(EnumItem::new("height").description(d::COMMIT_HEIGHT))
 }

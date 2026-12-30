@@ -119,8 +119,8 @@ impl<'exec, 'src> ExecContext<'exec, 'src> {
                 }
                 "directives" => {
                     let sub = merge_selections(&fields);
-                    let mut out = Vec::with_capacity(self.schema.directives.len());
-                    for directive in self.schema.directives.values() {
+                    let mut out = Vec::with_capacity(self.schema.listed_directives.len());
+                    for directive in self.schema.listed_directives.values() {
                         out.push(self.eval_directive(directive, &sub, depth + 1)?);
                     }
                     JsonValue::Array(out)

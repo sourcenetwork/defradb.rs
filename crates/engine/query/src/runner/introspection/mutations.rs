@@ -140,6 +140,7 @@ pub(super) fn build_explain_enum() -> Enum {
 /// Build the Ordering enum.
 pub(super) fn build_ordering_enum() -> Enum {
     Enum::new("Ordering")
+        .description("The direction to sort by.")
         .item(EnumItem::new("ASC").description(d::ORDER_ASC))
         .item(EnumItem::new("DESC").description(d::ORDER_DESC))
 }

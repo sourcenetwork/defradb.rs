@@ -28,7 +28,7 @@ pub(super) fn builtin_scalars() -> Vec<ScalarDef> {
         ScalarDef::new(TypeRef::FLOAT).description(
             "The `Float` scalar type represents signed double-precision fractional values as specified by [IEEE 754](https://en.wikipedia.org/wiki/IEEE_floating_point).",
         ),
-        ScalarDef::new(TypeRef::ID),
+        ScalarDef::new(TypeRef::ID).description(super::descriptions::ID_SCALAR),
         ScalarDef::new(TypeRef::INT)
             .description("The `Int` scalar type represents non-fractional whole numeric values."),
         ScalarDef::new(TypeRef::STRING).description(

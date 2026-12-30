@@ -20,7 +20,7 @@ use super::directives::{
 };
 use super::parser::{ParsedField, ParsedType, ParsedTypeDef, ParsedTypeDirectives, SdlParser};
 
-const DEFAULT_CHUNK_MAX_CHARS: u32 = 1600;
+pub(crate) const DEFAULT_CHUNK_MAX_CHARS: u32 = 1600;
 
 /// One `@chunk` field found while parsing.
 struct ChunkSpec {

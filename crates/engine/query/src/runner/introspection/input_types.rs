@@ -1,3 +1,4 @@
+use super::descriptions as d;
 use super::schema_model::{
     EnumDef as Enum, EnumValueDef as EnumItem, InputObjectDef as InputObject,
     InputValueDef as InputValue, TypeRef,
@@ -89,6 +90,11 @@ pub(super) fn build_order_input_type(
 ) -> InputObject {
     let type_name = format!("{}OrderArg", collection.name);
     let mut fields: Vec<(String, InputValue)> = Vec::new();
+
+    fields.push((
+        "_alias".to_string(),
+        InputValue::new("_alias", TypeRef::named("JSON")).description(d::ORDER_ALIAS),
+    ));
 
     // Add _docID order
     fields.push((

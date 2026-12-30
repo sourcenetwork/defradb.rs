@@ -35,7 +35,12 @@ mod validation;
 mod warnings;
 mod word_char;
 
+pub(crate) use chunk::DEFAULT_CHUNK_MAX_CHARS;
 pub use directives::ParsedDirectives;
+#[cfg(test)]
+pub(crate) use directives::{
+    known_directive_arguments, KNOWN_FIELD_DIRECTIVES, KNOWN_TYPE_DIRECTIVES,
+};
 pub use field_type_refusal::{
     FieldTypeRefusal, FieldTypeRefusals, UNSUPPORTED_FIELD_TYPE_ERROR_CODE,
 };

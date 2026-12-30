@@ -20,7 +20,11 @@ pub struct IntrospectionSchema {
     pub(crate) types: BTreeMap<String, TypeDef>,
     pub(crate) visible_types: Vec<String>,
     visible_type_set: RapidHashSet<String>,
+    /// The directives an introspection query itself may use.
     pub(crate) directives: BTreeMap<String, DirectiveDef>,
+    /// The directives `__schema` lists: the ones above and DefraDB's own, which
+    /// the SDL and query parsers validate.
+    pub(crate) listed_directives: BTreeMap<String, DirectiveDef>,
     schema_meta_field: FieldDef,
     type_meta_field: FieldDef,
     typename_meta_field: FieldDef,
@@ -77,7 +81,8 @@ pub(crate) struct SchemaBuilder {
     mutation_type: Option<String>,
     subscription_type: Option<String>,
     types: BTreeMap<String, TypeDef>,
-    directives: BTreeMap<String, DirectiveDef>,
+    listed_types: Vec<String>,
+    defra_directives: Vec<DirectiveDef>,
 }
 
 impl SchemaBuilder {
@@ -87,7 +92,8 @@ impl SchemaBuilder {
             mutation_type: mutation.map(str::to_string),
             subscription_type: subscription.map(str::to_string),
             types: BTreeMap::new(),
-            directives: BTreeMap::new(),
+            listed_types: Vec::new(),
+            defra_directives: Vec::new(),
         }
     }
 
@@ -100,6 +106,64 @@ impl SchemaBuilder {
         self
     }
 
+    /// Registers a type clients see even when no collection uses it.
+    pub(crate) fn register_listed<T>(mut self, ty: T) -> Self
+    where
+        T: Into<TypeDef>,
+    {
+        let ty = ty.into();
+        self.listed_types.push(ty.name().to_string());
+        self.register(ty)
+    }
+
+    /// Lists DefraDB's own directives, with the types only their arguments use.
+    ///
+    /// Call this after the collections are registered: a user's type keeps its
+    /// name, and a directive's type that wanted it is listed as `<name>Directive`.
+    pub(crate) fn list_directives(
+        mut self,
+        mut directives: Vec<DirectiveDef>,
+        mut types: Vec<TypeDef>,
+    ) -> Self {
+        let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+        for ty in &types {
+            if self
+                .types
+                .get(ty.name())
+                .is_some_and(|existing| existing != ty)
+            {
+                let mut name = format!("{}Directive", ty.name());
+                while self.types.contains_key(&name) {
+                    name.push('_');
+                }
+                renamed.insert(ty.name().to_string(), name);
+            }
+        }
+        let rename = |name: &mut String| {
+            if let Some(new_name) = renamed.get(name) {
+                name.clone_from(new_name);
+            }
+        };
+        for arg in directives.iter_mut().flat_map(|def| &mut def.args) {
+            rename(arg.ty.concrete_typename_mut());
+        }
+        for ty in &mut types {
+            match ty {
+                TypeDef::Scalar(def) => rename(&mut def.name),
+                TypeDef::Enum(def) => rename(&mut def.name),
+                TypeDef::Object(def) => rename(&mut def.name),
+                TypeDef::InputObject(def) => {
+                    rename(&mut def.name);
+                    for field in &mut def.input_fields {
+                        rename(field.ty.concrete_typename_mut());
+                    }
+                }
+            }
+        }
+        self.defra_directives = directives;
+        types.into_iter().fold(self, Self::register)
+    }
+
     pub(crate) fn finish(mut self) -> Result<Arc<IntrospectionSchema>> {
         for scalar in builtins::builtin_scalars() {
             self.types
@@ -109,9 +173,16 @@ impl SchemaBuilder {
         for ty in builtins::introspection_types() {
             self.types.insert(ty.name().to_string(), ty);
         }
-        for directive in builtins::builtin_directives() {
-            self.directives.insert(directive.name.clone(), directive);
-        }
+        let directives: BTreeMap<String, DirectiveDef> = builtins::builtin_directives()
+            .into_iter()
+            .map(|directive| (directive.name.clone(), directive))
+            .collect();
+        let mut listed_directives = directives.clone();
+        listed_directives.extend(
+            self.defra_directives
+                .into_iter()
+                .map(|directive| (directive.name.clone(), directive)),
+        );
 
         let mut queue = VecDeque::new();
         let mut reachable = RapidHashSet::new();
@@ -148,10 +219,24 @@ impl SchemaBuilder {
             enqueue(subscription, &mut queue, &mut reachable);
         }
 
-        for directive in self.directives.values() {
+        for directive in listed_directives.values() {
             for arg in &directive.args {
-                enqueue(arg.ty.concrete_typename(), &mut queue, &mut reachable);
+                let type_name = arg.ty.concrete_typename();
+                if self
+                    .types
+                    .get(type_name)
+                    .is_some_and(|ty| !ty.is_input_type())
+                {
+                    return Err(QueryError::introspection(format!(
+                        "argument \"@{}.{}\" has non-input type \"{type_name}\"",
+                        directive.name, arg.name
+                    )));
+                }
+                enqueue(type_name, &mut queue, &mut reachable);
             }
+        }
+        for name in &self.listed_types {
+            enqueue(name, &mut queue, &mut reachable);
         }
         for name in builtins::INTROSPECTION_TYPE_NAMES {
             enqueue(name, &mut queue, &mut reachable);
@@ -235,7 +320,8 @@ impl SchemaBuilder {
             types: self.types,
             visible_types,
             visible_type_set: reachable,
-            directives: self.directives,
+            directives,
+            listed_directives,
             schema_meta_field: builtins::schema_meta_field(),
             type_meta_field: builtins::type_meta_field(),
             typename_meta_field: builtins::typename_meta_field(),

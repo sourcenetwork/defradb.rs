@@ -625,6 +625,12 @@ build-openapi:
 check-openapi:
     bash .github/scripts/check-openapi.sh
 
+# Rewrite the snapshot of the GraphQL schema clients introspect, after an
+# intended change.
+[group('build')]
+update-introspection-snapshot:
+    UPDATE_INTROSPECTION_SNAPSHOT=1 cargo nextest run -p query --lib -E 'test(=runner::introspection::snapshot_tests::the_introspected_schema_matches_the_snapshot)'
+
 # Check the Go OpenAPI snapshot the HTTP crate merges is Go's document at
 # GO_COMPAT_COMMIT, as CI's OpenAPI snapshot job does. Reads it from
 # DEFRADB_GO_REPO when that is set, from GitHub otherwise.

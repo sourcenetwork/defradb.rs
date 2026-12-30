@@ -99,3 +99,34 @@ pub(super) const UPSERT_DOCUMENTS: &str = "\nUpdate or add a document in this co
 pub(super) const UPSERT_FILTER_ARG: &str = "\nA required filter for this upsert that must match one or zero documents.\n If a matching document is found it will be updated, otherwise a new\n document will be added.\n";
 pub(super) const UPDATE_FILTER_ARG: &str = "\nAn optional filter for this update that will limit the update to the documents\n matching the given criteria. If no matching documents are found, the operation\n will succeed, but no documents will be updated.\n";
 pub(super) const UPSERT_ADD_ARG: &str = "Add field values";
+pub(super) const ORDER_ALIAS: &str = "The alias field allows ordering by aliased fields.";
+pub(super) const ID_SCALAR: &str = "The `ID` scalar type represents a unique identifier, often used to refetch an object or as key for a cache. The ID type appears in a JSON response as a String; however, it is not intended to be human-readable. When expected as an input type, any string (such as `\"4\"`) or integer (such as `4`) input value will be accepted as an ID.";
+pub(super) const METRIC_COSINE: &str =
+    "Cosine distance on normalised vectors. Compares direction only.";
+pub(super) const METRIC_EUCLIDEAN: &str =
+    "Straight-line (L2) distance. Compares direction and magnitude.";
+pub(super) const METRIC_DOT: &str =
+    "Dot product. Grows with magnitude, so a longer vector pointing the same way is nearer.";
+pub(super) const INDEX_DIRECTION: &str = "Sets the default index ordering for all fields.\n\nIf a field in the includes list does not specify a direction\nthe default ordering from this value will be used instead.";
+pub(super) const INDEX_INCLUDES: &str = "Sets the fields the index is added on.\n\nWhen used on a field definition and the field is not in the includes list\nit will be implicitly added as the first entry.";
+pub(super) const INDEX_INCLUDE_SCALAR: &str = "The `IndexInclude` scalar type represents one field of an index: either the field's name, such as `\"age\"`, or an object with the name and an `Ordering`, such as `{field: \"age\", direction: DESC}`. An entry without a direction uses the direction of the index.";
+pub(super) const DOWNSAMPLE_INTERVAL_SCALAR: &str = "The `DownsampleInterval` scalar type represents a length of time: either a duration, such as `\"500ms\"` or `\"1h30m\"`, or a whole number of seconds, such as `60`. It must be greater than zero.";
+pub(super) const PRIMARY_DIRECTIVE: &str =
+    "\nIndicate the primary side of a one-to-one relationship.\n";
+pub(super) const RELATION_DIRECTIVE: &str = "\nAllows the explicit definition of relationship attributes instead of using the system generated\n defaults.\n";
+pub(super) const RELATION_NAME: &str = "\nExplicitly define the name of the relationship instead of using the system generated defaults.\n";
+pub(super) const CRDT_DIRECTIVE: &str = "\nAllows the explicit definition of a field's CRDT type. By default it is defined as LWWRegister.\n";
+pub(super) const CRDT_PN_COUNTER: &str = "Positive-Negative Counter.\n\nWARNING: Incrementing an integer and causing it to overflow the int64 max value\nwill cause the value to roll over to the int64 min value. Incrementing a float and\ncausing it to overflow the float64 max value will act like a no-op.";
+pub(super) const CRDT_P_COUNTER: &str = "Positive Counter.\n\nWARNING: Incrementing an integer and causing it to overflow the int64 max value\nwill cause the value to roll over to the int64 min value. Incrementing a float and\ncausing it to overflow the float64 max value will act like a no-op.";
+pub(super) const BRANCHABLE_DIRECTIVE: &str = "@branchable is a directive that defines whether the history of this collection is tracked\n as a single, verifiable entity or not. It will default to false if omitted.\n\n The history may be queried like a document history can be queried, for example via 'commits'\n GQL queries.\n\n This can only be set when the collection is created.";
+pub(super) const EMBEDDING_MAX_TOKENS: &str =
+    "The most input sent to the model, in characters. Longer text is cut to this length.";
+pub(super) const MAINTENANCE_DEFERRED: &str = "Record the change in a pending list and let a background writer update the graph later. Searches merge the pending list, so committed writes are searchable right away.";
+pub(super) const IVF_NLIST: &str =
+    "Number of lists the vectors are grouped into. 0 derives it from the number of vectors.";
+pub(super) const IVF_NPROBE: &str =
+    "Lists searched per query. Higher improves recall at the cost of query latency.";
+pub(super) const PQ_M: &str =
+    "Bytes per compressed vector. 0 derives it from the vector dimensions.";
+pub(super) const TRAINING_SAMPLE_BYTES: &str =
+    "The most memory, in bytes, the vectors sampled for training may use.";

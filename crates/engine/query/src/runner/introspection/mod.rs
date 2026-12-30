@@ -10,6 +10,7 @@ pub(crate) mod cache;
 mod collection;
 mod commits;
 mod descriptions;
+mod directives;
 mod eval;
 mod executor;
 mod input_types;
@@ -26,6 +27,7 @@ use std::sync::Arc;
 use crate::error::Result;
 
 use descriptions as d;
+use directives::{defra_directives, directive_types};
 pub(crate) use schema_builder::IntrospectionSchema;
 use schema_model::{
     FieldDef as Field, InputValueDef as InputValue, ObjectDef as Object, ScalarDef as Scalar,
@@ -180,57 +182,78 @@ pub fn build_introspection_schema(
     }
 
     let arrival = Object::new("DocumentArrival")
-        .field(Field::new("cursor", TypeRef::named_nn("String")))
-        .field(Field::new("docID", TypeRef::named_nn("ID")));
-    let arrival_page = Object::new("DocumentArrivalPage")
-        .field(Field::new("head", TypeRef::named_nn("String")))
-        .field(Field::new("next", TypeRef::named_nn("String")))
-        .field(Field::new(
-            "entries",
-            TypeRef::named_nn_list_nn("DocumentArrival"),
-        ));
+        .description("One document arriving on this node.")
+        .field(
+            Field::new("cursor", TypeRef::named_nn("String"))
+                .description("The position of the entry in this node's log."),
+        )
+        .field(Field::new("docID", TypeRef::named_nn("ID")).description("The ID of the document."));
+    let arrival_page = Object::new("DocumentArrivalPage").description("A page of document arrivals, in this node's commit order.")
+        .field(Field::new("head", TypeRef::named_nn("String")).description("The latest position in the log when the page was read."))
+        .field(Field::new("next", TypeRef::named_nn("String")).description("The position to pass as `after` for the next page. Entries the caller may not read are skipped, so an empty page can still move forward."))
+        .field(Field::new("entries", TypeRef::named_nn_list_nn("DocumentArrival")).description("The entries the caller may read."));
     schema_builder = schema_builder.register(arrival).register(arrival_page);
     query_type = query_type.field(
         Field::new("_documentArrivals", TypeRef::named_nn("DocumentArrivalPage"))
             .description("Reads committed document arrivals in local commit order. Creates made by the current transaction appear only after that transaction commits.")
-            .argument(InputValue::new("collection", TypeRef::named_nn("String")))
-            .argument(InputValue::new("after", TypeRef::named("String")))
-            .argument(InputValue::new("limit", TypeRef::named("Int")))
-            .argument(InputValue::new("docID", TypeRef::named_nn_list("ID"))),
+            .argument(InputValue::new("collection", TypeRef::named_nn("String")).description("The name of the collection."))
+            .argument(InputValue::new("after", TypeRef::named("String")).description("Reads entries after this position. Defaults to the start of the log."))
+            .argument(InputValue::new("limit", TypeRef::named("Int")).description("The most log entries to examine for one page."))
+            .argument(InputValue::new("docID", TypeRef::named_nn_list("ID")).description("Only return arrivals of these documents.")),
     );
 
     let update = Object::new("DocumentUpdate")
-        .field(Field::new("cursor", TypeRef::named_nn("String")))
-        .field(Field::new("docID", TypeRef::named_nn("ID")))
-        .field(Field::new("cid", TypeRef::named_nn("String")));
-    let update_page = Object::new("DocumentUpdatePage")
-        .field(Field::new("head", TypeRef::named_nn("String")))
-        .field(Field::new("next", TypeRef::named_nn("String")))
-        .field(Field::new(
-            "entries",
-            TypeRef::named_nn_list_nn("DocumentUpdate"),
-        ));
+        .description("One update of a document on this node.")
+        .field(
+            Field::new("cursor", TypeRef::named_nn("String"))
+                .description("The position of the entry in this node's log."),
+        )
+        .field(Field::new("docID", TypeRef::named_nn("ID")).description("The ID of the document."))
+        .field(
+            Field::new("cid", TypeRef::named_nn("String"))
+                .description("The CID of the commit that made the update."),
+        );
+    let update_page = Object::new("DocumentUpdatePage").description("A page of document updates, in this node's commit order.")
+        .field(Field::new("head", TypeRef::named_nn("String")).description("The latest position in the log when the page was read."))
+        .field(Field::new("next", TypeRef::named_nn("String")).description("The position to pass as `after` for the next page. Entries the caller may not read are skipped, so an empty page can still move forward."))
+        .field(Field::new("entries", TypeRef::named_nn_list_nn("DocumentUpdate")).description("The entries the caller may read."));
     schema_builder = schema_builder.register(update).register(update_page);
     query_type = query_type.field(
-        Field::new("_documentUpdates", TypeRef::named_nn("DocumentUpdatePage"))
-            .argument(InputValue::new("collection", TypeRef::named_nn("String")))
-            .argument(InputValue::new("after", TypeRef::named("String")))
-            .argument(InputValue::new("limit", TypeRef::named("Int"))),
+        Field::new("_documentUpdates", TypeRef::named_nn("DocumentUpdatePage")).description("Reads document updates in local commit order. Updates made before this node kept the log are not included.")
+            .argument(InputValue::new("collection", TypeRef::named_nn("String")).description("The name of the collection."))
+            .argument(InputValue::new("after", TypeRef::named("String")).description("Reads entries after this position. Defaults to the start of the log."))
+            .argument(InputValue::new("limit", TypeRef::named("Int")).description("The most log entries to examine for one page.")),
     );
 
     let json_conflict = Object::new("JsonConflict")
-        .field(Field::new("path", TypeRef::named_nn_list_nn("String")))
-        .field(Field::new("cid", TypeRef::named("String")))
-        .field(Field::new("height", TypeRef::named_nn("Int")))
-        .field(Field::new("value", TypeRef::named("JSON")))
-        .field(Field::new("deleted", TypeRef::named_nn("Boolean")));
+        .description("One edit that lost to a concurrent edit at a path of a Json field.")
+        .field(
+            Field::new("path", TypeRef::named_nn_list_nn("String"))
+                .description("The path, as a list of keys. Empty for the field itself."),
+        )
+        .field(
+            Field::new("cid", TypeRef::named("String"))
+                .description("The CID of the commit that made the edit, when this node knows it."),
+        )
+        .field(
+            Field::new("height", TypeRef::named_nn("Int"))
+                .description("The height of the commit that made the edit."),
+        )
+        .field(
+            Field::new("value", TypeRef::named("JSON"))
+                .description("The value the edit set. Null for a delete."),
+        )
+        .field(
+            Field::new("deleted", TypeRef::named_nn("Boolean"))
+                .description("Whether the edit deleted the path."),
+        );
     schema_builder = schema_builder.register(json_conflict);
     query_type = query_type.field(
         Field::new("_jsonConflicts", TypeRef::named_nn_list_nn("JsonConflict"))
             .description("Lists, for each path of a document's Json field, the concurrent edits its winner beat.")
-            .argument(InputValue::new("collection", TypeRef::named_nn("String")))
-            .argument(InputValue::new("docID", TypeRef::named_nn("ID")))
-            .argument(InputValue::new("field", TypeRef::named_nn("String"))),
+            .argument(InputValue::new("collection", TypeRef::named_nn("String")).description("The name of the collection."))
+            .argument(InputValue::new("docID", TypeRef::named_nn("ID")).description("The ID of the document."))
+            .argument(InputValue::new("field", TypeRef::named_nn("String")).description("The name of the Json field.")),
     );
 
     // Register Commit type and supporting types
@@ -259,43 +282,43 @@ pub fn build_introspection_schema(
 
     // Register standard scalars and filter types
     schema_builder = schema_builder
-        .register(Scalar::new("DateTime").description(d::DATETIME_SCALAR))
-        .register(Scalar::new("Blob").description(d::BLOB_SCALAR))
-        .register(Scalar::new("JSON").description(d::JSON_SCALAR))
-        .register(Scalar::new("Float32").description(d::FLOAT32_SCALAR))
-        .register(Scalar::new("Float64").description(d::FLOAT64_SCALAR))
-        .register(build_explain_enum())
-        .register(build_ordering_enum())
-        .register(build_id_operator_block())
-        .register(build_string_operator_block())
-        .register(build_int_operator_block())
+        .register_listed(Scalar::new("DateTime").description(d::DATETIME_SCALAR))
+        .register_listed(Scalar::new("Blob").description(d::BLOB_SCALAR))
+        .register_listed(Scalar::new("JSON").description(d::JSON_SCALAR))
+        .register_listed(Scalar::new("Float32").description(d::FLOAT32_SCALAR))
+        .register_listed(Scalar::new("Float64").description(d::FLOAT64_SCALAR))
+        .register_listed(build_explain_enum())
+        .register_listed(build_ordering_enum())
+        .register_listed(build_id_operator_block())
+        .register_listed(build_string_operator_block())
+        .register_listed(build_int_operator_block())
         .register(build_float_operator_block())
-        .register(build_float32_operator_block())
-        .register(build_float64_operator_block())
-        .register(build_bool_operator_block())
-        .register(build_datetime_operator_block())
+        .register_listed(build_float32_operator_block())
+        .register_listed(build_float64_operator_block())
+        .register_listed(build_bool_operator_block())
+        .register_listed(build_datetime_operator_block())
         // List operator blocks for inline array filters
-        .register(build_not_null_int_filter_arg())
-        .register(build_not_null_float64_filter_arg())
-        .register(build_not_null_float32_filter_arg())
-        .register(build_not_null_bool_filter_arg())
-        .register(build_not_null_string_filter_arg())
-        .register(build_int_filter_arg())
-        .register(build_float64_filter_arg())
-        .register(build_float32_filter_arg())
-        .register(build_bool_filter_arg())
-        .register(build_string_filter_arg())
+        .register_listed(build_not_null_int_filter_arg())
+        .register_listed(build_not_null_float64_filter_arg())
+        .register_listed(build_not_null_float32_filter_arg())
+        .register_listed(build_not_null_bool_filter_arg())
+        .register_listed(build_not_null_string_filter_arg())
+        .register_listed(build_int_filter_arg())
+        .register_listed(build_float64_filter_arg())
+        .register_listed(build_float32_filter_arg())
+        .register_listed(build_bool_filter_arg())
+        .register_listed(build_string_filter_arg())
         // List operator blocks
-        .register(build_int_list_operator_block())
-        .register(build_not_null_int_list_operator_block())
-        .register(build_float64_list_operator_block())
-        .register(build_not_null_float64_list_operator_block())
-        .register(build_float32_list_operator_block())
-        .register(build_not_null_float32_list_operator_block())
-        .register(build_bool_list_operator_block())
-        .register(build_not_null_bool_list_operator_block())
-        .register(build_string_list_operator_block())
-        .register(build_not_null_string_list_operator_block());
+        .register_listed(build_int_list_operator_block())
+        .register_listed(build_not_null_int_list_operator_block())
+        .register_listed(build_float64_list_operator_block())
+        .register_listed(build_not_null_float64_list_operator_block())
+        .register_listed(build_float32_list_operator_block())
+        .register_listed(build_not_null_float32_list_operator_block())
+        .register_listed(build_bool_list_operator_block())
+        .register_listed(build_not_null_bool_list_operator_block())
+        .register_listed(build_string_list_operator_block())
+        .register_listed(build_not_null_string_list_operator_block());
 
     // Add top-level aggregate fields to Query
     if !collections.is_empty() {
@@ -342,14 +365,6 @@ pub fn build_introspection_schema(
         query_type = query_type.field(Field::new("_placeholder", TypeRef::named("String")));
     }
 
-    // Add a hidden field referencing ExplainType so it appears in introspection.
-    // The builder only includes registered types that are reachable from the type graph.
-    // ExplainType is used as a directive argument in Go but we need it in __schema.types.
-    query_type = query_type.field(
-        Field::new("_explainType", TypeRef::named("ExplainType"))
-            .argument(InputValue::new("type", TypeRef::named("ExplainType"))),
-    );
-
     schema_builder = schema_builder.register(query_type);
 
     // Add mutation type if we have collections
@@ -358,7 +373,9 @@ pub fn build_introspection_schema(
         schema_builder = schema_builder.register(mutation_type);
     }
 
-    schema_builder.finish()
+    schema_builder
+        .list_directives(defra_directives(), directive_types())
+        .finish()
 }
 
 /// Execute an introspection query, building the schema for it first.
@@ -423,6 +440,9 @@ fn subscription_field(name: &str, ty: TypeRef, args: Vec<InputValue>) -> Field {
 #[cfg(test)]
 #[path = "executor_tests.rs"]
 mod executor_tests;
+
+#[cfg(test)]
+mod snapshot_tests;
 
 #[cfg(test)]
 #[path = "named_relation_tests.rs"]

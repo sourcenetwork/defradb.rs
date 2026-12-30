@@ -62,6 +62,13 @@ impl TypeRef {
         }
     }
 
+    pub(crate) fn concrete_typename_mut(&mut self) -> &mut String {
+        match self {
+            Self::Named(name) => name,
+            Self::NonNull(inner) | Self::List(inner) => inner.concrete_typename_mut(),
+        }
+    }
+
     /// Format this type reference in GraphQL type syntax (e.g., `[ID!]!`).
     pub(crate) fn to_graphql_string(&self) -> String {
         match self {
@@ -112,6 +119,7 @@ pub(crate) enum DirectiveLocation {
     FragmentSpread,
     InlineFragment,
     Scalar,
+    Object,
     FieldDefinition,
     ArgumentDefinition,
     EnumValue,
@@ -130,6 +138,7 @@ impl DirectiveLocation {
             Self::FragmentSpread => "FRAGMENT_SPREAD",
             Self::InlineFragment => "INLINE_FRAGMENT",
             Self::Scalar => "SCALAR",
+            Self::Object => "OBJECT",
             Self::FieldDefinition => "FIELD_DEFINITION",
             Self::ArgumentDefinition => "ARGUMENT_DEFINITION",
             Self::EnumValue => "ENUM_VALUE",
@@ -140,7 +149,7 @@ impl DirectiveLocation {
 }
 
 /// An argument or input object field (`__InputValue`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InputValueDef {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
@@ -183,7 +192,7 @@ impl InputValueDef {
 }
 
 /// A field on an object type (`__Field`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FieldDef {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
@@ -235,7 +244,7 @@ impl FieldDef {
 }
 
 /// A value of an enum type (`__EnumValue`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EnumValueDef {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
@@ -265,7 +274,7 @@ impl EnumValueDef {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScalarDef {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
@@ -293,7 +302,7 @@ impl ScalarDef {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ObjectDef {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
@@ -338,7 +347,7 @@ impl ObjectDef {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EnumDef {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
@@ -383,7 +392,7 @@ impl EnumDef {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InputObjectDef {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
@@ -431,7 +440,7 @@ impl InputObjectDef {
 }
 
 /// A named GraphQL type definition.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TypeDef {
     Scalar(ScalarDef),
     Object(ObjectDef),
@@ -508,7 +517,7 @@ impl From<InputObjectDef> for TypeDef {
 }
 
 /// A GraphQL directive definition (`__Directive`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DirectiveDef {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
