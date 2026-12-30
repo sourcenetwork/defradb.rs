@@ -111,21 +111,95 @@ fn a_met_deadline_leaves_no_timer_behind() {
     pool.shutdown_blocking().unwrap();
 }
 
+/// How many places are held on a pool of one worker once every timer whose
+/// waiter is gone has ended.
+fn places_held(pool: &Pool) -> usize {
+    let shared = Arc::clone(&pool.handle.shared);
+    pool.submit_and_wait(Target::Worker(0), move || async move {
+        for _ in 0..100 {
+            crate::yield_now().await;
+        }
+        // This job holds one itself.
+        shared.workers[0].load() - 1
+    })
+    .unwrap()
+}
+
 #[test]
-fn met_deadlines_off_the_pool_never_fill_the_fallback_pool() {
-    // More than the fallback pool admits at once: a timer that outlived its
-    // deadline would hold the next one up until it fired.
-    let started = Instant::now();
-    for _ in 0..2 * Config::default().inbox_items + 1 {
-        assert_eq!(
-            crate::block_on(crate::timeout(DEADLINE, seven_after_a_wait())).unwrap(),
-            Ok(7)
-        );
+fn met_deadlines_off_the_pool_give_their_places_back() {
+    let pool = pool(1);
+    for _ in 0..100 {
+        let ready = crate::timeout_on(Some(&pool), DEADLINE, async { 7 });
+        assert_eq!(crate::block_on(ready).unwrap(), Ok(7));
     }
-    assert!(
-        started.elapsed() < DEADLINE / 2,
-        "a met deadline waited for room"
-    );
+    assert_eq!(places_held(&pool), 0, "a wait that never had to wait");
+    for _ in 0..100 {
+        let waits = crate::timeout_on(Some(&pool), DEADLINE, seven_after_a_wait());
+        assert_eq!(crate::block_on(waits).unwrap(), Ok(7));
+    }
+    assert_eq!(places_held(&pool), 0, "a deadline that was met");
+    pool.shutdown_blocking().unwrap();
+}
+
+/// Runs `wait` on a thread of its own, so a wait that never ends fails the
+/// test instead of hanging it.
+fn ends<T, F>(wait: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(wait()));
+    receiver
+        .recv_timeout(DEADLINE)
+        .expect("the wait never ended")
+}
+
+#[test]
+fn a_deadline_ends_a_wait_for_work_that_fills_its_pool() {
+    let pool = Pool::start(Config {
+        inbox_items: 1,
+        ..Config::unplaced(1)
+    })
+    .unwrap();
+    let on = pool.clone();
+    let answer = ends(move || {
+        crate::block_on(crate::timeout_on(
+            Some(&on),
+            Duration::from_millis(20),
+            async {
+                on.submit(Target::LeastLoaded, std::future::pending::<()>)
+                    .await?
+                    .await
+            },
+        ))
+        .unwrap()
+    });
+    assert_eq!(answer, Err(Error::TimedOut));
+    pool.handle.shared.workers[0].abandon();
+}
+
+#[test]
+fn a_limit_counts_the_future_s_first_poll() {
+    let clock = Arc::new(crate::clock::ManualClock::default());
+    let pool = Pool::start(Config {
+        clock: Some(clock.clone()),
+        ..Config::unplaced(1)
+    })
+    .unwrap();
+    let limit = Duration::from_secs(5);
+    let on = pool.clone();
+    // The clock stands still after the first poll, so a limit that started
+    // there would never pass.
+    let answer = ends(move || {
+        crate::block_on(crate::timeout_on(Some(&on), limit, async move {
+            clock.advance(crate::worker::micros(limit));
+            std::future::pending::<()>().await
+        }))
+        .unwrap()
+    });
+    assert_eq!(answer, Err(Error::TimedOut));
+    pool.shutdown_blocking().unwrap();
 }
 
 #[test]

@@ -5,7 +5,7 @@ pub(super) const CRATES: &str = "workers";
 
 pub(super) const PROPERTIES: &[Property] = &[Property {
     family: "Worker choice for unbound work",
-    name: "in_candidates / not_stuck / never_behind_more / busy_is_left / free_is_kept",
+    name: "in_candidates / not_stuck / never_behind_more / busy_is_left / stopped_is_left / free_is_kept",
     axis: Lean,
     anchor: "crates/foundation/workers/src/pool/routing.rs PoolShared::least_loaded, PoolShared::lighter_of_two; crates/foundation/workers/src/worker/shared.rs WorkerShared::free; crates/foundation/workers/src/worker/heartbeat.rs Heartbeat::in_task",
     model_ref: "WorkerRoute (lake build)",

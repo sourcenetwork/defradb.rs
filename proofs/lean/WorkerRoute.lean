@@ -13,11 +13,12 @@ structure Worker where
   load : Nat  -- The jobs handed to it and not finished.
   inTask : Bool  -- It runs a task, or has one ready, maybe one it started itself.
   stuck : Bool  -- What it runs, a task or its storage work, has run past the limit.
+  stopped : Bool  -- It has stopped for good and refuses what reaches it.
 deriving DecidableEq -- Two readings can be compared.
 -- Free means the reader sees nothing that a job handed over now would wait for.
 -- Another reader may see the same and arrive first: both jobs then run there, one
 -- after the other, as two readers that drew the same worker always did.
-def free (w : Worker) : Bool := w.load == 0 && !w.inTask && !w.stuck
+def free (w : Worker) : Bool := w.load == 0 && !w.inTask && !w.stuck && !w.stopped
 -- Two drawn workers: the less busy one, around a stuck one. When both are stuck,
 -- the first candidate that is not, and the first draw when there is none.
 def lighterOfTwo (candidates : List Worker) (a b : Worker) : Worker :=
@@ -71,7 +72,7 @@ theorem not_stuck (candidates : List Worker) (last : Option Worker) (a b w : Wor
   unfold leastLoaded  -- Is there a last worker?
   split  -- Two cases.
   · split  -- Is it free and a candidate?
-    · rename_i back; simp [free] at back; exact back.1.2  -- Free includes not being stuck.
+    · rename_i back; simp [free] at back; exact back.1.1.2  -- Free includes not being stuck.
     · exact draw  -- No: the draw.
   · exact draw  -- None: the draw.
 -- By what the reader sees, going back never joins a longer queue: the worker
@@ -89,6 +90,11 @@ theorem never_behind_more (candidates : List Worker) (last : Option Worker) (a b
 theorem busy_is_left (candidates : List Worker) (w a b : Worker) (busy : free w = false) :
     leastLoaded candidates (some w) a b = leastLoaded candidates none a b := by
   simp [leastLoaded, busy]  -- The check fails, so both draw.
+-- A last worker that stopped is one of those: a reader whose job it refused draws
+-- again, and so can reach a worker that runs.
+theorem stopped_is_left (candidates : List Worker) (w a b : Worker) (gone : w.stopped = true) :
+    leastLoaded candidates (some w) a b = leastLoaded candidates none a b :=
+  busy_is_left candidates w a b (by simp [free, gone])  -- A stopped worker is not free.
 -- A free last worker is used again, however the draw falls.
 theorem free_is_kept (candidates : List Worker) (w a b : Worker)
     (idle : free w = true) (here : w ∈ candidates) :

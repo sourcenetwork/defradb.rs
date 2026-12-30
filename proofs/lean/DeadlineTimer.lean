@@ -4,11 +4,16 @@
 -- caller looks first, and sets the timer only when it really has to wait.
 -- What must never happen: while workers run, the caller gets another answer than
 -- it would have got by asking for the timer before the first look.
--- When the limit starts: a timer counts from the moment its worker takes it, and
--- a caller that is itself a worker takes it only after its first look. Now the
--- limit counts from the end of the first look for every caller. `fired` below is
--- what a look sees of a timer that counts from there.
--- Rust: crates/foundation/workers/src/pool/deadline.rs timeout_on.
+-- When the limit starts: when the caller begins to wait, just before its first
+-- look, whoever the caller is and whenever a worker takes the timer. The caller
+-- notes the time it wants the timer to fire and hands it over with the timer. So
+-- the timer is due at the same time both ways, and `fired` below is what a look
+-- sees of it. The new way sets the timer during the first look: when that look
+-- alone outlasts the limit, the caller may see the timer only at its next look,
+-- and so looks at the work once more before it gives up.
+-- That the timer has a place on a worker when it is set is DeadlineRoom.tla's to
+-- show: the caller holds one from before its first look.
+-- Rust: crates/foundation/workers/src/pool/deadline.rs timeout_on, Place::reserve.
 namespace DeadlineTimer -- Keep these names local to this proof.
 -- One look at the wait: is the work ready, and has the timer fired?
 structure Look where

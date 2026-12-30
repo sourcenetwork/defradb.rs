@@ -16,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Worker default pool",
         name: "INV_NeverHandsOutClosing / INV_FirstRunningWins / INV_RegisteredWins / INV_OneStart / INV_OneDefault / INV_ErrorHonest / INV_StopDeadlineElsewhere / INV_MakeDefaultTellsTruth / INV_WorkerNeverWaits / INV_RegistrationKeepsNothingAlive / LIVE_EveryCallReturns / LIVE_EveryRegisterReturns: one default pool, never a closing one",
         axis: Tla,
-        anchor: "crates/foundation/workers/src/pool/default.rs default_pool, Pool::make_default, DefaultPool::register, DefaultPool::get, DefaultPool::started; crates/foundation/workers/src/pool/mod.rs Pool::stop, Pool::wait_for_stop; crates/foundation/workers/src/pool/deadline.rs delay_on",
+        anchor: "crates/foundation/workers/src/pool/default.rs default_pool, Pool::make_default, DefaultPool::register, DefaultPool::get, DefaultPool::started; crates/foundation/workers/src/pool/mod.rs Pool::stop, Pool::wait_for_stop; crates/foundation/workers/src/pool/deadline.rs Place::reserve, timeout_on",
         model_ref: "MC_DefaultPool_{Green,Red_AnswerYes,Red_BlindRegister,Red_FailKeepsTurn,Red_NoClosingCheck,Red_NoRecheck,Red_NoRetry,Red_NoTurn,Red_RacyCell,Red_RegisterClosing,Red_RegisterOverwrites,Red_ShutStarted,Red_StartedFirst,Red_StopAsksFirst,Red_StrongSlot,Red_WorkerRefusedFirst,Red_WorkerWaits}.cfg",
         tiers: &[Boundary],
         bound_by: "",

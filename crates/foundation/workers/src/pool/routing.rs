@@ -94,7 +94,7 @@ impl PoolShared {
         candidates
             .iter()
             .map(|index| &self.workers[*index])
-            .filter(|worker| !stuck(worker))
+            .filter(|worker| !stuck(worker) && !worker.has_exited())
             .find_map(|worker| worker.try_admit(bytes))
     }
 

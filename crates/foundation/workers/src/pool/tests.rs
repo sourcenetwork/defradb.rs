@@ -252,6 +252,23 @@ fn a_caller_leaves_its_last_worker_when_it_is_not_free() {
     shared.workers[last].mark_stuck(0);
     let next = routed(&shared);
     assert_ne!(next, last, "it is stuck");
+
+    let shared = bare(4, Arc::new(ManualClock::default()));
+    let last = routed(&shared);
+    shared.workers[last].exit();
+    assert!(leaves(&shared, last), "it has stopped");
+}
+
+#[test]
+fn the_search_for_room_passes_over_a_stopped_worker() {
+    let shared = bare(2, Arc::new(ManualClock::default()));
+    shared.workers[0].exit();
+    let room: Vec<_> = (0..4)
+        .map(|_| shared.admit_anywhere(Target::LeastLoaded, 1).expect("room"))
+        .collect();
+    assert!(room.iter().all(|room| room.worker().id.index == 1));
+    let none = shared.admit_anywhere(Target::LeastLoaded, 1);
+    assert!(none.is_none(), "only the stopped worker has room");
 }
 
 #[test]
@@ -1016,14 +1033,6 @@ fn unnamed_submissions_attribute_panics_to_the_caller_file() {
     let via_submit_and_wait =
         pool.submit_and_wait(Target::Worker(0), || async { panic!("submit_and_wait") });
     assert_caller("submit_and_wait", via_submit_and_wait);
-
-    let via_submit_now =
-        super::detached::submit_now(&pool, Target::Worker(0), Submit::default(), || async {
-            panic!("submit_now")
-        })
-        .unwrap()
-        .wait();
-    assert_caller("submit_now", via_submit_now);
 
     let explicit = pool
         .try_submit_with(

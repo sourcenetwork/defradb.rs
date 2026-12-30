@@ -628,7 +628,8 @@ impl Pool {
     }
 
     /// A browser has no thread to run the timer on, so it asks the default
-    /// pool for one and returns `NotOnWorker` when none can answer.
+    /// pool for one. When none can answer it returns `NotOnWorker`, unless the
+    /// pool has stopped already.
     #[cfg(target_family = "wasm")]
     async fn wait_for_stop(&self) -> Result<(), Error> {
         crate::timeout(self.handle.shutdown_deadline, self.stopped()).await
