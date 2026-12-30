@@ -6,13 +6,16 @@ use std::sync::Arc;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use db::read::blob_version::VersionOnly;
-use db::{DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB};
+use db::{
+    BlobSeekReader, DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB,
+};
 use defra_core::RequestContext;
 use query::{QueryExecutor, QueryLimits, QueryRequest};
 use serde_json::Value;
 use storage::corekv::{IterOptions, Iterator as _, Store};
 
 use super::blob_pieces_read::disown;
+use super::blob_reader::{reader, rest_of};
 use crate::common::fixture::make_test_db_with_bus;
 
 const SDL: &str = "type Recording { title: String audio: Blob }";
@@ -197,6 +200,64 @@ fn two_ranges_of_one_sealed_field_answer_their_own_bytes() {
         assert_eq!(decoded(&row["b"]["bytes"]), audio[100000..100004]);
     })
     .unwrap()
+}
+
+async fn sealed_reader(db: &Arc<DB>, id: &str) -> BlobSeekReader {
+    BlobSeekReader::new(reader(db, &rest_of(db), id).await)
+}
+
+#[test]
+fn a_reader_of_a_sealed_value_answers_steps_of_any_size() {
+    workers::block_on(async {
+        let (db, executor) = node(SDL, u64::MAX).await;
+        let plain = bytes(LARGE);
+        let id = add_recording(executor.as_ref(), "talk", &plain).await;
+        let mut reader = sealed_reader(&db, &id).await;
+
+        for step in [5000, 65_508, 65_536, 150_000, u64::MAX] {
+            reader.seek(0);
+            let mut got = Vec::new();
+            loop {
+                let read = reader.read(step).await.unwrap();
+                let wanted = step.min((LARGE - got.len()) as u64);
+                assert_eq!(read.len() as u64, wanted, "step {step} at {}", got.len());
+                if read.is_empty() {
+                    break;
+                }
+                got.extend(read);
+            }
+            assert!(got == plain, "step {step}");
+        }
+
+        reader.seek(60_000);
+        assert!(reader.read(100).await.unwrap() == plain[60_000..60_100]);
+        for at in [65_000, 60_050, 10, 199_000, 60_100] {
+            reader.seek(at as u64);
+            assert!(
+                reader.read(1000).await.unwrap() == plain[at..at + 1000],
+                "{at}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_reader_opens_a_sealed_block_once() {
+    workers::block_on(async {
+        let (db, executor) = node(SDL, u64::MAX).await;
+        let plain = bytes(LARGE);
+        let id = add_recording(executor.as_ref(), "talk", &plain).await;
+        let mut reader = sealed_reader(&db, &id).await;
+        assert!(reader.read(10).await.unwrap() == plain[..10]);
+
+        let pieces = storage::stores::piece_keys::piece_key(&[]);
+        assert!(drop_keys(&db, &pieces).await > 0);
+
+        assert!(reader.read(65_498).await.unwrap() == plain[10..65_508]);
+        assert!(reader.read(1).await.is_err());
+    })
+    .unwrap();
 }
 
 const RELATION_SDL: &str = "\

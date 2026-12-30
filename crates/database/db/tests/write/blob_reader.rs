@@ -27,12 +27,16 @@ pub(crate) async fn node_of(sdl: &str) -> (Arc<DB>, RestOperationsImpl) {
     db.add_collection(&RequestContext::ambient(), sdl)
         .await
         .unwrap();
-    let runner = QueryRunner::with_arc_registry_and_provider(
-        LensedAutoCommitFetcher::new(Arc::clone(&db)),
-        DbCollectionProvider::new_arc(Arc::clone(&db)),
-        Arc::new(DbTransactionRegistry::new(Arc::clone(&db))),
-    );
-    (db, RestOperationsImpl::new(Arc::new(runner)))
+    let rest = rest_of(&db);
+    (db, rest)
+}
+
+pub(crate) fn rest_of(db: &Arc<DB>) -> RestOperationsImpl {
+    RestOperationsImpl::new(Arc::new(QueryRunner::with_arc_registry_and_provider(
+        LensedAutoCommitFetcher::new(Arc::clone(db)),
+        DbCollectionProvider::new_arc(Arc::clone(db)),
+        Arc::new(DbTransactionRegistry::new(Arc::clone(db))),
+    )))
 }
 
 /// Stores a recording and answers its ID.
