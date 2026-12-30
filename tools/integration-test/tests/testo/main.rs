@@ -19,7 +19,6 @@ mod encryption;
 mod explain;
 mod export;
 mod index;
-mod index_unique_composite_update;
 mod issues;
 mod matchers;
 mod mutation;

@@ -38,7 +38,7 @@ Secondary index entries occupy a keyspace disjoint from document and schema-vers
 # `defra.index.unique_writer`: Unique-index errors name only the writer
 
 - **Parents:** ["defra.index"]
-- **Scenarios:** ["index::unique_writer::a_unique_index_error_names_the_writer_and_its_value", "index_unique_composite_update::a_refused_composite_update_names_the_writer_and_preserves_both_tuples"]
+- **Scenarios:** ["index::unique_writer::a_unique_index_error_names_the_writer_and_its_value", "index::unique_composite_update::a_refused_composite_update_names_the_writer_and_preserves_both_tuples"]
 
 With a unique index on `User.name` and a stored `{"name":"alice","age":1}`, adding `{"name":"alice","age":2}` fails with `can not index a doc's field(s) that violates unique index. DocID: <new document's DocID>, name: alice`. Updating another document's `name` to `alice` fails with `failed to update index: can not index a doc's field(s) that violates unique index. DocID: <updated document's DocID>, name: alice. IndexName: User_name_ASC`. The error never contains the DocID of the document already holding the value, which the writer may not be allowed to read. Go develop builds the same text (`NewErrCanNotIndexNonUniqueFields`, `NewErrUpdateIndex`).
 
