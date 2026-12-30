@@ -31,6 +31,7 @@ impl Filter {
         for (key, expected) in self.conditions() {
             if let Some(op) = FilterOp::parse(key) {
                 match op {
+                    FilterOp::And | FilterOp::Or | FilterOp::Not if expected.is_null() => continue,
                     FilterOp::And => {
                         let arr = expected
                             .as_array()
@@ -121,6 +122,7 @@ impl Filter {
             if let Some(op) = FilterOp::parse(key) {
                 // Operator condition
                 match op {
+                    FilterOp::And | FilterOp::Or | FilterOp::Not if expected.is_null() => continue,
                     FilterOp::And => {
                         let arr = expected
                             .as_array()
@@ -186,17 +188,12 @@ impl Filter {
 
                 // expected should be an object with operator conditions
                 if let Some(conditions_obj) = expected.as_object() {
-                    // Check if the nested conditions are operators or field-based
-                    // If they're operators, use matches_scalar_value on the field value
-                    // If they're field-based, recursively use matches_json_object
-                    let has_field_conditions =
-                        conditions_obj.keys().any(|k| FilterOp::parse(k).is_none());
                     let f = Filter::from_conditions_with_max_depth(
                         conditions_obj.clone(),
                         self.max_depth(),
                     );
-                    if has_field_conditions {
-                        // Nested field access - recursively match
+                    // Logical keys alone say nothing about the fields inside them.
+                    if field_value.is_object() || f.has_field_conditions() {
                         if !f.matches_json_object_at_depth(field_value, depth + 1)? {
                             return Ok(false);
                         }
