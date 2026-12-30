@@ -84,6 +84,15 @@ SQL accepts up to 50 levels of `AND` and `OR` per expression. A flat chain of 51
 
 Going over either limit fails before execution with SQLSTATE `42601` and `SQL parse error: expression exceeds maximum nesting depth of 50`. The same error applies to statement `Describe`.
 
+# `defra.pg_compat.having.implicit_group`: HAVING filters the implicit aggregate group
+
+- **Parents:** ["defra.pg_compat.having.aggregate_binding"]
+- **Scenarios:** ["pg_compat::having_filters_the_implicit_group_without_losing_columns"]
+
+A single-table aggregate without `GROUP BY` forms one group after `WHERE`, even if no input rows remain. Apply `HAVING` to the completed aggregates, not to input rows or output aliases. Only a true predicate emits the row. A rejected group still describes the same result columns, in projection order with their original names and types.
+
+On empty input `COUNT(*) = 0` keeps the row containing zero, and `COUNT(*) > 0` returns no rows. The same binding rules and SQLSTATE `42601` refusals as explicit groups apply, including unsupported modifiers and ambiguous or absent projected functions. A plain column in place of a projected aggregate is rejected as `unsupported SQL: unsupported SELECT expression: <expression>`.
+
 # `defra.pg_compat.having.compound_predicates`: HAVING respects Boolean precedence
 
 - **Parents:** ["defra"]

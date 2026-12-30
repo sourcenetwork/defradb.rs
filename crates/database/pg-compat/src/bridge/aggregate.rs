@@ -50,7 +50,7 @@ pub(super) fn translate_aggregate(
             }
         };
 
-        let mut agg = parse_aggregate_function(expr)?.ok_or_else(|| {
+        let mut agg = projection_aggregate(expr, select.having.is_some())?.ok_or_else(|| {
             PgCompatError::UnsupportedSql(format!("unsupported SELECT expression: {expr}"))
         })?;
         if agg.distinct && agg.func != AggFunc::Count {
@@ -76,10 +76,17 @@ pub(super) fn translate_aggregate(
         .map(|sel| translate_where(sel, types))
         .transpose()?;
 
+    let having_filter = select
+        .having
+        .as_ref()
+        .map(|expr| translate_having(expr, &aggregates))
+        .transpose()?;
+
     Ok(SqlStatement::Aggregate {
         table_name,
         aggregates,
         filter,
+        having_filter,
     })
 }
 
@@ -117,12 +124,7 @@ pub(super) fn translate_group_by(
             _ => continue,
         };
 
-        let aggregate = if select.having.is_some() {
-            parse_having_aggregate(expr)?
-                .map(|(func, field)| aggregate_expr(func, field.map(str::to_owned), false))
-        } else {
-            parse_aggregate_function(expr)?
-        };
+        let aggregate = projection_aggregate(expr, select.having.is_some())?;
         if let Some(mut agg) = aggregate {
             if agg.distinct || agg.constant == Some(ConstantArgument::Distinct) {
                 return Err(unsupported_distinct());
@@ -176,7 +178,15 @@ pub(super) fn aggregate_function(expr: &Expr) -> Option<(AggFunc, &Function)> {
     Some((kind, func))
 }
 
-fn parse_aggregate_function(expr: &Expr) -> Result<Option<AggregateExpr>, PgCompatError> {
+fn projection_aggregate(
+    expr: &Expr,
+    has_having: bool,
+) -> Result<Option<AggregateExpr>, PgCompatError> {
+    if has_having {
+        // Predicates bind to the same supported argument shapes as projections.
+        return Ok(parse_having_aggregate(expr)?
+            .map(|(func, field)| aggregate_expr(func, field.map(str::to_owned), false)));
+    }
     let Some((kind, func)) = aggregate_function(expr) else {
         return Ok(None);
     };

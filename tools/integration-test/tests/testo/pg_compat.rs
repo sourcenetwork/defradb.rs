@@ -28,6 +28,7 @@ enum Having {
     ExactEquality,
     AggregateBinding,
     CompoundPredicates,
+    ImplicitGroup,
 }
 
 impl Action for Having {
@@ -57,6 +58,83 @@ fn having_binds_and_refuses_aggregates_over_pg() {
 #[mantra_macros::req_test("defra.pg_compat.having.compound_predicates")]
 fn having_preserves_boolean_precedence_over_pg() {
     run_having(Having::CompoundPredicates);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.having.implicit_group")]
+fn having_filters_the_implicit_group_without_losing_columns() {
+    run_having(Having::ImplicitGroup);
+}
+
+async fn check_implicit_group(edge: edge::Edge) {
+    const QUERIES: &[&str] = &[
+        "CREATE TABLE Sale (amount INTEGER)",
+        "SELECT COUNT(*) FROM Sale HAVING COUNT(*) = 0",
+        "SELECT COUNT(*) FROM Sale HAVING COUNT(*) > 0",
+        "INSERT INTO Sale (amount) VALUES (1), (2)",
+        "SELECT COUNT(*) FROM Sale HAVING COUNT(*) > 2",
+        "SELECT COUNT(*) FROM Sale HAVING COUNT(*) > 1",
+        "SELECT COUNT(*) FROM Sale WHERE amount > 1 HAVING COUNT(*) > 1",
+        "SELECT COUNT(*) FROM Sale WHERE amount > 2 HAVING COUNT(*) = 0",
+        "SELECT COUNT(*) AS n, SUM(amount) AS total FROM Sale \
+         HAVING SUM(amount) = 3 AND (COUNT(*) > 2 OR COUNT(*) = 2)",
+        "SELECT COUNT(*) AS n, SUM(amount) AS total FROM Sale \
+         HAVING SUM(amount) > 3 OR COUNT(*) > 2",
+        "SELECT COUNT(*) FROM Sale HAVING SUM(amount) = 0",
+        "SELECT COUNT(*) AS n, COUNT(amount) AS m FROM Sale HAVING COUNT(*) = 2",
+        "SELECT COUNT(DISTINCT amount) FROM Sale HAVING COUNT(amount) = 2",
+        "SELECT amount FROM Sale HAVING COUNT(*) > 1",
+    ];
+    let responses = run_session(edge, (QUERIES, &[] as &[&str])).await;
+    for i in [0, 3] {
+        responses[i].as_ref().unwrap();
+    }
+    for (i, expected) in [
+        (1, Some("0")),
+        (2, None),
+        (4, None),
+        (5, Some("2")),
+        (6, None),
+        (7, Some("0")),
+    ] {
+        let output = responses[i].as_ref().unwrap();
+        assert_eq!(output.fields, [("count".to_owned(), 20)], "{}", QUERIES[i]);
+        match expected {
+            Some(value) => assert_eq!(output.rows, [[Some(value.to_owned())]], "{}", QUERIES[i]),
+            None => assert!(output.rows.is_empty(), "{}", QUERIES[i]),
+        }
+    }
+    let kept = responses[8].as_ref().unwrap();
+    let hidden = responses[9].as_ref().unwrap();
+    assert_eq!(
+        kept.fields,
+        [("n".to_owned(), 20), ("total".to_owned(), 20)]
+    );
+    assert_eq!(kept.rows, [[Some("2".to_owned()), Some("3".to_owned())]]);
+    assert_eq!(hidden.fields, kept.fields);
+    assert!(hidden.rows.is_empty());
+    for (index, reason) in [
+        (
+            10,
+            "HAVING aggregate must match a uniquely projected function: SUM(amount)",
+        ),
+        (
+            11,
+            "HAVING aggregate must match a uniquely projected function: COUNT(*)",
+        ),
+        (12, "HAVING aggregates do not support function modifiers"),
+        (13, "unsupported SELECT expression: amount"),
+    ] {
+        let Err(WireError::Server(body)) = &responses[index] else {
+            panic!("expected refusal: {}", QUERIES[index]);
+        };
+        assert_server_error(
+            body,
+            "42601",
+            &format!("unsupported SQL: {reason}"),
+            QUERIES[index],
+        );
+    }
 }
 
 fn run_having(action: Having) {
@@ -330,6 +408,7 @@ where
 
 async fn check_having(edge: edge::Edge, action: Having) {
     let cases: &[(&str, &str, Expected)] = match action {
+        Having::ImplicitGroup => return check_implicit_group(edge).await,
         Having::ExactEquality => &[
             (
                 "COUNT(*), AVG(discount)",
