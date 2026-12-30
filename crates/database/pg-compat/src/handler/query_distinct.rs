@@ -1,15 +1,52 @@
+use chrono::{DateTime, FixedOffset};
 use futures::Sink;
 use identity::auth::Caller;
 use pgwire::api::results::Response;
-use pgwire::api::ClientInfo;
+use pgwire::api::{ClientInfo, Type};
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::PgWireBackendMessage;
 use rapidhash::{HashSetExt, RapidHashSet};
+use serde_json::Value;
 
 use crate::bridge::SqlStatement;
 use crate::encode;
 
 use super::{pg_error, DefraQueryHandler};
+
+#[derive(PartialEq, Eq, Hash)]
+enum Cell<'a> {
+    Instant(DateTime<FixedOffset>),
+    Value(&'a Value),
+}
+
+// Compare the same columns that will be sent to the client. Only keys
+// normalize offsets: the result borrows the first original row in each group.
+fn distinct_rows<'a>(docs: &'a [Value], fields: &[(String, Type)]) -> PgWireResult<Vec<&'a Value>> {
+    let mut seen = RapidHashSet::new();
+    let mut rows = Vec::new();
+    let mut key = Vec::with_capacity(fields.len());
+    for doc in docs {
+        key.clear();
+        for (name, ty) in fields {
+            let value = doc.get(name).unwrap_or(&Value::Null);
+            let cell = if *ty == Type::TIMESTAMPTZ && !value.is_null() {
+                let instant = value
+                    .as_str()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .ok_or_else(|| pg_error("22007", "invalid timestamp in DISTINCT key".into()))?;
+                Cell::Instant(instant)
+            } else {
+                Cell::Value(value)
+            };
+            key.push(cell);
+        }
+        if !seen.contains(&key) {
+            seen.insert(std::mem::take(&mut key));
+            rows.push(doc);
+        }
+    }
+    Ok(rows)
+}
 
 impl DefraQueryHandler {
     pub(super) async fn handle_distinct<C>(
@@ -51,17 +88,6 @@ impl DefraQueryHandler {
             _ => return Ok(encode::encode_empty_response("SELECT 0")),
         };
 
-        // Deduplicate documents
-        let mut seen = RapidHashSet::new();
-        let deduped: Vec<serde_json::Value> = docs
-            .iter()
-            .filter(|doc| {
-                let key = doc.to_string();
-                seen.insert(key)
-            })
-            .cloned()
-            .collect();
-
         let collection = self
             .collections
             .get_collection(&table_name)
@@ -72,12 +98,42 @@ impl DefraQueryHandler {
             Some(col) => {
                 let fields_str = super::extract_fields_from_graphql(&graphql);
                 let requested = encode::extract_requested_fields(&fields_str);
-                encode::encode_response(&deduped, &col, &requested)
+                let fields = encode::resolve_fields(&col, &requested);
+                let rows = distinct_rows(docs, &fields)?;
+                encode::encode_rows(rows.into_iter(), &fields)
             }
             None => Err(pg_error(
                 "42P01",
                 format!("relation \"{}\" does not exist", table_name),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.distinct_instant")]
+    fn distinct_preserves_the_representative_and_rejects_invalid_timestamps() {
+        let fields = [("stamp".into(), Type::TIMESTAMPTZ)];
+        let docs = [
+            json!({"id": 1, "stamp": "2025-01-01T14:00:00+02:00"}),
+            json!({"id": 2, "stamp": "2025-01-01T12:00:00Z"}),
+            json!({"id": 3}),
+            json!({"id": 4, "stamp": null}),
+            json!({"id": 5, "stamp": "not a timestamp"}),
+        ];
+        assert_eq!(
+            distinct_rows(&docs[..4], &fields).unwrap(),
+            [&docs[0], &docs[2]]
+        );
+        let Err(PgWireError::UserError(error)) = distinct_rows(&docs, &fields) else {
+            panic!("an unreadable instant must fail the whole projection")
+        };
+        assert_eq!(error.code, "22007");
+        assert_eq!(error.message, "invalid timestamp in DISTINCT key");
     }
 }

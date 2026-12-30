@@ -25,6 +25,14 @@ A missing field or a top-level null returns SQL `NULL`, not the text `null`. Ord
 
 In a single-table `SELECT`, `UPDATE` or `DELETE`, or a `SELECT` with a join, a `WHERE` predicate using `LIKE` or `ILIKE` with an explicit `ESCAPE` clause fails with SQLSTATE `42601` and `unsupported SQL: ESCAPE on LIKE or ILIKE`. This includes `NOT LIKE` and `NOT ILIKE`. A rejected mutation leaves the rows unchanged.
 
+# `defra.pg_compat.distinct_instant`: Timestamp DISTINCT compares instants
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::distinct_instant::distinct_uses_instants_only_for_timestamp_columns", "handler::query_distinct::tests::distinct_preserves_the_representative_and_rejects_invalid_timestamps"]
+- **Scope:** "`crates/database/pg-compat/src/handler/query_distinct.rs` exercises malformed stored timestamps and explicit versus absent cells that a SQL insert cannot distinguish."
+
+For a simple `SELECT DISTINCT`, compare timestamp columns by instant and text columns by exact spelling. Keep one original result row per projected tuple, including one representative for repeated nulls. Two offset spellings of the same instant compare equal only in the timestamp column. A non-null timestamp that cannot be read reports `22007` and `invalid timestamp in DISTINCT key` rather than returning partial rows.
+
 # `defra.pg_compat.signed_literals`: Unary signs on SQL literals
 
 - **Parents:** ["defra"]
