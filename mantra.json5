@@ -34,8 +34,6 @@
             { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
             { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
-            // A direct ID selector refreshes one of two stored view caches.
-            { path: "crates/database/db/tests/view/", source: "content", pattern: "*/ops.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
             // Unit tests that prove a requirement nothing in the integration
