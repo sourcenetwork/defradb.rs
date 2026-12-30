@@ -500,6 +500,13 @@ The increment changes the counter alone. A field the lens wrote, such as a defau
 
 A receiving node that still stores the document at the source version, as it does while the collection has no index, has nothing to translate: it adds the increment to the stored value, and each read migrates the whole document, the counter and the fields the lens writes alike.
 
+# `defra.net.sync.published_fields`: A new version links each stored field once
+
+- **Parents:** ["go.net.sync"]
+- **Scenarios:** ["db::merge::relation_definition_sync::a_published_definition_links_each_stored_scalar_once", "db::merge::relation_definition_sync::a_published_relation_links_only_its_stored_side"]
+
+The version ID identifies the stored definition block. Its unnamed links identify the field blocks for `_docID` and every stored field, each exactly once. A book with a title and a year publishes their distinct string and integer kinds. With an author relation, the book publishes `author` targeting the author collection and `_authorID` holding its ID. The author's reverse `books` field is local: a peer receiving only the blocks does not get that field.
+
 # `defra.net.sync.collection_version_field_kind`: A synced patch keeps an unnumbered self-reference's shape
 
 - **Parents:** ["go.net.sync"]
