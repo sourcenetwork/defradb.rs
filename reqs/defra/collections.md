@@ -753,7 +753,7 @@ Go resolves the renamed collection by its new name instead.
 # `go.collection.delete.with_documents`: Collections with documents cannot be deleted
 
 - **Parents:** ["go.collection.delete"]
-- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::materialized_rows_block_deletion", "db::txn::catalog::tests::an_inactive_write_attempt_conflicts_with_deletion_of_its_definition"]
+- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::materialized_rows_block_deletion", "collection::delete::truncating_live_rows_allows_deletion_and_recreation", "db::txn::catalog::tests::an_inactive_write_attempt_conflicts_with_deletion_of_its_definition"]
 - **Scope:** "Testo checks the refusal for stored rows. Only the database test an_inactive_write_attempt_conflicts_with_deletion_of_its_definition can pause a write to an inactive version after it has read the definition and commit the deletion first. Clients cannot order these internal transaction steps."
 
 Deleting a collection that has documents, soft-deleted ones included, fails with `invalid patch: cannot delete a collection that has documents, first delete the documents and then delete the version`. The same applies to cached rows of a materialized view and to removing the last version even when inactive. A concurrent write and a deletion cannot both commit and leave rows without a definition.
@@ -761,7 +761,7 @@ Deleting a collection that has documents, soft-deleted ones included, fails with
 # `go.collection.delete.recreate`: Re-adding a deleted collection
 
 - **Parents:** ["go.collection.delete"]
-- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::recreating_a_patched_collection_starts_fresh"]
+- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::recreating_a_patched_collection_starts_fresh", "collection::delete::truncating_live_rows_allows_deletion_and_recreation"]
 
 Adding a collection with the name (or names, or the same shape) of a deleted one creates a fresh collection: none of the old fields (`Cannot query field "name" on type "Users".`), versions or documents carry over.
 

@@ -15,14 +15,23 @@ fn users() -> Actions {
     .into()
 }
 
-fn alice() -> Actions {
+fn add_user(name: &str) -> Actions {
     AddDoc {
         collection: "Users".into(),
-        doc_map: Some(json!({"name": "Alice"})),
+        doc_map: Some(json!({"name": name})),
         common: Common {
-            capture: captures([("alice", "/docID")]),
+            capture: captures([(name, "/docID")]),
             ..Default::default()
         },
+        ..Default::default()
+    }
+    .into()
+}
+
+fn expect_no_users() -> Actions {
+    Request {
+        request: "query { Users(showDeleted: true) { name } }".into(),
+        expected_data: json!({"Users": []}),
         ..Default::default()
     }
     .into()
@@ -53,7 +62,7 @@ fn refused(name: &str) -> Actions {
 fn live_and_soft_deleted_rows_block_deletion() {
     TestCase::from_actions(vec![
         users(),
-        alice(),
+        add_user("Alice"),
         refused("Users"),
         Request {
             request: "query { Users { name } }".into(),
@@ -63,7 +72,7 @@ fn live_and_soft_deleted_rows_block_deletion() {
         .into(),
         DeleteDoc {
             collection: "Users".into(),
-            doc_id: Text::reference("alice"),
+            doc_id: Text::reference("Alice"),
             ..Default::default()
         }
         .into(),
@@ -80,13 +89,58 @@ fn live_and_soft_deleted_rows_block_deletion() {
         }
         .into(),
         users(),
-        Request {
-            request: "query { Users(showDeleted: true) { name } }".into(),
-            expected_data: json!({"Users": []}),
-            ..Default::default()
-        }
-        .into(),
+        expect_no_users(),
     ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("go.collection.delete.with_documents", "go.collection.delete.recreate")]
+fn truncating_live_rows_allows_deletion_and_recreation() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        ..TestCase::from_actions(vec![
+            users(),
+            add_user("Alice"),
+            add_user("Bob"),
+            refused("Users"),
+            Request {
+                request: "query { Users(order: {name: ASC}) { _docID name } }".into(),
+                expected_data: json!({"Users": [
+                    {"_docID": m::r("Alice"), "name": "Alice"},
+                    {"_docID": m::r("Bob"), "name": "Bob"}
+                ]}),
+                ..Default::default()
+            }
+            .into(),
+            Truncate {
+                collection: "Users".into(),
+                ..Default::default()
+            }
+            .into(),
+            expect_no_users(),
+            DeleteCollection {
+                names: vec!["Users".into()],
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                collection_name: Some("Users".into()),
+                expected_data: json!({"collections": []}),
+                ..Default::default()
+            }
+            .into(),
+            users(),
+            expect_no_users(),
+            add_user("Carol"),
+            Request {
+                request: "query { Users { _docID name } }".into(),
+                expected_data: json!({"Users": [{"_docID": m::r("Carol"), "name": "Carol"}]}),
+                ..Default::default()
+            }
+            .into(),
+        ])
+    }
     .execute();
 }
 
@@ -95,7 +149,7 @@ fn live_and_soft_deleted_rows_block_deletion() {
 fn materialized_rows_block_deletion() {
     TestCase::from_actions(vec![
         users(),
-        alice(),
+        add_user("Alice"),
         AddView {
             query: "Users { name }".into(),
             sdl: "type Names @materialized(if: true) { name: String }".into(),
