@@ -292,17 +292,52 @@ async fn the_cache_stays_within_its_byte_budget() {
 }
 
 #[nuclei::test(start_paused = true)]
+#[mantra_macros::req_test("defra.node.input_stats.latency")]
+async fn a_single_fetch_records_attempt_and_caller_latency_in_microseconds() {
+    let service = service(Fake::with_latency(LATENCY), Config::default());
+    assert_eq!(service.get(4).await, Ok(8));
+
+    let stats = service.stats();
+    assert_eq!(Stats::get(&stats.round_trips), 1);
+    assert_eq!(stats.round_trip_micros.count(), 1);
+    assert_eq!(stats.round_trip_micros.sum(), 100_000);
+    assert_eq!(stats.wait_micros.count(), 1);
+    assert_eq!(stats.wait_micros.sum(), 100_000);
+    assert_eq!(stats.trips_per_call.count(), 1);
+    assert_eq!(stats.trips_per_call.sum(), 1);
+}
+
+fn assert_retry_stats(stats: &Stats, elapsed: Duration, failures: u64) {
+    assert_eq!(Stats::get(&stats.requests), 1);
+    assert_eq!(Stats::get(&stats.fetched), 1);
+    assert_eq!(stats.batch_sizes.count(), 1);
+    assert_eq!(stats.batch_sizes.sum(), 1);
+    assert_eq!(Stats::get(&stats.round_trips), 3);
+    assert_eq!(Stats::get(&stats.retries), 2);
+    assert_eq!(Stats::get(&stats.failures), failures);
+    assert_eq!(stats.round_trip_micros.count(), 3);
+    assert_eq!(stats.round_trip_micros.sum(), 300_000);
+    assert_eq!(stats.wait_micros.count(), 1);
+    assert_eq!(u128::from(stats.wait_micros.sum()), elapsed.as_micros());
+    assert_eq!(stats.trips_per_call.count(), 1);
+    assert_eq!(stats.trips_per_call.sum(), 1);
+}
+
+#[nuclei::test(start_paused = true)]
+#[mantra_macros::req_test("defra.node.input_stats.retries")]
 async fn retryable_failures_are_retried_within_the_attempts() {
     let fake = Fake::with_latency(LATENCY);
     fake.fail_next.store(2, Ordering::SeqCst);
     let service = service(fake, Config::default());
+    let started = Instant::now();
     assert_eq!(service.get(4).await, Ok(8));
     assert_eq!(service.source().round_trips(), 3);
-    assert_eq!(Stats::get(&service.stats().retries), 2);
+    assert_retry_stats(service.stats(), started.elapsed(), 0);
 
     let fake = Fake::with_latency(LATENCY);
     fake.fail_next.store(5, Ordering::SeqCst);
     let service = self::service(fake, Config::default());
+    let started = Instant::now();
     assert_eq!(
         service.get(4).await,
         Err(Error::Source("transient".to_string()))
@@ -312,6 +347,7 @@ async fn retryable_failures_are_retried_within_the_attempts() {
         3,
         "attempts bound the retries"
     );
+    assert_retry_stats(service.stats(), started.elapsed(), 1);
 }
 
 #[nuclei::test(start_paused = true)]
@@ -472,6 +508,7 @@ fn inline(fake: Fake, config: Config) -> Service<Fake> {
 /// No runtime exists here: an inline service spawns nothing and reads no
 /// timer, so it runs on any executor, a worker's included.
 #[test]
+#[mantra_macros::req_test("defra.node.input_stats.grouping")]
 fn an_inline_service_runs_in_the_callers_task_with_no_runtime() {
     let service = inline(
         Fake::with_latency(Duration::ZERO),
@@ -484,8 +521,32 @@ fn an_inline_service_runs_in_the_callers_task_with_no_runtime() {
         2,
         "one round trip per group, a repeated key asked once"
     );
+    let stats = service.stats();
+    assert_eq!(Stats::get(&stats.requests), 5);
+    assert_eq!(Stats::get(&stats.joined), 1);
+    assert_eq!(Stats::get(&stats.cache_hits), 0);
+    assert_eq!(Stats::get(&stats.fetched), 4);
+    assert_eq!(Stats::get(&stats.cached), 4);
+    assert_eq!(Stats::get(&stats.round_trips), 2);
+    assert_eq!(stats.batch_sizes.count(), 2);
+    assert_eq!(stats.batch_sizes.sum(), 4);
+    assert_eq!(stats.round_trip_micros.count(), 2);
+    assert_eq!(stats.wait_micros.count(), 1);
+    assert_eq!(stats.trips_per_call.count(), 1);
+    assert_eq!(stats.trips_per_call.sum(), 2);
+
     assert_eq!(futures_lite::future::block_on(service.get(3)), Ok(6));
     assert_eq!(service.source().round_trips(), 2, "the cache answers");
+    assert_eq!(Stats::get(&stats.requests), 6);
+    assert_eq!(Stats::get(&stats.cache_hits), 1);
+    assert_eq!(Stats::get(&stats.fetched), 4);
+    assert_eq!(Stats::get(&stats.cached), 4);
+    assert_eq!(Stats::get(&stats.round_trips), 2);
+    assert_eq!(stats.batch_sizes.count(), 2);
+    assert_eq!(stats.round_trip_micros.count(), 2);
+    assert_eq!(stats.wait_micros.count(), 2);
+    assert_eq!(stats.trips_per_call.count(), 2);
+    assert_eq!(stats.trips_per_call.sum(), 2);
 }
 
 #[test]

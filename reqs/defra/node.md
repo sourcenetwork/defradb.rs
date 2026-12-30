@@ -5,6 +5,36 @@
 
 A Rust node configured without any node identity returns JSON `null` from `GET /api/v0/node/identity` and `client node-identity`, and the in-process client observes the same absence. It does not return an object whose identity fields are null or invent an identity. A node that has an identity still returns its DID and public key as `go.node.identity` describes. This covers Rust's optional identity; Go's ordinary node configuration always creates an identity.
 
+# `defra.node.input_stats`: Remote input service statistics
+
+- **Parents:** ["defra"]
+
+An input service reports cumulative statistics for the keys requested, the batches sent to its source and the time callers waited.
+
+# `defra.node.input_stats.grouping`: A repeated key and a cache hit count as requests without extra fetches
+
+- **Parents:** ["defra.node.input_stats"]
+- **Scenarios:** ["tests::an_inline_service_runs_in_the_callers_task_with_no_runtime"]
+- **Scope:** "Native test in crates/building-blocks/inputs/src/tests.rs: Testo cannot inspect an inline input service's counters and histograms."
+
+Five positions containing four distinct uncached keys in two groups count as five requests, one join, four keys fetched and four answers cached. The caller records two trips, with four keys across the two batches. A subsequent call for a cached key adds one request and one cache hit, records zero trips for that caller and adds no batch, fetch, cache insertion or remote attempt.
+
+# `defra.node.input_stats.latency`: Attempt and caller latencies are measured in microseconds
+
+- **Parents:** ["defra.node.input_stats"]
+- **Scenarios:** ["tests::a_single_fetch_records_attempt_and_caller_latency_in_microseconds"]
+- **Scope:** "Native test in crates/building-blocks/inputs/src/tests.rs: Testo cannot control the input service clock or read its latency histograms."
+
+A call that waits only for a single successful 100 ms fetch records one remote attempt and one caller wait, each of 100,000 microseconds.
+
+# `defra.node.input_stats.retries`: Retries add attempts, not callers or failed batches
+
+- **Parents:** ["defra.node.input_stats"]
+- **Scenarios:** ["tests::retryable_failures_are_retried_within_the_attempts"]
+- **Scope:** "Native test in crates/building-blocks/inputs/src/tests.rs: Testo cannot inject timed source failures and read the input service's attempt and caller statistics."
+
+A single-key fetch with two retries counts one key fetched in one batch, three round trips and two retries. Three 100 ms attempts contribute 300,000 microseconds of remote time. The one caller wait includes backoff. Success on the third attempt counts no failure; exhausting the three attempts counts one failed batch.
+
 # `defra.node.p2p_application_topics`: An embedder publishes and subscribes to application P2P topics
 
 - **Parents:** ["defra"]
