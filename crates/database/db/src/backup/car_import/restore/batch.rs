@@ -226,6 +226,7 @@ impl Restore {
         if let Err(failure) = self.merge_deferred().await {
             keep(&mut failed, failure);
         }
+        self.merges.settled().await;
         // The marks of what these documents created, now that their heads
         // merged and before a relationship on any of them is stored. A batch
         // with a refused head writes them too: the heads that merged are the
@@ -332,7 +333,10 @@ impl Restore {
                     continue;
                 }
                 match applied(&merge_of.block.cid, &merge_of.block.collection_id, result) {
-                    Ok(()) => merged.push(merge_of.block.cid),
+                    Ok(()) => {
+                        self.merges.merged(&merge_of.block.doc_id).await;
+                        merged.push(merge_of.block.cid);
+                    }
                     Err(error) => keep(
                         &mut failed,
                         Failure {
@@ -386,7 +390,7 @@ impl Restore {
         }
         let metadata = BlockMetadata::restore(&owner.doc_id, &owner.collection_id, &self.creator);
         let outcome = self
-            .handler_for(owner.created)
+            .handler
             .handle_block(&block.cid, &block.block_data, metadata)
             .await;
         if is_deferred(&outcome) {
@@ -398,6 +402,7 @@ impl Restore {
             error,
         };
         applied(&block.cid, &block.collection_id, outcome).map_err(fail)?;
+        self.merges.merged(&owner.doc_id).await;
         self.settle(vec![block.cid], !owner.doc_id.is_empty())
             .await
             .map_err(fail)?;
@@ -487,15 +492,13 @@ impl Restore {
             return Ok(());
         }
         let metadata = BlockMetadata::restore(&head.doc_id, &head.collection_id, &head.creator);
-        let outcome = self
-            .handler_for(head.created)
-            .handle_block(&head.cid, &bytes, metadata)
-            .await;
+        let outcome = self.handler.handle_block(&head.cid, &bytes, metadata).await;
         if is_deferred(&outcome) {
             self.deferred.push(head);
             return Ok(());
         }
         applied(&head.cid, &head.collection_id, outcome).map_err(fail)?;
+        self.merges.merged(&head.doc_id).await;
         self.settle(vec![head.cid], !head.doc_id.is_empty())
             .await
             .map_err(fail)?;
@@ -528,17 +531,43 @@ impl Restore {
                 // caller: this import cannot then claim the document or mark
                 // its DocID, and merges it as a document the node already
                 // holds.
-                if span.created {
-                    let header = self
-                        .header
-                        .ok_or(BackupError::Archive(car::Error::NotABackup))
-                        .map_err(|error| fail(error.into()))?;
-                    if !record::has_genesis_mark(&self.database, &header, genesis, &self.caller)
+                let header = self
+                    .header
+                    .ok_or(BackupError::Archive(car::Error::NotABackup))
+                    .map_err(|error| fail(error.into()))?;
+                if span.created
+                    && !record::has_genesis_mark(&self.database, &header, genesis, &self.caller)
                         .await
                         .map_err(fail)?
-                    {
-                        span.created = false;
+                {
+                    span.created = false;
+                }
+                // A document this import does not create may be one another
+                // caller's import of the file or its chain did, cut off before
+                // it marked the DocID: a relationship on it is forged, not one
+                // on a document the node held
+                // (`defra.backup.car.import.access_control`).
+                if !span.created {
+                    for marked_by in std::iter::once(&header).chain(&self.chain_headers) {
+                        let mark = record::genesis_mark(marked_by, genesis);
+                        if record::held_by_other(&self.database, &mark, &self.caller)
+                            .await
+                            .map_err(fail)?
+                        {
+                            self.foreign.insert(doc_id.clone());
+                            break;
+                        }
                     }
+                }
+                // One the node held: whether it still holds it is decided
+                // again in each merge of it, so a purge that commits before
+                // then has the merge create it. One the import creates with
+                // several heads: a purge between two of them stops the
+                // import (`defra.backup.car.import.populated`).
+                if !self.foreign.contains(&doc_id) && (!span.created || span.heads.len() > 1) {
+                    self.merges
+                        .held(doc_id.clone(), *genesis, span.created)
+                        .await;
                 }
                 doc_id
             }
@@ -570,6 +599,7 @@ impl Restore {
                     self.creating.insert(doc_id.clone());
                     staged = true;
                 }
+                self.merges.late(&doc_id).await;
                 self.awaited.insert(
                     head,
                     Owner {
@@ -619,6 +649,16 @@ impl Restore {
                     verified_creator: None,
                 },
                 created: span.created,
+                // Only a created document's single head shares: its merge
+                // writes a document no other writer holds yet, so a shared
+                // transaction of many such heads seldom conflicts. A held
+                // document's merge rewrites state the node's own writes and
+                // peers' merges touch while the import runs, and one conflict
+                // undoes the whole shared transaction and merges every head
+                // of it again alone. Both run the same handler with the same
+                // checks, so this is speed, not what merges: a restore into a
+                // node that holds none of the backup is the bulk case
+                // sharing serves (`proofs/tla/BackupRestoreBatch.tla`).
                 shared: span.created && span.genesis.is_some() && first_of_span,
                 place,
             });

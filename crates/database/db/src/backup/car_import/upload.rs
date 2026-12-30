@@ -19,6 +19,7 @@ use bytes::Bytes;
 use futures::future::{select, Either};
 use regolith::sync::{bounded, BoundedReceiver, BoundedSender, Event};
 
+use super::ImportReport;
 use crate::backup::BackupError;
 
 /// How many chunks wait for the import task at most: the frames in flight an
@@ -43,8 +44,8 @@ pub(super) enum Upload {
 enum Reply {
     /// The import is allowed: the file may follow.
     Ready,
-    /// The file is restored and its import recorded.
-    Done,
+    /// The file is restored and its import recorded, with what it skipped.
+    Done(ImportReport),
 }
 
 /// A backup import's file, sent a chunk at a time while the import restores
@@ -140,7 +141,7 @@ impl BackupUpload {
                         .into())
                     }
                     Some(Upload::Bytes(bytes)) => file.extend_from_slice(&bytes),
-                    Some(Upload::End) => break keep(file),
+                    Some(Upload::End) => break keep(file).map(|()| ImportReport::default()),
                     Some(Upload::Stop) | Some(Upload::Abort) | None => {
                         break Err(BackupError::ImportStopped.into())
                     }
@@ -157,7 +158,7 @@ impl BackupUpload {
         match self.replies.recv_async().await {
             Some(Ok(Reply::Ready)) => Ok(()),
             Some(Err(error)) => Err(error),
-            Some(Ok(Reply::Done)) | None => Err(BackupError::ImportStopped.into()),
+            Some(Ok(Reply::Done(_))) | None => Err(BackupError::ImportStopped.into()),
         }
     }
 
@@ -180,21 +181,22 @@ impl BackupUpload {
         self.ended.wait().await;
     }
 
-    /// Ends the file and waits for the import to finish restoring it.
-    pub async fn finish(mut self) -> crate::Result<()> {
+    /// Ends the file and waits for the import to finish restoring it: the
+    /// recorded import's report.
+    pub async fn finish(mut self) -> crate::Result<ImportReport> {
         // The import may answer before the end's send returns, or before it
         // is sent: what it answered is the file's outcome, and an end that
         // then finds the task gone must not hide it.
         if let Some(answered) = self.replies.try_recv() {
             return match answered {
-                Ok(Reply::Done) => Ok(()),
+                Ok(Reply::Done(report)) => Ok(report),
                 Ok(Reply::Ready) => Err(BackupError::ImportStopped.into()),
                 Err(error) => Err(error),
             };
         }
         let sent = self.send(Upload::End).await;
         match self.replies.recv_async().await {
-            Some(Ok(Reply::Done)) => Ok(()),
+            Some(Ok(Reply::Done(report))) => Ok(report),
             Some(Err(error)) => Err(error),
             Some(Ok(Reply::Ready)) | None => Err(sent
                 .err()
@@ -253,8 +255,8 @@ impl Input {
 
     /// Tells the caller how the import ended; a push waiting for room
     /// returns.
-    pub(super) fn end(&self, outcome: crate::Result<()>) {
-        let _ = self.replies.try_send(outcome.map(|()| Reply::Done));
+    pub(super) fn end(&self, outcome: crate::Result<ImportReport>) {
+        let _ = self.replies.try_send(outcome.map(Reply::Done));
         self.ended.set();
     }
 }
@@ -291,7 +293,7 @@ mod channel_tests {
             let (mut upload, input) = channel();
             input.ready();
             assert!(upload.ready().await.is_ok());
-            input.end(Ok(()));
+            input.end(Ok(ImportReport::default()));
             assert!(upload.finish().await.is_ok());
         })
         .unwrap();

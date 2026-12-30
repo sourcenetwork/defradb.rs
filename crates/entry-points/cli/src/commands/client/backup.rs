@@ -166,10 +166,14 @@ impl BackupImportArgs {
         // plaintext beside one that is not.
         let chain = self.files.len() > 1;
         for file in &self.files {
-            client
+            let report = client
                 .backup_import(file, identities.clone(), chain)
                 .await?;
             println!("Backup imported from: {}", file.display());
+            // The relationships it skipped on what no import of the file or
+            // its chain created (`defra.backup.car.import.access_control`);
+            // nothing when none.
+            print!("{report}");
         }
         Ok(())
     }

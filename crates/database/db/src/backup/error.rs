@@ -109,6 +109,10 @@ pub enum BackupError {
     /// A document or collection head the backup names is not in it.
     #[error("backup head {0} is not in the backup")]
     MissingHead(Cid),
+    /// A document was purged between the merges of two of its heads: the
+    /// second alone would restore it without what the first held.
+    #[error("document {0} was purged while the import was merging it: import the backup again to restore it")]
+    PurgedWhileImported(String),
     /// Two document records name the same head the backup has not held yet:
     /// the head's owner would be ambiguous.
     #[error("backup names head {0} in more than one document record")]
@@ -141,10 +145,14 @@ pub enum BackupError {
     /// error's size.
     #[error("backup was imported before with trailer CID {}, and this file's trailer CID is {}", .0.0, .0.1)]
     TrailerMismatch(Box<(Cid, Cid)>),
-    /// A relationship on a document this import did not create.
+    /// A relationship on a document an import of the file or its chain
+    /// created for another caller: forged, as far as this caller goes.
     #[error("backup relationship names document {0}, which this import did not create")]
     ForeignRelationship(String),
-    /// A relationship on a collection this import did not create.
+    /// A relationship on a collection an import of the file or its chain
+    /// created for another caller, or on one the backup does not cover as
+    /// `@branchable` or the node does not serve `@branchable` under the
+    /// relationship's policy and resource.
     #[error("backup relationship names collection {0}, which this import did not create")]
     ForeignCollectionRelationship(String),
     /// A policy for a collection version the node serves without one.

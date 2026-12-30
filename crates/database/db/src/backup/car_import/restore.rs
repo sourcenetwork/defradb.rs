@@ -47,8 +47,6 @@
 
 use std::sync::Arc;
 
-use identity::Identity as _;
-
 use blockstore::{Blockstore, DefraBlockstore};
 use car::record::{LensState, PolicyState, RelationshipState, StateRecord, VersionState};
 use car::{ArchiveReader, BackupKind, Event, HeaderRecord, ReaderOptions, Record};
@@ -61,9 +59,11 @@ use storage::corekv::Key as _;
 use storage::keys::blockstore::{BlockstoreKey, ToMergeIndexKey};
 use storage::stores::blockstore::{import_marker_value, marker_imported, marker_time, now_unix};
 
+use super::held::ImportMerges;
+use super::report::ImportReport;
+use super::state::Restored;
 use super::{record, state};
 use crate::backup::{BackupError, ChainError};
-use crate::merge::acp_merge_handler::AcpCompositeMergeHook;
 use crate::merge::{DbMergeHandler, MergeError};
 use crate::DB;
 
@@ -110,9 +110,15 @@ struct Span {
     genesis: Option<Cid>,
     heads: Vec<Cid>,
     /// The document is one this backup created on the node, in this run or
-    /// an earlier one: it is merged as the backup says. A document the node
-    /// held before is merged as a peer's change would be
-    /// (`defra.backup.car.import.populated`).
+    /// an earlier one: it writes its created marks, and its single head may
+    /// share a merge transaction with its neighbours' ([`batch`]). Whether
+    /// its relationships are restored is the store's to decide, by those
+    /// marks (`state::store_relationships`). One the node held before merges
+    /// through the same handler, judged by no document access control
+    /// (`defra.backup.car.import.admin`), and each merge of it decides again,
+    /// in its own transaction, whether the node still holds it
+    /// (`held::ImportMerges`): a purge since its record arrived makes that
+    /// merge mark it created (`defra.backup.car.import.populated`).
     created: bool,
     /// Where the span is in the file, before every later span.
     place: u64,
@@ -160,12 +166,15 @@ pub(super) struct Restore {
     blockstore: Arc<DefraBlockstore>,
     /// Stores blocks as merged: the lens blocks.
     plain: DefraBlockstore,
-    /// A handler of the restore's own, with no peer, key service or
-    /// re-drive, for what this backup creates.
+    /// A handler of the restore's own, with no peer, key service, re-drive
+    /// or document access control check, for every document and collection:
+    /// node access control alone decides an import
+    /// (`defra.backup.car.import.admin`).
     handler: DbMergeHandler,
-    /// The same with a peer's access checks, for documents the node held
-    /// before the import.
-    judged: DbMergeHandler,
+    /// What each of the handler's merges checks and decides in its own
+    /// transaction: the caller's `backup-import`, and whether a document the
+    /// node held when its record arrived still is one.
+    merges: Arc<ImportMerges>,
     /// The caller, whose `backup-import` permission each write transaction
     /// checks again.
     caller: RequestContext,
@@ -194,9 +203,21 @@ pub(super) struct Restore {
     /// The headers of the chain's files before this one: the documents they
     /// created are this chain's too (`defra.backup.car.import.access_control`).
     chain_headers: Vec<Cid>,
-    /// This file's relationships, every one it holds: what its import records,
-    /// and what its child revokes the rest of.
+    /// This file's relationships the import stored, on what its imports
+    /// created: what its import records.
     held_relationships: Vec<RelationshipState>,
+    /// This file's relationships the import accepted or skipped: not
+    /// recorded, the node's own, but held by the file, so its child revokes
+    /// none of them.
+    unrecorded_relationships: Vec<RelationshipState>,
+    /// What the import tells its caller once it is recorded.
+    report: ImportReport,
+    /// The DocIDs of this file's documents whose genesis another caller's
+    /// import of the file or its chain marked created: a relationship on one
+    /// is forged as far as this caller goes, though that import was cut off
+    /// before it marked the DocID (`defra.backup.car.import.access_control`).
+    /// Only such documents, so as many as the file names at most.
+    foreign: RapidHashSet<String>,
     /// The relationships this file's import removes, moved with the completion
     /// that records it (`defra.backup.car.format.state`).
     revocations: Vec<(String, zanzibar::types::Relationship)>,
@@ -268,24 +289,17 @@ impl Restore {
         // transaction that the caller may still import
         // (`defra.backup.car.import`): a `backup-import` revoked mid-import
         // commits no document after it.
-        let caller = Arc::new(caller.clone());
-        let judged = DbMergeHandler::new_with_max_merge_depth(
-            Arc::clone(database),
-            Arc::clone(&blockstore),
-            database.options().max_merge_depth(),
-        )
-        .with_import_caller(Arc::clone(&caller));
-        judged.set_composite_merge_hook(peer_checks(database));
+        let merges = Arc::new(ImportMerges::new(caller.clone()));
         Ok(Self {
             handler: DbMergeHandler::new_with_max_merge_depth(
                 Arc::clone(database),
                 Arc::clone(&blockstore),
                 database.options().max_merge_depth(),
             )
-            .with_import_caller(Arc::clone(&caller)),
-            judged,
-            caller: (*caller).clone(),
-            context: state::node_context(database, &caller),
+            .with_import(Arc::clone(&merges) as Arc<dyn crate::merge::ImportWrite>),
+            merges,
+            caller: caller.clone(),
+            context: state::node_context(database, caller),
             local_acp: state::local_acp(database),
             database: Arc::clone(database),
             blockstore,
@@ -327,6 +341,9 @@ impl Restore {
             chain_relationships: Vec::new(),
             chain_headers: Vec::new(),
             held_relationships: Vec::new(),
+            unrecorded_relationships: Vec::new(),
+            report: ImportReport::default(),
+            foreign: RapidHashSet::new(),
             revocations: Vec::new(),
         })
     }
@@ -352,8 +369,9 @@ impl Restore {
         Ok(())
     }
 
-    /// Restores the end of the file and records the import.
-    pub(super) async fn end(mut self) -> crate::Result<()> {
+    /// Restores the end of the file and records the import: its report. A
+    /// backup the node had recorded applies nothing, so it skips nothing.
+    pub(super) async fn end(mut self) -> crate::Result<ImportReport> {
         self.reader.end();
         if let Err(error) = self.drain().await {
             return Err(self.stopped(error).await);
@@ -363,7 +381,7 @@ impl Restore {
             return Err(self.stopped(truncated).await);
         };
         if self.recorded.is_some() {
-            return Ok(());
+            return Ok(ImportReport::default());
         }
         let revocations = std::mem::take(&mut self.revocations);
         record::record(
@@ -371,17 +389,19 @@ impl Restore {
             &self.database,
             header,
             trailer,
+            &self.chain_headers,
             &self.held_relationships,
             &revocations,
         )
-        .await
+        .await?;
+        Ok(self.report)
     }
 
     /// Stops an upload its sender aborted: settles the documents whose
-    /// records ended, records nothing, and ends the import.
-    pub(super) async fn abort(mut self) -> crate::Result<()> {
+    /// records ended, records nothing, and ends the import with its error.
+    pub(super) async fn abort(mut self) -> crate::Error {
         self.settle_pending().await;
-        Err(BackupError::ImportStopped.into())
+        BackupError::ImportStopped.into()
     }
 
     /// Settle the documents whose records ended before the import stopped, as
@@ -449,6 +469,7 @@ impl Restore {
             return Err(BackupError::Archive(car::Error::NotABackup).into());
         };
         self.header = Some(root);
+        self.merges.header(root).await;
         self.stage = Stage::Prelude;
         if let Some(recorded) = record::imported(&self.database, &root).await? {
             self.recorded = Some(recorded);
@@ -600,17 +621,21 @@ impl Restore {
     }
 
     /// Whether the document whose genesis is `genesis` is one this backup
-    /// creates: the node has not merged it and no other caller holds its
+    /// creates: the node does not hold it and no other caller holds its
     /// genesis mark, or an earlier run of this import created it for this
     /// caller. Its genesis is marked created in the next store write, before
     /// any of its blocks is stored, so a run cut short after storing them
     /// still knows the document as this backup's.
+    ///
+    /// The node holds a document whose genesis it merged and a document of
+    /// the node still owns: one purged from a `@branchable` collection keeps
+    /// its blocks merged in the collection's history with no owner, and a
+    /// backup holding it creates it again, its owner and relationships with
+    /// it (`defra.backup.car.import.populated`). The decision is the record's:
+    /// a document held here is decided again in each transaction merging it
+    /// (`held::ImportMerges::begin`), so a purge in between is not missed.
     async fn created(&mut self, genesis: &Cid) -> crate::Result<bool> {
-        let held = self
-            .blockstore
-            .is_merged(genesis)
-            .await
-            .map_err(BackupError::from)?;
+        let held = record::owned(&self.database, genesis).await?;
         let header = self
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
@@ -816,7 +841,10 @@ impl Restore {
             .await
             .map_err(BackupError::from)?
             .ok_or(BackupError::MissingHead(cid))?;
-        self.merge_head(cid, &bytes, &owner).await
+        let merged = self.merge_head(cid, &bytes, &owner).await;
+        self.merges.arrived(&owner.doc_id).await;
+        self.merges.settled().await;
+        merged
     }
 
     /// Merges the head `head`, then marks merged what it applied. A field's
@@ -830,7 +858,8 @@ impl Restore {
             return Ok(());
         }
         let metadata = BlockMetadata::restore(&owner.doc_id, &owner.collection_id, &self.creator);
-        merge(self.handler_for(owner.created), &head, bytes, metadata).await?;
+        merge(&self.handler, &head, bytes, metadata).await?;
+        self.merges.merged(&owner.doc_id).await;
         self.settle(vec![head], !owner.doc_id.is_empty()).await?;
         if owner.created {
             self.publish_created(&owner.doc_id)?;
@@ -907,13 +936,6 @@ impl Restore {
                 })
             })
             .await
-    }
-
-    fn handler_for(&self, created: bool) -> &DbMergeHandler {
-        match created {
-            true => &self.handler,
-            false => &self.judged,
-        }
     }
 
     /// Writes what is held, in one transaction that checks the caller may
@@ -1007,10 +1029,16 @@ impl Restore {
         // A relationship is its five fields: one carried is the chain's, so a
         // file writing the complete set again revokes nothing, and an indexed
         // key, not a scan of the held set, finds it
-        // (`defra.backup.car.format.state`).
+        // (`defra.backup.car.format.state`). The file's set is every
+        // relationship it holds, stored, accepted or skipped: one it holds
+        // is never revoked by it, whatever its object reads at the
+        // completion. One on what no import of this caller's still marks
+        // created, a document purged and added again among them, is the
+        // node's own: the completion leaves it (`record::record`).
         let held: RapidHashSet<RelationshipKey<'_>> = self
             .held_relationships
             .iter()
+            .chain(&self.unrecorded_relationships)
             .map(RelationshipKey::of)
             .collect();
         let revoked: Vec<_> = std::mem::take(&mut self.chain_relationships)
@@ -1033,39 +1061,34 @@ impl Restore {
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
         let relationships = std::mem::take(&mut self.relationships);
-        self.held_relationships
-            .extend(relationships.iter().cloned());
         // A relationship's document is one this file created or a file of the
         // chain before it: an incremental writes the complete relationship set
         // again and no entry for an unchanged document, so the chain's earlier
         // files are what mark those documents created
         // (`defra.backup.car.import.access_control`).
-        state::store_relationships(
+        let restored = state::store_relationships(
             &self.caller,
             &self.database,
             header,
             &self.chain_headers,
             &self.branchable,
-            relationships,
+            &self.foreign,
+            &relationships,
         )
-        .await
+        .await?;
+        for (relationship, restored) in relationships.into_iter().zip(restored) {
+            match restored {
+                Restored::Stored => self.held_relationships.push(relationship),
+                // Neither is recorded as one the import added: the node's own.
+                Restored::Accepted => self.unrecorded_relationships.push(relationship),
+                Restored::Skipped => {
+                    self.report.skip(&relationship);
+                    self.unrecorded_relationships.push(relationship);
+                }
+            }
+        }
+        Ok(())
     }
-}
-
-/// The checks a peer's merge makes on a document the node holds: its
-/// signer's permission to change a protected document.
-fn peer_checks(database: &Arc<DB>) -> Arc<AcpCompositeMergeHook> {
-    let identity = database
-        .node_identity()
-        .and_then(|identity| identity.did().ok().map(acp::Identity::from));
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    // Strict access stays off, so no replica is planned and every frame is
-    // a gate: a restore registers nothing with a remote provider.
-    let hook = Arc::new(AcpCompositeMergeHook::new(identity));
-    if let Some(provider) = database.document_acp() {
-        hook.set_document_acp(Arc::clone(provider));
-    }
-    hook
 }
 
 /// Whether the head `bytes` is a field's: a document's head set names its
@@ -1134,6 +1157,9 @@ fn applied(
         // import with the refusal a refused import gives, not with a merge's
         // rendering of it: `reqs/defra/backup.md` names that error
         // (`defra.backup.car.import`).
+        Err(MergeError::ImportPurged(doc_id)) => {
+            return Err(BackupError::PurgedWhileImported(doc_id).into())
+        }
         Err(MergeError::ImportRefused(permission)) => {
             return Err(crate::Error::NotAuthorized { permission })
         }
@@ -1561,5 +1587,513 @@ mod tests {
                 cid()
             )
         );
+    }
+
+    const DAC_POLICY: &str = "name: Sensitive Rows\nresources:\n  - name: users\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n";
+    const OWNER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    const STRANGER: &str = "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH";
+
+    /// A node with local document access control, its ACP store, and a
+    /// caller acting as `OWNER`.
+    fn dac_node() -> (Arc<DB>, Arc<acp::PersistentZanzibarStore>, RequestContext) {
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let db = Arc::new(
+            DB::from_arc_with_options(
+                Arc::clone(&store),
+                crate::DbOptions::new().with_development(true),
+            )
+            .unwrap(),
+        );
+        let acp_store = Arc::new(acp::PersistentZanzibarStore::from_store(store));
+        db.set_dac_policies(Arc::new(crate::DacPolicies::local(acp_store.clone())));
+        db.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(acp_store.clone())));
+        let caller = RequestContext::default()
+            .with_identity(Some(OWNER.to_owned()))
+            .with_creator(Some(OWNER.to_owned()));
+        (db, acp_store, caller)
+    }
+
+    /// A relationship of the file is the file's whatever the import made of
+    /// it: one the chain recorded and the file holds is never revoked by
+    /// the file's import, though it was accepted as the node's own and its
+    /// object reads this caller's created mark by the time the import is
+    /// recorded (`defra.backup.car.import.access_control`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.access_control")]
+    fn a_relationship_the_file_holds_is_never_revoked() {
+        use acp::ZanzibarStore as _;
+
+        workers::block_on(async {
+            let (db, acp_store, caller) = dac_node();
+            let policy_id = db.add_dac_policy_as(&caller, DAC_POLICY).await.unwrap();
+            let subject = zanzibar::types::Subject::Entity(zanzibar::Did::new(OWNER).unwrap());
+            let tuple = zanzibar::types::Relationship {
+                resource: "users".into(),
+                object_id: "bae-doc".into(),
+                relation: "owner".into(),
+                subject: subject.clone(),
+            };
+            acp_store
+                .store_relationship(&policy_id, &tuple)
+                .await
+                .unwrap();
+            let relationship = RelationshipState::new(
+                policy_id.clone(),
+                "users".into(),
+                "bae-doc".into(),
+                "owner".into(),
+                OWNER.into(),
+            );
+            let header = cid();
+            let trailer = defra_core::block::generate_cid_from_bytes(b"trailer").unwrap();
+            let mut restore = Restore::new(&caller, &db).unwrap();
+            restore.header = Some(header);
+            restore.trailer = Some(trailer);
+            restore.chain_relationships = vec![relationship.clone()];
+            restore.relationships = vec![relationship];
+            restore.flush_relationships().await.unwrap();
+            restore.revoked().await.unwrap();
+            // The object reads this caller's created mark once the import
+            // records the file.
+            let txn = db.new_txn(false).await.unwrap();
+            txn.systemstore()
+                .unwrap()
+                .set(
+                    &record::doc_mark(&header, "bae-doc"),
+                    &record::caller_value(&caller),
+                )
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+            record::record(
+                &caller,
+                &db,
+                header,
+                trailer,
+                &[],
+                &restore.held_relationships,
+                &restore.revocations,
+            )
+            .await
+            .unwrap();
+            assert!(
+                acp_store
+                    .has_relationship(&policy_id, "users", "bae-doc", "owner", &subject)
+                    .await
+                    .unwrap(),
+                "the import revoked a relationship its file holds: {} revocation(s)",
+                restore.revocations.len()
+            );
+        })
+        .unwrap();
+    }
+
+    /// A document the node held when its record arrived and purged before
+    /// the import merged it is one the import creates: whether the node
+    /// holds it is decided in the merge's own transaction, so the import
+    /// restores its owner rather than recreating it with none
+    /// (`defra.backup.car.import.populated`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.populated")]
+    fn a_document_purged_before_its_merge_comes_back_with_its_owner() {
+        restores_the_owner_of_a_document_purged_before_its_merge(false);
+    }
+
+    /// The same for a head the file holds only after its document's batch
+    /// merged: the import forgets the batch's documents once it merged, so
+    /// that head's merge has to decide for itself.
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.populated")]
+    fn a_document_purged_before_its_late_heads_merge_comes_back_with_its_owner() {
+        restores_the_owner_of_a_document_purged_before_its_merge(true);
+    }
+
+    /// Imports a document purged once its record arrived, its head merged
+    /// with its batch or, with `late`, alone as one the file held later.
+    fn restores_the_owner_of_a_document_purged_before_its_merge(late: bool) {
+        use car::{ArchiveWriter, WriterOptions};
+        use document::{Document, NormalValue};
+        use query::mutator::DocMutator as _;
+
+        workers::block_on(async {
+            let (db, _, caller) = dac_node();
+            let policy_id = db.add_dac_policy_as(&caller, DAC_POLICY).await.unwrap();
+            db.add_collection(
+                &caller,
+                &format!(
+                    r#"type Users @branchable @policy(id: "{policy_id}", resource: "users") {{ name: String }}"#
+                ),
+            )
+            .await
+            .unwrap();
+            let version = db.get_collection("Users").unwrap().unwrap().schema_arc();
+            let mut doc = Document::new(version);
+            doc.set("name", NormalValue::String("Ada".into())).unwrap();
+            let doc_id = crate::write::autocommit::AutoCommitMutator::new(Arc::clone(&db))
+                .create_as(&caller, "Users", doc)
+                .await
+                .unwrap()
+                .doc_id;
+            let acp = db.document_acp().unwrap().clone();
+
+            let mut stream =
+                crate::backup::export_backup(&db, crate::backup::ExportOptions::default())
+                    .await
+                    .unwrap();
+            let mut exported = Vec::new();
+            while let Some(chunk) = stream.next().await.unwrap() {
+                exported.extend_from_slice(&chunk);
+            }
+            let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
+            let mut events = Vec::new();
+            let mut rest = exported.as_slice();
+            while !rest.is_empty() {
+                let (now, later) = rest.split_at(reader.input_room().clamp(1, rest.len()));
+                reader.feed(now).unwrap();
+                while let Some(event) = reader.next_event().unwrap() {
+                    events.push(event);
+                }
+                rest = later;
+            }
+            events.extend(reader.finish().unwrap());
+            // One frame a section, so the import can stop right after the
+            // document's record.
+            let mut writer = ArchiveWriter::new(WriterOptions {
+                frame_target: 1,
+                ..WriterOptions::default()
+            })
+            .unwrap();
+            let mut chunks: Vec<Vec<u8>> = Vec::new();
+            let mut genesis = None;
+            for event in events {
+                let produced = match event {
+                    Event::Header(header) => writer.header(&header).unwrap(),
+                    Event::Block { cid, bytes } => writer.block(&cid, &bytes).unwrap(),
+                    Event::Record(record) => {
+                        if let Record::Doc(doc) = &record {
+                            genesis = Some(doc.genesis);
+                        }
+                        writer.record(&record).unwrap()
+                    }
+                    Event::Trailer { .. } => writer.finish().unwrap().chunks,
+                    Event::Unknown { .. } | Event::End => continue,
+                };
+                chunks.extend(produced.into_iter().filter(|chunk| !chunk.is_empty()));
+            }
+            let genesis = genesis.unwrap();
+
+            // The record arrives while the node holds the document.
+            let mut restore = Restore::new(&caller, &db).unwrap();
+            let mut next = 0;
+            while restore.span.as_ref().and_then(|span| span.genesis) != Some(genesis) {
+                restore.feed(&chunks[next]).await.unwrap();
+                next += 1;
+            }
+            // The node purges it before the import merges it.
+            assert_eq!(
+                db.purge_by_doc_ids("Users", std::slice::from_ref(&doc_id), None)
+                    .await
+                    .unwrap(),
+                1
+            );
+            let merges = Arc::clone(&restore.merges);
+            if late {
+                let span = restore.span.take().unwrap();
+                let owner = Owner {
+                    doc_id: doc_id.to_string(),
+                    collection_id: span.collection_id,
+                    created: span.created,
+                    place: 0,
+                };
+                merges.held(owner.doc_id.clone(), genesis, false).await;
+                merges.late(&owner.doc_id).await;
+                restore.merge_awaited(genesis, owner).await.unwrap();
+                assert_eq!(merges.count().await, 0);
+            }
+            for chunk in &chunks[next..] {
+                restore.feed(chunk).await.unwrap();
+            }
+            let report = restore.end().await.unwrap();
+            assert_eq!(report.skipped, 0, "the owner was skipped: {report:?}");
+            assert_eq!(
+                merges.count().await,
+                0,
+                "the import still holds documents whose batch merged"
+            );
+            assert!(
+                acp.is_doc_registered(&policy_id, "users", &doc_id.to_string())
+                    .await
+                    .unwrap(),
+                "the document came back with no owner"
+            );
+        })
+        .unwrap();
+    }
+
+    /// `node`'s `Users`, a `@branchable` collection under [`DAC_POLICY`],
+    /// both added by `caller`, and the policy's ID.
+    async fn users_on(db: &Arc<DB>, caller: &RequestContext) -> String {
+        let policy_id = db.add_dac_policy_as(caller, DAC_POLICY).await.unwrap();
+        db.add_collection(
+            caller,
+            &format!(
+                r#"type Users @branchable @policy(id: "{policy_id}", resource: "users") {{ name: String }}"#
+            ),
+        )
+        .await
+        .unwrap();
+        policy_id
+    }
+
+    /// Adds the document `name` to `db`'s `Users` as `caller`.
+    async fn add_user(db: &Arc<DB>, caller: &RequestContext, name: &str) -> document::Document {
+        use query::mutator::DocMutator as _;
+
+        let version = db.get_collection("Users").unwrap().unwrap().schema_arc();
+        let mut doc = document::Document::new(version);
+        doc.set("name", document::NormalValue::String(name.into()))
+            .unwrap();
+        crate::write::autocommit::AutoCommitMutator::new(Arc::clone(db))
+            .create_as(caller, "Users", doc)
+            .await
+            .unwrap()
+            .document
+    }
+
+    /// The events of a full backup of `db`.
+    async fn exported(db: &Arc<DB>) -> Vec<Event> {
+        let mut stream = crate::backup::export_backup(db, crate::backup::ExportOptions::default())
+            .await
+            .unwrap();
+        let mut reader = ArchiveReader::new(ReaderOptions::default()).unwrap();
+        let mut events = Vec::new();
+        while let Some(chunk) = stream.next().await.unwrap() {
+            let mut rest = &chunk[..];
+            while !rest.is_empty() {
+                let (now, later) = rest.split_at(reader.input_room().clamp(1, rest.len()));
+                reader.feed(now).unwrap();
+                while let Some(event) = reader.next_event().unwrap() {
+                    events.push(event);
+                }
+                rest = later;
+            }
+        }
+        events.extend(reader.finish().unwrap());
+        events
+    }
+
+    /// `events` as a file, one chunk for each event that writes something.
+    fn file_of(events: Vec<Event>) -> Vec<Vec<u8>> {
+        let mut writer = car::ArchiveWriter::new(car::WriterOptions {
+            frame_target: 1,
+            ..car::WriterOptions::default()
+        })
+        .unwrap();
+        let mut chunks: Vec<Vec<u8>> = Vec::new();
+        for event in events {
+            let produced = match event {
+                Event::Header(header) => writer.header(&header).unwrap(),
+                Event::Block { cid, bytes } => writer.block(&cid, &bytes).unwrap(),
+                Event::Record(record) => writer.record(&record).unwrap(),
+                Event::Trailer { .. } => writer.finish().unwrap().chunks,
+                Event::Unknown { .. } | Event::End => continue,
+            };
+            chunks.extend(produced.into_iter().filter(|chunk| !chunk.is_empty()));
+        }
+        chunks
+    }
+
+    /// A document with two heads that the import creates, purged once the
+    /// first merged and before the second does: the second alone would bring
+    /// back a document without its first commit or its owner, so the import
+    /// stops, and the backup imported again restores all of it
+    /// (`defra.backup.car.import.populated`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.populated")]
+    fn a_document_purged_between_its_heads_merges_stops_the_import() {
+        use query::mutator::DocMutator as _;
+
+        workers::block_on(async {
+            let (source, _, caller) = dac_node();
+            let policy_id = users_on(&source, &caller).await;
+            let mut doc = add_user(&source, &caller, "Ada").await;
+            let doc_id = doc.id().unwrap().clone();
+            let first = file_of(exported(&source).await);
+            doc.set("name", document::NormalValue::String("Grace".into()))
+                .unwrap();
+            crate::write::autocommit::AutoCommitMutator::new(Arc::clone(&source))
+                .update_as(
+                    &caller,
+                    "Users",
+                    doc,
+                    ["name".to_owned()].into_iter().collect(),
+                )
+                .await
+                .unwrap();
+            // The record names both commits as heads, the second one's block
+            // after the document's others.
+            let mut events = exported(&source).await;
+            let at = events
+                .iter()
+                .position(|event| matches!(event, Event::Record(Record::Doc(_))))
+                .unwrap();
+            let Event::Record(Record::Doc(record)) = &mut events[at] else {
+                unreachable!()
+            };
+            let (genesis, update) = (record.genesis, record.heads[0]);
+            assert_ne!(genesis, update);
+            record.heads = vec![genesis, update];
+            let block = events
+                .iter()
+                .position(|event| matches!(event, Event::Block { cid, .. } if *cid == update))
+                .unwrap();
+            let late = events.remove(block);
+            let end = at
+                + 1
+                + events[at + 1..]
+                    .iter()
+                    .position(|event| !matches!(event, Event::Block { .. }))
+                    .unwrap();
+            let mut before = 0;
+            events.insert(end, late);
+            let second = file_of(events);
+            let mut probe = ArchiveReader::new(ReaderOptions::default()).unwrap();
+            let mut seen = 0;
+            while seen < end {
+                probe.feed(&second[before]).unwrap();
+                while probe.next_event().unwrap().is_some() {
+                    seen += 1;
+                }
+                before += 1;
+            }
+            assert_eq!(seen, end, "the late head shares a chunk");
+
+            // The node held the document and purged it: the collection's
+            // history keeps its first commit.
+            let (db, _, _) = dac_node();
+            let mut restore = Restore::new(&caller, &db).unwrap();
+            for chunk in &first {
+                restore.feed(chunk).await.unwrap();
+            }
+            restore.end().await.unwrap();
+            let purge = || async {
+                db.purge_by_doc_ids("Users", std::slice::from_ref(&doc_id), None)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(purge().await, 1);
+
+            let mut restore = Restore::new(&caller, &db).unwrap();
+            for chunk in &second[..before] {
+                restore.feed(chunk).await.unwrap();
+            }
+            restore.end_span().await.unwrap();
+            restore.merge_pending().await.unwrap();
+            assert!(
+                restore.awaited.contains_key(&update),
+                "the head is not late"
+            );
+            assert_eq!(purge().await, 1, "the first head did not merge");
+            let mut stopped = None;
+            for chunk in &second[before..] {
+                if let Err(error) = restore.feed(chunk).await {
+                    stopped = Some(error.to_string());
+                    break;
+                }
+            }
+            assert_eq!(
+                stopped,
+                Some(format!(
+                    "document {doc_id} was purged while the import was merging it: import the backup again to restore it"
+                ))
+            );
+            drop(restore);
+            assert!(
+                !record::owned(&db, &update).await.unwrap(),
+                "the second head brought back a part of the document"
+            );
+
+            let mut restore = Restore::new(&caller, &db).unwrap();
+            for chunk in &second {
+                restore.feed(chunk).await.unwrap();
+            }
+            let report = restore.end().await.unwrap();
+            assert_eq!(report.skipped, 0, "the owner was skipped: {report:?}");
+            for commit in [genesis, update] {
+                assert!(record::owned(&db, &commit).await.unwrap(), "{commit} is missing");
+            }
+            assert!(db
+                .document_acp()
+                .unwrap()
+                .is_doc_registered(&policy_id, "users", &doc_id.to_string())
+                .await
+                .unwrap());
+        })
+        .unwrap();
+    }
+
+    /// A document whose merge committed and whose blocks are not marked
+    /// merged yet, as an import stopped between the two leaves it, is one
+    /// the node holds: a backup naming another owner for it grants that
+    /// owner nothing (`defra.backup.car.import.access_control`).
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.access_control")]
+    fn a_document_merged_but_not_marked_so_takes_no_other_backups_owner() {
+        workers::block_on(async {
+            let (db, _, caller) = dac_node();
+            let policy_id = users_on(&db, &caller).await;
+            let doc_id = add_user(&db, &caller, "Ada").await.id().unwrap().clone();
+            let (other_db, _, _) = dac_node();
+            let other = RequestContext::default()
+                .with_identity(Some(STRANGER.to_owned()))
+                .with_creator(Some(STRANGER.to_owned()));
+            assert_eq!(users_on(&other_db, &other).await, policy_id);
+            assert_eq!(
+                *add_user(&other_db, &other, "Ada").await.id().unwrap(),
+                doc_id
+            );
+            let events = exported(&other_db).await;
+            let genesis = events
+                .iter()
+                .find_map(|event| match event {
+                    Event::Record(Record::Doc(doc)) => Some(doc.genesis),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(record::owned(&db, &genesis).await.unwrap());
+            db.transact_db(move |txn| {
+                Box::pin(async move {
+                    txn.blockstore()?
+                        .set(
+                            &ToMergeIndexKey::new(genesis).bytes(),
+                            &import_marker_value(now_unix()),
+                        )
+                        .await?;
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+
+            let mut restore = Restore::new(&caller, &db).unwrap();
+            for chunk in &file_of(events) {
+                restore.feed(chunk).await.unwrap();
+            }
+            let report = restore.end().await.unwrap();
+            let acp = db.document_acp().unwrap().clone();
+            assert!(
+                !acp.check_doc_access(
+                    &acp::Identity::from(STRANGER.parse::<identity::Did>().unwrap()),
+                    acp::DocumentPermission::Read,
+                    &policy_id,
+                    "users",
+                    &doc_id.to_string(),
+                )
+                .await
+                .unwrap(),
+                "the other backup's owner reads the document: {report:?}"
+            );
+        })
+        .unwrap();
     }
 }

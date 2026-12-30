@@ -197,12 +197,45 @@ pub struct DbMergeHandler {
     /// same post-merge path as a first-attempt merge.
     redriven_sink:
         Arc<regolith::sync::OnceCell<Arc<dyn crate::merge::governance::RedrivenMergeSink>>>,
-    /// The caller a backup import merges for, when it merges for one: every
-    /// merge checks inside its transaction that the caller may still import
-    /// (`defra.backup.car.import`), so a revoked `backup-import` stops the
-    /// import before it commits a document, not one batch later.
+    /// What a backup import does first in each of its merge transactions,
+    /// when the handler merges for one: it checks inside the transaction
+    /// that the caller may still import (`defra.backup.car.import`), so a
+    /// revoked `backup-import` stops the import before it commits a
+    /// document, not one batch later, and it decides there whether a
+    /// document it merges is one the node holds.
     #[cfg(not(target_arch = "wasm32"))]
-    import_caller: Option<Arc<defra_core::RequestContext>>,
+    import: Option<Arc<dyn ImportWrite>>,
+}
+
+/// A backup import's part of each of its merge transactions, run in the
+/// transaction before any block is read (`defra.backup.car.import`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) trait ImportWrite: Send + Sync {
+    /// Checks in `txn` that the import may still write, and writes there
+    /// what merging blocks of the documents `doc_ids` makes of them.
+    fn begin<'a>(
+        &'a self,
+        db: &'a DB,
+        txn: &'a crate::txn::DbTxn,
+        doc_ids: &'a [&'a str],
+    ) -> defra_core::thread_bounds::MaybeBoxFuture<'a, Result<(), MergeError>>;
+}
+
+/// An import that checks its caller alone.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl ImportWrite for defra_core::RequestContext {
+    fn begin<'a>(
+        &'a self,
+        db: &'a DB,
+        txn: &'a crate::txn::DbTxn,
+        _doc_ids: &'a [&'a str],
+    ) -> defra_core::thread_bounds::MaybeBoxFuture<'a, Result<(), MergeError>> {
+        Box::pin(async move {
+            crate::backup::allowed_in(self, db, txn)
+                .await
+                .map_err(MergeError::import_refused)
+        })
+    }
 }
 
 impl Clone for DbMergeHandler {
@@ -232,7 +265,7 @@ impl Clone for DbMergeHandler {
             rejected_governed: Arc::clone(&self.rejected_governed),
             redriven_sink: Arc::clone(&self.redriven_sink),
             #[cfg(not(target_arch = "wasm32"))]
-            import_caller: self.import_caller.clone(),
+            import: self.import.clone(),
         }
     }
 }
@@ -465,17 +498,17 @@ impl DbMergeHandler {
             rejected_governed: Arc::new(cid_set()),
             redriven_sink: Arc::new(regolith::sync::OnceCell::new()),
             #[cfg(not(target_arch = "wasm32"))]
-            import_caller: None,
+            import: None,
         }
     }
 
-    /// Merge for the caller a backup import runs as: every merge checks in
-    /// its own transaction that `caller` may still import, so a revoked
-    /// `backup-import` stops the import before it commits a document.
+    /// Merge for a backup import: every merge runs `import` first in its own
+    /// transaction, so a revoked `backup-import` stops the import before it
+    /// commits a document.
     #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "car-backup")))]
-    pub(crate) fn with_import_caller(&self, caller: Arc<defra_core::RequestContext>) -> Self {
+    pub(crate) fn with_import(&self, import: Arc<dyn ImportWrite>) -> Self {
         let mut handler = self.clone();
-        handler.import_caller = Some(caller);
+        handler.import = Some(import);
         handler
     }
 

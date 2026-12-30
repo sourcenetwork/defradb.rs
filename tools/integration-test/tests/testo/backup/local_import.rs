@@ -1060,6 +1060,128 @@ fn a_local_import_into_a_node_on_remote_document_acp_is_refused() {
     );
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+struct LocalImportSkipped;
+
+impl Action for LocalImportSkipped {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let root = tempfile::tempdir().unwrap();
+        let source = Arc::new(tempfile::tempdir_in(root.path()).unwrap());
+        let (first, second) = (
+            state.backups.path("first", false).unwrap(),
+            state.backups.path("second", false).unwrap(),
+        );
+        let owner = ::identity::Did::new(identity::did(1)).expect("the owner's DID");
+        let reader = ::identity::Did::new(identity::did(2)).expect("the reader's DID");
+        // A policy-bound document of identity 1's, exported, then granted to
+        // identity 2 and exported again: the second full backup holds a
+        // relationship the first does not.
+        let mut spec = NodeSpec::default();
+        spec.dir = Some(Arc::clone(&source));
+        let original = TestNode::start(ClientType::InProcess, spec);
+        let node = original.node.as_ref().expect("an in-process node");
+        let ids = state.block_on(async {
+            let scoped = node.with_identity(owner.clone());
+            let policy_id = scoped
+                .add_dac_policy(POLICY, None)
+                .await
+                .expect("the policy is added");
+            scoped
+                .add_collection(&format!(
+                    r#"type Users @policy(id: "{policy_id}", resource: "users") {{ name: String }}"#
+                ))
+                .await
+                .expect("the collection is added");
+            let response = node
+                .execute_request(
+                    query::QueryRequest::new(
+                        r#"mutation { add_Users(input: {name: "Ada"}) { _docID } }"#,
+                    )
+                    .with_identity(Some(owner.clone())),
+                )
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            let doc_id = response.data.expect("the created document")["add_Users"][0]["_docID"]
+                .as_str()
+                .expect("a document ID")
+                .to_owned();
+            for (file, grant) in [(&first, false), (&second, true)] {
+                if grant {
+                    scoped
+                        .add_dac_actor_relationship(
+                            "Users",
+                            &doc_id,
+                            "reader",
+                            reader.to_string().as_str(),
+                        )
+                        .await
+                        .expect("the reader is granted");
+                }
+                let mut stream = node
+                    .with_identity(owner.clone())
+                    .export_backup(db::backup::ExportOptions::default())
+                    .await
+                    .expect("the backup exports");
+                let mut out = std::fs::File::create(file).unwrap();
+                while let Some(chunk) = stream.next().await.unwrap() {
+                    std::io::Write::write_all(&mut out, &chunk).unwrap();
+                }
+            }
+            (policy_id, doc_id)
+        });
+        state.block_on(original.stop());
+        drop(original);
+
+        // The first creates the document on this machine's store. The second
+        // finds it held: its reader relationship is on a document no import
+        // of that file created, so it is skipped, and the command prints it.
+        let destination = tempfile::tempdir_in(root.path()).unwrap();
+        let run = ImportRun {
+            development: true,
+            ..Default::default()
+        };
+        let created = local_import(destination.path(), &first, &run);
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&created.stdout),
+            format!("Backup imported from: {}\n", first.display())
+        );
+        let skipped = local_import(destination.path(), &second, &run);
+        assert!(
+            skipped.status.success(),
+            "{}",
+            String::from_utf8_lossy(&skipped.stderr)
+        );
+        let (policy_id, doc_id) = ids;
+        assert_eq!(
+            String::from_utf8_lossy(&skipped.stdout),
+            format!(
+                "Backup imported from: {}\nSkipped 1 relationship(s) on documents and collections no import of this file or its chain created:\n  policy={policy_id} resource=users object={doc_id} relation=reader subject={reader}\n",
+                second.display()
+            )
+        );
+    }
+}
+
+/// `defradb backup import --local` prints, after the file it imported, each
+/// relationship it skipped on a document no import of the file created
+/// (`defra.backup.car.import.access_control`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.local_file")]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_local_import_prints_the_relationships_it_skipped() {
+    testo::action::execute::<State, LocalImportSkipped, LocalImportSkipped>(
+        State::default(),
+        &[ActionInstance::Sync(LocalImportSkipped)],
+    );
+}
+
 /// An age recipient and the identity that opens it, as `age-keygen` writes
 /// them.
 const RECIPIENT: &str = "age1htyq3wktz602lkqacc0ewly7dcen4tpc36nk2xcc45sctlvka5wqtdmlcp";

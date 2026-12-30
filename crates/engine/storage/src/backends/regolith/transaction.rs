@@ -266,6 +266,23 @@ impl Reader for RegolithTxn {
         Ok(slice.map(Bytes::from_owner))
     }
 
+    async fn get_for_update(&self, key: &[u8]) -> Result<Option<Bytes>> {
+        if key.is_empty() {
+            return Err(Error::EmptyKey);
+        }
+        match self.handle()?.as_ref() {
+            // A snapshot commits nothing, so it has no read to validate.
+            Handle::ReadOnly(snapshot) => Ok(settled!(snapshot.get_slice(key))
+                .map_err(Error::from)?
+                .map(Bytes::from_owner)),
+            // DefraLevel's write-free relaxation keeps a read for update:
+            // it is checked at commit whether or not the transaction wrote.
+            Handle::Writable(txn) => Ok(readied!(txn.try_get_for_update(key))
+                .map_err(map_txn_error)?
+                .map(Bytes::from)),
+        }
+    }
+
     async fn has(&self, key: &[u8]) -> Result<bool> {
         if key.is_empty() {
             return Err(Error::EmptyKey);

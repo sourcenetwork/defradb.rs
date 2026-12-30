@@ -7,7 +7,7 @@ use integration_test::actions::{
     PurgeDocs, Request, UpdateDoc, VerifyBackup,
 };
 use integration_test::m;
-use integration_test::scenario::{captures, Common, Text};
+use integration_test::scenario::{captures, identity, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
@@ -475,11 +475,15 @@ resources:
 
 /// A document purged after the full backup and added again under the same
 /// DocID is not the backup's creation: an unchanged incremental holds a grant
-/// on that DocID in its relationship set, and restoring it is refused rather
-/// than giving the new document an old grant
+/// on that DocID in its relationship set, and restoring it skips and reports
+/// that grant rather than giving the new document an old one. The owner
+/// relationship, which the recreated document holds as it stands, is
+/// accepted, and the import does not revoke it: no created mark of this
+/// caller's names the recreated document any more
 /// (`defra.backup.car.import.access_control`).
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.access_control")]
+#[mantra_macros::req_test("defra.backup.car.format.state")]
 fn an_unchanged_incremental_does_not_restore_a_grant_on_a_recreated_document() {
     let policy = r#"
 description: a test policy
@@ -574,18 +578,22 @@ resources:
         .into(),
         ImportBackup {
             file: "inc.car".into(),
-            expected_error: Some(Text::concat([
-                Text::from("backup relationship names document "),
-                Text::reference("shahzad"),
-                Text::from(", which this import did not create"),
-            ])),
-            whole_error: true,
+            expected_data: json!({
+                "skipped": 1,
+                "skippedRelationships": [{
+                    "policy": m::r("policy"),
+                    "resource": "users",
+                    "object": m::r("shahzad"),
+                    "relation": "reader",
+                    "subject": identity::did(2),
+                }],
+            }),
             common: on("db1"),
             ..Default::default()
         }
         .into(),
-        // The refused incremental changed no grant: seed 2 reads nothing and
-        // sees no commits of the recreated document.
+        // The incremental changed no grant: seed 2 reads nothing and sees no
+        // commits of the recreated document.
         Request {
             request: "query { Users { name } }".into(),
             expected_data: json!({ "Users": [] }),
@@ -609,6 +617,147 @@ resources:
             request: "query { Users { name } }".into(),
             expected_data: json!({ "Users": m::unordered(json!([{ "name": "Shahzad" }])) }),
             common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    run(actions);
+}
+
+/// A grant the node makes on a document it purged and added again is its
+/// own, though the chain's full backup added and recorded the same grant
+/// before the purge: an incremental that no longer holds it, revoked on the
+/// source since, leaves it, since no created mark of this caller's names the
+/// recreated document any more (`defra.backup.car.format.state`).
+#[test]
+#[mantra_macros::req_test("defra.backup.car.format.state")]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_incremental_leaves_a_grant_the_node_made_on_a_recreated_document() {
+    let policy = r#"
+description: a test policy
+name: test
+resources:
+- name: users
+  permissions:
+  - name: delete
+  - name: read
+    expr: reader
+  - name: update
+  relations:
+  - manages:
+    - reader
+    name: admin
+    types:
+    - actor
+  - name: reader
+    types:
+    - actor
+"#;
+    let mut with_policy = as_seed("db0", 1);
+    with_policy.capture = captures([("policy", "/policyID")]);
+    let mut owner = as_seed("db0", 1);
+    owner.capture = captures([("shahzad", "/docID")]);
+    let grant = |node: &str| -> Actions {
+        AddDACActorRelationship {
+            target_identity_seed: Some(2),
+            collection: "Users".into(),
+            doc_id: Text::reference("shahzad"),
+            relation: "reader".into(),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed(node, 1),
+            ..Default::default()
+        }
+        .into()
+    };
+    let actions = vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: policy.into(),
+            common: with_policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Shahzad" })),
+            common: owner,
+            ..Default::default()
+        }
+        .into(),
+        grant("db0"),
+        export("db0", "full.car").into(),
+        // The source revokes the grant: the incremental holds the owner alone.
+        DeleteDACActorRelationship {
+            collection: "Users".into(),
+            doc_id: Text::reference("shahzad"),
+            relation: "reader".into(),
+            target_identity_seed: Some(2),
+            expected_data: json!({ "recordFound": true }),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        incremental("db0", "inc.car", &["full.car"]),
+        node("db1"),
+        // The full backup adds and records the owner and the grant.
+        ImportBackup {
+            file: "full.car".into(),
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        PurgeDocs {
+            collection: "Users".into(),
+            doc_ids: vec![Text::reference("shahzad")],
+            expected_count: Some(1),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        // Added again under the same owner and content, and the node grants
+        // seed 2 itself.
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Shahzad" })),
+            expected_data: json!({ "docID": m::r("shahzad") }),
+            common: as_seed("db1", 1),
+            ..Default::default()
+        }
+        .into(),
+        grant("db1"),
+        // The owner is accepted as the node holds it; nothing is skipped.
+        ImportBackup {
+            file: "inc.car".into(),
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        // The node's own grant and owner stand: seed 2 reads it, and the
+        // document is still registered, so an identity with no relationship
+        // reads nothing (a document with no owner left would be public).
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [{ "name": "Shahzad" }] }),
+            common: as_seed("db1", 2),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Users { name } }".into(),
+            expected_data: json!({ "Users": [] }),
+            common: as_seed("db1", 3),
             ..Default::default()
         }
         .into(),

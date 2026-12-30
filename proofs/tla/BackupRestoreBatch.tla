@@ -10,8 +10,9 @@
 \*   1. stores what the batch holds in one transaction: its keys, and its
 \*      blocks unmerged and pending (their to-merge marks name the import);
 \*   2. merges every head of the batch, each through the merge handler with
-\*      its own checks (whose document it resolves to, the peer's access
-\*      checks); the model lets the merges end in any order, and the code's
+\*      its own checks (whose document it resolves to, `backup-import` again,
+\*      no document access control: BackupRestoreAdmin); the model lets the
+\*      merges end in any order, and the code's
 \*      file order, several heads to a transaction, is one of them. The code
 \*      merges up to MERGES heads of created single-head documents in one
 \*      transaction, and when that transaction fails it merges them again

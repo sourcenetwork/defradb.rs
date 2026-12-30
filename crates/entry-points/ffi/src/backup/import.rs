@@ -6,14 +6,16 @@ use crate::request::Request;
 use crate::state::NODES;
 use crate::target::go_string;
 use crate::types::DefraResult;
-use crate::{ffi_async_ok, ffi_entry, try_ffi, ERR_INVALID_NODE_HANDLE};
+use crate::{ffi_async, ffi_entry, try_ffi, ERR_INVALID_NODE_HANDLE};
 
 /// How many bytes of the file one push hands the import.
 const CHUNK: usize = 1 << 20;
 
 /// Imports the block backup at `filepath` (`defra.backup.car.import`). With
 /// node access control the caller needs the `backup-import` permission;
-/// without it only a node in development mode imports.
+/// without it only a node in development mode imports. Its value is the
+/// import's report, the JSON HTTP answers: `{}`, or the relationships it
+/// skipped (`defra.backup.car.import.access_control`).
 ///
 /// The import runs on the node's pool; the file is read on the caller's
 /// thread a chunk at a time as the import takes it. A damaged file fails
@@ -63,7 +65,7 @@ pub unsafe fn backup_import_with(
             .ok_or_else(|| DefraResult::error(ERR_INVALID_NODE_HANDLE)));
 
         let context = request.context();
-        ffi_async_ok!(caller, {
+        ffi_async!(caller, {
             // The permission first, and the keys next, both before the import
             // takes its turn: an import writes nothing at all for a caller
             // refused `backup-import`, and nothing either for one whose key
@@ -130,7 +132,7 @@ fn head_of(path: &str) -> Result<Vec<u8>, String> {
 async fn read_decrypted(
     mut plain: db::backup::Decrypted,
     mut upload: db::backup::BackupUpload,
-) -> Result<(), String> {
+) -> Result<String, String> {
     loop {
         let next = match plain.next().await {
             Ok(next) => next,
@@ -145,7 +147,15 @@ async fn read_decrypted(
             return Err(error.to_string());
         }
     }
-    upload.finish().await.map_err(|error| error.to_string())
+    finish(upload).await
+}
+
+/// Finishes `upload`, answering its report as the JSON HTTP answers: `{}`,
+/// or the relationships the import skipped
+/// (`defra.backup.car.import.access_control`).
+async fn finish(upload: db::backup::BackupUpload) -> Result<String, String> {
+    let report = upload.finish().await.map_err(|error| error.to_string())?;
+    serde_json::to_string(&report).map_err(|error| error.to_string())
 }
 
 /// Pushes `file` into `upload` a chunk at a time and finishes it.
@@ -153,7 +163,7 @@ async fn read_into(
     mut file: fs::File,
     mut upload: db::backup::BackupUpload,
     path: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     loop {
         let mut chunk = vec![0; CHUNK];
         let read = match file.read(&mut chunk) {
@@ -172,7 +182,7 @@ async fn read_into(
             return Err(error.to_string());
         }
     }
-    upload.finish().await.map_err(|error| error.to_string())
+    finish(upload).await
 }
 
 /// The identities the caller's key options and `environment` name

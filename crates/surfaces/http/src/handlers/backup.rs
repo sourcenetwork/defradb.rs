@@ -18,7 +18,7 @@ use axum::{
     extract::State,
     http::{header, HeaderMap, StatusCode},
     response::Response,
-    Extension,
+    Extension, Json,
 };
 use futures::StreamExt;
 use serde::Deserialize;
@@ -294,14 +294,17 @@ impl ImportLimits {
 /// nothing for the request timeout is refused with 408, which ends the
 /// import as a refused one.
 ///
-/// Returns HTTP 200 with an empty body once the import is recorded.
+/// Returns HTTP 200 once the import is recorded, with its report as JSON:
+/// `{}`, or the relationships it skipped on documents and collections no
+/// import of the file or its chain created
+/// (`defra.backup.car.import.access_control`).
 pub async fn import(
     State(state): State<AppState>,
     Extension(limits): Extension<ImportLimits>,
     identity: ExtractIdentity,
     headers: HeaderMap,
     body: Body,
-) -> crate::Result<StatusCode> {
+) -> crate::Result<Json<db::backup::ImportReport>> {
     let client = state.require_backup()?;
     limits.admit(&headers)?;
     let mut upload = client.import_backup(&identity.context()).await?;
@@ -335,8 +338,7 @@ pub async fn import(
             return Err(error.into());
         }
     }
-    upload.finish().await?;
-    Ok(StatusCode::OK)
+    Ok(Json(upload.finish().await?))
 }
 
 #[cfg(test)]
