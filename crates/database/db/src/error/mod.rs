@@ -351,6 +351,10 @@ pub enum Error {
     #[error("blob writer is closed")]
     BlobWriterClosed,
 
+    /// The kept parts of an edit do not fit the value it edits.
+    #[error("blob edit out of bounds: bytes {at} to {resume} of a value of {size}")]
+    BlobEditOutside { at: u64, resume: u64, size: u64 },
+
     #[error(transparent)]
     Transaction(query::QueryError),
 

@@ -585,6 +585,7 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
             }
         },
         DbError::BlobWriterClosed => HttpError::Internal(message),
+        DbError::BlobEditOutside { .. } => HttpError::BadRequest(message),
         DbError::Other(message) | DbError::Acp(message) | DbError::Lens(message) => {
             http_error_from_backend_message(message.clone())
         }

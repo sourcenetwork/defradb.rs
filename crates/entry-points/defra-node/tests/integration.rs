@@ -16,6 +16,8 @@ mod pinc_peers;
 mod access_hooks;
 #[path = "integration/aggregate_filters.rs"]
 mod aggregate_filters;
+#[path = "integration/blob_edit.rs"]
+mod blob_edit;
 #[path = "integration/blob_reader.rs"]
 mod blob_reader;
 #[path = "integration/blob_writer.rs"]
