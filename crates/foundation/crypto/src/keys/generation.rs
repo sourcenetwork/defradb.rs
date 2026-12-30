@@ -278,3 +278,19 @@ pub fn public_key_from_string(
     })?;
     public_key_from_bytes(key_type, &bytes)
 }
+
+/// Parse a public key from a hex string that is the key's one spelling: the
+/// lowercase hex of its [`raw`](crate::keys::Key::raw) bytes.
+///
+/// A signed block records its signer's hex as written, so a spelling that
+/// differs from the key's own (capitals, or an uncompressed point where the
+/// key's raw form is compressed) gives other blocks, and a document another
+/// ID, for the same key and content. `None` when `hex_str` is not a key of
+/// `key_type`, or is one spelled any other way.
+pub fn public_key_from_canonical_hex(
+    key_type: KeyType,
+    hex_str: &str,
+) -> Option<Box<dyn crate::keys::PublicKey>> {
+    let public = public_key_from_string(key_type, hex_str).ok()?;
+    (hex::encode(public.raw()) == hex_str).then_some(public)
+}
