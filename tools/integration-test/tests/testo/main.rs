@@ -22,6 +22,7 @@ mod index;
 mod issues;
 mod matchers;
 mod mutation;
+mod mutation_upsert_deleted;
 mod net;
 mod node;
 mod pending_frontier;

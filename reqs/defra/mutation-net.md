@@ -140,6 +140,17 @@ Updating a `[Boolean]`, `[Float]`, `[Int]` or `[String]` field from e.g. `[1, nu
 
 With no document matching `filter`, `upsert_Users` creates one from `add` and returns it; with exactly one match it applies `update` to that document (including changing the filtered field, `name` "Bob" to "John") and returns the updated document.
 
+# `defra.mutation.upsert.deleted`: A filtered upsert ignores a deleted match
+
+- **Parents:** ["go.mutation.upsert"]
+- **Scenarios:** ["mutation_upsert_deleted::a_filtered_upsert_creates_beside_a_tombstone_then_updates_only_the_live_row"]
+
+A deleted row does not count as a live match. If `add` would recreate its
+identity, the upsert refuses with `a document with the given ID has been
+deleted` and names that ID. No live row appears. Different content creates
+a new row under a different ID. A later upsert updates that live row and
+leaves the original tombstone and its values unchanged.
+
 # `go.mutation.upsert.errors`: Upsert rejects ambiguous or missing arguments
 
 - **Parents:** ["go.mutation.upsert"]
