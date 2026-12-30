@@ -9,6 +9,8 @@ pub enum PgCompatError {
     SqlParse(String),
     #[error("parameter number must be between 1 and 65535")]
     InvalidParameterNumber,
+    #[error("double precision out of range")]
+    Float8OutOfRange,
     #[error("unsupported SQL: {0}")]
     UnsupportedSql(String),
     #[error("table name \"{0}\" specified more than once")]
