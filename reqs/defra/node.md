@@ -51,6 +51,14 @@ An embedder may give a node a `query::access_hooks::WriteValidator` (`AccessHook
 
 An autocommit `add`, `update` (by DocID or by filter) or `delete` asks the write validator once, while the request is prepared, and runs with that approval: its first attempt finds the answer and does not end asking for it again. This holds per mutation: a request of several, such as two `add_Note`, or an `update_Note` and an `add_Note` the validator refuses, asks once for each. A refusal is asked once too and fails the mutation with the validator's message, such as `a note needs a body`. The validator is asked again only when the attempt's question differs from the one preparation asked: an update of a document created earlier in the same request (preparation does not know that document's ID yet, so the attempt asks with it), other target documents, or another collection version.
 
+# `defra.node_options.late_receipt`: Cancelling a commit owner cannot strand ordered events
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["backends::regolith::event_order::tests::late_receipt::a_late_commit_dispatches_off_the_receipt_thread", "backends::regolith::event_order::tests::late_receipt::a_late_abort_releases_only_the_later_ready_event"]
+- **Scope:** "Native test in crates/engine/storage/src/backends/regolith/event_order.rs: Testo cannot drop an event binding before the engine sends its commit or abort receipt."
+
+When the owner hands over its events before a receipt arrives, a later commit delivers them once in receipt order without another write. A late abort emits nothing and releases later ready events. The engine callback does not invoke subscribers.
+
 # `defra.write_validator.truncate`: Truncate validation
 
 - **Parents:** ["defra.write_validator"]

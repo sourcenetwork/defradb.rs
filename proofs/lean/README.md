@@ -179,6 +179,11 @@ uses no axioms.
 Disconnect isolation (`PincRevocationIsolation`): both `*_stays_barred`
 theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
 
+Late storage receipts (`ReceiptDispatch`): an unresolved slot holds later events until a commit publishes the batch or an abort releases its successors.
+See `crates/engine/storage/src/backends/regolith/event_order.rs`.
+
+- `pending`, `committed`, `aborted`: *(no axioms)*
+
 Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
 uses `[propext]`; the other two theorems use no axioms.
 

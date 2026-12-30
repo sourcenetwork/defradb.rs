@@ -36,7 +36,7 @@ use std::sync::atomic::{self, AtomicU64};
 use std::sync::Arc;
 
 use rapidhash::fast::RapidHashMap;
-use regolith::sync::SegQueue;
+use regolith::sync::{Event as ReceiptReady, SegQueue};
 use regolith::Transaction;
 use telemetry::StorageEvent;
 
@@ -94,14 +94,24 @@ impl EventOrder {
     ) -> Binding {
         let token = self.next_token.fetch_add(1, atomic::Ordering::Relaxed);
         self.life.push(Life::Begin(token));
+        let ready = Arc::new(ReceiptReady::new());
         let life = Arc::clone(&self.life);
-        txn.on_commit(move |receipt| life.push(Life::Committed(token, receipt.seq())));
+        let committed = Arc::clone(&ready);
+        txn.on_commit(move |receipt| {
+            life.push(Life::Committed(token, receipt.seq()));
+            committed.set();
+        });
         let life = Arc::clone(&self.life);
-        txn.on_abort(move |_| life.push(Life::Aborted(token)));
+        let aborted = Arc::clone(&ready);
+        txn.on_abort(move |_| {
+            life.push(Life::Aborted(token));
+            aborted.set();
+        });
         Binding {
             order: Arc::clone(self),
             token,
             events: Some(events),
+            ready,
             hooks,
         }
     }
@@ -113,6 +123,23 @@ impl EventOrder {
             hooks,
         });
         self.drain();
+    }
+
+    /// Only cancellation before the receipt needs a waiter. Engine callbacks
+    /// publish numbers and wake this task; they never run subscribers.
+    fn drain_after_receipt(self: &Arc<Self>, ready: Arc<ReceiptReady>) {
+        let order = Arc::clone(self);
+        let run = async move {
+            ready.wait().await;
+            order.drain();
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let spawned = workers::spawn_detached(None, "storage::late_receipt", move || run);
+        #[cfg(target_arch = "wasm32")]
+        let spawned = workers::spawn_local(run).map(drop);
+        if let Err(error) = spawned {
+            tracing::error!(%error, "no worker available to drain late commit events");
+        }
     }
 
     fn hooks_done(&self, token: u64) {
@@ -146,6 +173,7 @@ pub(super) struct Binding {
     order: Arc<EventOrder>,
     token: u64,
     events: Option<Vec<Event>>,
+    ready: Arc<ReceiptReady>,
     hooks: bool,
 }
 
@@ -180,7 +208,13 @@ impl Drop for Binding {
                 &"the commit's owner was cancelled before its hooks ran",
             );
         }
+        // Check before draining. If already set, the outcome is queued;
+        // otherwise the event remembers a receipt racing with handover.
+        let pending = !self.ready.is_set();
         self.order.hand_over(self.token, events, false);
+        if pending {
+            self.order.drain_after_receipt(Arc::clone(&self.ready));
+        }
     }
 }
 
@@ -550,6 +584,72 @@ mod tests {
         txn.commit().unwrap();
         drop(binding);
         assert_eq!(fixture.out(), vec![1]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod late_receipt {
+        use super::*;
+        use regolith::sync::{bounded, BoundedReceiver};
+        use std::thread::{self, ThreadId};
+        use std::time::Duration;
+
+        fn delivery_thread(delivered: &BoundedReceiver<ThreadId>) -> ThreadId {
+            workers::block_on(workers::timeout(
+                Duration::from_secs(5),
+                delivered.recv_async(),
+            ))
+            .unwrap()
+            .expect("the late outcome did not drive dispatch")
+            .expect("the event was discarded")
+        }
+
+        fn observed_event(fixture: &Fixture, value: u64) -> (Event, BoundedReceiver<ThreadId>) {
+            let (sent, delivered) = bounded(1);
+            let event = fixture.event(value);
+            let observed: Event = Box::new(move || {
+                event();
+                let _ = sent.try_send(thread::current().id());
+            });
+            (observed, delivered)
+        }
+
+        #[test]
+        #[mantra_macros::req_test("defra.node_options.late_receipt")]
+        fn a_late_commit_dispatches_off_the_receipt_thread() {
+            let fixture = Fixture::new();
+            let mut txn = fixture.db.begin(&TxnOptions::new());
+            txn.put(b"a", b"v").unwrap();
+            let (receipt, received) = bounded(1);
+            txn.on_commit(move |_| {
+                let _ = receipt.try_send(thread::current().id());
+            });
+            let (event, delivered) = observed_event(&fixture, 1);
+            drop(fixture.order.bind(&mut txn, vec![event], false));
+            assert!(fixture.out().is_empty());
+
+            txn.commit().unwrap();
+            assert_ne!(delivery_thread(&delivered), delivery_thread(&received));
+            assert_eq!(fixture.out(), vec![1]);
+        }
+
+        #[test]
+        #[mantra_macros::req_test("defra.node_options.late_receipt")]
+        fn a_late_abort_releases_only_the_later_ready_event() {
+            let fixture = Fixture::new();
+            let (failed, binding) = fixture.bound(b"a", 1, false);
+            drop(binding);
+            let mut later = fixture.db.begin(&TxnOptions::new());
+            later.put(b"b", b"v").unwrap();
+            let (event, delivered) = observed_event(&fixture, 2);
+            let later_binding = fixture.order.bind(&mut later, vec![event], false);
+            later.commit().unwrap();
+            later_binding.hand_over(true);
+            assert!(fixture.out().is_empty());
+
+            failed.rollback();
+            delivery_thread(&delivered);
+            assert_eq!(fixture.out(), vec![2]);
+        }
     }
 
     #[test]
