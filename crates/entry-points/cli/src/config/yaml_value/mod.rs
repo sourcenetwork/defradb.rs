@@ -25,7 +25,8 @@ pub(crate) fn yaml_options() -> Options {
     let mut options = Options::default();
     options.budget = Some(budget);
     options.duplicate_keys = DuplicateKeyPolicy::Error;
-    options.merge_keys = MergeKeyPolicy::AsOrdinary;
+    // Expand inherited keys before Go layout migration consumes the mapping.
+    options.merge_keys = MergeKeyPolicy::Merge;
     options.strict_booleans = true;
     options.leading_zero_numbers_as_strings = true;
     options.underscored_numbers_as_strings = true;

@@ -3,6 +3,63 @@ use cli::cli::{Cli, Command};
 use cli::config::Config;
 use storage::stores::RetryInfo;
 
+fn retry_config_from_file(body: &str) -> cli::error::Result<Config> {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("config.yaml"), body).unwrap();
+    let cli = Cli::try_parse_from([
+        "defradb",
+        "--rootdir",
+        root.path().to_str().unwrap(),
+        "version",
+    ])
+    .unwrap();
+    Config::load(&cli)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.yaml_merge")]
+fn inherited_retry_intervals_are_loaded_before_migration() {
+    for yaml in [
+        "replicator: {retryintervals: [1, 2]}",
+        "replicator: {<<: {retryintervals: [1, 2]}}",
+        "defaults: &base {retryintervals: [1, 2]}\nreplicator: {<<: *base}",
+    ] {
+        assert_eq!(
+            retry_config_from_file(yaml)
+                .unwrap()
+                .replicator_retry_intervals,
+            [1, 2],
+            "{yaml}"
+        );
+    }
+    for yaml in [
+        "replicator: {<<: {retryintervals: [1, 2]}, retryintervals: [3]}",
+        "replicator: {retryintervals: [3], <<: {retryintervals: [1, 2]}}",
+    ] {
+        assert_eq!(
+            retry_config_from_file(yaml)
+                .unwrap()
+                .replicator_retry_intervals,
+            [3],
+            "{yaml}"
+        );
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.yaml_merge")]
+fn invalid_merge_reports_the_config_file() {
+    let error = retry_config_from_file("replicator: {<<: 27}").unwrap_err();
+    let cli::error::Error::ParseConfig { path, source } = error else {
+        panic!("expected a config parse error, got {error}");
+    };
+    assert!(path.ends_with("config.yaml"));
+    assert!(
+        source.to_string().to_lowercase().contains("merge"),
+        "{source}"
+    );
+}
+
 #[test]
 fn omitted_retry_intervals_keep_the_default_ladder() {
     let mut value = serde_json::to_value(Config::default()).unwrap();

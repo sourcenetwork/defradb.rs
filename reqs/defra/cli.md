@@ -49,6 +49,14 @@ A node started with `defradb start` binds its pinc endpoint on `net.pinc_bind_ad
 
 The FFI and `defra-node` embedders bind loopback the same way when they name no bind, `defra.cli.pinc.embedder_bind`.
 
+# `defra.cli.config.yaml_merge`: Inherited YAML settings participate in Go layout conversion
+
+- **Parents:** ["defra.cli.config.go_layout"]
+- **Scenarios:** ["retry_config::inherited_retry_intervals_are_loaded_before_migration", "retry_config::invalid_merge_reports_the_config_file"]
+- **Scope:** "Native tests in crates/entry-points/cli/tests/integration/retry_config.rs: Testo cannot compare the loaded retry schedules before the node starts."
+
+A YAML mapping merged with `<<` supplies omitted settings before Go key names are translated. An explicit `replicator.retryintervals` overrides an inherited value, in either order. A scalar merge source fails to load and identifies `config.yaml`.
+
 # `defra.cli.pinc.embedder_bind`: An embedder that names no pinc bind binds loopback
 
 - **Parents:** ["defra.cli.pinc"]
