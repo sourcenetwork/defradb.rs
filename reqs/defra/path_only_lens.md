@@ -2,6 +2,14 @@
 
 - **Parents:** ["defra"]
 
+# `defra.lens.explicit_registration`: An explicit transform ID keeps its first registration
+
+- **Parents:** ["defra.lens"]
+- **Scenarios:** ["wasm::tests::an_explicit_id_keeps_its_first_modules_until_removed"]
+- **Scope:** "This native store test in crates/foundation/lens/src/wasm/tests.rs compares memory and Wasmtime with the same caller-selected ID. Testo cannot supply an arbitrary ID to both stores."
+
+Registering an occupied explicit transform ID succeeds without replacing the listed modules, whether the submitted list is identical or different. Removing the registration frees the ID for a new list. This applies to the memory and Wasmtime stores.
+
 # `defra.lens.nan_canonical`: Lens float results have one NaN representation
 
 - **Parents:** ["defra.lens"]

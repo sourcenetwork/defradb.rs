@@ -15,6 +15,26 @@ fn identity_config() -> LensConfig {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.lens.explicit_registration")]
+fn an_explicit_id_keeps_its_first_modules_until_removed() {
+    let memory = crate::MemoryTransformStore::new();
+    let wasm = WasmTransformStore::new().unwrap();
+    let id = TransformId::new("shared");
+    let first = identity_config();
+    let mut second = first.clone();
+    second.lenses.push(first.lenses[0].clone());
+    for store in [&memory as &dyn TransformStore, &wasm] {
+        for config in [&first, &first, &second] {
+            block_on(store.add_with_id(id.clone(), config.clone())).unwrap();
+            assert_eq!(block_on(store.list()).unwrap()[&id.0], first.lenses);
+        }
+        block_on(store.remove(&id)).unwrap();
+        assert!(block_on(store.list()).unwrap().is_empty());
+        block_on(store.add_with_id(id.clone(), second.clone())).unwrap();
+        assert_eq!(block_on(store.list()).unwrap()[&id.0], second.lenses);
+    }
+}
+#[test]
 fn test_wasm_store_creation() {
     let store = WasmTransformStore::new();
     assert!(store.is_ok());
