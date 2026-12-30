@@ -101,6 +101,14 @@ Any other aggregate argument that is not a column, `*` for `COUNT`, or a `COUNT`
 
 - **Parents:** ["defra"]
 
+# `defra.pg_compat.table_route`: New table names must route to user documents
+
+- **Parents:** ["defra.pg_compat.catalog"]
+- **Scenarios:** ["pg_compat::table_route::table_names_must_not_select_introspection", "wire::introspection_tables_never_reach_the_schema_manager"]
+- **Scope:** "`crates/database/pg-compat/tests/wire.rs` records schema manager calls. The Testo node cannot observe attempts to create a collection that its schema validator would reject."
+
+`CREATE TABLE` refuses `__schema`, `__type` and `__typename`, including quoted names, before creating a collection or publishing keys. The listener reports `42601` with `unsupported SQL: table name is reserved for GraphQL introspection`. Other names remain available for document queries.
+
 # `defra.pg_compat.catalog.routing`: A catalog statement runs only when all its operations are supported
 
 - **Parents:** ["defra.pg_compat.catalog"]

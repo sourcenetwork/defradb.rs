@@ -167,6 +167,11 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+Table names used for document queries (`PgTableRoute`): Reject introspection roots before a table declaration reaches the schema manager.
+See `crates/database/pg-compat/src/bridge/ddl.rs`.
+
+- `readable`, `intact`: *(no axioms)*
+
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`

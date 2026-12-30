@@ -27,6 +27,14 @@ fn cascade_action(
 pub(super) fn translate_create_table(
     ct: &sqlparser::ast::CreateTable,
 ) -> Result<SqlStatement, PgCompatError> {
+    // A row query selects the final identifier as a GraphQL root field.
+    if let Some(name) = ct.name.0.last().and_then(|part| part.as_ident()) {
+        if matches!(name.value.as_str(), "__schema" | "__type" | "__typename") {
+            return Err(PgCompatError::UnsupportedSql(
+                "table name is reserved for GraphQL introspection".into(),
+            ));
+        }
+    }
     let table_name = object_name_to_string(&ct.name);
 
     let mut fields = Vec::new();

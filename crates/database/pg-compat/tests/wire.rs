@@ -1165,11 +1165,26 @@ async fn server_with_schema(
     executor: Arc<dyn QueryExecutor>,
     collections: Arc<dyn query::CollectionProvider>,
 ) -> (std::net::SocketAddr, Task<Result<(), String>>) {
+    server_with_manager(edge, scope, executor, collections, None).await
+}
+
+async fn server_with_manager(
+    edge: &Edge,
+    scope: &edge::Scope,
+    executor: Arc<dyn QueryExecutor>,
+    collections: Arc<dyn query::CollectionProvider>,
+    manager: Option<Arc<dyn pg_compat::SchemaManager>>,
+) -> (std::net::SocketAddr, Task<Result<(), String>>) {
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
     drop(reservation);
-    let server =
-        pg_compat::PgServer::new(address, executor, collections, None, scope.edge().clone());
+    let server = pg_compat::PgServer::new(
+        address,
+        executor,
+        collections,
+        manager,
+        scope.edge().clone(),
+    );
     let task = scope
         .edge()
         .spawn(async move { server.run().await.map_err(|error| error.to_string()) });
@@ -1262,6 +1277,77 @@ fn a_full_listener_keeps_its_clients_and_refuses_an_extra_socket() {
         send(&mut active, &sync_message()).await;
         assert_eq!(timeout(LIMIT, receive(&mut active)).await.unwrap().0, b'Z');
         shut_down(scope, active, server).await;
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.table_route")]
+fn introspection_tables_never_reach_the_schema_manager() {
+    #[derive(Default)]
+    struct Calls(SegQueue<String>);
+
+    #[async_trait]
+    impl pg_compat::SchemaManager for Calls {
+        async fn add_collection(&self, sdl: &str) -> pg_compat::Result<()> {
+            self.0.push(sdl.to_owned());
+            Ok(())
+        }
+    }
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let calls = Arc::new(Calls::default());
+        let (address, server) = server_with_manager(
+            &edge,
+            &scope,
+            Arc::new(GatedExecutor::released()),
+            Arc::new(users_schema()),
+            Some(calls.clone()),
+        )
+        .await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut client).await;
+        for name in ["__schema", "__type", "__typename"] {
+            for spelling in [
+                name.to_owned(),
+                format!("\"{name}\""),
+                format!("public.\"{name}\""),
+            ] {
+                let sql = format!("CREATE TABLE {spelling} (k TEXT PRIMARY KEY)");
+                let (kinds, body) = statement(&mut client, &sql).await;
+                assert_eq!(kinds, b"EZ", "{sql}");
+                assert_eq!(
+                    error_fields(&body),
+                    (
+                        "42601".into(),
+                        "unsupported SQL: table name is reserved for GraphQL introspection".into()
+                    ),
+                    "{sql}"
+                );
+                assert!(calls.0.is_empty(), "{sql}");
+            }
+            let keys = format!(
+                "SELECT a.attname FROM pg_catalog.pg_index i \
+                 JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid \
+                 AND a.attnum = ANY(i.indkey) \
+                 WHERE i.indrelid = '{name}'::regclass AND i.indisprimary"
+            );
+            assert_eq!(statement(&mut client, &keys).await.0, b"TCZ");
+        }
+        for name in ["__typeExtra", "Items"] {
+            let sql = format!("CREATE TABLE {name} (k TEXT PRIMARY KEY)");
+            let (kinds, tag) = statement(&mut client, &sql).await;
+            assert_eq!(kinds, b"CZ");
+            assert_eq!(tag, b"CREATE TABLE\0");
+            assert_eq!(
+                calls.0.pop().unwrap(),
+                format!("type {name} {{\n  k: String\n}}")
+            );
+            assert!(calls.0.is_empty());
+        }
+        shut_down(scope, client, server).await;
     })
     .unwrap();
 }
