@@ -42,7 +42,8 @@
 \*   crates/database/db/src/collection/ops/purge.rs purge_rows,
 \*     invalidate_created_marks, genesis_cid (a purge ends the marks);
 \*   crates/database/db/src/backup/car_import/state.rs store_relationships,
-\*     created (a relationship needs a chain file's mark);
+\*     mark (a relationship is restored only under a chain file's mark; one
+\*     on an object no mark names is accepted or skipped, never written);
 \*   crates/database/db/src/backup/car_import/restore.rs Restore::created;
 \*   crates/database/db/src/backup/car_import/record.rs genesis_mark, doc_mark.
 

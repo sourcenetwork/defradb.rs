@@ -116,6 +116,9 @@ impl Reader for InterceptingRetryAttemptIO {
     async fn get_parts(&self, key: &[u8], parts: &[u32]) -> Result<Option<Bytes>> {
         self.inner.get_parts(key, parts).await
     }
+    async fn get_for_update(&self, key: &[u8]) -> Result<Option<Bytes>> {
+        self.inner.get_for_update(key).await
+    }
     async fn has(&self, key: &[u8]) -> Result<bool> {
         self.inner.has(key).await
     }

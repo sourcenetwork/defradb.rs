@@ -80,6 +80,10 @@ impl Reader for AttemptScopedTxn {
         self.io()?.get_parts(key, parts).await
     }
 
+    async fn get_for_update(&self, key: &[u8]) -> storage::corekv::Result<Option<Bytes>> {
+        self.io()?.get_for_update(key).await
+    }
+
     async fn has(&self, key: &[u8]) -> storage::corekv::Result<bool> {
         self.io()?.has(key).await
     }

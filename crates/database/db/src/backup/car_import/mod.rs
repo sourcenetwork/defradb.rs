@@ -10,11 +10,15 @@
 //! or the peer-to-peer coordinator's. Run again, it skips what is merged
 //! (`proofs/tla/BackupRestoreResume.tla`).
 
+mod held;
 mod record;
+mod report;
 mod restore;
 mod run;
 mod state;
 mod upload;
+
+pub use report::{ImportReport, SkippedRelationship};
 
 use std::sync::Arc;
 

@@ -59,7 +59,7 @@ async fn import_events(database: &Arc<db::database::DB>, events: &[(Event, Vec<u
         }
     }
     match upload.finish().await {
-        Ok(()) => panic!("the import is refused"),
+        Ok(_) => panic!("the import is refused"),
         Err(error) => error,
     }
 }

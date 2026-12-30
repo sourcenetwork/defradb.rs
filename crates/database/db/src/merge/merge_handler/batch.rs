@@ -151,14 +151,18 @@ impl BatchMergeRetryAttempt {
         // A backup import's merges are its writes: check in this transaction
         // that the caller may still import, as the import's own writes do, so
         // a `backup-import` revoked mid-import commits no document after it
-        // (`defra.backup.car.import`). Checked before any block is read: a
+        // (`defra.backup.car.import`), and decide there what merging these
+        // documents makes of them. Checked before any block is read: a
         // caller that may not import is refused the whole batch, not left to
         // learn it from whichever block fails first.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(caller) = &self.handler.import_caller {
-            crate::backup::allowed_in(caller, &self.handler.db, &txn)
-                .await
-                .map_err(MergeError::import_refused)?;
+        if let Some(import) = &self.handler.import {
+            let doc_ids: Vec<&str> = self
+                .blocks
+                .iter()
+                .map(|block| block.doc_id.as_str())
+                .collect();
+            import.begin(&self.handler.db, &txn, &doc_ids).await?;
         }
         for block in &self.blocks {
             if let Some(collection) = self
@@ -845,7 +849,7 @@ mod import_permission_tests {
                 Arc::clone(&blockstore),
                 database.options().max_merge_depth(),
             )
-            .with_import_caller(Arc::clone(&caller));
+            .with_import(Arc::clone(&caller) as Arc<dyn super::ImportWrite>);
 
             // The grant goes after the handler was built, as it does while an
             // import runs.

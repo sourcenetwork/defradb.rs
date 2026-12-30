@@ -164,13 +164,15 @@ impl HttpClient {
     /// limit holds it past the connect timeout. It fails once the server
     /// takes nothing for two minutes: a server that stops reading the file
     /// is stuck, and TCP keepalive would not notice. An import is sent once:
-    /// it is never retried, since the file is not held to send again.
+    /// it is never retried, since the file is not held to send again. The
+    /// answer is the recorded import's report
+    /// (`defra.backup.car.import.access_control`).
     pub async fn backup_import(
         &self,
         file: &Path,
         identities: Option<db::backup::Identities>,
         chain: bool,
-    ) -> Result<()> {
+    ) -> Result<db::backup::ImportReport> {
         // What the file is decides how it is sent, before its first section is
         // read (`defra.backup.car.encrypt`). A file of a chain may mix
         // encryption with its siblings, so a chain member is read with the
@@ -199,7 +201,7 @@ impl HttpClient {
 
     /// Uploads the plaintext backup at `file`, given up after `idle` without
     /// progress.
-    async fn upload(&self, file: &Path, idle: Duration) -> Result<()> {
+    async fn upload(&self, file: &Path, idle: Duration) -> Result<db::backup::ImportReport> {
         let open = |source| Error::OpenFile {
             path: file.to_path_buf(),
             source,
@@ -221,7 +223,7 @@ impl HttpClient {
         file: &Path,
         identities: db::backup::Identities,
         idle: Duration,
-    ) -> Result<()> {
+    ) -> Result<db::backup::ImportReport> {
         // The import declares its plaintext length, which a `max_backup_size`
         // node bounds it by. The decryption runs once: age learns the length
         // from the file's last chunk, and the same reader then sends the whole
@@ -234,8 +236,14 @@ impl HttpClient {
     }
 
     /// Sends the import of `file`'s `body`, `length` plaintext bytes, given up
-    /// after `idle` without progress.
-    async fn send_import<S>(&self, file: &Path, length: u64, body: S, idle: Duration) -> Result<()>
+    /// after `idle` without progress: the recorded import's report.
+    async fn send_import<S>(
+        &self,
+        file: &Path,
+        length: u64,
+        body: S,
+        idle: Duration,
+    ) -> Result<db::backup::ImportReport>
     where
         S: Stream<Item = std::io::Result<Bytes>> + Send + 'static,
     {
@@ -271,7 +279,12 @@ impl HttpClient {
             })
             .await);
         }
-        Ok(())
+        // The import is recorded once the server answers 200: a report cut
+        // off on its way back is a lost answer, not a refusal.
+        response
+            .json()
+            .await
+            .map_err(|error| Self::body_error(true, error))
     }
 }
 
@@ -558,7 +571,8 @@ mod tests {
                 while let Some(piece) = pieces.next().await {
                     received.fetch_add(piece.unwrap().len(), Ordering::SeqCst);
                 }
-                StatusCode::OK.into_response()
+                // A recorded import that skipped nothing answers `{}`.
+                axum::Json(db::backup::ImportReport::default()).into_response()
             }
             Import::Unavailable(asked) => {
                 asked.fetch_add(1, Ordering::SeqCst);
