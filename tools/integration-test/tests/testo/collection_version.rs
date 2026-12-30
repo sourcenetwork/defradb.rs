@@ -117,6 +117,7 @@ mod updates {
     }
     mod copy {
         mod field {
+            mod existing;
             mod simple;
             mod with_introspection;
         }

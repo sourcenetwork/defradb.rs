@@ -139,7 +139,7 @@ Updating `[Boolean!]`, `[Float!]`, `[Int!]` or `[String!]` with a same-size, sho
 - **Scenarios:** ["mutation.update.field_kinds.with-array-of-nillable-booleans", "mutation.update.field_kinds.with-array-of-nillable-floats", "mutation.update.field_kinds.with-array-of-nillable-ints", "mutation.update.field_kinds.with-array-of-strings-ints", "mutation::update::field_kinds::array_nillable_clear::clear_boolean_list", "mutation::update::field_kinds::array_nillable_clear::clear_float_list", "mutation::update::field_kinds::array_nillable_clear::clear_int_list", "mutation::update::field_kinds::array_nillable_clear::clear_string_list"]
 
 Updating a `[Boolean]`, `[Float]`, `[Int]` or `[String]` field from e.g. `[1, null, 3]` to `[null, 2, 3, null, 8]` returns the new list with nulls in their positions.
-Setting the whole field to `null` clears the list. A query by document ID returns `null`, `[]` or `[null]` according to which value was last written.
+A query by document ID returns `null`, `[]` or `[null]` according to which value was last written. Setting the whole field to `null` returns `null` even when its previous value was `[null]`.
 
 # `go.mutation.upsert.apply`: Upsert adds on no match and updates on one match
 
@@ -207,7 +207,7 @@ Several aliased `add_User` fields in one mutation execute serially in the order 
 # `defra.mutation.delete_update_order`: An update after a delete sees no live row
 
 - **Parents:** ["go.mutation"]
-- **Scenarios:** ["mutation::mix::delete_update::a_delete_leaves_no_row_for_the_next_update", "mutation::mix::delete_update::an_update_before_the_delete_is_in_the_history", "mutation::mix::delete_update::a_later_request_cannot_update_a_deleted_row"]
+- **Scenarios:** ["mutation::mix::delete_update::a_delete_leaves_no_row_for_the_next_update", "mutation::mix::delete_update::an_update_before_the_delete_is_in_the_history", "mutation::mix::delete_update::a_later_request_cannot_update_a_deleted_row", "mutation::mix::delete_update::a_filtered_update_skips_a_pending_delete"]
 
 Deleting Ada by ID and updating the same ID to Bea in the next root of one
 mutation returns the deleted ID and an empty update list. Ada stays deleted
@@ -216,6 +216,11 @@ not found or not authorized to access` and rolls back both roots. In the
 reverse order both roots return the ID, and the deleted row is Bea with
 three commits. A separate update after deletion returns no rows and adds no
 commit.
+
+In an explicit transaction, an update filtered by Ada's name skips the
+pending deletion. An ordinary query sees no row inside the transaction and
+still sees Ada outside it. After commit the ordinary query returns no row,
+and the deleted document still has only the create and delete commits.
 
 # `go.mutation.request_validation`: Malformed mutation requests
 
