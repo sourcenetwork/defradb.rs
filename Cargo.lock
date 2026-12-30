@@ -10030,9 +10030,11 @@ name = "telemetry"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "axum",
  "edge",
  "kovan",
  "net",
+ "nuclei",
  "opentelemetry 0.33.1",
  "opentelemetry-http 0.33.1",
  "opentelemetry-otlp 0.33.1",
