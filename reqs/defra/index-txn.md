@@ -104,6 +104,13 @@ A filter combining one or several indexed fields with non-indexed fields (field 
 
 `order: {age: ASC|DESC}` on an indexed field returns documents in that order through the index, with or without `limit` and with filters on the same or another field; an ascending order on a `direction: DESC` index still returns ascending results.
 
+# `defra.index.order.union`: Order all matches before taking a page of an `_or` query
+
+- **Parents:** ["go.index.query.or", "go.index.order.single-field"]
+- **Scenarios:** ["index::ordered_union::branch_order_cannot_choose_the_first_row"]
+
+If two indexed branches match ages 55 and 19, ascending order returns 19 first and descending order returns 55 first. Swapping the branches or matching the same user twice changes neither the ordered list nor its pages. Unlike Go, Rust honors the requested order even when the first branch matches the last row.
+
 # `go.index.order.composite`: `order` against a composite index
 
 - **Parents:** ["go.index.order"]
