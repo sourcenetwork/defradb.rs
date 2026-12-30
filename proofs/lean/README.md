@@ -138,6 +138,11 @@ Relation aggregate predicates (`AggregatePredicate`):
 - `AggregatePredicate.error_stays_error`: `[propext]`
 - `AggregatePredicate.wrong_dispatch`: *(no axioms)*
 
+Named saves after migration (`MigratedNamedSave`): A patch overrides the migrated value only for supplied fields.
+See `crates/engine/query/src/plan/mutation/upsert.rs`.
+
+- `omitted`, `overrideValue`, `discard`: *(no axioms)*
+
 Provider ranking (`ProviderHealth.Ranking`):
 
 - `ProviderHealth.rank_perm`, `rank_keeps_healthy_source_first`, `stale_starts_over`, `forget_keeps_fresh`, `forget_drops_stale`: `[propext]`
