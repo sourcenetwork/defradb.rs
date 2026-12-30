@@ -1,7 +1,16 @@
--- Rust: crates/database/pg-compat/src/bridge/expr.rs translate_projection
--- Rust: crates/database/pg-compat/src/encode.rs projection_schema
--- Rust: crates/database/pg-compat/src/encode/projected_cast.rs integer_value
--- Rust: crates/database/pg-compat/src/handler/mod.rs handle_query_single
+/-!
+A projected SQL cast must check the source type before reading and convert
+every non-null cell before comparing the resulting rows.
+
+Rust: crates/database/pg-compat/src/bridge/expr.rs
+`translate_projection`.
+Rust: crates/database/pg-compat/src/encode.rs
+`projection_schema`.
+Rust: crates/database/pg-compat/src/encode/projected_cast.rs
+`integer_value`.
+Rust: crates/database/pg-compat/src/handler/mod.rs
+`handle_query_single`.
+-/
 namespace PgProjectedCasts -- Integer projections after reading the source value.
 
 -- A SQL projection may narrow an integer more than once. A later wide cast must

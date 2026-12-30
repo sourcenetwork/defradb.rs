@@ -183,7 +183,7 @@ impl DefraQueryHandler {
                 pg_error("42P01", format!("relation \"{table_name}\" does not exist"))
             })?;
         let mut keys = Vec::with_capacity(columns.len());
-        let fields = encode::projection_schema(&collection, columns, |key| keys.push(key))?;
+        let fields = encode::projection_schema(&collection, columns, Some(&mut keys))?;
         let response = self.execute_graphql(graphql, txn_id, caller).await?;
 
         if response.has_errors() {

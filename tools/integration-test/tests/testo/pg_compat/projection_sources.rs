@@ -88,11 +88,11 @@ impl Session for Projections {
 
         let ambiguous =
             "SELECT city AS location, country AS location FROM Places ORDER BY location";
-        let message = "unsupported SQL: ambiguous ORDER BY column: location";
+        let message = r#"column reference "location" is ambiguous"#;
         assert_error(
             sql(&mut client, ambiguous).await,
             ambiguous,
-            "42601",
+            "42702",
             message,
         );
         send_describe(&mut client, ambiguous).await?;
@@ -107,7 +107,7 @@ impl Session for Projections {
         let mut body = Vec::new();
         assert_eq!(read_message(&mut client, &mut body).await?, b'2');
         assert_eq!(read_message(&mut client, &mut body).await?, b'E');
-        assert_server_error(&body, "42601", message, ambiguous);
+        assert_server_error(&body, "42702", message, ambiguous);
         assert_eq!(read_message(&mut client, &mut body).await?, b'Z');
 
         let query = "SELECT p.city AS country, p.code AS city, p.city AS \"Place name\" FROM Places p WHERE country = $1";

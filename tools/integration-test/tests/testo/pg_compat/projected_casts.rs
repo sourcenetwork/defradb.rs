@@ -64,8 +64,8 @@ impl Session for Casts {
         assert_error(
             sql(&mut client, ambiguous).await,
             ambiguous,
-            "42601",
-            "unsupported SQL: ambiguous ORDER BY column: v",
+            "42702",
+            r#"column reference "v" is ambiguous"#,
         );
         for query in [
             "SELECT score::int AS v, score::integer AS v FROM Item WHERE seq IN (1, 3) ORDER BY v",

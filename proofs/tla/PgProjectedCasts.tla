@@ -1,8 +1,12 @@
 ------------------------- MODULE PgProjectedCasts -------------------------
-\* Rust: crates/database/pg-compat/src/bridge/expr.rs translate_projection
-\* Rust: crates/database/pg-compat/src/encode.rs projection_schema
-\* Rust: crates/database/pg-compat/src/encode/projected_cast.rs integer_value
-\* Rust: crates/database/pg-compat/src/handler/mod.rs handle_query_single
+\* Rust: crates/database/pg-compat/src/bridge/expr.rs
+\* `translate_projection`.
+\* Rust: crates/database/pg-compat/src/encode.rs
+\* `projection_schema`.
+\* Rust: crates/database/pg-compat/src/encode/projected_cast.rs
+\* `integer_value`.
+\* Rust: crates/database/pg-compat/src/handler/mod.rs
+\* `handle_query_single`.
 \* A client asks about a column, or asks for the actual rows. Both paths must
 \* check the cast before a read. Tiny signed ranges stand for PostgreSQL widths.
 EXTENDS Integers, Sequences                              \* signed values and ordered cells

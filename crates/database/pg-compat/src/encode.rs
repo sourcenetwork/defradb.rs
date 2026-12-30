@@ -40,12 +40,24 @@ pub fn encode_response(
 
 // Bind the wire name and type together, but retain the source key for reading
 // each document. Neither duplicate labels nor repeated sources collapse slots.
-pub(crate) fn projection_schema<'a>(
-    collection: &'a CollectionVersion,
-    columns: &'a [SelectColumn],
-    mut source: impl FnMut(Source<'a>),
+pub(crate) fn projection_schema<'source>(
+    collection: &'source CollectionVersion,
+    columns: &'source [SelectColumn],
+    mut keys: Option<&mut Vec<Source<'source>>>,
 ) -> PgWireResult<Vec<FieldInfo>> {
     let mut fields = Vec::with_capacity(columns.len());
+    let mut push = |source: Source<'source>, label: &str, ty| {
+        if let Some(keys) = &mut keys {
+            keys.push(source);
+        }
+        fields.push(FieldInfo::new(
+            label.to_owned(),
+            None,
+            None,
+            ty,
+            FieldFormat::Text,
+        ));
+    };
     for column in columns {
         if column.source == "*" {
             for field in collection
@@ -53,17 +65,14 @@ pub(crate) fn projection_schema<'a>(
                 .iter()
                 .filter(|field| field.kind.is_scalar())
             {
-                source(Source {
-                    name: &field.name,
-                    cast: None,
-                });
-                fields.push(FieldInfo::new(
-                    field.name.clone(),
-                    None,
-                    None,
+                push(
+                    Source {
+                        name: &field.name,
+                        cast: None,
+                    },
+                    &field.name,
                     field_kind_to_pg_type(&field.kind),
-                    FieldFormat::Text,
-                ));
+                );
             }
             continue;
         }
@@ -72,28 +81,28 @@ pub(crate) fn projection_schema<'a>(
             .map(|field| field_kind_to_pg_type(&field.kind))
             .unwrap_or(Type::TEXT);
         let cast = projected_cast::bind(&ty, &column.casts)?;
-        source(Source {
-            name: &column.source,
-            cast,
-        });
         let label = column.alias.as_ref().unwrap_or(&column.source);
-        fields.push(FieldInfo::new(
-            label.clone(),
-            None,
-            None,
+        push(
+            Source {
+                name: &column.source,
+                cast,
+            },
+            label,
             column.casts.last().cloned().unwrap_or(ty),
-            FieldFormat::Text,
-        ));
+        );
     }
     Ok(fields)
 }
 
-pub(crate) fn encode_rows<'a>(
+pub(crate) fn encode_rows<'source, Keys>(
     data: &[JsonValue],
     fields: Vec<FieldInfo>,
-    keys: impl Iterator<Item = Source<'a>> + Clone,
+    keys: Keys,
     distinct: bool,
-) -> PgWireResult<Response> {
+) -> PgWireResult<Response>
+where
+    Keys: Iterator<Item = Source<'source>> + Clone,
+{
     let schema = Arc::new(fields);
 
     let mut rows = Vec::with_capacity(data.len());
