@@ -196,6 +196,11 @@ Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
+Named portal completion (`PortalCompletion`): A completed binding cannot dispatch SQL again; only a fresh Bind can start new work.
+See `crates/database/pg-compat/src/handler/protocol.rs`.
+
+- `once`, `terminal`: *(no axioms)*
+
 Piece list (`PieceList`):
 
 - `Cbor.decodeBytes_canonical`, `Cbor.entryWire_sizes`, `neg_decode_reads_empty_entry`: `[propext]`

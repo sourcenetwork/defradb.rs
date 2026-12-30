@@ -9,6 +9,14 @@ In an aborted transaction, an empty simple query or portal execution still retur
 
 Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalog.pg_type WHERE (`, portal `Describe` reports SQLSTATE `42601`. If the client skips `Describe`, `Execute` reports the same SQLSTATE.
 
+# `defra.pg_compat.portal.completion`: A finished portal never repeats a command
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::portal_completion::executing_a_finished_portal_cannot_repeat_rows_or_writes", "wire::one_executor_dispatch_per_completed_portal_binding"]
+- **Scope:** "The native test in crates/database/pg-compat/tests/wire.rs counts calls into the query executor. Testo can observe rows and tags but cannot tell whether a command with no affected rows ran twice."
+
+Once a named portal completes a query or command, another `Execute` on the same binding returns `NoData`, just as for a finished paged query. It never repeats a row or a write. This applies to unlimited queries and to commands without `RETURNING` regardless of the row limit. A suspended portal still resumes. Closing and binding again permits a fresh execution.
+
 # `defra.pg_compat.jsonb_results`: JSONB result cells preserve JSON types
 
 - **Parents:** ["defra"]

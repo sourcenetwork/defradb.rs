@@ -1056,6 +1056,45 @@ impl QueryExecutor for GatedExecutor {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.portal.completion")]
+fn one_executor_dispatch_per_completed_portal_binding() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut client).await;
+        for (statement, sql, limit) in [
+            ("q", "SELECT name FROM Users", 0),
+            ("w", "INSERT INTO Users (name) VALUES ('Ada')", 0),
+            ("limited", "INSERT INTO Users (name) VALUES ('Bob')", 1),
+        ] {
+            let mut request = parse_message(statement, sql, &[]);
+            let bind = bind_message("p", statement, &[]);
+            let execute = message(b'E', &[b'p', 0, 0, 0, 0, limit]);
+            request.extend(&bind);
+            request.extend(&execute);
+            request.extend(&execute);
+            request.extend(message(b'C', b"Pp\0"));
+            request.extend(&bind);
+            request.extend(&execute);
+            request.extend(sync_message());
+            send(&mut client, &request).await;
+            let (tags, _) = timeout(LIMIT, until_ready(&mut client)).await.unwrap();
+            assert_eq!(tags, b"12Cn32CZ", "{sql}");
+            assert_eq!(
+                std::iter::from_fn(|| executor.dispatched.pop()).count(),
+                2,
+                "{sql}"
+            );
+        }
+        shut_down(scope, client, server).await;
+    })
+    .unwrap();
+}
+
+#[test]
 fn the_real_pg_server_drains_an_in_flight_query() {
     let edge = edge::testing::edge();
     edge.block_on(async {
