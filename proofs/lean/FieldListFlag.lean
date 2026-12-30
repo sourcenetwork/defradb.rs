@@ -5,13 +5,15 @@ The story, in plain words. A collection's definition travels between nodes as
 blocks: one block for the collection and one for each field it stores. A
 field block states the field's kind: a scalar's numeric kind, the collection
 a relation points at, or the place in a collection set a self-relation points
-at. A view's output can embed a list of another type, `books: [BookView]`,
-and that field has a block of its own. Before this rule the block named only
-the target, so a node that received the view rebuilt `books` as a single
-`BookView`, not a list of them.
+at. A view's output can embed a list of another type, `books: [BookView]`.
+That field had no block, so a node that received the view did not get `books`
+at all. Giving it a block is not enough: a relation's block named only its
+target, and a reader took every relation it read for a single object, so
+`books` would arrive as one `BookView`, not a list of them.
 
-Now a relation's block also carries `isArray: true` when the field holds a
-list, and leaves the key out when it does not. Leaving it out is what keeps
+So the field now has a block, and a relation's block also carries
+`isArray: true` when the field holds a list, and leaves the key out when it
+does not. Leaving it out is what keeps
 every definition without a list relation exactly the bytes, and so the CID,
 it had before: such definitions are almost all of them, and their CIDs name
 collections every node already shares.
@@ -20,13 +22,14 @@ What must never happen:
 * a field without a list relation written differently than before
   (`single_is_legacy`), which would move the CID of nearly every collection;
 * a field read back as another kind (`decode_encode`), above all a list read
-  back as a single object, which is the bug this rule fixes;
+  back as a single object, which the flag prevents;
 * a list field and a single field with the same target sharing one block
   (`list_commits`): they are different definitions, so they need different
   CIDs.
 
-`legacyDecode_loses_list` shows the reader before this rule really lost the
-list.
+`legacyDecode_loses_list` shows why the block needs the flag: read as blocks
+were before this rule, a list's block gives a single object. No node ever
+wrote such a block, as list relations had none.
 
 A list relation used to have no block at all: it is the secondary side of
 its relation, rebuilt from the other side's block. A list of an embedded type
@@ -172,8 +175,8 @@ def legacyDecode (d : Delta) : Option Kind :=
   -- The same reader with the flag ignored.
   decode { d with isArray := false }
 
-/-- Promise: the old reader really lost the list, which is the bug the flag
-fixes. -/
+/-- Promise: without the flag, a list's block would read back as a single
+object, so giving the list a block is not enough by itself. -/
 theorem legacyDecode_loses_list :
     legacyDecode (encode (.relation "BookView" true)) ≠ some (.relation "BookView" true) := by
   -- It reads back a single `BookView`, not a list of them.

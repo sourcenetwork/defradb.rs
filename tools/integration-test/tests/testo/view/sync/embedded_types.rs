@@ -71,12 +71,22 @@ fn books_field(node: &str) -> Request {
     }
 }
 
-/// `BookView` resolves as a type of its own and is no root query.
+/// `BookView` resolves as a type of its own, with its `title`, and is no root
+/// query.
 fn book_view_is_embedded(node: &str) -> [Request; 2] {
     [
         Request {
-            request: r#"query { __type(name: "BookView") { name kind } }"#.into(),
-            expected_data: json!({"__type": {"name": "BookView", "kind": "OBJECT"}}),
+            request: r#"query {
+                __type(name: "BookView") { name kind fields { name type { name kind } } }
+            }"#
+            .into(),
+            expected_data: json!({"__type": {
+                "name": "BookView",
+                "kind": "OBJECT",
+                "fields": m::contains(json!([
+                    {"name": "title", "type": {"name": "String", "kind": "SCALAR"}},
+                ])),
+            }}),
             common: on(node),
             ..Default::default()
         },
@@ -160,6 +170,13 @@ fn a_view_only_peer_holds_the_views_embedded_output_types() {
             books_field("db1").into(),
             db1_type.into(),
             db1_root.into(),
+            Request {
+                request: "query { UserView { name books { title } } }".into(),
+                expected_data: json!({"UserView": [m::object(json!({"name": "John"}))]}),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
         ],
         ..Default::default()
     }
