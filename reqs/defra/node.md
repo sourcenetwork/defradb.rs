@@ -95,6 +95,14 @@ A node whose data directory holds the Badger datastore Go DefraDB writes there (
 
 Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The database reads it, so every client meets the same answer: the embedded node, its HTTP API, the CLI and FFI. A node out of development mode refuses a dump, a purge, a backup export or import, a store backup (the last three when node access control is off: `defra.backup.car.access`, `defra.backup.store.access`), a lens module named by a file path on its disk, and a node access control purge; a client's own `--development` flag changes none of that. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
 
+# `defra.node_options.env_clock`: An environment clock never returns an earlier time
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["clock::tests::an_env_clock_holds_its_last_reading_until_the_env_catches_up"]
+- **Scope:** "Native tests in crates/foundation/workers/src/clock.rs: Testo cannot remove and restore a running pool's underlying clock."
+
+`EnvClock` still requires a clock when constructed. If a later reading is missing or earlier, it retains the greatest observed time, including the initial reading. Timers do not fire early. A higher reading advances the clock again.
+
 # `defra.node_options.development.dump`: Only a development node serves the dump
 
 - **Parents:** ["defra.node_options.development"]

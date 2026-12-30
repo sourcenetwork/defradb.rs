@@ -3,6 +3,7 @@
 //! clock the caller supplies (wasm has no default).
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Monotonic microseconds from an arbitrary origin.
@@ -43,23 +44,32 @@ impl Clock for StdClock {
 }
 
 /// A regolith [`Env`](regolith::Env)'s monotonic clock, so timers and the
-/// database measure time alike.
+/// database measure time alike. A missing or stale reading holds time at
+/// the highest tick seen until the environment advances again.
 #[derive(Debug)]
 pub struct EnvClock {
     env: Arc<dyn regolith::Env>,
+    last: AtomicU64,
 }
 
 impl EnvClock {
     /// `None` when `env` has no monotonic clock.
     pub fn new(env: Arc<dyn regolith::Env>) -> Option<EnvClock> {
-        env.now_micros().map(|_| EnvClock { env })
+        let first = env.now_micros()?;
+        Some(EnvClock {
+            env,
+            last: AtomicU64::new(first),
+        })
     }
 }
 
 impl Clock for EnvClock {
     fn now_micros(&self) -> u64 {
-        // `new` checked the env has a clock; an env does not lose it.
-        self.env.now_micros().unwrap_or(0)
+        // Only the tick is shared; it does not publish other state.
+        match self.env.now_micros() {
+            Some(tick) => self.last.fetch_max(tick, Ordering::Relaxed).max(tick),
+            None => self.last.load(Ordering::Relaxed),
+        }
     }
 }
 
@@ -107,6 +117,36 @@ mod tests {
         assert!(clock.now_micros() >= a);
     }
 
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.env_clock")]
+    fn an_env_clock_holds_its_last_reading_until_the_env_catches_up() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Waker};
+        use std::time::Duration;
+
+        let env = Arc::new(regolith::MemEnv::new());
+        env.set_clocks(Some(3), None);
+        let clock = Arc::new(EnvClock::new(env.clone()).unwrap());
+        env.set_clocks(None, None);
+        assert_eq!(clock.now_micros(), 3);
+        assert!(EnvClock::new(env.clone()).is_none());
+        env.set_clocks(Some(5), None);
+        assert_eq!(clock.now_micros(), 5);
+        let mut config = crate::Config::unplaced(1);
+        config.clock = Some(clock.clone());
+        let (_pool, _driver) = crate::Pool::driven(config, Waker::noop().clone()).unwrap();
+        let mut timer = crate::sleep(Duration::from_micros(1)).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        for reading in [None, Some(2), Some(5)] {
+            env.set_clocks(reading, None);
+            assert_eq!(clock.now_micros(), 5);
+            assert!(Pin::new(&mut timer).poll(&mut cx).is_pending());
+        }
+        env.set_clocks(Some(8), None);
+        assert_eq!(clock.now_micros(), 8);
+        assert!(Pin::new(&mut timer).poll(&mut cx).is_ready());
+    }
     #[test]
     fn an_env_clock_needs_an_env_with_a_clock() {
         let env = Arc::new(regolith::MemEnv::new());
