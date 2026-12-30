@@ -125,6 +125,11 @@ impl Limit {
     pub fn has_limit(&self) -> bool {
         self.limit.is_some()
     }
+
+    /// Relation lists treat an explicit zero as unbounded, even with an offset.
+    pub(crate) fn relation_bound(&self) -> Option<u64> {
+        self.limit.filter(|&limit| limit != 0)
+    }
 }
 
 /// Group by specification

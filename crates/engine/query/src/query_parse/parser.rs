@@ -14,7 +14,8 @@ use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
 use crate::mapper::{
-    AggregateType, Field as SelectField, GeneralJoin, Limit, Mutation, Requestable, Select,
+    Aggregate, AggregateType, Field as SelectField, Filter, FilterSource, GeneralJoin, Limit,
+    Mutation, Requestable, Select,
 };
 
 use super::aggregates::{parse_aggregate_field, parse_group_by_value, parse_top_level_aggregate};
@@ -1209,47 +1210,120 @@ fn parse_general_join_arguments(
     Ok((collection, GeneralJoin::new(conditions)))
 }
 
-/// Record a parsed selection, dropping it if an identical one was already taken.
-///
-/// GraphQL merges selections sharing a response key, so an identical repeat
-/// contributes nothing. Keeping it would give the duplicate its own mapping
-/// index and its own relation join, while the renderer only ever reads one of
-/// the two indexes — the other renders as null. Comparing the parsed form
-/// rather than the source text also catches repeats that arrive through a
-/// fragment or that write their arguments in a different order.
+/// The field used to build the mapping and the key visible in the response.
+fn projection_names(field: &Requestable) -> (&str, &str) {
+    match field {
+        Requestable::Field(f) => (&f.name, f.output_name()),
+        Requestable::Aggregate(a) => (a.aggregate_type.as_str(), a.output_name()),
+        Requestable::Select(s) => (&s.field.name, s.field.output_name()),
+        Requestable::Similarity(s) => ("SIMILARITY", s.output_name()),
+        Requestable::FullTextSearch(f) => ("BM25", f.output_name()),
+    }
+}
+
+/// Filter equality compares the matched rows, not the inputs still awaiting validation.
+fn filter_input(filter: &Filter) -> (&FilterSource, Option<&JsonValue>) {
+    (filter.source(), filter.not_object_value())
+}
+
+/// Compare parsed arguments, not their order or the child projections.
+fn same_relation_arguments(a: &Select, b: &Select) -> bool {
+    a.collection_name == b.collection_name
+        && a.limit == b.limit
+        && a.order_by == b.order_by
+        && a.group_by == b.group_by
+        && a.general_join == b.general_join
+        && a.doc_ids == b.doc_ids
+        && a.cid == b.cid
+        && a.depth == b.depth
+        && a.show_deleted == b.show_deleted
+        && a.is_encrypted == b.is_encrypted
+        && a.arrival_collection == b.arrival_collection
+        && a.arrival_after == b.arrival_after
+        && a.json_field == b.json_field
+        && a.filter == b.filter
+        && a.filter.as_ref().map(filter_input) == b.filter.as_ref().map(filter_input)
+}
+
+/// Only the repeated request is scratch space. Consume each named target once,
+/// working from the end so matching requests in the same order take linear time.
+fn same_aggregate_arguments(first: &Aggregate, mut repeat: Aggregate) -> bool {
+    if first.targets.len() != repeat.targets.len()
+        || first.filter != repeat.filter
+        || first.filter.as_ref().map(filter_input) != repeat.filter.as_ref().map(filter_input)
+    {
+        return false;
+    }
+    for target in first.targets.iter().rev() {
+        let Some(index) = repeat.targets.iter().rposition(|candidate| {
+            target == candidate
+                && target.filter.as_ref().map(filter_input)
+                    == candidate.filter.as_ref().map(filter_input)
+        }) else {
+            return false;
+        };
+        repeat.targets.swap_remove(index);
+    }
+    true
+}
+
+/// One response key gets one mapping slot, join and page. Merge children
+/// before planning so fragments and direct selections use the same slot.
 fn push_unique(
     fields: &mut Vec<Requestable>,
     mapping: &mut DocumentMapping,
     requestable: Requestable,
-) {
-    if fields.contains(&requestable) {
-        return;
+) -> Result<()> {
+    let (name, key) = projection_names(&requestable);
+    if let Some(slot) = mapping.render_keys.iter().find(|slot| slot.key == key) {
+        let previous = &mut fields[slot.index];
+        let (first, _) = projection_names(previous);
+        if first != name {
+            return Err(QueryError::parse(format!(
+                "Fields \"{key}\" conflict because {first} and {name} are different fields. \
+                 Use different aliases on the fields to fetch both if this was intentional."
+            )));
+        }
+        let conflict = || {
+            QueryError::parse(format!(
+                "Fields \"{}\" conflict because they have differing arguments. \
+                 Use different aliases on the fields to fetch both if this was intentional.",
+                slot.key
+            ))
+        };
+        match (previous, requestable) {
+            (Requestable::Select(left), Requestable::Select(right)) => {
+                if !same_relation_arguments(left, &right) {
+                    return Err(conflict());
+                }
+                for child in right.fields {
+                    push_unique(&mut left.fields, &mut left.document_mapping, child)?;
+                }
+            }
+            (Requestable::Aggregate(left), Requestable::Aggregate(right)) => {
+                if !same_aggregate_arguments(left, right) {
+                    return Err(conflict());
+                }
+            }
+            (Requestable::Field(_), Requestable::Select(_))
+            | (Requestable::Select(_), Requestable::Field(_)) => {
+                return Err(QueryError::parse(format!(
+                    "Fields \"{}\" conflict because only one has a sub selection.",
+                    slot.key
+                )));
+            }
+            (Requestable::Field(_), Requestable::Field(_)) => {}
+            (left, right) if *left == right => {}
+            _ => return Err(conflict()),
+        }
+        return Ok(());
     }
 
     let index = mapping.next_index();
-    match &requestable {
-        Requestable::Field(f) => {
-            mapping.add(index, &f.name);
-            mapping.add_render_key(index, f.output_name());
-        }
-        Requestable::Aggregate(a) => {
-            mapping.add(index, a.aggregate_type.as_str());
-            mapping.add_render_key(index, a.output_name());
-        }
-        Requestable::Select(s) => {
-            mapping.add(index, &s.field.name);
-            mapping.add_render_key(index, s.field.output_name());
-        }
-        Requestable::Similarity(sim) => {
-            mapping.add(index, "SIMILARITY");
-            mapping.add_render_key(index, sim.output_name());
-        }
-        Requestable::FullTextSearch(fts) => {
-            mapping.add(index, "BM25");
-            mapping.add_render_key(index, fts.output_name());
-        }
-    }
+    mapping.add(index, name);
+    mapping.add_render_key(index, key);
     fields.push(requestable);
+    Ok(())
 }
 
 /// Parse a selection set into fields and document mapping.
@@ -1262,68 +1336,32 @@ pub(super) fn parse_selection_set<'source>(
 ) -> Result<(Vec<Requestable>, DocumentMapping)> {
     let mut fields = Vec::new();
     let mut mapping = DocumentMapping::new();
+    collect_selections(
+        selection_set,
+        variables,
+        fragments,
+        visiting,
+        &mut fields,
+        &mut mapping,
+    )?;
+    Ok((fields, mapping))
+}
 
+// Fragment spreads share their enclosing response map. Keep the larger
+// field-parsing temporaries off the stack while following a spread chain.
+fn collect_selections<'source>(
+    selection_set: &SelectionSet<'source, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    fragments: &FragmentMap<'_, 'source>,
+    visiting: &mut FragmentPath,
+    fields: &mut Vec<Requestable>,
+    mapping: &mut DocumentMapping,
+) -> Result<()> {
     for selection in &selection_set.items {
         match selection {
             Selection::Field(field) => {
-                let field_name = field.name.clone();
-                let alias = field.alias.clone();
-
-                // Check if this is a BM25 full-text score field
-                if field_name == "BM25" {
-                    let fts = parse_bm25_field(field, variables)?;
-                    let fts = if let Some(ref a) = alias {
-                        fts.with_alias(a.clone())
-                    } else {
-                        fts
-                    };
-
-                    push_unique(&mut fields, &mut mapping, Requestable::FullTextSearch(fts));
-                    continue;
-                }
-
-                // Check if this is a _similarity field
-                if field_name == "SIMILARITY" {
-                    let similarity = parse_similarity_field(field, variables)?;
-                    let sim = if let Some(ref a) = alias {
-                        similarity.with_alias(a.clone())
-                    } else {
-                        similarity
-                    };
-
-                    push_unique(&mut fields, &mut mapping, Requestable::Similarity(sim));
-                    continue;
-                }
-
-                // Check if this is an aggregate field (_count, _sum, _avg, _min, _max)
-                if let Some(agg_type) = AggregateType::parse(&field_name) {
-                    let mut aggregate = parse_aggregate_field(field, agg_type, variables)?;
-
-                    // Set alias if provided
-                    if let Some(ref a) = alias {
-                        aggregate = aggregate.with_alias(a.clone());
-                    }
-
-                    push_unique(&mut fields, &mut mapping, Requestable::Aggregate(aggregate));
-                } else if !field.selection_set.items.is_empty() {
-                    // This is a nested select (relation)
-                    let nested = parse_field_to_select(field, variables, fragments, visiting)?;
-
-                    push_unique(
-                        &mut fields,
-                        &mut mapping,
-                        Requestable::Select(Box::new(nested)),
-                    );
-                } else {
-                    // Simple field
-                    let select_field = if let Some(a) = alias {
-                        SelectField::with_alias(&field_name, a)
-                    } else {
-                        SelectField::new(&field_name)
-                    };
-
-                    push_unique(&mut fields, &mut mapping, Requestable::Field(select_field));
-                }
+                let requestable = parse_projection(field, variables, fragments, visiting)?;
+                push_unique(fields, mapping, requestable)?;
             }
             Selection::FragmentSpread(spread) => {
                 // Check for circular fragment reference
@@ -1343,45 +1381,71 @@ pub(super) fn parse_selection_set<'source>(
                 // Mark this fragment as being visited
                 visiting.insert(spread.fragment_name.clone());
 
-                // Recursively parse the fragment's selection set
-                let (frag_fields, _frag_mapping) = parse_selection_set(
+                collect_selections(
                     &frag.selection_set,
-                    _collection_name,
                     variables,
                     fragments,
                     visiting,
+                    fields,
+                    mapping,
                 )?;
-
-                // Unmark after processing
                 visiting.remove(&spread.fragment_name);
-
-                // Merge fragment fields and mapping into our current sets
-                for frag_field in frag_fields {
-                    push_unique(&mut fields, &mut mapping, frag_field);
-                }
             }
             Selection::InlineFragment(inline) => {
-                // Inline fragments: ... on Type { fields }
-                // For now, we ignore the type condition and just expand the fields
-                // (DefraDB doesn't have interface/union types yet)
-                let (inline_fields, _inline_mapping) = parse_selection_set(
+                collect_selections(
                     &inline.selection_set,
-                    _collection_name,
                     variables,
                     fragments,
                     visiting,
+                    fields,
+                    mapping,
                 )?;
-
-                // Merge inline fragment fields into our current sets
-                for inline_field in inline_fields {
-                    push_unique(&mut fields, &mut mapping, inline_field);
-                }
             }
         }
     }
-
-    Ok((fields, mapping))
+    Ok(())
 }
+
+fn parse_projection<'source>(
+    field: &Field<'source, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    fragments: &FragmentMap<'_, 'source>,
+    visiting: &mut FragmentPath,
+) -> Result<Requestable> {
+    if field.name == "BM25" {
+        let mut score = parse_bm25_field(field, variables)?;
+        if let Some(alias) = &field.alias {
+            score = score.with_alias(alias.clone());
+        }
+        return Ok(Requestable::FullTextSearch(score));
+    }
+    if field.name == "SIMILARITY" {
+        let mut similarity = parse_similarity_field(field, variables)?;
+        if let Some(alias) = &field.alias {
+            similarity = similarity.with_alias(alias.clone());
+        }
+        return Ok(Requestable::Similarity(similarity));
+    }
+    if let Some(kind) = AggregateType::parse(&field.name) {
+        let mut aggregate = parse_aggregate_field(field, kind, variables)?;
+        if let Some(alias) = &field.alias {
+            aggregate = aggregate.with_alias(alias.clone());
+        }
+        return Ok(Requestable::Aggregate(aggregate));
+    }
+    if !field.selection_set.items.is_empty() {
+        let nested = parse_field_to_select(field, variables, fragments, visiting)?;
+        return Ok(Requestable::Select(Box::new(nested)));
+    }
+    Ok(Requestable::Field(match &field.alias {
+        Some(alias) => SelectField::with_alias(&field.name, alias.clone()),
+        None => SelectField::new(&field.name),
+    }))
+}
+
+#[cfg(test)]
+#[path = "projection_tests.rs"]
+mod projection_tests;
 
 #[cfg(test)]
 #[path = "mutation_tests.rs"]

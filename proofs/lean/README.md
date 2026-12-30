@@ -142,6 +142,11 @@ branch order. It does not model deduplication or group flushing. The TLA+
 model and the `branch_order_cannot_choose_the_first_row` scenario cover
 those cases.
 
+Deferred child pages (`NestedListWindow`):
+
+- `perRow`, `once`, `unbounded`: *(no axioms)*
+- `pastEnd`, `shared`, `conflict`: `[propext]`
+
 Relation aggregate predicates (`AggregatePredicate`):
 
 - `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`

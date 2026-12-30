@@ -576,6 +576,8 @@ With `Student { enrollments: [Enrollment] @relation(name: "student_enrollments")
 
 Separate `COUNT(books: {})` and `COUNT(articles: {})` count each relation; a single `COUNT(books: {...}, articles: {...})` adds both counts, each source applying its own filter.
 
+Repeating `total: COUNT(books: {}, articles: {})` as `total: COUNT(articles: {}, books: {})` gives one total, counting each relation once. The arguments must match by name and value, including which variables supply filters. A literal filter and a variable filter under the same key `total` fail with `Fields "total" conflict because they have differing arguments.` even when the variable supplies `{}`.
+
 # `go.query.one_to_many_multiple.sum`: SUM across multiple relations
 
 - **Parents:** ["go.query.one_to_many_multiple"]
@@ -603,6 +605,19 @@ Separate `COUNT(books: {})` and `COUNT(articles: {})` count each relation; a sin
 - **Scenarios:** ["query.one_to_many_to_many.test-one-to-many-to-many-joins-are-linked-properly"]
 
 `Author { book { publisher { ... } } }` with `Book.publisher: [Publisher]` renders each book's own publishers (zero, one or two) under the right author, and authors without books get an empty list.
+
+# `defra.query.nested_list_page`: Each nested list has its own ordered page
+
+- **Parents:** ["go.query.one_to_many_to_many", "go.query.one_to_many"]
+- **Scenarios:** ["query::one_to_many_to_many::pages::each_book_pages_its_own_chapters", "query::one_to_many_to_many::pages::a_book_page_does_not_change_the_count_or_the_chapter_page", "query::one_to_many_to_many::pages::a_single_parent_can_also_hold_a_paged_list", "query::one_to_many_to_many::pages::a_zero_limit_keeps_all_matches_for_the_deferred_page", "query::one_to_many_to_many::pages::repeated_pages_share_their_child_projection", "query::one_to_many_to_many::pages::an_exact_repeat_under_a_single_parent_takes_one_page", "query::one_to_many_to_many::pages::conflicting_pages_require_distinct_response_keys"]
+
+`Author { books { chapters(order: {title: ASC}, offset: 1) { title } } }` skips the first chapter of each book, just as a query starting at `Book` does. A book with chapters A, B, C returns B and C, only B with `limit: 1`, and an empty list at `offset: 3`. Aliases and an independent page of books do not change the chapter page or the author's book count.
+
+`limit: 0` places no upper bound on a relation list. With `offset: 1`, the book still returns B and C. A count beside the list includes the skipped rows. With both `books(filter: ...)` and `all: books(limit: 0)`, an unfiltered count still includes every book.
+
+Repeated selections of the same relation with the same arguments under one response key share one page, even through a fragment. A request for `title` and another for `_bookID` return both fields on B. Repeating `title` does not skip B a second time. Distinct aliases may ask for different pages. Two offsets for the same key `page` fail with `Fields "page" conflict because they have differing arguments.` Using that key for `chapters` and `author` fails with `Fields "page" conflict because chapters and author are different fields.` Both errors suggest using different aliases.
+
+Selecting both `books { title }` and bare `books` fails with `Fields "books" conflict because only one has a sub selection.` The error is the missing selection, not a difference in arguments.
 
 # `go.query.one_to_many_to_one.joins`: Two-hop links
 

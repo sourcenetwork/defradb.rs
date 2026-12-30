@@ -47,8 +47,12 @@ Rust anchors:
   (`crates/engine/query/src/planner/joins/aggregate_join_reuse.rs`);
 - `Planner::apply_aggregate_joins`
   (`crates/engine/query/src/planner/joins/aggregate_joins.rs`);
-- `build_selection_join_info`, `SelectionJoinInfo::has_limit`
-  (`crates/engine/query/src/planner/joins/selection.rs`, `shared.rs`);
+- `build_selection_join_info`, `SelectionJoinInfo::can_share`
+  (`crates/engine/query/src/planner/joins/selection.rs`, `shared.rs`): the
+  runner reads the direct relation key or the last alias. Only ordinary
+  rows without a document ID restriction can be shared. The limit here is
+  `Limit::relation_bound` (`crates/engine/query/src/mapper/types.rs`),
+  so an explicit zero is represented by `none`;
 - the selection scan's aggregate filter in `Planner::build_relation_child_plan`
   (`crates/engine/query/src/planner/joins/child_plan.rs`): only a target with
   the selection's own filter narrows the selection's scan, so the selection's

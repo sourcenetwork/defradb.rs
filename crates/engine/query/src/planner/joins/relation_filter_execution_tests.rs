@@ -374,6 +374,22 @@ fn planner_over(fetcher: Arc<IndexedSideFetcher>) -> Planner {
     Planner::new(vec![people(), books(), publishers()]).with_fetcher(fetcher)
 }
 
+#[test]
+fn a_zero_limit_shares_the_count_scan_before_offset() {
+    workers::block_on(async {
+        let fetcher = Arc::new(IndexedSideFetcher::new());
+        let select = &crate::parse_query(
+            "{ Person { COUNT(authoredBooks: {}) authoredBooks(limit: 0, offset: 1) { title } } }",
+        )
+        .unwrap()[0];
+        let plan = planner_over(fetcher.clone()).plan(select).unwrap();
+        let (rows, _) = run(plan).await;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(fetcher.book_reads.load(Ordering::SeqCst), 2);
+    })
+    .unwrap()
+}
+
 /// With no index on the parent FK, the Books are read once, in their own
 /// order, and each is kept when the indexed author matches.
 #[test]

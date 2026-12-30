@@ -185,6 +185,8 @@ testo query::one_to_one::with_filter_nested_secondary_relation_id::nested_select
 # Go does not resolve a child's secondary relation IDs before a one-to-many child selection's filter runs.
 testo query::one_to_many::with_filter_nested_secondary_relation_id::one_to_many_child_filter_resolves_secondary_relation_ids
 
+# Go keeps only the last projection of the repeated book and chapter selections; Rust includes both titles and the chapter's book ID.
+testo query::one_to_many_to_many::pages::repeated_pages_share_their_child_projection
 # Go reports "collection not found" for _not on the book score; Rust sums the complementary books.
 testo query::one_to_many::with_logical_aggregate_filters::negated_child
 # Go returns HTTP 500 for a null _or in a SUM filter; Rust ignores the absent condition as in a document filter.

@@ -75,6 +75,7 @@ impl Planner {
                     let already_joined = target.group_by.is_none()
                         && selection_join_info
                             .get(relation_field_name.as_str())
+                            .filter(|info| info.can_share)
                             .is_some_and(|info| {
                                 // Filters compare as Go's Filter.equal does: an absent filter
                                 // matches only an absent one, so an unfiltered aggregate never
@@ -83,7 +84,7 @@ impl Planner {
                                 let agg_filter_json = scan_filter.as_ref().map(|f| {
                                     serde_json::to_string(f.conditions()).unwrap_or_default()
                                 });
-                                !info.has_limit && info.filter_json == agg_filter_json
+                                info.filter_json == agg_filter_json
                             });
 
                     // Find the field in the parent collection

@@ -6,7 +6,7 @@ use schema::{CollectionVersion, FieldDescription};
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
-use crate::mapper::{Filter, OrderBy, OrderCondition, Requestable, Select};
+use crate::mapper::{Filter, Limit, OrderBy, OrderCondition, Requestable, Select};
 use crate::plan::{IndexScanNode, ScanNode};
 use crate::planner::PlanNode;
 
@@ -234,9 +234,8 @@ impl Planner {
             (None, None) => None,
         };
 
-        // Extract nested limit/offset and order_by for child index selection and
-        // per-parent application in TypeJoin.
-        let nested_limit = nested_select.limit.as_ref().and_then(|l| l.limit);
+        // Only a bounded page can stop a streaming join before it sees all children.
+        let nested_limit = nested_select.limit.as_ref().and_then(Limit::relation_bound);
         let nested_offset = nested_select.limit.as_ref().map(|l| l.offset).unwrap_or(0);
         let nested_order_by = nested_select.order_by.clone();
 
