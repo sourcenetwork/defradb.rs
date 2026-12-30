@@ -3,7 +3,7 @@ use super::{Axis, Property, Tier};
 pub(super) const CRATES: &str = "pg-compat";
 const ANCHOR: &str =
     "crates/database/pg-compat/src/handler/execute.rs translate_sql, field_types_for";
-const CASES: &str = "crates/database/pg-compat/tests/wire.rs failed_write_schema_lookup_cannot_dispatch_an_untyped_mutation";
+const CASES: &str = "crates/database/pg-compat/tests/wire.rs failed_write_schema_lookup_cannot_dispatch_an_untyped_mutation / translation_and_results_use_the_transaction_schema";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {

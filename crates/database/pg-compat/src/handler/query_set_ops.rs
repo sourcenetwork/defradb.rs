@@ -10,15 +10,19 @@ use crate::encode;
 use super::{pg_error, DefraQueryHandler};
 
 impl DefraQueryHandler {
-    async fn translate_set_arm(&self, query: &sqlparser::ast::Query) -> PgWireResult<String> {
-        let types = match bridge::extract_table_from_set_expr(&query.body) {
-            Some(name) => Some(self.field_types_for(&name).await?),
+    async fn translate_set_arm(
+        query: &sqlparser::ast::Query,
+        collections: &dyn query::CollectionProvider,
+    ) -> PgWireResult<(String, Option<std::sync::Arc<schema::CollectionVersion>>)> {
+        let collection = match bridge::extract_table_from_set_expr(&query.body) {
+            Some(name) => Some(Self::require_collection(collections, &name).await?),
             None => None,
         };
+        let types = collection.as_deref().map(Self::field_types_for);
         match bridge::dml::translate_query(query, types.as_ref())
             .map_err(super::translation_error)?
         {
-            SqlStatement::Query(graphql) => Ok(graphql),
+            SqlStatement::Query(graphql) => Ok((graphql, collection)),
             _ => Err(pg_error("0A000", "set operation requires SELECT".into())),
         }
     }
@@ -38,8 +42,10 @@ impl DefraQueryHandler {
                 crate::error::PgCompatError::UnsupportedSetOperand,
             ));
         }
-        let left_graphql = self.translate_set_arm(left_query).await?;
-        let right_graphql = self.translate_set_arm(right_query).await?;
+        let collections = self.session_collections(txn_id, caller)?;
+        let (left_graphql, collection) =
+            Self::translate_set_arm(left_query, collections.as_ref()).await?;
+        let (right_graphql, _) = Self::translate_set_arm(right_query, collections.as_ref()).await?;
         debug!(left = %left_graphql, right = %right_graphql, "Executing set operation");
 
         // Execute both
@@ -64,14 +70,6 @@ impl DefraQueryHandler {
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
-
-        // Get collection for encoding
-        let collection = self
-            .collections
-            .get_collection(&left_table)
-            .await
-            .ok()
-            .flatten();
 
         let left_fields_str = super::extract_fields_from_graphql(&left_graphql);
         let requested = encode::extract_requested_fields(&left_fields_str);

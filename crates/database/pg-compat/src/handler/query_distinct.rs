@@ -2,7 +2,7 @@ use futures::Sink;
 use identity::auth::Caller;
 use pgwire::api::results::Response;
 use pgwire::api::ClientInfo;
-use pgwire::error::{PgWireError, PgWireResult};
+use pgwire::error::PgWireResult;
 use pgwire::messages::PgWireBackendMessage;
 use rapidhash::{HashSetExt, RapidHashSet};
 
@@ -62,22 +62,10 @@ impl DefraQueryHandler {
             .cloned()
             .collect();
 
-        let collection = self
-            .collections
-            .get_collection(&table_name)
-            .await
-            .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-
-        match collection {
-            Some(col) => {
-                let fields_str = super::extract_fields_from_graphql(&graphql);
-                let requested = encode::extract_requested_fields(&fields_str);
-                encode::encode_response(&deduped, &col, &requested)
-            }
-            None => Err(pg_error(
-                "42P01",
-                format!("relation \"{}\" does not exist", table_name),
-            )),
-        }
+        let collections = self.session_collections(txn_id.as_deref(), caller.as_ref())?;
+        let col = Self::require_collection(collections.as_ref(), &table_name).await?;
+        let fields_str = super::extract_fields_from_graphql(&graphql);
+        let requested = encode::extract_requested_fields(&fields_str);
+        encode::encode_response(&deduped, &col, &requested)
     }
 }

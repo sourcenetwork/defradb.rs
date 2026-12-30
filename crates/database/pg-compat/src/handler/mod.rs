@@ -118,6 +118,33 @@ impl DefraQueryHandler {
         Self::execute_request_on(self.executor.as_ref(), request, txn_id).await
     }
 
+    fn session_collections(
+        &self,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Arc<dyn CollectionProvider>> {
+        let Some(id) = txn_id else {
+            return Ok(Arc::clone(&self.collections));
+        };
+        let handle = id
+            .parse()
+            .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
+        self.executor
+            .collections_in_txn(session_context(caller), &handle)
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))
+    }
+
+    async fn require_collection(
+        collections: &dyn CollectionProvider,
+        table: &str,
+    ) -> PgWireResult<Arc<schema::CollectionVersion>> {
+        collections
+            .get_collection(table)
+            .await
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?
+            .ok_or_else(|| pg_error("42P01", format!("relation \"{table}\" does not exist")))
+    }
+
     fn session_request(mut request: QueryRequest, caller: Option<&Caller>) -> QueryRequest {
         if let Some(caller) = caller {
             // The statement acts as the session's caller, and only before its
@@ -189,23 +216,11 @@ impl DefraQueryHandler {
             _ => return Ok(encode::encode_empty_response("SELECT 0")),
         };
 
-        let collection = self
-            .collections
-            .get_collection(&table_name)
-            .await
-            .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-
-        match collection {
-            Some(col) => {
-                let fields_str = extract_fields_from_graphql(graphql);
-                let requested = encode::extract_requested_fields(&fields_str);
-                encode::encode_response(docs, &col, &requested)
-            }
-            None => Err(pg_error(
-                "42P01",
-                format!("relation \"{}\" does not exist", table_name),
-            )),
-        }
+        let collections = self.session_collections(txn_id, caller)?;
+        let col = Self::require_collection(collections.as_ref(), &table_name).await?;
+        let fields_str = extract_fields_from_graphql(graphql);
+        let requested = encode::extract_requested_fields(&fields_str);
+        encode::encode_response(docs, &col, &requested)
     }
 
     async fn handle_mutation_single(
@@ -241,18 +256,14 @@ impl DefraQueryHandler {
         &self,
         table_name: &str,
         returning: Option<&'a str>,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Option<(Arc<schema::CollectionVersion>, &'a str)>> {
         let Some(fields) = returning else {
             return Ok(None);
         };
-        let collection = self
-            .collections
-            .get_collection(table_name)
-            .await
-            .map_err(|e| PgWireError::ApiError(Box::new(e)))?
-            .ok_or_else(|| {
-                pg_error("42P01", format!("relation \"{table_name}\" does not exist"))
-            })?;
+        let collections = self.session_collections(txn_id, caller)?;
+        let collection = Self::require_collection(collections.as_ref(), table_name).await?;
         Ok(Some((collection, fields)))
     }
 

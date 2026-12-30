@@ -1012,6 +1012,15 @@ impl QueryExecutor for GatedExecutor {
         self.execute(request).await
     }
 
+    fn collections_in_txn(
+        &self,
+        _: defra_core::RequestContext,
+        handle: &TransactionHandle,
+    ) -> query::Result<Arc<dyn query::CollectionProvider>> {
+        assert_eq!(handle.as_str(), "txn");
+        Ok(Arc::new(users_schema()))
+    }
+
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
         if let Some((_, step)) = &self.cascade {
             assert_eq!(step.fetch_add(1, Ordering::SeqCst), 0, "cascade retried");
@@ -1335,6 +1344,69 @@ fn failed_write_schema_lookup_cannot_dispatch_an_untyped_mutation() {
         let write = executor.dispatched.pop().unwrap();
         assert!(write.query.contains(r#"name: "42""#), "{}", write.query);
         assert!(executor.dispatched.is_empty());
+        shut_down(scope, client, server).await;
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.write_lookup")]
+fn translation_and_results_use_the_transaction_schema() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        // Users remains in the transaction after it disappears from the global catalog.
+        let (address, server) = server_with_schema(
+            &edge,
+            &scope,
+            executor.clone(),
+            Arc::new(StaticCollectionProvider::new(vec![])),
+        )
+        .await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut client).await;
+        let count = "SELECT COUNT(*) FROM Users WHERE name = 'Alice'";
+        let (kinds, error) = statement(&mut client, count).await;
+        assert_eq!(kinds, b"EZ");
+        assert_eq!(error_fields(&error).0, "42P01");
+        assert!(executor.dispatched.is_empty());
+        assert_eq!(statement(&mut client, "BEGIN").await.0, b"CZ");
+        let mut describe = parse_message("users", "SELECT name FROM Users", &[]);
+        describe.extend(describe_statement("users"));
+        describe.extend(sync_message());
+        send(&mut client, &describe).await;
+        assert_eq!(
+            timeout(LIMIT, until_ready(&mut client)).await.unwrap().0,
+            b"1tTZ"
+        );
+        assert!(executor.dispatched.is_empty());
+        for (sql, frames) in [
+            (count, &b"TDCZ"[..]),
+            ("SELECT name FROM Users WHERE name = 42", b"TCZ"),
+            ("SELECT DISTINCT name FROM Users WHERE name = 42", b"TCZ"),
+            (
+                "SELECT name FROM Users UNION SELECT name FROM Users",
+                b"TCZ",
+            ),
+            (
+                "INSERT INTO Users (name) VALUES (42) RETURNING name",
+                b"TCZ",
+            ),
+            ("UPDATE Users SET name = 42 WHERE name = 7", b"CZ"),
+            ("DELETE FROM Users WHERE name = 42", b"CZ"),
+            (count, b"TDCZ"),
+        ] {
+            assert_eq!(statement(&mut client, sql).await.0, frames, "{sql}");
+            let request = executor.dispatched.pop().unwrap();
+            if sql.starts_with("INSERT") {
+                assert!(request.query.contains(r#"name: "42""#), "{}", request.query);
+            }
+            if sql.contains(" UNION ") {
+                assert_eq!(executor.dispatched.pop().unwrap().query, request.query);
+            }
+            assert!(executor.dispatched.is_empty(), "{sql}");
+        }
         shut_down(scope, client, server).await;
     })
     .unwrap();
@@ -1697,6 +1769,17 @@ fn failed_upsert_batch_never_commits_its_prefix() {
         ) -> QueryResponse {
             assert_eq!(handle.as_str(), "batch");
             self.execute(request).await
+        }
+
+        fn collections_in_txn(
+            &self,
+            context: defra_core::RequestContext,
+            handle: &TransactionHandle,
+        ) -> query::Result<Arc<dyn query::CollectionProvider>> {
+            assert_eq!(handle.as_str(), "batch");
+            assert_eq!(context.identity(), Some(self.owner.as_str()));
+            assert!(context.authorization_expiration().is_some());
+            Ok(Arc::new(users_schema()))
         }
 
         async fn begin_txn(&self, _: bool) -> query::Result<TransactionHandle> {
