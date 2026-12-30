@@ -6,16 +6,32 @@
 //! Ties are broken here, when the query runs, and never stored, so a view's
 //! definition holds the query as Go stores it.
 
-use rapidhash::RapidHashMap;
+use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
 use serde_json::Value;
 
-use crate::error::Result;
+use crate::document::DocumentMapping;
+use crate::error::{QueryError, Result};
 use crate::mapper::{OrderBy, OrderCondition, OrderDirection, Requestable, Select};
+use crate::plan::row_key::RowsBy;
 use crate::plan::ViewRowsNode;
 use crate::planner::{PlanNode, Planner};
 use crate::runner::RelationRowFinish;
 use crate::select_decode::select_from_go_json;
+use crate::view_shape::{QueryScope, QueryShape};
+
+/// How the views a request reads order their documents, each by name.
+#[derive(Debug, Default)]
+pub(crate) struct ViewOrders {
+    /// The views looked at.
+    pub(crate) seen: RapidHashSet<String>,
+    /// The views whose every output comes from one document of their query,
+    /// or one group of it. Any other is one group.
+    pub(crate) per_document: RapidHashSet<String>,
+    /// Those of them that read their top-level documents in no particular
+    /// order.
+    pub(crate) unordered: RapidHashSet<String>,
+}
 
 /// The key every view list is finally ordered by.
 const DOC_ID: &str = "_docID";
@@ -26,17 +42,55 @@ impl Planner {
     /// their own names, which the view's mapping renames, except an aggregate,
     /// returned under its output name.
     ///
-    /// The planner's unordered view ([`Planner::with_unordered_view`]) gets no
-    /// docID key at its top level.
+    /// An unordered view ([`Planner::with_view_orders`]) gets no docID key at
+    /// its top level. One that reads another view gets none either: with no
+    /// keys left to compare, its rows sort by row key.
     pub(crate) fn view_source_select(&self, view: &str, query: &Value) -> Result<Select> {
         let mut select = select_from_go_json(query)?;
         let root = self.get_collection(&select.collection_name);
         let stored_order = select.order_by.clone();
         self.order_view_level(&mut select, root.as_deref(), true);
-        if self.unordered_view.as_deref() == Some(view) {
+        if self.view_orders.unordered.contains(view) {
             select.order_by = stored_order;
+        } else if root.is_some_and(|root| root.query.is_some()) {
+            select.order_by = Some(stored_order.unwrap_or_default());
         }
         Ok(select)
+    }
+
+    /// What puts the outputs of the live view `view` into groups. `source`
+    /// is the select it runs as, and `mapping` that of its rows.
+    pub(crate) fn rows_by(
+        &self,
+        view: &CollectionVersion,
+        source: &Select,
+        mapping: &DocumentMapping,
+    ) -> Result<RowsBy> {
+        if !self.view_orders.per_document.contains(&view.name) {
+            return Ok(RowsBy::Whole);
+        }
+        if let Some(group_by) = &source.group_by {
+            let indexes = group_by
+                .fields
+                .iter()
+                .map(|field| {
+                    mapping.first_index_of_name(field).ok_or_else(|| {
+                        QueryError::internal(format!("a view's groupBy field {field} has no value"))
+                    })
+                })
+                .collect::<Result<_>>()?;
+            return Ok(RowsBy::Values(indexes));
+        }
+        let scope = view
+            .query
+            .as_ref()
+            .map(|query| QueryShape::of(&query.query))
+            .transpose()?
+            .map(|shape| shape.scope());
+        Ok(match scope {
+            Some(QueryScope::Single) => RowsBy::SourceDocument,
+            _ => RowsBy::RootDocument,
+        })
     }
 
     /// `plan`, the plan of a view's source `select`, with its rows finished

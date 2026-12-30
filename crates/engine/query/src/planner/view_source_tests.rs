@@ -42,15 +42,18 @@ fn order_of(planner: &Planner, view: &str, query: &Value) -> Vec<Vec<String>> {
         .unwrap_or_default()
 }
 
-/// Only the planner's unordered view is not sorted; every other view, one it
-/// reads included, is read in docID order.
+/// Only an unordered view is not sorted; every other view is read in docID
+/// order.
 #[test]
 #[mantra_macros::req_test("defra.view.order.lens_input")]
-fn only_the_named_view_is_left_unordered() {
+fn only_an_unordered_view_is_not_sorted() {
     let query = users();
     let by_doc_id = vec![vec!["_docID".to_string()]];
     assert_eq!(order_of(&planner(), "UserView", &query), by_doc_id);
-    let unordered = planner().with_unordered_view(Some("UserView".to_string()));
+    let unordered = planner().with_view_orders(ViewOrders {
+        unordered: ["UserView".to_string()].into_iter().collect(),
+        ..Default::default()
+    });
     assert!(order_of(&unordered, "UserView", &query).is_empty());
     assert_eq!(order_of(&unordered, "InnerView", &query), by_doc_id);
 }

@@ -9,6 +9,7 @@ use serde_json::Value as JsonValue;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
+use crate::plan::row_key::RowKeys;
 use crate::planner::{Doc, PlanNode};
 
 /// ViewNode wraps a source plan node and converts documents between mappings.
@@ -20,6 +21,9 @@ pub struct ViewNode {
     source_mapping: DocumentMapping,
     target_mapping: DocumentMapping,
     current_doc: Doc,
+    /// Gives each row its row key; `None` when a lens already has, or none
+    /// is wanted.
+    row_keys: Option<RowKeys>,
 }
 
 impl ViewNode {
@@ -33,7 +37,14 @@ impl ViewNode {
             source_mapping,
             target_mapping,
             current_doc: Doc::default(),
+            row_keys: None,
         }
+    }
+
+    /// Gives each row its row key.
+    pub(crate) fn with_row_keys(mut self, keys: RowKeys) -> Self {
+        self.row_keys = Some(keys);
+        self
     }
 }
 
@@ -167,6 +178,9 @@ impl PlanNode for ViewNode {
     }
 
     async fn start(&mut self) -> Result<()> {
+        if let Some(keys) = &mut self.row_keys {
+            keys.restart();
+        }
         self.source.start().await
     }
 
@@ -178,6 +192,16 @@ impl PlanNode for ViewNode {
                 &self.target_mapping,
                 self.source.value(),
             );
+            let key = match &mut self.row_keys {
+                Some(keys) => {
+                    let group = keys.group_of(self.source.value())?;
+                    Some(keys.next_key(Some(group)))
+                }
+                None => self.source.value().row_key().cloned(),
+            };
+            if let Some(key) = key {
+                self.current_doc.set_row_key(key);
+            }
         }
         Ok(has_next)
     }

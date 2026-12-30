@@ -34,6 +34,7 @@ use crate::plan::{IndexScanNode, PermissionFilterNode, SEFilterNode, ScanNode, S
 use crate::planner::index_selection::{IndexScanParams, SelectEstimates};
 use crate::planner::vector_routing;
 use crate::planner::PlanNode;
+use crate::planner::ViewOrders;
 
 /// Maximum allowed nesting depth for nested queries (0-indexed).
 /// A depth of 0 is the root query, depth 1 is the first nested level, etc.
@@ -87,9 +88,9 @@ pub struct Planner {
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
     /// A view's outputs carry their source document as their `_docID`.
     pub(crate) view_sources: bool,
-    /// The view whose documents are read in no particular order
-    /// ([`Planner::with_unordered_view`]).
-    pub(crate) unordered_view: Option<String>,
+    /// How the views the request reads order their documents
+    /// ([`Planner::with_view_orders`]).
+    pub(crate) view_orders: ViewOrders,
     /// The stored views that run live now, by root ID
     /// ([`DocFetcher::view_runs_live`]).
     pub(super) live_views: rapidhash::RapidHashSet<u32>,
@@ -152,7 +153,7 @@ impl Planner {
             cutters: Default::default(),
             lens_store: None,
             view_sources: false,
-            unordered_view: None,
+            view_orders: ViewOrders::default(),
             live_views: Default::default(),
             acp: None,
             acp_registration_projection: None,
@@ -199,11 +200,10 @@ impl Planner {
         self
     }
 
-    /// Reads the documents of `view`, the queried view, in no particular
-    /// order; every other view, one it reads included, keeps docID order
-    /// (`QueryRunner::unordered_view`).
-    pub(crate) fn with_unordered_view(mut self, view: Option<String>) -> Self {
-        self.unordered_view = view;
+    /// Orders the documents of the views the request reads as `orders` says;
+    /// a view it does not name is All scope (`QueryRunner::view_orders`).
+    pub(crate) fn with_view_orders(mut self, orders: ViewOrders) -> Self {
+        self.view_orders = orders;
         self
     }
 
@@ -378,14 +378,8 @@ impl Planner {
             .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?
             .clone();
 
-        // A view this node stores reads its stored output; an `OnDemand` one runs
-        // live, and goes on so until its first stored output is built.
         if let Some(ref query_source) = collection.query {
-            if collection.view_storage.is_stored() && !self.live_views.contains(&collection.root_id)
-            {
-                return self.build_cached_view_plan(select, &collection);
-            }
-            return self.build_view_plan(select, &collection, query_source);
+            return self.plan_view(select, &collection, query_source, false);
         }
 
         if let Some(plan) = self.plan_grouped_similarity(select, &collection)? {
