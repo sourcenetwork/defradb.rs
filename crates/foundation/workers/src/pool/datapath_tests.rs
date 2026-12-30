@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use regolith::sync::SegQueue;
+use regolith::sync::{Event, SegQueue};
 
-use crate::{Config, Error, Pool, Target};
+use crate::{Background, Config, Error, Pool, Target};
 
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -45,7 +45,7 @@ fn a_non_waiting_submission_is_refused_when_the_worker_is_full() {
         ..Config::unplaced(1)
     })
     .unwrap();
-    let release = Arc::new(regolith::sync::Event::new());
+    let release = Arc::new(Event::new());
     let held = Arc::clone(&release);
     let first = crate::block_on(pool.submit(Target::Worker(0), move || async move {
         held.wait().await;
@@ -122,7 +122,44 @@ fn met_deadlines_off_the_pool_never_fill_the_fallback_pool() {
     );
 }
 
+fn gated_background(pool: &Pool) -> (Background, Arc<Event>) {
+    let started = Arc::new(Event::new());
+    let running = Arc::clone(&started);
+    let release = Arc::new(Event::new());
+    let held = Arc::clone(&release);
+    let work = crate::spawn_background(Some(pool), "gated", move || async move {
+        running.set();
+        held.wait().await;
+    });
+    crate::block_on_timeout(started.wait(), DEADLINE).unwrap();
+    assert!(!work.is_finished(), "only the launch has finished");
+    (work, release)
+}
+
+fn assert_background_success(work: Background) {
+    let start = Instant::now();
+    while !work.is_finished() {
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "background exit was not visible without polling the handle"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(crate::block_on_timeout(work, DEADLINE).unwrap(), Ok(()));
+}
+
 #[test]
+#[mantra_macros::req_test("defra.node_options.background_status")]
+fn background_status_tracks_the_daemon_without_polling_the_handle() {
+    let pool = pool(1);
+    let (work, release) = gated_background(&pool);
+    release.set();
+    assert_background_success(work);
+    pool.shutdown_blocking().unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.background_status")]
 fn background_work_stops_when_aborted_and_does_not_hold_up_shutdown() {
     let pool = pool(1);
     let ticks = Arc::new(SegQueue::new());
@@ -142,16 +179,24 @@ fn background_work_stops_when_aborted_and_does_not_hold_up_shutdown() {
         );
         std::thread::yield_now();
     }
+    assert!(!work.is_finished());
     work.abort();
-    assert_eq!(crate::block_on_timeout(work, DEADLINE).unwrap(), Ok(()));
+    assert_background_success(work);
 
-    let forever = crate::spawn_background(Some(&pool), "forever", std::future::pending);
+    let (forever, _release) = gated_background(&pool);
     pool.shutdown_blocking().unwrap();
-    assert!(crate::block_on_timeout(forever, DEADLINE).unwrap().is_err());
+    assert!(forever.is_finished());
+    assert_eq!(
+        crate::block_on_timeout(forever, DEADLINE).unwrap(),
+        Err(Error::ShutDown)
+    );
 
     let refused = crate::spawn_background(Some(&pool), "late", || async {});
     assert!(refused.is_finished());
-    assert_eq!(crate::block_on(refused).unwrap(), Err(Error::ShutDown));
+    assert_eq!(
+        crate::block_on_timeout(refused, DEADLINE).unwrap(),
+        Err(Error::ShutDown)
+    );
 }
 
 #[test]

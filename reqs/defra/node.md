@@ -204,6 +204,14 @@ A remembered query whose execution fails or times out reports that error once. I
 
 Query compilation never changes an answer or an error: the rows, their order, their field values and every error are the same on a node with compiled queries on and on one with them off.
 
+# `defra.node_options.background_status`: Background status observes the task, not its launch
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::datapath_tests::background_status_tracks_the_daemon_without_polling_the_handle", "pool::datapath_tests::background_work_stops_when_aborted_and_does_not_hold_up_shutdown", "pool::background::tests::taking_the_launch_result_does_not_hide_an_observed_exit"]
+- **Scope:** "Native worker tests, not Testo: only an embedder can inspect a daemon handle before awaiting it and poll between task exit and result delivery."
+
+`Background::is_finished` is false while the daemon is running, even after its launch has completed. It turns true without polling the handle when the daemon ends, is aborted, or loses its worker. Once visible, the exit stays visible even if the first poll takes the launch result before the worker delivers the final outcome. Status checks leave the result available: waiting returns success for completion or abort and `ShutDown` for worker shutdown or refusal by a stopped pool.
+
 # `defra.node_options.vera_acp`: A C host decides document ACP on a Vera node
 
 - **Parents:** ["defra.node_options"]

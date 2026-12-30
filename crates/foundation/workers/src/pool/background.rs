@@ -10,7 +10,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
 use regolith::sync::Event;
@@ -23,12 +23,14 @@ use crate::{Completion, Error};
 /// [`abort`](Background::abort) stops it.
 #[must_use = "background work runs until aborted; keep the handle to stop it"]
 pub struct Background {
-    stop: Arc<Event>,
+    // Only the launcher, then the daemon, keeps the abort signal alive.
+    // A handle need not poll the launch result to observe the daemon's exit.
+    stop: Weak<Event>,
     state: State,
 }
 
 enum State {
-    /// Its worker has not started it yet.
+    /// The handle has not taken the launch result yet.
     Starting(Completion<crate::Result<Completion<()>>>),
     Running(Completion<()>),
     /// It never started, for this reason.
@@ -60,8 +62,8 @@ where
     F: crate::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future<Output = ()> + 'static,
 {
-    let stop = Arc::new(Event::new());
-    let stopped = Arc::clone(&stop);
+    let stopped = Arc::new(Event::new());
+    let stop = Arc::downgrade(&stopped);
     let started = spawn(pool, name, move || async move {
         crate::worker::spawn_daemon_named(name, until(stopped, make()))
     });
@@ -71,7 +73,7 @@ where
 #[inline(never)]
 fn build_background(
     name: &'static str,
-    stop: Arc<Event>,
+    stop: Weak<Event>,
     started: crate::Result<Completion<crate::Result<Completion<()>>>>,
 ) -> Background {
     let state = match started {
@@ -96,14 +98,19 @@ where
 impl Background {
     /// Stops the work at its next poll.
     pub fn abort(&self) {
-        self.stop.set();
+        if let Some(stop) = self.stop.upgrade() {
+            stop.set();
+        }
     }
 
     /// Whether the work has ended, however it ended.
+    /// Checking status does not poll the handle or consume its result.
     pub fn is_finished(&self) -> bool {
         match &self.state {
-            State::Starting(_) => false,
-            State::Running(done) => done.is_finished(),
+            State::Starting(started) => started.is_finished() && self.stop.strong_count() == 0,
+            // The daemon can release its signal just before the worker sends
+            // the result. Taking the launch result must not undo an observed exit.
+            State::Running(done) => done.is_finished() || self.stop.strong_count() == 0,
             State::Refused(_) | State::Ended => true,
         }
     }
@@ -147,5 +154,30 @@ impl std::fmt::Debug for Background {
         f.debug_struct("Background")
             .field("finished", &self.is_finished())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.background_status")]
+    fn taking_the_launch_result_does_not_hide_an_observed_exit() {
+        let signal = Arc::new(Event::new());
+        let (launch, started) = crate::completion::channel();
+        let (send, done) = crate::completion::channel();
+        let mut handle = build_background("exit", Arc::downgrade(&signal), Ok(started));
+        launch.send(Ok(done));
+        assert!(!handle.is_finished());
+
+        // The worker sends the outcome after the daemon future returns.
+        drop(signal);
+        assert!(handle.is_finished());
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert_eq!(Pin::new(&mut handle).poll(&mut cx), Poll::Pending);
+        assert!(handle.is_finished());
+        send.send(());
+        assert_eq!(Pin::new(&mut handle).poll(&mut cx), Poll::Ready(Ok(())));
     }
 }
