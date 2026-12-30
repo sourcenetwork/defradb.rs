@@ -126,6 +126,11 @@ HTTP client redirects (`HttpClient.Redirect`):
 - `HttpClient.endless_redirects_fail`: `[propext, Quot.sound]`
 - `HttpClient.per_hop_defaults_leak`, `shipped_defaults_stay_home`, `host_only_downgrade_leaks`, `host_only_port_leaks`, `shipped_strips_downgrade_and_port`, `unlimited_runs_past_the_limit`, `shipped_stops_at_the_limit`: *(no axioms)*
 
+SQL floating precision (`PgFloatPrecision`): Choose the stored floating-point type at the declared bit boundary or reject an invalid precision.
+See `crates/database/pg-compat/src/bridge/ddl.rs`.
+
+- `narrow`, `wide`, `reject`: `[propext, Quot.sound]`
+
 HTTP body deadline (`HttpClient.BodyDeadline`):
 
 - `HttpClient.BodyDeadline.ends_after_timeout`, `at_most_one_timeout`: `[propext, Quot.sound]`

@@ -42,6 +42,14 @@ Quoted integer text must fit **before** the outer signs apply. For example, `- -
 
 In `SELECT` and `UPDATE` predicates on integer columns, a bare integer must fit the signed 64-bit range **after** combining its signs. Thus `-9223372036854775808` and `- - -9223372036854775808` are valid, but `- -9223372036854775808` fails with `42601` and `unsupported SQL: invalid integer: 9223372036854775808`. This predicate check does not apply to `VALUES` or `SET` expressions, decimal or exponent literals, floating-point columns or the wider JSON integer range in `DELETE` filters (see `defra.pg_compat.cascade.parents`).
 
+# `defra.pg_compat.float_precision`: Floating precision selects the stored type
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::float_precision::float_precision_selects_the_stored_and_described_type", "bridge::tests::float_precision_is_checked_before_emitting_sdl"]
+- **Scope:** "The bridge case in `crates/database/pg-compat/src/bridge/tests.rs` checks emitted SDL that is not exposed by a wire response."
+
+`REAL`, `FLOAT4` and `FLOAT(1)` through `FLOAT(24)` create single-precision fields (OID `700`). Unqualified `FLOAT`, `FLOAT(25)` through `FLOAT(53)`, `FLOAT8` and `DOUBLE PRECISION` create double-precision fields (OID `701`). A precision outside 1 through 53 reports SQLSTATE `42601` with `unsupported SQL: FLOAT precision must be between 1 and 53` before creating the table. Inserting `16777217` yields `16777216` only in the single-precision fields.
+
 # `defra.pg_compat.having.exact_equality`: HAVING compares computed numbers without a tolerance
 
 - **Parents:** ["defra"]
