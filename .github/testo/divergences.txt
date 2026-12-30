@@ -356,3 +356,17 @@ testo explain::debug::with_view_transform::debug_explain_request_with_view_with_
 # Subject (defra.view.status.build_action); Go lists an empty Subject.
 testo collection::refresh::list_actions::refresh_collection_list_action_lists_uncompleted_refresh
 testo collection::refresh::list_actions::refresh_collection_list_action_records_error_against_refresh_action
+
+# Go's viewNode.Value copies each child with convertBetweenMaps, dropping the Hidden flag groupNode.Next sets, so a view over a GROUP window returns the rows outside it; Rust returns only the window.
+testo view::query_arguments::view_group_window_is_applied_once
+# Go marks a view's first synced version non-materialized; Rust gives it the default ViewStorage, Materialized (defra.net.sync.view_storage).
+testo net::sync::collection_version::view_materialization::a_views_first_synced_version_has_the_default_storage
+# Rust canonicalizes arithmetic NaN bits; Go's default Wasmtime engine retains the input payload.
+testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_a_registered_lens
+testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_an_inverse_migration
+# Go refuses a renamed copy that keeps the source FieldID as a field mutation.
+# Rust assigns the copy a new ID and preserves the source field.
+testo collection_version::updates::copy::field::existing::a_copy_with_the_original_id_gets_independent_storage
+# Go also lists a parent as an orphan when its child's foreign key is indexed only
+# as the first field of a composite index, so John comes back twice; Rust once.
+testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans

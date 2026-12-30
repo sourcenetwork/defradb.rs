@@ -520,6 +520,12 @@ pub struct DB {
     /// weakly: the driver holds the database, and its owner, the peer, ends it.
     pub(crate) view_switch_driver:
         regolith::sync::Atom<Option<std::sync::Weak<dyn crate::view::ViewSwitchDriver>>>,
+    /// Each view's last seen cause not to sync, so becoming ineligible logs once.
+    pub(crate) view_sync_watch: views::eligibility::SyncWatch,
+    /// What sends the view versions this node writes, once the network edge
+    /// has set it.
+    pub(crate) view_version_sender:
+        regolith::sync::Atom<Option<Arc<dyn crate::view::ViewVersionSender>>>,
     /// Names one live ACP cleanup so stale durable claims cannot be mistaken
     /// for it.
     replication_runtime: Arc<replication::ReplicationRuntime>,
@@ -701,6 +707,8 @@ impl DB {
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
             view_builds: views::queue::BuildQueue::new(),
+            view_switches: views::switch_wait::SwitchWaits::new(),
+            view_switch_driver: regolith::sync::Atom::new(None),
             view_sync_watch: views::eligibility::SyncWatch::default(),
             view_version_sender: regolith::sync::Atom::new(None),
             replication_runtime: Arc::default(),

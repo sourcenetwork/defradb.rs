@@ -94,7 +94,6 @@ impl crate::database::DB {
                 for build in builds.iter() {
                     generation::start_build(
                         &headstore,
-                        &datastore,
                         build.view.root_id,
                         Generation {
                             id: build.generation,
@@ -111,6 +110,8 @@ impl crate::database::DB {
                     )
                     .await?;
                 }
+                // A switch these builds replaced has no task left to end it.
+                db.sweep_view_generations_on_commit(&datastore).await?;
                 Ok::<_, Error>(())
             })
         })
@@ -121,7 +122,13 @@ impl crate::database::DB {
     /// build's generation, a page per transaction. A page whose build was
     /// abandoned fails with why.
     async fn fill_generation(self: &Arc<Self>, build: &Build) -> Result<()> {
-        let rows = Arc::new(Box::pin(self.view_rows(&build.view)).await?);
+        match Box::pin(self.view_output(&build.view)).await? {
+            BuildOutput::Rows(rows) => self.fill_rows(build, Arc::new(rows)).await,
+            BuildOutput::Groups(groups) => self.fill_groups(build, Arc::new(groups)).await,
+        }
+    }
+
+    async fn fill_rows(self: &Arc<Self>, build: &Build, rows: Arc<Vec<Vec<u8>>>) -> Result<()> {
         for page in generation::pages(&rows) {
             let rows = rows.clone();
             let build = build.clone();
@@ -198,17 +205,13 @@ impl crate::database::DB {
         let output = async {
             let collections = self.get_all_collection_versions_with_txn(&txn).await?;
             let registered = super::ops::registered_version_ids(&txn).await?;
-            let fetcher = crate::read::doc::DbDocFetcher::lent(&txn);
-            Ok::<_, Error>(
-                Box::pin(views::run_view_query(
-                    fetcher,
-                    view,
-                    &collections,
-                    &registered,
-                    self.lens_store().clone(),
-                ))
-                .await?,
-            )
+            Box::pin(self.build_output(
+                &txn,
+                view,
+                &collections,
+                &registered,
+                self.lens_store().clone(),
+            ))
             .await
         }
         .await;

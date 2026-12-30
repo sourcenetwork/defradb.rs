@@ -88,7 +88,9 @@ Rust this stands for:
   listed twice or out of order through `check_parents` before it compares the bytes;
 - `crates/foundation/defra-core/src/view_block/item.rs`: `ViewItem`, `ViewItem::encode`
   (`encodeItem`), `ViewItem::decode` (`decodeItem`) and `ViewItem::accept` (`acceptItem`);
-- `crates/foundation/defra-core/src/view_block/output.rs` `OutputDocument`: the output map.
+- `crates/foundation/defra-core/src/view_block/output.rs` `OutputDocument`: the output map;
+  its `number_to_ipld` (a JSON number to a float) and `cbor.rs` `value` (writing a float)
+  both write `-0.0` as `0.0`, which `writeFloat` stands for.
 - `crates/database/views/src/sync/received.rs` `Assembly::blocks`: a pull's receiver, which
   checks every block against its CID and takes a header or an item only through `accept`.
 

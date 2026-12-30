@@ -153,41 +153,6 @@ impl crate::database::DB {
         Ok(collections)
     }
 
-    /// Build the view cache for a materialized view.
-    ///
-    /// This executes the view's underlying query and replaces the cached rows
-    /// with its results in `txn`, so a failing query leaves the previous rows.
-    async fn build_view_cache(
-        &self,
-        txn: &crate::txn::LentTxn,
-        collection: &CollectionVersion,
-        collections: &[CollectionVersion],
-        registered: &RapidHashSet<String>,
-        lenses: Arc<dyn lens::TransformStore>,
-    ) -> Result<()> {
-        if collection.query.is_none() {
-            return Ok(());
-        }
-        let fetcher = crate::read::doc::DbDocFetcher::lent(txn);
-        let rows =
-            views::run_view_query(fetcher, collection, collections, registered, lenses).await?;
-        let generation = views::generation::Generation {
-            id: self.allocate_view_generation().await?,
-            version_id: collection.version_id.clone(),
-        };
-        let datastore = txn.datastore()?;
-        views::replace_cache_rows(
-            &txn.headstore()?,
-            &datastore,
-            collection.root_id,
-            &collection.name,
-            generation,
-            &rows,
-        )
-        .await?;
-        self.sweep_view_generations_on_commit(&datastore).await
-    }
-
     /// Get all active collections as CollectionVersion objects (internal helper).
     pub(crate) fn get_all_active_collections_internal(&self) -> Result<Vec<CollectionVersion>> {
         Ok(self.collections.peek(|cache| {

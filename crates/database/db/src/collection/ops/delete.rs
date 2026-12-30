@@ -15,6 +15,7 @@ struct DeleteCollection {
     collections: Arc<EpochedCollections>,
     codes: Arc<CodeCaches>,
     switches: Arc<views::switch_wait::SwitchWaits>,
+    requests: crate::owed::Requests,
 }
 
 impl BasicWrite for DeleteCollection {
@@ -295,6 +296,7 @@ impl crate::database::DB {
             collections: Arc::clone(&self.collections),
             codes: Arc::clone(&self.vector_codes),
             switches: Arc::clone(&self.view_switches),
+            requests: self.owed.requests.clone(),
         })
         .await
     }

@@ -87,7 +87,7 @@ fn relations_and_views_read_it() {
         ),
         AddView {
             query: "Book { title }".into(),
-            sdl: "type Titles @materialized(if: false) { title: String }".into(),
+            sdl: "type Titles @storage(mode: OnDemand) { title: String }".into(),
             ..Default::default()
         }
         .into(),

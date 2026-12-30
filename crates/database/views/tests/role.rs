@@ -161,18 +161,6 @@ fn a_relation_within_a_collection_set_reads_the_member_it_names() {
     assert_eq!(view_role(&mentors, &[author]).unwrap(), ViewRole::Maintains);
 }
 
-/// An aggregate as Go's `request.Select` stores it: its targets name the
-/// relation it counts.
-fn counting_books() -> Value {
-    serde_json::json!({
-        "Name": "Author",
-        "Fields": [
-            {"Name": "name"},
-            {"Name": "_count", "Targets": [{"HostName": "books", "Filter": null}]},
-        ],
-    })
-}
-
 #[test]
 fn a_filter_or_an_aggregate_through_a_relation_reads_its_collection() {
     let filtered = view(r#"Author(filter: {books: {title: {_eq: "Dune"}}}) { name }"#);

@@ -14,9 +14,10 @@ use storage::keys::datastore::ViewCacheKey;
 use storage::keys::utils::decode_uvarint_ascending;
 
 /// Builds the view `name` (`view`) whole in the caller's transaction: a new
-/// `generation` holding `rows`, served from that transaction's commit; the
-/// sweep removes the one it replaces. Only tests build this way: every build
-/// the node runs writes a page per transaction (`DB::paged_refresh`).
+/// `generation` holding `rows`, served from that transaction's commit, with
+/// a view-level tree kept when `storage` is `Materialized`; the sweep removes
+/// the generation it replaces. Only tests build this way: every build the node
+/// runs writes a page per transaction (`DB::paged_refresh`).
 pub async fn replace_cache_rows(
     headstore: &NamespaceView,
     datastore: &NamespaceView,
@@ -27,7 +28,7 @@ pub async fn replace_cache_rows(
     rows: &[Vec<u8>],
 ) -> crate::Result<()> {
     let id = generation.id;
-    generation::start_build(headstore, datastore, view, generation).await?;
+    generation::start_build(headstore, view, generation).await?;
     crate::tree::start(headstore, view, id, storage).await?;
     generation::write_page(headstore, datastore, view, name, id, 0, rows).await?;
     generation::complete_build(headstore, view, name, id).await
@@ -46,31 +47,19 @@ pub async fn replace_single_groups(
     groups: &[crate::single::SourceGroup],
 ) -> crate::Result<()> {
     let id = generation.id;
-    generation::start_build(headstore, datastore, view, generation).await?;
+    generation::start_build(headstore, view, generation).await?;
     crate::tree::start(headstore, view, id, storage).await?;
     Box::pin(crate::single::write_single_page(
         headstore, datastore, view, name, id, groups,
     ))
     .await?;
-    generation::complete_build(headstore, datastore, view, name, id).await
+    generation::complete_build(headstore, view, name, id).await
 }
 
-/// The key prefix of the generation the view serves, or `None` when it
-/// serves none yet.
-async fn serving_prefix(
-    headstore: &NamespaceView,
-    collection_id: u32,
-) -> query::error::Result<Option<Vec<u8>>> {
-    let serving = generation::serving_generation(headstore, collection_id)
-        .await
-        .map_err(|error| {
-            QueryError::execution(format!("failed to read view generation: {error}"))
-        })?;
-    Ok(serving.map(|generation| ViewCacheKey::generation_prefix(collection_id, generation)))
-}
-
-/// A bounded stream over a stored view's rows. The caller keeps the
-/// transaction behind the datastore it was opened on alive while it reads.
+/// A bounded stream over what a stored view serves: the position keys of
+/// its serving generation when it has any, as a Single view's has, and the
+/// generation's cache rows otherwise. The caller keeps the transaction
+/// behind the stores it was opened on alive while it reads.
 pub struct CacheStream {
     source: Option<Source>,
 }

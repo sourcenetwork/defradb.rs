@@ -223,7 +223,7 @@ impl DbMergeHandler {
         // A type a view's output embeds is held as the node that added the
         // view holds it: reachable only through the view's fields.
         schema.is_embedded_only |= metadata.is_embedded_type;
-        // Both are in the delta and in the identity, so a record rebuilt from
+        // All three are in the delta and in the identity, so a record rebuilt from
         // one that dropped them would describe a different collection from the
         // one the block names. Being in the identity is also why a patch writes
         // the same values as the version it supersedes: changing one would
@@ -332,7 +332,6 @@ impl DbMergeHandler {
                 );
             }
         }
-        schema.is_materialized = schema.query.is_none();
 
         if let Some(error) = definition_chunks::chunk_settings_error(previous.as_ref(), &schema) {
             return Ok(definition_chunks::reject_chunk_settings(&schema, &error));

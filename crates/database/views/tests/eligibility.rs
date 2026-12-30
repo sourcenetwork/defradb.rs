@@ -5,8 +5,8 @@
 use futures::executor::block_on;
 use lens::UnsupportedTransformStore;
 use schema::{
-    CType, CollectionVersion, FieldDescription, FieldKind, PolicyDescription, QuerySource,
-    ScalarKind, ViewStorage,
+    CType, CollectionSetDescription, CollectionVersion, FieldDescription, FieldKind,
+    PolicyDescription, QuerySource, ScalarKind, ViewStorage,
 };
 use serde_json::{json, Value};
 use views::eligibility::{
@@ -221,6 +221,33 @@ fn a_source_reached_by_a_secondary_relations_id_is_read() {
 /// A foreign key is the document's own field, so the collection it points at
 /// is no source. The view is still refused, for its scope: the query does not
 /// say which side stores the link.
+/// Collections defined together name each other by their place in the set.
+#[test]
+fn a_source_reached_within_a_collection_set_is_read() {
+    let placed = |mut member: CollectionVersion, place: i32| {
+        member.collection_set = Some(CollectionSetDescription {
+            collection_set_id: "set".into(),
+            relative_id: place,
+        });
+        member
+    };
+    let mut books = relation("books", "Book");
+    books.kind = FieldKind::SelfRef {
+        relative_id: "1".into(),
+        is_array: true,
+    };
+    let held = [
+        placed(collection("Author", vec![scalar("name"), books]), 0),
+        placed(with_policy(collection("Book", vec![scalar("title")])), 1),
+    ];
+    let view = view("UserView", "Author { name books { title } }");
+    let refusal = refusal(&view, &held, false);
+    assert!(
+        matches!(&refusal, Some(SyncRefusal::Policy { collection, .. }) if collection == "Book"),
+        "{refusal:?}"
+    );
+}
+
 #[test]
 fn a_foreign_key_reads_only_its_own_document() {
     let [publisher, book] = publisher_and_book();

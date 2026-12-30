@@ -1,5 +1,8 @@
-use integration_test::actions::{AddCollection, AddDoc, AddView, RefreshViews, Request, Truncate};
+use integration_test::actions::{
+    AddCollection, AddDoc, AddView, RefreshViews, Request, Truncate, UpdateDoc,
+};
 use integration_test::failing_view_build;
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::{json, Value};
 
@@ -182,7 +185,7 @@ fn named_refresh_preserves_arrays_larger_than_the_view_size_constraint() {
             .into(),
             AddView {
                 query: "User { name pointsListInt pointsListFloat32 pointsListFloat64 }".into(),
-                sdl: r#"type UserView @materialized(if: true) {
+                sdl: r#"type UserView @storage(mode: Materialized) {
                     name: String
                     pointsListInt: [Int!] @constraints(size: 2)
                     pointsListFloat32: [Float32!] @constraints(size: 2)
@@ -195,7 +198,7 @@ fn named_refresh_preserves_arrays_larger_than_the_view_size_constraint() {
             // A refresh that ignores the selector would also populate this cache.
             AddView {
                 query: "User { name }".into(),
-                sdl: "type UserNames @materialized(if: true) { name: String }".into(),
+                sdl: "type UserNames @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }
             .into(),

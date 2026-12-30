@@ -59,35 +59,35 @@ fn view_top_level_arguments_are_stored_and_applied() {
             ),
             add_view(
                 "User(order: {name: ASC}) { name }",
-                "type OrderedUsersView @materialized(if: false) { name: String }",
+                "type OrderedUsersView @storage(mode: OnDemand) { name: String }",
             ),
             add_view(
                 "User(limit: 2) { name }",
-                "type LimitedUsersView @materialized(if: false) { name: String }",
+                "type LimitedUsersView @storage(mode: OnDemand) { name: String }",
             ),
             add_view(
                 "User(offset: 2) { name }",
-                "type OffsetUsersView @materialized(if: false) { name: String }",
+                "type OffsetUsersView @storage(mode: OnDemand) { name: String }",
             ),
             add_view(
                 "User(groupBy: [age]) { age }",
-                "type GroupedUsersView @materialized(if: false) { age: Int }",
+                "type GroupedUsersView @storage(mode: OnDemand) { age: Int }",
             ),
             add_view(
                 "User(order: {name: ASC}) { name }",
-                "type MaterializedOrderedUsersView @materialized(if: true) { name: String }",
+                "type MaterializedOrderedUsersView @storage(mode: Materialized) { name: String }",
             ),
             add_view(
                 "User(limit: 2) { name }",
-                "type MaterializedLimitedUsersView @materialized(if: true) { name: String }",
+                "type MaterializedLimitedUsersView @storage(mode: Materialized) { name: String }",
             ),
             add_view(
                 "User(offset: 2) { name }",
-                "type MaterializedOffsetUsersView @materialized(if: true) { name: String }",
+                "type MaterializedOffsetUsersView @storage(mode: Materialized) { name: String }",
             ),
             add_view(
                 "User(groupBy: [age]) { age }",
-                "type MaterializedGroupedUsersView @materialized(if: true) { age: Int }",
+                "type MaterializedGroupedUsersView @storage(mode: Materialized) { age: Int }",
             ),
             add_doc("User", json!({ "name": "Cat", "age": 3 })),
             add_doc("User", json!({ "name": "Ann", "age": 1 })),
@@ -205,42 +205,42 @@ fn view_nested_relation_arguments_are_stored_and_applied() {
                     name
                     books(filter: {rating: {_eq: 2}}) { title }
                 }"#,
-                "type FilteredBooksView @materialized(if: false) { name: String books: [Book] }",
+                "type FilteredBooksView @storage(mode: OnDemand) { name: String books: [Book] }",
             ),
             add_view(
                 r#"Author {
                     name
                     books(filter: {rating: {_eq: 2}}) { title }
                 }"#,
-                "type FilteredBooksMatView @materialized(if: true) { name: String books: [Book] }",
+                "type FilteredBooksMatView @storage(mode: Materialized) { name: String books: [Book] }",
             ),
             add_view(
                 r#"Author {
                     name
                     books(order: {rating: ASC}) { title }
                 }"#,
-                "type OrderedBooksView @materialized(if: false) { name: String books: [Book] }",
+                "type OrderedBooksView @storage(mode: OnDemand) { name: String books: [Book] }",
             ),
             add_view(
                 r#"Author {
                     name
                     books(order: {rating: ASC}) { title }
                 }"#,
-                "type OrderedBooksMatView @materialized(if: true) { name: String books: [Book] }",
+                "type OrderedBooksMatView @storage(mode: Materialized) { name: String books: [Book] }",
             ),
             add_view(
                 r#"Author {
                     name
                     books(order: {rating: ASC}, limit: 1) { title }
                 }"#,
-                "type LimitedBooksView @materialized(if: false) { name: String books: [Book] }",
+                "type LimitedBooksView @storage(mode: OnDemand) { name: String books: [Book] }",
             ),
             add_view(
                 r#"Author {
                     name
                     books(order: {rating: ASC}, limit: 1) { title }
                 }"#,
-                "type LimitedBooksMatView @materialized(if: true) { name: String books: [Book] }",
+                "type LimitedBooksMatView @storage(mode: Materialized) { name: String books: [Book] }",
             ),
             AddDoc {
                 collection: "Author".into(),
@@ -348,7 +348,7 @@ fn view_aggregate_target_arguments_are_stored_and_applied() {
         bounded: COUNT(books: {filter: {_and: [{rating: {_gt: 1}}, {rating: {_lt: 3}}]}})
         tieBroken: SUM(books: {field: pages, order: [{rating: ASC}, {title: DESC}], limit: 2})
     }"#;
-    let sdl = r#"type AggregateBooksView @materialized(if: false) {
+    let sdl = r#"type AggregateBooksView @storage(mode: OnDemand) {
         name: String
         filtered: Int
         limited: Int
@@ -358,7 +358,7 @@ fn view_aggregate_target_arguments_are_stored_and_applied() {
         bounded: Int
         tieBroken: Int
     }"#;
-    let materialized_sdl = r#"type AggregateBooksMatView @materialized(if: true) {
+    let materialized_sdl = r#"type AggregateBooksMatView @storage(mode: Materialized) {
         name: String
         filtered: Int
         limited: Int
@@ -472,14 +472,14 @@ fn view_query_order_and_limit_reach_a_lens() {
         }
         .into(),
     ];
-    for (name, materialized) in [("LensedUsersView", false), ("LensedUsersMatView", true)] {
+    for (name, storage) in [
+        ("LensedUsersView", "OnDemand"),
+        ("LensedUsersMatView", "Materialized"),
+    ] {
         actions.push(
             AddView {
                 query: query.into(),
-                sdl: format!(
-                    "type {name} @materialized(if: {materialized}) {{ fullName: String }}"
-                )
-                .into(),
+                sdl: format!("type {name} @storage(mode: {storage}) {{ fullName: String }}").into(),
                 transform_cid: Some(Text::concat([
                     Text::from(""),
                     Text::reference("lens"),
@@ -556,7 +556,7 @@ fn view_relation_within_relation_keeps_its_nested_fields() {
                         books(order: {rating: ASC}) { title }
                     }
                 }"#,
-                "type PublisherView @materialized(if: false) { name: String authors: [Author] }",
+                "type PublisherView @storage(mode: OnDemand) { name: String authors: [Author] }",
             ),
             AddDoc {
                 collection: "Publisher".into(),
@@ -623,7 +623,7 @@ fn view_group_window_is_applied_once() {
             add_collection("type User { name: String age: Int }"),
             add_view(
                 query,
-                "type GroupWindowView @materialized(if: false) { age: Int people: [User] }",
+                "type GroupWindowView @storage(mode: OnDemand) { age: Int people: [User] }",
             ),
             add_doc("User", json!({ "name": "John", "age": 32 })),
             add_doc("User", json!({ "name": "Bob", "age": 32 })),
@@ -667,7 +667,7 @@ fn view_relation_limit_applies_through_a_to_one_relation() {
                         books(order: {rating: ASC}, limit: 1) { title }
                     }
                 }"#,
-                "type BookAuthorView @materialized(if: false) { title: String author: Author }",
+                "type BookAuthorView @storage(mode: OnDemand) { title: String author: Author }",
             ),
             AddDoc {
                 collection: "Author".into(),
@@ -739,12 +739,15 @@ fn view_nested_relation_arguments_reach_a_lens() {
         }
         .into(),
     ];
-    for (name, materialized) in [("LensedBooksView", false), ("LensedBooksMatView", true)] {
+    for (name, storage) in [
+        ("LensedBooksView", "OnDemand"),
+        ("LensedBooksMatView", "Materialized"),
+    ] {
         actions.push(
             AddView {
                 query: query.into(),
                 sdl: format!(
-                    "type {name} @materialized(if: {materialized}) {{ fullName: String books: [Book] }}"
+                    "type {name} @storage(mode: {storage}) {{ fullName: String books: [Book] }}"
                 )
                 .into(),
                 transform_cid: Some(Text::concat([

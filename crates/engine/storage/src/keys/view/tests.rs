@@ -4,7 +4,9 @@
 use defra_core::view_block::GroupingId;
 use proptest::prelude::*;
 
-use super::{ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey};
+use super::{
+    ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewStagingKey, ViewTreeRootKey,
+};
 use crate::corekv::Key;
 use crate::keys::utils::{InstanceType, SEPARATOR};
 use crate::keys::DataStoreKey;

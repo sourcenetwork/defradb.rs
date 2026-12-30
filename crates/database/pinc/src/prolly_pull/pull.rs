@@ -10,7 +10,8 @@ use prolly::{Difference, Hash, Progress, RemoteWalk, Store, Tree};
 
 use super::frame::{read_frame, write_frame};
 use super::{
-    node_cid, node_hash, RootExchange, MAX_NODES_PER_REQUEST, MAX_PULL_REPLY, PULL_MESSAGE_DEADLINE,
+    node_cid, node_hash, RootExchange, MAX_NODES_PER_REQUEST, MAX_PULL_BLOCK_REPLY, MAX_PULL_REPLY,
+    PULL_MESSAGE_DEADLINE,
 };
 use crate::message_signer::{verify_signed, MessageSigner};
 use crate::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
@@ -60,7 +61,7 @@ impl Pull {
             offered: None,
             received: 0,
         };
-        let mut answer: E::Answer = pull.answer().await?;
+        let mut answer: E::Answer = pull.answer(MAX_PULL_REPLY).await?;
         verify_signed(peer, &mut answer).map_err(|error| pull.unanswered(error))?;
         pull.offered = match E::offered(&answer) {
             None => None,
@@ -112,7 +113,8 @@ impl Pull {
 
     /// Fetches the blocks `cids` names that are not tree nodes, by CID, on
     /// the pull's stream: each page the peer sends is a run from the front of
-    /// what was asked. A block the peer does not serve is left out of what
+    /// what was asked, or one lone block of up to
+    /// [`MAX_PULL_BLOCK_BYTES`](super::MAX_PULL_BLOCK_BYTES). A block the peer does not serve is left out of what
     /// this returns, never taken as an error; the caller checks each block
     /// against its CID.
     pub async fn fetch_blocks(&mut self, cids: Vec<Cid>) -> Result<Vec<(Cid, Vec<u8>)>> {
@@ -137,7 +139,7 @@ impl Pull {
             let mut request = ProllyNodeRequest::new(asked);
             self.signer.sign(&mut request)?;
             write_frame(&mut self.send, &encode_signed(&request)?).await?;
-            let mut reply: ProllyNodeReply = self.answer().await?;
+            let mut reply: ProllyNodeReply = self.answer(MAX_PULL_BLOCK_REPLY).await?;
             verify_signed(&self.peer, &mut reply).map_err(|error| self.unanswered(error))?;
             if reply.nodes.len() > count {
                 return Err(self.unanswered("it sent more blocks than were asked for"));
@@ -158,11 +160,14 @@ impl Pull {
         Ok(blocks)
     }
 
-    async fn answer<M>(&mut self) -> Result<M>
+    /// Reads the peer's next message, of at most `limit` bytes: the request
+    /// it answers says what it may carry, tree nodes ([`MAX_PULL_REPLY`]) or
+    /// blocks ([`MAX_PULL_BLOCK_REPLY`]).
+    async fn answer<M>(&mut self, limit: usize) -> Result<M>
     where
         M: p2p::message::SignedMessage,
     {
-        let frame = read_frame(&mut self.recv, MAX_PULL_REPLY, PULL_MESSAGE_DEADLINE)
+        let frame = read_frame(&mut self.recv, limit, PULL_MESSAGE_DEADLINE)
             .await
             .map_err(|error| self.unanswered(error))?
             .ok_or_else(|| self.unanswered("the stream ended"))?;
@@ -186,7 +191,7 @@ impl Pull {
             let mut request = ProllyNodeRequest::new(asked);
             self.signer.sign(&mut request)?;
             write_frame(&mut self.send, &encode_signed(&request)?).await?;
-            let mut reply: ProllyNodeReply = self.answer().await?;
+            let mut reply: ProllyNodeReply = self.answer(MAX_PULL_REPLY).await?;
             verify_signed(&self.peer, &mut reply).map_err(|error| self.unanswered(error))?;
             if reply.nodes.is_empty() {
                 let hash = wanted.front().map(ToString::to_string).unwrap_or_default();
@@ -264,10 +269,7 @@ where
                 .await
                 .map_err(|error| self.pull.refused_node(error))?;
             match progress {
-                Progress::Done => {
-                    self.pull.send.finish().await?;
-                    return Ok(true);
-                }
+                Progress::Done => return Ok(true),
                 Progress::Page => return Ok(false),
                 Progress::Nodes => {
                     let wanted = self.walk.wants();

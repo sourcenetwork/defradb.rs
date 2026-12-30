@@ -270,69 +270,6 @@ impl PlanNode for ViewNode {
     }
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl PlanNode for ViewSourceLimitsNode {
-    async fn init(&mut self) -> Result<()> {
-        self.source.init().await
-    }
-
-    async fn start(&mut self) -> Result<()> {
-        self.source.start().await
-    }
-
-    async fn next(&mut self) -> Result<bool> {
-        if !self.source.next().await? {
-            return Ok(false);
-        }
-        let mut doc = self.source.value().deep_clone();
-        for relation in &self.relations {
-            if let Some(mut value) = doc.get(relation.index).cloned() {
-                apply_relation_limit(&mut value, &relation.limit, &relation.children);
-                doc.set(relation.index, value);
-            }
-        }
-        self.current_doc = doc;
-        Ok(true)
-    }
-
-    fn value(&self) -> &Doc {
-        &self.current_doc
-    }
-
-    async fn close(&mut self) -> Result<()> {
-        self.source.close().await
-    }
-
-    fn source(&self) -> Option<&dyn PlanNode> {
-        Some(self.source.as_ref())
-    }
-
-    fn document_map(&self) -> &DocumentMapping {
-        &self.document_mapping
-    }
-
-    fn kind(&self) -> &'static str {
-        self.source.kind()
-    }
-
-    fn explain(&self) -> JsonValue {
-        self.source.explain()
-    }
-
-    fn explain_debug(&self) -> JsonValue {
-        self.source.explain_debug()
-    }
-
-    fn explain_execute(&self) -> JsonValue {
-        self.source.explain_execute()
-    }
-
-    fn exec_info(&self) -> ExecInfo {
-        self.source.exec_info()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -367,20 +304,5 @@ mod tests {
             &mapping,
         );
         assert_eq!(filtered, json!({ "display": "A" }));
-    }
-
-    #[test]
-    fn relation_limit_reaches_through_a_to_one_object() {
-        let mut value = json!({ "books": [{ "title": "A" }, { "title": "B" }] });
-        let children = vec![JsonRelationLimit {
-            output_name: "books".to_string(),
-            limit: Some(Limit {
-                limit: Some(1),
-                offset: 0,
-            }),
-            children: Vec::new(),
-        }];
-        apply_relation_limit(&mut value, &None, &children);
-        assert_eq!(value, json!({ "books": [{ "title": "A" }] }));
     }
 }

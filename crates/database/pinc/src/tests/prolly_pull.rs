@@ -16,7 +16,7 @@ use p2p::transport::PeerId;
 use prolly::{tree::DEFAULT_TARGET, Difference, Hash, Node, Store, Tree};
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 
-use super::{connect, loopback, run, seed, TestNode, IO_TIMEOUT};
+use super::{connect, loopback, run, seeds, TestNode, IO_TIMEOUT};
 use crate::prolly_pull::{
     node_cid, stream_protocol, NodeSource, ProllyExchange, Pull, PullHandler, TreeSource,
     PROLLY_PULL_TAG,
@@ -149,8 +149,8 @@ struct Responder {
 }
 
 async fn responder(root: Option<Hash>, nodes: Nodes) -> Responder {
-    let seed = seed();
-    let signer = MessageSigner::from_seed(&seed).unwrap();
+    let peer_seeds = seeds();
+    let signer = MessageSigner::from_seeds(&peer_seeds).unwrap();
     let answers = Arc::new(AtomicUsize::new(0));
     let served = Arc::new(AtomicUsize::new(0));
     let source = Source {
@@ -160,7 +160,7 @@ async fn responder(root: Option<Hash>, nodes: Nodes) -> Responder {
         served: Arc::clone(&served),
     };
     let handler = Arc::new(PullHandler::new(source, signer)) as Arc<dyn StreamHandler>;
-    let mut config = PincEndpointConfig::new(seed, loopback());
+    let mut config = PincEndpointConfig::new(peer_seeds, loopback());
     config.max_connections = 8;
     config.stream_protocols = vec![(protocol(), handler)];
     Responder {
@@ -360,7 +360,7 @@ fn an_unsigned_or_badly_signed_root_request_is_never_answered() {
         .await;
 
         let mut other = ProllyRootRequest::new(TREE.to_vec());
-        MessageSigner::from_seed(&seed())
+        MessageSigner::from_seeds(&seeds())
             .unwrap()
             .sign(&mut other)
             .unwrap();
@@ -439,12 +439,12 @@ impl StreamHandler for Forger {
 fn an_unsigned_or_badly_signed_answer_is_taken_as_no_answer() {
     run(async {
         for unsigned in [true, false] {
-            let seed = seed();
+            let peer_seeds = seeds();
             let forger = Forger {
-                signer: MessageSigner::from_seed(&seed).unwrap(),
+                signer: MessageSigner::from_seeds(&peer_seeds).unwrap(),
                 unsigned,
             };
-            let mut config = PincEndpointConfig::new(seed, loopback());
+            let mut config = PincEndpointConfig::new(peer_seeds, loopback());
             config.max_connections = 8;
             config.stream_protocols = vec![(protocol(), Arc::new(forger))];
             let server = TestNode::with_config(config).await;

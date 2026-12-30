@@ -63,7 +63,6 @@ bytes = { workspace = true }
 # The direct topic envelope's payload, a CBOR byte string.
 serde_bytes = { workspace = true }
 cid = { workspace = true }
-serde_bytes = { workspace = true }
 multihash-codetable = { workspace = true }
 hex = { workspace = true }
 # `Sec-WebSocket-Accept` for the hub's WebSocket carrier upgrade.

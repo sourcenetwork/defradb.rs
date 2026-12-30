@@ -1,13 +1,14 @@
 //! A node holding a view's definition and none of its sources is a view-only
 //! peer for it: activating the view starts a switch, listed with what it
-//! waits on, never a rebuild; the view answers queries from what it stores
-//! and its type resolves; once the node holds the source, the switch still
-//! goes on, across a restart too, until the next refresh rebuilds the view
-//! from the node's own documents.
+//! waits on while no connected peer serves the definition, never a rebuild;
+//! the view answers queries from what it stores and its type resolves; once
+//! the node holds the source, the switch still goes on, across a restart too,
+//! until the next refresh rebuilds the view from the node's own documents.
 
 use integration_test::actions::{
-    AddCollection, AddDoc, AddView, ConnectPeers, GetCollections, NewNode, ReceiveView,
-    RefreshViews, Request, Restart, ViewBuildStatus, WaitForViewBuild,
+    AddCollection, AddDoc, AddView, ConnectPeers, DisconnectPeers, GetCollections, NewNode,
+    ReceiveView, RefreshViews, Request, Restart, SetActiveCollectionVersion, ViewBuildStatus,
+    WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;

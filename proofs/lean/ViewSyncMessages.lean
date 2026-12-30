@@ -87,13 +87,15 @@ Rust this stands for:
   message shapes these follow;
 - `crates/database/p2p/src/message/signed.rs` `SignedMessage`, `encode_signed`,
   `signing_bytes`, and `crates/database/pinc/src/message_signer.rs`
-  `MessageSigner::sign`, `verify_signed`: `Signer`, the bytes it signs (the
-  message written with the signature empty), and the receiver's refusal of a
-  missing, empty or failing signature;
-- `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a refused push gets;
+  `MessageSigner::sign`, `verify_signed`: `Signer`, the bytes it signs (`preimage`: the
+  message written without its `Signature` key), the receiver's refusal of a missing, empty
+  or failing signature, and the binding of the key to the `SenderID` and the transport
+  peer, which `heard` follows, as `crates/database/pinc/src/serve.rs` `verify_signed_sender`
+  checks for `PushLogRequest`;
+- `crates/database/p2p/src/sync/receive_gate.rs` `ArrivalRefusal`: the reply a signed push the receiver will not take gets;
 - `crates/database/p2p/src/message/view.rs` `ViewRef` (`ViewRef`) and `ViewPullAnswer`
   (`PullAnswer`, its `Served` read back by `ViewPullAnswer::served`), with `ViewPullRequest`,
-  the request the pull's stream opens with, which this model does not cover;
+  the request the pull's stream opens with, signed and verified as every view message is;
 - `crates/database/p2p/src/message/view_push.rs` `ViewPush` (`ViewPush`), built by
   `ViewPush::of_version` (`mkPush`) within the inline budget `VIEW_PUSH_INLINE_BUDGET`
   (`inlineBudget`);

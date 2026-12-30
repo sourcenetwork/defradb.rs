@@ -219,6 +219,7 @@ client_actions! {
     ],
     shared: [
         ExpectLog,
+        StageDocSync,
         ParkedChunkReplay,
         ReceiveCollectionVersion,
         LensFile,

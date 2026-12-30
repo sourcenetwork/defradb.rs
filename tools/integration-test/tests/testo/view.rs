@@ -13,15 +13,22 @@ mod one_to_one {
     mod with_transform;
 }
 mod generation {
+    mod activation;
     mod cleanup;
+    mod follow_up;
     mod truncate;
 }
 mod sync {
     mod eligibility;
+    mod embedded_types;
     mod large_items;
+    mod maintained;
     mod pull;
+    mod push;
+    mod push_admission;
     mod refused_switch;
     mod role_in_a_set;
+    mod switch;
     mod view_only;
 }
 mod settings {

@@ -33,15 +33,14 @@ impl ViewRowsNode {
     }
 
     /// `doc` with each rendered field replaced by its finished value.
-    fn finished(&self, doc: &Doc) -> Result<Doc> {
-        let row = doc_to_json(doc, &self.mapping)?;
+    fn finished(&self, mut doc: Doc) -> Result<Doc> {
+        let row = doc_to_json(doc.deep_clone(), &self.mapping)?;
         let finished = self.finish.finish(vec![row])?.pop();
         let Some(JsonValue::Object(finished)) = finished else {
             return Err(QueryError::internal(
                 "a view source row did not finish as an object",
             ));
         };
-        let mut doc = doc.deep_clone();
         for render_key in &self.mapping.render_keys {
             if let Some(value) = finished.get(&render_key.key) {
                 doc.set(render_key.index, value.clone());
@@ -65,13 +64,18 @@ impl PlanNode for ViewRowsNode {
     async fn next(&mut self) -> Result<bool> {
         let has_next = self.source.next().await?;
         if has_next {
-            self.current_doc = self.finished(self.source.value())?;
+            let doc = self.source.take_value();
+            self.current_doc = self.finished(doc)?;
         }
         Ok(has_next)
     }
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
