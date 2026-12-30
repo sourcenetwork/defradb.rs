@@ -39,7 +39,7 @@ fn clear_list(id: &'static str, kind: &str, initial: Value) {
         .into(),
         read_list(initial).into(),
     ];
-    for values in [Value::Null, json!([]), json!([null])] {
+    for values in [Value::Null, json!([]), json!([null]), Value::Null] {
         actions.push(
             UpdateDoc {
                 collection: "Item".into(),
