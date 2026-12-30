@@ -70,6 +70,76 @@ fn reconcile_indexes_preserves_documents_and_uses_completed_composite() {
 }
 
 #[test]
+#[mantra_macros::req_test("go.index.order.composite")]
+fn composite_order_only_scans_forward_and_backward_but_not_for_a_partial_match() {
+    workers::block_on(async {
+        let node = Node::builder().build().await.unwrap();
+        node.add_collection(
+            r#"type User @index(includes: [{field: "name"}, {field: "age", direction: DESC}]) {
+                name: String
+                age: Int
+            }"#,
+        )
+        .await
+        .unwrap();
+        let created = node
+            .execute(
+                r#"mutation { create_User(input: [
+                    {name: "Alan", age: 29}, {name: "Alice", age: 22},
+                    {name: "Alice", age: 38}, {name: "Alice", age: 24}
+                ]) { _docID } }"#,
+            )
+            .await;
+        assert!(!created.has_errors(), "{:?}", created.errors);
+
+        let alan = ("Alan", 29);
+        let young = ("Alice", 22);
+        let middle = ("Alice", 24);
+        let oldest = ("Alice", 38);
+        for (order, expected, fetches) in [
+            (
+                "[{name: ASC}, {age: DESC}]",
+                [alan, oldest, middle, young],
+                4,
+            ),
+            (
+                "[{name: DESC}, {age: ASC}]",
+                [young, middle, oldest, alan],
+                4,
+            ),
+            (
+                "[{name: ASC}, {age: ASC}]",
+                [alan, young, middle, oldest],
+                0,
+            ),
+        ] {
+            let query = format!("{{ User(order: {order}) {{ name age }} }}");
+            let result = node.execute(&query).await;
+            assert!(!result.has_errors(), "{order}: {:?}", result.errors);
+            assert_eq!(
+                result.data.unwrap()["User"].as_array().unwrap().as_slice(),
+                expected.map(|(name, age)| serde_json::json!({"name": name, "age": age})),
+                "{order}"
+            );
+
+            let explained = node
+                .execute(&format!("query @explain(type: execute) {query}"))
+                .await;
+            assert!(!explained.has_errors(), "{order}: {:?}", explained.errors);
+            let plan = explained.data.unwrap();
+            let top = ExplainAsserter::new(&plan)
+                .path(&["explain", "operationNode", "0", "selectTopNode"])
+                .node();
+            ExplainAsserter::new(top.get("orderNode").unwrap_or(top))
+                .path(&["selectNode", "scanNode"])
+                .index_fetches(ExpectedCount::exact(fetches));
+        }
+        node.shutdown().await.unwrap();
+    })
+    .unwrap()
+}
+
+#[test]
 fn ordered_index_stream_stops_after_passing_residual_rows() {
     workers::block_on(async {
         let node = Node::builder().build().await.unwrap();
