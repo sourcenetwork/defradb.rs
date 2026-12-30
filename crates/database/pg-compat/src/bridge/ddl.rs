@@ -28,6 +28,10 @@ fn reject_generated_column() -> PgCompatError {
     PgCompatError::UnsupportedSql("generated columns are not supported".into())
 }
 
+fn reject_column_check() -> PgCompatError {
+    PgCompatError::UnsupportedSql("CHECK constraints are not supported".into())
+}
+
 pub(super) fn translate_create_table(
     ct: &sqlparser::ast::CreateTable,
 ) -> Result<SqlStatement, PgCompatError> {
@@ -45,6 +49,7 @@ pub(super) fn translate_create_table(
         for opt_def in &col.options {
             match &opt_def.option {
                 ColumnOption::Generated { .. } => return Err(reject_generated_column()),
+                ColumnOption::Check(_) => return Err(reject_column_check()),
                 ColumnOption::Unique {
                     is_primary: true, ..
                 } => {
@@ -79,6 +84,7 @@ pub(super) fn translate_create_table(
 
     for constraint in &ct.constraints {
         match constraint {
+            TableConstraint::Check { .. } => return Err(reject_column_check()),
             TableConstraint::PrimaryKey { columns, .. } => {
                 for col in columns {
                     let name = col.value.clone();
@@ -163,13 +169,17 @@ pub(super) fn translate_alter_table(
 
     for op in operations {
         match op {
-            AlterTableOperation::AddColumn { column_def, .. }
-                if column_def
-                    .options
-                    .iter()
-                    .any(|opt| matches!(opt.option, ColumnOption::Generated { .. })) =>
-            {
-                return Err(reject_generated_column())
+            AlterTableOperation::AddConstraint(TableConstraint::Check { .. }) => {
+                return Err(reject_column_check())
+            }
+            AlterTableOperation::AddColumn { column_def, .. } => {
+                for option in &column_def.options {
+                    match option.option {
+                        ColumnOption::Generated { .. } => return Err(reject_generated_column()),
+                        ColumnOption::Check(_) => return Err(reject_column_check()),
+                        _ => {}
+                    }
+                }
             }
             AlterTableOperation::AlterColumn {
                 op: AlterColumnOperation::AddGenerated { .. },
