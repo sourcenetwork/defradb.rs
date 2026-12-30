@@ -631,6 +631,13 @@ When no connected peer answered, one taking the request and never replying and o
 
 A node whose only connected peer admits no request (its rate bucket is empty and does not refill) syncs an `@branchable` collection; the peer answers with its rate-limit error and the sync fails with `branchable collection sync refused by every peer that answered: rate limited: too many requests, retry later`.
 
+# `defra.net.replicator.empty_ack`: Empty acknowledgments leave peer state unchanged
+
+- **Parents:** ["go.net.replicator.push"]
+- **Scenarios:** ["retry_schedule::empty_acknowledgments_leave_heads_and_schedule_untouched"]
+- **Scope:** "Native test in crates/engine/storage/tests/integration/retry_schedule.rs: Testo cannot record raw retry acknowledgments or inspect the peer clock and marker generations."
+
+When both the document and collection IDs are empty, acknowledgment reports false, with or without a generation, and does not write heads or change the retry clock. A batch retains this result in place and can still apply real document and collection acknowledgments.
 # `defra.net.replicator.collection_scope`: The receiving node scopes the ordinary replicator exception by collection
 
 - **Parents:** ["go.net.replicator.push"]

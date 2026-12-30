@@ -61,7 +61,7 @@ pub struct ScopeRun {
 }
 
 enum Step {
-    NoMarker,
+    Skipped(ScopeOutcome),
     Register(RegisterScopeMarkerAttempt),
     Complete(PeerstoreRetryAttempt),
 }
@@ -72,7 +72,7 @@ impl Step {
         txn: &mut dyn RetryTxn,
     ) -> std::result::Result<ScopeOutcome, RetryAttemptError> {
         match self {
-            Self::NoMarker => Ok(ScopeOutcome::Observed(None)),
+            Self::Skipped(outcome) => Ok(*outcome),
             Self::Register(attempt) => {
                 let written = downcast(attempt.run(txn).await?)?;
                 Ok(Self::observed(written, attempt.generation))
@@ -177,12 +177,16 @@ impl Peerstore {
                 };
             }
         };
-        if steps.iter().all(|step| matches!(step, Step::NoMarker)) {
+        // A mixed batch gets its results from the transaction, not from this fast path.
+        if steps.iter().all(|step| matches!(step, Step::Skipped(_))) {
+            let mut outcomes = Vec::with_capacity(steps.len());
+            for step in &steps {
+                if let Step::Skipped(outcome) = step {
+                    outcomes.push(Ok(*outcome));
+                }
+            }
             return ScopeRun {
-                outcomes: steps
-                    .iter()
-                    .map(|_| Ok(ScopeOutcome::Observed(None)))
-                    .collect(),
+                outcomes,
                 shared_error: None,
             };
         }
@@ -201,7 +205,7 @@ impl Peerstore {
                 for record in records {
                     let outcome =
                         match self.scope_step(peer_id, record, &observations, &mut generations) {
-                            Ok(Step::NoMarker) => Ok(ScopeOutcome::Observed(None)),
+                            Ok(Step::Skipped(outcome)) => Ok(outcome),
                             Ok(step) => self.transact_conflicts(Box::new(step)).await,
                             Err(error) => Err(error),
                         };
@@ -292,10 +296,10 @@ impl Peerstore {
                 collection_id,
             } => {
                 let Some(expected_incarnation) = observations.incarnation else {
-                    return Ok(Step::NoMarker);
+                    return Ok(Step::Skipped(ScopeOutcome::Observed(None)));
                 };
                 if doc_id.is_empty() && collection_id.is_empty() {
-                    return Ok(Step::NoMarker);
+                    return Ok(Step::Skipped(ScopeOutcome::Observed(None)));
                 }
                 let generation = generations
                     .next()
@@ -316,14 +320,19 @@ impl Peerstore {
                 is_collection,
                 expected_generation,
                 acked_heads,
-            } => Step::Complete(self.complete_marker_attempt(
-                peer_id,
-                doc_id,
-                collection_id,
-                *is_collection,
-                *expected_generation,
-                acked_heads,
-            )),
+            } => self
+                .complete_marker_attempt(
+                    peer_id,
+                    doc_id,
+                    collection_id,
+                    *is_collection,
+                    *expected_generation,
+                    acked_heads,
+                )
+                .map_or(
+                    Step::Skipped(ScopeOutcome::Completed(false)),
+                    Step::Complete,
+                ),
         };
         Ok(step)
     }

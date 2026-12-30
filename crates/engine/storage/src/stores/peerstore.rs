@@ -1816,15 +1816,17 @@ impl Peerstore {
         expected_generation: Option<u64>,
         acked_heads: &[String],
     ) -> Result<bool> {
-        self.transact_conflicts(Box::new(self.complete_marker_attempt(
+        let Some(attempt) = self.complete_marker_attempt(
             peer_id,
             doc_id,
             collection_id,
             is_collection,
             expected_generation,
             acked_heads,
-        )))
-        .await
+        ) else {
+            return Ok(false);
+        };
+        self.transact_conflicts(Box::new(attempt)).await
     }
 
     /// The attempt that completes one scope, for [`Self::complete_scope`] and
@@ -1837,7 +1839,10 @@ impl Peerstore {
         is_collection: bool,
         expected_generation: Option<u64>,
         acked_heads: &[String],
-    ) -> PeerstoreRetryAttempt {
+    ) -> Option<PeerstoreRetryAttempt> {
+        if doc_id.is_empty() && collection_id.is_empty() {
+            return None;
+        }
         let scope_id = if is_collection { collection_id } else { doc_id };
         let key = if is_collection {
             ReplicatorRetryCollectionKey::new(peer_id, collection_id).bytes()
@@ -1847,14 +1852,14 @@ impl Peerstore {
         let acked_key = ReplicatorAckedHeadsKey::new(peer_id, scope_id, is_collection).bytes();
         let mut acked = acked_heads.to_vec();
         acked.sort_unstable();
-        PeerstoreRetryAttempt::CompleteMarker {
+        Some(PeerstoreRetryAttempt::CompleteMarker {
             peer_id: peer_id.to_owned(),
             key,
             expected_generation,
             acked_key,
             acked: acked.join("\n").into_bytes(),
             schedule: self.retry_schedule.clone(),
-        }
+        })
     }
 
     /// Return the current replicator incarnation, defaulting to zero for a

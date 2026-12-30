@@ -436,6 +436,132 @@ fn acknowledged_heads_follow_markers_and_replicator_lifetime() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.net.replicator.empty_ack")]
+fn empty_acknowledgments_leave_heads_and_schedule_untouched() {
+    workers::block_on(async {
+        use storage::corekv::Key;
+        use storage::keys::peerstore::{ReplicatorAckedHeadsKey, ReplicatorRetryIDKey};
+        use storage::stores::{ScopeOutcome::*, ScopeRecord};
+
+        let peerstore = Peerstore::new(Arc::new(RegolithStore::in_memory().unwrap()));
+        peerstore
+            .create_replicator("peer", b"replicator")
+            .await
+            .unwrap();
+        let schedule_key = ReplicatorRetryIDKey::new("peer").bytes();
+        let mut elapsed = RetryInfo::new_initial();
+        elapsed.num_retries = 3;
+        elapsed.next_retry_unix = 1;
+        let before = elapsed.to_bytes().unwrap();
+        let mut txn = peerstore.new_txn(false).await.unwrap();
+        txn.set(&schedule_key, &before).await.unwrap();
+        txn.commit().await.unwrap();
+
+        let assert_no_empty_heads = || async {
+            let txn = peerstore.new_txn(true).await.unwrap();
+            for is_collection in [false, true] {
+                let key = ReplicatorAckedHeadsKey::new("peer", "", is_collection);
+                assert!(!txn.has(&key.bytes()).await.unwrap());
+            }
+        };
+        let heads = ["head".to_owned()];
+        let complete = |doc: &str, collection: &str, is_collection, expected_generation| {
+            ScopeRecord::Complete {
+                doc_id: doc.to_owned(),
+                collection_id: collection.to_owned(),
+                is_collection,
+                expected_generation,
+                acked_heads: heads.to_vec(),
+            }
+        };
+        for is_collection in [false, true] {
+            assert!(!peerstore
+                .complete_retry_scope("peer", "", "", is_collection, 1, &heads)
+                .await
+                .unwrap());
+            assert!(!peerstore
+                .record_acknowledged_heads("peer", "", "", is_collection, &heads)
+                .await
+                .unwrap());
+            let run = peerstore
+                .record_scopes(
+                    "peer",
+                    &[
+                        complete("", "", is_collection, None),
+                        complete("", "", is_collection, Some(1)),
+                    ],
+                )
+                .await;
+            assert!(run.shared_error.is_none());
+            assert!(matches!(
+                run.outcomes.as_slice(),
+                [Ok(Completed(false)), Ok(Completed(false))]
+            ));
+            assert_no_empty_heads().await;
+            assert_eq!(
+                peerstore.get_retry_info("peer").await.unwrap().as_deref(),
+                Some(before.as_slice())
+            );
+        }
+
+        let records = [
+            complete("", "", false, None),
+            complete("doc", "", false, None),
+            complete("", "", true, Some(1)),
+            ScopeRecord::Observe {
+                doc_id: String::new(),
+                collection_id: String::new(),
+            },
+            complete("", "collection", true, None),
+        ];
+        let run = peerstore.record_scopes("peer", &records).await;
+        assert!(run.shared_error.is_none());
+        assert!(matches!(
+            run.outcomes.as_slice(),
+            [
+                Ok(Completed(false)),
+                Ok(Completed(true)),
+                Ok(Completed(false)),
+                Ok(Observed(None)),
+                Ok(Completed(true))
+            ]
+        ));
+        assert_no_empty_heads().await;
+        for (scope, is_collection) in [("doc", false), ("collection", true)] {
+            assert_eq!(
+                peerstore
+                    .acknowledged_heads("peer", scope, is_collection)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some(heads.as_slice())
+            );
+        }
+
+        // Only real completions need to read the schedule, even on isolated retry.
+        let mut txn = peerstore.new_txn(false).await.unwrap();
+        txn.set(&schedule_key, b"not a retry schedule")
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        let run = peerstore.record_scopes("peer", &records).await;
+        assert!(run.shared_error.is_some());
+        assert!(matches!(
+            run.outcomes.as_slice(),
+            [
+                Ok(Completed(false)),
+                Err(_),
+                Ok(Completed(false)),
+                Ok(Observed(None)),
+                Err(_)
+            ]
+        ));
+        assert_no_empty_heads().await;
+    })
+    .unwrap()
+}
+
+#[test]
 fn a_backward_clock_step_cannot_hold_a_ladder_deadline_past_its_longest_rung() {
     workers::block_on(async {
         use storage::corekv::Key;
