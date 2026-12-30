@@ -57,6 +57,13 @@ In `SELECT` and `UPDATE` predicates on integer columns, a bare integer must fit 
 
 For a supported grouped `HAVING` comparison, `=` keeps exactly the groups whose computed aggregate and numeric literal are equal after conversion to double precision; `!=` and `<>` keep the other groups. There is no tolerance: `HAVING AVG(discount) = 0` distinguishes an average of `1e-17` from zero. This does not specify null aggregate behavior or exact integer comparison beyond double precision.
 
+# `defra.pg_compat.timestamp_precision`: Do not discard explicit timestamp precision
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::timestamp_precision::explicit_timestamp_precision_cannot_be_discarded"]
+
+`CREATE TABLE` rejects explicit timestamp precision, including zero, with or without a time zone. The statement returns `42601` and `unsupported SQL: explicit timestamp precision is not supported` without creating a table. Unqualified `TIMESTAMPTZ` continues to preserve fractional seconds on insert and update.
+
 # `defra.pg_compat.having.aggregate_binding`: HAVING compares an unambiguous projected aggregate
 
 - **Parents:** ["defra"]
