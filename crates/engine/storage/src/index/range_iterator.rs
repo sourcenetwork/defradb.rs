@@ -291,15 +291,22 @@ impl RangeIterator {
             // appending 0xFF (max byte) ensures the storage seek finds those keys.
             let mut seek_bytes = seek_key;
             seek_bytes.push(0xFF);
-            self.inner.seek(&seek_bytes).await?;
+            self.seek_open(&seek_bytes).await?;
         } else {
             // For forward iteration, seek_key is a lower bound.
             // Set the lower bound so is_key_within_bounds enforces inclusivity.
             self.lower_bound_key = Some(seek_key.clone());
             self.lower_inclusive = inclusive;
-            self.inner.seek(&seek_key).await?;
+            self.seek_open(&seek_key).await?;
         }
         Ok(())
+    }
+
+    // EOF describes the old position, not whether the scan can move again.
+    async fn seek_open(&mut self, key: &[u8]) -> Result<bool> {
+        let found = self.inner.seek(key).await?;
+        self.exhausted = !found;
+        Ok(found)
     }
 
     /// Extract the doc short ID and field values from an index key.
@@ -514,10 +521,10 @@ impl IndexIterator for RangeIterator {
     }
 
     async fn seek(&mut self, key: &[u8]) -> Result<bool> {
-        if self.exhausted {
+        if !self.inner.is_valid() {
             return Ok(false);
         }
-        self.inner.seek(key).await
+        self.seek_open(key).await
     }
 }
 

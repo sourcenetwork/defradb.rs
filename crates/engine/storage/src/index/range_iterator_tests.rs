@@ -73,6 +73,64 @@ fn test_range_scan_all() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.query.seek_after_end")]
+fn seek_repositions_an_exhausted_scan_but_not_a_closed_one() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let index = SimpleIndex::new(1, test_index_description());
+        let values = [NormalValue::Int(25)];
+        for id in [1, 2] {
+            index.save(&mut txn, id, &values).await.unwrap();
+        }
+        txn.commit().await.unwrap();
+        let txn = store.new_txn(true).await.unwrap();
+        let first = index.entry_key(&values, 1).unwrap();
+        let last = index.entry_key(&values, 2).unwrap();
+        let mut exact = index.get(&txn, &values).await.unwrap();
+        let mut forward = index.scan(&txn, false).await.unwrap();
+        let mut reverse = index.scan(&txn, true).await.unwrap();
+        let overlay = crate::index::IndexOverlay::new(
+            index.key_prefix(),
+            vec![last.clone()],
+            vec![index.entry_key(&values, 3).unwrap()],
+        );
+        let reader = crate::index::OverlayReader::new(txn.as_ref(), &overlay);
+        let mut merged = index.scan(&reader, false).await.unwrap();
+        for (scan, target, miss, ids) in [
+            (
+                &mut exact as &mut dyn IndexIterator,
+                &first,
+                &[0xff][..],
+                [1, 2],
+            ),
+            (&mut forward, &first, &[0xff][..], [1, 2]),
+            (&mut reverse, &last, &[][..], [2, 1]),
+            (&mut merged, &first, &[0xff][..], [1, 3]),
+        ] {
+            for id in ids {
+                assert_eq!(scan.next().await.unwrap().unwrap().doc_short_id, id);
+            }
+            assert!(scan.next().await.unwrap().is_none());
+            assert!(scan.seek(target).await.unwrap());
+            assert_eq!(scan.next().await.unwrap().unwrap().doc_short_id, ids[0]);
+            assert!(!scan.seek(miss).await.unwrap());
+            assert!(scan.next().await.unwrap().is_none());
+            assert!(scan.seek(target).await.unwrap());
+            assert_eq!(scan.next().await.unwrap().unwrap().doc_short_id, ids[0]);
+            scan.close().await.unwrap();
+            assert!(!scan.seek(target).await.unwrap());
+            assert!(scan.next().await.unwrap().is_none());
+        }
+        let mut cursor = index.scan(&txn, false).await.unwrap();
+        while cursor.next().await.unwrap().is_some() {}
+        cursor.apply_cursor_seek(last, true, false).await.unwrap();
+        assert_eq!(cursor.next().await.unwrap().unwrap().doc_short_id, 2);
+        cursor.close().await.unwrap();
+    })
+    .unwrap();
+}
+#[test]
 fn test_range_scan_reverse() {
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();

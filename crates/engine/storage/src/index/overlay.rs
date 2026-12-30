@@ -191,6 +191,10 @@ impl Iterator for MergedIterator {
         Ok(stored || self.next_added < self.added.len())
     }
 
+    fn is_valid(&self) -> bool {
+        self.stored.is_valid()
+    }
+
     async fn reset(&mut self) -> Result<()> {
         self.peeked = None;
         self.next_added = 0;

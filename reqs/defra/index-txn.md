@@ -75,6 +75,14 @@ A filter with `_eq` on the first field of a composite index and `_none` on its s
 
 A read of a composite index that gives values for only its leading fields finds every document whose leading fields match. This covers the reads no filter asks for by name: a relation join looking a parent's children up by the foreign key and a filter through that relation. When `Book` declares `@index(includes: [{field: "_authorID"}, {field: "title"}])`, joining `Author { books { title } }` returns each author's books, `Book(filter: {author: {name: {_eq: "Ann"}}})` returns Ann's books, and neither fails with `index iteration error: index key missing doc short ID suffix`. A match naming every field of the index returns every entry whose indexed fields match: one document for a unique index, and every document that shares those values for a non-unique one.
 
+# `defra.index.query.seek_after_end`: An open index scan may seek after its last entry
+
+- **Parents:** ["go.index.query"]
+- **Scenarios:** ["index::range_iterator::tests::seek_repositions_an_exhausted_scan_but_not_a_closed_one"]
+- **Scope:** "Native storage test in crates/engine/storage/src/index/range_iterator_tests.rs: Testo cannot seek a raw storage key on an existing index iterator."
+
+After a simple exact or range scan reaches the end, seeking an existing key succeeds without a reset. The next read returns that key in scan order, including reverse range order. A miss leaves no entry but another seek can succeed. A closed scan stays closed.
+
 # `go.index.query.combined`: Indexed and non-indexed conditions together
 
 - **Parents:** ["go.index.query"]

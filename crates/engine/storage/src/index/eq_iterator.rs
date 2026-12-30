@@ -181,13 +181,13 @@ impl IndexIterator for ExactMatchIterator {
     }
 
     async fn seek(&mut self, key: &[u8]) -> Result<bool> {
-        if self.exhausted {
+        // Closed scans and direct unique lookups have no cursor to move.
+        let Some(iter) = &mut self.inner else {
             return Ok(false);
-        }
-        if let Some(ref mut iter) = self.inner {
-            return iter.seek(key).await;
-        }
-        Ok(false)
+        };
+        let found = iter.seek(key).await?;
+        self.exhausted = !found;
+        Ok(found)
     }
 }
 
