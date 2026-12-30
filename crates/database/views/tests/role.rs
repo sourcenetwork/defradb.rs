@@ -216,3 +216,35 @@ fn a_relations_id_reads_the_other_collection_only_where_it_is_not_stored() {
         ViewRole::Maintains
     );
 }
+
+/// `UserView { name books: [BookView] }`, as a node that received it holds it.
+fn view_embedding_books() -> CollectionVersion {
+    let mut view = view("Users { name }");
+    view.fields.push(relation("books", "BookView"));
+    view
+}
+
+/// What a view embeds is in its rows, so a view over it reads only it, and a
+/// received embedded type is never among the active definitions held.
+#[test]
+fn a_view_over_a_held_view_needs_no_embedded_type() {
+    for source in [
+        "UserView { name books { title } }",
+        "UserView { name books { author { name } } }",
+        "UserView { bookCount: COUNT(books: {}) }",
+        r#"UserView(filter: {books: {title: {_eq: "Dune"}}}) { name }"#,
+    ] {
+        let mut outer = view(source);
+        outer.name = "OuterView".into();
+        assert_eq!(
+            view_role(&outer, &[view_embedding_books()]).unwrap(),
+            ViewRole::Maintains,
+            "{source}"
+        );
+        assert_eq!(
+            view_role(&outer, &[]).unwrap(),
+            ViewRole::ViewOnly,
+            "{source}"
+        );
+    }
+}

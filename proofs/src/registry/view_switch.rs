@@ -2,7 +2,7 @@ use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
 pub(super) const CRATES: &str =
-    "db, p2p, p2p-adapter (view-only peers and view sync eligibility, #3647 stage 2)";
+    "db, p2p, p2p-adapter, query, views (view-only peers and view sync eligibility, #3647 stage 2)";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -84,5 +84,27 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_ViewRoleChange_{Green,Green_Writes,Green_Pushes,Red_JoinAny,Red_RoleAtSwitch,Red_WriteNoCheck,Red_PushNodeFlag,Red_PushAllGens}.cfg",
         tiers: &[Boundary],
         bound_by: "",
+    },
+    Property {
+        // A view's rows hold what its output embeds, so a view over a held
+        // view is built here, never waited for from a peer.
+        family: "View switch and sync eligibility (#3647 stage 2)",
+        name: "ViewReachStops.a_view_over_a_held_view_is_maintained / a_missing_source_is_still_missing / without_views_nothing_changes / old_walk_waits_for_an_embedded_type: a view over a view the node holds is maintained whether or not the node holds the types that view embeds, a source collection the node lacks still makes it a view-only peer, and a view that reads no view gets the role it always did",
+        axis: Lean,
+        anchor: "crates/database/views/src/reach.rs Reach::of, Reach::related; crates/database/views/src/role.rs view_role; crates/database/db/src/view/switch.rs DB::split_by_role",
+        model_ref: "ViewReachStops (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/views/tests/role.rs a_view_over_a_held_view_needs_no_embedded_type; tools/integration-test/tests/testo/view/sync/embedded_types.rs a_stored_view_over_a_received_view_builds_from_its_rows",
+    },
+    Property {
+        // One relation to a type the node does not list leaves out that field
+        // alone: the schema of every other collection still builds.
+        family: "View switch and sync eligibility (#3647 stage 2)",
+        name: "SchemaListedTypes.every_target_is_listed / a_listed_target_keeps_its_field / a_scalar_keeps_its_field / nothing_missing_changes_nothing / old_schema_has_a_dangling_field: every field of the GraphQL schema names a type the schema has, only a field whose type is not listed is left out, and a node that lists every type gets the schema it always did",
+        axis: Lean,
+        anchor: "crates/engine/query/src/runner/introspection/mod.rs listed_fields, build_introspection_schema",
+        model_ref: "SchemaListedTypes (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/query/src/runner/introspection/unlisted_type_tests.rs a_field_of_an_unlisted_type_is_left_out_and_the_rest_is_kept, a_field_of_a_listed_type_is_kept; tools/integration-test/tests/testo/view/sync/embedded_types.rs a_view_whose_embedded_types_name_is_taken_leaves_the_schema_whole",
     },
 ];
