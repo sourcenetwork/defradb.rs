@@ -5,12 +5,12 @@
 use schema::{CollectionVersion, IndexDescription, IndexKind, IndexedFieldDescription};
 
 use crate::error::{Error, Result};
+use crate::index::ordered::resolve_ordered_fields;
 use crate::index::{fulltext_index_description, listing::is_hidden_relation_index};
 
-/// Refuse an index named `name` (generated when empty) over `fields` of
-/// `kind` when `version` lists an index with the same fields, directions and
-/// kind. A given name that is already taken is left for the name check, which
-/// reports it in Go's words.
+/// Leave a taken name to the manager's name check, even when a column
+/// is invalid. Otherwise resolve ordered fields in place before comparing
+/// the definition, so an object and its stored ID cannot create two indexes.
 ///
 /// `version` is the definition the creating transaction read and validates at
 /// commit, so a duplicate committed concurrently re-runs this check.
@@ -22,7 +22,7 @@ use crate::index::{fulltext_index_description, listing::is_hidden_relation_index
 pub(crate) fn refuse_duplicate_index(
     version: &CollectionVersion,
     name: &str,
-    fields: &[IndexedFieldDescription],
+    fields: &mut [IndexedFieldDescription],
     kind: IndexKind,
 ) -> Result<()> {
     if !name.is_empty()
@@ -33,6 +33,9 @@ pub(crate) fn refuse_duplicate_index(
                 .any(|fulltext| crate::index::fulltext_index_name(&fulltext.field_name) == name))
     {
         return Ok(());
+    }
+    if matches!(kind, IndexKind::Ordered(_)) {
+        resolve_ordered_fields(&version.fields, fields)?;
     }
     let kind = normalized_kind(kind);
     let existing_name = version

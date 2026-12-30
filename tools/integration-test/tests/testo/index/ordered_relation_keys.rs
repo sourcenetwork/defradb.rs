@@ -234,6 +234,37 @@ fn a_transaction_resolves_each_composite_column_before_comparison() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.definition.create-duplicate")]
+fn a_taken_name_precedes_a_missing_column() {
+    let by_name = |field, txn| NewIndex {
+        collection: "User".into(),
+        txn,
+        ..index("by_name", &[(field, false)])
+    };
+    let conflict = |txn| NewIndex {
+        expected_error: Some("index with name already exists. Name: by_name".into()),
+        ..by_name("missing_field", txn)
+    };
+    TestCase::from_actions(vec![
+        collections().into(),
+        TxnBegin::default().into(),
+        by_name("name", Some(0)).into(),
+        conflict(Some(0)).into(),
+        TxnCommit::default().into(),
+        conflict(None).into(),
+        ListIndexes {
+            collection: "User".into(),
+            expected_data: json!({"indexes": [m::object(json!({"Description":
+                m::object(json!({"Name":"by_name", "Fields":[{"Name":"name","Descending":false}]}))
+            }))]}),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.index.definition.ordered-relation")]
 fn reverse_and_missing_keys_leave_no_index() {
     let reverse = |field: &str| NewIndex {

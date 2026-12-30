@@ -48,13 +48,13 @@ impl IndexCreation {
         mut fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
     ) -> Result<Self> {
-        let schema = collection.schema();
-        let name = name.unwrap_or_default().to_owned();
-        if matches!(kind, IndexKind::Ordered(_)) {
-            resolve_ordered_fields(&schema.fields, &mut fields)?;
-        }
-        refuse_duplicate_index(schema, &name, &fields, kind.clone())?;
-        Ok(Self { name, fields, kind })
+        let name = name.unwrap_or_default();
+        refuse_duplicate_index(collection.schema(), name, &mut fields, kind.clone())?;
+        Ok(Self {
+            name: name.to_owned(),
+            fields,
+            kind,
+        })
     }
 }
 

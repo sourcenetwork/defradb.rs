@@ -366,6 +366,59 @@ fn reconciliation_matches_the_stored_foreign_key() {
 
 #[test]
 #[mantra_macros::req_test("defra.index.definition.ordered-relation")]
+fn a_null_projection_does_not_hide_a_change_of_author() {
+    workers::block_on(async {
+        let db = posts(&RegolithStore::in_memory().unwrap()).await;
+        let collection = db.require_collection("Post").unwrap();
+        let schema = collection.schema();
+        let txn = db.new_txn(false).await.unwrap();
+        let store = txn.datastore().unwrap();
+        let mut manager = IndexManager::new(collection.resolved_root_id());
+        manager
+            .create_index(
+                &store,
+                "Post",
+                "by_author".into(),
+                vec![IndexedFieldDescription {
+                    name: "author".into(),
+                    descending: false,
+                }],
+                true,
+            )
+            .await
+            .unwrap();
+
+        let mut old = post(&db, "A", "alice");
+        let mut new = post(&db, "A", "bob");
+        old.set("author", NormalValue::Null).unwrap();
+        new.set("author", NormalValue::Null).unwrap();
+        manager
+            .on_document_create(&store, &old, 1, schema)
+            .await
+            .unwrap();
+        manager
+            .on_document_update(&store, &old, &new, 1, schema)
+            .await
+            .unwrap();
+
+        manager
+            .on_document_create(&store, &post(&db, "B", "alice"), 2, schema)
+            .await
+            .expect("the old author is free");
+        let error = manager
+            .on_document_create(&store, &post(&db, "C", "bob"), 3, schema)
+            .await
+            .expect_err("the new author belongs to A");
+        assert!(matches!(
+            error,
+            db::Error::Storage(storage::Error::UniqueConstraintViolation)
+        ));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.definition.ordered-relation")]
 fn activating_a_legacy_version_does_not_elect_a_unique_winner() {
     workers::block_on(async {
         let (db, id) = old_posts(&RegolithStore::in_memory().unwrap(), true).await;

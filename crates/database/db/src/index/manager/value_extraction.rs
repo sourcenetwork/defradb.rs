@@ -7,7 +7,7 @@ use schema::{CollectionVersion, IndexDescription};
 use storage::index::{IndexIterator, RangeIterator};
 
 use super::IndexManager;
-use crate::index::ordered::resolve_local_object;
+use crate::index::ordered::{local_object, resolve_local_object};
 
 type ValueSets = Vec<Vec<NormalValue>>;
 
@@ -120,16 +120,12 @@ impl IndexManager {
             self.owe(datastore, desc, doc_short_id).await?;
             return Ok(None);
         }
-        // A manager created directly, without a schema, can hold an object
-        // spelling. Comparing two absent projections would miss an ID change.
+        // A direct manager can still name the relation object. Its projection
+        // may stay null while the ID changes, so compare extracted keys below.
         if desc.fields.iter().all(|field| {
-            let old = old_doc.get(&field.name);
-            old == new_doc.get(&field.name)
-                && (old.is_some()
-                    || !desc.is_ordered()
-                    || !schema
-                        .field_by_name(&field.name)
-                        .is_some_and(|field| field.kind.is_relation()))
+            old_doc.get(&field.name) == new_doc.get(&field.name)
+                && !(desc.is_ordered()
+                    && schema.field_by_name(&field.name).is_some_and(local_object))
         }) {
             return Ok(None);
         }
