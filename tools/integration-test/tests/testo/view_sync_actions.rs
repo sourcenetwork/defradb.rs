@@ -35,6 +35,13 @@ fn refusal_texts_are_the_requirements_words() {
          only views whose every output comes from one source document sync so far (#3647)"
     );
     assert_eq!(
+        ViewSyncRefusal::ViewSource {
+            source: "UserView".into()
+        }
+        .text("OuterView"),
+        "view OuterView does not sync: it reads the view UserView"
+    );
+    assert_eq!(
         ViewSyncRefusal::NotMaterialized.text("V"),
         "view V is not materialized; only materialized views sync"
     );

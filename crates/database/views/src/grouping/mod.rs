@@ -91,6 +91,21 @@ pub async fn view_scope(
     scope_of(&source.query, source.transform.as_deref(), lenses).await
 }
 
+/// The view that `view`'s query reads, when its source is one by `held`, the
+/// collection versions that resolve queries here. The rows of a view over a
+/// view do not say which documents they came from, so it is stored without
+/// groups whatever its scope (`defra.view.grouping.view_source`,
+/// `ViewEligibilityRule.overView`).
+pub fn view_source<'held>(
+    view: &CollectionVersion,
+    held: &'held [CollectionVersion],
+) -> Option<&'held CollectionVersion> {
+    let source = view.query.as_ref()?.query.get("Name")?.as_str()?;
+    held.iter()
+        .find(|collection| collection.name == source)
+        .filter(|collection| collection.query.is_some())
+}
+
 /// Reads the scope of view `name`'s definition received from a peer, once its
 /// lens is local: each lens module's declaration is read and kept by
 /// `lenses`, an invalid one is returned, and a lens that mixes `Fn` into All

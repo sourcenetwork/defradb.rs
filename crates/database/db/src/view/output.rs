@@ -1,5 +1,5 @@
-//! What a view's build writes: its output rows, or for a Single view its
-//! outputs grouped by source document with each document's read heads, so
+//! What a view's build writes: its output rows, or for a Single view over a
+//! collection its outputs grouped by source document with each document's read heads, so
 //! the build writes view blocks too (`views::single`).
 
 use std::sync::Arc;
@@ -14,9 +14,10 @@ use crate::txn::LentTxn;
 
 /// A view's output, computed on one snapshot.
 pub(super) enum BuildOutput {
-    /// A view of any scope but Single: its rows, in order.
+    /// A view of any scope but Single, or one over another view: its rows, in
+    /// order.
     Rows(Vec<Vec<u8>>),
-    /// A Single view: its groups, encrypted source documents left out.
+    /// A Single view over a collection: its groups, encrypted source documents left out.
     Groups(Vec<SourceGroup>),
 }
 
@@ -36,10 +37,16 @@ impl crate::database::DB {
         let Some(source) = view.query.as_ref() else {
             return Ok(BuildOutput::Rows(Vec::new()));
         };
-        if !views::grouping::view_scope(view, lenses.as_ref())
-            .await?
-            .is_single()
-        {
+        let held: Vec<CollectionVersion> = collections
+            .iter()
+            .filter(|held| held.is_active && registered.contains(&held.version_id))
+            .cloned()
+            .collect();
+        let grouped = views::grouping::view_source(view, &held).is_none()
+            && views::grouping::view_scope(view, lenses.as_ref())
+                .await?
+                .is_single();
+        if !grouped {
             return Ok(BuildOutput::Rows(
                 views::run_view_query(fetcher, view, collections, registered, lenses).await?,
             ));
