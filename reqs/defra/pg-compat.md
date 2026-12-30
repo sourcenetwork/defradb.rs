@@ -97,6 +97,13 @@ Aggregate-only projections are required in an ungrouped aggregate query. `SELECT
 
 Any other aggregate argument that is not a column, `*` for `COUNT`, or a `COUNT` constant literal, including `SELECT (COUNT(DISTINCT points+1)) FROM Teams`, zero or multiple arguments, named arguments, or `*` outside `COUNT(*)`, fails with SQLSTATE `42601` and `unsupported SQL: aggregates require one column argument or COUNT(*)`. A constant literal argument to `SUM`, `MIN`, `MAX` or `AVG`, such as `SELECT (SUM(1)) FROM Teams`, fails with SQLSTATE `42601` and `unsupported SQL: only COUNT accepts a constant argument; other aggregates require a column`. Aggregate function modifiers other than `DISTINCT` on a column, including `FILTER`, `OVER`, ordering, null treatment, and `WITHIN GROUP`, fail with SQLSTATE `42601` and `unsupported SQL: aggregates do not support function modifiers`; for example, `SELECT (COUNT(*) FILTER (WHERE points > 1)) FROM Teams`. `DISTINCT` is rejected outside an ungrouped `COUNT` aggregate: `SELECT (SUM(DISTINCT points)) FROM Teams`, grouped `SELECT bucket, COUNT(DISTINCT points) FROM Teams GROUP BY bucket`, and grouped `SELECT bucket, COUNT(DISTINCT 1) FROM Teams GROUP BY bucket` fail with SQLSTATE `42601` and `unsupported SQL: DISTINCT is only supported for ungrouped COUNT aggregates`.
 
+# `defra.pg_compat.missing_portal`: Missing portals and statements have different codes
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::missing_portal::missing_portals_and_statements_have_distinct_codes"]
+
+For a missing or closed portal, `Describe` and `Execute` return SQLSTATE `34000` (invalid cursor name). For a missing prepared statement, `Describe` returns `26000`. After `Sync` the client can still describe a prepared statement that exists.
+
 # `defra.pg_compat.catalog`: Metadata discovery over the Postgres wire protocol
 
 - **Parents:** ["defra"]

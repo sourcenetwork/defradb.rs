@@ -452,6 +452,11 @@ async fn report<S>(
             ErrorInfo::new("ERROR".into(), "XX000".into(), cause.to_string()),
             status,
         ),
+        // pgwire maps both lookup failures to the prepared-statement code.
+        missing @ PgWireError::PortalNotFound(_) => (
+            ErrorInfo::new("ERROR".into(), "34000".into(), missing.to_string()),
+            status.to_error_state(),
+        ),
         other => (other.into(), status.to_error_state()),
     };
     let fatal = info.is_fatal();

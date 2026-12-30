@@ -208,7 +208,7 @@ impl Action for Prepared {
         let bind = errors.next().unwrap();
         assert!(bind.1.split(|b| *b == 0).any(|part| part == b"C08P01"));
         let describe = errors.next().unwrap();
-        assert!(describe.1.split(|b| *b == 0).any(|part| part == b"C26000"));
+        assert!(describe.1.split(|b| *b == 0).any(|part| part == b"C34000"));
         let unnamed = errors.next().unwrap();
         let mut fields = unnamed.1.split(|b| *b == 0);
         assert!(fields.clone().any(|field| field == b"C08P01"));

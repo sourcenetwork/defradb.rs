@@ -216,6 +216,11 @@ Retry clock after a delivery (`RetrySchedule.Delivery`):
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`
 - `RetrySchedule.bump_climbs`: *(no axioms)*
 
+PostgreSQL lookup failures (`PgMissingPortal`): A missing cursor and a missing prepared statement return different SQLSTATE values. A subsequent Sync allows the client to describe a live statement.
+See `crates/database/pg-compat/src/wire/process.rs`.
+
+- `distinct`, `cursor`, `statement`: *(no axioms)*
+
 Convergence:
 
 - `lwwState_merge_assoc`: `[propext]`

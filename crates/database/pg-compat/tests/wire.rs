@@ -2120,7 +2120,7 @@ fn bind_requires_exact_prepared_arity() {
             .await
             .expect("the server answers portal Describe");
         assert_eq!(kinds, b"EZ");
-        assert_eq!(error_fields(&body).0, "26000");
+        assert_eq!(error_fields(&body).0, "34000");
 
         // Two values for a one-slot statement.
         send(

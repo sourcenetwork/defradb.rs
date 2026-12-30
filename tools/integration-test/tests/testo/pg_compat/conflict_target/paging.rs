@@ -237,7 +237,7 @@ impl Session for PagingLimits {
         // The same oversized name is now unbound: no suspension slot is needed.
         let mut batch = Exchange::default();
         batch.send(b'E', &format!("{oversized}\0\0\0\0\x01"), b"E");
-        batch.sync(&mut client, b"C26000").await?;
+        batch.sync(&mut client, b"C34000").await?;
         assert_eq!(
             sql(&mut client, "SELECT name FROM Stocks ORDER BY name")
                 .await?
@@ -269,7 +269,7 @@ impl Session for PagingLimits {
             let mut batch = Exchange::default();
             batch.suspend(unnamed);
             batch.send(b'E', &format!("{unnamed}\0\0\0\0\x01"), b"E");
-            batch.sync(&mut client, b"C26000").await?;
+            batch.sync(&mut client, b"C34000").await?;
         }
 
         // End the block with a Simple Query, before any Sync can close the
@@ -291,7 +291,7 @@ impl Session for PagingLimits {
             batch.run(&mut client, b"C42601").await?;
             let mut resume = Exchange::default();
             resume.send(b'E', "deleted\0\0\0\0\0", b"E");
-            resume.sync(&mut client, b"C26000").await?;
+            resume.sync(&mut client, b"C34000").await?;
             let rows = sql(&mut client, "SELECT name FROM Stocks ORDER BY name")
                 .await?
                 .column();
@@ -334,7 +334,7 @@ impl Session for PagingLimits {
             let mut resume = Exchange::default();
             resume.suspend("fresh");
             resume.send(b'E', "removed\0\0\0\0\0", b"E");
-            resume.sync(&mut client, b"C26000").await?;
+            resume.sync(&mut client, b"C34000").await?;
         }
         assert_eq!(sql(&mut client, "SELECT 1").await?.column(), ["1"]);
         Ok(())

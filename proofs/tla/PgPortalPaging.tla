@@ -53,7 +53,7 @@ Admission(n, m, portal, aborted) ==                       \* Decide which reply 
             /\ (portal # "Finished" \/ Mode = "Finished")  \* A finished portal only sends NoData.
             /\ (portal # "Missing" \/ Mode = "Missing")    \* A missing portal reports its own error.
          THEN "54000"                                     \* Refuse before running a write.
-         ELSE CASE portal = "Missing" -> "26000"           \* pgwire handles missing names.
+         ELSE CASE portal = "Missing" -> "34000"           \* Unknown portals have no cursor.
                 [] portal = "Finished" -> "NoData"         \* No stream or counter to resume.
                 [] OTHER -> "Dispatch"                     \* Hand off to the ordinary Execute path.
 
@@ -66,7 +66,7 @@ Borrow(n) ==                                             \* Take back the rows f
 Begin(n, m) ==                                           \* dispatch decides whether to call on_execute.
     LET portal == IF Mode = "IgnorePortal" THEN "Live" ELSE portals[n]  \* A new Bind is needed after a close.
         reply == Admission(n, m, portal, FALSE)          \* The ordinary path is outside a failed block.
-        refuse == reply # "Dispatch"                     \* Neither 26000 nor 54000 can start a stream.
+        refuse == reply # "Dispatch"                     \* Neither 34000 nor 54000 can start a stream.
         track == /\ ~refuse /\ (n # "" \/ Mode = "Unnamed")  \* Don't count a refused or anonymous call.
                  /\ m > 0 \/ (saved[n] > 0 /\ Mode # "Drain")  \* Count a limited call or a resume.
     IN /\ phase = "Ready" \/ (phase = "AwaitingSync" /\ Mode = "Skip")  \* Normally drop calls after an error.
@@ -170,7 +170,7 @@ INV_Portals ==                                           \* Check the store even
 \* Missing, finished and aborted requests must get their own replies, even at capacity.
 INV_Special == phase = "Ready" =>                        \* Probe each possible Execute before it runs.
     \A n \in Names, m \in 0..2 :                         \* Include the unnamed portal and an unlimited drain.
-        /\ n \notin bound => Admission(n, m, portals[n], FALSE) = "26000"  \* Never charge an unknown name.
+        /\ n \notin bound => Admission(n, m, portals[n], FALSE) = "34000"  \* Never charge an unknown name.
         /\ portals[n] = "Finished" => Admission(n, m, portals[n], FALSE) = "NoData"  \* No new stream.
         /\ seen[n] # <<>> => Admission(n, m, portals[n], TRUE) = "25P02"  \* No resume in a failed block.
 
