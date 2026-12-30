@@ -47,6 +47,41 @@ fn test_json_bool() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.document.byte_json")]
+fn raw_bytes_render_as_hex_at_every_list_position() {
+    fn check(value: NormalValue, expected: serde_json::Value) {
+        assert_eq!(
+            document::encoding::normal_value_to_json(&value).unwrap(),
+            expected
+        );
+        let mut doc = common::doc(&["payload"]);
+        doc.set("payload", value).unwrap();
+        assert_eq!(doc.to_map().unwrap()["payload"], expected);
+    }
+
+    let bytes = || vec![0, 0xab];
+    check(NormalValue::Bytes(bytes()), json!("00ab"));
+    check(NormalValue::NillableBytes(Some(bytes())), json!("00ab"));
+    check(NormalValue::NillableBytes(Some(vec![])), json!(""));
+    check(NormalValue::NillableBytes(None), json!(null));
+    check(
+        NormalValue::BytesArray(vec![bytes(), vec![]]),
+        json!(["00ab", ""]),
+    );
+    check(
+        NormalValue::NillableBytesArray(Some(vec![bytes(), vec![]])),
+        json!(["00ab", ""]),
+    );
+    check(NormalValue::NillableBytesArray(Some(vec![])), json!([]));
+    check(NormalValue::NillableBytesArray(None), json!(null));
+    check(
+        NormalValue::NillableBytesElementArray(vec![Some(bytes()), None, Some(vec![])]),
+        json!(["00ab", null, ""]),
+    );
+    check(NormalValue::String("00AB".into()), json!("00AB"));
+}
+
+#[test]
 fn test_json_string_array() {
     let doc = common::from_json(r#"{"values": ["a", "b"]}"#).unwrap();
     let val = doc.get("values").unwrap();

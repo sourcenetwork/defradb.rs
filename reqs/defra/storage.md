@@ -660,6 +660,14 @@ What a document is, how it is named (`defra.document.id`, in `document-id.md`), 
 
 A `[String]` field given a string list (`["bafyA", "bafyB", "bafyC"]`) and a `[DateTime]` field given a time list (`2026-07-07T12:00:00Z`, `2026-07-08T12:00:00Z`) are stored with every element present, in order.
 
+# `defra.document.byte_json`: Raw bytes use lowercase hex in document JSON
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["encoding_tests::raw_bytes_render_as_hex_at_every_list_position"]
+- **Scope:** "Document integration test, not Testo: a submitted Blob literal is a string, not a native raw byte value or list"
+
+A present byte sequence renders as a lowercase hex string, including when the field, list or list entry is optional. An empty sequence is `""`, an empty list is `[]`, and absent fields and entries render as `null`. For example a list with bytes `0, 171`, a missing entry and an empty sequence renders as `["00ab", null, ""]`. A string remains a string without hex conversion.
+
 # `defra.document.datetime_array_roundtrip`: An unrelated update preserves stored DateTime arrays
 
 - **Parents:** ["defra.document"]

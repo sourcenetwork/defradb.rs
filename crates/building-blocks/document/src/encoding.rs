@@ -678,7 +678,23 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<serde_json::Value> {
         NormalValue::Float64(f) => float64_to_json(*f),
         NormalValue::Float32(f) => float64_to_json(widen_f32(*f)),
         NormalValue::String(s) => Ok(serde_json::Value::String(s.clone())),
-        NormalValue::Bytes(b) => Ok(bytes_to_json(b)),
+        NormalValue::Bytes(b) | NormalValue::NillableBytes(Some(b)) => Ok(bytes_to_json(b)),
+        NormalValue::NillableBytes(None) | NormalValue::NillableBytesArray(None) => {
+            Ok(serde_json::Value::Null)
+        }
+        NormalValue::BytesArray(values) | NormalValue::NillableBytesArray(Some(values)) => Ok(
+            serde_json::Value::Array(values.iter().map(|bytes| bytes_to_json(bytes)).collect()),
+        ),
+        NormalValue::NillableBytesElementArray(values) => Ok(serde_json::Value::Array(
+            values
+                .iter()
+                .map(|bytes| {
+                    bytes
+                        .as_deref()
+                        .map_or(serde_json::Value::Null, bytes_to_json)
+                })
+                .collect(),
+        )),
         NormalValue::Time(t) => Ok(serde_json::Value::String(format_time_rfc3339_nano(t))),
         NormalValue::Json(v) => Ok(v.clone()),
         NormalValue::UnrenderableJson(_) => Err(Error::StoredJsonTooDeep),
