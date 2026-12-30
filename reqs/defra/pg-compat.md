@@ -66,6 +66,14 @@ Rejections use SQLSTATE `42601` and these messages:
 | Modifier on a projected aggregate or on the left operand, including `DISTINCT`, `ALL`, `FILTER`, `OVER`, null treatment, ordering, or other function clauses | `unsupported SQL: HAVING aggregates do not support function modifiers` |
 | Unsupported argument form, including zero or multiple arguments, named arguments, a literal or expression instead of a column name, or `*` outside `COUNT(*)` | `unsupported SQL: HAVING aggregates require one column argument or COUNT(*)` |
 
+# `defra.pg_compat.delete_only`: DELETE does not mistake ONLY for a table
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["bridge::tests::delete_only_is_not_a_table_name_unless_quoted"]
+- **Scope:** "Native tests in crates/database/pg-compat/src/bridge/tests.rs: Testo cannot inspect a translated mutation and its bound predicate before collection lookup."
+
+The bridge refuses `DELETE FROM ONLY t` with `unsupported SQL: DELETE FROM ONLY is not supported`, regardless of the capitalization of the modifier. Plain tables, ordinary aliases and a table literally named `"ONLY"` retain their target and predicate.
+
 # `defra.pg_compat.predicate_depth`: SQL predicates have bounded nesting
 
 - **Parents:** ["defra"]

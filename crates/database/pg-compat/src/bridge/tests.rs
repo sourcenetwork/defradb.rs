@@ -576,6 +576,39 @@ fn update_arithmetic_rejected() {
 // ── DELETE tests ──
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.delete_only")]
+fn delete_only_is_not_a_table_name_unless_quoted() {
+    for target in ["ONLY t", "OnLy t"] {
+        let sql = format!("DELETE FROM {target} WHERE name = 'Alice'");
+        assert!(
+            matches!(
+                sql_to_graphql_typed(&sql, None),
+                Err(PgCompatError::UnsupportedSql(reason)) if reason == "DELETE FROM ONLY is not supported"
+            ),
+            "{sql}"
+        );
+    }
+    for (target, expected) in [("t", "t"), ("t AS people", "t"), (r#""ONLY""#, "ONLY")] {
+        let sql = format!("DELETE FROM {target} WHERE name = 'Alice'");
+        let SqlStatement::Mutation {
+            table_name,
+            mutation_name,
+            kind: MutationKind::Delete { selector, .. },
+            ..
+        } = sql_to_graphql_typed(&sql, None).unwrap()
+        else {
+            panic!("expected a filtered deletion for {sql}");
+        };
+        assert_eq!(table_name, expected);
+        assert_eq!(mutation_name, format!("delete_{expected}"));
+        assert_eq!(
+            selector.variables(),
+            Some(serde_json::json!({"filter": {"name": {"_eq": "Alice"}}}))
+        );
+    }
+}
+
+#[test]
 fn delete_with_where() {
     let stmt = sql_to_graphql("DELETE FROM User WHERE name = 'Alice'").unwrap();
     match stmt {
