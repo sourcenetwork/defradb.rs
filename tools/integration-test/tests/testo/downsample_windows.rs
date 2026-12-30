@@ -1,5 +1,6 @@
 //! Aggregation and publication of downsample windows.
 
+mod history;
 mod race;
 
 use integration_test::actions::{Actions, AddCollection, AddDoc, AddView, Request, UpdateDoc};

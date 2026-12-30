@@ -804,6 +804,16 @@ downsample job is the only automatic view refresh path; there is no separate
 
 A two-second rollup over one-second windows waits for the second child even when the clock is past the end of the window. If that series next reports a later window instead, the earlier nonempty window is complete. Progress in another series does not count. Each parent appears once in chronological order, with only its own children's values. Empty intervals do not produce rows.
 
+# `defra.downsample.refresh.history`: A recreated source keeps its later windows
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::history::a_recreated_source_can_publish_from_a_lower_height", "downsample_windows::history::a_recreated_source_can_publish_at_the_same_height", "downsample_windows::history::a_recreated_source_keeps_the_first_sample_when_it_overtakes_the_old_height", "downsample_windows::history::an_unpurged_source_resumes_after_the_closed_window", "downsample_windows::history::a_second_live_source_cannot_reset_an_explicit_series"]
+- **Scope:** "Native database fixtures retain the published target across source purge, inspect commit IDs after reopen and install a retained series claim belonging to another live source."
+
+Purging just the source and creating it again with the same document ID keeps its published windows closed. A later bucket counts every new sample once, even when the new history has not yet reached the old height. For example, after height 6, recreating the original reading and appending 80 in a later bucket publishes count 1, sum 80 and source height 2. Refreshing again or reopening the database does not publish that window again.
+
+A retained series claim belonging to another live source is not a purge. A refresh refuses the competing source with `already has a live source` and leaves the published window intact.
+
 # `defra.downsample.sum.integer_window`: Integer downsample sums use the completed window total
 
 - **Parents:** ["go.view"]

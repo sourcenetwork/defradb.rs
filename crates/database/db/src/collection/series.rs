@@ -6,6 +6,12 @@ impl Collection {
         format!("/downsample/series/{}/{}", self.resolved_root_id(), series).into_bytes()
     }
 
+    /// Node-local source incarnation that supplied the target's source_height.
+    /// Separate from the public series claim, which survives a source purge.
+    pub(crate) fn series_history_key(&self, series: &str) -> Vec<u8> {
+        format!("/downsample/history/{}/{}", self.resolved_root_id(), series).into_bytes()
+    }
+
     pub(crate) async fn claim_series(
         &self,
         datastore: &NamespaceView,
@@ -55,6 +61,7 @@ impl Collection {
                 == Some(doc_id.to_string().as_bytes())
             {
                 datastore.delete(&key).await.map_err(Error::from)?;
+                datastore.delete(&self.series_history_key(series)).await?;
             }
         }
         Ok(())

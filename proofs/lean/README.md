@@ -108,6 +108,10 @@ Downsample publication (`WindowSourceFence`):
 
 - `publish`, `replay`: `[propext]`. When equal heads identify the same samples, publication uses the current fold. A retry includes the newly accepted samples once.
 
+Downsample source history (`WindowHistory`):
+
+- `replace`, `stale`: `[propext, Quot.sound]`. A replacement skips only the closed prefix. A stale height from the same source does not advance the window.
+
 Downsample refresh order (`WindowHeightPrefix`):
 
 - `orderedPair`, `reverse`, `sameBucket`: `[propext]`.
