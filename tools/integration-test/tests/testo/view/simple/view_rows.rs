@@ -223,3 +223,49 @@ fn a_query_of_a_live_view_takes_order_limit_and_offset() {
 fn a_query_of_a_stored_view_takes_order_limit_and_offset() {
     a_query_pages(integration_test::scenario_id!(), "Materialized");
 }
+
+/// A stored `OuterView` builds over a stored `UserView` on one node and over
+/// a live one on the other, and both return every user, in one order.
+#[test]
+#[mantra_macros::req_test("defra.view.grouping.view_source")]
+#[mantra_macros::req_test("defra.view.order.view_rows")]
+fn a_stored_view_builds_over_a_stored_and_over_a_live_view() {
+    let mut actions = users("db0", NAMES);
+    actions.extend(users("db1", NAMES.into_iter().rev()));
+    for (node, storage) in [("db0", "Materialized"), ("db1", "OnDemand")] {
+        actions.extend(view(node, "UserView", storage, "User { name }"));
+        actions.extend(view(node, "OuterView", "Materialized", "UserView { name }"));
+    }
+    actions.push(
+        Request {
+            request: "query { OuterView { name } }".into(),
+            common: Common {
+                capture: (0..NAMES.len())
+                    .map(|row| (format!("n{row}"), format!("/data/OuterView/{row}/name")))
+                    .collect(),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
+    let rows: Vec<Value> = (0..NAMES.len())
+        .map(|row| json!({ "name": m::r(&format!("n{row}")) }))
+        .collect();
+    actions.push(
+        Request {
+            request: "query { OuterView { name } }".into(),
+            expected_data: json!({ "OuterView": rows }),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(names(
+        "db0",
+        "OuterView(order: {name: ASC})",
+        "OuterView",
+        &["Ann", "Bob", "Cid", "Dee", "Eve"],
+    ));
+    run(integration_test::scenario_id!(), actions);
+}

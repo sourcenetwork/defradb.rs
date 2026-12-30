@@ -685,3 +685,46 @@ fn a_view_whose_new_definition_is_not_single_stops_syncing_at_that_commit() {
         ],
     );
 }
+
+/// `OuterView` reads `UserView`, so it is refused for the P2P and a
+/// replicator's collections and for `SyncDocuments`, over a stored and over a
+/// live `UserView`. `UserView` itself is taken.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.view_source_refusal")]
+fn a_view_over_another_view_is_refused() {
+    let refusal = ViewSyncRefusal::ViewSource {
+        source: "UserView".into(),
+    };
+    let live = ViewSyncRefusal::ViewSource {
+        source: "LiveView".into(),
+    };
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            node("db1"),
+            collection("db0", "type User { name: String }"),
+            user_view("db0"),
+            view(
+                "db0",
+                "UserView { name }",
+                "type OuterView { name: String }",
+            ),
+            view(
+                "db0",
+                "User { name }",
+                "type LiveView @storage(mode: OnDemand) { name: String }",
+            ),
+            view("db0", "LiveView { name }", "type OverLive { name: String }"),
+            add("db0", "OuterView", Some(refusal.clone())),
+            add("db0", "OverLive", Some(live)),
+            p2p_collections("db0", 0),
+            add_to_replicator("db0", "db1", "OuterView", Some(refusal.clone())),
+            no_replicators("db0"),
+            sync("db0", "OuterView", refusal),
+            add("db0", "UserView", None),
+            p2p_collections("db0", 1),
+        ],
+    );
+}
