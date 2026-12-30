@@ -592,6 +592,14 @@ A transaction runs `update_Snap(input: {status: "claimed"}) { content }` and get
 
 With `Book { name: String publisher: Publisher @primary }` and `Publisher { name: String published: Book }` and publishers Website and Online, an explicit transaction adds `{name: "Mine", _publisherID: <Website>}` and runs `Book { name publisher { name } }`, which returns only its own book. An autocommit `add_Book` of `{name: "Theirs", _publisherID: <Online>}` then succeeds, and committing the transaction succeeds too: the join's read of the books decides nothing, so it is not checked at commit. `Book { name publisher { name } }` then returns both books. If the autocommit book links Website instead, committing the transaction fails with `transaction conflict. Please retry` and only the autocommit book is stored: the transaction's own check that Website was free is still validated. The same holds for two explicit transactions that each add a book for a different publisher and then query books: both commit. Go fails the second of those commits with `transaction conflict. Please retry`; that is a deliberate divergence.
 
+# `defra.txn.partial_scan`: A validated scan checks only the range it consumed
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["validated_scans::a_partial_scan_validates_the_initial_gap_but_not_the_unread_tail"]
+- **Scope:** "Native test in crates/engine/storage/tests/integration/validated_scans.rs: Testo cannot stop a validated storage cursor after one row or inspect the engine's conflict reason."
+
+With `owners/b` and `owners/d` stored, a transaction scans `owners/` forward, reads only `owners/b` and closes the cursor. If another transaction inserts `owners/a` and commits first, the scan loses to the put with a range conflict and the decision write is absent. An insert at `owners/e` instead lets the decision write commit. In reverse the first row is `owners/d`, so `owners/e` conflicts and `owners/a` does not. The insert remains visible in every case, both directly and through the datastore namespace.
+
 # `defra.txn.commit_outcome`: Every failed commit says whether it committed
 
 - **Parents:** ["defra.http.write-outcome"]
