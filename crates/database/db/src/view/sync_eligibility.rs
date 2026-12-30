@@ -64,9 +64,9 @@ impl crate::database::DB {
 
     /// Why the view `collection`, a name or a collection ID, does not sync
     /// in its generation of the definition `definition` here: the view's own
-    /// refusal first, then the scope of that generation when it is live
-    /// (`defra.view.sync.eligibility.scope_refusal`, `ViewEligibility`'s
-    /// `GenOk`). What a send, a pull answer and the receive gate go by.
+    /// refusal first, then the scope and source of that generation when it is
+    /// live (`defra.view.sync.eligibility.scope_refusal`,
+    /// `.view_source_refusal`, `ViewEligibility`'s `GenOk`). What a send, a pull answer and the receive gate go by.
     pub(super) async fn view_generation_refusal_in(
         &self,
         txn: &DbTxn,
@@ -81,14 +81,16 @@ impl crate::database::DB {
         let Some(view) = find_view(&versions, &registered, collection) else {
             return Ok(None);
         };
-        self.generation_scope_refusal_in(txn, &versions, view.root_id, definition)
+        let held = self.held_collections(txn).await?;
+        self.live_generation_refusal_in(txn, &versions, &held, view.root_id, definition)
             .await
     }
 
     /// Why a pull may take nothing into the generation of the definition
     /// `definition` of the view whose short ID is `view`: a cause the active
-    /// definition gives, a source under a policy or a scope that does not
-    /// sync yet, then the scope of that generation when it is live. The
+    /// definition gives, a source under a policy, a scope that does not sync
+    /// yet or a source that is a view, then those of that generation's
+    /// definition when it is live. The
     /// view's storage here does not refuse it, so a switch still pulls a
     /// truncated or `OnDemand` view (`defra.view.sync.eligibility.truncated`,
     /// `defra.view.sync.on_demand`).
@@ -109,18 +111,19 @@ impl crate::database::DB {
         {
             return Ok(Some(refusal));
         }
-        self.generation_scope_refusal_in(txn, &versions, view, definition)
+        self.live_generation_refusal_in(txn, &versions, &held, view, definition)
             .await
     }
 
-    /// The scope refusal of the generation of `definition`, when a live
+    /// The refusal the definition itself gives of the generation of `definition`, when a live
     /// generation of the view `view`, the served one or the one being built,
     /// names it; `None` otherwise, so a definition no live generation names
     /// is refused as not served, after the view's own eligibility.
-    async fn generation_scope_refusal_in(
+    async fn live_generation_refusal_in(
         &self,
         txn: &DbTxn,
         versions: &[CollectionVersion],
+        held: &[CollectionVersion],
         view: u32,
         definition: &str,
     ) -> Result<Option<SyncRefusal>> {
@@ -135,7 +138,7 @@ impl crate::database::DB {
         let Some(version) = version.filter(|_| live) else {
             return Ok(None);
         };
-        Ok(generation_refusal(version, self.lens_store().as_ref()).await?)
+        Ok(generation_refusal(version, held, self.lens_store().as_ref()).await?)
     }
 
     /// Looks at every active view's eligibility by its definitions after a

@@ -14,6 +14,8 @@ pub enum ViewSyncRefusal {
     Policy { collection: String },
     /// The view's scope is not Single.
     Scope { grouping: ViewGrouping },
+    /// The view reads `source`, another view.
+    ViewSource { source: String },
     /// The view is stored `OnDemand`.
     NotMaterialized,
     /// The view is truncated; only the listing's `Sync` gives this text.
@@ -65,6 +67,9 @@ impl ViewSyncRefusal {
                  output comes from one source document sync so far (#3647)",
                 grouping.text()
             ),
+            Self::ViewSource { source } => {
+                format!("view {view} does not sync: it reads the view {source}")
+            }
             Self::NotMaterialized => {
                 format!("view {view} is not materialized; only materialized views sync")
             }

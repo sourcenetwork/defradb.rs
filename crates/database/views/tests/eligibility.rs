@@ -379,15 +379,47 @@ fn the_first_look_logs_nothing() {
 }
 
 #[test]
+fn a_view_over_another_view_is_refused_after_its_scope_and_before_its_storage() {
+    let inner = view("UserView", "User { name }");
+    let mut outer = view("OuterView", "UserView { name }");
+    let held = [user(), inner.clone()];
+    let expected = "view OuterView does not sync: it reads the view UserView";
+    assert_eq!(text(&outer, &held, true), expected);
+    outer.view_storage = ViewStorage::OnDemand;
+    assert_eq!(text(&outer, &held, false), expected);
+    assert_eq!(
+        text(&outer, &[with_policy(user()), inner.clone()], false),
+        "view OuterView cannot be synced yet: it reads User, which has a policy; syncing views \
+         over sources under a policy needs #3856"
+    );
+    assert_eq!(refusal(&inner, &held, false), None);
+
+    let first = view("OuterView", "UserView(limit: 1) { name }");
+    assert!(matches!(
+        refusal(&first, &held, false),
+        Some(SyncRefusal::Scope {
+            scope: ViewScope::All,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_view_over_a_view_this_node_does_not_hold_is_not_refused() {
+    let outer = view("OuterView", "UserView { name }");
+    assert_eq!(refusal(&outer, std::slice::from_ref(&outer), false), None);
+}
+
+#[test]
 fn a_generation_is_refused_by_its_own_definitions_scope() {
     let single = view("UserView", "User { name }");
     let rooted = view("UserView", "Author { name books { title } }");
     assert_eq!(
-        block_on(generation_refusal(&single, &UnsupportedTransformStore)).unwrap(),
+        block_on(generation_refusal(&single, &[], &UnsupportedTransformStore)).unwrap(),
         None
     );
     assert_eq!(
-        block_on(generation_refusal(&rooted, &UnsupportedTransformStore)).unwrap(),
+        block_on(generation_refusal(&rooted, &[], &UnsupportedTransformStore)).unwrap(),
         Some(SyncRefusal::Scope {
             view: "UserView".into(),
             scope: ViewScope::Root,
