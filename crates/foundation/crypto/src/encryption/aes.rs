@@ -4,15 +4,17 @@
 //! AES-GCM provides both confidentiality and authenticity through authenticated encryption
 //! with associated data (AEAD).
 
+use std::ops::Range;
+
 use aes_gcm::{
-    aead::{Aead, KeyInit, Payload},
-    Aes256Gcm, Nonce,
+    aead::{Aead, AeadInOut, KeyInit, Payload},
+    Aes256Gcm, Nonce, Tag,
 };
 
 use crate::Result;
 
 use crate::error::{ciphertext_too_short, invalid_aes_key_size, invalid_nonce_size};
-use crate::types::{AES_KEY_SIZE, AES_NONCE_SIZE};
+use crate::types::{AES_KEY_SIZE, AES_NONCE_SIZE, AES_TAG_SIZE};
 
 use super::nonce::generate_nonce;
 
@@ -145,4 +147,32 @@ pub fn decrypt_aes(
         .map_err(|_| crate::error::crypto_error("decryption failed"))?;
 
     Ok(plaintext)
+}
+
+/// Decrypts, in place, what [`encrypt_aes`] encrypted with the nonce prepended.
+///
+/// # Returns
+/// Where in `sealed` the plaintext lies.
+pub fn decrypt_aes_in_place(
+    sealed: &mut [u8],
+    key: &[u8],
+    additional_data: &[u8],
+) -> Result<Range<usize>> {
+    if key.len() != AES_KEY_SIZE {
+        return Err(invalid_aes_key_size(key.len()));
+    }
+    if sealed.len() < AES_NONCE_SIZE + AES_TAG_SIZE {
+        return Err(ciphertext_too_short());
+    }
+    let end = sealed.len() - AES_TAG_SIZE;
+    let (sealed, tag) = sealed.split_at_mut(end);
+    let (nonce, text) = sealed.split_at_mut(AES_NONCE_SIZE);
+    let failed = || crate::error::crypto_error("decryption failed");
+    let nonce = Nonce::try_from(&*nonce).map_err(|_| failed())?;
+    let tag = Tag::try_from(&*tag).map_err(|_| failed())?;
+    Aes256Gcm::new_from_slice(key)
+        .map_err(|_| invalid_aes_key_size(key.len()))?
+        .decrypt_inout_detached(&nonce, additional_data, text.into(), &tag)
+        .map_err(|_| failed())?;
+    Ok(AES_NONCE_SIZE..end)
 }
