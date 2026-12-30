@@ -784,6 +784,17 @@ A surviving relation can still point to an active replacement with the same name
 
 With collection ownership enabled, the replacement belongs to its creator. Readers of the removed collection do not inherit access. Keeping a version of the original collection preserves its existing ownership and grants.
 
+# `defra.downsample.raw_measure`: A raw downsample selects one numeric measure
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::value_wins_in_either_selection_order", "downsample_windows::a_passthrough_field_is_not_a_measure", "downsample_windows::a_missing_or_ambiguous_measure_is_refused"]
+
+A raw `@downsample` source uses the selected numeric field `value` regardless
+of selection order. Otherwise exactly one selected numeric field must remain
+after excluding the timestamp and fields copied through to the target.
+With none or more than one, adding the view fails with `downsample source
+'<collection>' must select exactly one numeric measure field`.
+
 # `defra.downsample.refresh.background`: A node refreshes `@downsample` views itself
 
 - **Parents:** ["go.view"]
