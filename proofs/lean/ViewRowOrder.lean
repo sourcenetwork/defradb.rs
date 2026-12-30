@@ -53,15 +53,28 @@ Assumed, not proved here: a group's grouping ID names one group
 (#4019), and a view's query and lens are deterministic. A view given no rows is
 modelled as giving none.
 
-No Rust does this yet: it is the design for `defra.view.order.view_rows`. Today
-an outer view depends on the inner view's own order, which
-`crates/engine/query/src/planner/view_source.rs`
-(`Planner::view_source_select`) gives a live inner view and
-`crates/engine/query/src/plan/cached_view_fetcher.rs` (`CachedViewFetcher`)
-reads from a stored one. The grouping ID and output index are
-`crates/foundation/defra-core/src/view_block/grouping.rs`
-(`GroupKey::grouping_id`) and
-`crates/database/views/src/tree/tree_key.rs` (`tree_key`).
+The Rust this models. `crates/engine/query/src/plan/row_key.rs`: `RowKey` is a
+row's `group` and `index`, `RowKeys::group_of` is `groupOf`, and
+`RowKeys::next_key` numbers a group's outputs as `tag` does.
+`crates/engine/query/src/plan/orderby.rs` (`OrderByNode::compare_docs_static`)
+is `rowLe`: the user's keys, then the row key.
+`crates/engine/query/src/planner/view_source.rs` (`Planner::view_source_select`)
+makes an outer view sort its rows, unless each of its groups reads one.
+
+Four places where the Rust does less work than the model for the same order:
+
+* only the order of the groups matters, so a group's bytes are its grouping ID
+  for a Single view, but its docID for a Root or Host one, the order such a view
+  is still stored in (#4773);
+* a stored view hands its rows over already in row key order, so
+  `crates/engine/query/src/plan/cached_view_fetcher.rs` (`CachedViewFetcher`)
+  gives each its position, as one group, and an outer view with no `order` does
+  not sort them again (`crates/engine/query/src/planner/cached_view_builder.rs`,
+  `build_cached_view_plan`);
+* a view that is not All scope and reads another view keeps each row's group and
+  numbers its own outputs within it;
+* the numbering counts outputs as they come, which is right because an input's
+  outputs are written together, and a group's rows arrive in index order.
 -/
 
 namespace ViewRowOrder

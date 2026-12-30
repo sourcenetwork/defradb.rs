@@ -32,3 +32,4 @@ pub use index_selection::{
     ConditionValue, FieldCondition, IndexScanParams, IndexScanType, ScanValueFilter,
 };
 pub use traits::{ExecInfo, PlanNode};
+pub(crate) use view_source::ViewOrders;

@@ -21,6 +21,7 @@ mod orderby;
 mod orphan;
 mod permission_filter;
 mod read_gate;
+pub(crate) mod row_key;
 mod scan;
 mod se_filter;
 mod select;

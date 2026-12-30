@@ -519,46 +519,6 @@ fn a_single_lens_of_an_on_demand_view_reads_unsorted_documents() {
     );
 }
 
-/// An `OnDemand` Single view that another view reads gives it its documents
-/// in docID order, whatever order they were written in.
-#[test]
-#[mantra_macros::req_test("defra.view.order.lens_input")]
-fn a_view_another_view_reads_keeps_docid_order() {
-    let names = ["n0", "n1", "n2", "n3"];
-    let mut actions = vec![node("db0"), collection("db0", USERS)];
-    for name in ["Eve", "Ann", "Dee", "Bob"] {
-        actions.push(doc("db0", "User", json!({ "name": name })));
-    }
-    actions.extend([
-        view("db0", "User { name }", ON_DEMAND_VIEW),
-        view(
-            "db0",
-            "UserView { name }",
-            "type OuterView @storage(mode: OnDemand) { name: String }",
-        ),
-        capture(
-            "db0",
-            "query { User(order: {_docID: ASC}) { name } }",
-            &[
-                ("n0", "/data/User/0/name"),
-                ("n1", "/data/User/1/name"),
-                ("n2", "/data/User/2/name"),
-                ("n3", "/data/User/3/name"),
-            ],
-        ),
-        request(
-            "db0",
-            "query { OuterView { name } }",
-            json!({ "OuterView": names.map(|name| json!({ "name": m::r(name) })) }),
-        ),
-    ]);
-    run_on(
-        integration_test::scenario_id!(),
-        Some(RUST_CLIENTS),
-        actions,
-    );
-}
-
 /// `query` as a view of `storage`, over authors written as Eve, Ann, Dee, Bob
 /// and Cid, returns one row per author: stored, in the authors' docID order,
 /// and `OnDemand`, in the order they were written.

@@ -14,6 +14,7 @@ use crate::fetcher::{
     DocFetcher, ViewCacheItem, ViewCacheStream, VIEW_CACHE_PAGE_MAX_BYTES,
     VIEW_CACHE_PAGE_MAX_ITEMS,
 };
+use crate::plan::row_key::RowKey;
 use crate::plan::view_cache::unmarshal_view_item;
 use crate::planner::{Doc, ExecInfo, PlanNode};
 
@@ -111,7 +112,7 @@ impl PlanNode for CachedViewFetcher {
         self.exec_info.iterations += 1;
         loop {
             if let Some(item) = self.page.pop_front() {
-                let doc =
+                let mut doc =
                     unmarshal_view_item(&item.bytes, &self.document_mapping).map_err(|error| {
                         QueryError::CorruptViewCacheRow {
                             view: self.collection_name.clone(),
@@ -119,6 +120,7 @@ impl PlanNode for CachedViewFetcher {
                             message: error.to_string(),
                         }
                     })?;
+                doc.set_row_key(RowKey::stored(item.position));
                 self.current_doc = doc;
                 self.exec_info.docs_fetched += 1;
                 return Ok(true);
