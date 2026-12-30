@@ -8,6 +8,14 @@ Requirements that start in defradb.rs rather than in a Go integration test.
 
 How operators size the persistent store without selecting engine-specific names.
 
+# `defra.storage.chunk_limit`: A 256-chunk value keeps every chunk
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["stores::datastore::tests::the_cleanup_tail_starts_after_the_last_written_chunk"]
+- **Scope:** "Native test in crates/engine/storage/src/stores/datastore.rs: Testo cannot inspect the storage cleanup range without allocating a full size-limit payload."
+
+A value of up to 256 MiB can use all 256 one-byte chunk indices. Replacing it with 255 chunks removes only index 255. A value needing a 257th chunk is refused before the first write.
+
 # `defra.storage.tuning`: Store tuning surface
 
 - **Parents:** ["defra.storage"]

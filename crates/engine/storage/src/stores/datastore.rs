@@ -12,6 +12,20 @@ use std::sync::Arc;
 /// Chunk size for large values (1MB)
 pub const CHUNK_SIZE: usize = 1_048_576;
 
+// The count may be 256 even though every individual index fits in a byte.
+fn extra_chunks(value_len: usize) -> Result<std::ops::Range<usize>> {
+    let count = value_len.div_ceil(CHUNK_SIZE);
+    if count > 256 {
+        return Err(Error::Other(format!(
+            "Value too large: {} bytes requires {} chunks (max 256 chunks = 256MB). Size: {:.2} MB",
+            value_len,
+            count,
+            value_len as f64 / CHUNK_SIZE as f64
+        )));
+    }
+    Ok(count..256)
+}
+
 /// Datastore provides storage for documents and collection data
 #[derive(Clone)]
 pub struct Datastore {
@@ -216,17 +230,8 @@ impl DatastoreTxn {
     /// then deletes any extra old chunks. This ordering ensures that if a write fails,
     /// the old data is still intact (no data loss).
     async fn put_chunked(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        let num_chunks = value.len().div_ceil(CHUNK_SIZE);
-
-        // Validate size before processing
-        if num_chunks > 256 {
-            return Err(Error::Other(format!(
-                "Value too large: {} bytes requires {} chunks (max 256 chunks = 256MB). Size: {:.2} MB",
-                value.len(),
-                num_chunks,
-                value.len() as f64 / 1_048_576.0
-            )));
-        }
+        let extra = extra_chunks(value.len())?;
+        let num_chunks = extra.start;
 
         // Write new chunks first (overwrites existing chunks at same indices)
         // This ensures that if write fails, old data is still intact
@@ -235,11 +240,9 @@ impl DatastoreTxn {
             self.set(&chunk_key, chunk).await?;
         }
 
-        // Delete any extra old chunks (indices beyond what new value needs)
-        // Only delete chunks that exist beyond the new chunk count
         let mut deleted_count = 0;
-        for i in (num_chunks as u8)..=255u8 {
-            let chunk_key = Self::chunk_key(key, i);
+        for i in extra {
+            let chunk_key = Self::chunk_key(key, i as u8);
             if self.has(&chunk_key).await? {
                 self.delete(&chunk_key).await?;
                 deleted_count += 1;
@@ -410,3 +413,20 @@ impl Txn for DatastoreTxn {
 }
 
 // Tests extracted to crates/engine/storage/tests/integration/datastore_tests.rs
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.storage.chunk_limit")]
+    fn the_cleanup_tail_starts_after_the_last_written_chunk() {
+        let limit = 256 * CHUNK_SIZE;
+        assert_eq!(extra_chunks(255 * CHUNK_SIZE).unwrap(), 255..256);
+        assert!(extra_chunks(255 * CHUNK_SIZE + 1).unwrap().is_empty());
+        assert!(extra_chunks(limit).unwrap().is_empty());
+        assert!(
+            matches!(extra_chunks(limit + 1),Err(Error::Other(message)) if message.contains("requires 257 chunks"))
+        );
+    }
+}
