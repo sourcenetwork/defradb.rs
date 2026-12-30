@@ -122,15 +122,22 @@ Fail == /\ phase = "Executing"                           \* on_execute returned 
         /\ seen' = [seen EXCEPT ![call.name] = <<>>]     \* No future receipt may count that page.
         /\ UNCHANGED <<tagOK, portals, bound>>           \* No receipt; Sync will clear the store before reuse.
 
-Reset(n, reason) ==                                      \* Bind replaces a portal; Close targets a portal, not a statement.
+Reset(n, reason) ==                                      \* Only an unnamed or free portal may be bound.
     /\ phase = "Ready"                                   \* Neither runs during recovery.
+    /\ (reason # "Bind" \/ n = "" \/ n \notin bound)       \* An occupied name is handled by Duplicate.
     /\ portals' = IF reason = "Bind"                     \* A replacement starts a new, live query.
                   THEN IF Mode = "DropBind" THEN portals ELSE [portals EXCEPT ![n] = "Live"]  \* Install it.
                   ELSE IF Mode = "KeepClose" THEN portals ELSE [portals EXCEPT ![n] = "Missing"]  \* Remove it.
     /\ bound' = IF reason = "Bind" THEN bound \cup {n} ELSE bound \ {n}  \* Record the client's request separately.
-    /\ saved' = IF Mode = reason THEN saved ELSE [saved EXCEPT ![n] = 0]  \* Forget only the affected name.
+    /\ saved' = IF Mode = "Close" /\ reason = "Close" THEN saved ELSE [saved EXCEPT ![n] = 0]  \* Forget only the affected name.
     /\ seen' = [seen EXCEPT ![n] = <<>>]                 \* The client expects a new tally under that name.
     /\ UNCHANGED <<phase, call, waiting, tagOK>>         \* Other connection state stays put.
+
+Duplicate(n) ==                                          \* A rejected named Bind waits for recovery without losing the tally.
+    /\ phase = "Ready" /\ n # "" /\ n \in bound           \* Only an occupied named portal can conflict.
+    /\ phase' = "AwaitingSync" /\ waiting' = TRUE         \* The client must sync before sending more work.
+    /\ saved' = IF Mode = "Bind" THEN [saved EXCEPT ![n] = 0] ELSE saved \* Early removal loses the suspended count.
+    /\ UNCHANGED <<call, portals, bound, seen, tagOK>>     \* A refusal cannot replace the original query or its history.
 
 Sync == /\ phase # "Executing"                           \* Sync works both normally and after an error.
         /\ saved' = IF Mode = (IF phase = "Ready" THEN "Sync" ELSE "Recovery")  \* Break just one dispatch branch.
@@ -157,6 +164,7 @@ Next == \/ \E n \in Names, m \in 0..2 : Begin(n, m)       \* Zero drains; positi
              \/ /\ verb \in Writes /\ seen[call.name] = <<>>  \* A fresh write may omit RETURNING.
                 /\ Complete(verb, 0, 2)                  \* It affected two rows but sent no DataRow.
         \/ \E n \in Names, reason \in {"Bind", "Close"} : Reset(n, reason)  \* A name can be reused.
+        \/ \E n \in Names : Duplicate(n)                     \* A repeated name reports an error before any replacement.
         \/ Sync                                          \* Other ignored messages leave everything unchanged.
         \/ EndTransaction("EndBlock", "KeepEndBlock")    \* COMMIT or ROLLBACK ends an explicit block.
         \/ EndTransaction("Implicit", "KeepImplicit")    \* A Simple Query outside BEGIN ends the pipeline.

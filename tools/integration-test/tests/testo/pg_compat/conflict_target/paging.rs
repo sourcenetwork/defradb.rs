@@ -212,7 +212,7 @@ impl Session for PagingLimits {
         batch.send(b'E', "p0\0\0\0\0\x01", b"n");
         batch.send(b'C', "Pp1\0", b"3");
         batch.suspend("closed");
-        batch.bind("p2", "q");
+        batch.send(b'C', "Pp2\0", b"3");
         batch.suspend("POSTGRESQL_DEFAULT_NAME");
         // Only a genuinely unnamed execution bypasses the named paging budget.
         batch.suspend("");

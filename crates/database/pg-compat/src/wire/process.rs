@@ -433,7 +433,7 @@ where
             PgWireFrontendMessage::Parse(parse) => extended.on_parse(connection, parse).await?,
             PgWireFrontendMessage::Bind(bind) => {
                 if let Some(name) = &bind.portal_name {
-                    connection.suspended_rows.remove(name);
+                    connection.check_bind(name)?;
                 }
                 extended.on_bind(connection, bind).await?;
             }

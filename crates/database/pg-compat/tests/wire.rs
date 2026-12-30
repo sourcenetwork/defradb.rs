@@ -1355,9 +1355,11 @@ fn resumed_upsert_counts_all_returned_rows_in_each_portal() {
             (b'E', b"r\0\0\0\0\x02"),
             all,
             (b'E', b"r\0\0\0\0\0"),
-            // Abandon a partial result and reuse the same portal name.
+            // A completed portal still owns its name until Close or Sync.
+            (b'C', b"Pp\0"),
             bind,
             one,
+            // Abandon a partial result and reuse the same portal name.
             (b'C', b"Pp\0"),
             bind,
             all,
@@ -1384,6 +1386,7 @@ fn resumed_upsert_counts_all_returned_rows_in_each_portal() {
             bob,
             complete,
             complete,
+            (b'3', b""),
             bound,
             ada,
             suspended,

@@ -180,6 +180,28 @@ impl<S> Connection<S> {
         }
     }
 
+    /// Keep both the bound statement and its paging count until Close or Sync.
+    pub(super) fn check_bind(&self, name: &str) -> PgWireResult<()>
+    where
+        S: Clone + Send + Sync,
+    {
+        if self.portal_store().get_portal(name).is_some() {
+            // The empty internal key represents a client that named its
+            // portal after pgwire's default marker, not the unnamed portal.
+            let name = if name.is_empty() {
+                pgwire::api::DEFAULT_NAME
+            } else {
+                name
+            };
+            return Err(PgWireError::UserError(Box::new(ErrorInfo::new(
+                "ERROR".into(),
+                "42P03".into(),
+                format!(r#"portal "{name}" already exists"#),
+            ))));
+        }
+        Ok(())
+    }
+
     /// Only named portals survive Execute. Reuse the saved key on resume;
     /// an ordinary unlimited execution needs neither a name copy nor a counter.
     pub(super) fn begin_execute(&mut self, execute: &Execute) -> PgWireResult<Option<String>>
@@ -419,6 +441,39 @@ mod tests {
     use pgwire::messages::PgWireFrontendMessage;
 
     use super::{check_frame_length, Connection, MAX_FRAME_BYTES, READ_CHUNK};
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.portal.bind")]
+    fn duplicate_bind_keeps_the_original_portal_and_tally() {
+        use std::sync::Arc;
+
+        use pgwire::api::portal::Portal;
+        use pgwire::api::stmt::StoredStatement;
+        use pgwire::api::store::PortalStore;
+        use pgwire::api::ClientPortalStore;
+        use pgwire::messages::extendedquery::Bind;
+
+        let edge = edge::testing::edge();
+        edge.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let _client = TcpStream::connect(listener.get_ref().local_addr().unwrap())
+                .await
+                .unwrap();
+            let (socket, peer) = listener.accept().await.unwrap();
+            let mut connection = Connection::new(socket, peer);
+            let statement = Arc::new(StoredStatement::new("s".into(), "SELECT 1", vec![]));
+            let bind = Bind::new(Some("p".into()), Some("s".into()), vec![], vec![], vec![]);
+            let original = Arc::new(Portal::try_new(&bind, statement).unwrap());
+            connection.portal_store().put_portal(original.clone());
+            connection.suspended_rows.insert("p".into(), 2);
+
+            assert!(connection.check_bind("p").is_err());
+            let saved = connection.portal_store().get_portal("p").unwrap();
+            assert!(Arc::ptr_eq(&saved, &original));
+            assert_eq!(connection.suspended_rows.get("p"), Some(&2));
+        })
+        .unwrap();
+    }
 
     /// A read asks the socket for no more than the budget has room for, so
     /// the bytes pipelined behind a frame that exactly fills it stay in the
