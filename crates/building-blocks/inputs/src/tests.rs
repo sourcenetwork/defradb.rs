@@ -3,10 +3,12 @@
 //! clock both read, so latencies are exact and the tests take no wall time.
 //! The inline tests run with no runtime at all.
 
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use defra_core::thread_bounds::MaybeBoxFuture;
+use futures::FutureExt;
 use nuclei::time::Instant;
 
 use crate::{Answers, Config, Error, Runtime, Service, Source, Stats};
@@ -24,6 +26,7 @@ struct Fake {
     fail_next: AtomicUsize,
     fail_hard: AtomicBool,
     latency: Duration,
+    yield_first: bool,
 }
 
 impl Fake {
@@ -60,10 +63,13 @@ impl Source for Fake {
         keys: &'a [u64],
     ) -> MaybeBoxFuture<'a, Answers<u64, String>> {
         Box::pin(async move {
-            self.round_trips.fetch_add(1, Ordering::SeqCst);
+            let trip = self.round_trips.fetch_add(1, Ordering::SeqCst);
             self.keys.fetch_add(keys.len(), Ordering::SeqCst);
             let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             self.most_in_flight.fetch_max(now, Ordering::SeqCst);
+            if self.yield_first && trip == 0 {
+                futures_lite::future::yield_now().await;
+            }
             if !self.latency.is_zero() {
                 nuclei::time::sleep(self.latency).await;
             }
@@ -424,6 +430,88 @@ async fn a_refused_round_trip_settles_its_keys_as_closed_and_frees_its_lane() {
         "the lane is not left claimed"
     );
     assert_eq!(service.source().round_trips(), 0);
+}
+
+/// Only the test polls or drops a driver. Deadlines never advance.
+struct ManualNetwork {
+    drivers: regolith::sync::SegQueue<MaybeBoxFuture<'static, ()>>,
+}
+
+impl crate::Network for ManualNetwork {
+    fn spawn(&self, work: MaybeBoxFuture<'static, ()>) {
+        self.drivers.push(work);
+    }
+
+    fn sleep(&self, _duration: Duration) -> MaybeBoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+fn manual_service(flights_per_group: usize) -> (Service<Fake>, std::sync::Arc<ManualNetwork>) {
+    let network = std::sync::Arc::new(ManualNetwork {
+        drivers: regolith::sync::SegQueue::new(),
+    });
+    let runtime = Runtime::new(
+        network.clone(),
+        std::sync::Arc::new(crate::RuntimeClock::new()),
+    );
+    let config = Config {
+        max_batch: 1,
+        flights_per_group,
+        ..Config::default()
+    };
+    let fake = Fake {
+        yield_first: true,
+        ..Fake::default()
+    };
+    (Service::new(fake, config, runtime), network)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.input_driver_exit")]
+fn last_driver_closes_queued_inputs() {
+    let (service, network) = manual_service(1);
+    let mut first = pin!(service.get(1));
+    assert!(first.as_mut().now_or_never().is_none());
+    let mut driver = network.drivers.pop().expect("driver for key 1");
+    assert!(driver.as_mut().now_or_never().is_none());
+    assert_eq!(service.source().round_trips(), 1);
+
+    let mut queued = pin!(service.get(2));
+    assert!(queued.as_mut().now_or_never().is_none());
+    assert!(network.drivers.pop().is_none());
+    drop(driver);
+    assert_eq!(first.now_or_never(), Some(Err(Error::Closed)));
+    assert_eq!(queued.now_or_never(), Some(Err(Error::Closed)));
+
+    let mut fresh = pin!(service.get(2));
+    assert!(fresh.as_mut().now_or_never().is_none());
+    let retry = network.drivers.pop().expect("fresh driver for key 2");
+    assert_eq!(retry.now_or_never(), Some(()));
+    assert_eq!(fresh.now_or_never(), Some(Ok(4)));
+    assert_eq!(service.source().round_trips(), 2);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.input_driver_exit")]
+fn refused_sibling_preserves_queued_inputs() {
+    let (service, network) = manual_service(2);
+    let mut first = pin!(service.get(1));
+    assert!(first.as_mut().now_or_never().is_none());
+    let mut driver = network.drivers.pop().expect("driver for key 1");
+    assert!(driver.as_mut().now_or_never().is_none());
+    assert_eq!(service.source().round_trips(), 1);
+
+    let mut queued = pin!(service.get(2));
+    assert!(queued.as_mut().now_or_never().is_none());
+    drop(network.drivers.pop().expect("second driver"));
+    assert!(queued.as_mut().now_or_never().is_none());
+
+    assert_eq!(driver.now_or_never(), Some(()));
+    assert_eq!(first.now_or_never(), Some(Ok(2)));
+    assert_eq!(queued.now_or_never(), Some(Ok(4)));
+    assert_eq!(service.source().round_trips(), 2);
+    assert_eq!(service.source().keys.load(Ordering::SeqCst), 2);
 }
 
 /// Counts how often the future it wraps is polled.

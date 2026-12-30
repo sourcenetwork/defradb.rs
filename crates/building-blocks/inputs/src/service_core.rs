@@ -81,7 +81,7 @@ pub(crate) trait DriveState: MaybeSend + 'static {
     fn remove_lane_if_idle(&mut self);
     fn run_round_trip<'a>(&'a mut self, core: &'a ServiceCore) -> MaybeBoxFuture<'a, ()>;
     fn deliver(&mut self, trip: u64);
-    fn close_remaining(&mut self, drain_lane: bool);
+    fn cancel(&mut self);
 }
 
 struct RetryError<'a>(&'a DynRoundTripAttempt<'a>);
@@ -296,16 +296,13 @@ impl ServiceCore {
 
 /// One round-trip slot of a lane, claimed before its task is spawned.
 ///
-/// Dropped mid-round-trip (its runtime stopping), it settles the batch it
-/// carried as [`crate::Error::Closed`] and frees its slot. Dropped before it
-/// ever ran (a runtime that refused the task), it also settles the keys
-/// waiting in its lane, which no round trip would take. No waiter or lane is
-/// left behind.
+/// A driver dropped while holding a slot settles the batch it carried as
+/// closed. Only the last cancelled driver settles the waiting queue. A
+/// driver that returned its slot normally has nothing left to cancel.
 pub(crate) struct Driving {
     core: Arc<ServiceCore>,
     state: BoxedDriveState,
     holding: bool,
-    started: bool,
 }
 
 impl Driving {
@@ -314,7 +311,6 @@ impl Driving {
             core,
             state,
             holding: true,
-            started: false,
         }
     }
 
@@ -333,7 +329,6 @@ impl Driving {
     /// their flights, and goes on while keys wait.
     #[inline(never)]
     async fn run(mut self) {
-        self.started = true;
         let core = Arc::clone(&self.core);
         loop {
             if !self.state.take_batch(core.config.max_batch) {
@@ -361,9 +356,8 @@ impl Driving {
 impl Drop for Driving {
     fn drop(&mut self) {
         if self.holding {
-            self.state.release_lane();
+            self.state.cancel();
         }
-        self.state.close_remaining(!self.started);
     }
 }
 

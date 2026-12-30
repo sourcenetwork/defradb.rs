@@ -211,6 +211,13 @@ Query compilation never changes an answer or an error: the rows, their order, th
 
 A C host started with `document_acp_type` `"vera"` decides document ACP on the Vera node its `vera_` options name, as `defradb start --document-acp-type vera` does: every access read is verified against the deployment's consensus key, or against a home's committees when the `vera_home_` options give its trust root, policies and registrations are submitted by the node's Vera worker, and `defra_node_options` reports `DocumentACPType` as `remote`. Go's `"remote"` names the same thing.
 
+# `defra.node_options.input_driver_exit`: A cancelled input fetch cannot abandon queued keys
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["tests::last_driver_closes_queued_inputs", "tests::refused_sibling_preserves_queued_inputs"]
+- **Scope:** "Native test in crates/building-blocks/inputs/src/tests.rs: Testo cannot control the polling and cancellation of individual network tasks."
+
+A cancelled fetch settles its carried keys as closed. The last driver also closes queued keys so a new call can fetch them. Refusing an extra driver leaves the queue to a surviving driver.
 # `defra.node_options.vera_acp.ffi_config`: The vera_ options configure the Vera node
 
 - **Parents:** ["defra.node_options.vera_acp"]

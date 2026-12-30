@@ -254,6 +254,11 @@ where
         let batches = lane.waiting().div_ceil(self.core.config.max_batch).max(1);
         for _ in 0..batches {
             if !lane.claim(self.core.config.flights_per_group) {
+                // A sender can hold this lane across its removal and push
+                // after the last driver drained it. No driver can reclaim it.
+                if lane.retired() {
+                    self.close_keys(lane.take(usize::MAX));
+                }
                 return;
             }
             let state = Box::new(LaneDriveState {
@@ -446,6 +451,14 @@ where
             results[*index] = Some(answer.clone());
         }
         self.settle_all(keys, answers, trip);
+    }
+
+    fn close_keys(&self, keys: Vec<S::Key>) {
+        if keys.is_empty() {
+            return;
+        }
+        let answers = keys.iter().map(|_| Err(Error::Closed)).collect();
+        self.settle_all(keys, answers, 0);
     }
 
     fn settle_all(&self, keys: Vec<S::Key>, answers: Vec<ResultOf<S>>, trip: u64) {
@@ -673,16 +686,15 @@ where
         self.inner.deliver(batch, outcome, trip);
     }
 
-    fn close_remaining(&mut self, drain_lane: bool) {
+    fn cancel(&mut self) {
         let mut closed = std::mem::take(&mut self.batch);
-        if drain_lane {
+        if self.lane.cancel() {
+            self.inner
+                .lanes
+                .remove_if(&self.group, |current| Arc::ptr_eq(current, &self.lane));
             closed.extend(self.lane.take(usize::MAX));
         }
-        if closed.is_empty() {
-            return;
-        }
-        let answers = closed.iter().map(|_| Err(Error::Closed)).collect();
-        self.inner.settle_all(closed, answers, 0);
+        self.inner.close_keys(closed);
     }
 }
 

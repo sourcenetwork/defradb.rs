@@ -114,6 +114,8 @@
             // the stores and the drain's transaction view test them.
             { path: "crates/engine/storage/", source: "content", pattern: "*.rs" },
             { path: "crates/engine/datastore/", source: "content", pattern: "*.rs" },
+            // Input counters and histograms need a fake source and a paused clock.
+            { path: "crates/building-blocks/inputs/src/", source: "content", pattern: "*/tests.rs" },
             // Browser client behaviour: no testo client runs the published
             // browser client, so its wasm tests prove these requirements.
             { path: "crates/surfaces/wasm/tests/", source: "content", pattern: "*.rs" },

@@ -125,6 +125,11 @@ HTTP client redirects (`HttpClient.Redirect`):
 - `HttpClient.endless_redirects_fail`: `[propext, Quot.sound]`
 - `HttpClient.per_hop_defaults_leak`, `shipped_defaults_stay_home`, `host_only_downgrade_leaks`, `host_only_port_leaks`, `shipped_strips_downgrade_and_port`, `unlimited_runs_past_the_limit`, `shipped_stops_at_the_limit`: *(no axioms)*
 
+Input lane retirement (`InputDriverExit`): only the last lost driver closes queued flights.
+See `crates/building-blocks/inputs/src/service.rs`.
+
+- `last`, `survivor`, `idle`: *(no axioms)*
+
 HTTP body deadline (`HttpClient.BodyDeadline`):
 
 - `HttpClient.BodyDeadline.ends_after_timeout`, `at_most_one_timeout`: `[propext, Quot.sound]`
