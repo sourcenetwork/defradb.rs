@@ -85,7 +85,8 @@ impl Drop for Delay {
 }
 
 /// `future`'s output, or [`Error::TimedOut`] once `limit` passes first; the
-/// future is dropped then.
+/// future is dropped then. Immediately ready work wins the first poll. After
+/// work yields, an already completed timer wins before work is polled again.
 ///
 /// ```no_run
 /// # async fn demo() -> Result<(), workers::Error> {
@@ -103,6 +104,7 @@ where
 
 /// `future`'s output, or why its deadline ended it first. The off-worker
 /// timer runs on `pool`; without one it uses the process default.
+/// First-poll and subsequent deadline precedence are the same as [`timeout`].
 pub async fn timeout_on<F>(
     pool: Option<&Pool>,
     limit: Duration,
@@ -113,16 +115,22 @@ where
 {
     let mut deadline = pin!(delay_on(pool, limit)?);
     let mut future = pin!(future);
+    let mut first_poll = true;
     poll_fn(|cx| {
-        if let Poll::Ready(output) = future.as_mut().poll(cx) {
-            return Poll::Ready(Ok(output));
+        let initial = std::mem::take(&mut first_poll);
+        if initial {
+            if let Poll::Ready(output) = future.as_mut().poll(cx) {
+                return Poll::Ready(Ok(output));
+            }
         }
         match deadline.as_mut().poll(cx) {
             Poll::Ready(Ok(())) => Poll::Ready(Err(Error::TimedOut)),
             // The timer's pool stopped before it fired: no deadline is left
             // to keep, and waiting on would hang, so the wait ends here.
             Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-            Poll::Pending => Poll::Pending,
+            // The first poll registered both wakers. Never poll work twice in one turn.
+            Poll::Pending if initial => Poll::Pending,
+            Poll::Pending => future.as_mut().poll(cx).map(Ok),
         }
     })
     .await

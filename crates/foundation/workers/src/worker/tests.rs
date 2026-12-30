@@ -189,6 +189,120 @@ fn a_timer_fires_when_the_clock_reaches_it() {
     assert_eq!(worker.next_due(), None);
 }
 
+#[cfg(not(target_family = "wasm"))]
+mod timeout_order {
+    use std::cell::Cell;
+    use std::pin::pin;
+    use std::task::Wake;
+
+    use regolith::sync::EventWait;
+
+    use super::*;
+
+    struct Woken(AtomicBool);
+
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    struct Work<'gate> {
+        wait: EventWait<'gate>,
+        polls: &'gate Cell<usize>,
+        drops: &'gate Cell<usize>,
+    }
+
+    impl Future for Work<'_> {
+        type Output = ();
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            self.polls.set(self.polls.get() + 1);
+            Pin::new(&mut self.wait).poll(cx)
+        }
+    }
+
+    impl Drop for Work<'_> {
+        fn drop(&mut self) {
+            self.drops.set(self.drops.get() + 1);
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.timeout_order")]
+    fn a_fired_timer_drops_work_without_polling_it_again() {
+        let clock = Arc::new(ManualClock::default());
+        let (mut worker, _) = worker_with(clock.clone(), true);
+        let gate = Event::new();
+        let polls = Cell::new(0);
+        let drops = Cell::new(0);
+        let work = Work {
+            wait: gate.wait(),
+            polls: &polls,
+            drops: &drops,
+        };
+        let mut timed = pin!(crate::timeout(Duration::from_millis(10), work));
+        let woken = Arc::new(Woken(AtomicBool::new(false)));
+        let waker = Waker::from(woken.clone());
+        let mut cx = Context::from_waker(&waker);
+
+        // Drive only the timer task between the two polls of the caller.
+        assert_eq!(timed.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(polls.get(), 1);
+        settle(&mut worker);
+        assert_eq!(worker.next_due(), Some(10_000));
+        assert!(!woken.0.load(Ordering::Relaxed));
+        clock.advance(10_000);
+        settle(&mut worker);
+        assert!(woken.0.load(Ordering::Relaxed), "the timer woke the caller");
+        assert_eq!(drops.get(), 0);
+
+        gate.set();
+        assert_eq!(timed.poll(&mut cx), Poll::Ready(Err(Error::TimedOut)));
+        assert_eq!(polls.get(), 1);
+        assert_eq!(drops.get(), 1);
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.timeout_order")]
+    fn work_ready_on_the_second_poll_beats_a_pending_timer() {
+        let (mut worker, _) = worker();
+        let gate = Event::new();
+        let mut timed = pin!(crate::timeout(Duration::from_millis(10), gate.wait()));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(timed.as_mut().poll(&mut cx), Poll::Pending);
+        settle(&mut worker);
+        assert_eq!(worker.next_due(), Some(10_000));
+        gate.set();
+        assert_eq!(timed.poll(&mut cx), Poll::Ready(Ok(())));
+        settle(&mut worker);
+        assert_eq!(worker.next_due(), None);
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.timeout_order")]
+    fn initially_ready_work_wins_even_with_a_zero_timeout() {
+        let (_worker, _) = worker();
+        let timed = pin!(crate::timeout(Duration::ZERO, std::future::ready(42)));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(timed.poll(&mut cx), Poll::Ready(Ok(42)));
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.timeout_order")]
+    fn a_stopped_timer_returns_the_worker_shutdown_error() {
+        let (mut worker, _) = worker();
+        let work = std::future::pending::<()>();
+        let mut timed = pin!(crate::timeout_on(None, Duration::from_millis(10), work));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(timed.as_mut().poll(&mut cx), Poll::Pending);
+        settle(&mut worker);
+        assert_eq!(worker.next_due(), Some(10_000));
+        drop(worker);
+        assert_eq!(timed.poll(&mut cx), Poll::Ready(Err(Error::ShutDown)));
+    }
+}
+
 #[test]
 fn periodic_jobs_run_once_per_period() {
     let clock = Arc::new(ManualClock::default());

@@ -125,6 +125,14 @@ A lens (adding a lens, setting a migration, a collection patch's migration) whos
 
 An admin's node access control purge (`defra_acp_nac_purge`, Go's `PurgeNACState`) on a node in development mode resets node access control to `not configured`. On a node out of development mode it fails with `NAC purge is only allowed in dev mode` and node access control stays `enabled`. This holds for an embedded node (`NodeBuilder`, FFI) and `defradb start` alike.
 
+# `defra.node_options.timeout_order`: A completed timer wins after a pending poll
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["worker::tests::timeout_order::a_fired_timer_drops_work_without_polling_it_again", "worker::tests::timeout_order::work_ready_on_the_second_poll_beats_a_pending_timer", "worker::tests::timeout_order::initially_ready_work_wins_even_with_a_zero_timeout", "worker::tests::timeout_order::a_stopped_timer_returns_the_worker_shutdown_error"]
+- **Scope:** "Native worker tests in crates/foundation/workers/src/worker/tests.rs: Testo cannot drive a timer between two polls of a gated future."
+
+`workers::timeout` and `timeout_on` give the work its first poll even for a zero limit. After it returns pending, an already completed timer ends the wait before another work poll. The work is dropped once. A fired timer reports `TimedOut`; a stopped worker reports `ShutDown`. While the timer is pending, ready work still wins.
+
 # `defra.node_options.nac_owner`: A node started with a node ACP owner is owned by that DID
 
 - **Parents:** ["defra.node_options"]
