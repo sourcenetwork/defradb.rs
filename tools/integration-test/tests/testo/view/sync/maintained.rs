@@ -122,7 +122,8 @@ fn sync(node: &str, expected_refusal: Option<ViewSyncRefusal>) -> Action {
 /// John and Fred, db1 holds Alice. db2 is a view-only peer of the same
 /// definition, connected to db0 only: db0 hangs up on db1 before db2
 /// connects, so peer exchange does not hand db2 to db1, and db2's switch
-/// and first pull can only be answered by db0.
+/// and first pull can only be answered by db0. The switch has completed by
+/// the end.
 fn two_producers_and_a_view_only_peer() -> Vec<Action> {
     vec![
         new_node("db0"),
@@ -156,15 +157,15 @@ fn two_producers_and_a_view_only_peer() -> Vec<Action> {
         disconnect("db0", "db1"),
         connect("db0", "db2"),
         receive("db2"),
-        build("db2", ViewBuildStatus::InProgress),
+        build("db2", ViewBuildStatus::NotListed),
         served("db0", &["Fred", "John"]),
         served("db1", &["Alice"]),
     ]
 }
 
-fn run(actions: Vec<Action>) {
+fn run(id: &'static str, actions: Vec<Action>) {
     TestCase {
-        id: integration_test::scenario_id!(),
+        id,
         client_types: Some(RUST_CLIENTS),
         without_db: true,
         actions,
@@ -180,7 +181,6 @@ fn a_view_only_peer_takes_both_producers_versions_and_neither_producer_takes_any
     let mut actions = two_producers_and_a_view_only_peer();
     actions.extend([
         sync("db2", None),
-        build("db2", ViewBuildStatus::NotListed),
         served("db2", &["Fred", "John"]),
         disconnect("db2", "db0"),
         connect("db2", "db1"),
@@ -191,7 +191,7 @@ fn a_view_only_peer_takes_both_producers_versions_and_neither_producer_takes_any
         sync("db0", Some(ViewSyncRefusal::MaintainedHere)),
         served("db0", &["Fred", "John"]),
     ]);
-    run(actions);
+    run(integration_test::scenario_id!(), actions);
 }
 
 /// `SyncDocuments` of a view fails first for a non-empty `docIDs`, before
@@ -224,5 +224,5 @@ fn sync_documents_on_a_maintaining_node_refuses_doc_ids_first() {
         .into(),
         sync("db0", Some(ViewSyncRefusal::MaintainedHere)),
     ]);
-    run(actions);
+    run(integration_test::scenario_id!(), actions);
 }
