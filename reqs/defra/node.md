@@ -132,6 +132,13 @@ An admin's node access control purge (`defra_acp_nac_purge`, Go's `PurgeNACState
 
 `defradb start --node-acp-owner <did>` (config `acp.node_owner`), the C option `node_acp_owner` and `NodeBuilder::with_node_acp_owner(<did>)` turn node ACP on at startup, owned by `<did>`, with no private key for it on the node: naming an owner enables node ACP without `--node-acp-enable` (or `enable_node_acp`), and it takes precedence over `--identity` as the owner. The owner reads status `enabled` and adds a node ACP relationship; another identity adding one fails with `not authorized to perform operation. Permission: add-nac-relation`. A value that is not a DID fails startup with `node ACP owner "<value>" is not a DID: <reason>`. A node started with neither an owner nor `--node-acp-enable` runs without node ACP: its status is `not configured`.
 
+# `defra.node_options.edge_reservation`: Worker sharing leaves network cores reserved
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["placement::reserve::tests::sharing_workers_never_takes_the_edge_cores"]
+- **Scope:** "Native test in crates/foundation/workers/src/placement/reserve.rs: Testo cannot control a synthetic CPU topology and overlapping pool reservations."
+
+On eight single-threaded cores with two reserved for the network, eight explicit workers may share the other six. Report oversubscription; no worker or background mask includes a reserved core. Dropping the reservation restores all eight. Worker pools can still share with one another.
 # `defra.node_options.nac_owner.first_setup`: The node ACP owner is set only the first time
 
 - **Parents:** ["defra.node_options.nac_owner"]

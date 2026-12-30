@@ -12,7 +12,7 @@
 //! An explicit count or custom CPU sets take the free CPUs when every worker
 //! gets a CPU of its own there and the pool keeps a background wherever it
 //! would alone. When they do not fit, nothing valid is refused: the pool is
-//! planned as if it were alone, shares the CPUs the other pools hold, and
+//! planned outside live network reservations, shares other worker CPUs, and
 //! its plan says so (marked oversubscribed, with a note the start-up report
 //! logs as a warning). With no CPU free at all, `Auto` is one unpinned
 //! worker. A shared pool's CPUs are counted in the ledger too, so no later
@@ -69,16 +69,13 @@ pub(crate) fn reserve<'a>(machine: &Topology, config: &Config, ledger: Ledger<'a
         }
         attempt += 1;
         if attempt == ATTEMPTS {
-            let mut plan = fitted;
-            plan.oversubscribed = true;
-            plan.notes.push(
-                "other pools kept taking the free CPUs while this pool started: it may share CPUs with them"
-                    .to_owned(),
+            return shared(
+                machine,
+                config,
+                ledger,
+                false,
+                "other pools kept taking the free CPUs while this pool started",
             );
-            return Reserved {
-                plan,
-                hold: Some(ledger.share(&cpus)),
-            };
         }
     }
 }
@@ -107,7 +104,7 @@ fn fit(machine: &Topology, rest: &Topology, config: &Config) -> Option<Plan> {
     Some(planned)
 }
 
-/// The pool planned as if alone, sharing the CPUs other pools hold, and
+/// The pool sharing worker CPUs, but never a network reservation, and
 /// saying so; `Auto` with nothing free is one unpinned worker.
 fn shared<'a>(
     machine: &Topology,
@@ -128,16 +125,57 @@ fn shared<'a>(
         };
         return Reserved { plan, hold: None };
     }
-    let mut planned = plan(machine, config);
-    keep_background(&mut planned, machine, config);
-    planned.oversubscribed = true;
-    planned
-        .notes
-        .push(format!("{why}: it shares CPUs with them"));
-    let hold = ledger.share(&cores_of(&planned, machine));
+    let allowed = machine.allowed();
+    for _ in 0..ATTEMPTS {
+        let usable = ledger.shareable(&allowed);
+        if usable.is_empty() {
+            break;
+        }
+        let reduced;
+        let topology = if usable == allowed {
+            machine
+        } else {
+            reduced = machine.within(&usable);
+            &reduced
+        };
+        let mut planned = plan(topology, config);
+        keep_background(&mut planned, topology, config);
+        let Some(hold) = ledger.share(&cores_of(&planned, topology)) else {
+            // The network took a core while we were planning. Rebuild both masks.
+            continue;
+        };
+        planned.oversubscribed = true;
+        planned.notes.push(if usable == allowed {
+            format!("{why}: it shares CPUs with them")
+        } else {
+            format!(
+                "{why}: it shares {} CPUs outside the network reservation",
+                usable.len()
+            )
+        });
+        return Reserved {
+            plan: planned,
+            hold: Some(hold),
+        };
+    }
+    // Never install a stale mask after repeated races with network startup.
+    let count = super::worker_count(machine, config);
     Reserved {
-        plan: planned,
-        hold: Some(hold),
+        plan: Plan {
+            seats: vec![
+                Seat {
+                    node: 0,
+                    cpus: CpuSet::new()
+                };
+                count
+            ],
+            background: Vec::new(),
+            oversubscribed: true,
+            notes: vec![format!(
+                "{why}: no stable CPU mask outside the network reservation; workers run unpinned"
+            )],
+        },
+        hold: None,
     }
 }
 
@@ -302,6 +340,37 @@ mod tests {
             .notes
             .iter()
             .any(|n| n.contains("0 of 4 allowed CPUs are free")));
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.edge_reservation")]
+    fn sharing_workers_never_takes_the_edge_cores() {
+        let machine = machine(1, 1, 8, 1);
+        let ledger = ledger();
+        let all = machine.allowed();
+        let (network, edge) = super::super::edge::reserve_cores(&machine, &all, ledger).unwrap();
+        assert_eq!(network.len(), 2);
+        let free = ledger.free(&all);
+        assert_eq!(free.len(), 6);
+        // A plan made before the reservation cannot partially claim the free cores.
+        assert!(ledger.share(&all).is_none());
+        assert_eq!(ledger.free(&all), free);
+        let config = lean(Workers::Count(8));
+        let pool = reserve(&machine, &config, ledger);
+        assert!(pool.plan.oversubscribed);
+        assert!(pool
+            .plan
+            .notes
+            .iter()
+            .any(|note| note.contains("network reservation")));
+        assert_eq!(pool.plan.seats.len(), 8);
+        assert_eq!(seated(&pool.plan), free);
+        assert!(uses(&pool).intersection(&network).is_empty());
+        assert!(holds(&pool).intersection(&network).is_empty());
+        drop(pool);
+        drop(edge);
+        let next = reserve(&machine, &config, ledger);
+        assert_eq!(seated(&next.plan), all);
     }
 
     #[test]

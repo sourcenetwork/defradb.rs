@@ -77,29 +77,17 @@ impl EdgeCores {
         if !pins(machine, placement) {
             return Self::sized(machine);
         }
-        let ledger = Ledger::process();
         let allowed = machine.allowed();
-        for _ in 0..ATTEMPTS {
-            let free = ledger.free(&allowed);
-            let held = allowed.len() - free.len();
-            let rest = Topology {
-                cpu_quota: machine.cpu_quota.map(|quota| quota.saturating_sub(held)),
-                ..machine.within(&free)
-            };
-            let Some(cpus) = choose(&rest) else {
-                break;
-            };
-            if let Some(hold) = ledger.hold(&cpus) {
-                HOLDING.fetch_add(1, Ordering::AcqRel);
-                return EdgeCores {
-                    threads: cpus.len(),
-                    cpus,
-                    allowed,
-                    _held: Some(Held(Some(hold))),
-                };
-            }
+        let Some((cpus, hold)) = reserve_cores(machine, &allowed, Ledger::process()) else {
+            return Self::sized(machine);
+        };
+        HOLDING.fetch_add(1, Ordering::AcqRel);
+        EdgeCores {
+            threads: cpus.len(),
+            cpus,
+            allowed,
+            _held: Some(Held(Some(hold))),
         }
-        Self::sized(machine)
     }
 
     /// `threads` unpinned threads, holding nothing.
@@ -147,6 +135,27 @@ impl EdgeCores {
                 .cpus
                 .is_some()
     }
+}
+
+/// Claim whole cores exclusively before the runtime starts its threads.
+pub(super) fn reserve_cores<'a>(
+    machine: &Topology,
+    allowed: &CpuSet,
+    ledger: Ledger<'a>,
+) -> Option<(CpuSet, Hold<'a>)> {
+    for _ in 0..ATTEMPTS {
+        let free = ledger.free(allowed);
+        let held = allowed.len() - free.len();
+        let rest = Topology {
+            cpu_quota: machine.cpu_quota.map(|quota| quota.saturating_sub(held)),
+            ..machine.within(&free)
+        };
+        let cpus = choose(&rest)?;
+        if let Some(hold) = ledger.hold_edge(&cpus) {
+            return Some((cpus, hold));
+        }
+    }
+    None
 }
 
 /// [`edge_cores`] whole cores of `rest`: efficiency cores first where the

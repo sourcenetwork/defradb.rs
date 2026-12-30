@@ -1,7 +1,8 @@
 //! Which CPUs the process's placed pools hold, so no two of them sit on one
 //! core.
 //!
-//! One counter per logical CPU: how many live placed pools hold it. A pool
+//! One counter per logical CPU: either an exclusive network reservation
+//! or the number of live placed worker pools holding it. A pool
 //! that fits on the free CPUs takes them alone, all or nothing ([`Ledger::hold`]:
 //! each counter moves from 0 to 1, and a CPU found held rolls back the ones
 //! already taken); a pool that does not fit shares its CPUs
@@ -17,6 +18,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::topology::{CpuSet, MAX_CPUS};
 
+// An edge hold occupies the entire counter. Ordinary holds count from one.
+const EDGE: u32 = u32::MAX;
+
+enum Claim {
+    Alone,
+    Edge,
+    Shared,
+}
+
 /// The process's ledger: zero pages until a pool holds a CPU.
 static PROCESS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 
@@ -30,6 +40,7 @@ pub(crate) struct Ledger<'a> {
 pub(crate) struct Hold<'a> {
     holds: &'a [AtomicU32],
     cpus: CpuSet,
+    units: u32,
 }
 
 impl Ledger<'static> {
@@ -58,43 +69,58 @@ impl<'a> Ledger<'a> {
             .collect()
     }
 
-    /// `cpus` for one pool alone: `None`, with nothing taken, when another
-    /// pool holds any of them.
-    pub(crate) fn hold(&self, cpus: &CpuSet) -> Option<Hold<'a>> {
-        let mut taken = CpuSet::new();
-        for cpu in cpus.iter() {
-            let won = self.holds.get(cpu).is_some_and(|held| {
-                held.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            });
-            if !won {
-                drop(Hold {
-                    holds: self.holds,
-                    cpus: taken,
-                });
-                return None;
-            }
-            taken.insert(cpu);
-        }
-        Some(Hold {
-            holds: self.holds,
-            cpus: taken,
-        })
+    /// A sharing pool can join other pools, but never the network owner.
+    pub(crate) fn shareable(&self, allowed: &CpuSet) -> CpuSet {
+        allowed
+            .iter()
+            .filter(|cpu| {
+                self.holds
+                    .get(*cpu)
+                    .is_some_and(|held| held.load(Ordering::Acquire) != EDGE)
+            })
+            .collect()
     }
 
-    /// `cpus` for a pool that shares them with the pools already there.
-    pub(crate) fn share(&self, cpus: &CpuSet) -> Hold<'a> {
-        let mut taken = CpuSet::new();
-        for cpu in cpus.iter() {
-            if let Some(held) = self.holds.get(cpu) {
-                held.fetch_add(1, Ordering::AcqRel);
-                taken.insert(cpu);
-            }
-        }
-        Hold {
+    /// Take free CPUs for an ordinary pool.
+    pub(crate) fn hold(&self, cpus: &CpuSet) -> Option<Hold<'a>> {
+        self.claim(cpus, Claim::Alone)
+    }
+
+    /// Take free CPUs for a network owner, excluding even sharing pools.
+    pub(crate) fn hold_edge(&self, cpus: &CpuSet) -> Option<Hold<'a>> {
+        self.claim(cpus, Claim::Edge)
+    }
+
+    /// Recheck each CPU: a network owner may have won since planning.
+    pub(crate) fn share(&self, cpus: &CpuSet) -> Option<Hold<'a>> {
+        self.claim(cpus, Claim::Shared)
+    }
+
+    fn claim(&self, cpus: &CpuSet, claim: Claim) -> Option<Hold<'a>> {
+        let mut taken = Hold {
             holds: self.holds,
-            cpus: taken,
+            cpus: CpuSet::new(),
+            units: if matches!(claim, Claim::Edge) {
+                EDGE
+            } else {
+                1
+            },
+        };
+        for cpu in cpus.iter() {
+            let held = self.holds.get(cpu)?;
+            match claim {
+                Claim::Alone | Claim::Edge => {
+                    held.compare_exchange(0, taken.units, Ordering::AcqRel, Ordering::Acquire)
+                }
+                Claim::Shared => held.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    (count < EDGE - 1).then(|| count + 1)
+                }),
+            }
+            .ok()?;
+            // Dropping a partial hold on any later failure rolls it back.
+            taken.cpus.insert(cpu);
         }
+        Some(taken)
     }
 }
 
@@ -110,7 +136,7 @@ impl Drop for Hold<'_> {
     fn drop(&mut self) {
         for cpu in self.cpus.iter() {
             if let Some(held) = self.holds.get(cpu) {
-                held.fetch_sub(1, Ordering::AcqRel);
+                held.fetch_sub(self.units, Ordering::AcqRel);
             }
         }
     }
@@ -156,7 +182,7 @@ pub(crate) mod tests {
     fn a_shared_cpu_stays_held_until_every_holder_is_gone() {
         let ledger = ledger();
         let alone = ledger.hold(&set("0-1")).unwrap();
-        let shared = ledger.share(&set("1-2"));
+        let shared = ledger.share(&set("1-2")).unwrap();
         drop(alone);
         assert_eq!(ledger.free(&set("0-3")), set("0,3"));
         assert!(ledger.hold(&set("2")).is_none());

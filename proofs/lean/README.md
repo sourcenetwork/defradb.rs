@@ -18,6 +18,10 @@ Subscription root routing (`SubscriptionRootOpen`):
 - `similarity_refused`, `underscore_is_collection`, `encrypted_refused`, `unknown_collection_refused`, `existing_underscore_opens`, `semantic_error_stays_streamed`, `inline_stays_streamed`, `unknown_underscore_message`, `ambiguous_operations_refused`: no axioms.
 - `accepted_has_scope`, `invalid_root_count_stays_plain`, `cyclic_stays_plain`, `over_budget_stays_plain`, `selected_kind_exactly_one`: `[propext]`.
 
+Exclusive network cores (`EdgeReservation`): A sharing pool may join another pool but cannot claim a live network core. See `crates/foundation/workers/src/placement/reserve.rs`.
+
+- `exclusive`, `shared`, `released`: *(no axioms)*
+
 Subscription root walk (`SubscriptionRootMemo`):
 
 - `deeper_path_refused`, `direct_zero`: no axioms.
