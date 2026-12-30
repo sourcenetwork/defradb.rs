@@ -143,7 +143,7 @@ With no document matching `filter`, `upsert_Users` creates one from `add` and re
 # `defra.mutation.upsert.deleted`: A filtered upsert ignores a deleted match
 
 - **Parents:** ["go.mutation.upsert"]
-- **Scenarios:** ["mutation_upsert_deleted::a_filtered_upsert_creates_beside_a_tombstone_then_updates_only_the_live_row"]
+- **Scenarios:** ["mutation::upsert::after_soft_delete::a_filtered_upsert_creates_beside_a_tombstone_then_updates_only_the_live_row"]
 
 A deleted row does not count as a live match. If `add` would recreate its
 identity, the upsert refuses with `a document with the given ID has been
