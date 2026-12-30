@@ -16,10 +16,12 @@
 //! A peer that now serves another version of the group has that version
 //! staged instead. The staged version is dropped once its definition is
 //! neither served nor built here, once it is held already, or once no peer
-//! serves it; while a peer is unreachable it is kept and asked again after a
-//! backoff, across restarts (`defra.view.sync.admission.staged_reclaim`). A
-//! drop deletes a page of items per transaction and is finished after a
-//! restart; one decided before the version was pushed again does nothing
+//! serves it. While the peer that pushed it directly, or a connected one,
+//! cannot be reached, it is kept and asked for again after a backoff, across
+//! restarts (`defra.view.sync.admission.staged_reclaim`); a sender that only
+//! broadcast it is not waited for (`proofs/tla/ViewStagedOwner.tla`). A drop
+//! deletes a page of items per transaction and is finished after a restart;
+//! one decided before the version was pushed again does nothing
 //! (`proofs/tla/ViewStagedDrop.tla`).
 //!
 //! Everything here runs at the network edge; each database read and
@@ -100,6 +102,11 @@ struct Fetched {
     headers: Vec<(Cid, GroupHeader)>,
 }
 
+/// The peer that sent `staged`, as its marker names it.
+fn sender_of(staged: &Staged) -> Option<PeerId> {
+    defra_pinc::parse_canonical_peer_id(&staged.marker.peer).ok()
+}
+
 /// What one round of asking peers for a staged version's next page did.
 enum Round {
     /// The version changed: a page was recorded, it was admitted, or it was
@@ -159,7 +166,8 @@ impl PushIntake {
         }
     }
 
-    /// Takes `version`, which `peer` pushed for the view `collection`
+    /// Takes `version`, which `peer` sent, `direct` in a push it is answered
+    /// about and otherwise in a broadcast, for the view `collection`
     /// (short ID `view`) and the gate took. `building` says its definition
     /// is the one a build or switch here fills. Returns whether it was
     /// admitted, held already, or staged to be admitted in the background;
@@ -172,13 +180,15 @@ impl PushIntake {
         view: u32,
         version: PushedVersion,
         building: bool,
+        direct: bool,
     ) -> P2PResult<bool> {
         let taken = match version {
             PushedVersion::Whole(version) => {
-                self.take_whole(peer, collection, view, version).await?
+                self.take_whole(peer, collection, view, version, direct)
+                    .await?
             }
             PushedVersion::HeaderOnly { header_cid, header } => {
-                self.stage(peer, collection, view, header_cid, header)
+                self.stage(peer, collection, view, header_cid, header, direct)
                     .await?
             }
         };
@@ -196,11 +206,13 @@ impl PushIntake {
         collection: &str,
         view: u32,
         version: ReceivedVersion,
+        direct: bool,
     ) -> P2PResult<TakenVersion> {
         let header_cid = version.header_cid;
         let marker = StagedMarker {
             collection: collection.to_owned(),
             peer: peer.to_string(),
+            direct,
             header: version.header_bytes.clone(),
         };
         let db = self.db()?;
@@ -223,6 +235,7 @@ impl PushIntake {
         view: u32,
         header_cid: Cid,
         header: GroupHeader,
+        direct: bool,
     ) -> P2PResult<TakenVersion> {
         let header_bytes = header
             .encode()
@@ -230,6 +243,7 @@ impl PushIntake {
         let marker = StagedMarker {
             collection: collection.to_owned(),
             peer: peer.to_string(),
+            direct,
             header: header_bytes,
         };
         let db = self.db()?;
@@ -363,9 +377,8 @@ impl PushIntake {
             }
             Some(false) => {}
         }
-        let pusher = defra_pinc::parse_canonical_peer_id(&staged.marker.peer).ok();
         if staged.is_whole() {
-            let ancestors = self.ancestors(pusher.as_ref(), &staged).await;
+            let ancestors = self.ancestors(&staged).await;
             let db = self.db()?;
             let outcome = self
                 .on_worker(admission_target(view), move || async move {
@@ -377,7 +390,7 @@ impl PushIntake {
                 Some(Admitted::New | Admitted::Superseded) | None => Some(Round::Progress),
             });
         }
-        match Box::pin(self.round(&staged, pusher)).await? {
+        match Box::pin(self.round(&staged)).await? {
             Round::Unserved => self
                 .drop_with(staged, false, StagedDrop::Abandoned)
                 .await
@@ -386,20 +399,28 @@ impl PushIntake {
         }
     }
 
-    /// The peers asked for a version: `pusher`, then every other connected
-    /// one.
-    async fn peers(&self, pusher: Option<&PeerId>) -> P2PResult<Vec<PeerId>> {
+    /// The peers asked for a version: its sender, then every other connected
+    /// one. A sender that pushed it directly is asked while it is away too, as
+    /// it has not said that it no longer serves the version; one that only
+    /// broadcast it is owed nothing (`ViewStagedOwner`'s `Waits`).
+    async fn peers(&self, staged: &Staged) -> P2PResult<Vec<PeerId>> {
         let connected = p2p::P2PTransport::connected_peers(&self.transport)
             .await
             .map_err(|error| P2PError::transport(error.to_string()))?;
-        let others = connected.into_iter().filter(|peer| Some(peer) != pusher);
-        Ok(pusher.cloned().into_iter().chain(others).collect())
+        let sender =
+            sender_of(staged).filter(|sender| staged.marker.direct || connected.contains(sender));
+        let others = connected
+            .into_iter()
+            .filter(|peer| Some(peer) != sender.as_ref())
+            .collect::<Vec<_>>();
+        Ok(sender.into_iter().chain(others).collect())
     }
 
     /// Asks the pusher, then every other connected peer, for the staged
     /// version's next page, until one serves it.
-    async fn round(self: &Arc<Self>, staged: &Staged, pusher: Option<PeerId>) -> P2PResult<Round> {
-        let peers = self.peers(pusher.as_ref()).await?;
+    async fn round(self: &Arc<Self>, staged: &Staged) -> P2PResult<Round> {
+        let peers = self.peers(staged).await?;
+        let pusher = sender_of(staged);
         let from = staged.next_index();
         let grouping_id = staged
             .header
@@ -429,8 +450,7 @@ impl PushIntake {
             };
             if page.header != staged.header_cid {
                 if Some(&peer) == pusher.as_ref() {
-                    self.take_served(&peer, &view, staged.view, page.header)
-                        .await;
+                    self.take_served(&peer, &view, staged, page.header).await;
                 }
                 continue;
             }
@@ -468,7 +488,7 @@ impl PushIntake {
         self: &Arc<Self>,
         peer: &PeerId,
         pushed: &ViewRef,
-        view: u32,
+        staged: &Staged,
         served: Cid,
     ) {
         let collection = pushed.collection.as_str();
@@ -503,7 +523,16 @@ impl PushIntake {
         match arrival {
             Ok(arrival) if arrival.verdict == Verdict::Take => {
                 if let Some(PushedVersion::HeaderOnly { header_cid, header }) = arrival.version {
-                    if let Err(error) = self.stage(peer, collection, view, header_cid, header).await
+                    if let Err(error) = self
+                        .stage(
+                            peer,
+                            collection,
+                            staged.view,
+                            header_cid,
+                            header,
+                            staged.marker.direct,
+                        )
+                        .await
                     {
                         tracing::debug!(%peer, %served, %error, "the version a peer serves was not staged");
                     }
@@ -539,16 +568,16 @@ impl PushIntake {
     }
 
     /// The headers comparing `staged` with its group's heads needs that
-    /// this node lacks, fetched from `pusher` and then, while any is still
+    /// this node lacks, fetched from its sender and then, while any is still
     /// missing, from every other connected peer, round by round within
     /// [`ANCESTRY_LIMIT`] each; whatever no peer gave is left out.
-    async fn ancestors(&self, pusher: Option<&PeerId>, staged: &Staged) -> Vec<(Cid, Vec<u8>)> {
+    async fn ancestors(&self, staged: &Staged) -> Vec<(Cid, Vec<u8>)> {
         let mut fetched = Fetched::default();
-        let peers = match self.peers(pusher).await {
+        let peers = match self.peers(staged).await {
             Ok(peers) => peers,
             Err(error) => {
                 tracing::debug!(%error, "the connected peers could not be listed");
-                pusher.cloned().into_iter().collect()
+                sender_of(staged).into_iter().collect()
             }
         };
         for peer in &peers {

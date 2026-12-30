@@ -73,7 +73,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "View pull and staging",
         name: "PushNotGivenUp / OwnersMarked / StagedEnds: a pushed version is never given up while its pusher can supply it, only staged versions have owners, and a version no peer can supply does not stay staged for good, a broadcast's included, which lets go without waiting for its sender",
         axis: Tla,
-        anchor: "crates/database/p2p/src/sync/receive_gate.rs",
+        anchor: "crates/database/p2p/src/sync/receive_gate.rs; crates/database/views/src/sync/staging.rs stage_version; crates/surfaces/p2p-adapter/src/view_push/intake.rs PushIntake::peers, PushIntake::fetch_step",
         model_ref: "MC_ViewPull_{Green,Green_Pushed,Green_Deferred,Green_Offline,Green_Ends,Green_Ends_Calls,Green_Broadcast,Green_Ends_Broadcast,Red_OfflineCounts,Red_BroadcastWaits,Red_EndDropsAll,Red_DropWhilePulled,Red_NeverDropped,Red_RestartKeeps,Red_BadCopyServes}.cfg",
         tiers: &[Boundary],
         bound_by: "",

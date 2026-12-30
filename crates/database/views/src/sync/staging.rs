@@ -38,8 +38,12 @@ const UNSTAGE_AT_ONCE: u64 = 256;
 pub struct StagedMarker {
     /// The view's collection ID.
     pub collection: String,
-    /// The peer the version's items are fetched from first: its pusher.
+    /// The peer the version's items are fetched from first: its sender.
     pub peer: String,
+    /// Whether `peer` pushed it directly, and so was told it is taken and
+    /// will not send it again; a broadcast was never answered
+    /// (`ViewStagedOwner`). `false` in the marker of a version being dropped.
+    pub direct: bool,
     /// The version's header bytes.
     pub header: Vec<u8>,
 }
@@ -63,7 +67,8 @@ struct Marker {
 }
 
 impl Marker {
-    /// The state as one byte, the tag as eight big-endian bytes, the
+    /// The state as one byte (a direct push, a broadcast, or being dropped),
+    /// the tag as eight big-endian bytes, the
     /// collection ID and the peer, each after its length as two big-endian
     /// bytes, then the header.
     fn encode(&self) -> Vec<u8> {
@@ -71,8 +76,9 @@ impl Marker {
         let mut bytes =
             Vec::with_capacity(13 + by.collection.len() + by.peer.len() + by.header.len());
         bytes.push(match self.state {
-            State::Staged => 0,
-            State::Dropping => 1,
+            State::Staged if by.direct => 0,
+            State::Staged => 1,
+            State::Dropping => 2,
         });
         bytes.extend_from_slice(&self.tag.to_be_bytes());
         for text in [&by.collection, &by.peer] {
@@ -88,9 +94,10 @@ impl Marker {
     /// Reads back what [`Marker::encode`] wrote.
     fn decode(bytes: &[u8]) -> Option<Self> {
         let (state, rest) = bytes.split_first()?;
-        let state = match state {
-            0 => State::Staged,
-            1 => State::Dropping,
+        let (state, direct) = match state {
+            0 => (State::Staged, true),
+            1 => (State::Staged, false),
+            2 => (State::Dropping, false),
             _ => return None,
         };
         let (tag, rest) = rest.split_first_chunk::<8>()?;
@@ -102,6 +109,7 @@ impl Marker {
             by: StagedMarker {
                 collection,
                 peer,
+                direct,
                 header: rest.to_vec(),
             },
         })
@@ -179,9 +187,11 @@ impl Staged {
 }
 
 /// Stages the version `header_cid` of the view `view`, which `marker` says
-/// who brings in, with a blind put of its marker under `tag`, a number no
-/// earlier staging of it had. Staging it again keeps the items fetched so far
-/// and stops a drop (`ViewStagedDrop`'s `Push`).
+/// who brings in, under `tag`, a number no earlier staging of it had. Staging
+/// it again keeps the items fetched so far and stops a drop
+/// (`ViewStagedDrop`'s `Push`). A broadcast of a version pushed directly
+/// leaves it owed to the peer that pushed it (`ViewStagedOwner`'s
+/// `Broadcast`), so the marker is read with a validated get.
 pub async fn stage_version(
     datastore: &NamespaceView,
     view: u32,
@@ -189,17 +199,17 @@ pub async fn stage_version(
     marker: &StagedMarker,
     tag: u64,
 ) -> Result<()> {
+    let key = ViewStagingKey::marker(view, header_cid);
+    let owed = match Marker::read(datastore, &key).await? {
+        Some(held) if held.by.direct && !marker.direct => Some(held.by),
+        _ => None,
+    };
     let value = Marker {
         state: State::Staged,
         tag,
-        by: marker.clone(),
+        by: owed.unwrap_or_else(|| marker.clone()),
     };
-    datastore
-        .set(
-            &ViewStagingKey::marker(view, header_cid).bytes(),
-            &value.encode(),
-        )
-        .await?;
+    datastore.set(&key.bytes(), &value.encode()).await?;
     Ok(())
 }
 

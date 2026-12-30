@@ -47,9 +47,15 @@ impl ViewPushReceiver {
         Self { db, intake }
     }
 
-    /// The gate's verdict on `push`, a message `peer` sent and signed;
-    /// a taken version goes on to its admission.
-    pub async fn receive(&self, peer: &PeerId, mut push: ViewPush) -> P2PResult<Verdict> {
+    /// The gate's verdict on `push`, a message `peer` sent and signed,
+    /// `direct` when it is answered and not a broadcast; a taken version goes
+    /// on to its admission.
+    pub async fn receive(
+        &self,
+        peer: &PeerId,
+        mut push: ViewPush,
+        direct: bool,
+    ) -> P2PResult<Verdict> {
         verify_signed(peer, &mut push).map_err(|error| P2PError::transport(error.to_string()))?;
         let ViewPush {
             view,
@@ -80,9 +86,15 @@ impl ViewPushReceiver {
                 "the peer has not started taking view versions yet",
             ));
         };
-        let taken =
-            Box::pin(intake.take(peer, &view.collection, short_id, version, arrival.building))
-                .await?;
+        let taken = Box::pin(intake.take(
+            peer,
+            &view.collection,
+            short_id,
+            version,
+            arrival.building,
+            direct,
+        ))
+        .await?;
         if taken {
             return Ok(Verdict::Take);
         }
@@ -124,7 +136,7 @@ impl ViewPushHandler {
         let bytes = stream.request.release();
         let push: ViewPush =
             decode_signed(&bytes).map_err(|error| P2PError::transport(error.to_string()))?;
-        let verdict = self.receiver.receive(&stream.peer, push).await?;
+        let verdict = self.receiver.receive(&stream.peer, push, true).await?;
         let mut reply =
             ViewPushReply::new(refusal_of(verdict).map(|refusal| refusal.message().to_owned()));
         self.signer
@@ -165,7 +177,7 @@ pub async fn receive_broadcast(receiver: &ViewPushReceiver, source: &PeerId, dat
             return;
         }
     };
-    match receiver.receive(source, push).await {
+    match receiver.receive(source, push, false).await {
         Ok(Verdict::Take) => {}
         Ok(verdict) => {
             tracing::debug!(%source, ?verdict, "a view broadcast was dropped");
