@@ -16,33 +16,41 @@ fn add_doc(collection: &str, capture: &str, fields: Value) -> AddDoc {
     }
 }
 
-fn expect_links(rating: Option<Value>) -> Request {
-    let mut expected_data = json!({
-        "Book": [{
-            "_docID": m::r("book"),
-            "_authorID": m::r("alice"),
-            "author": { "_docID": m::r("alice") },
-        }],
-        "Author": [
-            { "_docID": m::r("alice"), "books": [{ "_docID": m::r("book") }] },
-            { "_docID": m::r("bob"), "books": [] },
-        ],
-    });
+fn expect_links(rating: Option<Value>, with_new_book: bool) -> Request {
+    let mut books = vec![json!({
+        "_docID": m::r("book"),
+        "name": "A1",
+        "_authorID": m::r("alice"),
+        "author": { "_docID": m::r("alice") },
+    })];
+    let mut authors = vec![
+        json!({ "_docID": m::r("alice"), "name": "Alice", "books": [{ "_docID": m::r("book") }] }),
+        json!({ "_docID": m::r("bob"), "name": "Bob", "books": [] }),
+    ];
     let field = if let Some(value) = rating {
-        expected_data["Book"][0]["rating"] = value;
+        books[0]["rating"] = value;
         "rating"
     } else {
         ""
     };
+    if with_new_book {
+        books.push(json!({
+            "_docID": m::r("new_book"), "name": "C1", "rating": 4,
+            "_authorID": m::r("carol"), "author": { "_docID": m::r("carol") },
+        }));
+        authors.push(json!({
+            "_docID": m::r("carol"), "name": "Carol", "books": [{ "_docID": m::r("new_book") }],
+        }));
+    }
     Request {
         request: format!(
             "query {{
-                Book {{ _docID _authorID author {{ _docID }} {field} }}
-                Author(order: {{name: ASC}}) {{ _docID books {{ _docID }} }}
+                Book(order: {{name: ASC}}) {{ _docID name _authorID author {{ _docID }} {field} }}
+                Author(order: {{name: ASC}}) {{ _docID name books {{ _docID }} }}
             }}"
         )
         .into(),
-        expected_data,
+        expected_data: json!({ "Book": books, "Author": authors }),
         ..Default::default()
     }
 }
@@ -71,7 +79,7 @@ fn adding_and_setting_rating_preserves_both_directions() {
                 json!({ "name": "A1", "_authorID": m::r("alice") }),
             )
             .into(),
-            expect_links(None).into(),
+            expect_links(None, false).into(),
             PatchCollection {
                 patch:
                     r#"[{"op":"add","path":"/Book/Fields/-","value":{"Name":"rating","Kind":4}}]"#
@@ -79,7 +87,7 @@ fn adding_and_setting_rating_preserves_both_directions() {
                 ..Default::default()
             }
             .into(),
-            expect_links(Some(Value::Null)).into(),
+            expect_links(Some(Value::Null), false).into(),
             UpdateDoc {
                 collection: "Book".into(),
                 doc_id: Text::reference("book"),
@@ -88,7 +96,15 @@ fn adding_and_setting_rating_preserves_both_directions() {
                 ..Default::default()
             }
             .into(),
-            expect_links(Some(json!(5))).into(),
+            expect_links(Some(json!(5)), false).into(),
+            add_doc("Author", "carol", json!({ "name": "Carol" })).into(),
+            add_doc(
+                "Book",
+                "new_book",
+                json!({ "name": "C1", "_authorID": m::r("carol"), "rating": 4 }),
+            )
+            .into(),
+            expect_links(Some(json!(5)), true).into(),
         ],
         ..Default::default()
     }
