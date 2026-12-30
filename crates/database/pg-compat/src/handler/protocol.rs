@@ -129,7 +129,6 @@ impl ExtendedQueryHandler for DefraQueryHandler {
         C::Error: Debug,
         PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
     {
-        client.portal_store().clear_portals();
         if self.implicit(client) {
             // AwaitingSync also covers errors before do_query, e.g. a missing portal.
             if matches!(client.state(), PgWireConnectionState::AwaitingSync) {

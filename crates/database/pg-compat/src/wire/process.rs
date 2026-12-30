@@ -373,13 +373,8 @@ where
         | PgWireConnectionState::AuthenticationInProgress => {
             startup.on_startup(connection, message).await?;
         }
-        PgWireConnectionState::AwaitingSync => {
-            if let PgWireFrontendMessage::Sync(sync) = message {
-                connection.suspended_rows.clear();
-                extended.on_sync(connection, sync).await?;
-                connection.set_state(PgWireConnectionState::ReadyForQuery);
-            }
-        }
+        PgWireConnectionState::AwaitingSync
+            if !matches!(message, PgWireFrontendMessage::Sync(_)) => {}
         PgWireConnectionState::CopyInProgress(extended_query) => match message {
             PgWireFrontendMessage::CopyData(data) => copy.on_copy_data(connection, data).await?,
             PgWireFrontendMessage::CopyDone(done) => {
@@ -422,9 +417,14 @@ where
             }
             PgWireFrontendMessage::Flush(flush) => extended.on_flush(connection, flush).await?,
             PgWireFrontendMessage::Sync(sync) => {
-                // pgwire drops all portals on Sync.
-                connection.suspended_rows.clear();
+                // An open transaction owns both the unread stream and its row count.
+                if connection.transaction_status() != TransactionStatus::Transaction {
+                    connection.portal_store().clear_portals();
+                    connection.suspended_rows.clear();
+                }
+                // The handler still needs AwaitingSync to roll back a failed pipeline.
                 extended.on_sync(connection, sync).await?;
+                connection.set_state(PgWireConnectionState::ReadyForQuery);
             }
             PgWireFrontendMessage::Close(close) => {
                 if let (TARGET_TYPE_BYTE_PORTAL, Some(name)) = (close.target_type, &close.name) {
