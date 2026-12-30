@@ -9,7 +9,7 @@ use crate::stores::piece_range::{RangeError, ValueRange};
 use crate::stores::piece_store::{PieceError, PieceStore};
 
 /// The stored bytes of a full block. The last block may be shorter.
-const BLOCK: u64 = 64 * 1024;
+pub const BLOCK: u64 = 64 * 1024;
 
 /// The bytes a block grows by: its 12-byte nonce and 16-byte tag.
 const OVERHEAD: u64 = 28;
@@ -55,17 +55,15 @@ pub fn seal_blocks(plain: &[u8], key: &PieceKey) -> crate::Result<Vec<u8>> {
 
 /// The stored bytes [`read_sealed`] reads for `len` plain bytes from `offset`, of a
 /// value of `stored` stored bytes.
-pub fn sealed_ranges(offset: u64, len: u64, stored: u64) -> Vec<Range<u64>> {
-    let Some(size) = plain_len(stored) else {
-        return Vec::new();
-    };
+pub fn sealed_range(offset: u64, len: u64, stored: u64) -> Option<Range<u64>> {
+    let size = plain_len(stored)?;
     if len == 0 || offset >= size {
-        return Vec::new();
+        return None;
     }
     let end = offset.saturating_add(len).min(size);
     let start = offset / PLAIN * BLOCK;
     let stop = ((end - 1) / PLAIN + 1) * BLOCK;
-    vec![start..stop.min(stored)]
+    Some(start..stop.min(stored))
 }
 
 /// `len` plain bytes of the sealed value `seal` names, from plain `offset`.
@@ -95,7 +93,7 @@ pub async fn read_sealed(
     if len == 0 {
         return Ok(Vec::new());
     }
-    let Some(range) = sealed_ranges(offset, len, stored).into_iter().next() else {
+    let Some(range) = sealed_range(offset, len, stored) else {
         return Ok(Vec::new());
     };
     let first = range.start / BLOCK;

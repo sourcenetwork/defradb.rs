@@ -235,7 +235,7 @@ impl Window {
     }
 }
 
-/// The place in `list` of the piece that holds plain byte `at`.
+/// The place in `list` of the last piece a read of plain byte `at` takes.
 fn place_of(source: &BlobSource, list: &PieceList, at: u64) -> Option<usize> {
     let stored = source.stored_ranges(at, 1, list.total_len());
     let range = stored.last()?;

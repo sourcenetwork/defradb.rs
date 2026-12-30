@@ -10,8 +10,8 @@ moved to another place does not open. Blocks follow each other with nothing
 between, so a full stored block is 64 KiB, and the stored value is one byte string
 a reader can address by position.
 
-Who acts: the writer, which seals each block under its number (`seal` in
-`crates/database/db/src/write/blob_cut.rs`, called as `seal_and_cut`), and the
+Who acts: the writer, which seals each block under its number (`seal_blocks` in
+`crates/engine/storage/src/stores/sealed_range.rs`, called by `seal_and_cut`), and the
 reader, which asks for `len` plain bytes from plain `offset` (`read_sealed` in
 `crates/engine/storage/src/stores/sealed_range.rs`). The reader opens every block
 the range touches, checking each against its number and its tag, joins them, and
@@ -28,7 +28,7 @@ What must never happen:
 
 Rust anchors: `crates/engine/storage/src/stores/sealed_range.rs` `read_sealed`,
 `seal_blocks`, `BLOCK`, `OVERHEAD`;
-`crates/database/db/src/write/blob_cut.rs` `seal`.
+`crates/database/db/src/write/blob_cut.rs` `seal_and_cut`.
 
 Correspondence note: AES itself is not modeled. Sealing and opening are any pair of
 functions that grow a block by 28 bytes and undo each other, so every theorem holds

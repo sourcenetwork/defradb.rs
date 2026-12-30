@@ -5,7 +5,7 @@ use std::sync::Arc;
 use defra_core::{PieceKey, SealRef};
 use pieces::{CutSpec, PieceCutter, PieceList, PieceSizes};
 
-use super::{plain_len, read_sealed, seal_blocks, sealed_len, sealed_ranges, PLAIN};
+use super::{plain_len, read_sealed, seal_blocks, sealed_len, sealed_range, PLAIN};
 use crate::backends::RegolithStore;
 use crate::corekv::engine_retry_options;
 use crate::stores::piece_range::RangeError;
@@ -337,9 +337,9 @@ fn a_wrong_key_refuses_the_whole_read() {
 }
 
 /// A range read needs only the list, the seal and the pieces under the stored
-/// ranges `sealed_ranges` names, and answers the same bytes as the whole store.
+/// range `sealed_range` names, and answers the same bytes as the whole store.
 #[test]
-fn a_sealed_range_reads_only_the_stored_ranges_it_names() {
+fn a_sealed_range_reads_only_the_stored_range_it_names() {
     workers::block_on(async {
         let (_, pieces) = open_store();
         let seal_key = key(9);
@@ -353,20 +353,12 @@ fn a_sealed_range_reads_only_the_stored_ranges_it_names() {
             let (_, partial) = open_store();
             partial.put_list(&list).await.unwrap();
             partial.put_seal(seal.root, &seal_key).await.unwrap();
-            let mut places = Vec::new();
-            for range in sealed_ranges(offset, len, stored) {
-                let Some(region) = list.range(range.start, range.end - range.start) else {
-                    continue;
-                };
-                for place in region.from..=region.to {
-                    if !places.contains(&place) {
-                        places.push(place);
-                    }
-                }
-            }
-            for place in places {
-                let hash = list.entries()[place].hash();
-                let bytes = pieces.get(hash).await.unwrap().unwrap();
+            let range = sealed_range(offset, len, stored).expect("inside the value");
+            let region = list
+                .range(range.start, range.end - range.start)
+                .expect("inside the list");
+            for entry in &list.entries()[region.from..=region.to] {
+                let bytes = pieces.get(entry.hash()).await.unwrap().unwrap();
                 partial.put(&bytes).await.unwrap();
             }
 
