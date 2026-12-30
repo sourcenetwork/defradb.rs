@@ -28,6 +28,7 @@ mod query_snapshot;
 mod refresh_view;
 mod relation_join_read;
 mod request;
+mod rest_id_pages;
 mod returned_field;
 mod set_active_collection_version;
 mod set_migration;

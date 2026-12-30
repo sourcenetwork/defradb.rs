@@ -55,7 +55,7 @@ fn raw_rollup(target: &str, fields: &str) -> AddView {
 #[mantra_macros::req_test("defra.downsample.raw_measure")]
 fn value_wins_in_either_selection_order() {
     let mut actions = raw_reading();
-    for (target, fields) in [("ValueFirst", "value watts"), ("ValueLast", "watts value")] {
+    for (target, fields) in [("ValueFirst", "value amps"), ("ValueLast", "amps value")] {
         actions.push(raw_rollup(target, fields).into());
     }
     actions.push(
@@ -79,16 +79,24 @@ fn value_wins_in_either_selection_order() {
 fn a_passthrough_field_is_not_a_measure() {
     let mut actions = raw_reading();
     actions.extend([
-        raw_rollup("Power", "watts").into(),
         AddView {
-            query: "Metric { ts watts amps }".into(),
-            sdl: ROLLUP_SDL.replace("label: String", "watts: Int").into(),
+            sdl: ROLLUP_SDL
+                .replace("MetricRollup", "Power")
+                .replace("label: String", "")
+                .into(),
+            query: "Metric { ts label watts }".into(),
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            query: "Metric { ts value amps }".into(),
+            sdl: ROLLUP_SDL.replace("label: String", "value: Int").into(),
             ..Default::default()
         }
         .into(),
         Request {
-            request: "{ Power { sum } MetricRollup { watts sum } }".into(),
-            expected_data: json!({"Power":[{"sum":11}], "MetricRollup":[{"watts":11,"sum":5}]}),
+            request: "{ Power { sum } MetricRollup { value sum } }".into(),
+            expected_data: json!({"Power":[{"sum":11}], "MetricRollup":[{"value":3,"sum":5}]}),
             ..Default::default()
         }
         .into(),
@@ -105,14 +113,22 @@ fn a_passthrough_field_is_not_a_measure() {
 #[mantra_macros::req_test("defra.downsample.raw_measure")]
 fn a_missing_or_ambiguous_measure_is_refused() {
     let mut actions = raw_reading();
-    for fields in ["", "watts amps"] {
+    for view in [
+        raw_rollup("MetricRollup", ""),
+        raw_rollup("MetricRollup", "watts amps"),
+        AddView {
+            query: "Metric { ts value }".into(),
+            sdl: ROLLUP_SDL.replace("label: String", "value: Int").into(),
+            ..Default::default()
+        },
+    ] {
         actions.push(
             AddView {
                 expected_error: Some(
                     "downsample source 'Metric' must select exactly one numeric measure field"
                         .into(),
                 ),
-                ..raw_rollup("MetricRollup", fields)
+                ..view
             }
             .into(),
         );
@@ -124,6 +140,7 @@ fn a_missing_or_ambiguous_measure_is_refused() {
     }
     .execute();
 }
+
 // Bootstrap just the first child. Even with a timestamp far in the past
 // the parent cannot decide whether another child is on its way.
 fn chain(next_time: &str) -> Vec<Actions> {
