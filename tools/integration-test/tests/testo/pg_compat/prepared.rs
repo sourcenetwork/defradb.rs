@@ -156,16 +156,17 @@ impl Session for Describe {
             };
             assert!(aborted.split(|b| *b == 0).any(|field| field == b"C25P02"));
             sql(&mut client, "ROLLBACK").await?;
-            // Use separate portals so Execute must catch the syntax error without Describe.
-            let malformed = "SELECT oid, typname FROM pg_catalog.pg_type WHERE (";
-            for request in [(b'D', b"P\0".as_slice()), (b'E', &[0; 5])] {
+            // Parse must fail before the queued Bind, even without Describe.
+            for malformed in [
+                "SELECT oid, typname FROM pg_catalog.pg_type WHERE (",
+                "SELECT 1; SELECT 2",
+            ] {
                 super::send_parse(&mut client, malformed).await?;
-                send_requests(&mut client, &[(b'B', &[0; 8]), request, (b'S', &[])]).await?;
-                assert_eq!(super::read_message(&mut client, &mut body).await?, b'1');
-                assert_eq!(super::read_message(&mut client, &mut body).await?, b'2');
+                send_requests(&mut client, &[(b'B', &[0; 8]), (b'S', &[])]).await?;
                 assert_eq!(super::read_message(&mut client, &mut body).await?, b'E');
                 assert!(body.split(|b| *b == 0).any(|field| field == b"C42601"));
                 assert_eq!(super::read_message(&mut client, &mut body).await?, b'Z');
+                assert_eq!(body, b"I");
             }
         }
         Ok(())
@@ -182,11 +183,88 @@ fn expired_describe_ends_the_session() {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.pg_compat.empty_describe")]
+#[mantra_macros::req_test("defra.pg_compat.empty_describe", "defra.pg_compat.parse.syntax")]
 fn empty_describe_returns_no_data() {
     testo::action::execute::<State, Describe, Describe>(
         State::default(),
         &[ActionInstance::Sync(Describe::Empty)],
+    );
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct ParseSyntax;
+
+impl Action for ParseSyntax {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        let mut messages = state
+            .block_on(edge.spawn(run_session(edge.clone(), *self)))
+            .unwrap()
+            .into_iter();
+        for code in [Some(b"C42601"), Some(b"C26000"), Some(b"C26000"), None] {
+            let (tag, body) = messages.next().unwrap();
+            if let Some(code) = code {
+                assert_eq!(tag, b'E');
+                assert!(
+                    body.split(|&b| b == 0).any(|field| field == code),
+                    "{body:?}"
+                );
+            } else {
+                assert_eq!(tag, b'1');
+                assert!(body.is_empty());
+            }
+            let (tag, body) = messages.next().unwrap();
+            assert_eq!(tag, b'Z');
+            assert_eq!(body, b"I");
+        }
+    }
+}
+
+impl Session for ParseSyntax {
+    type Output = Vec<(u8, Vec<u8>)>;
+
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<Self::Output, WireError> {
+        let valid = b"good\0SELECT $1\0\0\0";
+        let requests: &[(u8, &[u8])] = &[
+            (b'P', b"bad\0SELECT (\0\0\0"),
+            (b'P', valid),
+            (b'S', b""),
+            (b'B', b"\0bad\0\0\0\0\0\0\0"),
+            (b'S', b""),
+            (b'B', b"\0good\0\0\0\0\x01\xff\xff\xff\xff\0\0"),
+            (b'S', b""),
+            (b'P', valid),
+            (b'S', b""),
+        ];
+        let mut messages = Vec::with_capacity(8);
+        for group in requests.split_inclusive(|(tag, _)| *tag == b'S') {
+            send_requests(&mut client, group).await?;
+            loop {
+                let mut body = Vec::new();
+                let tag = super::read_message(&mut client, &mut body).await?;
+                messages.push((tag, body));
+                if tag == b'Z' {
+                    break;
+                }
+            }
+        }
+        send_requests(&mut client, &[(b'X', b"")]).await?;
+        Ok(messages)
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.parse.syntax")]
+fn syntax_errors_stop_the_group_before_parse_complete() {
+    testo::action::execute::<State, ParseSyntax, ParseSyntax>(
+        State::default(),
+        &[ActionInstance::Sync(ParseSyntax)],
     );
 }
 

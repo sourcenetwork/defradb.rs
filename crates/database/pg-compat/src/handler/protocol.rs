@@ -18,7 +18,8 @@ use tracing::debug;
 
 use crate::bridge::dml::{describe_target, DescribeTarget};
 use crate::bridge::{
-    count_params, is_system_catalog_query, is_transaction_control, substitute_params,
+    check_prepared_syntax, count_params, is_system_catalog_query, is_transaction_control,
+    substitute_params,
 };
 use crate::encode;
 use crate::PgCompatError;
@@ -73,6 +74,7 @@ impl QueryParser for DefraQueryParser {
             PgCompatError::InvalidParameterNumber => pg_error("42P02", error.to_string()),
             other => pg_error("42601", other.to_string()),
         })?;
+        check_prepared_syntax(sql).map_err(super::translation_error)?;
         Ok(PreparedSql {
             sql: sql.to_string(),
             arity: types.len().max(usize::from(highest)),

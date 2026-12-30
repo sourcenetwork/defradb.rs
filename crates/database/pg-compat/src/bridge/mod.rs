@@ -252,6 +252,22 @@ pub fn sql_to_graphql_typed(
     translate_statement(&statement, field_types)
 }
 
+/// Validate the unbound text before Parse publishes a statement. Do not bind
+/// columns or reject unsupported operations until Describe or Execute.
+pub(crate) fn check_prepared_syntax(sql: &str) -> crate::Result<()> {
+    if is_abort_transaction(sql) {
+        return Ok(());
+    }
+    // Use the same grammar as catalog routing, including TABLE shorthand.
+    let (statements, _) = catalog::parse_catalog_sql(sql)?;
+    if statements.len() > 1 {
+        return Err(PgCompatError::SqlParse(
+            "cannot insert multiple commands into a prepared statement".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn parse_statement(sql: &str) -> crate::Result<Option<Statement>> {
     if is_abort_transaction(sql) {
         return Ok(Some(Statement::Rollback {
