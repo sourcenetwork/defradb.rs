@@ -533,6 +533,14 @@ A `Float32` score of 1 matches `_gt: 0.99999999` and `_lt: 1.00000001`, but neit
 
 Transaction behaviour beyond what Go's integration suite checks.
 
+# `defra.txn.after_close`: A closed database refuses new transactions
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["db::database::close_tests::a_closed_database_refuses_read_and_write_transactions"]
+
+Once `DB::close` succeeds, `DB::new_txn` returns `Error::DatabaseClosed` for
+both read-only and read-write transactions on that database.
+
 # `defra.http.write-outcome`: A refused write says whether it ran
 
 - **Parents:** ["defra.txn"]
@@ -667,6 +675,16 @@ A `[String]` field given a string list (`["bafyA", "bafyB", "bafyC"]`) and a `[D
 - **Scope:** "Document integration test, not Testo: a submitted Blob literal is a string, not a native raw byte value or list"
 
 A present byte sequence renders as a lowercase hex string, including when the field, list or list entry is optional. An empty sequence is `""`, an empty list is `[]`, and absent fields and entries render as `null`. For example a list with bytes `0, 171`, a missing entry and an empty sequence renders as `["00ab", null, ""]`. A string remains a string without hex conversion.
+
+# `defra.document.float32_reopen`: Reopening a store preserves Float32 fields
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["db::read::float32_reopen::float32_fields_keep_their_types_and_null_positions_after_reopen"]
+
+After a store reopens, the document keeps its ID. Its `Float32` scalar and
+lists still have their declared types, including the positions of null
+elements. Reading them through GraphQL returns the same numbers and nulls.
+A `Float64` field in the same document retains its greater precision.
 
 # `defra.document.datetime_array_roundtrip`: An unrelated update preserves stored DateTime arrays
 
