@@ -2,6 +2,8 @@ mod common;
 
 #[path = "integration/allowed_origin_audience.rs"]
 mod allowed_origin_audience;
+#[path = "integration/block_query_params.rs"]
+mod block_query_params;
 #[path = "integration/chunk_event_access.rs"]
 mod chunk_event_access;
 #[path = "integration/collection_selectors.rs"]

@@ -194,6 +194,11 @@ Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
+Block query parameters (`HttpBlockParameters`): A complete pair reaches the client without an explicit type. Missing either parameter returns a JSON bad request without a client call.
+See `crates/surfaces/http/src/handlers/block.rs`.
+
+- `missing_cid`, `missing_key`, `complete`: *(no axioms)*
+
 Piece list (`PieceList`):
 
 - `Cbor.decodeBytes_canonical`, `Cbor.entryWire_sizes`, `neg_decode_reads_empty_entry`: `[propext]`

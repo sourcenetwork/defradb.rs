@@ -4,6 +4,14 @@
 
 What the HTTP surface answers beyond what Go's integration suite checks.
 
+# `defra.http.block_query_params`: Block verification reports missing query parameters
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["block_query_params::missing_verification_parameters_return_json", "block_query_params::required_parameters_reach_the_block_client"]
+- **Scope:** "Native tests in crates/surfaces/http/tests/integration/block_query_params.rs: Testo cannot omit individual raw query parameters and observe calls to the block client."
+
+`GET /block/verify-signature` requires both `cid` and `public-key`. If either or both are absent the response is HTTP 400 with a JSON object containing a nonempty `error` string. The node makes no block client call on that path. With both parameters present, `type` remains optional.
+
 # `defra.http.openapi`: `GET /openapi.json` describes the routes this node serves
 
 - **Parents:** ["defra.http"]

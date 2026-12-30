@@ -1,10 +1,10 @@
-use axum::extract::{Query, State};
+use axum::extract::{rejection::QueryRejection, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
-use crate::error::http_error_from_backend_message;
+use crate::error::{http_error_from_backend_message, HttpError};
 use crate::identity_extractor::ExtractIdentity;
 use crate::router::AppState;
 
@@ -57,8 +57,9 @@ pub async fn signed_block(
 pub async fn verify_signature(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    Query(params): Query<VerifySignatureParams>,
+    query: Result<Query<VerifySignatureParams>, QueryRejection>,
 ) -> crate::Result<StatusCode> {
+    let Query(params) = query.map_err(|error| HttpError::BadRequest(error.body_text()))?;
     let client = state.require_block()?;
     let key_type = key_type(params.key_type.as_deref())?;
     client
