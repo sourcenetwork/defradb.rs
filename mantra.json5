@@ -26,6 +26,8 @@
             // Deferred index fixtures check pending keys on cleanup and
             // legacy whole-key position records during a drain or rebuild.
             { path: "crates/database/db/src/index/deferred/", source: "content", pattern: "*.rs" },
+            // Document CBOR distinguishes root properties from nested JSON values.
+            { path: "crates/building-blocks/document/tests/integration/", source: "content", pattern: "*/document_tests.rs" },
             // These DB tests cover arrival retention, marking and visibility.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
             { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },

@@ -398,6 +398,74 @@ fn test_cbor_roundtrip() {
     assert!(!decoded.is_dirty());
 }
 
+fn collection_with_json_property() -> std::sync::Arc<schema::CollectionVersion> {
+    use schema::{CType, CollectionBuilder, FieldDescription, FieldKind, ScalarKind};
+
+    CollectionBuilder::new("Test", "bafytest")
+        .field(FieldDescription::new(
+            "0",
+            "Name",
+            FieldKind::Scalar(ScalarKind::NillableString),
+            CType::LwwRegister,
+        ))
+        .field(FieldDescription::new(
+            "1",
+            "meta",
+            FieldKind::json(),
+            CType::Json,
+        ))
+        .build()
+        .into()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.cbor.property_null")]
+fn test_cbor_omits_null_json_property() {
+    let collection = collection_with_json_property();
+    let mut doc = Document::new(collection.clone());
+    doc.set("Name", "Alice").unwrap();
+    let omitted = doc.to_cbor().unwrap();
+    assert_eq!(omitted, GO_STRING_DOC_CBOR);
+
+    doc.set("meta", NormalValue::Null).unwrap();
+    assert_eq!(doc.to_cbor().unwrap(), omitted);
+
+    doc.set("meta", NormalValue::Json(serde_json::Value::Null))
+        .unwrap();
+    let encoded = doc.to_cbor().unwrap();
+    assert_eq!(encoded, omitted);
+
+    let input = r#"{"Name":"Alice","meta":null}"#;
+    let parsed = Document::from_json_str(input, collection.clone()).unwrap();
+    assert_eq!(parsed.to_cbor().unwrap(), omitted);
+
+    let decoded = Document::from_cbor(&encoded, collection).unwrap();
+    assert!(!decoded.has_field("meta"));
+    assert_eq!(decoded.get("Name").and_then(|v| v.as_str()), Some("Alice"));
+    assert_eq!(decoded.to_cbor().unwrap(), encoded);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.cbor.property_null")]
+fn test_cbor_preserves_nulls_inside_json_property() {
+    let collection = collection_with_json_property();
+    let mut doc = Document::new(collection.clone());
+    doc.set("Name", "Alice").unwrap();
+
+    for value in [
+        serde_json::json!({"member": null}),
+        serde_json::json!(["first", null, "last"]),
+    ] {
+        doc.set("meta", NormalValue::Json(value.clone())).unwrap();
+        let encoded = doc.to_cbor().unwrap();
+        let decoded = Document::from_cbor(&encoded, collection.clone()).unwrap();
+        let fields = decoded.to_map().unwrap();
+        assert_eq!(fields["meta"], value);
+        assert_eq!(fields["Name"], "Alice");
+        assert_eq!(decoded.to_cbor().unwrap(), encoded);
+    }
+}
+
 #[test]
 fn test_cbor_roundtrip_empty_doc() {
     let doc = common::doc(&[]);

@@ -449,11 +449,12 @@ impl Document {
                 .values
                 .get(k)
                 .ok_or_else(|| Error::FieldNotFound(k.to_string()))?;
-            if field_value.value().is_nil() {
+            let value = field_value.value();
+            if value.is_nil() || matches!(value, NormalValue::Json(serde_json::Value::Null)) {
                 continue;
             }
             let key = ciborium::Value::Text(k.to_string());
-            let value = normal_value_to_cbor(field_value.value())?;
+            let value = normal_value_to_cbor(value)?;
             map_entries.push((key, value));
         }
 

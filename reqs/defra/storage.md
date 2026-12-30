@@ -647,6 +647,14 @@ The HTTP client sends a write (a commit, a REST write, a GraphQL mutation) again
 
 In an explicit transaction, a document created by an earlier statement stays after a later statement fails, and the failed statement leaves nothing: a second create of the same document fails with `a document with the given ID already exists`, the transaction commits, and exactly one document reads back. A statement's failure carries no commit outcome, because the transaction is still open.
 
+# `defra.document.cbor.property_null`: A null JSON property has the same document bytes as an omitted one
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["document_tests::test_cbor_omits_null_json_property", "document_tests::test_cbor_preserves_nulls_inside_json_property"]
+- **Scope:** "Document integration tests, not Testo: a request cannot supply a wrapped native JSON null separately from a plain null, or read the canonical document bytes"
+
+On the same document, omitting a property, setting it to null through JSON input and setting a plain or JSON-wrapped null all produce identical CBOR. Decoding and encoding again preserves those bytes. Null members of an object and null positions in an array stay inside the JSON value, and neighboring properties remain present.
+
 # `defra.document`: Documents
 
 - **Parents:** ["defra"]
