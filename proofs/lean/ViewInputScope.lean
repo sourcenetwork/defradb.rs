@@ -54,8 +54,12 @@ lens half (#4695): `crates/foundation/lens/src/shared_state.rs`
 `crates/foundation/lens/src/engine/call/declare.rs` (`declare`). The view's
 scope (#4698), from its definition alone: `Shape`, `Query` and `derive` are
 `QueryShape`, `QueryScope` and `QueryShape::scope` in
-`crates/database/views/src/grouping/query_shape.rs`, which reads the shape
-(`QueryShape::of`); `Form` is what that code tells apart in a stored select
+`crates/engine/query/src/view_shape.rs`, which reads the shape
+(`QueryShape::of`) from the select the definition stores, `order`, `groupBy`
+and every aggregate target included, as `AddView` writes it
+(`crates/engine/query/src/select_convert.rs`, `select_to_go_json`, in Go's
+member order by `crates/foundation/schema/src/source.rs`,
+`query_select_json_bytes`); `Form` is what that code tells apart in it
 (`QueryShape::visit`, `filter_reads_relation` and `is_relation_id`) and
 `shapeOf` is the shape it reads from them; `Kind` and `combine` are `ViewScope` and `combine` in
 `crates/database/views/src/grouping/mod.rs`, and `viewKind` is `scope_of`

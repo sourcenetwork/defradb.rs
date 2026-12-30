@@ -138,7 +138,7 @@ impl Planner {
                         lens_store.clone(),
                         transform_id,
                     );
-                    if self.view_sources.is_some() {
+                    if self.view_sources {
                         lens_node = lens_node.with_sources();
                     }
                     let lens_node = Box::new(lens_node);
