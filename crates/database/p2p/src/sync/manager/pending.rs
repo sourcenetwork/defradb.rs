@@ -33,6 +33,17 @@ pub enum PendingOrigin {
     /// and it has no durable record, so it lives only while its merge keeps
     /// yielding: the first turn that ends any other way removes it.
     LocalContinuation,
+    /// A root parked behind a local storage owner before any PushLog registered
+    /// it. Nothing is persisted and no sender is covered: it expires under the
+    /// TTL, and a PushLog for its root registers that root itself.
+    Parked,
+}
+
+impl PendingOrigin {
+    /// Whether a sender's PushLog is covered by this entry.
+    pub fn covers_sender(self) -> bool {
+        matches!(self, Self::Push | Self::Restored)
+    }
 }
 
 /// Metadata for a pending DAG sync waiting for block sync to complete.
@@ -109,11 +120,18 @@ impl PendingDag {
         self.collection_id == collection_id && (self.omitted_links || !self.missing.is_empty())
     }
 
+    /// Whether the per-root retry clock dispatches this entry: a registration,
+    /// or a parked placeholder whose blocker has to be checked before it is due.
+    pub fn is_clock_dispatched(&self) -> bool {
+        self.is_recovery_registered || self.origin == PendingOrigin::Parked
+    }
+
     /// An entry expires only while it is not acknowledged. Once the sender has
     /// a success reply it has dropped its retry marker, so this entry is the
     /// head's one owner: it stays until merge, quarantine or a head of its
     /// scope that links it, bounded by `max_pending_dags`. A local continuation does not
-    /// expire either; it ends when its merge stops yielding (`PendingOrigin`).
+    /// expire either; it ends when its merge stops yielding, and a parked root
+    /// expires until a PushLog registers it (`PendingOrigin`).
     pub fn is_expired(&self, now: Instant, ttl: Duration) -> bool {
         !self.is_recovery_registered && now.duration_since(self.inserted_at) >= ttl
     }

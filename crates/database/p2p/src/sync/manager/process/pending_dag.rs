@@ -245,6 +245,59 @@ fn evict_expired_pending_dags(
     expired
 }
 
+/// Admit `dag` under `root_cid` into `pending`, enforcing the global and
+/// per-peer caps the way a registration does. Returns the admission and the
+/// depth to observe once it is applied.
+fn admit_pending_dag(
+    pending: &mut crate::sync::manager::pending::PendingDagRegistry,
+    root_cid: Cid,
+    parents: &[Cid],
+    dag: PendingDag,
+    max_pending_dags: usize,
+    max_per_peer: usize,
+) -> (PendingDagAdmission, Option<usize>) {
+    use crate::sync::head_scope::ScopeDecision;
+
+    let superseded_root = match pending.scope_head_decision(root_cid, parents, &dag) {
+        ScopeDecision::Supersedes(root) => Some(root),
+        _ => None,
+    };
+    if pending.len() >= max_pending_dags
+        && !pending.contains_key(&root_cid)
+        && superseded_root.is_none()
+    {
+        return (PendingDagAdmission::GlobalCapacity, None);
+    }
+    if let Some(source_peer) = dag.source_peer.as_deref() {
+        let existing_source = pending
+            .get(&root_cid)
+            .and_then(|existing| existing.source_peer.as_deref());
+        if existing_source != Some(source_peer)
+            && pending.source_count(source_peer) >= max_per_peer
+            && superseded_root.is_none()
+        {
+            return (PendingDagAdmission::PeerQuota { max_per_peer }, None);
+        }
+    }
+    let superseded =
+        superseded_root.and_then(|root| pending.remove(&root).map(|previous| (root, previous)));
+    // A registration of a parked root keeps the blocker its park recorded.
+    let mut dag = dag;
+    if let Some(blocker) = pending
+        .get(&root_cid)
+        .and_then(|existing| existing.storage_blocker)
+    {
+        dag.storage_blocker = Some(blocker);
+    }
+    pending.insert(root_cid, dag);
+    (
+        PendingDagAdmission::Admitted {
+            superseded: Box::new(superseded),
+        },
+        Some(pending.len()),
+    )
+}
+
 /// Whether a durable root without an entry could take the in-memory place a
 /// step just freed: the map and the root's peer both have room.
 fn waiting_durable_root_fits(
@@ -414,9 +467,9 @@ impl SyncManager {
     pub(super) fn is_pending_dag_owned(&self, root_cid: &Cid) -> bool {
         self.persisted.contains(root_cid)
             || self.pending_dags.read(|pending| {
-                pending.get(root_cid).is_some_and(|dag| {
-                    dag.is_recovery_registered && dag.origin != PendingOrigin::LocalContinuation
-                })
+                pending
+                    .get(root_cid)
+                    .is_some_and(|dag| dag.is_recovery_registered && dag.origin.covers_sender())
             })
     }
 
@@ -455,53 +508,72 @@ impl SyncManager {
         source_peer: Option<&str>,
         doc_id: &str,
     ) {
-        let deferred = self.pending_dags.update(|pending| {
-            pending
-                .get_mut(root)
-                .map(|dag| dag.storage_blocker = Some(blocker))
-                .is_some()
+        let max_per_peer = self.max_pending_dags_per_peer();
+        let ttl = self.pending_dag_ttl;
+        // The lookup and the insert are one update: an entry registered in
+        // between is kept and only gains the blocker.
+        let (parked, admission, expired) = self.pending_dags.update(|pending| {
+            if let Some(dag) = pending.get_mut(root) {
+                dag.storage_blocker = Some(blocker);
+                return (true, None, Vec::new());
+            }
+            if blocker == *root {
+                // The root's own head is being stored by the current owner, which
+                // registers or merges it; parking it here would only shadow that.
+                return (false, None, Vec::new());
+            }
+            let placeholder = PendingDag {
+                doc_id: doc_id.to_string(),
+                collection_id: String::new(),
+                head_priority: None,
+                creator: String::new(),
+                missing: RapidHashSet::new(),
+                omitted_links: false,
+                source_peer: source_peer.map(str::to_owned),
+                alternate_providers: Vec::new(),
+                is_explicit_replicator: false,
+                explicit_replay_authorization: None,
+                // Nothing is persisted, so no sender is covered by this entry.
+                is_recovery_registered: false,
+                inserted_at: Instant::now(),
+                attempts: 0,
+                fetch_failures: 0,
+                last_fetch_error: None,
+                next_retry_at: crate::rt::time::Instant::now(),
+                key_arrival_pending: false,
+                dispatches: 0,
+                incomplete_attempts: 0,
+                merge_continuation: false,
+                storage_blocker: Some(blocker),
+                origin: PendingOrigin::Parked,
+                estimates: crate::sync::arbitration::RootEstimates::default(),
+            };
+            let expired = evict_expired_pending_dags(pending, Instant::now(), ttl);
+            let admitted = admit_pending_dag(
+                pending,
+                *root,
+                &[],
+                placeholder,
+                self.max_pending_dags,
+                max_per_peer,
+            );
+            (false, Some(admitted), expired)
         });
-        if deferred {
-            // Also wake if the owner released before registration.
+        self.trace_expired(expired.iter().map(|(root, _)| root));
+        if !expired.is_empty() {
+            self.notify_if_durable_root_fits();
+        }
+        if parked {
             self.pending_dag_ready.notify_one();
             return;
         }
-        if blocker == *root {
-            // The root's own head is being stored by the current owner, which
-            // registers or merges it; parking it here would only shadow that.
+        let Some((admission, depth)) = admission else {
             return;
-        }
-        let now = Instant::now();
-        let dag = PendingDag {
-            doc_id: doc_id.to_string(),
-            collection_id: String::new(),
-            head_priority: None,
-            creator: String::new(),
-            missing: RapidHashSet::new(),
-            omitted_links: false,
-            source_peer: source_peer.map(str::to_owned),
-            alternate_providers: Vec::new(),
-            is_explicit_replicator: false,
-            explicit_replay_authorization: None,
-            is_recovery_registered: true,
-            inserted_at: now,
-            attempts: 0,
-            fetch_failures: 0,
-            last_fetch_error: None,
-            next_retry_at: crate::rt::time::Instant::now(),
-            key_arrival_pending: false,
-            dispatches: 0,
-            incomplete_attempts: 0,
-            merge_continuation: false,
-            storage_blocker: Some(blocker),
-            origin: crate::sync::manager::pending::PendingOrigin::Push,
-            estimates: crate::sync::arbitration::RootEstimates::default(),
         };
-        let admitted = matches!(
-            self.try_insert_pending_dag(*root, &[], dag),
-            PendingDagAdmission::Admitted { .. }
-        );
-        if admitted {
+        if let Some(depth) = depth {
+            self.diagnostics.observe_pending_dag_depth(depth);
+        }
+        if matches!(admission, PendingDagAdmission::Admitted { .. }) {
             self.pending_dag_ready.notify_one();
         } else {
             self.diagnostics.record_pending_dag_capacity_shed();
@@ -898,53 +970,20 @@ impl SyncManager {
         parents: &[Cid],
         dag: PendingDag,
     ) -> PendingDagAdmission {
-        use crate::sync::head_scope::ScopeDecision;
-
         let max_per_peer = self.max_pending_dags_per_peer();
         let registered = dag.is_recovery_registered;
         let ttl = self.pending_dag_ttl;
         let (admission, depth, expired) = self.pending_dags.update(|pending| {
             let expired = evict_expired_pending_dags(pending, Instant::now(), ttl);
-
-            let scope_decision = pending.scope_head_decision(root_cid, parents, &dag);
-            let superseded_root = match scope_decision {
-                ScopeDecision::Supersedes(root) => Some(root),
-                _ => None,
-            };
-
-            if pending.len() >= self.max_pending_dags
-                && !pending.contains_key(&root_cid)
-                && superseded_root.is_none()
-            {
-                return (PendingDagAdmission::GlobalCapacity, None, expired);
-            }
-
-            if let Some(source_peer) = dag.source_peer.as_deref() {
-                let existing_source = pending
-                    .get(&root_cid)
-                    .and_then(|existing| existing.source_peer.as_deref());
-                if existing_source != Some(source_peer)
-                    && pending.source_count(source_peer) >= max_per_peer
-                    && superseded_root.is_none()
-                {
-                    return (
-                        PendingDagAdmission::PeerQuota { max_per_peer },
-                        None,
-                        expired,
-                    );
-                }
-            }
-
-            let superseded = superseded_root
-                .and_then(|root| pending.remove(&root).map(|previous| (root, previous)));
-            pending.insert(root_cid, dag.clone());
-            (
-                PendingDagAdmission::Admitted {
-                    superseded: Box::new(superseded),
-                },
-                Some(pending.len()),
-                expired,
-            )
+            let (admission, depth) = admit_pending_dag(
+                pending,
+                root_cid,
+                parents,
+                dag.clone(),
+                self.max_pending_dags,
+                max_per_peer,
+            );
+            (admission, depth, expired)
         });
         self.trace_expired(expired.iter().map(|(root, _)| root));
         if !expired.is_empty() {
@@ -1025,7 +1064,7 @@ impl SyncManager {
     ) -> bool {
         let eligible = self.pending_dags.read(|pending| {
             pending.get(root_cid).is_some_and(|dag| {
-                dag.is_recovery_registered
+                dag.is_clock_dispatched()
                     && dag.storage_blocker.is_none()
                     && now >= dag.next_retry_at
             })
@@ -1035,7 +1074,7 @@ impl SyncManager {
                 let Some(dag) = pending.get_mut(root_cid) else {
                     return false;
                 };
-                if !dag.is_recovery_registered
+                if !dag.is_clock_dispatched()
                     || dag.storage_blocker.is_some()
                     || now < dag.next_retry_at
                 {
@@ -1179,7 +1218,7 @@ impl SyncManager {
         let registered = self.pending_dags.update(|pending| {
             pending.get_mut(root_cid).map(|dag| {
                 dag.next_retry_at = dag.next_retry_at.min(now);
-                dag.is_recovery_registered
+                dag.is_clock_dispatched()
             })
         });
         if registered == Some(true) {
@@ -1225,31 +1264,24 @@ impl SyncManager {
         now: crate::rt::time::Instant,
     ) -> Vec<(Cid, PendingDag)> {
         self.evict_expired();
-        let released: Vec<Cid> = self.pending_dags.read(|pending| {
+        let released: Vec<(Cid, Cid)> = self.pending_dags.read(|pending| {
             pending
                 .iter()
                 .filter_map(|(root, dag)| {
                     dag.storage_blocker
                         .filter(|cid| !self.process_queue.is_active(cid))
-                        .map(|_| *root)
+                        .map(|blocker| (*root, blocker))
                 })
                 .collect()
         });
         if !released.is_empty() {
-            self.pending_dags.update(|pending| {
-                for root in &released {
-                    if let Some(dag) = pending.get_mut(root) {
-                        dag.storage_blocker = None;
-                        dag.next_retry_at = dag.next_retry_at.min(now);
-                    }
-                }
-            });
+            self.clear_released_storage_blockers(&released, now);
         }
         let mut due: Vec<_> = self.pending_dags.read(|pending| {
             pending
                 .iter()
                 .filter(|(_, dag)| {
-                    dag.is_recovery_registered
+                    dag.is_clock_dispatched()
                         && dag.storage_blocker.is_none()
                         && now >= dag.next_retry_at
                 })
@@ -1263,6 +1295,27 @@ impl SyncManager {
         });
         self.observe_dispatch_pass(now, &due);
         due
+    }
+
+    /// Clear each root's blocker only when the entry still holds the blocker
+    /// that was seen released, so a park that set a new one keeps it.
+    fn clear_released_storage_blockers(
+        &self,
+        released: &[(Cid, Cid)],
+        now: crate::rt::time::Instant,
+    ) {
+        self.pending_dags.update(|pending| {
+            for (root, blocker) in released {
+                let Some(dag) = pending.get_mut(root) else {
+                    continue;
+                };
+                if dag.storage_blocker != Some(*blocker) {
+                    continue;
+                }
+                dag.storage_blocker = None;
+                dag.next_retry_at = dag.next_retry_at.min(now);
+            }
+        });
     }
 
     /// Test seam that claims every currently due root. Production dispatch

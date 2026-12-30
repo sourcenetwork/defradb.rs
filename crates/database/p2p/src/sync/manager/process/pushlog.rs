@@ -557,9 +557,10 @@ impl SyncManager {
             // replaying the same signed head bytes. A local continuation owns
             // nothing for a sender: the push registers the root itself below,
             // replacing that entry, before it is acknowledged.
-            if let Some(existing) = self.pending_dag_snapshot(cid).filter(|dag| {
-                dag.origin != crate::sync::manager::pending::PendingOrigin::LocalContinuation
-            }) {
+            if let Some(existing) = self
+                .pending_dag_snapshot(cid)
+                .filter(|dag| dag.origin.covers_sender())
+            {
                 let covered = admitted(Outcome::Covered, Vec::new());
                 return self
                     .extend_registered_root(

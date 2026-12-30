@@ -2086,3 +2086,96 @@ async fn clock_owned_fetch_with_busy_permit(peer_busy: bool) {
     }
     drop(peer_permit);
 }
+
+/// A clock-owned fetch refused because another store owns a shared block leaves
+/// its root due at once: the blocker's release may already have woken it.
+#[nuclei::test(start_paused = true)]
+async fn a_clock_owned_fetch_deferred_for_storage_returns_contended() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let (root_cid, root_data, child_cid, child_data) = single_child_dag();
+    blockstore.put(&root_cid, &root_data).await.unwrap();
+    let transport = TestTransport::new(
+        blockstore.clone(),
+        RapidHashMap::from_iter([(child_cid, child_data)]),
+    );
+    let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
+    transport.set_early_deferred_completion(completion.clone());
+    let (event_tx, mut event_rx) = mpsc::channel(1);
+    let peer = PeerId::new("remote-peer".to_string());
+    let manager = crate::sync::manager::SyncManager::new(
+        Arc::clone(&blockstore),
+        Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
+        crate::sync::manager::SyncConfig::default(),
+    )
+    .0;
+    assert!(manager.insert_pending_dag_for_test(
+        root_cid,
+        crate::sync::manager::PendingDag {
+            doc_id: "doc".to_string(),
+            collection_id: "collection".to_string(),
+            head_priority: None,
+            creator: "creator".to_string(),
+            omitted_links: false,
+            missing: RapidHashSet::from_iter([child_cid]),
+            source_peer: Some(peer.to_string()),
+            alternate_providers: Vec::new(),
+            is_explicit_replicator: false,
+            explicit_replay_authorization: None,
+            is_recovery_registered: true,
+            inserted_at: web_time::Instant::now(),
+            attempts: 0,
+            fetch_failures: 0,
+            last_fetch_error: None,
+            next_retry_at: Instant::now(),
+            key_arrival_pending: false,
+            dispatches: 1,
+            incomplete_attempts: 0,
+            merge_continuation: false,
+            storage_blocker: None,
+            origin: crate::sync::manager::pending::PendingOrigin::Push,
+            estimates: Default::default(),
+        },
+    ));
+    assert!(manager.try_claim_pending_dag_dispatch(&root_cid, Instant::now()));
+    let context = DagFetchContext::new(
+        "doc".to_string(),
+        "collection".to_string(),
+        "creator".to_string(),
+        peer,
+    )
+    .with_pending_lease(manager.pending_dag_lease(root_cid))
+    .with_block_sync_completions(completion);
+    let diagnostics = diagnostics();
+
+    let (end, sample) = crate::rt::time::timeout(
+        Duration::from_secs(1),
+        poll_fetch_dag(
+            transport.clone(),
+            blockstore,
+            event_tx,
+            root_cid,
+            context.clone(),
+            DagFetchLimiter::new(2),
+            diagnostics.clone(),
+        ),
+    )
+    .await
+    .expect("a contended store must not hold the pending-DAG slot");
+
+    assert_eq!(end, FetchTaskEnd::Contended);
+    assert_eq!(sample, AttemptSample::Skipped);
+    assert_eq!(
+        diagnostics.snapshot().pending_dag_fetch_deferred_contention,
+        1
+    );
+    assert!(event_rx.recv().await.is_none());
+    context.finish_clock_attempt(end, sample);
+    assert!(
+        manager
+            .due_pending_dag_retries(Instant::now())
+            .iter()
+            .any(|(cid, dag)| *cid == root_cid && dag.storage_blocker.is_none()),
+        "the root is due at once when its attempt ends"
+    );
+}

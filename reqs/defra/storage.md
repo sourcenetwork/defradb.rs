@@ -742,7 +742,7 @@ For a pushed head the node has not already merged, a decoded priority of `u64::M
 - **Parents:** ["defra"]
 - **Scenarios:** ["net::parked_dag_wake::documents_sharing_a_block_both_arrive_at_a_replicator_target"]
 
-A replicated document whose blocks another arriving document is storing is retried once that document is stored, and is stored within the retry bound; it is never left parked. One the receiver cannot hold is dropped with a logged reason. `ParkedDagWake.tla` models the parking and the wake.
+A replicated document whose blocks another arriving document is storing is fetched again as soon as that shared block is stored, and not at the next retry; it is stored within the retry bound and is never left parked. One the receiver cannot hold is dropped with a logged reason. `ParkedDagWake.tla` models the parking, the wake, and a push arriving over a parked root.
 
 # `defra.p2p.shutdown_sweeps`: Shutdown stops the P2P sweeps before the store closes
 
