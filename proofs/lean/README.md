@@ -178,6 +178,11 @@ Hybrid pinc identity (`PincHybridIdentity`):
 - `hybrid_node_id_encoding`, `legacy_node_id_encoding`, `missing_hybrid_public_key_is_refused`, `mismatched_hybrid_public_key_is_refused`, `mismatched_legacy_public_key_is_refused`: `[propext]`
 - `mismatch_is_checked_before_length`, `invalid_ed25519_half_is_refused`, `invalid_ml_dsa_65_half_is_refused`, `legacy_origin_without_key_still_verifies`: `[propext, Quot.sound]`
 
+SQL FETCH row bounds (`PgFetchPage`):
+
+- `PgFetchPage.default_one`, `no_rows`: *(no axioms)*
+- `PgFetchPage.length_bound`, `refused`: `[propext]`
+
 Local-link identity (`PincLocalLinkIdentity`): `roundtrip` and
 `accepted_kind_is_the_tag` use `[propext]`; `legacy_length_is_not_a_hybrid_proof`
 uses no axioms.

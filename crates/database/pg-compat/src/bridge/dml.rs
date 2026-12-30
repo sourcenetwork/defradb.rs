@@ -1,6 +1,6 @@
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, OrderByKind,
-    SelectItem, SetExpr, Statement, TableObject, Value,
+    Query, SelectItem, SetExpr, Statement, TableObject, Value,
 };
 
 use crate::error::PgCompatError;
@@ -35,6 +35,8 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         if let Some(plan) = join::describe_query(query)? {
             return Ok(DescribeTarget::Join(plan));
         }
+        fetch_limit(query, true)?;
+        describe_operand_fetch(&query.body, false)?;
     }
     match &statement {
         Statement::Query(_)
@@ -51,10 +53,70 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
     })
 }
 
+/// Check parenthesized bounds in execution order, without binding parameters.
+/// A set arm must itself translate to a SELECT, not a second set operation.
+fn describe_operand_fetch(mut body: &SetExpr, in_set: bool) -> crate::Result<()> {
+    while let SetExpr::Query(inner) = body {
+        fetch_limit(inner, true)?;
+        body = &inner.body;
+    }
+    if let SetExpr::SetOperation { left, right, .. } = body {
+        if in_set {
+            return Err(PgCompatError::UnsupportedSetOperand);
+        }
+        describe_operand_fetch(left, true)?;
+        describe_operand_fetch(right, true)?;
+    }
+    Ok(())
+}
+
+/// FETCH limits the final rows. Only an ordinary SELECT can push that
+/// bound into the collection query. Joins validate their own windows.
+fn fetch_limit(query: &Query, shape_only: bool) -> crate::Result<Option<usize>> {
+    let Some(fetch) = &query.fetch else {
+        return Ok(None);
+    };
+    if join::involves_join(&query.body) {
+        return Ok(None);
+    }
+    if !matches!(query.body.as_ref(), SetExpr::Select(select)
+        if select.from.len() == 1 && select.distinct.is_none()
+            && !aggregate::is_aggregate_query(select) && !aggregate::has_group_by(select))
+    {
+        return Err(PgCompatError::UnsupportedSql(
+            "FETCH requires an ordinary SELECT".into(),
+        ));
+    }
+    if query.limit.is_some() {
+        return Err(PgCompatError::UnsupportedSql("LIMIT with FETCH".into()));
+    }
+    if fetch.with_ties {
+        return Err(PgCompatError::UnsupportedSql("FETCH WITH TIES".into()));
+    }
+    if fetch.percent {
+        return Err(PgCompatError::UnsupportedSql("FETCH PERCENT".into()));
+    }
+    match &fetch.quantity {
+        None => Ok(Some(1)),
+        Some(Expr::Value(value))
+            if matches!(value.value, Value::Null)
+                || (shape_only && matches!(value.value, Value::Placeholder(_))) =>
+        {
+            Ok(None)
+        }
+        Some(expr) => super::catalog::bind::window_value(expr)
+            .map(Some)
+            .ok_or_else(|| {
+                PgCompatError::UnsupportedSql(format!("invalid FETCH quantity: {expr}"))
+            }),
+    }
+}
+
 pub(crate) fn translate_query(
     query: &sqlparser::ast::Query,
     field_types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
+    let fetch = fetch_limit(query, false)?;
     let select = match query.body.as_ref() {
         SetExpr::Query(inner) => {
             if join::involves_join(&inner.body) {
@@ -114,9 +176,19 @@ pub(crate) fn translate_query(
 
     let mut args = Vec::new();
 
+    // GraphQL limit zero is unbounded, and cached views ignore docID.
+    // A contradictory filter preserves projection and predicate validation
+    // on both collection and view plans without returning any rows.
+    let empty = "_docID: {_in: []}";
     if let Some(ref selection) = select.selection {
         let filter = translate_where(selection, field_types)?;
-        args.push(format!("filter: {{{}}}", filter));
+        if fetch == Some(0) {
+            args.push(format!("filter: {{_and: [{{{filter}}}, {{{empty}}}]}}"));
+        } else {
+            args.push(format!("filter: {{{filter}}}"));
+        }
+    } else if fetch == Some(0) {
+        args.push(format!("filter: {{{empty}}}"));
     }
 
     if let Some(ref order_by) = query.order_by {
@@ -137,9 +209,14 @@ pub(crate) fn translate_query(
         }
     }
 
-    if let Some(ref limit_expr) = query.limit {
-        let limit = translate_limit_expr(limit_expr)?;
-        args.push(format!("limit: {}", limit));
+    match fetch {
+        Some(0) => {}
+        Some(count) => args.push(format!("limit: {count}")),
+        None => {
+            if let Some(limit) = &query.limit {
+                args.push(format!("limit: {}", translate_limit_expr(limit)?));
+            }
+        }
     }
 
     if let Some(ref offset) = query.offset {
