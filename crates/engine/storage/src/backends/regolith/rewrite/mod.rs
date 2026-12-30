@@ -91,7 +91,7 @@ fn open_with_steps(
         return open_engine(path, engine);
     }
     super::backups::refuse_restoring(&*env, path)?;
-    super::foreign::refuse_badger(path)?;
+    super::foreign::refuse_foreign(path)?;
     let names = Names::new(path)?;
     let mut lock = None;
     if names.leftovers(&*env) {

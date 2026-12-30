@@ -110,6 +110,13 @@ This is an intentional divergence from Go, whose `PrintDump` is served on any no
 
 A purge (`POST /api/v0/purge`, `defradb client purge --force`, `Node::purge_as`) is refused on a node out of development mode; `defra.store_purge.dev_mode` says how, and that the node's own option decides whichever way the purge is asked for. A node in development mode still needs a purge handler (`NodeBuilder::with_purge_handler`) to wipe its store and restart; without one it refuses the purge in either mode, `defra.store_purge.no_handler` says how.
 
+# `defra.node_options.numbered_manifest`: A numbered-manifest data directory is not a new store
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["backends::regolith::foreign::tests::numbered_manifest_directory_is_left_intact", "backends::regolith::foreign::tests::a_lock_or_incomplete_pointer_does_not_identify_a_foreign_store"]
+- **Scope:** "Native test in crates/engine/storage/src/backends/regolith/foreign.rs: Testo cannot place a foreign storage layout beneath an unopened native store."
+
+When `CURRENT` names an existing numbered `MANIFEST-<digits>` file, opening the folder returns `backend error: the data directory '<path>' holds a numbered-manifest store; migrate its data or choose a separate empty directory`. No file is added or changed. A lock file alone does not identify such a store.
 # `defra.node_options.development.lens_path`: Only a development node reads a lens module from a file
 
 - **Parents:** ["defra.node_options.development"]

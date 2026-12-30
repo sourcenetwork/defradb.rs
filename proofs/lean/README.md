@@ -83,6 +83,11 @@ The model proves:
 | `PieceList.chars_utf8Bytes` / `ascii_length_utf8ByteSize` | A name's characters, one number each, are the bytes UTF-8 writes for it and are as many as its byte length, for every ASCII name: the model's texts and counts are Rust's DAG-CBOR texts and counts there, and a name outside ASCII is refused by the model, which states nothing about it beyond that. | `crates/foundation/pieces/src/cutter/spec.rs` |
 | `PieceList.valid_total_ge_length` / `valid_lengths_fit_the_wire` / `valueId_cut_independent` / `cuts_whole` | A valid list holds at least as many bytes as it has pieces, its lengths fit the thirty-two bits they are written in, and the value id is the digest of the whole value however it was cut: pieces of a value always add up to it. | `crates/foundation/pieces/src/value_id.rs`, `crates/foundation/pieces/src/list.rs` |
 
+Numbered manifest detection (`NumberedManifest`): a local numeric pointer and its target must agree before refusing the folder.
+See `crates/engine/storage/src/backends/regolith/foreign.rs`.
+
+- `coherent`, `missing`, `badger`: *(no axioms)*
+
 Local-link identity (`PincLocalLinkIdentity`) proves that valid messages round
 trip with their kind and payload unchanged, the tag determines the accepted
 kind, and a legacy-sized proof cannot be accepted as hybrid. Rust anchors:

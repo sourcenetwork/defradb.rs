@@ -18,9 +18,55 @@ const BADGER_MANIFEST_MAGIC: &[u8; 4] = b"Bdgr";
 /// never names a file so.
 const BADGER_KEY_REGISTRY: &str = "KEYREGISTRY";
 
+/// Check both foreign layouts before the engine can create or stamp files.
+pub(super) fn refuse_foreign(path: &Path) -> Result<()> {
+    refuse_badger(path)?;
+    if numbered_manifest(path)? {
+        return Err(Error::Backend(format!(
+            "the data directory '{}' holds a numbered-manifest store; migrate its data or choose a separate empty directory",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn numbered_manifest(path: &Path) -> Result<bool> {
+    let current = path.join("CURRENT");
+    let file = match std::fs::File::open(&current) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(io(error, &current)),
+    };
+    // Only one local file name is meaningful. Read one byte beyond the
+    // component limit and line ending so a longer pointer cannot match.
+    let mut bytes = Vec::new();
+    file.take(258)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io(error, &current))?;
+    let Ok(line) = std::str::from_utf8(&bytes) else {
+        return Ok(false);
+    };
+    let name = line
+        .strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix('\n'))
+        .unwrap_or(line);
+    let Some(number) = name.strip_prefix("MANIFEST-") else {
+        return Ok(false);
+    };
+    if name.len() > 255 || number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(false);
+    }
+    let manifest = path.join(name);
+    match std::fs::metadata(&manifest) {
+        Ok(info) => Ok(info.is_file()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io(error, &manifest)),
+    }
+}
+
 /// Fails with [`Error::GoBadgerStore`] when `path` holds a Badger datastore.
 /// A missing folder, or one with neither Badger file, passes.
-pub(super) fn refuse_badger(path: &Path) -> Result<()> {
+fn refuse_badger(path: &Path) -> Result<()> {
     if path.join(BADGER_KEY_REGISTRY).is_file() || manifest_is_badger(path)? {
         return Err(Error::GoBadgerStore(path.display().to_string()));
     }
@@ -49,6 +95,66 @@ fn io(error: std::io::Error, file: &Path) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.numbered_manifest")]
+    fn numbered_manifest_directory_is_left_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let files: [(&str, &[u8]); 3] = [
+            ("CURRENT", b"MANIFEST-000001\n"),
+            ("MANIFEST-000001", b"existing store"),
+            ("LOCK", b""),
+        ];
+        for (name, bytes) in files {
+            std::fs::write(path.join(name), bytes).unwrap();
+        }
+        let pool =
+            workers::Pool::start(crate::with_worker_io(workers::Config::unplaced(1))).unwrap();
+        let expected = Error::Backend(format!(
+            "the data directory '{}' holds a numbered-manifest store; migrate its data or choose a separate empty directory",
+            path.display()
+        ));
+        for options in [
+            crate::RegolithStoreOptions::default(),
+            crate::RegolithStoreOptions::default().placed_on(&pool),
+        ] {
+            assert_eq!(
+                crate::RegolithStore::open_with_options(path, options.clone())
+                    .err()
+                    .as_ref(),
+                Some(&expected)
+            );
+            assert_eq!(
+                super::super::RegolithTxn::open_read_only(path, options)
+                    .err()
+                    .as_ref(),
+                Some(&expected)
+            );
+            assert_eq!(std::fs::read_dir(path).unwrap().count(), files.len());
+            for (name, bytes) in files {
+                assert_eq!(std::fs::read(path.join(name)).unwrap(), bytes);
+            }
+        }
+        pool.shutdown_blocking().unwrap();
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.numbered_manifest")]
+    fn a_lock_or_incomplete_pointer_does_not_identify_a_foreign_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        std::fs::write(path.join("LOCK"), []).unwrap();
+        refuse_foreign(path).unwrap();
+        std::fs::write(path.join("MANIFEST-other"), b"unrelated").unwrap();
+        for pointer in ["MANIFEST-000002\n", "MANIFEST-other\n", "MANIFEST-\n"] {
+            std::fs::write(path.join("CURRENT"), pointer).unwrap();
+            refuse_foreign(path).unwrap();
+        }
+        let fresh = path.join("fresh");
+        drop(crate::RegolithStore::open(&fresh).unwrap());
+        drop(crate::RegolithStore::open(&fresh).unwrap());
+    }
 
     /// The header Badger v4 writes at the top of a new `MANIFEST`: its magic
     /// text and format version 8, big-endian.
