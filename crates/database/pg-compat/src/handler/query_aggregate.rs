@@ -21,14 +21,25 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        let mut result_values: Vec<(String, serde_json::Value)> = Vec::new();
+        // A whole-valued float and an integer have the same JSON spelling.
+        // Bind the input once, in the same transaction that evaluates the query.
+        let collection = if aggregates
+            .iter()
+            .any(|a| matches!(a.func, AggFunc::Sum | AggFunc::Min | AggFunc::Max))
+        {
+            let collections = self.session_collections(txn_id, caller)?;
+            Some(Self::require_collection(collections.as_ref(), table_name).await?)
+        } else {
+            None
+        };
+        let mut result_values = Vec::with_capacity(aggregates.len());
 
         for agg in aggregates {
             if agg.distinct && agg.func == AggFunc::Count {
                 let value = self
                     .count_distinct(table_name, agg, filter, txn_id, caller)
                     .await?;
-                result_values.push((agg.alias.clone(), value));
+                result_values.push((agg, value));
                 continue;
             }
 
@@ -69,10 +80,10 @@ impl DefraQueryHandler {
             } else if agg.constant == Some(ConstantArgument::Null) {
                 value = serde_json::Value::Number(0.into());
             }
-            result_values.push((agg.alias.clone(), value));
+            result_values.push((agg, value));
         }
 
-        encode_aggregate_response(&result_values)
+        encode_aggregate_response(&result_values, collection.as_deref())
     }
 
     async fn count_distinct(
@@ -208,41 +219,46 @@ fn agg_func_name(func: &AggFunc) -> &'static str {
     }
 }
 
-fn encode_aggregate_response(values: &[(String, serde_json::Value)]) -> PgWireResult<Response> {
+fn scalar_result_type(
+    agg: &AggregateExpr,
+    collection: Option<&schema::CollectionVersion>,
+    value: &serde_json::Value,
+) -> Type {
+    match agg.func {
+        AggFunc::Count => return Type::INT8,
+        AggFunc::Avg => return Type::FLOAT8,
+        AggFunc::Sum | AggFunc::Min | AggFunc::Max => {}
+    }
+    let input = agg
+        .field
+        .as_deref()
+        .and_then(|name| collection?.field_by_name(name))
+        .map(|field| crate::types::field_kind_to_pg_type(&field.kind));
+    match input {
+        Some(Type::FLOAT4 | Type::FLOAT8) => Type::FLOAT8,
+        // Integer reductions can also return a wide floating-point total.
+        _ if value.is_f64() => Type::FLOAT8,
+        Some(Type::INT8) => Type::INT8,
+        _ if value.is_number() => Type::INT8,
+        _ => Type::TEXT,
+    }
+}
+
+fn encode_aggregate_response(
+    values: &[(&AggregateExpr, serde_json::Value)],
+    collection: Option<&schema::CollectionVersion>,
+) -> PgWireResult<Response> {
     let field_infos: Vec<FieldInfo> = values
         .iter()
-        .map(|(alias, val)| {
-            let pg_type = match val {
-                serde_json::Value::Number(n) if n.is_f64() => Type::FLOAT8,
-                serde_json::Value::Number(_) => Type::INT8,
-                _ => Type::TEXT,
-            };
-            FieldInfo::new(alias.clone(), None, None, pg_type, FieldFormat::Text)
+        .map(|(agg, value)| {
+            let pg_type = scalar_result_type(agg, collection, value);
+            FieldInfo::new(agg.alias.clone(), None, None, pg_type, FieldFormat::Text)
         })
         .collect();
-
     let schema = Arc::new(field_infos);
     let mut encoder = DataRowEncoder::new(schema.clone());
-
-    for (_alias, val) in values {
-        match val {
-            serde_json::Value::Number(n) if n.is_f64() => {
-                encoder.encode_field(&n.as_f64().unwrap_or(0.0))?;
-            }
-            serde_json::Value::Number(n) => {
-                encoder.encode_field(&n.as_i64().unwrap_or(0))?;
-            }
-            serde_json::Value::String(s) => {
-                encoder.encode_field(&s.as_str())?;
-            }
-            serde_json::Value::Null => {
-                encoder.encode_field(&None::<&str>)?;
-            }
-            other => {
-                let s = other.to_string();
-                encoder.encode_field(&s.as_str())?;
-            }
-        }
+    for ((_, value), field) in values.iter().zip(schema.iter()) {
+        crate::encode::encode_value(&mut encoder, Some(value), field.datatype())?;
     }
 
     let row = encoder.take_row();

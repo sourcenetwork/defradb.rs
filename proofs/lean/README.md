@@ -132,6 +132,11 @@ HTTP body deadline (`HttpClient.BodyDeadline`):
 - `HttpClient.BodyDeadline.deadline_wins_over_a_ready_piece`, `never_waits_past_the_deadline`, `no_timeout_before_the_deadline`, `no_limit_no_timeout`: `[propext]`
 - `HttpClient.BodyDeadline.old_reads_after_timeout`, `keep_times_out_twice`, `late_reads_past_the_deadline`, `shipped_times_out_once`: *(no axioms)*
 
+Scalar aggregate types (`PgScalarType`): Whole and fractional results share the declared floating type.
+See `crates/database/pg-compat/src/handler/query_aggregate.rs`.
+
+- `stable`, `count`, `average`: *(no axioms)*
+
 Index union ordering (`OrderedUnion`):
 
 - `noPrefix`, `keepPrefix`: *(no axioms)*
