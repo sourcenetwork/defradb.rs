@@ -48,6 +48,7 @@ The model proves:
 | `lwwState_merge_comm`, `lwwState_merge_assoc`, `lwwState_merge_idem` | LWW is a join over the deterministic priority/value key. | `crates/building-blocks/crdt/src/field/lww.rs` |
 | `word64Add_comm`, `word64Add_assoc` | Int64 counter accumulation is order-independent under wrapping addition. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `word64Add_not_idempotent` | Raw counter merge is not idempotent. Duplicate suppression is not local to `CounterField::merge`. | `crates/building-blocks/crdt/src/field/counter.rs` |
+| `OptionalList.present` / `missing` / `reject` | A present optional list uses the required-list number tokens and errors. An absent list, not a failed conversion, renders as null. | `crates/building-blocks/document/src/encoding.rs` |
 | `appliedSet_merge_*` | The durable merged-CID/applied set is the idempotent layer used for duplicate suppression. | `crates/database/db/src/merge/merge_handler/field_ops.rs` |
 | `composite_merge_*` | Composite local state merges componentwise from the LWW and applied-set components. | `crates/building-blocks/crdt/src/stored.rs` |
 | `CrdtField.swap` / `two_converge` / `three_converge` | Generic reusable core (`DefraConvergence/CrdtField.lean`): for ANY commutative-associative merge, the fold is order-independent (replicas applying the same multiset converge). | — (field-agnostic) |
@@ -196,6 +197,11 @@ Piece list (`PieceList`):
 - `decode_encode`, `spec_survives_decode`, `encode_injective`, `decode_refuses_empty_entry`, `decode_refuses_over_ceiling`, `locate_iff`, `locate_inside`, `region_some_iff`, `region_first_le_last`, `region_inside`, `root_commits`: `[propext, Classical.choice, Quot.sound]`
 - `neg_constant_digest_collides`, `cuts_whole`: `[propext]`
 - `valueId_cut_independent`: *(no axioms)*
+
+Optional float lists (`OptionalList`):
+
+- `present`, `missing`: *(no axioms)*
+- `reject`: `[propext, Quot.sound]`
 
 Retry ladder (`RetrySchedule.Ladder`):
 

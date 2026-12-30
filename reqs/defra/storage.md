@@ -669,6 +669,14 @@ Updating an unrelated field on a document with stored `[DateTime]` and `[DateTim
 
 After building an index from stored `[DateTime!]` values, an element equality lookup matches the exact timestamp, not a neighboring timestamp with a different fraction. A later rebuild preserves the results of that lookup on the live index.
 
+# `defra.document.optional_float_lists`: Optional float lists do not turn invalid numbers into nulls
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["encoding_tests::optional_float_lists_reject_nonfinite_values_like_ordinary_lists", "encoding_tests::optional_float_lists_preserve_null_empty_and_number_tokens"]
+- **Scope:** "document crate tests, not Testo: JSON input cannot express NaN or either infinity, or distinguish an absent Rust list from an absent element"
+
+Rendering a present optional list of Float32 or Float64 values rejects any non-finite element with `NonFiniteFloat`, naming `NaN`, `+Inf` or `-Inf`, just as a required list does. This also holds for a later element and when reading a document as a map. An absent list is `null`, an empty list is `[]`, and genuine null elements stay null. Finite numbers have the same decimal tokens as in a required list.
+
 # `defra.collection.deterministic_id`: Collection IDs are deterministic
 
 - **Parents:** ["defra.collection"]
