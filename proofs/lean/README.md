@@ -46,6 +46,7 @@ The model proves:
 | `NodeSigningChoice.begin_and_execute_agree`, `owner_before_disagreed`, `default_owner_unchanged` | A transaction the node begins and every request the node runs in it, signed or not, agree on its owner: the node's principal, no one on an identity-only node. The old owner (the DID whenever the node had one) disagreed on an identity-only node; a default build owns its transactions as before. | `crates/entry-points/defra-node/src/lib.rs`, `crates/entry-points/defra-node/src/signed_query/mod.rs`, `crates/entry-points/defra-node/src/ops/request.rs` |
 | `RequestDrain.start_keeps_permit`, `finish_keeps_permit`, `dropped_waiter_keeps_permit`, `expired_task_loses_permit`, `task_guard_survives_cancellation`, `caller_guard_is_abandoned`, `begin_open_has_owner`, `abandoned_begin_is_closed` | A running worker keeps its admission, and an edge-admitted commit task owns its guard when the caller stops waiting. | `crates/entry-points/defra-node/src/signed_query/mod.rs`, `crates/entry-points/defra-node/src/transaction.rs` |
 | `lwwState_merge_comm`, `lwwState_merge_assoc`, `lwwState_merge_idem` | LWW is a join over the deterministic priority/value key. | `crates/building-blocks/crdt/src/field/lww.rs` |
+| `ScanWidth.prefix_fits` / `bound_fits` / `exact` / `both` | A full prefix is legal, but either bound needs one more field. | `crates/engine/storage/src/index/range_iterator.rs` |
 | `word64Add_comm`, `word64Add_assoc` | Int64 counter accumulation is order-independent under wrapping addition. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `word64Add_not_idempotent` | Raw counter merge is not idempotent. Duplicate suppression is not local to `CounterField::merge`. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `appliedSet_merge_*` | The durable merged-CID/applied set is the idempotent layer used for duplicate suppression. | `crates/database/db/src/merge/merge_handler/field_ops.rs` |
@@ -118,6 +119,11 @@ View ACP cleanup and action recovery:
 - `ViewActionOutcome.completion_count`: `[propext]`; `completion_status`: `[propext, Quot.sound]`. Recovery reports every completed action.
 - `ViewOutcomeVisibility.eventPresenceImpliesCacheRestored`, `nonlandedDoesNotAnnounce`: `[propext]`; `failedReloadDoesNotAnnounce`: *(no axioms)*. Recovery announces only durable state whose live catalog was restored.
 - `ViewAcpCleanupGeneration.legacy_is_distinct`, `encoded_token_fits`: `[propext, Quot.sound]`; `encoding_is_injective`: `[propext]`; `allocation_order_is_preserved`: *(no axioms)*. Durable cleanup tokens remain distinct from legacy tokens and preserve engine allocation order.
+
+Index scan width (`ScanWidth`):
+
+- `prefix_fits`, `exact`, `both`: *(no axioms)*
+- `bound_fits`: `[propext]`
 
 HTTP client redirects (`HttpClient.Redirect`):
 

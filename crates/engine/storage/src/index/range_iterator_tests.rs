@@ -166,6 +166,66 @@ fn test_range_prefix_scan() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.scan_width")]
+fn scan_bounds_need_a_remaining_index_field() {
+    use Bound::Unbounded;
+    use NormalValue::Int;
+
+    async fn check_ids(scan: Result<RangeIterator>, expected: &[u64]) {
+        let entries = scan.unwrap().collect_all().await.unwrap();
+        let ids = entries.iter().map(|entry| entry.doc_short_id);
+        assert!(ids.eq(expected.iter().copied()));
+    }
+
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let index = SimpleIndex::new(1, test_index_description());
+        let composite = SimpleIndex::new(1, composite_index_description());
+        let age = &[Int(7)];
+        let wide = &[Int(7), Int(0)];
+        for (id, score) in [(1, 0), (2, 1)] {
+            index.save(&mut txn, id, age).await.unwrap();
+            composite
+                .save(&mut txn, id, &[Int(7), Int(score)])
+                .await
+                .unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        let txn = store.new_txn(false).await.unwrap();
+        let range = |prefix, lower, upper| index.scan_range(&txn, prefix, lower, upper, false);
+        for scan in [
+            range(age, Unbounded, Bound::le(Int(0))).await,
+            range(age, Bound::gt(Int(0)), Unbounded).await,
+            range(wide, Unbounded, Unbounded).await,
+            index.scan_prefix(&txn, wide, false).await,
+            index.scan_prefix_validated(&txn, wide).await,
+        ] {
+            assert!(matches!(
+                scan,
+                Err(crate::corekv::Error::IndexScanWidth {
+                    requested: 2,
+                    fields: 1
+                })
+            ));
+        }
+
+        check_ids(index.scan_prefix(&txn, age, false).await, &[1, 2]).await;
+        check_ids(index.scan_prefix_validated(&txn, age).await, &[1, 2]).await;
+        check_ids(range(age, Unbounded, Unbounded).await, &[1, 2]).await;
+        check_ids(
+            composite
+                .scan_range(&txn, age, Unbounded, Bound::le(Int(0)), false)
+                .await,
+            &[1],
+        )
+        .await;
+    })
+    .unwrap()
+}
+
+#[test]
 fn test_range_bounded() {
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();

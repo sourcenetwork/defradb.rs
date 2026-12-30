@@ -155,6 +155,10 @@ pub enum Error {
     #[error("transaction retry attempts exhausted: {0}")]
     TxnRetryExhausted(TransactionConflict),
 
+    /// The scan addresses a field the index does not have (`defra.index.scan_width`).
+    #[error("index scan needs {requested} fields but the index has {fields}")]
+    IndexScanWidth { requested: usize, fields: usize },
+
     /// Unique index constraint violation.
     #[error("can not index a doc's field(s) that violates unique index.")]
     UniqueConstraintViolation,

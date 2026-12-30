@@ -28,6 +28,13 @@ A sizing the store cannot hold is refused before the store opens. It is checked 
 
 Index behaviour beyond what Go's integration suite checks.
 
+# `defra.index.scan_width`: A range needs a field after the equality prefix
+
+- **Parents:** ["defra.index"]
+- **Scenarios:** ["index::range_iterator::tests::scan_bounds_need_a_remaining_index_field"]
+- **Scope:** "Native test in crates/engine/storage/src/index/range_iterator_tests.rs: Testo cannot pass an over-wide equality prefix directly to a storage reader."
+
+An exact prefix can use every field. If either endpoint is bounded, both endpoints refer to one additional field. Before opening an iterator, refuse a scan wider than the index with `index scan needs <requested> fields but the index has <fields>`. A two-field index can bound its second field after an exact first-field match.
 # `defra.index.keyspace_isolation`: Secondary index keyspace isolation
 
 - **Parents:** ["defra.index"]

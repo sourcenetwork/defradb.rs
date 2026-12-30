@@ -47,6 +47,15 @@ pub struct RangeIterator {
     reverse: bool,
 }
 
+fn check_width(fields: usize, prefix: usize, bounded: bool) -> Result<()> {
+    // Both endpoints constrain the same field after the equality prefix.
+    let requested = prefix + usize::from(bounded);
+    if requested > fields {
+        return Err(crate::corekv::Error::IndexScanWidth { requested, fields });
+    }
+    Ok(())
+}
+
 impl RangeIterator {
     /// Create a new range iterator that scans all entries in an index.
     ///
@@ -115,14 +124,14 @@ impl RangeIterator {
         reverse: bool,
         validated: bool,
     ) -> Result<Self> {
+        check_width(desc.fields.len(), prefix_values.len(), false)?;
         // Build key prefix with the exact field values
         let mut key_prefix = IndexDataStoreKey::index_prefix(collection_short_id, desc.id);
         let index_prefix_len = key_prefix.len();
 
         // Encode prefix field values
-        for (i, value) in prefix_values.iter().enumerate() {
-            let descending = desc.fields.get(i).map(|f| f.descending).unwrap_or(false);
-            key_prefix = encode_field_value(key_prefix, value, descending)?;
+        for (value, field) in prefix_values.iter().zip(&desc.fields) {
+            key_prefix = encode_field_value(key_prefix, value, field.descending)?;
         }
 
         let opts = IterOptions::default()
@@ -160,22 +169,18 @@ impl RangeIterator {
         upper: Bound,
         reverse: bool,
     ) -> Result<Self> {
+        let bounded = !matches!(lower, Bound::Unbounded) || !matches!(upper, Bound::Unbounded);
+        check_width(desc.fields.len(), prefix_values.len(), bounded)?;
         // Build base key prefix with collection/index and prefix values
         let mut key_prefix = IndexDataStoreKey::index_prefix(collection_short_id, desc.id);
         let index_prefix_len = key_prefix.len();
 
         // Encode prefix field values
-        for (i, value) in prefix_values.iter().enumerate() {
-            let descending = desc.fields.get(i).map(|f| f.descending).unwrap_or(false);
-            key_prefix = encode_field_value(key_prefix, value, descending)?;
+        for (value, field) in prefix_values.iter().zip(&desc.fields) {
+            key_prefix = encode_field_value(key_prefix, value, field.descending)?;
         }
 
-        let range_field_idx = prefix_values.len();
-        let range_descending = desc
-            .fields
-            .get(range_field_idx)
-            .map(|f| f.descending)
-            .unwrap_or(false);
+        let range_descending = bounded && desc.fields[prefix_values.len()].descending;
 
         // Build encoded bound keys for comparison
         let (lower_bound_key, lower_inclusive) = match &lower {
