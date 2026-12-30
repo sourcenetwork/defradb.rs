@@ -179,6 +179,10 @@ uses no axioms.
 Disconnect isolation (`PincRevocationIsolation`): both `*_stays_barred`
 theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
 
+Storage open errors (`StoreOpenCause`): adding the failed action preserves the device kind and OS code, distinct from a tally mismatch.
+See `crates/engine/storage/src/backends/regolith/mod.rs`.
+
+- `device`, `action`, `mismatch`: *(no axioms)*
 Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
 uses `[propext]`; the other two theorems use no axioms.
 

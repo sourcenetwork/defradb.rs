@@ -55,9 +55,8 @@ impl RegolithTxn {
         if Arc::ptr_eq(&options.files_env(), &regolith::env::std_env()) {
             super::foreign::refuse_badger(path.as_ref())?;
         }
-        let db = regolith::Db::open_read_only(path.as_ref(), options.engine_for_open()).map_err(
-            |error| Error::Backend(format!("failed to open regolith read-only: {error}")),
-        )?;
+        let db = regolith::Db::open_read_only(path.as_ref(), options.engine_for_open())
+            .map_err(|error| super::engine_failure("failed to open regolith read-only", error))?;
         #[cfg(not(target_arch = "wasm32"))]
         super::rewrite::check_read_only(path.as_ref(), &db, &options)?;
         Ok(Self {

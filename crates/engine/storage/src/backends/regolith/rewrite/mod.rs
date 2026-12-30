@@ -156,9 +156,10 @@ fn look(path: &Path, engine: &Options) -> Result<Option<Db>> {
     match Db::open_read_only(path, engine.clone()) {
         Ok(db) => Ok(Some(db)),
         Err(regolith::Error::KeyProviderRequired) => Ok(None),
-        Err(error) => Err(Error::Backend(format!(
-            "failed to open regolith read-only: {error}"
-        ))),
+        Err(error) => Err(super::engine_failure(
+            "failed to open regolith read-only",
+            error,
+        )),
     }
 }
 
@@ -201,9 +202,7 @@ impl Source {
     /// Closes the handle and drops it, so the folder is free to rename.
     fn close(self) -> Result<()> {
         self.db().close().map_err(|error| {
-            Error::Backend(format!(
-                "failed to close the store before its rewrite: {error}"
-            ))
+            super::engine_failure("failed to close the store before its rewrite", error)
         })
     }
 }
@@ -228,11 +227,11 @@ pub(super) fn check_read_only(path: &Path, db: &Db, options: &RegolithStoreOptio
 
 fn open_engine(path: &Path, engine: Options) -> Result<OptimisticTransactionDb> {
     OptimisticTransactionDb::open(path, engine)
-        .map_err(|error| Error::Backend(format!("failed to open regolith: {error}")))
+        .map_err(|error| super::engine_failure("failed to open regolith", error))
 }
 
 fn read(error: regolith::Error) -> Error {
-    Error::Backend(format!("failed to read the store at open: {error}"))
+    super::engine_failure("failed to read the store at open", error)
 }
 
 fn marker_key() -> Vec<u8> {

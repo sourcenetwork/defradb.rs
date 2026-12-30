@@ -72,10 +72,12 @@ impl RegolithStore {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|error| {
-                    Error::Backend(format!(
-                        "failed to create directory '{}': {error}",
-                        parent.display()
-                    ))
+                    Error::Io(
+                        crate::corekv::IoFailure::from(error).with_context(format_args!(
+                            "failed to create directory '{}'",
+                            parent.display()
+                        )),
+                    )
                 })?;
             }
         }
@@ -97,7 +99,7 @@ impl RegolithStore {
         let db = super::rewrite::open(&path, engine, &options)?;
         #[cfg(target_arch = "wasm32")]
         let db = OptimisticTransactionDb::open(&path, engine)
-            .map_err(|error| Error::Backend(format!("failed to open regolith: {error}")))?;
+            .map_err(|error| super::engine_failure("failed to open regolith", error))?;
         let db = db
             .with_isolation(options.isolation)
             .with_policy(Arc::new(super::classifier::DefraKeyClassifier));
