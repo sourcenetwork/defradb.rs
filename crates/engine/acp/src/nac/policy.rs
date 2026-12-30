@@ -360,6 +360,7 @@ const ADDED_SINCE_COLLECTION_RESOURCE: &[NodePermission] = &[
     NodePermission::BackupExport,
     NodePermission::BackupImport,
     NodePermission::BackupStore,
+    NodePermission::ViewList,
 ];
 
 /// [`create_node_policy`] without the node permissions in `dropped`.
@@ -534,6 +535,18 @@ mod tests {
 
         // Owner and admin plus one relation per permission.
         assert_eq!(resource.relations.len(), NodePermission::all().len() + 2);
+    }
+
+    /// The first build with the `collection` resource had 52 node permissions,
+    /// so every one past them is listed as added since. One left out makes a
+    /// node with an older stored policy fail to start.
+    #[test]
+    fn every_later_permission_is_listed_as_added_since() {
+        assert_eq!(
+            NodePermission::all().len() - ADDED_SINCE_COLLECTION_RESOURCE.len(),
+            52,
+            "add a new node permission to ADDED_SINCE_COLLECTION_RESOURCE, last"
+        );
     }
 
     #[test]

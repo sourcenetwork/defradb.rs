@@ -15,7 +15,6 @@ pub mod field {
     pub const SERVING_DEFINITION: &str = "ServingDefinition";
     pub const TRUNCATED: &str = "Truncated";
     pub const SYNC: &str = "Sync";
-    pub const MAINTENANCE_OWED: &str = "MaintenanceOwed";
     pub const SPLIT_GROUPS: &str = "SplitGroups";
     pub const STAGED: &str = "Staged";
 }

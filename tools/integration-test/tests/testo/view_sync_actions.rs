@@ -79,7 +79,6 @@ fn listing_entry() -> Value {
             "ServingDefinition": VIEW_CID,
             "Truncated": false,
             "Sync": {"Eligible": true, "Reason": ""},
-            "MaintenanceOwed": 0,
             "SplitGroups": 0,
             "Staged": 0,
             "Generation": 3,

@@ -38,9 +38,6 @@ pub struct ViewStatus {
     /// Whether the view syncs on this node, and why not.
     #[serde(rename = "Sync")]
     pub sync: SyncStatus,
-    /// Source writes noted for the view and not drained yet.
-    #[serde(rename = "MaintenanceOwed")]
-    pub maintenance_owed: u64,
     /// Output groups of the served generation whose versions compete.
     #[serde(rename = "SplitGroups")]
     pub split_groups: u64,
@@ -53,16 +50,23 @@ impl crate::database::DB {
     /// The view listing as `context` asks for it: every view with an active
     /// version, or only the one named `name`, which fails with
     /// `view '<name>' does not exist` when no view of that name has one.
-    /// Needs `list-view`.
+    /// Needs `list-view`, decided on the listing's own snapshot.
     pub async fn list_views_as(
         &self,
         context: &RequestContext,
         name: Option<&str>,
     ) -> Result<Vec<ViewListing>> {
-        self.check_node_access_as(context, acp::nac::NodePermission::ViewList)
-            .await?;
         let txn = self.new_txn(true).await?;
-        let listed = self.view_listing_in(&txn, name).await;
+        let listed = async {
+            self.check_node_access_in_txn(
+                context,
+                txn.acpstore()?,
+                acp::nac::NodePermission::ViewList,
+            )
+            .await?;
+            self.view_listing_in(&txn, name).await
+        }
+        .await;
         let _ = txn.discard();
         listed
     }
@@ -104,7 +108,6 @@ impl crate::database::DB {
                     serving_definition: serving.map(|serving| serving.version_id.clone()),
                     truncated: record.truncated,
                     sync: SyncStatus::of(refusal.as_ref()),
-                    maintenance_owed: 0,
                     split_groups,
                     staged: staged.len() as u64,
                 },

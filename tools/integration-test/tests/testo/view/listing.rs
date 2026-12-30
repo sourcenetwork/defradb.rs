@@ -92,14 +92,13 @@ fn entry(name: &str, status: Value) -> Value {
     })
 }
 
-/// A built, stored view's `Status` with nothing truncated, owed, split or
+/// A built, stored view's `Status` with nothing truncated, split or
 /// staged.
 fn built(name: &str) -> Value {
     json!({
         "ServingDefinition": reference(&format!("{name}.version")),
         "Truncated": false,
         "Sync": eligible_sync(),
-        "MaintenanceOwed": 0,
         "SplitGroups": 0,
         "Staged": 0,
     })
@@ -179,7 +178,6 @@ fn a_truncated_view_is_truncated_and_does_not_sync_until_a_refresh_completes() {
         "ServingDefinition": reference("UserView.version"),
         "Truncated": true,
         "Sync": ViewSyncRefusal::Truncated.listing_sync("UserView"),
-        "MaintenanceOwed": 0,
         "SplitGroups": 0,
         "Staged": 0,
     });
@@ -210,7 +208,6 @@ fn an_on_demand_view_serves_no_stored_definition_and_does_not_sync() {
         "ServingDefinition": null,
         "Truncated": false,
         "Sync": ViewSyncRefusal::NotMaterialized.listing_sync("UserView"),
-        "MaintenanceOwed": 0,
         "SplitGroups": 0,
         "Staged": 0,
     });

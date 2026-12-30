@@ -132,19 +132,12 @@ fn an_old_policy_is_rewritten_in_place_and_its_grants_survive() {
     .unwrap();
 }
 
-/// The body the build before `backup-export` stored: this build's, with the
-/// `collection` resource, less the permissions added since (`backup-export`,
-/// `backup-import` and `backup-store`). It loads, its grants decide as
-/// before, and the upgrade rewrites it to this build's body.
-#[test]
-#[mantra_macros::req_test("defra.acp.nac_collection_scope.policy_upgrade")]
-fn a_body_from_before_backup_export_loads_and_is_upgraded() {
+/// A body a build stored before the permissions `added`: this build's, with the
+/// `collection` resource, less those. It loads, its grants decide as before,
+/// and the upgrade rewrites it to this build's body.
+fn a_body_without_loads_and_is_upgraded(added: &[NodePermission]) {
     workers::block_on(async {
-        let added = [
-            NodePermission::BackupExport.as_str(),
-            NodePermission::BackupImport.as_str(),
-            NodePermission::BackupStore.as_str(),
-        ];
+        let names: Vec<&str> = added.iter().map(NodePermission::as_str).collect();
         let mut before = create_node_policy();
         for resource in &mut before.resources {
             if resource.name != NODE_RESOURCE_NAME {
@@ -152,11 +145,11 @@ fn a_body_from_before_backup_export_loads_and_is_upgraded() {
             }
             resource
                 .relations
-                .retain(|relation| !added.contains(&relation.name.as_str()));
+                .retain(|relation| !names.contains(&relation.name.as_str()));
             for relation in &mut resource.relations {
                 relation
                     .manages
-                    .retain(|managed| !added.contains(&managed.as_str()));
+                    .retain(|managed| !names.contains(&managed.as_str()));
             }
         }
         assert_ne!(before, create_node_policy());
@@ -190,11 +183,7 @@ fn a_body_from_before_backup_export_loads_and_is_upgraded() {
             .check_permission(&granted, NodePermission::CollectionPatch)
             .await
             .unwrap());
-        for permission in [
-            NodePermission::BackupExport,
-            NodePermission::BackupImport,
-            NodePermission::BackupStore,
-        ] {
+        for &permission in added {
             assert!(
                 nac.check_permission(&owner, permission).await.unwrap(),
                 "the owner holds the new permission {}",
@@ -213,6 +202,23 @@ fn a_body_from_before_backup_export_loads_and_is_upgraded() {
             .unwrap());
     })
     .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.policy_upgrade")]
+fn a_body_from_before_backup_export_loads_and_is_upgraded() {
+    a_body_without_loads_and_is_upgraded(&[
+        NodePermission::BackupExport,
+        NodePermission::BackupImport,
+        NodePermission::BackupStore,
+        NodePermission::ViewList,
+    ]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.policy_upgrade")]
+fn a_body_from_before_list_view_loads_and_is_upgraded() {
+    a_body_without_loads_and_is_upgraded(&[NodePermission::ViewList]);
 }
 
 #[test]
