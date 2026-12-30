@@ -7,7 +7,8 @@ use crate::NormalValue;
 
 // Re-export CBOR encoding functions
 pub use crate::encoding_cbor::{
-    cbor_to_normal_value, lossless_float_json_to_cbor, normal_value_to_cbor, register_json_to_cbor,
+    cbor_to_normal_value, cbor_to_register_value, lossless_float_json_to_cbor,
+    normal_value_to_cbor, register_json_to_cbor,
 };
 
 /// Format a DateTime to RFC3339 matching Go's time.RFC3339Nano behavior.
@@ -226,10 +227,15 @@ pub fn json_to_normal_value_for_array_kind(
     value: &serde_json::Value,
     kind: &schema::ScalarArrayKind,
 ) -> Option<NormalValue> {
+    json_array_items_for_kind(value.as_array()?, kind)
+}
+
+fn json_array_items_for_kind(
+    values: &[serde_json::Value],
+    kind: &schema::ScalarArrayKind,
+) -> Option<NormalValue> {
     use schema::ScalarArrayKind;
     use serde_json::Value as JsonValue;
-
-    let values = value.as_array()?;
 
     match kind {
         ScalarArrayKind::BoolArray => values
@@ -380,17 +386,33 @@ pub fn widen_f32(value: f32) -> f64 {
     value.to_string().parse().unwrap_or(f64::from(value))
 }
 
-/// Narrow the values of a `Float32` field to `f32`, on write and on read.
+/// Project values onto the declared float type, on write and on read.
 ///
 /// A write arrives with `f64` values (`Float64`, `Float64Array`,
 /// `NillableFloat64ElementArray`, or a `JsonArray`), and CBOR decodes every
 /// stored float as `f64`, so a `Float32` field reads back the same way. Narrowing
 /// them makes a write store, and a read document carry, exact `f32` values, and
-/// renders them as `f32`. Other kinds and values pass unchanged.
+/// renders them as `f32`. A nullable integer list decoded from CBOR also
+/// needs the declared float type when passed directly to `Document::set`.
 pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalValue {
     use schema::{FieldKind, ScalarArrayKind, ScalarKind};
     let narrow = |value: f64| value as f32;
     match (kind, value) {
+        (
+            FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array),
+            NormalValue::NillableIntElementArray(items),
+        ) => NormalValue::NillableFloat32ElementArray(
+            items
+                .into_iter()
+                .map(|v| v.map(|n| narrow(n as f64)))
+                .collect(),
+        ),
+        (
+            FieldKind::ScalarArray(ScalarArrayKind::NillableFloat64Array),
+            NormalValue::NillableIntElementArray(items),
+        ) => NormalValue::NillableFloat64ElementArray(
+            items.into_iter().map(|v| v.map(|n| n as f64)).collect(),
+        ),
         (FieldKind::Scalar(scalar), NormalValue::Float64(value))
             if scalar.base_kind() == ScalarKind::NillableFloat32 =>
         {
@@ -415,30 +437,23 @@ pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalVal
         ) => NormalValue::NillableFloat32ElementArray(
             values.into_iter().map(|value| value.map(narrow)).collect(),
         ),
-        (
-            FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array),
-            NormalValue::JsonArray(values),
-        ) => {
-            let floats = values
-                .iter()
-                .map(|value| match value {
-                    serde_json::Value::Null => Some(None),
-                    value => value.as_f64().map(|value| Some(narrow(value))),
-                })
-                .collect::<Option<Vec<_>>>();
-            match floats {
-                Some(floats) if !floats.is_empty() => {
-                    NormalValue::NillableFloat32ElementArray(floats)
-                }
-                _ => NormalValue::JsonArray(values),
-            }
+        // Null-first floats decode as JSON on the next storage read.
+        (FieldKind::ScalarArray(array), NormalValue::JsonArray(values))
+            if !values.is_empty()
+                && matches!(
+                    array,
+                    ScalarArrayKind::NillableFloat32Array | ScalarArrayKind::NillableFloat64Array
+                ) =>
+        {
+            json_array_items_for_kind(&values, array).unwrap_or(NormalValue::JsonArray(values))
         }
         (_, value) => value,
     }
 }
 
 /// Re-type a value read back from document storage against its declared field
-/// kind: [`retype_float32`] for every kind, plus the DateTime arrays.
+/// kind, including integer spellings of nullable float lists in old CBOR
+/// documents, [`retype_float32`] and the DateTime arrays.
 ///
 /// The storage encoder writes times as untagged text, so a `[DateTime]` field's
 /// `TimeArray` or `NillableTimeElementArray` round-trips through storage as

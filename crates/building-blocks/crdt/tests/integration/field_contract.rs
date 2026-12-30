@@ -379,9 +379,7 @@ fn lww_legacy_incumbent_ties_like_its_canonical_state() {
     );
 }
 
-/// A schema-blind fold must not retype a canonical nullable Int array. A
-/// `[null, 1]` state is JSON-shaped to a blind decoder, and re-encoding it
-/// with a float would change the bytes the register decided on.
+/// A schema-blind fold must not change the bytes of a nullable Int array.
 #[test]
 fn lww_fold_preserves_nullable_int_state() {
     let field = field(FieldKind::nillable_int_array(), CType::LwwRegister);
@@ -436,12 +434,12 @@ fn lww_legacy_arrays_remain_readable_when_the_declared_kind_does_not_fit() {
         };
         let lww = crdt(CType::LwwRegister);
         assert!(lww.block_state(&field, 1, &stored.value).is_err());
-        assert_eq!(
-            stored
-                .part()
-                .materialize_for(lww, crdt::stored::PartSchema::Field(&field)),
-            Some(value.clone())
-        );
+        let loaded = stored
+            .part()
+            .materialize_for(lww, crdt::stored::PartSchema::Field(&field))
+            .unwrap();
+        assert_eq!(wire(&loaded), stored.value);
+        assert_eq!(loaded, value);
         let schema = schema::CollectionBuilder::new("Test", "bafytest")
             .field(field)
             .build();
@@ -451,6 +449,62 @@ fn lww_legacy_arrays_remain_readable_when_the_declared_kind_does_not_fit() {
         .materialize(schema, &Crdts::default())
         .unwrap();
         assert_eq!(doc.get("value"), Some(&value));
+        assert_eq!(
+            document::encoding::normal_value_to_json(doc.get("value").unwrap()).unwrap(),
+            items
+        );
+    }
+}
+
+#[test]
+fn untyped_replay_preserves_the_legacy_vote_without_rounding_large_integers() {
+    let lww = crdt(CType::LwwRegister);
+    for (n, expected) in [
+        (1, vec![0x82, 0xf6, 0xf9, 0x3c, 0]),
+        (
+            9_007_199_254_740_993,
+            vec![0x82, 0xf6, 0x1b, 0, 0x20, 0, 0, 0, 0, 0, 1],
+        ),
+    ] {
+        let value = NormalValue::NillableIntElementArray(vec![None, Some(n)]);
+        let state = lww_state(
+            &field(FieldKind::nillable_int_array(), CType::LwwRegister),
+            &value,
+            2,
+        );
+        let untyped = lww.materialize(state.part()).unwrap();
+        let vote = crdt::field::LwwField::stored("value".into(), 2, &untyped).unwrap();
+        assert_eq!(vote.value, expected);
+    }
+}
+
+#[test]
+fn a_legacy_null_leading_integer_list_still_reads_as_declared_floats() {
+    use schema::ScalarArrayKind::{NillableFloat32Array, NillableFloat64Array};
+    let lww = crdt(CType::LwwRegister);
+    for (kind, expected) in [
+        (
+            NillableFloat32Array,
+            NormalValue::NillableFloat32ElementArray(vec![None, Some(3.0)]),
+        ),
+        (
+            NillableFloat64Array,
+            NormalValue::NillableFloat64ElementArray(vec![None, Some(3.0)]),
+        ),
+    ] {
+        let field = field(FieldKind::ScalarArray(kind), CType::LwwRegister);
+        let stored = StoredField {
+            name: field.name.clone(),
+            kind: crdt::stored::ValueKind::Lww,
+            priority: 1,
+            value: vec![0x82, 0xf6, 3],
+        };
+        assert_eq!(
+            stored
+                .part()
+                .materialize_for(lww, crdt::stored::PartSchema::Field(&field)),
+            Some(expected)
+        );
     }
 }
 

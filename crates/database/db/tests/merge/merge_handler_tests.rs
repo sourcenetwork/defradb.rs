@@ -4689,6 +4689,46 @@ fn a_legacy_non_null_int_array_with_a_null_element_still_replays() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.document.nullable_cbor")]
+fn a_whole_cbor_null_first_int_list_keeps_its_local_vote() {
+    let local = &[0x82, 0xf6, 1][..];
+    let incoming = &[0x82, 0xf6, 0xf5][..]; // [null, true] sorts between the two spellings.
+    for sdl in [
+        "type Files { content: [Int!] }",
+        "type Files { content: [Int] }",
+    ] {
+        for register in [None, Some(local)] {
+            merge_legacy_value_at(
+                (sdl, NormalValue::IntArray(vec![0])),
+                LegacySeed::Whole(local, register),
+                1,
+                (1, incoming),
+                Some((
+                    &[0x82, 0xf6, 0xf9, 0x3c, 0],
+                    NormalValue::NillableIntElementArray(vec![None, Some(1)]),
+                )),
+                None,
+            );
+        }
+    }
+    // With part IDs the nullable integer vote really is 82 f6 01, so it loses.
+    merge_legacy_value(
+        (
+            "type Files { content: [Int] }",
+            NormalValue::IntArray(vec![0]),
+        ),
+        local,
+        local,
+        1,
+        incoming,
+        Some((
+            incoming,
+            NormalValue::JsonArray(vec![serde_json::Value::Null, serde_json::json!(true)]),
+        )),
+    );
+}
+
+#[test]
 #[mantra_macros::req_test("defra.events.delivery.merge-once")]
 fn a_losing_branch_journals_only_a_visible_legacy_repair() {
     let array = &[0x82, 1, 2][..];
@@ -4699,8 +4739,7 @@ fn a_losing_branch_journals_only_a_visible_legacy_repair() {
         for (document, journaled) in [(array, true), (blob, false)] {
             merge_legacy_value_at(
                 ("type Files { content: Blob }", NormalValue::Bytes(vec![0])),
-                document,
-                array,
+                LegacySeed::Parts(document, array),
                 3,
                 (2, &[0x41, 9]),
                 Some((blob, NormalValue::Bytes(vec![1, 2]))),
@@ -4720,8 +4759,7 @@ fn merge_legacy_value(
 ) {
     merge_legacy_value_at(
         schema,
-        document_bytes,
-        register_bytes,
+        LegacySeed::Parts(document_bytes, register_bytes),
         priority,
         (priority, incoming),
         expected,
@@ -4729,10 +4767,14 @@ fn merge_legacy_value(
     );
 }
 
+enum LegacySeed<'a> {
+    Parts(&'a [u8], &'a [u8]),
+    Whole(&'a [u8], Option<&'a [u8]>),
+}
+
 fn merge_legacy_value_at(
     schema: (&str, NormalValue),
-    document_bytes: &[u8],
-    register_bytes: &[u8],
+    seed: LegacySeed<'_>,
     priority: u8,
     (incoming_priority, incoming): (u8, &[u8]),
     expected: Option<(&[u8], NormalValue)>,
@@ -4787,7 +4829,7 @@ fn merge_legacy_value_at(
             None,
             false,
         );
-        if matches!(journal, Some((true, _))) {
+        if matches!(journal, Some((true, _))) || matches!(seed, LegacySeed::Whole(..)) {
             // Mark the parent seen through a real merge before installing
             // the legacy state. Only the arriving branch can repair it now.
             let genesis = Block::from_dag_cbor(&created.block).unwrap();
@@ -4808,27 +4850,48 @@ fn merge_legacy_value_at(
         let txn = handler.db().new_txn(false).await.unwrap();
         {
             let datastore = txn.datastore().unwrap();
-            let bytes = datastore.get(&key).await.unwrap().unwrap();
-            let mut stored = crdt::stored::StoredDocument::decode(&bytes).unwrap();
-            let part = stored
-                .fields
-                .values_mut()
-                .find(|field| field.name == "content")
-                .unwrap();
-            part.priority = u64::from(priority);
-            part.value = document_bytes.to_vec();
-            datastore
-                .set(&register.bytes(), register_bytes)
-                .await
-                .unwrap();
-            datastore
-                .set(&register.priority_key().bytes(), &[priority])
-                .await
-                .unwrap();
-            datastore
-                .set(&key, &stored.encode().unwrap())
-                .await
-                .unwrap();
+            let register_bytes = match seed {
+                LegacySeed::Parts(value, held) => {
+                    let bytes = datastore.get(&key).await.unwrap().unwrap();
+                    let mut stored = crdt::stored::StoredDocument::decode(&bytes).unwrap();
+                    let part = stored
+                        .fields
+                        .values_mut()
+                        .find(|field| field.name == "content")
+                        .unwrap();
+                    part.priority = u64::from(priority);
+                    part.value = value.to_vec();
+                    datastore
+                        .set(&key, &stored.encode().unwrap())
+                        .await
+                        .unwrap();
+                    Some(held)
+                }
+                LegacySeed::Whole(value, held) => {
+                    let mut whole = b"\xa1\x67content".to_vec();
+                    whole.extend_from_slice(value);
+                    let doc = Document::from_cbor(&whole, collection.schema_arc()).unwrap();
+                    assert_eq!(
+                        doc.get("content"),
+                        expected.as_ref().map(|(_, value)| value)
+                    );
+                    datastore.set(&key, &whole).await.unwrap();
+                    held
+                }
+            };
+            if let Some(bytes) = register_bytes {
+                datastore.set(&register.bytes(), bytes).await.unwrap();
+                datastore
+                    .set(&register.priority_key().bytes(), &[priority])
+                    .await
+                    .unwrap();
+            } else {
+                datastore.delete(&register.bytes()).await.unwrap();
+                datastore
+                    .delete(&register.priority_key().bytes())
+                    .await
+                    .unwrap();
+            }
         }
         txn.force_commit().await.unwrap();
 
@@ -4839,7 +4902,10 @@ fn merge_legacy_value_at(
                 priority: u64::from(incoming_priority),
                 data: incoming.to_vec(),
             }),
-            created.field_cids,
+            match seed {
+                LegacySeed::Whole(..) => vec![],
+                LegacySeed::Parts(..) => created.field_cids,
+            },
             vec![],
         );
         let field_cid = field.generate_cid().unwrap();
@@ -4904,12 +4970,29 @@ fn merge_legacy_value_at(
         let txn = handler.db().new_txn(true).await.unwrap();
         let datastore = txn.datastore().unwrap();
         let winner = datastore.get(&register.bytes()).await.unwrap().unwrap();
-        assert_eq!(
-            winner.as_ref(),
-            expected,
-            "doc={document_bytes:?} register={register_bytes:?} incoming={incoming:?}"
-        );
+        assert_eq!(winner.as_ref(), expected, "incoming={incoming:?}");
         let bytes = datastore.get(&key).await.unwrap().unwrap();
+        if matches!(seed, LegacySeed::Whole(..)) {
+            let rank = datastore
+                .get(&register.priority_key().bytes())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(rank.as_ref(), &[priority]);
+            let doc = crdt::stored::document_from_storage(
+                &bytes,
+                collection.schema_arc(),
+                collection.crdts(),
+            )
+            .unwrap();
+            // The repaired part can carry the old JSON spelling. Its visible
+            // value must still match the original, exactly decoded document.
+            assert_eq!(
+                document::encoding::normal_value_to_json(doc.get("content").unwrap()).unwrap(),
+                document::encoding::normal_value_to_json(&expected_value).unwrap()
+            );
+            return;
+        }
         let stored = crdt::stored::StoredDocument::decode(&bytes).unwrap();
         let part = stored
             .fields

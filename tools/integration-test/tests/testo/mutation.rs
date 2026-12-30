@@ -17,6 +17,7 @@ mod add {
         mod field_kind_int;
         mod field_kind_json;
         mod field_kind_string;
+        mod nullable_cbor;
         mod typed_nillable_arrays;
         mod one_to_many {
             mod with_alias;

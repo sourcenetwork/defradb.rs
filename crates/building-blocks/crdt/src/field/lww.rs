@@ -1,7 +1,8 @@
 use defra_core::block::CrdtDelta;
 use defra_core::block_delta::LwwDeltaPayload;
 use document::encoding::{
-    cbor_to_normal_value, lossless_float_json_to_cbor, normal_value_to_cbor, register_json_to_cbor,
+    cbor_to_register_value, lossless_float_json_to_cbor, normal_value_to_cbor,
+    register_json_to_cbor,
 };
 use document::{FieldOp, NormalValue};
 use schema::{CType, FieldDescription, FieldKind, ScalarKind};
@@ -225,7 +226,7 @@ impl FieldCrdt for LwwField {
         if !reader.is_empty() {
             return None;
         }
-        cbor_to_normal_value(value).ok()
+        cbor_to_register_value(value).ok()
     }
 
     fn merge(&self, state: &mut StoredField, mut incoming: StoredField) -> Option<MergeResult> {

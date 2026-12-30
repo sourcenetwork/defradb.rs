@@ -350,6 +350,18 @@ fn encode_json(value: &serde_json::Value, numbers: JsonNumbers) -> Result<cibori
     }
 }
 
+/// Decode an untyped LWW value. Older peers interpret a null-first list as
+/// JSON, whose stored number spelling participates in equal-priority ties.
+/// A known field type is projected separately from the original bytes.
+pub fn cbor_to_register_value(value: ciborium::Value) -> Result<NormalValue> {
+    match value {
+        ciborium::Value::Array(items) if matches!(items.first(), Some(ciborium::Value::Null)) => {
+            cbor_array_to_json_array(items.into_iter())
+        }
+        other => cbor_to_normal_value(other),
+    }
+}
+
 /// Convert a ciborium::Value to a NormalValue.
 ///
 /// This is used for decoding CBOR bytes back into document values.
@@ -371,7 +383,10 @@ pub fn cbor_to_normal_value(value: ciborium::Value) -> Result<NormalValue> {
             if arr.is_empty() {
                 return Ok(NormalValue::JsonArray(vec![]));
             }
-            // Try to infer array type from first element
+            // A leading null says nothing about integer width. Keep exact
+            // integers out of the JSON number encoder, but leave other
+            // null-leading arrays on their existing JSON path.
+            let first = arr.iter().find(|v| !matches!(v, ciborium::Value::Null));
             match &arr[0] {
                 ciborium::Value::Bool(_) => {
                     let mut bools = Vec::with_capacity(arr.len());
@@ -403,7 +418,8 @@ pub fn cbor_to_normal_value(value: ciborium::Value) -> Result<NormalValue> {
                         ))
                     }
                 }
-                ciborium::Value::Integer(first) if i64::try_from(i128::from(*first)).is_ok() => {
+                ciborium::Value::Integer(_) | ciborium::Value::Null if matches!(first, Some(ciborium::Value::Integer(i)) if i64::try_from(i128::from(*i)).is_ok()) =>
+                {
                     let mut ints = Vec::with_capacity(arr.len());
                     let mut has_null = false;
                     for v in &arr {
@@ -497,14 +513,7 @@ pub fn cbor_to_normal_value(value: ciborium::Value) -> Result<NormalValue> {
                         ))
                     }
                 }
-                _ => {
-                    // Complex array - convert to JSON array
-                    let mut json_arr = Vec::with_capacity(arr.len());
-                    for v in arr {
-                        json_arr.push(cbor_value_to_json(&v)?);
-                    }
-                    Ok(NormalValue::JsonArray(json_arr))
-                }
+                _ => cbor_array_to_json_array(arr.into_iter()),
             }
         }
         ciborium::Value::Map(map) => {
@@ -529,7 +538,7 @@ fn cbor_array_to_json_array<I>(iter: I) -> Result<NormalValue>
 where
     I: Iterator<Item = ciborium::Value>,
 {
-    let mut json_arr = Vec::new();
+    let mut json_arr = Vec::with_capacity(iter.size_hint().0);
     for v in iter {
         json_arr.push(cbor_value_to_json(&v)?);
     }
