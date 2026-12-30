@@ -585,6 +585,14 @@ A transaction that reads document alice and updates her `age` to 10 commits succ
 
 A transaction runs `update_Snap(input: {status: "claimed"}) { content }` and gets `content: "init"`; another writer sets `content` to `"changed"` and commits first. The transaction still commits, and the document reads `status: "claimed"`, `content: "changed"`. What an update returns is read, not decided on, so it is not validated at commit. Go conflicts here.
 
+# `defra.txn.validated_range_before_seek`: A seek preserves validation of the range already read
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["validated_scans::a_seek_keeps_the_previously_consumed_range_validated"]
+- **Scope:** "Native test in crates/engine/storage/tests/integration/validated_scans.rs: Testo cannot seek a writable validated iterator or inspect the typed storage conflict at commit."
+
+A transaction scans `owners/` with validation, reads `owners/b` first, seeks to `owners/d`, reads it and closes the iterator. If another transaction then inserts `owners/a` and commits first, the scanning transaction's commit returns `Error::TxnConflictDetails` and leaves no `authorized` write. An insert just outside the prefix (`owners.a`) instead lets the decision commit and a fresh transaction reads `authorized` as `effect`. This holds both directly and through the datastore namespace.
+
 # `defra.txn.relation_join_read`: A query's one-to-one join does not fail its transaction's commit
 
 - **Parents:** ["defra.txn"]
