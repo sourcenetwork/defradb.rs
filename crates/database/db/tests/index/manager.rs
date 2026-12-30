@@ -1892,6 +1892,119 @@ mod unique_boundaries {
         .unwrap()
     }
 
+    async fn assert_email_owners(
+        manager: &IndexManager,
+        datastore: &NamespaceView,
+        a_owner: u64,
+        b_owner: Option<u64>,
+    ) {
+        let db::index::manager::IndexType::Unique(index) =
+            manager.get_index("idx_email_unique").unwrap()
+        else {
+            panic!("expected a unique email index");
+        };
+        for (email, expected) in [("a@x", Some(a_owner)), ("b@x", b_owner)] {
+            let owner = index
+                .conflicting_doc_id(datastore, &[NormalValue::String(email.into())])
+                .await
+                .unwrap();
+            assert_eq!(owner, expected, "wrong owner for {email}");
+        }
+    }
+
+    async fn update_to_occupied_email(tombstone_holder: bool) {
+        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let schema = unique_email_schema();
+        let manager =
+            IndexManager::from_collection(COLLECTION_SHORT_ID, &schema, &crdt::Crdts::default())
+                .unwrap();
+
+        let txn = db.new_txn(false).await.unwrap();
+        let mut datastore = txn.datastore().unwrap();
+        let systemstore = txn.systemstore().unwrap();
+        let a = register(&systemstore, "a@x").await;
+        let mut b = register(&systemstore, "b@x").await;
+        let mut third = register(&systemstore, "a@x").await;
+        for entry in [&a, &b] {
+            write_doc_body(&mut datastore, entry).await;
+            manager
+                .on_document_create(&datastore, &entry.doc, entry.short_id, &schema)
+                .await
+                .unwrap();
+        }
+        if tombstone_holder {
+            // Leave the unique entry in place, bypassing on_document_delete.
+            write_tombstone(&mut datastore, &a).await;
+        }
+        drop((systemstore, datastore));
+        txn.commit().await.unwrap();
+
+        let txn = db.new_txn(false).await.unwrap();
+        let mut datastore = txn.datastore().unwrap();
+        assert_email_owners(&manager, &datastore, a.short_id, Some(b.short_id)).await;
+        let old = b.doc.clone();
+        b.doc
+            .set("email", NormalValue::String("a@x".into()))
+            .unwrap();
+        write_doc_body(&mut datastore, &b).await;
+        let result = manager
+            .on_document_update(&datastore, &old, &b.doc, b.short_id, &schema)
+            .await;
+        drop(datastore);
+        if !tombstone_holder {
+            let error = result.expect_err("a live holder must block the update");
+            assert!(error.is_unique_constraint_violation(), "{error}");
+            txn.discard().unwrap();
+
+            let read = db.new_txn(true).await.unwrap();
+            let datastore = read.datastore().unwrap();
+            assert_email_owners(&manager, &datastore, a.short_id, Some(b.short_id)).await;
+            return;
+        }
+        result.expect("an update must reclaim a tombstoned holder's email");
+        txn.commit().await.unwrap();
+
+        let txn = db.new_txn(false).await.unwrap();
+        let mut datastore = txn.datastore().unwrap();
+        assert_email_owners(&manager, &datastore, b.short_id, None).await;
+        write_doc_body(&mut datastore, &third).await;
+        let error = manager
+            .on_document_create(&datastore, &third.doc, third.short_id, &schema)
+            .await
+            .expect_err("the updated document must hold a@x");
+        assert!(error.is_unique_constraint_violation(), "{error}");
+        drop(datastore);
+        txn.discard().unwrap();
+
+        let txn = db.new_txn(false).await.unwrap();
+        let mut datastore = txn.datastore().unwrap();
+        third
+            .doc
+            .set("email", NormalValue::String("b@x".into()))
+            .unwrap();
+        write_doc_body(&mut datastore, &third).await;
+        manager
+            .on_document_create(&datastore, &third.doc, third.short_id, &schema)
+            .await
+            .expect("the update must free b@x");
+        drop(datastore);
+        txn.commit().await.unwrap();
+
+        let read = db.new_txn(true).await.unwrap();
+        let datastore = read.datastore().unwrap();
+        assert_email_owners(&manager, &datastore, b.short_id, Some(third.short_id)).await;
+    }
+
+    #[test]
+    fn update_reclaims_tombstoned_email_and_releases_old_email() {
+        workers::block_on(update_to_occupied_email(true)).unwrap()
+    }
+
+    #[test]
+    fn update_rejects_live_email_and_preserves_both_owners_on_rollback() {
+        workers::block_on(update_to_occupied_email(false)).unwrap()
+    }
+
     /// A stale entry whose holder never existed locally (index written, doc
     /// body missing — the partial-write wound) is equally reclaimable.
     #[test]
