@@ -61,6 +61,73 @@ fn accepted_identical_blind_write_keeps_its_event_callback() {
     .unwrap()
 }
 
+#[cfg(all(not(target_family = "wasm"), panic = "unwind"))]
+#[test]
+#[mantra_macros::req_test("defra.txn.commit_outcome.hook_panic")]
+fn ordered_hook_panics_leave_the_commit_and_later_callbacks_intact() {
+    use telemetry::{storage_event_count, StorageEvent};
+    // The storage event counters belong to the process, not to a store.
+    const CHILD: &str = "DEFRA_TEST_ORDERED_HOOK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","ordered_event_receipt::ordered_hook_panics_leave_the_commit_and_later_callbacks_intact"])
+            .env(CHILD,"1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        for (key, panics) in [(b"factory".as_slice(), 1), (b"poll", 1), (b"normal", 0)] {
+            let before = storage_event_count(StorageEvent::PostCommitHookPanicked);
+            let cancelled = storage_event_count(StorageEvent::PostCommitHookCancelled);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut txn = store.new_txn(false).await.unwrap();
+            txn.set(key, b"durable").await.unwrap();
+            txn.on_commit(OnCommit::OrderedAsync(Box::new(move || {
+                assert_ne!(key, b"factory", "hook factory panic");
+                Box::pin(async move {
+                    assert_ne!(key, b"poll", "hook future panic");
+                    Ok(())
+                })
+            })))
+            .unwrap();
+            let later = calls.clone();
+            txn.on_commit(OnCommit::OrderedAsync(Box::new(move || {
+                Box::pin(async move {
+                    later.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            })))
+            .unwrap();
+            let sync = calls.clone();
+            txn.on_commit(OnCommit::Sync(Box::new(move || {
+                assert_eq!(sync.fetch_add(1, Ordering::SeqCst), 1);
+            })))
+            .unwrap();
+            txn.commit().await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                storage_event_count(StorageEvent::PostCommitHookPanicked),
+                before + panics
+            );
+            assert_eq!(
+                storage_event_count(StorageEvent::PostCommitHookCancelled),
+                cancelled
+            );
+            let reader = store.new_txn(true).await.unwrap();
+            assert_eq!(
+                reader.get(key).await.unwrap().as_deref(),
+                Some(b"durable".as_slice())
+            );
+        }
+    })
+    .unwrap();
+}
 #[test]
 fn failed_ordered_hook_keeps_the_commit_its_events_and_later_commits() {
     workers::block_on(async {

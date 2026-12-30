@@ -61,7 +61,9 @@ impl PostCommit {
         let running = self.binding.and_then(|binding| binding.hand_over(true));
         if let Some(running) = running {
             for hook in self.hooks {
-                run_hook(hook()).await;
+                // Construct the hook future inside the same panic boundary
+                // that protects its polls. The commit is already durable.
+                run_hook(async move { hook().await }).await;
             }
             running.done();
         }

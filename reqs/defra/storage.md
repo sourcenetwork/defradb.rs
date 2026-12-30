@@ -598,6 +598,14 @@ With `Book { name: String publisher: Publisher @primary }` and `Publisher { name
 
 A commit that fails tells its caller which of two things happened: nothing was committed, or the node cannot know whether it was. That is a typed decision made where the storage engine answers, `defra_core::CommitOutcome` (`Committed`, `NotCommitted`, `Indeterminate`), carried through the database, query and registry layers. The query layer converts it once into the wire's `query::txn::WriteOutcome`: `NotCommitted` is `aborted`, `Indeterminate` is `indeterminate`, and a commit that landed carries no outcome because only a failure reports one. The wire that then carries it is [`defra.http.write-outcome`](#defrahttpwrite-outcome-a-refused-write-says-whether-it-ran): `extensions.outcome` on a GraphQL write error, `outcome` on a REST write error body, and `outcome` on a commit failure's body from `POST /api/v0/tx/{id}`. The CLI's exit status and the in-process `commit_outcome()` read the same class. Go has no outcome field, so a Go node is not checked for it. `GET /api/v0/tx/{id}` keeps `unknown` for an ID it will not answer for (a foreign caller, an ID that names nothing, an expired record, an earlier start).
 
+# `defra.txn.commit_outcome.hook_panic`: An ordered hook panic does not undo a commit or skip later callbacks
+
+- **Parents:** ["defra.txn.commit_outcome"]
+- **Scenarios:** ["ordered_event_receipt::ordered_hook_panics_leave_the_commit_and_later_callbacks_intact"]
+- **Scope:** "Native test in crates/engine/storage/tests/integration/ordered_event_receipt.rs: Testo cannot register a panicking hook factory or isolate process-wide storage event counters."
+
+On native builds that unwind, an ordered commit hook that panics while constructing or polling its future reports one hook panic, not a cancellation. The commit still succeeds, the value remains readable and later hooks and ordinary callbacks run once in order.
+
 # `defra.txn.commit_outcome.committed`: An acknowledged commit stays
 
 - **Parents:** ["defra.txn.commit_outcome"]
