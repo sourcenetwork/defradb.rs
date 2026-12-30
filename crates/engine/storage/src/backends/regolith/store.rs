@@ -388,7 +388,10 @@ impl Store for RegolithStore {
         // post-commit work each hold a slot; the last to end opens the latch.
         self.inner
             .slots
-            .quiesce(self.inner.options.close_timeout)
+            .quiesce(
+                self.inner.options.close_timeout,
+                self.inner.db.db().wait_for_snapshots(),
+            )
             .await?;
         // On OPFS the database is resident in linear memory and only `persist`
         // writes it back, so closing without it discards everything since the

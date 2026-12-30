@@ -93,6 +93,11 @@ bounded-gate eviction and explicit reconnect preserve operator revocations,
 including both deny/disconnect orderings. Rust anchors:
 `crates/database/pinc/src/endpoint.rs` `Node::hang_up`, `Node::connection_checked`.
 
+Snapshot drain (`SnapshotDrain`): a released transaction slot does not imply a released iterator pin.
+See `crates/engine/storage/src/backends/regolith/slots.rs`.
+
+- `pinned`, `active`: `[propext]`
+- `clear`: *(no axioms)*
 Explicit admission (`PincExplicitAdmission`) proves that only a supported
 application response confirms remote service; elapsed time and an unsupported
 version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`

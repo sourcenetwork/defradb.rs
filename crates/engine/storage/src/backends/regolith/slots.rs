@@ -71,19 +71,40 @@ impl TxnSlots {
         !self.closing.swap(true, Ordering::SeqCst)
     }
 
-    /// Waits until every slot is given back, or `timeout` passes.
-    pub(super) async fn quiesce(&self, timeout: Duration) -> Result<()> {
-        if self.open.load(Ordering::SeqCst) == 0 {
+    /// Waits within one deadline for transactions and the iterators that
+    /// can keep their snapshots pinned after the last transaction ends.
+    pub(super) async fn quiesce(
+        &self,
+        timeout: Duration,
+        mut readers: regolith::SnapshotWait,
+    ) -> Result<()> {
+        let transactions = self.open.load(Ordering::SeqCst) != 0;
+        if !transactions && readers.is_ready() {
             return Ok(());
         }
-        // The deadline is a timer on the pool's deadline queue: the calling
-        // worker's, or the process's default pool's off the pool.
-        match workers::timeout(timeout, self.idle.wait()).await {
+        let drain = async {
+            if transactions {
+                self.idle.wait().await;
+            }
+            // Check only after the last transaction can no longer create a scan.
+            if !readers.is_ready() {
+                (&mut readers).await;
+            }
+        };
+        match workers::timeout(timeout, drain).await {
             Ok(()) => Ok(()),
-            Err(workers::Error::TimedOut) => Err(Error::Backend(format!(
-                "closed with {} transaction(s) still in flight",
-                self.open.load(Ordering::SeqCst)
-            ))),
+            Err(workers::Error::TimedOut) => {
+                let open = self.open.load(Ordering::SeqCst);
+                if open != 0 {
+                    return Err(Error::Backend(format!(
+                        "closed with {open} transaction(s) still in flight"
+                    )));
+                }
+                Err(Error::Backend(format!(
+                    "closed with {} snapshot pin(s) still in flight",
+                    readers.pinned()
+                )))
+            }
             Err(error) => Err(Error::Backend(format!(
                 "close could not wait for its transactions: {error}"
             ))),
@@ -123,6 +144,8 @@ mod close_tests {
     use super::*;
     use crate::backends::{RegolithStore, RegolithStoreOptions};
     use crate::corekv::Store;
+    #[cfg(not(target_arch = "wasm32"))]
+    use crate::corekv::{IterOptions, Iterator, Txn};
     use std::future::Future;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
@@ -156,6 +179,84 @@ mod close_tests {
             assert_eq!(counter.0.load(Ordering::SeqCst), 1);
             assert!(matches!(close.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
         })
+        .unwrap()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn flushed_scan(
+        path: &std::path::Path,
+        close_timeout: Duration,
+    ) -> (RegolithStore, Box<dyn Txn>, Box<dyn Iterator>) {
+        let mut options = RegolithStoreOptions::new();
+        options.close_timeout = close_timeout;
+        let store = RegolithStore::open_with_options(path, options).unwrap();
+        let mut writer = store.new_txn(false).await.unwrap();
+        writer.set(b"key", b"value").await.unwrap();
+        writer.commit().await.unwrap();
+        store.engine().db().flush().unwrap();
+
+        let reader = store.new_txn(true).await.unwrap();
+        let scan = reader.iterator(IterOptions::new()).await.unwrap();
+        (store, reader, scan)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.snapshot_drain")]
+    fn live_iterator_holds_the_close_open() {
+        workers::block_on_timeout(
+            async {
+                let dir = tempfile::tempdir().unwrap();
+                let (store, reader, mut scan) =
+                    flushed_scan(&dir.path().join("held"), Duration::from_secs(30)).await;
+                reader.discard();
+                assert!(store.int_property("regolith.num-snapshots").unwrap() > 0);
+
+                let mut close = store.close();
+                assert!(futures::poll!(&mut close).is_pending());
+                assert!(matches!(store.new_txn(true).await, Err(Error::DBClosed)));
+                let pair = scan.next().await.unwrap().unwrap();
+                assert_eq!(pair.key_bytes(), b"key");
+                assert_eq!(pair.value_bytes(), b"value");
+                drop(pair);
+                drop(scan);
+                close.await.unwrap();
+                assert_eq!(store.int_property("regolith.num-snapshots"), Some(0));
+
+                let (store, reader, scan) =
+                    flushed_scan(&dir.path().join("released"), Duration::from_millis(20)).await;
+                drop(scan);
+                reader.discard();
+                assert_eq!(store.int_property("regolith.num-snapshots"), Some(0));
+                store.close().await.unwrap();
+            },
+            Duration::from_secs(5),
+        )
+        .unwrap()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.snapshot_drain")]
+    fn iterator_deadline_reports_pinned_readers() {
+        workers::block_on_timeout(
+            async {
+                let dir = tempfile::tempdir().unwrap();
+                let (store, reader, scan) =
+                    flushed_scan(dir.path(), Duration::from_millis(20)).await;
+                reader.discard();
+                assert!(store.int_property("regolith.num-snapshots").unwrap() > 0);
+
+                let mut close = store.close();
+                assert!(futures::poll!(&mut close).is_pending());
+                let error = close.await.unwrap_err();
+                assert!(error.to_string().contains("snapshot"), "{error}");
+                assert!(store.int_property("regolith.num-snapshots").unwrap() > 0);
+                drop(scan);
+                assert_eq!(store.int_property("regolith.num-snapshots"), Some(0));
+            },
+            Duration::from_secs(5),
+        )
         .unwrap()
     }
 

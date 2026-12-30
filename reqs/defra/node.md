@@ -79,6 +79,13 @@ without asking the validator or calling the truncator.
 
 Node options an embedder (`NodeBuilder`), a C caller (`NodeInitOptions`) and `defradb start` set the same way, read by the node itself rather than by one of its surfaces.
 
+# `defra.node_options.snapshot_drain`: Closing a store waits for open snapshot iterators
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["backends::regolith::slots::close_tests::live_iterator_holds_the_close_open", "backends::regolith::slots::close_tests::iterator_deadline_reports_pinned_readers"]
+- **Scope:** "Native test in crates/engine/storage/src/backends/regolith/slots.rs: Testo cannot hold a native snapshot iterator after discarding the parent transaction."
+
+A store waits for its transactions and any remaining snapshot readers within the same close deadline. After transactions end, a missed deadline reports `backend error: closed with <n> snapshot pin(s) still in flight`. A released iterator does not delay shutdown.
 # `defra.node.start.go_datastore`: A Go DefraDB datastore is refused at start with what to do
 
 - **Parents:** ["go.node"]
