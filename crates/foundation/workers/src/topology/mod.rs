@@ -29,7 +29,7 @@ pub enum Source {
     Sysfs,
     /// macOS `sysctl`.
     Sysctl,
-    /// Nothing could be read: one node of `available_parallelism` CPUs.
+    /// No core information: one node of allowed CPUs, or synthetic CPUs if unknown.
     Fallback,
 }
 
@@ -102,7 +102,14 @@ impl Topology {
     /// One node of `cpus` cores with one CPU each, numbered from 0: the
     /// fallback, and a convenient machine for tests.
     pub fn single(cpus: usize) -> Topology {
-        let cores = (0..cpus.max(1))
+        Self::fallback(0..cpus.max(1), None)
+    }
+
+    fn fallback<I>(cpus: I, cpu_quota: Option<usize>) -> Topology
+    where
+        I: Iterator<Item = usize>,
+    {
+        let cores = cpus
             .map(|cpu| Core {
                 package: 0,
                 l3: 0,
@@ -113,7 +120,7 @@ impl Topology {
         Topology {
             nodes: vec![Node { id: 0, cores }],
             source: Source::Fallback,
-            cpu_quota: None,
+            cpu_quota,
             narrowed: false,
         }
     }

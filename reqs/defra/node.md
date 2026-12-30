@@ -117,6 +117,13 @@ A purge (`POST /api/v0/purge`, `defradb client purge --force`, `Node::purge_as`)
 
 A lens (adding a lens, setting a migration, a collection patch's migration) whose module names a file path is read from the node's disk only in development mode. Out of development mode it fails on every client with `file path not allowed: a lens module is read from a file path only in development mode; use inline module bytes instead`, and no lens is added. A module given as inline bytes is taken in either mode.
 
+# `defra.node_options.affinity_fallback`: Linux CPU numbers survive missing topology files
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["topology::linux::tests::missing_sysfs_keeps_the_affinity_cpu_numbers"]
+- **Scope:** "Native worker test in crates/foundation/workers/src/topology/linux.rs: Testo cannot set a synthetic Linux affinity mask and sysfs tree."
+
+With a known, nonempty affinity mask but no sysfs CPU topology, custom and spread placement use the allowed CPU numbers, including sparse ones. CPU quota limits capacity without renumbering CPUs. Without affinity information, the fallback still numbers CPUs from zero.
 # `defra.node_options.development.nac_purge`: Only a development node purges its node access control
 
 - **Parents:** ["defra.node_options.development"]

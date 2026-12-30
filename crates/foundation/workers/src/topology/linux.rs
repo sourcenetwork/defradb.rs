@@ -10,14 +10,28 @@ use super::{Core, CoreKind, CpuSet, Node, Source, Topology};
 
 pub(super) fn detect() -> Option<Topology> {
     let allowed = crate::os::current_affinity()?;
-    let sys = Path::new("/sys");
-    let nodes = read(sys, &allowed)?;
-    Some(Topology {
-        nodes,
-        source: Source::Sysfs,
-        cpu_quota: cgroup_quota(Path::new("/proc/self/cgroup"), Path::new("/sys/fs/cgroup")),
-        narrowed: narrowed(sys, &allowed),
-    })
+    topology(
+        Path::new("/sys"),
+        &allowed,
+        cgroup_quota(Path::new("/proc/self/cgroup"), Path::new("/sys/fs/cgroup")),
+    )
+}
+
+fn topology(sys: &Path, allowed: &CpuSet, cpu_quota: Option<usize>) -> Option<Topology> {
+    if allowed.is_empty() {
+        return None;
+    }
+    match read(sys, allowed) {
+        Some(nodes) => Some(Topology {
+            nodes,
+            source: Source::Sysfs,
+            cpu_quota,
+            narrowed: narrowed(sys, allowed),
+        }),
+        // Without core information, assume one core per allowed CPU. The
+        // quota limits worker count, not which CPU numbers are usable.
+        None => Some(Topology::fallback(allowed.iter(), cpu_quota)),
+    }
 }
 
 /// Whether `allowed` leaves out a CPU that sysfs under `sys` lists online.
@@ -350,6 +364,40 @@ mod tests {
         assert!(!narrowed(&sys.0, &CpuSet::parse("0-3").unwrap()));
     }
 
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.affinity_fallback")]
+    fn missing_sysfs_keeps_the_affinity_cpu_numbers() {
+        use crate::config::{Config, Placement, Workers};
+        use crate::placement::plan;
+        let sys = Scratch::new();
+        for mask in ["8-11", "3,9,67"] {
+            let allowed = CpuSet::parse(mask).unwrap();
+            let machine = topology(&sys.0, &allowed, Some(2)).unwrap();
+            assert_eq!(machine.source, Source::Fallback);
+            assert_eq!(machine.allowed(), allowed);
+            assert_eq!(machine.cpu_quota, Some(2));
+            assert!(!machine.narrowed);
+            let mut config = Config {
+                placement: Placement::Custom(vec![CpuSet::parse("0,9").unwrap()]),
+                ..Config::default()
+            };
+            assert_eq!(
+                plan(&machine, &config).seats[0].cpus,
+                CpuSet::parse("9").unwrap()
+            );
+            config.placement = Placement::Spread;
+            config.workers = Workers::Count(allowed.len());
+            let spread = plan(&machine, &config);
+            let mut placed = CpuSet::new();
+            for seat in spread.seats {
+                assert_eq!(seat.cpus.len(), 1);
+                placed.union_with(&seat.cpus);
+            }
+            assert_eq!(placed, allowed);
+        }
+        assert!(topology(&sys.0, &CpuSet::new(), None).is_none());
+        assert_eq!(Topology::single(3).allowed(), CpuSet::parse("0-2").unwrap());
+    }
     #[test]
     fn no_sysfs_is_no_topology() {
         let sys = Scratch::new();
