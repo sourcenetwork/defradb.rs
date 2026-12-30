@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-009f11aa.js";
+            window.path_to_searchindex_js = "searchindex-eaf19074.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-88eb4745.js"></script>
@@ -3494,8 +3494,9 @@ yields, so blocking or CPU-heavy work still belongs on a worker; database work g
 through the node’s request path (<code>Node::execute_request</code>). Each poll’s hold time is
 recorded in the <code>defradb.pinc.stream.handler.hold</code> histogram.</p>
 <h2 id="peer-identity"><a class="header" href="#peer-identity">Peer identity</a></h2>
-<p>A node has one peer key (Ed25519, from the keyring: name <code>peer-key</code>); its seed is the
-pinc identity, and a peer is addressed as <code>&lt;peer id&gt;@&lt;udp address&gt;</code>. pinc’s handshake
+<p>A node has one peer key in two independent halves, both from the keyring: an Ed25519 key
+(name <code>peer-key</code>) and an ML-DSA-65 seed (name <code>peer-key-ml-dsa</code>). The two are the pinc
+identity: changing either changes the peer id. A peer is addressed as <code>&lt;peer id&gt;@&lt;udp address&gt;</code>. pinc’s handshake
 authenticates the connection; on top of it, an optional Defra identity challenge binds
 the peer’s Defra DID to the connection. An FFI node keeps its peer key in its store, so
 a node reopened on the same store keeps its peer id.</p>
