@@ -66,6 +66,13 @@ Rejections use SQLSTATE `42601` and these messages:
 | Modifier on a projected aggregate or on the left operand, including `DISTINCT`, `ALL`, `FILTER`, `OVER`, null treatment, ordering, or other function clauses | `unsupported SQL: HAVING aggregates do not support function modifiers` |
 | Unsupported argument form, including zero or multiple arguments, named arguments, a literal or expression instead of a column name, or `*` outside `COUNT(*)` | `unsupported SQL: HAVING aggregates require one column argument or COUNT(*)` |
 
+# `defra.pg_compat.terminate`: Terminate ends the connection without a reply
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::terminate::terminate_closes_without_a_client_half_close"]
+
+A frontend `Terminate` ends the connection without a reply. The server does not wait for a client half-close or another message. `Close` for a prepared statement closes only that statement and leaves the connection usable.
+
 # `defra.pg_compat.predicate_depth`: SQL predicates have bounded nesting
 
 - **Parents:** ["defra"]

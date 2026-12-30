@@ -198,6 +198,9 @@ where
                 .flatten()
         };
         let message = match message {
+            // Terminate has no reply. The client can wait for EOF without
+            // sending anything else, even while we are waiting for Sync.
+            Some(Ok(PgWireFrontendMessage::Terminate(_))) => return Ok(()),
             Some(Ok(message)) => message,
             Some(Err(
                 mut error @ (PgWireError::UserError(_) | PgWireError::MessageTooLarge(..)),
