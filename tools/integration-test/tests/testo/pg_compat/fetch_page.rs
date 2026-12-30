@@ -16,13 +16,17 @@ impl Action for Pages {
 
     fn execute(&self, state: &mut State) {
         let edge = edge::testing::edge();
-        state
-            .block_on(edge.spawn(run_session(edge.clone(), *self)))
-            .unwrap();
+        let http = net::http::Client::new(edge.clone());
+        let session = run_session(edge.clone(), PageSession { http });
+        state.block_on(edge.spawn(session)).unwrap();
     }
 }
 
-impl Session for Pages {
+struct PageSession {
+    http: net::http::Client,
+}
+
+impl Session for PageSession {
     type Output = ();
     const SCHEMA: Option<&'static str> =
         Some("type Items { code: String } type Tags { code: String }");
@@ -30,7 +34,7 @@ impl Session for Pages {
     async fn exchange(
         self,
         mut client: TcpStream,
-        _: std::net::SocketAddr,
+        addr: std::net::SocketAddr,
     ) -> Result<(), WireError> {
         sql(
             &mut client,
@@ -52,6 +56,37 @@ impl Session for Pages {
             ("OFFSET 1 ROW FETCH NEXT 0 ROWS ONLY", &[]),
         ] {
             let query = format!("{base} {clause}");
+            let output = sql(&mut client, &query).await?;
+            assert_eq!(output.fields, fields, "{query}");
+            assert_eq!(output.column(), expected, "{query}");
+        }
+        let view = self
+            .http
+            .post(format!("http://{addr}/api/v0/view"))
+            .header("Content-Type", "application/json")
+            .body(r#"{"Query":"Items { code }","SDL":"type ItemsView @materialized(if: true) { code: String }"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert!(view.status().is_success(), "{}", view.text().await.unwrap());
+        let refresh = self
+            .http
+            .post(format!("http://{addr}/api/v0/view/refresh?name=ItemsView"))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            refresh.status().is_success(),
+            "{}",
+            refresh.text().await.unwrap()
+        );
+        for (clause, expected) in [
+            ("ORDER BY code", &["A", "B", "C"][..]),
+            ("ORDER BY code FETCH FIRST ROW ONLY", &["A"]),
+            ("ORDER BY code FETCH FIRST 0 ROWS ONLY", &[]),
+            ("WHERE code = 'A' FETCH FIRST 0 ROWS ONLY", &[]),
+        ] {
+            let query = format!("SELECT code FROM ItemsView {clause}");
             let output = sql(&mut client, &query).await?;
             assert_eq!(output.fields, fields, "{query}");
             assert_eq!(output.column(), expected, "{query}");
@@ -85,6 +120,14 @@ impl Session for Pages {
                 "FETCH requires an ordinary SELECT",
             ),
             (
+                "SELECT code FROM Items GROUP BY code FETCH FIRST ROW ONLY".into(),
+                "FETCH requires an ordinary SELECT",
+            ),
+            (
+                "SELECT 1 FETCH FIRST ROW ONLY".into(),
+                "FETCH requires an ordinary SELECT",
+            ),
+            (
                 format!("{base} FETCH FIRST 1.5 ROWS ONLY"),
                 "invalid FETCH quantity: 1.5",
             ),
@@ -103,13 +146,29 @@ impl Session for Pages {
             send_describe(&mut client, &query).await?;
             assert_error(read_rows(&mut client).await, &query, "42601", &message);
         }
+        let chained = "(SELECT code FROM Items FETCH FIRST 1.5 ROWS ONLY) UNION SELECT code FROM Items UNION SELECT code FROM Items";
+        let message = "set operation requires SELECT";
+        assert_error(sql(&mut client, chained).await, chained, "0A000", message);
+        send_describe(&mut client, chained).await?;
+        assert_error(read_rows(&mut client).await, chained, "0A000", message);
         let prepared = format!("{base} OFFSET 1 ROW FETCH NEXT $1 ROWS ONLY");
         let union = format!("({base} FETCH FIRST 0 ROWS ONLY) UNION ALL ({prepared})");
         for query in [&prepared, &union] {
             send_describe(&mut client, query).await?;
             assert_eq!(read_rows(&mut client).await?.fields, fields, "{query}");
-            for (value, expected) in [(b'1', &["B"][..]), (b'0', &[]), (b'2', &["B", "C"])] {
-                let bind = [0, 0, 0, 0, 0, 1, 0, 0, 0, 1, value, 0, 0];
+            for (value, expected) in [
+                (Some(b'1'), &["B"][..]),
+                (Some(b'0'), &[]),
+                (None, &["B", "C"]),
+                (Some(b'2'), &["B", "C"]),
+            ] {
+                let mut bind = vec![0, 0, 0, 0, 0, 1];
+                if let Some(value) = value {
+                    bind.extend([0, 0, 0, 1, value]);
+                } else {
+                    bind.extend((-1_i32).to_be_bytes());
+                }
+                bind.extend([0, 0]);
                 send_requests(
                     &mut client,
                     &[(b'B', &bind), (b'D', b"P\0"), (b'E', &[0; 5]), (b'S', b"")],
@@ -118,6 +177,20 @@ impl Session for Pages {
                 let output = read_rows(&mut client).await?;
                 assert_eq!(output.fields, fields, "{query}");
                 assert_eq!(output.column(), expected, "{query}");
+            }
+            let fractional = b"\0\0\0\0\0\x01\0\0\0\x031.5\0\0";
+            for (tag, payload) in [(b'D', &b"P\0"[..]), (b'E', &[0; 5])] {
+                send_requests(
+                    &mut client,
+                    &[(b'B', fractional), (tag, payload), (b'S', b"")],
+                )
+                .await?;
+                assert_error(
+                    read_rows(&mut client).await,
+                    query,
+                    "42601",
+                    "unsupported SQL: invalid FETCH quantity: 1.5",
+                );
             }
         }
         Ok(())

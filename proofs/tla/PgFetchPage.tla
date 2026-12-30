@@ -4,7 +4,8 @@
 \* Ask the server for the column description and for the result separately:
 \* neither path may silently accept a request the server cannot honor.
 \* A bad page inside either half of a combined result must also be caught.
-\* Rust: crates/database/pg-compat/src/bridge/dml.rs fetch_limit, describe_target, describe_operand_fetch, translate_query
+\* Rust: crates/database/pg-compat/src/bridge/dml.rs
+\* `fetch_limit`, `describe_target`, `describe_operand_fetch`, `translate_query`
 EXTENDS Naturals, Sequences  \* Count positions and take rows from an ordered list.
 CONSTANT Mode  \* Run the real rules or introduce one specific mistake.
 VARIABLES form, skip, stage, reply  \* The clause, offset, check in progress and its answer.

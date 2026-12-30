@@ -36,7 +36,7 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
             return Ok(DescribeTarget::Join(plan));
         }
         fetch_limit(query, true)?;
-        describe_operand_fetch(&query.body)?;
+        describe_operand_fetch(&query.body, false)?;
     }
     match &statement {
         Statement::Query(_)
@@ -53,27 +53,21 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
     })
 }
 
-/// Execute translates each set arm separately, but Describe otherwise only
-/// looks up the left table. Check every parenthesized query before promising
-/// a header. A parameter need not have a value until Bind.
-fn describe_operand_fetch(mut body: &SetExpr) -> crate::Result<()> {
-    let mut pending = Vec::new();
-    loop {
-        match body {
-            SetExpr::Query(inner) => {
-                fetch_limit(inner, true)?;
-                body = &inner.body;
-            }
-            SetExpr::SetOperation { left, right, .. } => {
-                pending.push(right.as_ref());
-                body = left;
-            }
-            _ => match pending.pop() {
-                Some(next) => body = next,
-                None => return Ok(()),
-            },
-        }
+/// Check parenthesized bounds in execution order, without binding parameters.
+/// A set arm must itself translate to a SELECT, not a second set operation.
+fn describe_operand_fetch(mut body: &SetExpr, in_set: bool) -> crate::Result<()> {
+    while let SetExpr::Query(inner) = body {
+        fetch_limit(inner, true)?;
+        body = &inner.body;
     }
+    if let SetExpr::SetOperation { left, right, .. } = body {
+        if in_set {
+            return Err(PgCompatError::UnsupportedSetOperand);
+        }
+        describe_operand_fetch(left, true)?;
+        describe_operand_fetch(right, true)?;
+    }
+    Ok(())
 }
 
 /// FETCH limits the final rows. Only an ordinary SELECT can push that
@@ -182,9 +176,19 @@ pub(crate) fn translate_query(
 
     let mut args = Vec::new();
 
+    // GraphQL limit zero is unbounded, and cached views ignore docID.
+    // A contradictory filter preserves projection and predicate validation
+    // on both collection and view plans without returning any rows.
+    let empty = "_docID: {_in: []}";
     if let Some(ref selection) = select.selection {
         let filter = translate_where(selection, field_types)?;
-        args.push(format!("filter: {{{}}}", filter));
+        if fetch == Some(0) {
+            args.push(format!("filter: {{_and: [{{{filter}}}, {{{empty}}}]}}"));
+        } else {
+            args.push(format!("filter: {{{filter}}}"));
+        }
+    } else if fetch == Some(0) {
+        args.push(format!("filter: {{{empty}}}"));
     }
 
     if let Some(ref order_by) = query.order_by {
@@ -206,9 +210,7 @@ pub(crate) fn translate_query(
     }
 
     match fetch {
-        // A GraphQL limit of zero is unbounded. An empty ID list preserves
-        // projection validation and metadata without returning any rows.
-        Some(0) => args.push("docID: []".into()),
+        Some(0) => {}
         Some(count) => args.push(format!("limit: {count}")),
         None => {
             if let Some(limit) = &query.limit {

@@ -1,7 +1,11 @@
--- Imagine three ordered rows A, B and C. Skip A and ask for the next row:
--- the answer is B. Ask for zero rows and the answer is an empty page, not
--- B and C. A request we cannot serve must be an error, not an unlimited read.
--- Rust: crates/database/pg-compat/src/bridge/dml.rs fetch_limit, describe_target, describe_operand_fetch, translate_query
+/-!
+A reader orders A, B and C in a collection or a refreshed view. Skipping A
+and fetching one row must give B. A zero count must give no rows, and an
+unsupported request must fail rather than returning an unlimited result.
+
+Rust: crates/database/pg-compat/src/bridge/dml.rs
+`fetch_limit`, `describe_target`, `describe_operand_fetch`, `translate_query`
+-/
 namespace PgFetchPage -- Describe the row bound independently of the values in the table.
 
 inductive Bound where -- How much of the ordered result did the reader ask for?
