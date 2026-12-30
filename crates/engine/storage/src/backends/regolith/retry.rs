@@ -260,11 +260,20 @@ impl RetryTxn for RegolithRetryTxn<'_> {
         io: Box<dyn RetryAttemptIO>,
         callbacks: TxnCallbacks,
     ) -> Result<()> {
-        let io = io
+        let returned = io
             .into_any()
             .downcast::<RegolithTxn>()
-            .map_err(|_| Error::Other("retry IO belongs to a different backend".into()))?;
-        let actual = io.into_scoped_engine_txn()?;
+            .map_err(|_| Error::Other("retry IO belongs to a different backend".into()))
+            .and_then(RegolithTxn::into_scoped_engine_txn);
+        let actual = match returned {
+            Ok(actual) => actual,
+            Err(error) => {
+                // The attempt never takes ownership of this callback bundle.
+                let (_, aborted) = callbacks.into_ends();
+                aborted.run_now();
+                return Err(error);
+            }
+        };
         *self.txn = *actual;
         self.callbacks = callbacks;
         self.attempt_io_active = false;
@@ -504,6 +513,86 @@ mod retry_read_tests {
         Box::new(move || {
             count.fetch_add(1, Ordering::SeqCst);
         })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.rejected_attempt")]
+    fn scoped_io_return_aborts_with_a_retained_iterator_and_commits_after_drop() {
+        struct ScopedReturn {
+            retain_iterator: bool,
+            callbacks: TxnCallbacks,
+        }
+
+        impl crate::corekv::RetryAttemptFn for ScopedReturn {
+            fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+                Box::pin(async move {
+                    let mut io = retry.begin_attempt_io()?;
+                    io.set(b"scoped", b"value").await?;
+                    let iter = io.iterator(crate::corekv::IterOptions::default()).await?;
+                    let _retained = self.retain_iterator.then_some(iter);
+                    retry.finish_attempt_io(io, std::mem::take(&mut self.callbacks))?;
+                    Ok(Box::new(()) as RetryAttemptValue)
+                })
+            }
+        }
+
+        crate::backends::test_suite::on_workers(|| async {
+            for retain_iterator in [true, false] {
+                let store = RegolithStore::in_memory().unwrap();
+                let committed = Arc::new(AtomicUsize::new(0));
+                let aborted = Arc::new(AtomicUsize::new(0));
+                let (signal, async_aborts) = regolith::sync::unbounded();
+                let mut callbacks = TxnCallbacks::default();
+                callbacks
+                    .on_commit(OnCommit::Sync(counting(&committed)))
+                    .unwrap();
+                callbacks.on_abort(OnAbort::Sync(counting(&aborted)));
+                callbacks.on_abort(OnAbort::Async(Box::new(move || {
+                    Box::pin(async move {
+                        let _ = signal.try_send(());
+                    })
+                })));
+                let attempt = ScopedReturn {
+                    retain_iterator,
+                    callbacks,
+                };
+                let result = store
+                    .transact_retry(RetryOptions::new(1), Box::new(attempt))
+                    .await;
+                if retain_iterator {
+                    assert!(matches!(
+                        result,
+                        Err(RetryAttemptError::Storage(Error::Other(message)))
+                            if message == "retry transaction still has retained views or iterators"
+                    ));
+                } else {
+                    result.unwrap();
+                }
+
+                // The async callback owns the only sender. Closure distinguishes a
+                // discarded callback from one still waiting to run on a worker.
+                workers::timeout(std::time::Duration::from_secs(5), async {
+                    if retain_iterator {
+                        assert_eq!(async_aborts.recv_async().await, Some(()));
+                    }
+                    assert_eq!(async_aborts.recv_async().await, None);
+                })
+                .await
+                .unwrap();
+                assert_eq!(aborted.load(Ordering::SeqCst), usize::from(retain_iterator));
+                assert_eq!(
+                    committed.load(Ordering::SeqCst),
+                    usize::from(!retain_iterator)
+                );
+                let read = store.new_txn(true).await.unwrap();
+                assert_eq!(
+                    read.get(b"scoped").await.unwrap().as_deref(),
+                    (!retain_iterator).then_some(b"value".as_slice())
+                );
+                read.discard();
+            }
+        });
     }
 
     /// An attempt that writes after a read another writer changes before
