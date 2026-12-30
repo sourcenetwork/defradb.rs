@@ -44,7 +44,10 @@ impl PartialEq for DocID {
 impl Eq for DocID {}
 
 impl Hash for DocID {
-    fn hash<H: Hasher>(&self, state: &mut H) {
+    fn hash<H>(&self, state: &mut H)
+    where
+        H: Hasher,
+    {
         self.key().hash(state);
     }
 }
