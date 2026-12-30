@@ -135,8 +135,30 @@ mod close_tests {
         }
     }
 
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.regolith_close")]
+    fn a_dropped_close_can_be_resumed() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let held = store.new_txn(true).await.unwrap();
+            let mut close = Box::pin(store.close());
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(close.as_mut().poll(&mut cx).is_pending());
+            drop(close);
+            assert!(matches!(store.new_txn(false).await, Err(Error::DBClosed)));
+            drop(held);
+            store.close().await.unwrap();
+            assert!(matches!(
+                store.engine().db().put(b"key", b"late"),
+                Err(regolith::Error::Closed)
+            ));
+        })
+        .unwrap()
+    }
+
     /// The transaction that ends last wakes `close`; nothing polls a clock.
     #[test]
+    #[mantra_macros::req_test("defra.node_options.regolith_close")]
     fn close_is_woken_by_the_last_transaction_that_ends() {
         workers::block_on(async {
             let store = RegolithStore::in_memory().unwrap();
@@ -148,18 +170,31 @@ mod close_tests {
             let mut cx = Context::from_waker(&waker);
             let mut close = Box::pin(store.close());
             assert!(close.as_mut().poll(&mut cx).is_pending());
+            let other = store.clone();
+            let mut second = Box::pin(other.close());
+            assert!(second
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
             assert!(matches!(store.new_txn(false).await, Err(Error::DBClosed)));
 
             drop(reader);
             assert_eq!(counter.0.load(Ordering::SeqCst), 0);
             writer.commit().await.unwrap();
             assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+            second.await.unwrap();
             assert!(matches!(close.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+            store.close().await.unwrap();
+            assert!(matches!(
+                other.engine().db().put(b"key", b"late"),
+                Err(regolith::Error::Closed)
+            ));
         })
         .unwrap()
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.node_options.regolith_close")]
     fn close_reports_a_transaction_still_open_at_its_deadline() {
         workers::block_on(async {
             let mut options = RegolithStoreOptions::memory();
@@ -170,7 +205,18 @@ mod close_tests {
             assert!(error
                 .to_string()
                 .contains("1 transaction(s) still in flight"));
+            let other = store.clone();
+            assert_eq!(
+                other.close().await.unwrap_err().to_string(),
+                error.to_string()
+            );
+            assert!(matches!(store.new_txn(true).await, Err(Error::DBClosed)));
             drop(held);
+            other.close().await.unwrap();
+            assert!(matches!(
+                store.engine().db().put(b"key", b"late"),
+                Err(regolith::Error::Closed)
+            ));
         })
         .unwrap()
     }

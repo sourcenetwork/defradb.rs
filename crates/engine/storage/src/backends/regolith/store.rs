@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use regolith::sync::OnceCell;
 use regolith::OptimisticTransactionDb;
 
 use super::config::RegolithStoreOptions;
@@ -39,6 +40,7 @@ struct StoreInner {
     db: Arc<OptimisticTransactionDb>,
     options: RegolithStoreOptions,
     slots: Arc<TxnSlots>,
+    closed: OnceCell<()>,
     stats: TransactionStatsHandle,
     /// Where calls do their I/O: the calling worker's queue, a borrowed one
     /// off the pool, or blocking without a pool.
@@ -107,6 +109,7 @@ impl RegolithStore {
                 io: super::worker_io::StoreIo::new(options.pool.clone(), stats.clone()),
                 options,
                 slots: TxnSlots::new(),
+                closed: OnceCell::new(),
                 stats,
                 event_order: Arc::default(),
                 path,
@@ -381,25 +384,31 @@ impl Store for RegolithStore {
     }
 
     async fn close(&self) -> Result<()> {
-        if !self.inner.slots.begin_close() {
-            return Ok(());
-        }
+        self.inner.slots.begin_close();
         // A transaction still open, a commit still running and its
         // post-commit work each hold a slot; the last to end opens the latch.
         self.inner
             .slots
             .quiesce(self.inner.options.close_timeout)
             .await?;
-        // On OPFS the database is resident in linear memory and only `persist`
-        // writes it back, so closing without it discards everything since the
-        // last explicit call. A no-op on every other environment.
-        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-        self.persist().await?;
+        // Each caller has its own drain deadline. Only the finalizer is shared:
+        // cancellation or failure before publication leaves it available to retry.
         self.inner
-            .db
-            .db()
-            .close()
-            .map_err(|error| Error::Backend(format!("failed to close regolith: {error}")))
+            .closed
+            .get_or_try_init(async {
+                // On OPFS the database is resident in linear memory and only `persist`
+                // writes it back, so closing without it discards everything since the
+                // last explicit call. A no-op on every other environment.
+                #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                self.persist().await?;
+                self.inner
+                    .db
+                    .db()
+                    .close()
+                    .map_err(|error| Error::Backend(format!("failed to close regolith: {error}")))
+            })
+            .await
+            .copied()
     }
 }
 

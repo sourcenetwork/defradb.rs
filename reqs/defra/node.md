@@ -220,6 +220,13 @@ A C host started with `document_acp_type` `"vera"` decides document ACP on the V
 
 Identities other than the policies' owner act on the node's documents under their own authority: for an identity whose secp256k1, Ed25519 or P-256 key the library holds, the node signs that identity's Vera delegation itself, so it creates documents, reads what its relationships grant, and grants relationships on documents it owns, with no token from the host.
 
+# `defra.node_options.regolith_close`: A store reports success only after closing has finished
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["backends::regolith::slots::close_tests::close_is_woken_by_the_last_transaction_that_ends", "backends::regolith::slots::close_tests::close_reports_a_transaction_still_open_at_its_deadline", "backends::regolith::slots::close_tests::a_dropped_close_can_be_resumed"]
+- **Scope:** "Native test in crates/engine/storage/src/backends/regolith/slots.rs: Testo cannot hold a native transaction while polling close through two store handles."
+
+Closing stops admission immediately. Every caller waits for outstanding transactions and successful finalization. A timeout or dropped wait does not mark the store closed: another call can finish the close. Further closes after success are harmless.
 # `defra.node_options.vera_acp.ffi_refused`: Vera options that cannot work fail the start
 
 - **Parents:** ["defra.node_options.vera_acp"]
