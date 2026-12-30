@@ -438,6 +438,23 @@ fn empty_vectors_are_handled() {
 mod similarity {
     use defra_core::vector::Metric;
 
+    #[test]
+    #[mantra_macros::req_test("defra.query.simple.similarity.undefined_score")]
+    fn undefined_scores_rank_behind_every_finite_score() {
+        for (metric, expected) in [(Metric::NegativeDot, 2.0), (Metric::Euclidean, -1.0)] {
+            let finite = metric.similarity(&[2.0_f64, f64::NAN], &[1.0]);
+            assert_eq!(finite, expected);
+            let undefined = metric.similarity(&[f64::NAN], &[1.0]);
+            assert_eq!(undefined, f64::NEG_INFINITY);
+            assert!(undefined < finite);
+            assert_eq!(
+                metric.similarity(&[1.0_f32], &[f32::NAN]),
+                f64::NEG_INFINITY
+            );
+        }
+        assert_eq!(Metric::Cosine.similarity(&[f64::NAN], &[1.0]), 0.0);
+    }
+
     /// `dot / (|a| |b|)`, deliberately unclamped so an exact match reports the
     /// raw quotient the reference reports.
     #[test]

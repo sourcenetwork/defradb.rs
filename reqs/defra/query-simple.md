@@ -548,6 +548,14 @@ A selection nested inside `_version`'s `links` or `heads` is returned as `_commi
 
 On a field with `@index(vector: {dimensions: 3, hnsw: {metric: COSINE}})`, `User(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with `sim: SIMILARITY(vector: {...})` returns the k nearest documents after skipping m, reading only those through the index (`@explain(type: execute)` shows a positive index-fetch count and k doc fetches; Go reports 1, defradb.rs the index entries the search read, see `defra.explain.execute.vector_index_fetches`). Updated vectors are re-ranked, deleted documents are excluded, and similarity ignores magnitude (`[10,0,0]` and `[1,0,0]` both score 1).
 
+# `defra.query.simple.similarity.undefined_score`: Undefined native vector scores rank last
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["vector_metric::similarity::undefined_scores_rank_behind_every_finite_score"]
+- **Scope:** "Native tests in crates/foundation/defra-core/tests/integration/vector_metric.rs: Testo cannot supply NaN in a JSON vector."
+
+A dot product or negative squared Euclidean similarity that would be NaN returns negative infinity instead, behind every finite score when sorted largest first. Defined scores keep their sign and only the shared prefix contributes. A cosine without a usable direction still scores zero.
+
 # `defra.query.simple.similarity.flat_index_limits`: Flat cosine indexes rank their stored f32 vectors
 
 - **Parents:** ["go.query.simple.similarity"]

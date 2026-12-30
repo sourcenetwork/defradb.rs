@@ -1,4 +1,4 @@
-//! Distance metrics. Everything here returns a distance: smaller is closer.
+//! Vector metrics. Smaller distances and larger similarities are closer.
 //!
 //! That convention is stated because the implementation this was adapted from
 //! mixed the two. It negated the dot product inside the kernel so the raw
@@ -14,8 +14,9 @@
 //!
 //! Nothing here fails, panics, or returns NaN. Vectors of different lengths are
 //! compared over their shared prefix, and an undefined comparison yields the
-//! largest distance the metric can express, so it sorts last instead of
-//! poisoning an ordering. Dimension agreement is enforced once, where documents
+//! largest distance the metric can express. Undefined dot and Euclidean scores
+//! rank last in descending similarity order. A directionless cosine scores zero.
+//! Dimension agreement is enforced once, where documents
 //! enter the index.
 
 use super::kernel::{self, Element};
@@ -24,7 +25,7 @@ use super::kernel::{self, Element};
 ///
 /// One per `schema::DistanceMetric`, which is Go's set: `Cosine`,
 /// `Euclidean`, and `NegativeDot` for Go's `DOT`. The negation is ours; a dot
-/// product is a similarity, and everything here is a distance.
+/// product is a similarity, so its negative is a distance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Metric {
     /// `1 - cos(a, b)`, in `[0, 2]`.
@@ -174,7 +175,7 @@ impl Metric {
     {
         let shared = a.len().min(b.len());
         let (a, b) = (&a[..shared], &b[..shared]);
-        match self {
+        let score = match self {
             // Not `1 - cosine_distance`: that clamps to [-1, 1], and the clamp
             // would report exactly -1 or 1 where the reference reports the raw
             // quotient. A vector with no length has no direction, so its
@@ -191,6 +192,11 @@ impl Metric {
             }
             Metric::Euclidean => -kernel::squared_euclidean(a, b),
             Metric::NegativeDot => kernel::dot(a, b),
+        };
+        if score.is_nan() {
+            f64::NEG_INFINITY
+        } else {
+            score
         }
     }
 }

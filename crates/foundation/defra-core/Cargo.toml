@@ -66,6 +66,7 @@ nuclei = { workspace = true, optional = true }
 nuclei.workspace = true
 
 [dev-dependencies]
+mantra-macros = "0.9"
 futures.workspace = true
 workers = { path = "../../foundation/workers" }
 multihash-codetable.workspace = true

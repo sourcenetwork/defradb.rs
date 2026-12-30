@@ -3218,6 +3218,7 @@ dependencies = [
  "ipld-core",
  "kovan-map",
  "kovan-queue",
+ "mantra-macros",
  "multibase",
  "multihash",
  "multihash-codetable",

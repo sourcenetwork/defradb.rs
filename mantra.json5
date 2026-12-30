@@ -47,6 +47,8 @@
             // install `AccessHooks` such as a write validator or pause
             // a pending stream handler before the builder installs it.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
+            // NaN cannot be sent in a JSON vector through Testo.
+            { path: "crates/foundation/defra-core/tests/integration/", source: "content", pattern: "*/vector_metric.rs" },
             // The node's shutdown closes the event bus an embedder's
             // Node::subscribe holds; no testo client can hold a subscription
             // across Node::shutdown.
