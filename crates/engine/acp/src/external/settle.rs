@@ -785,6 +785,19 @@ impl ExternalDocumentAcp {
                 );
                 return Ok(Registration::Retryable);
             }
+            Err(super::registration::SettleError::Held { error, sendable }) => {
+                tracing::debug!(
+                    target: "acp::audit",
+                    doc_id = %owed.doc_id,
+                    %error,
+                    "Owed ACP registration waits for what its create was admitted on"
+                );
+                return Ok(if sendable {
+                    Registration::Retryable
+                } else {
+                    Registration::Held
+                });
+            }
             Err(super::registration::SettleError::Provider(error)) => {
                 let retryable = super::registration::is_registration_retryable(&owed, &error);
                 tracing::debug!(

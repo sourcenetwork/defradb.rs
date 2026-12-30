@@ -4,7 +4,7 @@ use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
 use schema::{IndexedFieldDescription, VectorIndexDescription};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::time::{Duration, Instant};
 use testo::prelude::*;
 
@@ -41,15 +41,7 @@ impl Op for NewIndex {
 
     fn run(&self, state: &State) -> crate::Result<Value> {
         self.check_arguments()?;
-        let fields = self
-            .index
-            .fields
-            .iter()
-            .map(|field| IndexedFieldDescription {
-                name: field.name.clone(),
-                descending: field.descending,
-            })
-            .collect();
+        let fields = self.indexed_fields();
         let node = state.node_on(self.common.node())?;
         let scope = state.scope_as(self.txn, self.common.identity_seed);
         let vector = self.vector_description()?;
@@ -74,9 +66,28 @@ impl Op for NewIndex {
                 fulltext,
             )),
         };
-        created
-            .map(|_| json!({}))
-            .map_err(|e| Failure::operation(e.to_string()))
+        let created = created.map_err(|e| Failure::operation(e.to_string()))?;
+        let description = defra_http::handlers::index::GoIndexDescription {
+            name: created.name,
+            id: created.id,
+            fields: created
+                .fields
+                .into_iter()
+                .map(
+                    |field| defra_http::handlers::index::GoIndexedFieldDescription {
+                        name: field.name,
+                        descending: field.descending,
+                    },
+                )
+                .collect(),
+            kind: created.kind.unwrap_or(schema::IndexKind::Ordered(
+                schema::OrderedIndexDescription {
+                    unique: created.unique,
+                },
+            )),
+            unique: created.unique,
+        };
+        serde_json::to_value(description).map_err(|error| Failure::operation(error.to_string()))
     }
 }
 
@@ -163,8 +174,33 @@ impl NewIndex {
         Ok(())
     }
 
+    fn indexed_fields(&self) -> Vec<IndexedFieldDescription> {
+        self.index
+            .fields
+            .iter()
+            .map(|field| IndexedFieldDescription {
+                name: field.name.clone(),
+                descending: field.descending,
+            })
+            .collect()
+    }
+
     fn name_of() -> &'static str {
         <Self as Op>::name()
+    }
+
+    fn field_names(&self) -> Vec<String> {
+        self.index
+            .fields
+            .iter()
+            .map(|field| {
+                if field.descending {
+                    format!("{}:DESC", field.name)
+                } else {
+                    field.name.clone()
+                }
+            })
+            .collect()
     }
 }
 
@@ -191,15 +227,7 @@ impl HttpRun for NewIndex {
         crate::scenario::execute_with(self, state, |action, state| {
             action.check_arguments()?;
             let collection = action.collection.clone();
-            let fields = action
-                .index
-                .fields
-                .iter()
-                .map(|field| IndexedFieldDescription {
-                    name: field.name.clone(),
-                    descending: field.descending,
-                })
-                .collect::<Vec<_>>();
+            let fields = action.indexed_fields();
             let name = action.index_name().map(str::to_owned);
             let unique = action.unique();
             let target = collection.clone();
@@ -225,7 +253,7 @@ impl HttpRun for NewIndex {
                     action.common.identity_seed,
                     |client| async move {
                         client
-                            .index_create_vector_with_build_mode(
+                            .index_create_description_with_build_mode(
                                 txn.as_deref(),
                                 &target,
                                 &fields,
@@ -239,12 +267,17 @@ impl HttpRun for NewIndex {
                     },
                 )?
                 .map_err(|e| Failure::operation(e.to_string()))?;
+            let created =
+                serde_json::to_value(created).map_err(|e| Failure::operation(e.to_string()))?;
             // In a transaction the backfill runs once it commits; an async
             // build is left to the scenario's own wait actions.
             if wait_for_build {
-                wait_until_built(state, action, &collection, &created.name)?;
+                let name = created["Name"].as_str().ok_or_else(|| {
+                    Failure::operation("index create response has no Name".into())
+                })?;
+                wait_until_built(state, action, &collection, name)?;
             }
-            Ok(json!({}))
+            Ok(created)
         });
     }
 }
@@ -278,6 +311,8 @@ fn wait_until_built(
                 },
             )?
             .map_err(Failure::operation)?;
+        let indexes =
+            serde_json::to_value(indexes).map_err(|e| Failure::operation(e.to_string()))?;
         let still_building = indexes.as_array().is_some_and(|all| {
             all.iter()
                 .any(|index| index["Description"]["Name"] == name && building(index))
@@ -311,19 +346,7 @@ impl CliRun for NewIndex {
                 ("async", action.r#async),
                 ("index.fulltext", action.index.fulltext.is_some()),
             ])?;
-            let fields = action
-                .index
-                .fields
-                .iter()
-                .map(|field| {
-                    if field.descending {
-                        format!("{}:DESC", field.name)
-                    } else {
-                        field.name.clone()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(",");
+            let fields = action.field_names().join(",");
             // Held here so the borrowed flag below outlives the argument list.
             let as_json = action
                 .index
@@ -356,7 +379,6 @@ impl CliRun for NewIndex {
                     action.common.identity_seed,
                     &args,
                 )
-                .map(|_| json!({}))
                 .map_err(Failure::operation)
         });
     }

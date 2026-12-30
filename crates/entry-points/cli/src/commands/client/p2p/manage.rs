@@ -11,7 +11,9 @@ use defra_p2p_adapter::{
 };
 
 use crate::commands::client::http_client::HttpClient;
-use crate::commands::client::http_client::{mint_manage_token, ManageQueryResultResponse};
+use crate::commands::client::http_client::{
+    client_endpoint, mint_manage_token, ManageQueryResultResponse,
+};
 use crate::commands::client::{
     generate_auth_token_from_key_bytes, validate_identifier, ClientContext,
 };
@@ -86,6 +88,8 @@ impl ManageTarget {
     /// key.
     fn resolve(&self, ctx: &ClientContext) -> Result<ManageAuth> {
         let key_bytes = if let Some(ref identity_hex) = self.identity {
+            // The client checked the endpoint for its own identity options only.
+            client_endpoint(&ctx.url, true)?;
             crate::commands::stored_identity::from_hex(identity_hex)?
         } else if let Some(ref bytes) = ctx.identity_key_bytes {
             bytes.clone()

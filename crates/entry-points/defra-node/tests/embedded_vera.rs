@@ -60,6 +60,15 @@ mod switch_recovery;
 #[path = "embedded_vera/switch_gated.rs"]
 mod switch_gated;
 
+#[path = "embedded_vera/owed_create.rs"]
+mod owed_create;
+
+#[path = "embedded_vera/owed_parent.rs"]
+mod owed_parent;
+
+#[path = "embedded_vera/later_links.rs"]
+mod later_links;
+
 #[path = "embedded_vera/devices.rs"]
 mod devices;
 

@@ -8,6 +8,17 @@
         ],
         annotations: [
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
+            // Only the builder fixtures can hand a write a bad memoized signature,
+            // or a remote signer registered without its public key.
+            { path: "crates/database/db/src/block/builder/", source: "content", pattern: "**/builder/mod.rs" },
+            { path: "crates/database/db/tests/block/", source: "content", pattern: "**/builder_tests.rs" },
+            // The signer key's one spelling: the embedded client builders and their
+            // evidence verifiers, the session's refusal before any wave, and the FFI
+            // registration take a key through one check no testo client reaches
+            // (testo's `signature::client_session::` scenario drives the HTTP session).
+            { path: "crates/database/db/tests/block/", source: "content", pattern: "*/client_create_graph.rs" },
+            { path: "crates/database/db/tests/stream/", source: "content", pattern: "*/signing_session.rs" },
+            { path: "crates/entry-points/ffi/src/remote_signer/", source: "content", pattern: "*/registration_tests.rs" },
             // Testo covers an unrelated update and backfill lookup. The DB
             // fixture compares the live index with a collection rebuild.
             // Mantra matches the whole path, not just the file name.
@@ -19,6 +30,8 @@
             { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
             { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
+            // Testo sees BM25 scores, but not the postings or corpus statistics.
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },
@@ -27,10 +40,12 @@
             // step, the direct mutation API), which only a testo client's
             // GraphQL request reaches end to end.
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
             // The transaction test pins an inactive writer during definition deletion.
             { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
             // Node tests of requirements testo cannot reach: testo cannot
-            // install `AccessHooks` such as a write validator.
+            // install `AccessHooks` such as a write validator or pause
+            // a pending stream handler before the builder installs it.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
             // The node's shutdown closes the event bus an embedder's
             // Node::subscribe holds; no testo client can hold a subscription

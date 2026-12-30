@@ -138,12 +138,11 @@ impl State {
     fn defra_client(&self, url: &str, args: &[&str]) -> Output {
         let binary = crate::rust_binary();
         let rootdir = std::env::temp_dir().join("defra-cli-client-no-config");
-        let address = url.trim_start_matches("http://");
         let (args, _files) = prepare_arguments(args);
         Command::new(&binary)
             .arg("--rootdir")
             .arg(&rootdir)
-            .args(["--url", address, "client"])
+            .args(["--url", url, "client"])
             .args(&args)
             .output()
             .unwrap_or_else(|e| panic!("run {}: {e}", binary.display()))

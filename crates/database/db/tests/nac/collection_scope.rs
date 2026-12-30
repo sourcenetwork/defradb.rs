@@ -1072,6 +1072,12 @@ fn owner_of_dac_policy_collection_does_not_bypass_dac() {
         );
         assert_refused(
             h.registry
+                .all_indexes_in_txn(&acting(BOB), tx.as_str())
+                .await,
+            "list-index",
+        );
+        assert_refused(
+            h.registry
                 .drop_index_in_txn(&acting(BOB), tx.as_str(), "Shared", "idx")
                 .await,
             "delete-index",

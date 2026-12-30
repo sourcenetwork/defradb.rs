@@ -1,4 +1,4 @@
-use super::{client_waves::ClientWaves, compute_document_blocks, DocRef};
+use super::{client_waves::ClientWaves, compute_document_blocks, DocRef, CLIENT_SIGNING};
 use defra_core::block::{Block, Signature};
 use defra_core::cid_encoding::cid_bytes;
 use defra_core::signing::{SigningConfig, SigningKeyType};
@@ -21,6 +21,8 @@ pub struct ClientCreateSignatures {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientCreateError {
+    #[error(transparent)]
+    NoHistory(#[from] schema::SchemaError),
     #[error("client signing requires a new unencrypted document without generated fields")]
     UnsupportedDocument,
     #[error("client signing currently requires a local Ed25519 key")]
@@ -29,6 +31,8 @@ pub enum ClientCreateError {
     Build(String),
     #[error("client create graph contains an invalid signature or block")]
     InvalidGraph,
+    #[error("invalid or unsigned create evidence")]
+    InvalidEvidence,
     #[error("signing wave does not match the client's approved create graph")]
     UnexpectedWave,
 }
@@ -98,6 +102,7 @@ impl ClientCreateSignatures {
         signer: &SigningConfig,
     ) -> Result<Self, ClientCreateError> {
         let schema = doc.collection();
+        schema.require_history(CLIENT_SIGNING)?;
         if doc.id().is_some()
             || doc.head().is_some()
             || doc.is_deleted()
@@ -117,12 +122,12 @@ impl ClientCreateSignatures {
         {
             return Err(ClientCreateError::UnsupportedDocument);
         }
+        let public =
+            crypto::public_key_from_canonical_hex(crypto::KeyType::Ed25519, &signer.public_key_hex)
+                .ok_or(ClientCreateError::InvalidGraph)?;
         let blocks =
             compute_document_blocks(crdts, doc, schema, DocRef::new(0, 0), None, Some(signer))
                 .map_err(|error| ClientCreateError::Build(error.to_string()))?;
-        let public =
-            crypto::public_key_from_string(crypto::KeyType::Ed25519, &signer.public_key_hex)
-                .map_err(|_| ClientCreateError::InvalidGraph)?;
         let extract = |cid: &cid::Cid| -> Result<(Vec<u8>, Vec<u8>), ClientCreateError> {
             let bytes = blocks
                 .blockstore_entries

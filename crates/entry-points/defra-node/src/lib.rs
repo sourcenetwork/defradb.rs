@@ -97,6 +97,8 @@ mod scope;
 mod signed_query;
 mod signer_credential;
 mod start_peer_key;
+#[cfg(feature = "p2p")]
+mod stream_protocols;
 mod transaction;
 #[cfg(feature = "vera")]
 mod vera_config;
@@ -215,6 +217,8 @@ pub use signer_credential::SignerCredential;
 pub use start_peer_key::StartPeerKey;
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage::WipeTarget;
+#[cfg(feature = "p2p")]
+pub use stream_protocols::{MakeHandler, NodeHandle, StreamContext};
 pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
@@ -236,6 +240,10 @@ use network::NodeEdge;
 
 /// An embedded DefraDB node with query execution and event subscription.
 pub struct Node {
+    // Fields drop in declaration order. Refuse new stream requests before
+    // tearing down the executor, network, or the peer that owns the handler.
+    #[cfg(feature = "p2p")]
+    _stream_node_stop: stream_protocols::StopOnDrop,
     database: Arc<db::DB>,
     txn_registry: Arc<db::DbTransactionRegistry>,
     nac_manager: Arc<dyn db::NacManagerApi>,
@@ -292,6 +300,8 @@ pub struct Node {
     prolly_reclaim: Arc<background_tasks::ReclaimLifecycle>,
     #[cfg(feature = "managed-p2p")]
     p2p: Option<Arc<ManagedP2PSystem>>,
+    #[cfg(feature = "p2p")]
+    stream_node: Arc<NodeHandle>,
     /// Application-owned raw topics on the pinc peer.
     #[cfg(feature = "p2p")]
     application_topics: Option<defra_p2p_adapter::ApplicationTopics>,
@@ -302,7 +312,7 @@ pub struct Node {
     #[cfg(not(target_arch = "wasm32"))]
     wipe_target: storage::WipeTarget,
     /// Idempotency guard for [`Node::shutdown`]: set by its first caller.
-    shutdown_started: std::sync::atomic::AtomicBool,
+    shutdown_started: Arc<std::sync::atomic::AtomicBool>,
     /// Set once the teardown has finished.
     shutdown_finished: std::sync::atomic::AtomicBool,
     /// The teardown failure, kept so concurrent and later callers see it.
