@@ -15,7 +15,7 @@ pub(super) struct P2PTasks {
 
 /// Servers and background tasks produced by store/server initialization.
 pub(super) struct ServerSetup {
-    /// Closed last: it stops the worker pool, then closes the store.
+    /// Closed last but for the compiled queries: it stops the worker pool, then closes the store.
     pub database: Arc<db::DB>,
     pub p2p_tasks: Option<P2PTasks>,
     /// Stopped once in-flight requests have drained.

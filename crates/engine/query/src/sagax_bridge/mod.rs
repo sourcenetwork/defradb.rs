@@ -75,6 +75,8 @@ pub struct SagaxConfig {
     pub integrity_key: Option<[u8; 32]>,
     /// Key that encrypts the plan bytes in the on-disk plan cache.
     pub plan_encryption_key: Option<[u8; 32]>,
+    /// How the on-disk plan cache writes its files; `None` uses the operating system's calls.
+    pub file_ops: Option<Arc<dyn sagax::FileOps>>,
 }
 
 impl fmt::Debug for SagaxConfig {
@@ -95,6 +97,7 @@ impl fmt::Debug for SagaxConfig {
                 "plan_encryption_key",
                 &format_args!("{}", key(&self.plan_encryption_key)),
             )
+            .field("file_ops", &self.file_ops.as_ref().map(|_| ".."))
             .finish()
     }
 }
@@ -110,6 +113,7 @@ impl Default for SagaxConfig {
             enable_graphql_cache: true,
             integrity_key: None,
             plan_encryption_key: None,
+            file_ops: None,
         }
     }
 }
@@ -361,7 +365,7 @@ impl SagaxRuntime {
         let notifier = Arc::new(RuntimeNotifier {
             waker: OnceCell::new(),
         });
-        let engine = EngineBuilder::new()
+        let mut engine = EngineBuilder::new()
             .catalog(Arc::new(catalog))
             .dialect(dialect)
             .layouts(Arc::new(layouts))
@@ -370,7 +374,11 @@ impl SagaxRuntime {
             .compile_policy(config.compile_policy)
             .force_jit_multi_filter(config.force_jit_multi_filter)
             .on_plan_event(disseminator.clone())
-            .jobs(notifier.clone())
+            .jobs(notifier.clone());
+        if let Some(file_ops) = &config.file_ops {
+            engine = engine.file_ops(file_ops.clone());
+        }
+        let engine = engine
             .build()
             .map_err(|e| QueryError::execution(format!("compiled queries could not start: {e}")))?;
         let remembered_budget = if config.enable_graphql_cache {
