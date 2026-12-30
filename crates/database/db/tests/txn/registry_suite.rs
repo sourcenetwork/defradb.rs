@@ -4,8 +4,8 @@ use db::database::DB;
 use db::txn::registry::*;
 use document::Document;
 use document::NormalValue;
+use lens::testing::identity_module;
 use lens::LensConfig;
-use lens::LensModule;
 use query::mutator::DocMutator;
 use query::txn::txn_job;
 use query::txn::TransactionHandle;
@@ -76,10 +76,6 @@ async fn get_all(
         Box::pin(async move { ctx.doc_fetcher().get_all(collection).await })
     })
     .await
-}
-
-fn empty_wasm_module() -> LensModule {
-    LensModule::from_bytes(vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
 }
 
 #[test]
@@ -308,7 +304,7 @@ fn test_set_migration_in_txn_is_only_visible_inside_transaction() {
         let registry = DbTransactionRegistry::new(db.clone());
 
         let txn_id = registry.begin(false).await.unwrap();
-        let config = LensConfig::new("users-v1", "users-v2", empty_wasm_module());
+        let config = LensConfig::new("users-v1", "users-v2", identity_module());
 
         let transform_id = registry
             .set_migration_in_txn(&txn_id, config, None)
@@ -345,7 +341,7 @@ fn test_set_migration_in_txn_promotes_transform_on_commit() {
         let registry = DbTransactionRegistry::new(db.clone());
 
         let txn_id = registry.begin(false).await.unwrap();
-        let config = LensConfig::new("users-v1", "users-v2", empty_wasm_module());
+        let config = LensConfig::new("users-v1", "users-v2", identity_module());
 
         let transform_id = registry
             .set_migration_in_txn(&txn_id, config, None)
@@ -387,7 +383,7 @@ fn a_failed_patch_restores_the_transaction_lens_visibility() {
                 &context,
                 handle.as_str(),
                 r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"email","Kind":"String"}}]"#,
-                Some(LensConfig::new("users-v1", "users-v2", empty_wasm_module())),
+                Some(LensConfig::new("users-v1", "users-v2", identity_module())),
             )
             .await;
         armed.store(false, Ordering::SeqCst);

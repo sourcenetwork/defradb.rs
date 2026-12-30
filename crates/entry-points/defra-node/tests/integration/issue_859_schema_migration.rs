@@ -1,10 +1,10 @@
 //! Tests for issue #859: collection patching, schema migration, and
 //! introspection exposed through [`Node`].
 
+#[cfg(feature = "wasmtime-runtime")]
+use defra_node::LensConfig;
 use defra_node::Node;
 use defra_node::Result;
-#[cfg(feature = "wasmtime-runtime")]
-use defra_node::{LensConfig, LensModule};
 use schema::CollectionVersion;
 
 const USER_SDL: &str = r#"
@@ -13,13 +13,6 @@ type User {
     age: Int
 }
 "#;
-
-// Minimal valid WebAssembly module — just the 4-byte `\0asm` magic plus the
-// 4-byte version (`1`). Wasmtime accepts this as an empty module, which is
-// all we need to prove [`Node::set_migration`] wires through to the
-// underlying lens store.
-#[cfg(feature = "wasmtime-runtime")]
-const EMPTY_WASM: &[u8] = &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 
 /// Apply `patch` to `User` through the node and return its active version.
 async fn patch_user(node: &Node, patch: &str) -> Result<CollectionVersion> {
@@ -240,7 +233,7 @@ fn set_migration_registers_lens_between_versions() -> Result<()> {
     ]"#;
         let patched = patch_user(&node, patch).await?;
 
-        let module = LensModule::from_bytes(EMPTY_WASM.to_vec());
+        let module = lens::testing::identity_module();
         let config = LensConfig::new(&original_version, &patched.version_id, module);
 
         let config = serde_json::to_value(config).expect("a lens config serializes");

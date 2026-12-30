@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use document::{Document, NormalValue};
-use lens::{LensConfig, LensModule};
+use lens::{testing::identity_module, LensConfig};
 use query::fetcher::CollectionProvider;
 use query::mutator::DocMutator;
 use schema::CollectionVersion;
@@ -27,10 +27,6 @@ async fn db() -> Arc<DB> {
         .await
         .unwrap();
     db
-}
-
-fn empty_module() -> LensModule {
-    LensModule::from_bytes(vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
 }
 
 async fn create_user(db: &Arc<DB>, txn: &LentTxn, name: &str) {
@@ -91,7 +87,7 @@ fn staging_a_migration_moves_the_stamp_through_its_writes() {
 
         let [serial, generation, writes] = txn.view_stamp().unwrap();
         let stamp = provider.view_stamp();
-        let config = LensConfig::new(&users.version_id, "users-next", empty_module());
+        let config = LensConfig::new(&users.version_id, "users-next", identity_module());
         db.set_migration_in_txn(&txn, config, None).await.unwrap();
 
         let [moved_serial, moved_generation, moved_writes] = txn.view_stamp().unwrap();
@@ -138,7 +134,7 @@ fn keys_outside_the_counted_ones_change_nothing_the_provider_answers() {
         let db = db().await;
         let users = db.query_schema("Users").unwrap();
         let books = db.query_schema("Books").unwrap();
-        let config = LensConfig::new(&users.version_id, "users-next", empty_module());
+        let config = LensConfig::new(&users.version_id, "users-next", identity_module());
         db.set_migration(config, None).await.unwrap();
 
         let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());

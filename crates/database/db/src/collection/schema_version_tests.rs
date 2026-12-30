@@ -17,7 +17,7 @@ use crate::DbCollectionProvider;
 use crate::DbTransactionRegistry;
 use crate::LensedAutoCommitFetcher;
 use defra_core::RequestContext;
-use lens::{LensConfig, LensModule};
+use lens::{testing::identity_module, LensConfig};
 use query::fetcher::CollectionProvider;
 use query::{QueryExecutor, QueryRequest, QueryRunner};
 use schema::{CType, CollectionVersion, FieldDescription, FieldKind, IndexedFieldDescription};
@@ -33,10 +33,6 @@ async fn db() -> Arc<DB> {
         .await
         .unwrap();
     db
-}
-
-fn empty_module() -> LensModule {
-    LensModule::from_bytes(vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
 }
 
 /// The collections a transaction opened now answers, through its own provider.
@@ -165,7 +161,7 @@ fn a_staged_migration_advances_the_committed_version() {
         let source = users(&view(&db).await).version_id.clone();
 
         db.set_migration(
-            LensConfig::new(&source, "members-next", empty_module()),
+            LensConfig::new(&source, "members-next", identity_module()),
             None,
         )
         .await

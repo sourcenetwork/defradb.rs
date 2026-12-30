@@ -11,6 +11,8 @@ mod feed;
 mod history;
 mod pipeline;
 mod store;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(feature = "wasmtime-runtime")]
 mod wasm;
 

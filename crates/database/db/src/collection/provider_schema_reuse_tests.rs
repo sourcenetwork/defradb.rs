@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use lens::{LensConfig, LensModule};
+use lens::{testing::identity_module, LensConfig};
 use query::fetcher::CollectionProvider;
 use schema::{CType, CollectionVersion, FieldDescription, FieldKind};
 use storage::corekv::Key;
@@ -28,10 +28,6 @@ async fn db() -> Arc<DB> {
         .await
         .unwrap();
     db
-}
-
-fn empty_module() -> LensModule {
-    LensModule::from_bytes(vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
 }
 
 #[test]
@@ -120,7 +116,7 @@ fn writable_provider_reflects_uncommitted_ddl_and_migration() {
         let txn: LentTxn = Arc::new(db.new_txn(false).await.unwrap());
         let provider = TxnCollectionProvider::new(db.clone(), &txn);
 
-        let config = LensConfig::new(&committed_users.version_id, "users-next", empty_module());
+        let config = LensConfig::new(&committed_users.version_id, "users-next", identity_module());
         db.set_migration_in_txn(&txn, config, None).await.unwrap();
 
         let migrated = provider

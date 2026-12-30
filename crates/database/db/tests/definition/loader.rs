@@ -5,8 +5,8 @@ use datastore::BasicTxn;
 use db::database::DB;
 use db::definition::loader::load_active_collections;
 use db::txn::DbTxn;
+use lens::testing::identity_module;
 use lens::LensConfig;
-use lens::LensModule;
 use schema::CollectionVersion;
 use schema::ORPHAN_COLLECTION_ID;
 use std::sync::Arc;
@@ -294,11 +294,7 @@ fn test_set_migration_placeholder_persists_short_id_mapping() {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let db = DB::new((*store).clone()).unwrap();
 
-        let config = LensConfig::new(
-            "missing-src",
-            "missing-dst",
-            LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
-        );
+        let config = LensConfig::new("missing-src", "missing-dst", identity_module());
         db.set_migration(config, None).await.unwrap();
 
         let versions = db.get_all_collection_versions().await.unwrap();
@@ -383,11 +379,7 @@ fn linking_a_migration_placeholder_removes_its_old_version_index() {
         let peer = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         peer.add_collection(&context, sdl).await.unwrap();
         peer.set_migration(
-            LensConfig::new(
-                "missing-source",
-                &patched_version,
-                LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
-            ),
+            LensConfig::new("missing-source", &patched_version, identity_module()),
             None,
         )
         .await

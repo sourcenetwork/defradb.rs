@@ -2,16 +2,11 @@ use futures::executor::block_on;
 use serde_json::json;
 
 use super::*;
-use crate::engine::tests::IDENTITY_PASSTHROUGH_WASM;
 use crate::feed::tests::{doc, next_from};
 use crate::LensFeed;
 
 fn identity_config() -> LensConfig {
-    let module = LensModule {
-        module: Some(IDENTITY_PASSTHROUGH_WASM.to_vec()),
-        ..Default::default()
-    };
-    LensConfig::new("v1", "v2", module)
+    LensConfig::new("v1", "v2", crate::testing::identity_module())
 }
 
 #[test]
@@ -65,7 +60,16 @@ fn list_keeps_each_registered_pipeline_in_order() {
     let store = WasmTransformStore::new().unwrap();
     let mut pipeline = identity_config();
     pipeline.lenses[0].arguments = Some(json!({"field": "first"}));
-    let mut next = pipeline.lenses[0].clone();
+    let mut next = LensModule::from_bytes(
+        wat::parse_str(
+            r#"(module
+                (import "lens" "next" (func $next (result i32)))
+                (memory (export "memory") 1)
+                (func (export "alloc") (param i32) (result i32) i32.const 1024)
+                (func (export "inverse") (result i32) call $next))"#,
+        )
+        .unwrap(),
+    );
     next.arguments = Some(json!({"field": "second"}));
     next.inverse = true;
     pipeline.lenses.push(next);
@@ -211,6 +215,94 @@ fn a_feed_pulls_its_source_only_as_the_lens_asks() {
     }
     assert_eq!(rest, (1..5).map(doc).collect::<Vec<_>>());
     assert_eq!(pulls, 6, "five documents and the end");
+}
+
+#[test]
+#[mantra_macros::req_test("defra.lens.forward_exports")]
+fn registration_checks_the_selected_forward_exports() {
+    let store = WasmTransformStore::new().unwrap();
+    let id = TransformId::new("restored");
+    let memory = r#"(memory (export "memory") 1)"#;
+    let normal = r#"(func (export "transform") (result i32) i32.const 0)"#;
+    for (mem, entry, inverted, expected) in [
+        ("", normal, false, "`memory`"),
+        (
+            r#"(global (export "memory") i32 (i32.const 0))"#,
+            normal,
+            false,
+            "`memory`",
+        ),
+        (memory, "", false, "`transform`"),
+        (
+            memory,
+            r#"(global (export "transform") i32 (i32.const 0))"#,
+            false,
+            "`transform`",
+        ),
+        (
+            memory,
+            r#"(func (export "transform") (result i64) i64.const 0)"#,
+            false,
+            "`transform`",
+        ),
+        (
+            memory,
+            r#"(func (export "transform") (param i32) (result i32) local.get 0)"#,
+            false,
+            "`transform`",
+        ),
+        (
+            memory,
+            r#"(func (export "transform") (result i32 i32) i32.const 0 i32.const 0)"#,
+            false,
+            "`transform`",
+        ),
+        (memory, normal, true, "`inverse`"),
+        (memory, r#"(func (export "inverse"))"#, true, "`inverse`"),
+    ] {
+        let bytes = wat::parse_str(format!("(module {mem} {entry})")).unwrap();
+        let mut config = identity_config();
+        let mut second = LensModule::from_bytes(bytes);
+        second.inverse = inverted;
+        config.lenses.push(second);
+        // The memory store derives the same content ID without compiling Wasm.
+        let derived = block_on(crate::MemoryTransformStore::new().add(config.clone())).unwrap();
+        for result in [
+            block_on(store.add(config.clone())).map(|_| ()),
+            block_on(store.add_with_id(id.clone(), config)),
+        ] {
+            assert!(
+                matches!(&result, Err(Error::WasmLoad(reason)) if reason.contains(expected)),
+                "{entry}: {result:?}"
+            );
+        }
+        assert!(!store.has_transform(&id));
+        assert!(!store.has_transform(&derived));
+        assert!(block_on(store.list()).unwrap().is_empty());
+    }
+    // A refused registration did not reserve the supplied name. The forward
+    // identity has no inverse, and this inverted source needs no alloc or transform.
+    block_on(store.add_with_id(id.clone(), identity_config())).unwrap();
+    assert_eq!(
+        block_on(store.transform_doc(&id, doc(3), false)).unwrap(),
+        doc(3)
+    );
+    let bytes = wat::parse_str(
+        r#"(module
+        (memory (export "memory") 1)
+        (data (i32.const 8) "\01\02\00\00\00{}")
+        (global $next (mut i32) (i32.const 8))
+        (func (export "inverse") (result i32)
+            global.get $next i32.const 0 global.set $next))"#,
+    )
+    .unwrap();
+    let mut module = LensModule::from_bytes(bytes);
+    module.inverse = true;
+    let inverted = block_on(store.add(LensConfig::new("v1", "v2", module))).unwrap();
+    assert_eq!(
+        block_on(store.transform_doc(&inverted, doc(3), false)).unwrap(),
+        LensDoc::new()
+    );
 }
 
 #[test]

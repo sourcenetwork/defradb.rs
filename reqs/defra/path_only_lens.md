@@ -13,6 +13,16 @@ those results into integer bits observes a positive quiet NaN with zero payload.
 This does not promise deterministic results for other operations, including
 relaxed SIMD, or canonicalize NaN constants that undergo no arithmetic.
 
+# `defra.lens.forward_exports`: Registration checks the selected forward exports
+
+- **Parents:** ["defra.lens"]
+- **Scenarios:** ["wasm::tests::registration_checks_the_selected_forward_exports"]
+- **Scope:** "The native case in `crates/foundation/lens/src/wasm/tests.rs` exercises both store registration methods and inspects unpublished IDs. Testo cannot register a chosen runtime ID or inspect the native store after a refusal."
+
+Before a generated or explicit ID becomes available, each Wasm module must export `memory` as a non-shared memory and the selected forward function with no arguments and exactly one `i32` result. The function is `transform` normally and `inverse` for an inverted module. A missing or invalid export returns a Wasm load error naming that export. A failure anywhere in the pipeline leaves no new callable ID or listing.
+
+Registration does not run guest code or require the opposite direction, `alloc`, or `set_param` unconditionally. Their use depends on the call and its inputs.
+
 # `defra.lens.prepared_path_bytes`: Path-only lenses execute their prepared bytes
 
 - **Parents:** ["defra.lens"]

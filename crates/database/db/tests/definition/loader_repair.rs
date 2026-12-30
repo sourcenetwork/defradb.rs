@@ -3,7 +3,7 @@ use std::sync::Arc;
 use db::definition::migration::format::{CURRENT_INDEX_FORMAT, INDEX_FORMAT_KEY};
 use db::DB;
 use defra_core::RequestContext;
-use lens::{LensConfig, LensModule};
+use lens::{testing::identity_module, LensConfig};
 use schema::ORPHAN_COLLECTION_ID;
 use storage::corekv::Key;
 use storage::keys::systemstore::{CollectionKey, CollectionVersionKey};
@@ -65,11 +65,7 @@ fn startup_repair_keeps_live_and_unreadable_entries_and_reload_is_read_only() {
             .unwrap()
             .remove(0);
         db.set_migration(
-            LensConfig::new(
-                "missing-source",
-                "missing-target",
-                LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
-            ),
+            LensConfig::new("missing-source", "missing-target", identity_module()),
             None,
         )
         .await
@@ -149,11 +145,7 @@ fn local_create_removes_the_replaced_placeholder_index() {
             .remove(0);
         let db = Arc::new(DB::open(RegolithStore::in_memory().unwrap()).await.unwrap());
         db.set_migration(
-            LensConfig::new(
-                "missing-source",
-                &definition.version_id,
-                LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
-            ),
+            LensConfig::new("missing-source", &definition.version_id, identity_module()),
             None,
         )
         .await

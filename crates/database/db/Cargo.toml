@@ -132,6 +132,7 @@ age = { workspace = true, optional = true }
 n0-future.workspace = true
 
 [dev-dependencies]
+lens = { path = "../../foundation/lens", default-features = false, features = ["testing"] }
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 # The test network runtime the P2P push tests wait on.
 edge = { path = "../../foundation/edge", features = ["testing"] }
