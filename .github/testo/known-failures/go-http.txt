@@ -12,6 +12,10 @@ testo cursor::composite_index::a_prefix_of_a_unique_index_pages #2651
 testo cursor::composite_index::a_prefix_of_a_unique_index_resumes_after_a_token #2651
 testo cursor::composite_index::a_prefix_of_a_unique_index_returns_the_lowest_rows #2651
 testo cursor::composite_index::ordering_by_every_field_pages #2651
+testo cursor::directions::before_returns_the_logical_endpoints #2651
+testo cursor::directions::before_without_a_seek_returns_the_same_endpoints #2651
+testo cursor::directions::descending_pages_on_a_descending_index #2651
+testo cursor::directions::descending_pages_on_an_ascending_index #2651
 testo cursor::errors::a_token_that_is_not_base64_fails #2651
 testo cursor::errors::an_order_field_without_an_index_fails #2651
 testo cursor::errors::first_and_last_together_fail #2651
