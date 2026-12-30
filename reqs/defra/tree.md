@@ -1,0 +1,60 @@
+# `defra.tree`: A file tree kept in a collection
+
+- **Status:** "proposed"
+
+An app that embeds the node keeps files and folders in the database and works on them by path: it lists a folder, reads and writes a file, changes a part of one, and renames, moves, copies and removes. The tree is an ordinary collection with one document per file or folder, so its files have the access control, the history and the sync every document has, and any query reads it. The library over it is the `file-tree` crate. It stores nothing a query could not have stored.
+
+# `defra.tree.shape`: One document is one file or one folder
+
+- **Parents:** ["defra.tree"]
+- **Scenarios:** []
+
+A tree lives in a collection with the fields `name: String`, `parent: String`, `folder: Boolean` and `content: Blob`, and an index on `parent` and `name`. `parent` is the `_docID` of the folder the entry is in, and the empty string at the top. A collection may have more fields, and a policy, and the library leaves them alone. A collection that lacks one of the four, or has it with another kind, is refused when the tree is opened: `not a file tree. Collection: Notes, Field: content`. A name is not empty, is not `.` or `..`, and has no `/` and no zero byte; any other is refused before anything is stored: `not a file name: a/b`.
+
+# `defra.tree.path`: A path names an entry from the top
+
+- **Parents:** ["defra.tree"]
+- **Scenarios:** []
+
+`/music/2026/talk.wav` is the entry `talk.wav` in the folder `2026` in the folder `music` at the top, and each step is one lookup in the index. A path that leads nowhere is refused with the path as it was asked: `no such file or folder: /music/2027`. A path through a file is refused as `not a folder: /music/2026/talk.wav`. A folder the caller may not read leads nowhere for that caller, as any document it may not read is absent.
+
+# `defra.tree.list`: Listing a folder reads that folder only
+
+- **Parents:** ["defra.tree"]
+- **Scenarios:** []
+
+Listing answers the entries of one folder ordered by name, in pages, each with its ID, its name, whether it is a folder, and for a file its hash and size. It reads the index of the parent and no piece of any file, so a folder of 10 files in a tree of 100000 is listed by reading 10 documents.
+
+# `defra.tree.file`: A file is written, read and changed as a stream
+
+- **Parents:** ["defra.tree"]
+- **Scenarios:** []
+
+Writing a file takes its bytes in chunks and ends with one write of the document, so a reader sees the old file or the new one and never a part. Reading gives the reader of `defra.blob.range.reader`, and changing a part gives the edit of `defra.blob.writer.edit`. Two people who change one file while they are apart both succeed; after they sync the later write is the file, and the other is in the document's history.
+
+# `defra.tree.move`: A move or a rename writes one document and no bytes
+
+- **Parents:** ["defra.tree"]
+- **Scenarios:** []
+
+Renaming a file and moving it to another folder change the `name` and the `parent` of its document and nothing else, and everything below a moved folder comes along unwritten. A copy of a file names the same `{hash, size}` and stores no piece. A move of a folder into itself or below itself is refused: `a folder can not be moved into itself: /music`. Creating, moving or renaming onto a name the folder has already is refused as `already exists: /music/talk.wav`, and the check and the write are one transaction.
+
+# `defra.tree.remove`: Removing a folder takes what is in it
+
+- **Parents:** ["defra.tree"]
+- **Scenarios:** []
+
+Removing a file deletes its document. Removing a folder that has entries is refused as `folder is not empty: /music`, unless the caller asks for everything in it; then the folder and all that is below it go in one transaction, or nothing does.
+
+# `defra.tree.apart`: What people do apart never loses a file
+
+- **Parents:** ["defra.tree"]
+- **Scenarios:** []
+
+Two people move, rename and remove while they are apart, and after they sync everyone who holds the same documents is shown the same tree. Nothing is repaired in the background: the tree is read from the documents by these rules.
+
+- One removes a folder while the other puts something into it. What was put there is a stray: it is not under the folder any more, and it is listed with the strays.
+- One moves the folder `1` into `2` while the other moves `2` into `1`. The two now lead to each other. The one with the smaller `_docID` is a stray and the other stays in it. The same holds for a longer ring: one folder of it is a stray, and the others keep their places.
+- Both create `/music/talk.wav`. Both files stay. The one with the smaller `_docID` is found by that name, and the other is shown as `talk (<first 8 characters of its _docID after bae->).wav` and found by that name.
+
+The strays are listed on their own, as a folder the tree does not store, and listing them reads the whole tree's names and parents. A stray is read, moved, renamed and removed like any entry. Moving any folder out of a ring also writes the place of the ring's stray, so that nothing but the moved folder changes its place.
