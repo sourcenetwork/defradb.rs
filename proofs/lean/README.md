@@ -225,6 +225,11 @@ Convergence:
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
+PostgreSQL statement names (`PgNamedParse`): A duplicate Parse leaves the live statement unchanged. An unnamed statement and a released name accept a replacement.
+See `crates/database/pg-compat/src/wire/process.rs`.
+
+- `duplicate`, `reusable`, `unnamed`: *(no axioms)*
+
 Generic `CrdtField` core:
 
 - `CrdtField.swap`: *(no axioms)*

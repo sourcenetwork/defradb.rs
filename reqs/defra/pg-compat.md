@@ -142,6 +142,13 @@ A `NULL` bound, including `LIMIT +$1` or `OFFSET +$1` bound to `NULL`, means no 
 
 In a primary-key probe, binding the text `123` to `$1::regclass` describes and executes the same query as `'123'::regclass`. A numeric-looking name still identifies a relation, not an integer. Each binding looks up its own name: a missing relation returns no keys, while binding `NaN` for a table named `"NaN"` returns its primary-key columns.
 
+# `defra.pg_compat.statement_names`: A second Parse cannot replace a named statement
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::duplicate_parse::a_named_statement_survives_a_duplicate_parse"]
+
+A `Parse` naming an existing prepared statement fails with SQLSTATE `42P05`, `prepared statement "<name>" already exists`, not `ParseComplete`. After `Sync`, the original statement still binds and executes. Closing it frees the name for reuse. A new unnamed `Parse` replaces the previous unnamed statement.
+
 # `defra.pg_compat.parameters`: Parameter values follow their destination columns
 
 - **Parents:** ["defra"]

@@ -402,7 +402,19 @@ where
         },
         _ => match message {
             PgWireFrontendMessage::Query(query) => simple.on_query(connection, query).await?,
-            PgWireFrontendMessage::Parse(parse) => extended.on_parse(connection, parse).await?,
+            PgWireFrontendMessage::Parse(parse) => {
+                // Only the unnamed statement is replaceable without Close.
+                if let Some(name) = &parse.name {
+                    if connection.portal_store().get_statement(name).is_some() {
+                        return Err(PgWireError::UserError(Box::new(ErrorInfo::new(
+                            "ERROR".into(),
+                            "42P05".into(),
+                            format!(r#"prepared statement "{name}" already exists"#),
+                        ))));
+                    }
+                }
+                extended.on_parse(connection, parse).await?;
+            }
             PgWireFrontendMessage::Bind(bind) => {
                 if let Some(name) = &bind.portal_name {
                     connection.suspended_rows.remove(name);
