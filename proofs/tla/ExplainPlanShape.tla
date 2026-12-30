@@ -1,5 +1,6 @@
 ------------------------- MODULE ExplainPlanShape -------------------------
-\* Rust: tools/integration-test/src/scenario/matcher/explain.rs is_plan_node, trim_pattern, find_target, match_explain_graph, match_explain_scan
+\* Rust: tools/integration-test/src/scenario/matcher/explain.rs
+\* `is_plan_node`, `trim_pattern`, `find_target`, `match_explain_graph`, `match_explain_scan`.
 \* The scenario matcher compares a plan with a scan under a cursor or
 \* all-documents wrapper. The scan fetches two rows. A cursor can request
 \* one or five rows, and an unrelated attribute can also contain a scan.
