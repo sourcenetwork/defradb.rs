@@ -167,6 +167,9 @@ testo query::simple::with_similarity_or_alias::similarity_alias_under_or_keeps_r
 testo txn::unique_isolation::without_an_index_both_commit
 # Rust's next root sees the delete and updates no rows. Go rejects the request and rolls back the deletion.
 testo mutation::mix::delete_update::a_delete_leaves_no_row_for_the_next_update
+# Go also refuses a same-request filtered update after deleting the matching
+# document by ID. Rust skips the deleted row and commits the deletion.
+testo mutation::mix::delete_update::a_filter_skips_the_row_deleted_in_the_previous_root
 # Go writes a field with no heads in plaintext (store.go:91); Rust gives it a document key when every field of the document is encrypted.
 testo encryption::new_field::doc_encryption_new_field_on_encrypted_doc_is_encrypted
 testo encryption::new_field::doc_encryption_new_field_when_every_written_field_was_listed_is_encrypted

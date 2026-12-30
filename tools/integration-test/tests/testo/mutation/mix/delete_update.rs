@@ -69,6 +69,8 @@ fn live(txn: Option<usize>, rows: Value) -> Actions {
 
 const DELETE: &str = "gone: delete_User(docID: $ids) { _docID }";
 const UPDATE: &str = r#"changed: update_User(docID: $ids, input: {name: "Bea"}) { _docID }"#;
+const FILTER_UPDATE: &str =
+    r#"update_User(filter: {name: {_eq: "Ada"}}, input: {name: "Bea"}) { _docID }"#;
 
 fn mutation(roots: &str, expected_data: Value) -> Actions {
     Request {
@@ -89,6 +91,21 @@ fn a_delete_leaves_no_row_for_the_next_update() {
             mutation(
                 &format!("{DELETE} {UPDATE}"),
                 json!({"gone":[{"_docID":m::r("ada")}], "changed":[]}),
+            ),
+            history("Ada", true, &["create", "delete"]),
+        ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.mutation.delete_update_order")]
+fn a_filter_skips_the_row_deleted_in_the_previous_root() {
+    run(
+        integration_test::scenario_id!(),
+        [
+            mutation(
+                &format!("{DELETE} {FILTER_UPDATE}"),
+                json!({"gone":[{"_docID":m::r("ada")}], "update_User":[]}),
             ),
             history("Ada", true, &["create", "delete"]),
         ],
@@ -145,10 +162,7 @@ fn a_filtered_update_skips_a_pending_delete() {
             .into(),
             Request {
                 txn: Some(0),
-                request: r#"mutation {
-                    update_User(filter: {name: {_eq: "Ada"}}, input: {name: "Bea"}) { _docID }
-                }"#
-                .into(),
+                request: format!("mutation {{ {FILTER_UPDATE} }}").into(),
                 expected_data: json!({"update_User":[]}),
                 ..Default::default()
             }
