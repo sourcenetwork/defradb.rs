@@ -191,6 +191,7 @@ impl crate::database::DB {
                 index_manager
                     .on_document_delete(&datastore, &doc, doc_short_id, collection.schema())
                     .await?;
+                collection.release_series(&datastore, &doc).await?;
             }
             for key in [
                 collection.doc_key(doc_short_id),
