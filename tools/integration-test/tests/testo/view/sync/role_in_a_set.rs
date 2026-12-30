@@ -1,7 +1,8 @@
 //! Collections defined together name each other by their place in their set.
 //! A node that no longer holds one of them is a view-only peer for a view
-//! that reads it through the other: a refresh starts a switch, never a
-//! rebuild from the sources it is left with.
+//! that reads it through the other, by selecting it or only by aggregating
+//! over it: a refresh starts a switch, never a rebuild from the sources it is
+//! left with.
 
 use integration_test::actions::{
     AddCollection, AddView, GetCollections, PatchCollection, RefreshViews, TxnBegin, TxnCommit,
@@ -11,15 +12,17 @@ use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 
-#[test]
-#[mantra_macros::req_test("defra.view.sync.view_only.role")]
-#[mantra_macros::req_test("defra.view.sync.view_only.switch_status")]
-fn a_node_without_one_collection_of_a_set_is_view_only_for_a_view_that_reads_it() {
-    let refusal = ViewSyncRefusal::Scope {
-        grouping: ViewGrouping::RootDocument,
-    };
+/// Adds `Author` and `Book` together and `UserView` as `view` over `query`,
+/// deactivates `Book`, and checks that a refresh of the view starts a switch.
+fn without_book_the_view_switches(
+    id: &'static str,
+    view: &str,
+    query: &str,
+    grouping: ViewGrouping,
+) {
+    let refusal = ViewSyncRefusal::Scope { grouping };
     TestCase {
-        id: integration_test::scenario_id!(),
+        id,
         client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         actions: vec![
             AddCollection {
@@ -30,10 +33,8 @@ fn a_node_without_one_collection_of_a_set_is_view_only_for_a_view_that_reads_it(
             }
             .into(),
             AddView {
-                sdl: "type UserView { name: String books: [BookOf] } \
-                      interface BookOf { title: String }"
-                    .into(),
-                query: "Author { name books { title } }".into(),
+                sdl: view.into(),
+                query: query.into(),
                 ..Default::default()
             }
             .into(),
@@ -71,8 +72,8 @@ fn a_node_without_one_collection_of_a_set_is_view_only_for_a_view_that_reads_it(
                 collection_id: Text::reference("view"),
                 subject: Some(Text::reference("cid")),
                 status: ViewBuildStatus::InProgress,
-                // The view is grouped by its root document, so it does not
-                // sync yet and the switch says so.
+                // The view's scope is not Single, so it does not sync yet
+                // and the switch says so.
                 reason: Some(refusal.text("UserView")),
                 pending: Some(0),
                 ..Default::default()
@@ -82,4 +83,29 @@ fn a_node_without_one_collection_of_a_set_is_view_only_for_a_view_that_reads_it(
         ..Default::default()
     }
     .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.view_only.role")]
+#[mantra_macros::req_test("defra.view.sync.view_only.switch_status")]
+fn a_node_without_one_collection_of_a_set_is_view_only_for_a_view_that_reads_it() {
+    without_book_the_view_switches(
+        integration_test::scenario_id!(),
+        "type UserView { name: String books: [BookOf] } interface BookOf { title: String }",
+        "Author { name books { title } }",
+        ViewGrouping::RootDocument,
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.view_only.role")]
+#[mantra_macros::req_test("defra.view.sync.view_only.switch_status")]
+#[mantra_macros::req_test("defra.view.stored_query")]
+fn a_node_without_the_collection_an_aggregate_counts_is_view_only_for_the_view() {
+    without_book_the_view_switches(
+        integration_test::scenario_id!(),
+        "type UserView { name: String bookCount: Int }",
+        "Author { name bookCount: COUNT(books: {}) }",
+        ViewGrouping::AggregateHost,
+    );
 }
