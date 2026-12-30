@@ -97,6 +97,8 @@
             { path: "crates/engine/vera/", source: "content", pattern: "*.rs" },
             { path: "crates/engine/vera-embedded/", source: "content", pattern: "*.rs" },
             { path: "crates/engine/acp/", source: "content", pattern: "*.rs" },
+            // Only a native host can hold a blocking job past its deadline.
+            { path: "crates/foundation/edge/src/tests/", source: "content", pattern: "*/deadline.rs" },
             // The KMS envelope's version refusals and its need for both X-Wing
             // secrets: testo cannot publish a version 1 request, hand a node a
             // reply sealed under another encapsulation, or open a block with

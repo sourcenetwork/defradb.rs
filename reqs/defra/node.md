@@ -163,6 +163,14 @@ A node compiles the queries it runs and keeps the compiled form, so a query of a
 
 A node whose store is on disk keeps the compiled queries it writes in the directory `compiled-queries` inside the store's directory, in files ending in `.sgax`, and reads them back at its next start, before it answers its first query, so a query it compiled before the restart is not compiled again. Adding or changing a collection ends every compiled query written before the change, on disk and in memory: each is compiled again when it next earns it. A query is written only once it is compiled to machine code. The files in that directory never add up to more than the limit, 512 MiB unless the node is started with another: `NodeBuilder::with_compiled_query_cache_bytes(<bytes>)`, `api.compiled_query_cache_bytes` in the config file, or `defradb start --compiled-query-cache-bytes <bytes>`; when the limit is reached the node removes the files it used least recently. A limit under 16 MiB fails the startup of a node whose store is on disk with `compiled query cache size must be at least 16777216 bytes; turn compiled queries off instead`. A node whose store is in memory keeps its compiled queries in memory only and writes no file. The directory holds nothing the node cannot make again: removing it while the node is stopped loses no data, and the node compiles its queries again. A node whose store is encrypted at rest encrypts the query shapes it keeps and signs its files with keys derived from the at-rest key; files written under another key are ignored and replaced. Wiping a node removes the directory with its store. A node on the embedded storage profile keeps smaller limits unless it is given one: 16 MiB on disk and 4 MiB in memory.
 
+# `defra.node_options.blocking_deadline`: A late blocking value is released after its waiter times out
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["tests::deadline::late_blocking_value_is_disposed_once"]
+- **Scope:** "Native test in crates/foundation/edge/src/tests/deadline.rs: Testo cannot hold a native blocking job after its waiter expires or observe destruction of its result."
+
+A deadline returns the duration that expired. A running callback keeps its admission until it returns; a late value is discarded once. A value delivered in time belongs to the caller.
+
 # `defra.node_options.compiled_queries.cache.reopen`: A node closed and opened again on its store finds its compiled queries free
 
 - **Parents:** ["defra.node_options.compiled_queries.cache"]
