@@ -312,10 +312,17 @@ pub async fn delete_collection_versions(
 pub async fn delete_collections_by_names(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    Query(params): Query<RapidHashMap<String, String>>,
+    Query(params): Query<Vec<(String, String)>>,
 ) -> crate::Result<StatusCode> {
-    let raw_names = params
-        .get("name")
+    // Go's url.Values.Get selects the first occurrence, even when it is
+    // empty or invalid. A map would have already kept the last one.
+    let first = |key: &str| {
+        params
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    };
+    let raw_names = first("name")
         .ok_or_else(|| HttpError::BadRequest("missing required 'name' query parameter".into()))?;
 
     let names: Vec<String> = raw_names
@@ -330,7 +337,7 @@ pub async fn delete_collections_by_names(
         ));
     }
 
-    let active_only = match params.get("active-only") {
+    let active_only = match first("active-only") {
         Some(raw) => raw.parse::<bool>().map_err(|_| {
             HttpError::BadRequest(format!(
                 "'active-only' must be true or false, got '{}'",
