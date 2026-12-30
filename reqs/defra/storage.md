@@ -551,6 +551,13 @@ The bound is `commit_timeout_ms`, in milliseconds, on the HTTP server, and it is
 
 The CLI's `client tx commit` sends a commit once and never retries it, so it reports the bound's answer, `commit outcome unknown after <bound> milliseconds`, rather than a later attempt's "not found", and exits with status 4.
 
+# `defra.txn.retry_phases`: A retry keeps callbacks from each completed scope
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["ordered_event_receipt::retry_phases_keep_their_callbacks_in_order"]
+- **Scope:** "Native test in crates/engine/storage/tests/integration/ordered_event_receipt.rs: Testo cannot return two scoped I/O capabilities in one engine attempt."
+
+Each completed I/O scope contributes its callbacks in order. A later scope with no callbacks cannot erase an earlier refusal. If validation fails neither phase commits, and only abort work runs. A second scope cannot start while one is still active.
 # `defra.txn.crash_recovery`: A node killed during a commit recovers whole transactions
 
 - **Parents:** ["defra.txn"]

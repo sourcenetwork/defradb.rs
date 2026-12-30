@@ -266,7 +266,7 @@ impl RetryTxn for RegolithRetryTxn<'_> {
             .map_err(|_| Error::Other("retry IO belongs to a different backend".into()))?;
         let actual = io.into_scoped_engine_txn()?;
         *self.txn = *actual;
-        self.callbacks = callbacks;
+        self.callbacks.append(callbacks);
         self.attempt_io_active = false;
         Ok(())
     }

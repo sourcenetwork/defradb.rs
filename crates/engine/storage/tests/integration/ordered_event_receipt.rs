@@ -5,6 +5,95 @@ use storage::backends::regolith::RegolithStore;
 use storage::corekv::{OnCommit, Reader, Store, Writer};
 
 #[test]
+#[mantra_macros::req_test("defra.txn.retry_phases")]
+fn retry_phases_keep_their_callbacks_in_order() {
+    use regolith::sync::SegQueue;
+    use storage::corekv::{
+        Error, OnAbort, RetryAttemptError, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue,
+        RetryOptions, RetryTxn, TxnCallbacks,
+    };
+
+    struct TwoPhases {
+        refuse: bool,
+        events: Arc<SegQueue<(&'static str, &'static str)>>,
+    }
+
+    impl RetryAttemptFn for TwoPhases {
+        fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+            Box::pin(async move {
+                for (phase, value) in [("first", "one"), ("second", "two")] {
+                    let mut io = retry.begin_attempt_io()?;
+                    if phase == "first" {
+                        assert!(retry.begin_attempt_io().is_err(), "overlapping scopes");
+                    }
+                    io.set(phase.as_bytes(), value.as_bytes()).await?;
+                    let mut callbacks = TxnCallbacks::default();
+                    if !self.refuse || phase == "first" {
+                        let refuse = self.refuse;
+                        let before = Arc::clone(&self.events);
+                        callbacks.before_commit(Box::new(move || {
+                            before.push(("before", phase));
+                            if refuse {
+                                return Err(Error::UniqueConstraintViolation);
+                            }
+                            Ok(())
+                        }));
+                        let committed = Arc::clone(&self.events);
+                        callbacks.on_commit(OnCommit::Sync(Box::new(move || {
+                            committed.push(("commit", phase));
+                        })))?;
+                        let aborted = Arc::clone(&self.events);
+                        callbacks.on_abort(OnAbort::Sync(Box::new(move || {
+                            aborted.push(("abort", phase));
+                        })));
+                    }
+                    retry.finish_attempt_io(io, callbacks)?;
+                }
+                Ok(Box::new(()) as RetryAttemptValue)
+            })
+        }
+    }
+
+    workers::block_on(async {
+        for refuse in [false, true] {
+            let store = RegolithStore::in_memory().expect("store");
+            let events = Arc::new(SegQueue::new());
+            let attempt = TwoPhases {
+                refuse,
+                events: Arc::clone(&events),
+            };
+            let result = store
+                .transact_retry(RetryOptions::new(2), Box::new(attempt))
+                .await;
+            if refuse {
+                assert!(matches!(
+                    result,
+                    Err(RetryAttemptError::Storage(Error::UniqueConstraintViolation))
+                ));
+                assert_eq!(events.pop(), Some(("before", "first")));
+                assert_eq!(events.pop(), Some(("abort", "first")));
+            } else {
+                result.expect("commit both phases");
+                assert_eq!(events.pop(), Some(("before", "first")));
+                assert_eq!(events.pop(), Some(("before", "second")));
+                assert_eq!(events.pop(), Some(("commit", "first")));
+                assert_eq!(events.pop(), Some(("commit", "second")));
+            }
+            assert!(events.is_empty());
+
+            let reader = store.new_txn(true).await.expect("read txn");
+            for (key, value) in [("first", "one"), ("second", "two")] {
+                assert_eq!(
+                    reader.get(key.as_bytes()).await.expect("read").as_deref(),
+                    (!refuse).then_some(value.as_bytes())
+                );
+            }
+        }
+    })
+    .unwrap()
+}
+
+#[test]
 fn eventful_empty_commit_commits_and_dispatches_its_events() {
     workers::block_on(async {
         let store = RegolithStore::in_memory().expect("store");

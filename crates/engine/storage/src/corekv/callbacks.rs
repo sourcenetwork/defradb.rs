@@ -219,6 +219,11 @@ impl TxnCallbacks {
     /// Register what `other` holds after what this registry holds.
     pub fn append(&mut self, other: Self) {
         self.before |= other.before;
+        // The first returned scope can transfer its queue intact.
+        if self.entries.is_none() {
+            self.entries = other.entries;
+            return;
+        }
         let Some(other) = other.entries else {
             return;
         };
