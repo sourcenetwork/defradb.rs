@@ -936,9 +936,8 @@ fn check_prefix(namespace: Namespace, key: &[u8]) -> Result<()> {
 
 /// Helper to prefix iterator options.
 fn prefix_iter_options(namespace: Namespace, opts: IterOptions) -> IterOptions {
-    let unbounded = opts.prefix().is_none() && opts.start().is_none() && opts.end().is_none();
     let prefixed_opts = opts.map_keys(|key| prefix_key(namespace, key));
-    if unbounded {
+    if prefixed_opts.prefix().is_none() {
         prefixed_opts.with_prefix(vec![namespace.prefix()])
     } else {
         prefixed_opts

@@ -551,6 +551,13 @@ The bound is `commit_timeout_ms`, in milliseconds, on the HTTP server, and it is
 
 The CLI's `client tx commit` sends a commit once and never retries it, so it reports the bound's answer, `commit outcome unknown after <bound> milliseconds`, rather than a later attempt's "not found", and exits with status 4.
 
+# `defra.txn.one_sided_view_range`: One-sided scans stop at the namespace boundary
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["next_page::one_sided_view_ranges_stop_inside_the_namespace"]
+- **Scope:** "Native test in crates/engine/datastore/tests/next_page.rs: Testo cannot set only one bound on a raw namespace iterator or alternate its row and page APIs."
+
+A start-only scan includes the start and stops at the end of the view. An end-only scan starts within the view and excludes the end. In either direction, row and page reads return the same logical keys and values and stop without visiting neighboring namespaces. A narrower requested prefix still applies.
 # `defra.txn.crash_recovery`: A node killed during a commit recovers whole transactions
 
 - **Parents:** ["defra.txn"]
