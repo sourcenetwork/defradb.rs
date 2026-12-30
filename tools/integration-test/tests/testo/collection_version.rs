@@ -13,6 +13,7 @@ mod client_introspection {
     mod simple;
 }
 mod comment;
+mod counter_patch;
 mod crdt_type;
 mod describe_string_kind;
 mod duplicate_relation_name;

@@ -12,7 +12,6 @@ mod chunk;
 mod collection;
 mod collection_link_recovery;
 mod collection_version;
-mod collection_version_counter;
 mod cursor;
 mod dagless;
 mod downsample_windows;
