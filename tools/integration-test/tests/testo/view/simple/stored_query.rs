@@ -427,3 +427,133 @@ fn a_lens_reads_the_query_in_its_order() {
         actions,
     );
 }
+
+/// The debug explain of `UserView`, whose source plan is `source`.
+fn explained(source: Value) -> Actions {
+    request(
+        "db0",
+        "query @explain(type: debug) { UserView { name } }",
+        json!(m::explain_pattern(json!({
+            "explain": { "operationNode": [{
+                "selectTopNode": { "selectNode": { "viewNode": source } },
+            }] },
+        }))),
+    )
+}
+
+const WRITTEN: [&str; 5] = ["Eve", "Ann", "Dee", "Bob", "Cid"];
+const ON_DEMAND_VIEW: &str = "type UserView @storage(mode: OnDemand) { name: String }";
+
+/// `db0` holding the `WRITTEN` users, created in that order.
+fn written_users() -> Vec<Actions> {
+    let mut actions = vec![node("db0"), collection("db0", USERS)];
+    actions.extend(WRITTEN.map(|name| doc("db0", "User", json!({ "name": name }))));
+    actions
+}
+
+/// `UserView` returns the users in the order they were written.
+fn in_written_order() -> Actions {
+    request(
+        "db0",
+        "query { UserView { name } }",
+        json!({ "UserView": WRITTEN.map(|name| json!({ "name": name })) }),
+    )
+}
+
+/// A direct query of an `OnDemand` Single view reads the documents in the
+/// order the node does, with no sort.
+#[test]
+#[mantra_macros::req_test("defra.view.order.read_order")]
+fn a_direct_query_of_an_on_demand_single_view_sorts_nothing() {
+    let mut actions = written_users();
+    actions.extend([
+        view("db0", "User { name }", ON_DEMAND_VIEW),
+        in_written_order(),
+        explained(json!({ "selectTopNode": { "selectNode": { "scanNode": {} } } })),
+    ]);
+    run_on(
+        integration_test::scenario_id!(),
+        Some(RUST_CLIENTS),
+        actions,
+    );
+}
+
+/// Nor is the input of a lens that declares itself Single sorted.
+#[test]
+#[mantra_macros::req_test("defra.view.order.lens_input")]
+fn a_single_lens_of_an_on_demand_view_reads_unsorted_documents() {
+    let mut actions = written_users();
+    actions.extend([
+        AddLens {
+            lens: Lens {
+                lenses: Some(vec![LensModule {
+                    path: "bin/lenses/scope_single.wasm".into(),
+                    arguments: Value::Null,
+                }]),
+            },
+            common: Common {
+                capture: captures([("lens0", "/lensID")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            query: "User { name }".into(),
+            sdl: ON_DEMAND_VIEW.into(),
+            transform_cid: Some(Text::reference("lens0")),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        in_written_order(),
+        explained(json!({
+            "lensNode": { "selectTopNode": { "selectNode": { "scanNode": {} } } },
+        })),
+    ]);
+    run_on(
+        integration_test::scenario_id!(),
+        Some(RUST_CLIENTS),
+        actions,
+    );
+}
+
+/// An `OnDemand` Single view that another view reads gives it its documents
+/// in docID order, whatever order they were written in.
+#[test]
+#[mantra_macros::req_test("defra.view.order.lens_input")]
+fn a_view_another_view_reads_keeps_docid_order() {
+    let names = ["n0", "n1", "n2", "n3"];
+    let mut actions = vec![node("db0"), collection("db0", USERS)];
+    for name in ["Eve", "Ann", "Dee", "Bob"] {
+        actions.push(doc("db0", "User", json!({ "name": name })));
+    }
+    actions.extend([
+        view("db0", "User { name }", ON_DEMAND_VIEW),
+        view(
+            "db0",
+            "UserView { name }",
+            "type OuterView @storage(mode: OnDemand) { name: String }",
+        ),
+        capture(
+            "db0",
+            "query { User(order: {_docID: ASC}) { name } }",
+            &[
+                ("n0", "/data/User/0/name"),
+                ("n1", "/data/User/1/name"),
+                ("n2", "/data/User/2/name"),
+                ("n3", "/data/User/3/name"),
+            ],
+        ),
+        request(
+            "db0",
+            "query { OuterView { name } }",
+            json!({ "OuterView": names.map(|name| json!({ "name": m::r(name) })) }),
+        ),
+    ]);
+    run_on(
+        integration_test::scenario_id!(),
+        Some(RUST_CLIENTS),
+        actions,
+    );
+}

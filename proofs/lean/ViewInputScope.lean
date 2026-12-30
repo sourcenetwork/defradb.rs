@@ -54,7 +54,7 @@ lens half (#4695): `crates/foundation/lens/src/shared_state.rs`
 `crates/foundation/lens/src/engine/call/declare.rs` (`declare`). The view's
 scope (#4698), from its definition alone: `Shape`, `Query` and `derive` are
 `QueryShape`, `QueryScope` and `QueryShape::scope` in
-`crates/database/views/src/grouping/query_shape.rs`, which reads the shape
+`crates/engine/query/src/view_shape.rs`, which reads the shape
 (`QueryShape::of`) from the select the definition stores, `order`, `groupBy`
 and every aggregate target included, as `AddView` writes it
 (`crates/engine/query/src/select_convert.rs`, `select_to_go_json`, in Go's

@@ -55,6 +55,7 @@ pub mod planner;
 pub mod pooled;
 pub mod txn;
 pub mod update_parts;
+pub mod view_shape;
 
 // Re-exports for convenience
 pub use document::{DocumentMapping, RenderKey};

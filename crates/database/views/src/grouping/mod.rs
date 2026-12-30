@@ -7,10 +7,9 @@
 //! view's sources, decides a view's scope as a maintaining node does.
 
 mod lens_scope;
-mod query_shape;
 
 pub use lens_scope::{check_view_lenses, lens_scope, warn_fn_mix, FnMix};
-pub use query_shape::{query_scope, QueryScope, QueryShape};
+pub use query::view_shape::{QueryScope, QueryShape};
 
 use lens::{SharedState, TransformStore};
 use schema::CollectionVersion;
@@ -45,6 +44,12 @@ impl ViewScope {
     pub fn is_single(self) -> bool {
         self == Self::Source
     }
+}
+
+/// The scope of a stored select.
+pub fn query_scope(select: &Value) -> Result<QueryScope> {
+    let shape = QueryShape::of(select).map_err(|_| Error::MissingSourceFields)?;
+    Ok(shape.scope())
 }
 
 /// The view's scope from its query's and its lens's (`ViewInputScope.combine`,

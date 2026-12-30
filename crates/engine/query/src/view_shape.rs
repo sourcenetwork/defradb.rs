@@ -8,10 +8,10 @@
 //! root document, it is taken as a relation, so a view is never taken as
 //! Single when it may read another document.
 
-use query::mapper::FilterOp;
 use serde_json::{Map, Value};
 
-use crate::error::{Error, Result};
+use crate::error::{QueryError, Result};
+use crate::mapper::FilterOp;
 
 /// The parts of a query's shape its scope depends on (`ViewInputScope.Shape`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -115,17 +115,12 @@ impl QueryShape {
     }
 }
 
-/// The scope of a stored select.
-pub fn query_scope(select: &Value) -> Result<QueryScope> {
-    Ok(QueryShape::of(select)?.scope())
-}
-
 fn fields_of(select: &Value) -> Result<&[Value]> {
     select
         .get("Fields")
         .and_then(Value::as_array)
         .map(Vec::as_slice)
-        .ok_or(Error::MissingSourceFields)
+        .ok_or_else(|| QueryError::execution("view QuerySource.Query missing 'Fields' array"))
 }
 
 fn is_set(select: &Value, key: &str) -> bool {
