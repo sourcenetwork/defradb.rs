@@ -273,45 +273,59 @@ fn an_update_of_a_field_another_update_changed_writes_again_on_top_of_it() {
     .unwrap()
 }
 
+const UNIQUE_SDL: &str =
+    r#"type Patch { left: Int @index(name: "unique_left", unique: true) right: Int }"#;
+
+/// Compute the content ID before racing. The short ID only addresses local storage.
+fn candidate(fixture: &Fixture, left: i64, right: i64) -> (Document, String) {
+    let collection = fixture.db.require_collection("Patch").unwrap();
+    let doc = Document::from_json_str(
+        &format!(r#"{{"left": {left}, "right": {right}}}"#),
+        collection.schema_arc(),
+    )
+    .unwrap();
+    let blocks = db::block::builder::compute_document_blocks(
+        fixture.db.crdts(),
+        &doc,
+        collection.schema(),
+        db::block::builder::DocRef::new(collection.resolved_root_id(), 1),
+        None,
+        None,
+    )
+    .unwrap();
+    (doc, blocks.block_result.doc_id)
+}
+
 #[test]
 fn a_create_that_loses_a_unique_index_race_reports_the_violation() {
     workers::block_on(async {
-        let sdl =
-            r#"type Patch { left: Int @index(name: "unique_left", unique: true) right: Int }"#;
-        let collection = parsed(sdl);
-        let fixture = Fixture::new(sdl).await;
-        let (first, second) = (collection.clone(), collection);
-
+        let fixture = Fixture::new(UNIQUE_SDL).await;
+        let (first, first_id) = candidate(&fixture, 7, 1);
+        let (second, second_id) = candidate(&fixture, 7, 2);
         let (loser, winner) = fixture
             .race(
-                |mutator| async move {
-                    let doc = Document::from_json_str(r#"{"left": 7, "right": 1}"#, first).unwrap();
-                    mutator.create("Patch", doc).await
-                },
-                |mutator| async move {
-                    let doc =
-                        Document::from_json_str(r#"{"left": 7, "right": 2}"#, second).unwrap();
-                    mutator.create("Patch", doc).await
-                },
+                |mutator| async move { mutator.create("Patch", first).await },
+                |mutator| async move { mutator.create("Patch", second).await },
             )
             .await;
-
-        winner.unwrap();
+        assert_eq!(winner.unwrap().doc_id.to_string(), second_id);
+        assert_ne!(first_id, second_id);
         let error = loser.expect_err("the unique value was taken before this create committed");
-        assert_unique_violation(&error);
+        assert_unique_violation(&error, &first_id, 7);
         lost_once(&fixture.reasons());
     })
     .unwrap()
 }
 
-/// The refusal a unique index gives: typed, with the index's message.
-fn assert_unique_violation(error: &query::error::QueryError) {
+/// The message identifies the rejected document, not the current holder.
+fn assert_unique_violation(error: &query::error::QueryError, writer: &str, left: i64) {
     let query::error::QueryError::UniqueViolation(message) = error else {
         panic!("a lost unique race is a unique violation, got {error:?}");
     };
-    assert!(
-        message.contains(storage::corekv::UNIQUE_CONSTRAINT_VIOLATION_MESSAGE),
-        "{message}"
+    let violation = storage::corekv::UNIQUE_CONSTRAINT_VIOLATION_MESSAGE;
+    assert_eq!(
+        message,
+        &format!("{violation} DocID: {writer}, left: {left}")
     );
 }
 
@@ -322,30 +336,31 @@ fn assert_unique_violation(error: &query::error::QueryError) {
 fn every_round_of_a_free_unique_race_has_one_winner_and_one_typed_refusal() {
     const ROUNDS: i64 = 32;
     workers::block_on(async {
-        let sdl =
-            r#"type Patch { left: Int @index(name: "unique_left", unique: true) right: Int }"#;
-        let collection = parsed(sdl);
-        let fixture = Fixture::new(sdl).await;
+        let fixture = Fixture::new(UNIQUE_SDL).await;
+        let spawn = |doc| {
+            let mutator = fixture.mutator();
+            workers::spawn(
+                Some(crate::common::worker_io::pool()),
+                "test",
+                move || async move { mutator.create("Patch", doc).await },
+            )
+            .unwrap()
+        };
         for round in 0..ROUNDS {
-            let spawn = |right: i64| {
-                let mutator = fixture.mutator();
-                let doc = Document::from_json_str(
-                    &format!(r#"{{"left": {round}, "right": {right}}}"#),
-                    collection.clone(),
-                )
-                .unwrap();
-                workers::spawn(
-                    Some(crate::common::worker_io::pool()),
-                    "test",
-                    move || async move { mutator.create("Patch", doc).await },
-                )
-                .unwrap()
-            };
-            let (first, second) = (spawn(1), spawn(2));
-            let outcomes = [first.await.unwrap(), second.await.unwrap()];
-            let refused: Vec<_> = outcomes.iter().filter_map(|o| o.as_ref().err()).collect();
-            assert_eq!(refused.len(), 1, "round {round}: refused {refused:?}");
-            assert_unique_violation(refused[0]);
+            let (a, a_id) = candidate(&fixture, round, 1);
+            let (b, b_id) = candidate(&fixture, round, 2);
+            assert_ne!(a_id, b_id);
+            let (first, second) = (spawn(a), spawn(b));
+            let (winner, expected, error, refused) =
+                match (first.await.unwrap(), second.await.unwrap()) {
+                    (Ok(winner), Err(error)) => (winner, a_id, error, b_id),
+                    (Err(error), Ok(winner)) => (winner, b_id, error, a_id),
+                    outcomes => panic!(
+                        "round {round}: expected one winner and one refusal, got {outcomes:?}"
+                    ),
+                };
+            assert_eq!(winner.doc_id.to_string(), expected);
+            assert_unique_violation(&error, &refused, round);
         }
     })
     .unwrap()
