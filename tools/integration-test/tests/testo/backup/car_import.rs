@@ -270,12 +270,27 @@ fn a_restored_counter_counts_only_new_peer_increments() {
         .into()
     };
     let reading = "query { Meter { _docID total _version { cid } } }";
-    let restored = || {
+    let source = |total: i64, versions: usize, history: &str| -> Actions {
+        Request {
+            request: reading.into(),
+            expected_data: json!({ "Meter": [{
+                "_docID": m::r("meter"), "total": total,
+                "_version": vec![json!({ "cid": m::cid() }); versions]
+            }] }),
+            common: Common {
+                capture: captures([(history, "/data/Meter/0/_version")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    let restored = |total: i64, history: &str| {
         query(
             "db1",
             reading,
             json!({ "Meter": [{
-                "_docID": m::r("meter"), "total": 3, "_version": m::r("history")
+                "_docID": m::r("meter"), "total": total, "_version": m::r(history)
             }] }),
         )
     };
@@ -284,23 +299,11 @@ fn a_restored_counter_counts_only_new_peer_increments() {
         collection("db0", "type Meter { total: Int @crdt(type: pncounter) }"),
         add("db0", "Meter", json!({ "total": 1 }), "meter"),
         increment(2),
-        Request {
-            request: reading.into(),
-            expected_data: json!({ "Meter": [{
-                "_docID": m::r("meter"), "total": 3,
-                "_version": [{ "cid": m::cid() }, { "cid": m::cid() }]
-            }] }),
-            common: Common {
-                capture: captures([("history", "/data/Meter/0/_version")]),
-                ..on("db0")
-            },
-            ..Default::default()
-        }
-        .into(),
+        source(3, 2, "history"),
         export("db0", ""),
         networked("db1"),
         import("db1", ""),
-        restored(),
+        restored(3, "history"),
         ConnectPeers {
             target: "db0".into(),
             common: on("db1"),
@@ -308,16 +311,15 @@ fn a_restored_counter_counts_only_new_peer_increments() {
         }
         .into(),
         sync(),
-        restored(),
+        restored(3, "history"),
         sync(),
-        restored(),
+        restored(3, "history"),
         increment(4),
+        source(7, 3, "extended"),
         sync(),
-        query(
-            "db1",
-            "query { Meter { _docID total } }",
-            json!({ "Meter": [{ "_docID": m::r("meter"), "total": 7 }] }),
-        ),
+        restored(7, "extended"),
+        sync(),
+        restored(7, "extended"),
     ]);
 }
 
