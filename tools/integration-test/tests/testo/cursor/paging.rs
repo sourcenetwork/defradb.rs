@@ -1,5 +1,7 @@
 use super::{around, capture_end, collection, doc, names, only, query, same, unordered, USERS};
-use integration_test::actions::Actions;
+use integration_test::actions::{Actions, Request};
+use integration_test::m;
+use integration_test::scenario::{captures, Common};
 use integration_test::test_case::TestCase;
 use serde_json::{json, Value};
 
@@ -92,44 +94,40 @@ fn before_excludes_its_boundary() {
 #[test]
 #[mantra_macros::req_test("defra.cursor.paging")]
 fn before_keeps_earlier_rows_with_the_same_age() {
-    let mut actions = users(USERS, &[("A", 30), ("B", 30), ("C", 30), ("D", 30)]);
+    let mut actions = Vec::new();
+    record_tie_order(&mut actions);
     actions.extend([
-        query(
-            "query { _cursor { User(first: 4, order: [{age: ASC}]) { name } } }",
-            only("User", names(&["A", "B", "C", "D"])),
-        )
-        .into(),
         capture_end(
             query(
-                "query { _cursor { User(first: 3, order: [{age: ASC}]) { name } _pageInfo { endCursor } } }",
+                "query { _cursor { User(first: 3, order: [{age: ASC}]) { _docID name } _pageInfo { endCursor } } }",
                 json!({ "_cursor": {
-                    "User": names(&["A", "B", "C"]),
+                    "User": [m::r("one"), m::r("two"), m::r("three")],
                     "_pageInfo": end_cursor(None),
                 } }),
             ),
-            "c",
+            "third",
         ),
         capture_end(
             query(
                 around(
                     "query { _cursor { User(last: 2, before: \"",
-                    "c",
-                    "\", order: [{age: ASC}]) { name } _pageInfo { endCursor } } }",
+                    "third",
+                    "\", order: [{age: ASC}]) { _docID name } _pageInfo { endCursor } } }",
                 ),
                 json!({ "_cursor": {
-                    "User": names(&["A", "B"]),
+                    "User": [m::r("one"), m::r("two")],
                     "_pageInfo": end_cursor(None),
                 } }),
             ),
-            "b",
+            "second",
         ),
         query(
             around(
                 "query { _cursor { User(last: 2, before: \"",
-                "b",
-                "\", order: [{age: ASC}]) { name } } }",
+                "second",
+                "\", order: [{age: ASC}]) { _docID name } } }",
             ),
-            only("User", names(&["A"])),
+            only("User", json!([m::r("one")])),
         )
         .into(),
     ]);
@@ -170,19 +168,7 @@ fn pages_through_duplicate_index_keys() {
     TestCase::from_actions(actions).execute();
 }
 
-#[test]
-#[mantra_macros::req_test("defra.cursor.paging")]
-fn a_saved_cursor_resumes_tied_rows_after_restart() {
-    use integration_test::actions::{NewNode, Request, Restart};
-    use integration_test::m;
-    use integration_test::scenario::{captures, Common, Text};
-
-    // Restart leaves an in-memory node alone. Give this node its own store.
-    let mut actions = vec![NewNode {
-        database_dir: Some(String::new()),
-        ..Default::default()
-    }
-    .into()];
+fn record_tie_order(actions: &mut Vec<Actions>) {
     let names = ["alice", "bob", "carol", "dave"];
     actions.extend(users(USERS, &names.map(|name| (name, 30))));
     let row = json!({
@@ -210,6 +196,21 @@ fn a_saved_cursor_resumes_tied_rows_after_restart() {
         }
         .into(),
     );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cursor.paging")]
+fn a_saved_cursor_resumes_tied_rows_after_restart() {
+    use integration_test::actions::{NewNode, Restart};
+    use integration_test::scenario::Text;
+
+    // Restart leaves an in-memory node alone. Give this node its own store.
+    let mut actions = vec![NewNode {
+        database_dir: Some(String::new()),
+        ..Default::default()
+    }
+    .into()];
+    record_tie_order(&mut actions);
     let args = "first: 2, order: {age: ASC}";
     actions.push(capture_end(
         super::page(
