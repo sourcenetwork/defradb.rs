@@ -91,7 +91,7 @@ export async function run(): Promise<TestResult[]> {
   // Projecting IDs too would make every row distinct and hide ALL bugs.
   // A occurs more often on the left, C on the right. B and D occur on one side only.
   const left = ["A", "A", "A", "B", "B", "C"].map((name) => makeProject({ name }));
-  const right = ["A", "A", "C", "C", "D"].map((name) => makeProject({ name }));
+  const right = ["A", "A", "C", "C", "D", "D"].map((name) => makeProject({ name }));
   await db.insert(ProjectTable).values([...left, ...right]);
   const names = (projects: typeof left) => db
     .select({ name: ProjectTable.name })
@@ -100,7 +100,7 @@ export async function run(): Promise<TestResult[]> {
 
   for (const [name, operation, expected] of [
     ["UNION projected duplicates", union, ["A", "B", "C", "D"]],
-    ["UNION ALL projected duplicates", unionAll, ["A", "A", "A", "A", "A", "B", "B", "C", "C", "C", "D"]],
+    ["UNION ALL projected duplicates", unionAll, ["A", "A", "A", "A", "A", "B", "B", "C", "C", "C", "D", "D"]],
     ["INTERSECT projected duplicates", intersect, ["A", "C"]],
     ["INTERSECT ALL projected duplicates", intersectAll, ["A", "A", "C"]],
     ["EXCEPT projected duplicates", except, ["B"]],
