@@ -10,7 +10,7 @@ use crate::background_tasks::BackgroundTasks;
 use crate::config::{NodeConfig, TransportConfig};
 use crate::network::NodeEdge;
 use crate::{acp_ops, db_impls, node_acp, node_identity, timeout_secs};
-use crate::{Error, Node, Result};
+use crate::{Error, Node, NodeState, Result};
 
 #[cfg(feature = "p2p")]
 use crate::access_hooks::AccessHooks;
@@ -756,7 +756,7 @@ where
         local_peer_id.unwrap_or_else(|| defra_pinc::PeerId::new(String::new())),
     ));
 
-    Ok(Node {
+    Ok(Node::from_state(NodeState {
         database,
         txn_registry: registry,
         nac_manager,
@@ -815,7 +815,7 @@ where
         shutdown_notify: Notify::new(),
         #[cfg(feature = "otel")]
         telemetry: crate::single_slot(extras.telemetry),
-    })
+    }))
 }
 
 /// The identity that owns node access control when it is enabled at startup:
