@@ -2417,6 +2417,121 @@ fn an_import_from_before_a_purge_restores_the_document_a_later_backup_purged() {
     ]);
 }
 
+const UNIQUE_USERS: &str = "type User { name: String @index(unique: true) age: Int }";
+
+fn indexed_alice() -> Actions {
+    query(
+        "db1",
+        r#"query @explain(type: execute) { User(filter: {name: {_eq: "alice"}}) { _docID age } }"#,
+        m::explain_scan(json!({ "indexFetches": 1 })),
+    )
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+fn a_restored_unique_index_finds_its_document_and_refuses_a_duplicate() {
+    let alice = || {
+        query(
+            "db1",
+            r#"query { User(filter: {name: {_eq: "alice"}}) { _docID age } }"#,
+            json!({ "User": [{ "_docID": m::r("alice"), "age": 1 }] }),
+        )
+    };
+    run(vec![
+        node("db0"),
+        collection("db0", UNIQUE_USERS),
+        add("db0", "User", json!({ "name": "alice", "age": 1 }), "alice"),
+        export("db0", ""),
+        node("db1"),
+        import("db1", ""),
+        indexed_alice(),
+        alice(),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": "alice", "age": 2 })),
+            expected_error: Some(
+                "can not index a doc's field(s) that violates unique index".into(),
+            ),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        alice(),
+        query(
+            "db1",
+            "query { User { _docID name age } }",
+            json!({ "User": [{ "_docID": m::r("alice"), "name": "alice", "age": 1 }] }),
+        ),
+    ]);
+}
+
+/// Import into an existing collection merges histories, unlike a local add.
+/// Both holders survive, but only the smaller public ID owns the index entry.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn a_populated_restore_indexes_the_same_winner_as_a_peer_merge() {
+    let lookup = |name: &str, id: &str, age: i64| {
+        query(
+            "db1",
+            format!(r#"query {{ User(filter: {{name: {{_eq: "{name}"}}}}) {{ _docID age }} }}"#),
+            json!({ "User": [{ "_docID": m::r(id), "age": age }] }),
+        )
+    };
+    run(vec![
+        node("db0"),
+        collection("db0", UNIQUE_USERS),
+        add("db0", "User", json!({ "name": "bob", "age": 3 }), "bob"),
+        add(
+            "db0",
+            "User",
+            json!({ "name": "alice", "age": 2 }),
+            "incoming",
+        ),
+        add("db0", "User", json!({ "name": "zed", "age": 4 }), "zed"),
+        export("db0", ""),
+        node("db1"),
+        collection("db1", UNIQUE_USERS),
+        add("db1", "User", json!({ "name": "alice", "age": 1 }), "local"),
+        import("db1", ""),
+        query(
+            "db1",
+            "query { User(order: {age: ASC}) { _docID name age } }",
+            json!({ "User": [
+                { "_docID": m::r("local"), "name": "alice", "age": 1 },
+                { "_docID": m::r("incoming"), "name": "alice", "age": 2 },
+                { "_docID": m::r("bob"), "name": "bob", "age": 3 },
+                { "_docID": m::r("zed"), "name": "zed", "age": 4 }
+            ] }),
+        ),
+        // Derive the winner without consulting the unique name index.
+        Request {
+            request: "query { User(filter: {age: {_le: 2}}, order: {_docID: ASC}) { _docID age } }"
+                .into(),
+            expected_data: json!({ "User": m::all(json!([
+                m::unordered(json!([
+                    { "_docID": m::r("local"), "age": 1 },
+                    { "_docID": m::r("incoming"), "age": 2 }
+                ])),
+                m::sorted_strings("_docID")
+            ])) }),
+            common: Common {
+                capture: captures([("winner", "/data/User/0")]),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+        indexed_alice(),
+        query(
+            "db1",
+            r#"query { User(filter: {name: {_eq: "alice"}}) { _docID age } }"#,
+            json!({ "User": [m::r("winner")] }),
+        ),
+        lookup("bob", "bob", 3),
+        lookup("zed", "zed", 4),
+    ]);
+}
+
 /// A full-text index comes back on an empty node and scores as it did.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.faithful")]
