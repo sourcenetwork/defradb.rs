@@ -124,6 +124,14 @@ The same refusal applies to `TABLE pg_type` following a CTE, `TOP`, table hints 
 - The composite primary-key probe: `pg_catalog.pg_index` joined to `pg_catalog.pg_attribute` on `attrelid = indrelid` with `attnum = ANY(indkey)`, filtered by `indrelid = '<table>'::regclass` and `indisprimary`. The probe looks up the literal collection name. Use `'todo'::regclass` for `todo`; `'public.todo'::regclass` looks up the literal name `public.todo`, not `todo` in a schema. Comparing `indisprimary` with a numeric literal is not supported.
 - postgres.js's array bootstrap: `pg_catalog.pg_type` self-joined through `typelem` with `LEFT JOIN` or `LEFT OUTER JOIN`, grouped by the projected `oid` and `typarray`, filtered to `typcategory = 'A'`, ordered by the projected `oid`.
 
+# `defra.pg_compat.catalog.lookup`: Column discovery fails as a whole on a metadata error
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["wire::column_discovery_never_reports_partial_success"]
+- **Scope:** "`crates/database/pg-compat/tests/wire.rs` supplies a fallible collection provider to the live server. The Testo node cannot inject a failure between listing names and reading a schema."
+
+When a listed collection cannot be read, `information_schema.columns` returns `XX000` with the provider diagnostic and no rows, even if other columns have already been found. A collection that is no longer present is omitted. When all collections are available their scalar columns appear normally.
+
 # `defra.pg_compat.catalog.projection`: Describe and Execute name the same columns
 
 - **Parents:** ["defra.pg_compat.catalog"]
