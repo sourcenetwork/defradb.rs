@@ -563,6 +563,44 @@ pub(crate) async fn query_collection(
     systemstore: &NamespaceView,
     collection_name: &str,
 ) -> query::error::Result<Option<Collection>> {
+    let mut loaded = LoadedCollections::default();
+    let collection =
+        query_collection_unpublished(txn, systemstore, collection_name, &mut loaded).await?;
+    loaded.publish(txn).await?;
+    Ok(collection)
+}
+
+/// The collections a read-only transaction loaded and has yet to share with
+/// the ones after it. Sharing copies the database's cache, so a caller that
+/// loads many collections shares them together.
+#[derive(Default)]
+pub(crate) struct LoadedCollections(Vec<(String, Arc<Collection>)>);
+
+impl LoadedCollections {
+    /// Shares them at the committed schema version `txn` sees.
+    pub(crate) async fn publish(self, txn: &DbTxn) -> query::error::Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let committed = txn
+            .committed_collections()
+            .await
+            .map_err(query_exec_error)?;
+        if let Some((version, kept)) = committed {
+            kept.publish_all(version, &self.0);
+        }
+        Ok(())
+    }
+}
+
+/// [`query_collection`], leaving a collection it loaded in `loaded` for the
+/// caller to publish.
+pub(crate) async fn query_collection_unpublished(
+    txn: &DbTxn,
+    systemstore: &NamespaceView,
+    collection_name: &str,
+    loaded: &mut LoadedCollections,
+) -> query::error::Result<Option<Collection>> {
     if let Some(collection) = txn.cached_collection(collection_name) {
         return Ok(Some(collection));
     }
@@ -603,8 +641,10 @@ pub(crate) async fn query_collection(
         // definition's name would answer a later lookup of that name with
         // this collection.
         txn.cache_collection_named(collection_name, collection.clone());
-        if let Some((version, kept)) = committed {
-            kept.publish(version, collection_name, &Arc::new(collection.clone()));
+        if committed.is_some() {
+            loaded
+                .0
+                .push((collection_name.to_owned(), Arc::new(collection.clone())));
         }
     }
     Ok(collection)

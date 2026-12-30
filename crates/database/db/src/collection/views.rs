@@ -240,14 +240,19 @@ async fn load_view(txn: &LentTxn, version: u64) -> crate::Result<SchemaView> {
     names.sort_unstable();
 
     let mut collections = Vec::with_capacity(names.len());
+    let mut loaded = crate::collection::loader::LoadedCollections::default();
     for name in names {
         // A name whose definition is gone is an inconsistent store, which the
         // per-collection path also reads as absent: the view simply does not
         // hold it, rather than failing every statement on the node.
-        if let Some(collection) =
-            crate::collection::loader::query_collection(txn, &systemstore, &name)
-                .await
-                .map_err(crate::error::Error::QueryBoundary)?
+        if let Some(collection) = crate::collection::loader::query_collection_unpublished(
+            txn,
+            &systemstore,
+            &name,
+            &mut loaded,
+        )
+        .await
+        .map_err(crate::error::Error::QueryBoundary)?
         {
             // The definition keeps its own name; the view answers the name the
             // store registers it under, which a placeholder rename may have
@@ -263,6 +268,10 @@ async fn load_view(txn: &LentTxn, version: u64) -> crate::Result<SchemaView> {
             );
         }
     }
+    loaded
+        .publish(txn)
+        .await
+        .map_err(crate::error::Error::QueryBoundary)?;
     Ok(SchemaView::new(version, collections))
 }
 

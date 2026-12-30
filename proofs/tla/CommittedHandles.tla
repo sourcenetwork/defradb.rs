@@ -27,10 +27,12 @@
 \*   - ReadersOnly: only a transaction that cannot write keeps its load;
 \*   - OneCommit: a definition and the count of it become visible together.
 \*
-\* crates/database/db/src/collection/loader.rs query_collection is a load.
+\* crates/database/db/src/collection/loader.rs query_collection is a load, and
+\* LoadedCollections::publish keeps it (a view build keeps all of its loads in
+\* one publish, which is as many steps of this model as it has loads).
 \* crates/database/db/src/txn/mod.rs DbTxn::committed_collections decides who
 \* may use and keep one. crates/database/db/src/read/lensed/generation_cache.rs
-\* GenerationCache::get and GenerationCache::publish hold the kept load. The
+\* GenerationCache::get and GenerationCache::publish_all hold the kept load. The
 \* count is crates/engine/datastore/src/multistore.rs
 \* SharedTxn::advance_schema_version.
 

@@ -69,6 +69,26 @@ where
         published
     }
 
+    /// Publishes every one of `values`, computed at `generation`, in one
+    /// snapshot: the values already cached are copied once, however many are
+    /// added. Returns false, publishing nothing, as [`publish`](Self::publish)
+    /// does.
+    pub(crate) fn publish_all(&self, generation: u64, values: &[(String, Arc<V>)]) -> bool {
+        if values.is_empty() {
+            return self.generation() <= generation;
+        }
+        let mut published = false;
+        self.snapshot.rcu(|snapshot| {
+            let next = snapshot.with_all(
+                generation,
+                values.iter().map(|(key, value)| (key.as_str(), value)),
+            );
+            published = next.is_some();
+            next.unwrap_or_else(|| snapshot.clone())
+        });
+        published
+    }
+
     /// Starts the next generation of a cache whose generations are its own:
     /// every value cached so far is dropped, and a value computed before this
     /// call is refused by [`publish`](Self::publish).
@@ -117,15 +137,29 @@ impl<V> Snapshot<V> {
     /// snapshot is of a newer generation. The values of an older one are
     /// dropped whole.
     pub(super) fn with(&self, generation: u64, key: &str, value: &Arc<V>) -> Option<Self> {
+        self.with_all(generation, std::iter::once((key, value)))
+    }
+
+    /// [`with`](Self::with) for several values, in one copy.
+    fn with_all<'a>(
+        &self,
+        generation: u64,
+        values: impl ExactSizeIterator<Item = (&'a str, &'a Arc<V>)>,
+    ) -> Option<Self>
+    where
+        V: 'a,
+    {
         if self.generation > generation {
             return None;
         }
         let mut contexts = if self.generation == generation {
-            self.contexts.clone()
+            let mut contexts = self.contexts.clone();
+            contexts.reserve(values.len());
+            contexts
         } else {
-            RapidHashMap::with_capacity(1)
+            RapidHashMap::with_capacity(values.len())
         };
-        contexts.insert(key.to_owned(), Arc::clone(value));
+        contexts.extend(values.map(|(key, value)| (key.to_owned(), Arc::clone(value))));
         Some(Self {
             generation,
             contexts,
