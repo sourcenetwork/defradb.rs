@@ -623,6 +623,67 @@ fn a_driven_pool_runs_on_the_callers_thread_when_woken() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node_options.driven_abandon")]
+fn abandon_ends_a_driven_wait_without_discarding_a_finished_result() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    struct Dropped(Rc<Cell<usize>>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    let (pool, mut driver) = Pool::driven_here(small(1)).unwrap();
+    let started = Arc::new(Event::new());
+    let release = Arc::new(Event::new());
+    let returned = Event::new();
+    let drops = Rc::new(Cell::new(0));
+    std::thread::scope(|scope| {
+        let cancel = scope.spawn(|| {
+            let limit = Duration::from_secs(5);
+            let polled = crate::block_on_timeout(started.wait(), limit);
+            pool.abandon();
+            let ended = crate::block_on_timeout(returned.wait(), limit);
+            // A broken driver must still be able to finish the test.
+            release.set();
+            polled.unwrap();
+            ended.unwrap();
+        });
+        let entered = started.clone();
+        let fallback = release.clone();
+        let guard = Dropped(drops.clone());
+        let result = driver.block_on(async move {
+            let _guard = guard;
+            entered.set();
+            fallback.wait().await;
+        });
+        returned.set();
+        cancel.join().unwrap();
+        assert_eq!(result, Err(Error::ShutDown));
+    });
+    assert_eq!(drops.get(), 1);
+    assert!(driver.finished());
+    assert!(!crate::on_worker());
+    assert_eq!(driver.block_on(async { 7 }), Err(Error::ShutDown));
+    drop(driver);
+    assert_eq!(drops.get(), 1);
+
+    for abandon in [true, false] {
+        let (pool, mut driver) = Pool::driven_here(small(1)).unwrap();
+        let other = pool.clone();
+        let result = driver.block_on(async move {
+            if abandon {
+                other.abandon();
+            } else {
+                other.shutdown();
+                crate::yield_now().await;
+            }
+            42
+        });
+        assert_eq!(result, Ok(42));
+    }
+}
+#[test]
 fn a_thread_driving_its_pool_blocks_on_a_future() {
     std::thread::spawn(|| {
         let (pool, mut driver) = Pool::driven_here(small(1)).unwrap();

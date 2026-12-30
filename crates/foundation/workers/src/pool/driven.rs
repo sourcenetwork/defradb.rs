@@ -168,6 +168,8 @@ impl Driver {
     /// completes, parking the thread while there is nothing to do. Only for a
     /// driver from [`Pool::driven_here`]; one woken through a caller's waker
     /// returns [`Error::Config`].
+    /// If the pool is abandoned before the task completes, drops pending work
+    /// on this thread and returns [`Error::ShutDown`].
     #[cfg(not(target_family = "wasm"))]
     #[track_caller]
     pub fn block_on<F>(&mut self, future: F) -> crate::Result<F::Output>
@@ -193,17 +195,29 @@ impl Driver {
                     Poll::Pending => Err(Error::Consumed),
                 };
             }
+            // A graceful drain includes this task. Abandonment, in contrast,
+            // ends the wait even if the task will never wake again.
+            if worker.finished() {
+                self.stop();
+                return Err(Error::ShutDown);
+            }
             if worker.turn() == 0 && !done.is_finished() {
                 worker.idle();
             }
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            drop(worker);
+            self.shared.stopped.count_down();
         }
     }
 }
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        drop(self.worker.take());
-        self.shared.stopped.count_down();
+        self.stop();
     }
 }
 

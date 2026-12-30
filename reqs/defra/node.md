@@ -149,6 +149,14 @@ The owner is recorded only when node ACP is first set up on the store. A later s
 
 The configured reader is the node's identity, so the node needs one it keeps: `identity_ptr` names it, signing need not be enabled, and the identity's key may stay on the host with a remote signer. With signing turned off and no `identity_ptr`, the node refuses to start with `genesis_readers needs a node identity this node keeps: signing is disabled and identity_ptr is unset, so no document can name this node`.
 
+# `defra.node_options.driven_abandon`: Abandoning a driven pool ends an unfinished wait
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::tests::abandon_ends_a_driven_wait_without_discarding_a_finished_result"]
+- **Scope:** "Native worker test in crates/foundation/workers/src/pool/tests.rs: Testo cannot abandon a manually driven worker or inspect its thread-local task drops."
+
+`Driver::block_on` returns `Error::ShutDown` on abandonment while the awaited task is pending. Before returning it drops unfinished work once on the driving thread. A completed result wins, and graceful shutdown still lets admitted work complete.
+
 # `defra.node_options.compiled_queries`: A node compiles the queries it runs
 
 - **Parents:** ["defra.node_options"]
