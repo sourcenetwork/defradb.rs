@@ -386,6 +386,82 @@ fn test_unique_index_update() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.unique_move")]
+fn a_unique_move_preserves_another_documents_entry() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let index = UniqueIndex::new(1, test_index_description(true));
+        let alice = [NormalValue::String("alice".into())];
+        let bob = [NormalValue::String("bob".into())];
+        let mut seed = store.new_txn(false).await.unwrap();
+        index.save(&mut seed, 1, &alice).await.unwrap();
+        seed.commit().await.unwrap();
+
+        // Document 2 lost the slot to 1 during a merge. Both have the old value.
+        let mut txn = store.new_txn(false).await.unwrap();
+        index.update(&mut txn, 2, &alice, &bob).await.unwrap();
+        txn.commit().await.unwrap();
+
+        let mut txn = store.new_txn(false).await.unwrap();
+        assert_eq!(
+            index.conflicting_doc_id(&txn, &alice).await.unwrap(),
+            Some(1)
+        );
+        assert_eq!(index.conflicting_doc_id(&txn, &bob).await.unwrap(), Some(2));
+        let error = index.update(&mut txn, 1, &alice, &bob).await.unwrap_err();
+        assert!(matches!(
+            error,
+            crate::corekv::Error::UniqueConstraintViolation
+        ));
+        assert_eq!(
+            index.conflicting_doc_id(&txn, &alice).await.unwrap(),
+            Some(1)
+        );
+        assert_eq!(index.conflicting_doc_id(&txn, &bob).await.unwrap(), Some(2));
+
+        let carol = [NormalValue::String("carol".into())];
+        index.update(&mut txn, 1, &alice, &carol).await.unwrap();
+        txn.commit().await.unwrap();
+        let read = store.new_txn(true).await.unwrap();
+        assert_eq!(index.conflicting_doc_id(&read, &alice).await.unwrap(), None);
+        assert_eq!(
+            index.conflicting_doc_id(&read, &carol).await.unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            index.conflicting_doc_id(&read, &bob).await.unwrap(),
+            Some(2)
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.unique_move")]
+fn a_unique_move_removes_only_the_writers_null_entry() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let index = UniqueIndex::new(1, test_index_description(true));
+        let null = [NormalValue::Null];
+        let bob = [NormalValue::String("bob".into())];
+        index.save(&mut txn, 1, &null).await.unwrap();
+        index.save(&mut txn, 2, &null).await.unwrap();
+        index.update(&mut txn, 2, &null, &bob).await.unwrap();
+        txn.commit().await.unwrap();
+
+        let read = store.new_txn(true).await.unwrap();
+        let mut entries = index.get(&read, &null).await.unwrap();
+        assert_eq!(entries.next().await.unwrap().unwrap().doc_short_id, 1);
+        assert!(entries.next().await.unwrap().is_none());
+        assert_eq!(
+            index.conflicting_doc_id(&read, &bob).await.unwrap(),
+            Some(2)
+        );
+    })
+    .unwrap()
+}
+#[test]
 fn test_unique_index_delete() {
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();

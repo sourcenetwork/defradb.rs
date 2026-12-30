@@ -28,6 +28,14 @@ A sizing the store cannot hold is refused before the store opens. It is checked 
 
 Index behaviour beyond what Go's integration suite checks.
 
+# `defra.index.unique_move`: Moving a unique entry preserves other holders
+
+- **Parents:** ["defra.index"]
+- **Scenarios:** ["storage::index::tests::a_unique_move_preserves_another_documents_entry", "storage::index::tests::a_unique_move_removes_only_the_writers_null_entry"]
+- **Scope:** "Only the storage API can move an entry directly for a document whose old value is held by another document."
+
+If document 1 holds `alice` and document 2 also has that value but lost the unique slot, a direct `CollectionIndex::update` moving 2 to `bob` keeps `alice` with 1 and puts `bob` with 2. Moving the actual holder releases the old slot. A destination held by a different document returns `UniqueConstraintViolation` without changing either slot. For nulls the old entry belongs only to the document named by its key.
+
 # `defra.index.keyspace_isolation`: Secondary index keyspace isolation
 
 - **Parents:** ["defra.index"]

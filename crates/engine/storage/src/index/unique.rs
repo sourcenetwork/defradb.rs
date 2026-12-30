@@ -200,6 +200,26 @@ impl UniqueIndex {
         Ok(holder)
     }
 
+    /// Remove a validated entry for a delete or a move. A document can lose
+    /// the unique slot during a merge while retaining the value in its body.
+    async fn remove_entry(
+        &self,
+        txn: &mut dyn ReaderWriter,
+        doc_short_id: u64,
+        values: &[NormalValue],
+    ) -> Result<()> {
+        if Self::has_never_unique_field(values) {
+            let key = self.build_key_with_doc_short_id(values, doc_short_id)?;
+            return txn.delete(&key).await;
+        }
+        let key = self.build_key(values)?;
+        if let Some(existing) = txn.get(&key).await? {
+            if !existing.is_empty() && existing != encode_doc_short_id(doc_short_id) {
+                return Ok(());
+            }
+        }
+        txn.delete(&key).await
+    }
     /// Get the entry with exact field values.
     ///
     /// Returns an iterator that yields at most one document (uniqueness constraint).
@@ -331,14 +351,7 @@ impl CollectionIndex for UniqueIndex {
             }
         }
 
-        // Delete old entry (safe now that we've validated the new values)
-        if Self::has_never_unique_field(old_values) {
-            let old_key = self.build_key_with_doc_short_id(old_values, doc_short_id)?;
-            txn.delete(&old_key).await?;
-        } else {
-            let old_key = self.build_key(old_values)?;
-            txn.delete(&old_key).await?;
-        }
+        self.remove_entry(txn, doc_short_id, old_values).await?;
 
         // Insert new entry
         if Self::has_never_unique_field(new_values) {
@@ -359,22 +372,7 @@ impl CollectionIndex for UniqueIndex {
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         self.validate_field_count(values, doc_short_id)?;
 
-        if Self::has_never_unique_field(values) {
-            let key = self.build_key_with_doc_short_id(values, doc_short_id)?;
-            txn.delete(&key).await
-        } else {
-            let key = self.build_key(values)?;
-            // Only the entry's owner may delete it. With deterministic merge
-            // conflict resolution (#1111) a document can exist UNINDEXED for a
-            // value another document holds; deleting that loser must not free
-            // the winner's slot.
-            if let Some(existing) = txn.get(&key).await? {
-                if !existing.is_empty() && existing != encode_doc_short_id(doc_short_id) {
-                    return Ok(());
-                }
-            }
-            txn.delete(&key).await
-        }
+        self.remove_entry(txn, doc_short_id, values).await
     }
 
     async fn remove_all(&self, txn: &mut dyn ReaderWriter) -> Result<()> {
