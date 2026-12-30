@@ -9,6 +9,7 @@ use storage::index::IndexIterator;
 use crate::collection::loader::get_collection_with_lazy_load_query;
 use crate::error::index_read_query_error;
 use crate::index::IndexManager;
+use crate::read::index_order::collect_with_limit;
 use crate::read::seek::apply_cursor_seek_to_iterator;
 
 use super::LensedDocFetcher;
@@ -191,58 +192,8 @@ impl LensedDocFetcher {
         let limit = params.limit;
         let offset = params.offset;
 
-        async fn collect_with_limit<I>(
-            iter: &mut I,
-            limit: Option<u64>,
-            offset: u64,
-            value_filter: Option<&query::planner::index_selection::ScanValueFilter>,
-            budget: &mut workers::Budget,
-        ) -> Result<(Vec<u64>, u64), query::error::QueryError>
-        where
-            I: IndexIterator,
-        {
-            let mut entries = Vec::new();
-            let mut skipped = 0u64;
-            let mut total_iterated = 0u64;
-
-            loop {
-                budget.spend(1).await;
-                let Some(entry) = iter
-                    .next()
-                    .await
-                    .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
-                else {
-                    break;
-                };
-                total_iterated += 1;
-
-                if let Some(filter) = value_filter {
-                    if let Some(first_value) = entry.values.first() {
-                        if !filter.matches_value(first_value) {
-                            continue;
-                        }
-                    }
-                }
-
-                if skipped < offset {
-                    skipped += 1;
-                    continue;
-                }
-
-                entries.push(entry.doc_short_id);
-
-                if let Some(lim) = limit {
-                    if entries.len() >= lim as usize {
-                        break;
-                    }
-                }
-            }
-
-            Ok((entries, total_iterated))
-        }
-
         let vf = params.value_filter.as_ref();
-        let (raw_doc_short_ids, raw_fetches): (Vec<u64>, u64) = match &params.scan_type {
+        let (doc_short_ids, raw_fetches) = match &params.scan_type {
             IndexScanType::ExactMatch { values } => {
                 // Cursor seek is intentionally not applied: ExactMatch fetches a single
                 // value; pagination over a single value is meaningless.
@@ -385,12 +336,6 @@ impl LensedDocFetcher {
             }
             _ => unreachable!(),
         };
-
-        let mut seen = RapidHashSet::new();
-        let doc_short_ids: Vec<u64> = raw_doc_short_ids
-            .into_iter()
-            .filter(|id| seen.insert(*id))
-            .collect();
 
         let bound = crate::read::index_order::resolve_bound(&params.scan_type, offset, limit);
         let resolved =

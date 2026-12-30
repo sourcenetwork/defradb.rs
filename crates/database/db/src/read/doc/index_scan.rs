@@ -5,6 +5,7 @@ use query::planner::index_selection::{IndexScanParams, IndexScanType};
 use super::DbDocFetcher;
 use crate::collection::loader::get_collection_with_index_manager_query;
 use crate::error::index_read_query_error;
+use crate::read::index_order::collect_with_limit;
 use crate::read::seek::apply_cursor_seek_to_iterator;
 
 impl DbDocFetcher {
@@ -42,68 +43,12 @@ impl DbDocFetcher {
         let limit = params.limit;
         let offset = params.offset;
 
-        // Helper to collect entries with optional early termination and value filtering.
-        // Returns (doc_short_ids, total_iterated) where total_iterated counts ALL entries
-        // including those filtered out (for indexFetches metrics).
-        async fn collect_with_limit<I>(
-            iter: &mut I,
-            limit: Option<u64>,
-            offset: u64,
-            value_filter: Option<&query::planner::index_selection::ScanValueFilter>,
-            budget: &mut workers::Budget,
-        ) -> Result<(Vec<u64>, u64), query::error::QueryError>
-        where
-            I: IndexIterator,
-        {
-            let mut entries = Vec::new();
-            let mut skipped = 0u64;
-            let mut total_iterated = 0u64;
-
-            loop {
-                budget.spend(1).await;
-                let Some(entry) = iter
-                    .next()
-                    .await
-                    .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
-                else {
-                    break;
-                };
-                total_iterated += 1;
-
-                // Apply scan-level value filter (matches Go's indexLikeMatcher)
-                if let Some(filter) = value_filter {
-                    if let Some(first_value) = entry.values.first() {
-                        if !filter.matches_value(first_value) {
-                            continue;
-                        }
-                    }
-                }
-
-                // Skip offset entries
-                if skipped < offset {
-                    skipped += 1;
-                    continue;
-                }
-
-                entries.push(entry.doc_short_id);
-
-                // Early termination when limit reached
-                if let Some(lim) = limit {
-                    if entries.len() >= lim as usize {
-                        break;
-                    }
-                }
-            }
-
-            Ok((entries, total_iterated))
-        }
-
         // Execute the appropriate scan based on scan type.
         // Returns (doc_short_ids, raw_fetches) where raw_fetches counts ALL entries
         // iterated including those filtered out by value_filter (for indexFetches
         // metrics). OrScan branches recurse and return already-resolved DocIDs.
         let vf = params.value_filter.as_ref();
-        let (raw_doc_short_ids, raw_fetches): (Vec<u64>, u64) = match &params.scan_type {
+        let (doc_short_ids, raw_fetches) = match &params.scan_type {
             IndexScanType::ExactMatch { values } => {
                 // Cursor seek is intentionally not applied: ExactMatch fetches a single
                 // value; pagination over a single value is meaningless.
@@ -250,15 +195,6 @@ impl DbDocFetcher {
             }
             _ => (Vec::new(), 0),
         };
-
-        // Deduplicate doc short IDs while preserving order.
-        // Array indexes can return the same document multiple times (once per array
-        // element). The public DocIDs are then resolved at this (db) layer.
-        let mut seen = RapidHashSet::new();
-        let doc_short_ids: Vec<u64> = raw_doc_short_ids
-            .into_iter()
-            .filter(|id| seen.insert(*id))
-            .collect();
 
         let bound = crate::read::index_order::resolve_bound(&params.scan_type, offset, limit);
         let resolved =

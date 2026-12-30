@@ -236,6 +236,13 @@ Arrays containing null elements are indexed; `_any`, `_all` and `_none` filters 
 
 After an update adds, removes or reorders array elements, `_any` filters return the document only if the sought element is present in the new array.
 
+# `defra.index.array.page`: A page counts distinct documents, not matching array elements
+
+- **Parents:** ["go.index.array"]
+- **Scenarios:** ["index::order_limit_offset::multiple_array_entries_do_not_consume_the_next_document", "db::read::index_scan_budget::every_fetcher_pages_distinct_documents_not_array_entries"]
+
+For a composite index on `name` and `numbers`, A with `[1,2]` and B with `[3]` fill a two-document page ordered by name. Skipping one document returns B. Index fetch counts still include both keys for A.
+
 # `go.index.array.composite`: Composite indexes with array fields
 
 - **Parents:** ["go.index.array"]
