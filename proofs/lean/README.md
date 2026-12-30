@@ -213,6 +213,11 @@ Retry ladder (`RetrySchedule.Ladder`):
 - `RetrySchedule.cap_follows_ladder`, `cap_repeats_last`: `[propext, Quot.sound]`
 - `RetrySchedule.default_accepted`: `[propext, Quot.sound]`
 
+Standalone lens budgets (`LensHostLimits`): Nonempty migrations must observe database limits while empty lists pass the input through.
+See `tools/lens-host/src/main.rs`.
+
+- `bounded`, `passthrough`: *(no axioms)*
+
 Standalone lens configuration (`LensHostConfig`): Check top-level fields before treating an empty pipeline as identity.
 See `tools/lens-host/src/main.rs`.
 

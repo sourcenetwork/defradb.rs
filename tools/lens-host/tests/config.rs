@@ -22,6 +22,55 @@ fn run(config: Value) -> Output {
     child.wait_with_output().unwrap()
 }
 
+// The guest does a finite amount of work before reading each document. Even an
+// accidentally unbounded host returns, so the negative case cannot hang CI.
+fn finite_guest(iterations: u32) -> lens::LensConfig {
+    let wasm = wat::parse_str(format!(
+        r#"(module
+        (import "lens" "next" (func $next (result i32)))
+        (memory (export "memory") 1)
+        (func (export "alloc") (param i32) (result i32) i32.const 1024)
+        (func (export "transform") (result i32) (local $left i32)
+            i32.const {iterations} local.set $left
+            loop $work
+                local.get $left i32.const 1 i32.sub local.tee $left br_if $work
+            end
+            call $next))"#
+    ))
+    .unwrap();
+    lens::LensConfig::new("v1", "v2", lens::LensModule::from_bytes(wasm))
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.collection_version.migrations.host_limits")]
+async fn the_host_and_database_share_document_limits() {
+    let store = lens::default_store().unwrap();
+    for iterations in [1, 1_000_000] {
+        let config = finite_guest(iterations);
+        let output = run(serde_json::to_value(&config).unwrap());
+        let id = store.add(config).await.unwrap();
+        let doc = serde_json::from_value(json!({"n": 7})).unwrap();
+        let result = store.transform_doc(&id, doc, false).await;
+        if iterations == 1 {
+            let transformed = result.unwrap();
+            assert_eq!(transformed["n"], 7);
+            assert!(output.status.success(), "{:?}", output.stderr);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+                json!([transformed, null])
+            );
+        } else {
+            assert!(matches!(result, Err(lens::Error::FuelLimit)));
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8(output.stderr).unwrap().trim(),
+                lens::Error::FuelLimit.to_string()
+            );
+        }
+    }
+}
+
 #[test]
 #[mantra_macros::req_test("defra.collection_version.migrations.host_config")]
 fn the_host_never_runs_an_unrecognized_list_as_identity() {

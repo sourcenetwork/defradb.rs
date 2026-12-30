@@ -243,6 +243,15 @@ A `test` op on a collection name, field, field name or kind (addressed by versio
 
 `ConfigureMigration` (`client schema migration set`) records a transform between two versions, even for unknown versions; several are returned by `GetCollections`, a second one with the same source replaces the first, a migration set in a transaction is visible inside it, and one between non-adjacent versions fails with `cannot migrate between non-adjacent collection versions`.
 
+# `defra.collection_version.migrations.host_limits`: Standalone transforms use database limits
+
+- **Parents:** ["go.collection_version.migrations.configure"]
+- **Scenarios:** ["the_host_and_database_share_document_limits"]
+- **Scope:** "The binary case in `tools/lens-host/tests/config.rs` compares lens-host output and exit status with the database store. Testo has no client for this executable."
+
+For a nonempty module list, `lens-host` uses the same memory, fuel, epoch deadline, tick period and concurrency limits as the native database store. If a document exhausts its fuel, the host exits with status 1, writes `lens transform ran out of fuel for one document` to standard error and emits no JSON. An empty module list still returns the input unchanged.
+
+
 # `defra.collection_version.migrations.host_config`: The standalone lens host recognizes module lists
 
 - **Parents:** ["go.collection_version.migrations.configure"]
