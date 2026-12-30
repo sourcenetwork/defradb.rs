@@ -139,8 +139,8 @@ pub(crate) fn scalar_kind_to_sagax(kind: &FieldKind) -> Option<DataType> {
 }
 
 /// Whether a plan may return a field of this kind but not filter, sort, group or aggregate on
-/// it. A `DateTime` is stored as the text it was written with, and a filter matches the moment
-/// it names, which bytewise comparison gets wrong once offsets or fractions differ.
+/// it. A `DateTime` is stored as text with its own offset, and a filter matches the moment it
+/// names, which bytewise comparison gets wrong once offsets or fractions differ.
 pub(crate) fn returned_only(kind: &FieldKind) -> bool {
     matches!(
         kind,

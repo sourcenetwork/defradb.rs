@@ -177,7 +177,7 @@ When a node on disk shuts down from outside its workers, its worker pool stops o
 - **Scenarios:** ["node::compiled_queries::a_query_that_returns_a_date_is_compiled_and_one_that_compares_it_is_not"]
 - **Scope:** "in-process only: which queries a compiled form answered is read from the compiled-query report, a Rust surface with no HTTP, CLI or Go counterpart"
 
-A query that returns a `DateTime` field, and does not filter, sort, group or aggregate on one, is answered by its compiled form like any other query. The field comes back exactly as it does without compiled queries: the text of the time that was written, with its own offset and fraction of a second, or null. A query that filters, sorts, groups or aggregates on a `DateTime` field is answered without a compiled form, so a filter still matches by the moment a value names and not by its text: `2026-01-01T00:30:00+01:00` is before `2026-01-01T00:00:00Z`.
+Returning a `DateTime` field does not keep a query from being compiled: a query that returns one, and does not filter, sort, group or aggregate on one, is answered by its compiled form whenever the same query without that field would be. The field comes back exactly as it does without compiled queries: the time that was written, with its own offset and with the trailing zeros of its fraction of a second left out (`.120Z` comes back as `.12Z`), or null. A query that filters, sorts, groups or aggregates on a `DateTime` field is answered without a compiled form, so a filter still matches by the moment a value names and not by its text: `2026-01-01T00:30:00+01:00` is before `2026-01-01T00:00:00Z`.
 
 # `defra.node_options.compiled_queries.repeated`: A node answers a repeated query from its text
 
