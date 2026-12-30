@@ -289,7 +289,7 @@ fn encode_grouped_response(
     for doc in docs {
         // Apply HAVING filter
         if let Some(having) = having_filter {
-            if !evaluate_having(doc, having) {
+            if !evaluate_having(doc, having)? {
                 continue;
             }
         }
@@ -329,6 +329,7 @@ fn encode_grouped_response(
                 Some(serde_json::Value::Number(n)) => {
                     encoder.encode_field(&n.as_i64().unwrap_or(0))?;
                 }
+                Some(serde_json::Value::Null) => encoder.encode_field(&None::<&str>)?,
                 _ => {
                     encoder.encode_field(&0_i64)?;
                 }
@@ -344,20 +345,29 @@ fn encode_grouped_response(
     )))
 }
 
-fn evaluate_having(doc: &serde_json::Value, having: &HavingPredicate) -> bool {
+/// HAVING only keeps SQL TRUE. For comparisons combined with AND and OR,
+/// tracking truth suffices: neither FALSE nor UNKNOWN can satisfy a branch.
+fn evaluate_having(doc: &serde_json::Value, having: &HavingPredicate) -> PgWireResult<bool> {
     match having {
+        // Check both operands so a malformed result never depends on branch order.
         HavingPredicate::And(children) => {
-            evaluate_having(doc, &children.0) && evaluate_having(doc, &children.1)
+            Ok(evaluate_having(doc, &children.0)? & evaluate_having(doc, &children.1)?)
         }
         HavingPredicate::Or(children) => {
-            evaluate_having(doc, &children.0) || evaluate_having(doc, &children.1)
+            Ok(evaluate_having(doc, &children.0)? | evaluate_having(doc, &children.1)?)
         }
         HavingPredicate::Compare(agg, op, threshold) => {
-            let value = doc
-                .get(agg_func_name(agg))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            evaluate_single_having(value, op, *threshold)
+            let name = agg_func_name(agg);
+            let value = doc.get(name).ok_or_else(|| {
+                super::pg_error("XX000", format!("missing HAVING result for {name}"))
+            })?;
+            if value.is_null() {
+                return Ok(false);
+            }
+            let number = value.as_f64().ok_or_else(|| {
+                super::pg_error("XX000", format!("invalid numeric HAVING result for {name}"))
+            })?;
+            Ok(evaluate_single_having(number, op, *threshold))
         }
     }
 }
@@ -397,7 +407,79 @@ mod tests {
             panic!("expected a grouped HAVING predicate");
         };
         let doc = serde_json::json!({ "COUNT": 2, "AVG": avg });
-        evaluate_having(&doc, &filter)
+        evaluate_having(&doc, &filter).unwrap()
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.having.null_comparison")]
+    fn having_keeps_only_true_groups_and_preserves_aggregate_nulls() {
+        use futures::{FutureExt, TryStreamExt};
+        use pgwire::api::results::Response;
+        use pgwire::error::PgWireError;
+        use serde_json::json;
+
+        let filter = |predicate: &str, docs: &[serde_json::Value]| {
+            let SqlStatement::GroupBy {
+                group_columns,
+                aggregates,
+                having_filter: Some(having),
+                ..
+            } = parse_with_projection("MIN(rate), COUNT(*)", predicate).unwrap()
+            else {
+                panic!("expected a grouped predicate");
+            };
+            super::encode_grouped_response(docs, &group_columns, &aggregates, Some(&having))
+        };
+        let docs = [
+            json!({"bucket":"a", "MIN":null, "COUNT":1}),
+            json!({"bucket":"b", "MIN":0, "COUNT":2}),
+            json!({"bucket":"c", "MIN":2, "COUNT":3}),
+        ];
+        for (predicate, expected) in [
+            ("MIN(rate) < 1", "b"),
+            ("MIN(rate) <> 2", "b"),
+            ("MIN(rate) < 1 AND COUNT(*) > 0", "b"),
+            ("MIN(rate) < 1 OR COUNT(*) = 1", "ab"),
+            ("COUNT(*) = 1 OR MIN(rate) < 1", "ab"),
+            ("MIN(rate) < 1 OR COUNT(*) < 1", "b"),
+            ("MIN(rate) < 1 AND COUNT(*) < 1", ""),
+        ] {
+            let Response::Query(mut response) = filter(predicate, &docs).unwrap() else {
+                panic!("expected grouped rows");
+            };
+            let rows = response
+                .data_rows()
+                .try_collect::<Vec<_>>()
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+            assert_eq!(rows.len(), expected.len(), "{predicate}");
+            for (row, bucket) in rows.iter().zip(expected.bytes()) {
+                // Each text field starts with its signed big-endian length. A
+                // qualifying null minimum has length -1, not a one-byte zero.
+                let fields: &[u8] = match bucket {
+                    b'a' => b"\0\0\0\x01a\xff\xff\xff\xff\0\0\0\x011",
+                    b'b' => b"\0\0\0\x01b\0\0\0\x010\0\0\0\x012",
+                    _ => unreachable!(),
+                };
+                assert_eq!(row.data.as_ref(), fields, "{predicate}");
+            }
+        }
+        for (doc, expected) in [
+            (json!({"COUNT":1}), "missing HAVING result for MIN"),
+            (
+                json!({"COUNT":1,"MIN":"bad"}),
+                "invalid numeric HAVING result for MIN",
+            ),
+        ] {
+            let Err(PgWireError::UserError(error)) =
+                filter("COUNT(*) = 1 OR MIN(rate) < 1", &[doc])
+            else {
+                panic!("expected an invalid response error");
+            };
+            assert_eq!(error.code, "XX000");
+            assert_eq!(error.message, expected);
+        }
     }
 
     #[test]
@@ -460,7 +542,7 @@ mod tests {
         };
         assert_eq!(aggregates[0].func, AggFunc::Avg);
         assert_eq!(aggregates[0].field.as_deref(), Some("discount"));
-        assert!(evaluate_having(&serde_json::json!({ "AVG": 0.0 }), &filter));
+        assert!(evaluate_having(&serde_json::json!({ "AVG": 0.0 }), &filter).unwrap());
     }
 
     #[test]

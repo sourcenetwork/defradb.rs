@@ -49,6 +49,15 @@ In `SELECT` and `UPDATE` predicates on integer columns, a bare integer must fit 
 
 For a supported grouped `HAVING` comparison, `=` keeps exactly the groups whose computed aggregate and numeric literal are equal after conversion to double precision; `!=` and `<>` keep the other groups. There is no tolerance: `HAVING AVG(discount) = 0` distinguishes an average of `1e-17` from zero. This does not specify null aggregate behavior or exact integer comparison beyond double precision.
 
+# `defra.pg_compat.having.null_comparison`: NULL is not a numeric result in HAVING
+
+- **Parents:** ["defra.pg_compat.having.aggregate_binding"]
+- **Scenarios:** ["handler::query_aggregate::tests::having_keeps_only_true_groups_and_preserves_aggregate_nulls"]
+- **Scope:** "The native scenario in `crates/database/pg-compat/src/handler/query_aggregate.rs` supplies raw grouped response cells and checks the encoded rows. Testo cannot inject absent or malformed backend aggregate fields."
+
+A grouped comparison against an explicit null is unknown, never a comparison against zero. Only true predicates keep a row. A true alternative in `OR` can keep a null aggregate, which remains SQL NULL in the returned row. A missing or nonnumeric predicate operand is a backend error even under a true alternative: SQLSTATE `XX000` with `missing HAVING result for <function>` or `invalid numeric HAVING result for <function>`.
+
+
 # `defra.pg_compat.having.aggregate_binding`: HAVING compares an unambiguous projected aggregate
 
 - **Parents:** ["defra"]
