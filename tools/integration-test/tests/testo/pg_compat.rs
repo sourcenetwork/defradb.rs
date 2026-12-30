@@ -16,6 +16,7 @@ mod frames;
 mod grouped_join;
 mod join_width;
 mod json_input;
+mod jsonb;
 mod predicate_depth;
 mod prepared;
 mod regclass;
