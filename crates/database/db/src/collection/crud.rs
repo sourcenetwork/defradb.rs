@@ -252,14 +252,24 @@ impl Collection {
         doc_short_id: u64,
         doc_id: &DocID,
     ) -> Result<Option<Document>> {
-        // Check if document is deleted
+        self.get_live_with_format(datastore, doc_short_id, doc_id)
+            .await
+            .map(|opt| opt.map(|(doc, _)| doc))
+    }
+
+    /// Return the document and whether it came from a legacy whole-CBOR value.
+    /// Merge needs the format of the same read that supplied the local vote.
+    pub(crate) async fn get_live_with_format(
+        &self,
+        datastore: &NamespaceView,
+        doc_short_id: u64,
+        doc_id: &DocID,
+    ) -> Result<Option<(Document, bool)>> {
         if self.is_deleted(datastore, doc_short_id).await? {
             return Ok(None);
         }
-
-        self.get_with_datastore_include_deleted(datastore, doc_short_id, doc_id, false)
+        self.read_with_format(datastore, doc_short_id, doc_id, false)
             .await
-            .map(|opt| opt.map(|(doc, _)| doc))
     }
 
     /// Get a document by short ID with its deletion status.
@@ -272,14 +282,14 @@ impl Collection {
         doc_id: &DocID,
         check_deleted: bool,
     ) -> Result<Option<(Document, bool)>> {
-        self.get_with_datastore_include_deleted_impl(
-            datastore,
-            doc_short_id,
-            doc_id,
-            check_deleted,
-            false,
-        )
-        .await
+        let Some((doc, _)) = self
+            .read_with_format(datastore, doc_short_id, doc_id, false)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let deleted = check_deleted && self.is_deleted(datastore, doc_short_id).await?;
+        Ok(Some((doc, deleted)))
     }
 
     async fn get_with_datastore_full_value(
@@ -288,17 +298,16 @@ impl Collection {
         doc_short_id: u64,
         doc_id: &DocID,
     ) -> Result<Option<Document>> {
-        self.get_with_datastore_include_deleted_impl(datastore, doc_short_id, doc_id, false, true)
+        self.read_with_format(datastore, doc_short_id, doc_id, true)
             .await
             .map(|result| result.map(|(doc, _)| doc))
     }
 
-    async fn get_with_datastore_include_deleted_impl(
+    async fn read_with_format(
         &self,
         datastore: &NamespaceView,
         doc_short_id: u64,
         doc_id: &DocID,
-        check_deleted: bool,
         full_value_read: bool,
     ) -> Result<Option<(Document, bool)>> {
         let (data, version) = self

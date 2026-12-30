@@ -656,12 +656,18 @@ What a document is, how it is named (`defra.document.id`, in `document-id.md`), 
 # `defra.document.nullable_cbor`: Null positions do not change integer values
 
 - **Parents:** ["defra.document"]
-- **Scenarios:** ["mutation::add::field_kinds::nullable_cbor::nullable_integers_keep_their_wire_values"]
+- **Scenarios:** ["mutation::add::field_kinds::nullable_cbor::nullable_integers_keep_their_wire_values", "merge_handler_tests::a_whole_cbor_null_first_int_list_keeps_its_local_vote"]
+- **Scope:** "`crates/database/db/tests/merge/merge_handler_tests.rs` installs a pre-part-ID document with and without a merge register, which cannot be created through a client."
 
 When every integer in a CBOR list of integers and nulls fits in signed
 64 bits, decoding and re-encoding preserves each integer and each null
 position, even when several nulls come first. A number in a JSON array
 keeps its JSON encoding.
+
+At equal priority a null-first integer list in a legacy whole-CBOR document
+keeps its previous JSON vote with or without a register. A typed nullable
+integer part keeps its integer vote. Reading an exact integer does not
+change the winner of an existing tie.
 
 # `defra.document.typed_nillable_arrays`: Typed lists fill nillable-element arrays
 

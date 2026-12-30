@@ -1,13 +1,17 @@
 ------------------------- MODULE NullableCborInteger -------------------------
-\* Rust: crates/building-blocks/document/src/encoding_cbor.rs cbor_to_normal_value, normal_value_to_cbor
-\* Rust: crates/building-blocks/crdt/src/stored.rs Part::materialize_for
-\* Rust: crates/building-blocks/document/src/encoding_cbor.rs cbor_to_register_value
-\* Rust: crates/building-blocks/crdt/src/field/lww.rs LwwField::materialize
+\* Rust: crates/building-blocks/document/src/encoding_cbor.rs
+\* `cbor_to_normal_value`, `normal_value_to_cbor`, `cbor_to_register_value`
+\* Rust: crates/building-blocks/crdt/src/stored.rs
+\* `Part::materialize_for`
+\* Rust: crates/building-blocks/crdt/src/field/lww.rs
+\* `LwwField::materialize`
+\* Rust: crates/database/db/src/merge/merge_handler/field_state.rs
+\* `DbMergeHandler::reseed_from_document`
 \* A client sends a nullable integer list twice. A leading null must not
 \* obscure the integer, later mixed items must prevent a typed decode,
 \* and an actual JSON number must retain its usual representation.
-\* A peer also replays an old block without a usable field declaration.
-\* Its register vote must agree with a node using the older reader.
+\* Whether replayed from an old block or seeded from a whole document,
+\* the untyped register vote must agree with a node using the older reader.
 EXTENDS Naturals, Sequences                               \* model the item types, not float arithmetic
 CONSTANT Mode                                            \* one faulty codec rule per run
 VARIABLES input, phase, typed, output, legacy             \* the client result and a peer's untyped vote

@@ -1,7 +1,16 @@
--- Rust: crates/building-blocks/document/src/encoding_cbor.rs cbor_to_normal_value, normal_value_to_cbor
--- Rust: crates/building-blocks/crdt/src/stored.rs Part::materialize_for
--- Rust: crates/building-blocks/document/src/encoding_cbor.rs cbor_to_register_value
--- Rust: crates/building-blocks/crdt/src/field/lww.rs LwwField::materialize
+/-!
+A client preserves exact integers. Peers retain the old ordering for
+untyped votes, including a vote recovered from a whole document.
+
+Rust: crates/building-blocks/document/src/encoding_cbor.rs
+`cbor_to_normal_value`, `normal_value_to_cbor`, `cbor_to_register_value`
+Rust: crates/building-blocks/crdt/src/stored.rs
+`Part::materialize_for`
+Rust: crates/building-blocks/crdt/src/field/lww.rs
+`LwwField::materialize`
+Rust: crates/database/db/src/merge/merge_handler/field_state.rs
+`DbMergeHandler::reseed_from_document`
+-/
 namespace NullableCborInteger
 
 -- A caller decodes a list with an absent first reading. A missing reading
@@ -43,7 +52,7 @@ def register (legacy client : List Item → List Nat) (items : List Item) := -- 
   | .absent :: _ => legacy items                     -- no first reading to identify the type
   | _ => client items                                 -- other lists keep the shared encoding
 
--- A newer client decoder cannot change which peer wins a tie on a null-first block.
+-- A block or a whole-document seed must keep the legacy vote on a null-first list.
 theorem sameVote (old new : List Item → List Nat) (rest incumbent : List Item)
     (other : List Nat) (h : old (.absent :: rest) = old incumbent) : -- the same old vote in two spellings
     (other < register old new (.absent :: rest)) ↔ (other < old incumbent) := by

@@ -29,6 +29,8 @@ pub(crate) struct BlockReads {
     heads: Option<(u64, Set)>,
     /// The value read, with the version and short ID it was read for.
     document: Option<(String, u64, Option<Document>)>,
+    /// Only whole-CBOR documents predate the schema-aware register spelling.
+    pub(super) whole_cbor: bool,
     /// The collection this attempt has written an owed-reindex record for.
     reindex_owed: Option<String>,
 }
@@ -97,8 +99,10 @@ impl BlockReads {
             }
         }
         let document = collection
-            .get_with_datastore(datastore, doc_short_id, doc_id)
+            .get_live_with_format(datastore, doc_short_id, doc_id)
             .await?;
+        self.whole_cbor = document.as_ref().is_some_and(|(_, whole)| *whole);
+        let document = document.map(|(doc, _)| doc);
         self.document = Some((
             collection.version_id().to_string(),
             doc_short_id,
@@ -116,7 +120,7 @@ impl BlockReads {
     /// decode for it; without one the next read reads the document again.
     pub(crate) fn wrote_field(&mut self, field: &str, value: Option<&NormalValue>) {
         match (value, &mut self.document) {
-            (Some(value), Some((_, _, Some(document)))) => {
+            (Some(value), Some((_, _, Some(document)))) if !self.whole_cbor => {
                 document.load(field.to_owned(), value.clone());
             }
             _ => self.document = None,

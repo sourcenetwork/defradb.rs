@@ -4699,8 +4699,7 @@ fn a_losing_branch_journals_only_a_visible_legacy_repair() {
         for (document, journaled) in [(array, true), (blob, false)] {
             merge_legacy_value_at(
                 ("type Files { content: Blob }", NormalValue::Bytes(vec![0])),
-                document,
-                array,
+                LegacySeed::Parts(document, array),
                 3,
                 (2, &[0x41, 9]),
                 Some((blob, NormalValue::Bytes(vec![1, 2]))),
@@ -4720,8 +4719,7 @@ fn merge_legacy_value(
 ) {
     merge_legacy_value_at(
         schema,
-        document_bytes,
-        register_bytes,
+        LegacySeed::Parts(document_bytes, register_bytes),
         priority,
         (priority, incoming),
         expected,
@@ -4729,10 +4727,14 @@ fn merge_legacy_value(
     );
 }
 
+enum LegacySeed<'a> {
+    Parts(&'a [u8], &'a [u8]),
+    Whole(&'a [u8], Option<&'a [u8]>),
+}
+
 fn merge_legacy_value_at(
     schema: (&str, NormalValue),
-    document_bytes: &[u8],
-    register_bytes: &[u8],
+    seed: LegacySeed<'_>,
     priority: u8,
     (incoming_priority, incoming): (u8, &[u8]),
     expected: Option<(&[u8], NormalValue)>,
@@ -4787,7 +4789,7 @@ fn merge_legacy_value_at(
             None,
             false,
         );
-        if matches!(journal, Some((true, _))) {
+        if matches!(journal, Some((true, _))) || matches!(seed, LegacySeed::Whole(..)) {
             // Mark the parent seen through a real merge before installing
             // the legacy state. Only the arriving branch can repair it now.
             let genesis = Block::from_dag_cbor(&created.block).unwrap();
@@ -4839,7 +4841,10 @@ fn merge_legacy_value_at(
                 priority: u64::from(incoming_priority),
                 data: incoming.to_vec(),
             }),
-            created.field_cids,
+            match seed {
+                LegacySeed::Whole(..) => vec![],
+                LegacySeed::Parts(..) => created.field_cids,
+            },
             vec![],
         );
         let field_cid = field.generate_cid().unwrap();
@@ -4904,11 +4909,7 @@ fn merge_legacy_value_at(
         let txn = handler.db().new_txn(true).await.unwrap();
         let datastore = txn.datastore().unwrap();
         let winner = datastore.get(&register.bytes()).await.unwrap().unwrap();
-        assert_eq!(
-            winner.as_ref(),
-            expected,
-            "doc={document_bytes:?} register={register_bytes:?} incoming={incoming:?}"
-        );
+        assert_eq!(winner.as_ref(), expected, "incoming={incoming:?}");
         let bytes = datastore.get(&key).await.unwrap().unwrap();
         let stored = crdt::stored::StoredDocument::decode(&bytes).unwrap();
         let part = stored

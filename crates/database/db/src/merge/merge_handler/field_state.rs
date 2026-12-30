@@ -139,6 +139,23 @@ impl DbMergeHandler {
         if hs_priority == 0 {
             return Ok((true, false));
         }
+        // Before part IDs, a null-first list arrived here as JSON, even if
+        // the field accepted nullable integers. Restore that vote *before*
+        // projection, not just on decode failure. A typed part keeps its bytes.
+        let legacy;
+        let field_value = match field_value {
+            NormalValue::NillableIntElementArray(items)
+                if reads.whole_cbor
+                    && state.kind == ValueKind::Lww
+                    && matches!(items.first(), Some(None)) =>
+            {
+                legacy = NormalValue::JsonArray(
+                    items.iter().copied().map(serde_json::Value::from).collect(),
+                );
+                &legacy
+            }
+            value => value,
+        };
         let failed = |error: crdt::FieldCrdtError| MergeError::MergeFailed(error.to_string());
         let seed =
             if state.kind == ValueKind::Lww && (is_json_field(field) || field.kind.is_relation()) {
