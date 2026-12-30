@@ -105,6 +105,13 @@ Creating or updating a document whose relation ID (`_publishedID`, `published`, 
 
 The collection's update-with-filter accepts a filter as GraphQL text, a map, or an optional filter, plus a JSON updater (`{"name": "Eric"}`), and updates matching documents; no filter updates every document. An int filter `_eq: 9007199254740993` updates only that document, not its neighbour 9007199254740992.
 
+# `defra.mutation.update.required_timestamp`: A refused null update keeps the stored timestamp
+
+- **Parents:** ["go.mutation.update"]
+- **Scenarios:** ["mutation::update::field_kinds::date_time_required::rejected_null_update_preserves_required_timestamp_and_prior_edit"]
+
+An update can omit a `DateTime!` field and change another field. Setting the required timestamp to null fails with `null value provided for non-nillable field. Name: <field>`. The rejected update changes no fields, even when it also supplies a valid name. The document keeps its ID, timestamp and prior edit.
+
 # `go.mutation.update.set_null`: Setting a scalar to null
 
 - **Parents:** ["go.mutation.update"]
@@ -129,9 +136,10 @@ Updating `[Boolean!]`, `[Float!]`, `[Int!]` or `[String!]` with a same-size, sho
 # `go.mutation.update.nillable_arrays`: Updating arrays with null elements
 
 - **Parents:** ["go.mutation.update"]
-- **Scenarios:** ["mutation.update.field_kinds.with-array-of-nillable-booleans", "mutation.update.field_kinds.with-array-of-nillable-floats", "mutation.update.field_kinds.with-array-of-nillable-ints", "mutation.update.field_kinds.with-array-of-strings-ints"]
+- **Scenarios:** ["mutation.update.field_kinds.with-array-of-nillable-booleans", "mutation.update.field_kinds.with-array-of-nillable-floats", "mutation.update.field_kinds.with-array-of-nillable-ints", "mutation.update.field_kinds.with-array-of-strings-ints", "mutation::update::field_kinds::array_nillable_clear::clear_boolean_list", "mutation::update::field_kinds::array_nillable_clear::clear_float_list", "mutation::update::field_kinds::array_nillable_clear::clear_int_list", "mutation::update::field_kinds::array_nillable_clear::clear_string_list"]
 
 Updating a `[Boolean]`, `[Float]`, `[Int]` or `[String]` field from e.g. `[1, null, 3]` to `[null, 2, 3, null, 8]` returns the new list with nulls in their positions.
+A query by document ID returns `null`, `[]` or `[null]` according to which value was last written. Setting the whole field to `null` returns `null` even when its previous value was `[null]`.
 
 # `go.mutation.upsert.apply`: Upsert adds on no match and updates on one match
 
@@ -195,6 +203,24 @@ A write to a discarded transaction fails with `transaction not found` and nothin
 - **Scenarios:** ["mutation.mix.test-mutation-multiple-operations-execute-in-request-order", "mutation.mix.test-mutation-multiple-operations-via-fragment-spread-execute-in-request-order"]
 
 Several aliased `add_User` fields in one mutation execute serially in the order they appear, so an unordered `User` query returns them in that insertion order; a fragment spread executes where it is spread, not where the fragment is defined.
+
+# `defra.mutation.delete_update_order`: An update after a delete sees no live row
+
+- **Parents:** ["go.mutation"]
+- **Scenarios:** ["mutation::mix::delete_update::a_delete_leaves_no_row_for_the_next_update", "mutation::mix::delete_update::an_update_before_the_delete_is_in_the_history", "mutation::mix::delete_update::a_later_request_cannot_update_a_deleted_row", "mutation::mix::delete_update::a_filtered_update_skips_a_pending_delete"]
+
+Deleting Ada by ID and updating the same ID to Bea in the next root of one
+mutation returns the deleted ID and an empty update list. Ada stays deleted
+with just the create and delete commits. Go v1.2.0 instead reports `document
+not found or not authorized to access` and rolls back both roots. In the
+reverse order both roots return the ID, and the deleted row is Bea with
+three commits. A separate update after deletion returns no rows and adds no
+commit.
+
+In an explicit transaction, an update filtered by Ada's name skips the
+pending deletion. An ordinary query sees no row inside the transaction and
+still sees Ada outside it. After commit the ordinary query returns no row,
+and the deleted document still has only the create and delete commits.
 
 # `go.mutation.request_validation`: Malformed mutation requests
 
@@ -288,9 +314,10 @@ A disconnect does not revoke the peer. Disconnecting before or after an operator
 # `defra.net.peers.pinc_hybrid_identity`: Pinc peer authentication is hybrid
 
 - **Parents:** ["go.net.peers"]
-- **Scenarios:** ["net::pinc_hybrid_identity::two_hybrid_identity_peers_replicate", "net::pinc_hybrid_identity::a_hybrid_peer_with_one_invalid_signature_half_is_refused"]
+- **Scenarios:** ["net::pinc_hybrid_identity::two_hybrid_identity_peers_replicate", "net::pinc_hybrid_identity::a_hybrid_peer_with_one_invalid_signature_half_is_refused", "net::pinc_hybrid_identity::a_restart_keeps_the_hybrid_peer_id", "seed::tests::a_legacy_ed25519_file_gets_one_independent_ml_dsa_seed", "seed::tests::racing_starts_all_return_the_pair_the_file_keeps", "seed::tests::a_legacy_file_behind_a_symbolic_link_is_upgraded_in_place", "peer_key::tests::a_hybrid_key_file_is_imported_with_both_halves", "peer_key::tests::a_legacy_ed25519_peerstore_key_gets_one_stable_ml_dsa_seed", "peer_key::keyring_tests::a_keyring_with_only_an_ed25519_key_gets_one_stable_ml_dsa_seed", "peer_key::keyring_tests::a_recorded_identity_refuses_a_missing_or_replaced_ml_dsa_seed", "peer_key::keyring_tests::a_recorded_ed25519_identity_is_upgraded_once", "peer_key::keyring_tests::a_start_key_is_64_ed25519_bytes_or_96_hybrid_bytes"]
+- **Scope:** "The upgrade of an Ed25519-only store, the keyring checks and the start-key forms are crate tests: no testo client can seed an older key file, peerstore or application keyring"
 
-A node's pinc identity is Ed25519 plus ML-DSA-65, and neither half alone authenticates it: a peer signature whose Ed25519 or ML-DSA-65 half does not verify is refused through DefraDB's signed-sender verification. Its peer ID is pinc's tagged hybrid node ID, `04.` followed by 64 lowercase hex digits. Two hybrid-identity nodes connect and replicate a document. An existing 32-byte Ed25519 peer seed is migrated deterministically to the hybrid seed on every start, so the same store keeps the same identity from one start to the next. The first start on this release changes the node's peer ID from the legacy 64-hex Ed25519 ID to the `04.` hybrid ID, so peer IDs stored in replica configuration, allowlists and hub tickets must be updated once. A hybrid node accepts an older node's Ed25519 origins and signed senders that still identify themselves by the legacy key; an older node cannot verify a hybrid node's tagged signatures or origins, so mixed-version connectivity is one-way during the upgrade. A relayed hybrid origin must carry `SourcePublicKey`, because the tagged node ID is a digest rather than the public key.
+A node's pinc identity is Ed25519 plus ML-DSA-65, built from two independently generated 32-byte seeds. The ML-DSA-65 seed is never derived from the Ed25519 seed, so stealing the stored Ed25519 seed does not yield the ML-DSA-65 half. Neither half alone authenticates the identity: a peer signature whose Ed25519 or ML-DSA-65 half does not verify is refused through DefraDB's signed-sender verification. Its peer ID is pinc's tagged hybrid node ID, `04.` followed by 64 lowercase hex digits. Two hybrid-identity nodes connect and replicate a document. Every storage mode persists and reloads both seeds: the keyring keeps the Ed25519 key under `peer-key` and the ML-DSA-65 seed under `peer-key-ml-dsa`; the peerstore keeps `/p2p/local-peer-key` and `/p2p/local-peer-ml-dsa-seed`; and the hub key file holds the Ed25519 seed followed by the ML-DSA-65 seed in 64 bytes. A store that has only an Ed25519 seed generates one independent ML-DSA-65 seed once and persists it. Starts racing on one key file all use the pair the file ends up holding, and a key file named through a symbolic link is upgraded where the link points. A node that keeps its key in its store imports a 32-byte or 64-byte key file once, with both halves when it holds both. A node started with an application keyring records its peer ID: a later start whose keyring lost either half fails with `peer key is missing from the configured keyring; restore the original keyring`, and one whose keyring holds another half fails with `keyring peer identity does not match this database`; a store that recorded only the Ed25519 public key records the peer ID once its ML-DSA-65 seed exists. Replacing the CLI keyring's peer key (`keyring new --force`, the wizard) removes the old ML-DSA-65 seed too. A start key (`p2p_private_key`) is a 64-byte Ed25519 key, or 96 bytes: that key followed by a 32-byte ML-DSA-65 seed. The 96-byte form gives the same peer ID on every start; the 64-byte form gets a fresh ML-DSA-65 seed for each start, so its peer ID changes every time, unlike Go's `P2PPrivateKey`. Restarting from the same store keeps the same `04.` peer ID; two stores with the same Ed25519 seed and different ML-DSA-65 seeds have different peer IDs. The first start on this release changes the node's peer ID from the legacy 64-hex Ed25519 ID to the `04.` hybrid ID, so peer IDs stored in replica configuration, allowlists and hub tickets must be updated once. A node already started on a build that derived its ML-DSA-65 half from the Ed25519 seed changes from that `04.` ID to a new one the same way. A hybrid node accepts an older node's Ed25519 origins and signed senders that still identify themselves by the legacy key; an older node cannot verify a hybrid node's tagged signatures or origins, so mixed-version connectivity is one-way during the upgrade. A relayed hybrid origin must carry `SourcePublicKey`, because the tagged node ID is a digest rather than the public key.
 
 # `defra.net.peers.pinc_no_early_data`: No application data before a pinc peer answers
 

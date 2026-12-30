@@ -16,6 +16,7 @@ mod simple {
     mod downsample_background;
     mod materialized;
     mod refresh_atomic;
+    mod refresh_selectors;
     mod simple;
     mod streaming_cache;
     mod transform_cid_presence;
