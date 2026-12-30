@@ -152,7 +152,6 @@ pub(super) struct PendingWindowAggregate {
     pub min: Option<NumericValue>,
     pub max: Option<NumericValue>,
     pub source_height: u64,
-    pub max_coverage_end_nanos: Option<i64>,
     pub window_end_nanos: i64,
 }
 

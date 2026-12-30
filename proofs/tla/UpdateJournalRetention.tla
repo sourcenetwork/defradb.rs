@@ -18,7 +18,7 @@
 \* while a truncate runs, before it reads the head: its rows are dropped and
 \* a reader holding a cursor before them is told so, like any dropped row.
 \* Rust owners: crates/database/db/src/event/update_retention.rs
-\* (drop_rows, oldest_row, missing_row), crates/database/db/src/event/updates.rs
+\* (drop_rows, drop_through, oldest_row, missing_row), crates/database/db/src/event/updates.rs
 \* (read, rows, scanned) and crates/database/db/src/collection/ops/truncate/all.rs
 \* (truncate_documents); the once key is updates.rs once_key, named by the
 \* document's short ID, which a re-created document takes anew

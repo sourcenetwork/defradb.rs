@@ -12,9 +12,14 @@
 //! (`register_created_doc`). A create without an identity in a gated
 //! collection is refused: nobody could be checked.
 //!
+//! A linked object whose registration the node still owes the provider has no
+//! certified state: what the node recorded of it decides, in the create's
+//! transaction ([`acp::OwedCreate`]).
+//!
 //! Nothing remote is fetched here: a policy the node has not mirrored is a
 //! prepared input as well.
 
+use datastore::NamespaceView;
 use defra_core::RequestContext;
 use document::Document;
 use query::prepared::PreparedInputMemo;
@@ -25,9 +30,10 @@ use crate::database::DB;
 
 /// The create gate of `doc`, whose ID is `doc_id`: the relationships it is
 /// registered with and whether its collection gates creates, or the refusal
-/// of its create.
+/// of its create. `systemstore` is the create's transaction's.
 pub(super) async fn create_gate(
     db: &DB,
+    systemstore: &NamespaceView,
     collection: &Collection,
     doc: &Document,
     doc_id: &str,
@@ -68,7 +74,7 @@ pub(super) async fn create_gate(
         None if remote => prepared(inputs)?.dac_policy(&described.id)?,
         None => None,
     };
-    let gate = crate::collection::create_gate::create_gate(schema, doc, policy.as_ref())
+    let mut gate = crate::collection::create_gate::create_gate(schema, doc, policy.as_ref())
         .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
     if !gate.gated || context.dac_bypass() {
         return Ok(gate);
@@ -86,14 +92,46 @@ pub(super) async fn create_gate(
     let create = gate.create.as_deref().unwrap_or("*");
     let actor = identity::Did::new(creator)
         .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-    let allowed = prepared(inputs)?.create_decision(
-        &actor,
-        context,
-        &described.id,
-        &described.resource_name,
-        create,
-        &gate.derived,
-    )?;
+    let inputs = prepared(inputs)?;
+    let certified = |create: &str, derived: &[acp::DerivedRelationship]| {
+        inputs.create_decision(
+            &actor,
+            context,
+            &described.id,
+            &described.resource_name,
+            create,
+            derived,
+        )
+    };
+    let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
+    let owed = match policy.as_ref() {
+        Some(policy) => acp::OwedCreate::new(&acpstore, provider.as_ref(), policy, &actor)
+            .decide(create, &gate.derived)
+            .await
+            .map_err(query::error::QueryError::from_acp)?,
+        None => None,
+    };
+    let allowed = match owed {
+        None => certified(create, &gate.derived)?,
+        // Each check on an object the provider holds is a create under that
+        // object alone.
+        Some(answer) => match answer.resolve(&mut |check: &acp::CreateCheck| {
+            certified(
+                &format!("linked->{}", check.computed),
+                &[acp::DerivedRelationship {
+                    relation: "linked".into(),
+                    target_resource: check.resource.clone(),
+                    target_doc_id: check.object.clone(),
+                }],
+            )
+        })? {
+            Some(after) => {
+                gate.after = after;
+                true
+            }
+            None => false,
+        },
+    };
     if !allowed {
         return Err(query::error::QueryError::from_acp(
             acp::Error::CreateNotAuthorized {

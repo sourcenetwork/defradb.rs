@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use datastore::NamespaceView;
-use storage::corekv::IterOptions;
+use storage::corekv::{AppendLog, IterOptions};
 
 use super::updates::{log, row_prefix, stored_head};
 use crate::error::{Error, Result};
@@ -30,38 +30,50 @@ pub(crate) async fn drop_rows(db: &Arc<crate::database::DB>, collection: u32) ->
             Box::pin(async move { stored_head(&txn.systemstore()?, collection).await })
         })
         .await?;
+    drop_through(db, log(collection), through).await
+}
+
+/// Both journals reclaim a bounded prefix, never a row appended after
+/// the caller chose its cutoff.
+pub(super) async fn drop_through(
+    db: &Arc<crate::database::DB>,
+    log: AppendLog,
+    through: u64,
+) -> Result<()> {
+    if through == 0 {
+        return Ok(());
+    }
     loop {
-        let dropped = db
+        let layout = log.clone();
+        let more = db
             .transact_db(move |txn| {
+                let layout = layout.clone();
                 Box::pin(async move {
                     let store = txn.systemstore()?;
-                    let Some(first) = oldest_row(&store, collection).await? else {
+                    let Some(first) = oldest_row(&store, layout.entry_prefix().to_vec()).await?
+                    else {
                         return Ok(false);
                     };
                     if first > through {
                         return Ok(false);
                     }
-                    let last = through.min(first + SLICE - 1);
-                    store.truncate_log(&log(collection), first..=last).await?;
-                    Ok(true)
+                    let last = through.min(first.saturating_add(SLICE - 1));
+                    store.truncate_log(&layout, first..=last).await?;
+                    Ok(last < through)
                 })
             })
             .await?;
-        if !dropped {
+        if !more {
             return Ok(());
         }
     }
 }
 
-/// The cursor of the oldest row `store` still holds for `collection`, if any.
-pub(super) async fn oldest_row(store: &NamespaceView, collection: u32) -> Result<Option<u64>> {
-    let prefix = row_prefix(collection);
+/// The cursor of the oldest row `store` still holds under `prefix`, if any.
+async fn oldest_row(store: &NamespaceView, prefix: Vec<u8>) -> Result<Option<u64>> {
+    let prefix_len = prefix.len();
     let mut scan = store
-        .iterator(
-            IterOptions::new()
-                .with_prefix(prefix.clone())
-                .with_keys_only(true),
-        )
+        .iterator(IterOptions::new().with_prefix(prefix).with_keys_only(true))
         .await?;
     let first = scan.next().await;
     let closed = scan.close().await;
@@ -69,10 +81,10 @@ pub(super) async fn oldest_row(store: &NamespaceView, collection: u32) -> Result
     closed?;
     first
         .map(|pair| {
-            std::str::from_utf8(&pair.key[prefix.len()..])
+            std::str::from_utf8(&pair.key[prefix_len..])
                 .ok()
                 .and_then(|cursor| cursor.parse().ok())
-                .ok_or_else(|| Error::Serialization("invalid update row key".into()))
+                .ok_or_else(|| Error::Serialization("invalid journal row key".into()))
         })
         .transpose()
 }
@@ -81,7 +93,7 @@ pub(super) async fn oldest_row(store: &NamespaceView, collection: u32) -> Result
 /// no row at or before it is kept and the head is past it, or else a missing
 /// row.
 pub(super) async fn missing_row(store: &NamespaceView, collection: u32, after: u64) -> Error {
-    let oldest = match oldest_row(store, collection).await {
+    let oldest = match oldest_row(store, row_prefix(collection)).await {
         Ok(Some(first)) if first > after + 1 => first - 1,
         Ok(Some(_)) => return Error::Serialization("missing update row".into()),
         Ok(None) => match stored_head(store, collection).await {
