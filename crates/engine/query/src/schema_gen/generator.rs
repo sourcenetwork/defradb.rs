@@ -309,7 +309,9 @@ pub fn scalar_to_gql_type(scalar: &ScalarKind) -> GqlType {
         ScalarKind::DocID => GqlType::id(),
         ScalarKind::NillableBool => GqlType::boolean(),
         ScalarKind::NillableInt => GqlType::int(),
-        ScalarKind::NillableFloat64 | ScalarKind::NillableFloat32 => GqlType::float(),
+        width @ (ScalarKind::NillableFloat64 | ScalarKind::NillableFloat32) => {
+            GqlType::named(FieldKind::Scalar(width).graphql_type_name())
+        }
         ScalarKind::NillableDateTime => GqlType::datetime(),
         ScalarKind::NillableString => GqlType::string(),
         ScalarKind::NillableBlob => GqlType::blob(),
@@ -530,8 +532,12 @@ mod tests {
             GqlType::boolean()
         );
         assert_eq!(
+            scalar_to_gql_type(&ScalarKind::NillableFloat32),
+            GqlType::named("Float32")
+        );
+        assert_eq!(
             scalar_to_gql_type(&ScalarKind::NillableFloat64),
-            GqlType::float()
+            GqlType::named("Float64")
         );
         assert_eq!(scalar_to_gql_type(&ScalarKind::DocID), GqlType::id());
     }

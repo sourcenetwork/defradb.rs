@@ -233,6 +233,13 @@ A `defradb start` node whose document ACP is `vera` or `vera-embedded` refuses a
 
 The in-process node and the Rust HTTP client report the same code on the same error. Go reports no code. As before this requirement, the command still exits non-zero and prints `Error: server returned error: <the messages, joined by "; ">` to stderr when the response has errors; Go exits zero.
 
+# `defra.cli.sdl.float_widths`: Generated SDL preserves floating-point widths
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::sdl_float_widths::generated_fields_and_mutation_inputs_preserve_float_widths"]
+
+`defradb sdl generate` names `Float32` fields as `Float32` and both `Float` and `Float64` fields as `Float64`. Each referenced floating-point scalar is declared once across the generated schema. An object field declared `[Float32!]` keeps its required elements; the corresponding create and update inputs accept `[Float32]`.
+
 # `defra.cli.version`: `defradb version` names the build in Go DefraDB's shape
 
 - **Parents:** ["go.node"]

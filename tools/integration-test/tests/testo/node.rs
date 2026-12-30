@@ -15,6 +15,7 @@ mod openapi_document;
 mod purge;
 mod query_timeout;
 mod rootdir;
+mod sdl_float_widths;
 mod storage_checkpoint;
 mod storage_stats;
 mod storage_tuning;

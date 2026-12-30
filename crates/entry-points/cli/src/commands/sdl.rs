@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
+use query::schema_gen::GqlType;
 
 use crate::error::{Error, Result};
 
@@ -40,6 +41,14 @@ impl SdlArgs {
         match &self.command {
             SdlCommand::Generate(args) => args.execute(),
         }
+    }
+}
+
+// Look through list and non-null wrappers without rendering the field twice.
+fn named_type(ty: &GqlType) -> &str {
+    match ty {
+        GqlType::Named(name) => name,
+        GqlType::List(inner) | GqlType::NonNull(inner) => named_type(inner),
     }
 }
 
@@ -84,11 +93,20 @@ impl SdlGenerateArgs {
         // Generate full schema for each collection
         let collection_refs: Vec<&schema::CollectionVersion> = collections.iter().collect();
         let mut output_parts = Vec::new();
+        let mut float32 = false;
+        let mut float64 = false;
 
         for collection in &collections {
             let schema = query::schema_gen::generate_schema(collection, &collection_refs)
                 .map_err(|e| Error::Server(format!("schema generation error: {}", e)))?;
 
+            for field in &schema.object_type.fields {
+                match named_type(&field.field_type) {
+                    "Float32" => float32 = true,
+                    "Float64" => float64 = true,
+                    _ => {}
+                }
+            }
             output_parts.push(schema.object_type.to_sdl());
             output_parts.push(schema.create_input.to_sdl());
             output_parts.push(schema.update_input.to_sdl());
@@ -105,6 +123,13 @@ impl SdlGenerateArgs {
         output_parts.push(cursor_query_type.to_sdl());
         output_parts.push(query_type.to_sdl());
         output_parts.push(mutation_type.to_sdl());
+
+        if float32 {
+            output_parts.push("scalar Float32".into());
+        }
+        if float64 {
+            output_parts.push("scalar Float64".into());
+        }
 
         let output_sdl = output_parts.join("\n\n");
 
