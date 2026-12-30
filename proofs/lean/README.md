@@ -159,6 +159,11 @@ Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
 
+Native blocking stop grace (`BlockingGrace`): teardown and running callbacks share the stop budget without revising the drain result.
+See `crates/foundation/edge/src/platform/native.rs`.
+
+- `within`, `expires`, `spent`: `[propext, Quot.sound]`
+
 Patched self-relations (`PatchedSelfLink`): `patch` and `many` depend only on `propext`,
 `sibling` uses no axioms and `duplicate` uses `propext` and `Quot.sound`.
 A local link reads the patched opposite. A sibling keeps its own definition, and only
