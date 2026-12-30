@@ -105,6 +105,10 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 - `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
 
+Downsample publication (`WindowSourceFence`):
+
+- `publish`, `replay`: `[propext]`. When equal heads identify the same samples, publication uses the current fold. A retry includes the newly accepted samples once.
+
 Downsample refresh order (`WindowHeightPrefix`):
 
 - `orderedPair`, `reverse`, `sameBucket`: `[propext]`.

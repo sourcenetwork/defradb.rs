@@ -2,22 +2,20 @@
 
 use super::parse::*;
 use super::types::*;
-use crate::block::builder::decode_priority_varint;
+use crate::block::heads::document::set_key;
 use crate::error::{Error, Result};
 use crate::txn::{DbTxn, LentTxn};
 use chrono::Utc;
 use defra_core::RequestContext;
 use document::{DocID, Document, NormalValue};
 use query::fetcher::CommitsQueryOptions;
-use query::mutator::{DocMutator, MutationBatchController};
+use query::mutator::DocMutator;
 use query::prepared::PreparedInputMemo;
 use query::runner::DocFetcher;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use storage::corekv::IterOptions;
-use storage::keys::headstore::HeadstoreDocKey;
+use storage::merge::head_set::Set;
 
 #[derive(Clone)]
 pub(crate) struct BootstrapInputs {
@@ -48,20 +46,20 @@ impl crate::database::DB {
             return Ok(0);
         };
 
-        let headstore = txn.headstore()?;
-        let mut iter = crate::block::heads::document::iterator(
-            &headstore,
-            IterOptions::new().with_prefix(HeadstoreDocKey::document_prefix(doc_ref.doc_short_id)),
-        )
-        .await?;
-
-        let mut max_priority = 0;
-        while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-            max_priority = max_priority.max(decode_priority_varint(&pair.value));
-        }
-        iter.close().await.map_err(Error::Storage)?;
-
-        Ok(max_priority)
+        // The ordinary head iterator is deliberately unvalidated. Closing a
+        // window depends on *all* the source heads, including a new sibling at
+        // the same priority. Validate the set key, not just the maximum.
+        let Some(bytes) = txn.headstore()?.get(&set_key(doc_ref.doc_short_id)).await? else {
+            return Ok(0);
+        };
+        let heads = Set::read(&bytes)
+            .ok_or_else(|| Error::Other("a stored head set is malformed".into()))?;
+        let highest = heads
+            .live()
+            .map(|(_, priority)| priority)
+            .max()
+            .unwrap_or(0);
+        Ok(highest)
     }
 
     pub(super) async fn load_source_documents(
@@ -291,135 +289,68 @@ impl crate::database::DB {
         Ok(modified_fields)
     }
 
-    /// [`Self::persist_window_update_as`] in [`RequestContext::ambient`].
-    #[cfg(test)]
-    async fn persist_window_update(
-        self: &Arc<Self>,
-        plan: &DownsamplePlan,
-        source_doc: &Document,
-        series_doc_id: &str,
-        target_doc_id: Option<&DocID>,
-        aggregate: &WindowAggregate,
-    ) -> Result<DocID> {
-        self.persist_window_update_as(
-            &RequestContext::ambient(),
-            plan,
-            source_doc,
-            series_doc_id,
-            target_doc_id,
-            aggregate,
-        )
-        .await
-    }
-
-    /// Upsert one aggregation window into the target doc. Returns the target
-    /// DocID so a create in the first window threads its derived identity to
-    /// the remaining windows (the DocID only exists after the create).
-    async fn persist_window_update_as(
+    /// A retry must replay the reads and the fold, not just a captured target
+    /// write. As for AddView, all windows for this source use the same snapshot
+    /// and cutoff. Only the answers to external input requests survive a retry.
+    async fn refresh_source(
         self: &Arc<Self>,
         context: &RequestContext,
         plan: &DownsamplePlan,
-        source_doc: &Document,
-        series_doc_id: &str,
-        target_doc_id: Option<&DocID>,
-        aggregate: &WindowAggregate,
-    ) -> Result<DocID> {
-        let target = match target_doc_id {
-            Some(id) => Some(id.clone()),
-            None => self.find_series_target_id(plan, series_doc_id).await?,
-        };
-        let created = Arc::new(AtomicBool::new(false));
-        match self
-            .persist_window(
-                context,
-                plan,
-                source_doc,
-                series_doc_id,
-                target,
-                aggregate,
-                &created,
-            )
-            .await
-        {
-            // A create that lost the series to another processor's target
-            // updates that target instead. Only a persisted winner justifies
-            // reading a failed create as a lost race.
-            Err(error) if created.load(Ordering::Acquire) => {
-                let Some(winner) = self.find_series_target_id(plan, series_doc_id).await? else {
-                    return Err(error);
-                };
-                self.persist_window(
-                    context,
-                    plan,
-                    source_doc,
-                    series_doc_id,
-                    Some(winner),
-                    aggregate,
-                    &created,
-                )
-                .await
-            }
-            result => result,
-        }
-    }
-
-    async fn find_series_target_id(
-        self: &Arc<Self>,
-        plan: &DownsamplePlan,
-        series_doc_id: &str,
-    ) -> Result<Option<DocID>> {
-        Ok(self
-            .find_downsample_target(&plan.target.name, series_doc_id)
-            .await?
-            .and_then(|doc| doc.id().cloned()))
-    }
-
-    /// Read the target, decide, and write the window in one transaction
-    /// whose conflicts the engine re-runs: each re-run reads the target a
-    /// competing processor left and decides again. `created` says whether the
-    /// last attempt took the create branch.
-    #[allow(clippy::too_many_arguments)]
-    async fn persist_window(
-        self: &Arc<Self>,
-        context: &RequestContext,
-        plan: &DownsamplePlan,
-        source_doc: &Document,
-        series_doc_id: &str,
-        target: Option<DocID>,
-        aggregate: &WindowAggregate,
-        created: &Arc<AtomicBool>,
-    ) -> Result<DocID> {
-        let window = Arc::new(WindowWrite {
-            db: Arc::clone(self),
-            context: context.clone(),
-            plan: plan.clone(),
-            source_doc: source_doc.clone(),
-            series_doc_id: series_doc_id.to_owned(),
-            target,
-            aggregate: aggregate.clone(),
-            created: Arc::clone(created),
-        });
-        let operation: query::mutator::MutationBatchOperation =
-            Arc::new(move |mutator, _fetcher| {
-                let window = Arc::clone(&window);
-                Box::pin(async move { window.write(mutator.as_ref()).await })
-            });
-        let inputs = query::prepared::PreparedInputMemo::default();
-        let mutator = crate::write::autocommit::AutoCommitMutator::new(Arc::clone(self))
-            .with_prepared_inputs_value(inputs.clone());
-        let controller = mutator.new_retryable_batch_controller();
-        let written = loop {
-            match controller.run(Arc::clone(&operation), None, None).await {
-                Err(query::error::QueryError::NeedsInput(request)) => inputs
-                    .answer_wave(&request, |wave| {
-                        mutator.resolve_prepared_inputs_as(context, wave)
+        source_id: &DocID,
+        through: chrono::DateTime<chrono::FixedOffset>,
+    ) -> Result<()> {
+        let inputs = PreparedInputMemo::default();
+        let request = Arc::new((context.clone(), plan.clone(), source_id.clone()));
+        loop {
+            let db = self.clone();
+            let work = request.clone();
+            let memo = inputs.clone();
+            let result = self
+                .transact_db_with_txn(move |txn| {
+                    let work = work.clone();
+                    let db = db.clone();
+                    let memo = memo.clone();
+                    Box::pin(async move {
+                        let (context, plan, id) = work.as_ref();
+                        let mutator =
+                            crate::write::autocommit::BatchMutator::new_with_prepared_inputs(
+                                db.clone(),
+                                txn.clone(),
+                                Some(memo),
+                                txn.acp_registration_projection(),
+                            );
+                        let Some(source) = mutator
+                            .get_for_update(&plan.source.name, id)
+                            .await
+                            .map_err(Error::Query)?
+                        else {
+                            return Ok(());
+                        };
+                        db.process_source_doc_for_plan(
+                            context,
+                            plan,
+                            &source,
+                            through,
+                            (txn, &mutator),
+                        )
+                        .await
                     })
-                    .await
-                    .map_err(Error::Query)?,
-                result => break result.map_err(Error::Query)?,
+                })
+                .await;
+            match result {
+                Err(Error::Query(query::error::QueryError::NeedsInput(wave))) => {
+                    let mutator = crate::AutoCommitMutator::new(self.clone())
+                        .with_prepared_inputs_value(inputs.clone());
+                    inputs
+                        .answer_wave(&wave, |requests| {
+                            mutator.resolve_prepared_inputs_as(context, requests)
+                        })
+                        .await
+                        .map_err(Error::Query)?;
+                }
+                result => return result,
             }
-        };
-        window_doc_id(written)
+        }
     }
 
     async fn process_source_doc_for_plan(
@@ -428,39 +359,26 @@ impl crate::database::DB {
         plan: &DownsamplePlan,
         source_doc: &Document,
         complete_through: chrono::DateTime<chrono::FixedOffset>,
-        attempt: Option<WindowAttempt<'_>>,
+        (txn, mutator): WindowAttempt<'_>,
     ) -> Result<()> {
         let Some(source_doc_id) = source_doc.id() else {
             return Ok(());
         };
         let source_doc_id = source_doc_id.to_string();
-        let txn = attempt.map(|(txn, _)| txn);
-        let latest_source_priority = match txn {
-            Some(txn) => Self::latest_doc_priority_in(txn, &source_doc_id).await?,
-            None => self.latest_doc_priority(&source_doc_id).await?,
-        };
+        let latest_source_priority = Self::latest_doc_priority_in(txn, &source_doc_id).await?;
         if latest_source_priority == 0 {
             return Ok(());
         }
 
         let series_doc_id = self.series_doc_id(source_doc)?;
 
-        let current_target = match txn {
-            Some(txn) => {
-                let (target, datastore, systemstore) =
-                    crate::collection::loader::get_collection_with_lazy_load(
-                        txn,
-                        &plan.target.name,
-                    )
-                    .await?;
-                Self::load_series_target(&datastore, &systemstore, &target, &series_doc_id).await?
-            }
-            None => {
-                self.find_downsample_target(&plan.target.name, &series_doc_id)
-                    .await?
-            }
-        };
-        let mut target_doc_id = current_target.as_ref().and_then(|doc| doc.id().cloned());
+        let (target, datastore, systemstore) =
+            crate::collection::loader::get_collection_with_lazy_load(txn, &plan.target.name)
+                .await?;
+        // The series lookup also validates an absent key: a competing create
+        // makes this attempt start again against the winning document.
+        let current_target =
+            Self::load_series_target(&datastore, &systemstore, &target, &series_doc_id).await?;
         let processed_height = current_target
             .as_ref()
             .and_then(|doc| doc.get("source_height"))
@@ -484,19 +402,10 @@ impl crate::database::DB {
             height_end: latest_source_priority.checked_add(1),
             ..Default::default()
         };
-        let commits = match txn {
-            Some(txn) => {
-                crate::read::doc::DbDocFetcher::lent(txn)
-                    .get_commits(&options)
-                    .await
-            }
-            None => {
-                crate::LensedAutoCommitFetcher::new(self.clone())
-                    .get_commits(&options)
-                    .await
-            }
-        }
-        .map_err(Error::Query)?;
+        let commits = crate::read::doc::DbDocFetcher::lent(txn)
+            .get_commits(&options)
+            .await
+            .map_err(Error::Query)?;
 
         let samples = self.build_source_samples(plan, commits)?;
         if samples.is_empty() {
@@ -519,31 +428,23 @@ impl crate::database::DB {
             }
         }
 
-        for aggregate in windows {
-            let persisted_id = if let Some((_, mutator)) = attempt {
-                let window = WindowWrite {
-                    db: self.clone(),
-                    context: context.clone(),
-                    plan: plan.clone(),
-                    source_doc: source_doc.clone(),
-                    series_doc_id: series_doc_id.clone(),
-                    target: target_doc_id,
-                    aggregate,
-                    created: Arc::new(AtomicBool::new(false)),
-                };
-                window_doc_id(window.write(mutator).await.map_err(Error::Query)?)?
-            } else {
-                self.persist_window_update_as(
-                    context,
-                    plan,
-                    source_doc,
-                    &series_doc_id,
-                    target_doc_id.as_ref(),
-                    &aggregate,
-                )
-                .await?
-            };
-            target_doc_id = Some(persisted_id);
+        let writer = WindowWrite {
+            db: self,
+            context,
+            plan,
+            source_doc,
+            series_doc_id: &series_doc_id,
+        };
+        let mut existing = current_target;
+        let mut windows = windows.into_iter().peekable();
+        while let Some(window) = windows.next() {
+            let id = writer.write(mutator, existing.take(), &window).await?;
+            if windows.peek().is_some() {
+                existing = mutator
+                    .get_for_update(&plan.target.name, &id)
+                    .await
+                    .map_err(Error::Query)?;
+            }
         }
 
         Ok(())
@@ -556,8 +457,9 @@ impl crate::database::DB {
     ) -> Result<()> {
         let now = Utc::now().fixed_offset();
         for source_doc in self.load_source_documents(&plan.source).await? {
-            self.process_source_doc_for_plan(context, plan, &source_doc, now, None)
-                .await?;
+            if let Some(id) = source_doc.id() {
+                self.refresh_source(context, plan, id, now).await?;
+            }
         }
         Ok(())
     }
@@ -597,7 +499,7 @@ impl crate::database::DB {
                         &plan,
                         &source,
                         inputs.through,
-                        Some((txn, &mutator)),
+                        (txn, &mutator),
                     )
                     .await
                 {
@@ -664,111 +566,75 @@ impl crate::database::DB {
 
         let doc_id = DocID::from_string(doc_id)
             .map_err(|e| Error::Other(format!("invalid doc_id '{}': {}", doc_id, e)))?;
-        let fetcher = crate::write::autocommit::AutoCommitMutator::new(self.clone());
-        let source_doc = match fetcher
-            .get_for_update(collection.name(), &doc_id)
-            .await
-            .map_err(Error::Query)?
-        {
-            Some(doc) => doc,
-            None => {
-                tracing::debug!(
-                    collection = %collection.name(),
-                    doc_id = %doc_id,
-                    "Source document not found for downsample update"
-                );
-                return Ok(());
-            }
-        };
-
         // A source write downsamples in the background, for no request.
         let context = RequestContext::default();
         let now = Utc::now().fixed_offset();
         for plan in plans {
-            self.process_source_doc_for_plan(&context, &plan, &source_doc, now, None)
-                .await?;
+            self.refresh_source(&context, &plan, &doc_id, now).await?;
         }
 
         Ok(())
     }
 }
 
-fn window_doc_id(written: serde_json::Value) -> Result<DocID> {
-    let id = written
-        .as_str()
-        .ok_or_else(|| Error::Other("downsample window write returned no document ID".into()))?;
-    Ok(DocID::from_string(id)?)
+/// One series in a publication attempt. Each write uses the preceding
+/// window's target in that same transaction, including its derived DocID.
+struct WindowWrite<'a> {
+    db: &'a crate::DB,
+    context: &'a RequestContext,
+    plan: &'a DownsamplePlan,
+    source_doc: &'a Document,
+    series_doc_id: &'a str,
 }
 
-/// One window persisted by one engine attempt: the target's current state
-/// is read in the attempt and the window decided against it.
-struct WindowWrite {
-    db: Arc<crate::database::DB>,
-    context: RequestContext,
-    plan: DownsamplePlan,
-    source_doc: Document,
-    series_doc_id: String,
-    target: Option<DocID>,
-    aggregate: WindowAggregate,
-    created: Arc<AtomicBool>,
-}
-
-impl WindowWrite {
-    async fn write(&self, mutator: &dyn DocMutator) -> query::error::Result<serde_json::Value> {
-        let decide = |error: Error| query::error::QueryError::execution(error.to_string());
-        self.created.store(false, Ordering::Release);
-        let target_name = &self.plan.target.name;
-        let existing = match &self.target {
-            Some(id) => mutator.get_for_update(target_name, id).await?,
-            None => None,
-        };
+impl WindowWrite<'_> {
+    async fn write(
+        &self,
+        mutator: &dyn DocMutator,
+        existing: Option<Document>,
+        aggregate: &WindowAggregate,
+    ) -> Result<DocID> {
+        let target = &self.plan.target;
         let Some(mut doc) = existing else {
-            self.created.store(true, Ordering::Release);
-            let mut doc = Document::new(self.plan.target.clone());
-            doc.set_collection_version_id(self.plan.target.version_id.clone());
-            self.db
-                .apply_window_to_target_doc(
-                    &self.plan,
-                    &self.source_doc,
-                    &mut doc,
-                    &self.aggregate,
-                    &self.series_doc_id,
-                )
-                .map_err(decide)?;
-            let created = mutator.create_as(&self.context, target_name, doc).await?;
-            return Ok(serde_json::Value::String(created.doc_id.to_string()));
+            let mut doc = Document::new(target.clone());
+            doc.set_collection_version_id(target.version_id.clone());
+            self.db.apply_window_to_target_doc(
+                self.plan,
+                self.source_doc,
+                &mut doc,
+                aggregate,
+                self.series_doc_id,
+            )?;
+            let created = mutator
+                .create_as(self.context, &target.name, doc)
+                .await
+                .map_err(Error::Query)?;
+            return Ok(created.doc_id);
         };
-        let id = doc.id().cloned().ok_or_else(|| {
-            query::error::QueryError::execution("downsample target has no document ID")
-        })?;
-        let done = Ok(serde_json::Value::String(id.to_string()));
-        // A processor that already wrote this window, or a later one, wins.
+        let id = doc
+            .id()
+            .cloned()
+            .ok_or_else(|| Error::Other("downsample target has no document ID".into()))?;
         if doc
             .get("source_height")
             .and_then(NormalValue::as_int)
-            .is_some_and(|height| height >= self.aggregate.source_height)
+            .is_some_and(|height| height >= aggregate.source_height)
         {
-            return done;
+            return Ok(id);
         }
-        let modified_fields = self
-            .db
-            .apply_window_to_target_doc(
-                &self.plan,
-                &self.source_doc,
-                &mut doc,
-                &self.aggregate,
-                &self.series_doc_id,
-            )
-            .map_err(decide)?;
-        if modified_fields.is_empty() {
-            return done;
-        }
-        doc.set_collection_version_id(self.plan.target.version_id.clone());
-        doc.set_id(id);
+        let modified = self.db.apply_window_to_target_doc(
+            self.plan,
+            self.source_doc,
+            &mut doc,
+            aggregate,
+            self.series_doc_id,
+        )?;
+        doc.set_collection_version_id(target.version_id.clone());
         mutator
-            .update_as(&self.context, target_name, doc, modified_fields)
-            .await?;
-        done
+            .update_as(self.context, &target.name, doc, modified)
+            .await
+            .map_err(Error::Query)?;
+        Ok(id)
     }
 }
 
@@ -776,6 +642,53 @@ impl WindowWrite {
 mod tests {
     use super::*;
     use storage::RegolithStore;
+
+    impl crate::DB {
+        // Drive the target writer directly with intentionally stale windows.
+        async fn persist_window_update(
+            self: &Arc<Self>,
+            plan: &DownsamplePlan,
+            source: &Document,
+            series: &str,
+            target: Option<&DocID>,
+            aggregate: &WindowAggregate,
+        ) -> Result<DocID> {
+            let db = self.clone();
+            let args = Arc::new((
+                plan.clone(),
+                source.clone(),
+                series.to_owned(),
+                target.cloned(),
+                aggregate.clone(),
+            ));
+            self.transact_db_with_txn(move |txn| {
+                let db = db.clone();
+                let args = args.clone();
+                Box::pin(async move {
+                    let (plan, source_doc, series_doc_id, target, aggregate) = args.as_ref();
+                    let mutator =
+                        crate::write::autocommit::BatchMutator::new(db.clone(), txn.clone()).await;
+                    let existing = match target {
+                        Some(id) => mutator
+                            .get_for_update(&plan.target.name, id)
+                            .await
+                            .map_err(Error::Query)?,
+                        None => None,
+                    };
+                    WindowWrite {
+                        db: &db,
+                        context: &RequestContext::ambient(),
+                        plan,
+                        source_doc,
+                        series_doc_id,
+                    }
+                    .write(&mutator, existing, aggregate)
+                    .await
+                })
+            })
+            .await
+        }
+    }
 
     #[test]
     fn concurrent_window_updates_keep_the_highest_source_height() {
