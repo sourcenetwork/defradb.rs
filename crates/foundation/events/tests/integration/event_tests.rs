@@ -1,7 +1,24 @@
 //! Integration tests for event types and messages
 
 use cid::Cid;
-use events::{EventName, MergeCompleteData, Message, PendingDagQuarantinedData, Update};
+use events::{
+    Bus, EventName, MergeCompleteData, Message, NoOpBus, PendingDagQuarantinedData, Update,
+};
+
+#[test]
+fn a_noop_subscription_stays_closed_without_drops() {
+    let bus = NoOpBus::new();
+    let subscription = bus.subscribe(&[EventName::Merge]);
+    bus.publish(Message::merge());
+    assert!(bus.is_closed());
+    assert_eq!(subscription.id(), 0);
+    assert_eq!(subscription.check_and_reset_dropped(), 0);
+    #[cfg(feature = "channel")]
+    assert_eq!(
+        subscription.try_take().err(),
+        Some(events::TryRecvError::Disconnected)
+    );
+}
 
 #[test]
 fn test_event_name_matches() {

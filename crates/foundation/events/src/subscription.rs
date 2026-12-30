@@ -244,6 +244,6 @@ impl std::fmt::Debug for Subscription {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "channel"))]
 #[path = "subscription_tests.rs"]
 mod tests;
