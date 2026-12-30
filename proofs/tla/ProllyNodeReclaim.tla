@@ -49,12 +49,15 @@
 \* together in that transaction (the PublishWithNodes guard); every other
 \* node the new root names is a node of the tree under the root it read,
 \* so it reuses only what that root proves (ProveReuse). The sweep reads
-\* those roots with the publication list, in its own transaction, through
-\* a validated scan (`StoredRoots::read`, `view_tree_roots`), so each root
-\* key is one more live root of this model, kept by the same guards.
+\* those roots wherever it reads the trees' own (`all_roots`,
+\* `view_tree_roots`): in the snapshot it marks from, and validated in the
+\* transaction that deletes, so each root key is one more live root of this
+\* model, kept by the same guards.
 \*
-\* The root list uses an ordinary key. Regolith refuses a delete whose
-\* validated root read changed. A node write is blind: the later commit wins.
+\* Each tree's roots use an ordinary key. Regolith refuses a delete whose
+\* validated scan of the roots prefix saw any tree's key change or a new
+\* tree's key appear. The snapshot mark reads only content-addressed
+\* nodes and an unvalidated root list, so it never conflicts. A node write is blind: the later commit wins.
 \* Publication keeps already-live subtrees through a validated root-list read.
 \* Any other subtree it uses is staged with the new root, even when its bytes
 \* already exist in storage. The only bytes it can stage come from its edit

@@ -18,7 +18,6 @@ mod operators;
 pub(crate) mod schema_builder;
 pub(crate) mod schema_model;
 
-use async_graphql::{dynamic::*, Value as GqlValue};
 use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, FieldDescription, FieldKind};
 use serde_json::Value as JsonValue;
@@ -109,7 +108,7 @@ fn listed_fields(
     Arc::new(listed)
 }
 
-/// Build an async-graphql schema from collections for introspection.
+/// Build an introspection schema from collections.
 pub fn build_introspection_schema(
     collections: &[Arc<CollectionVersion>],
 ) -> Result<Arc<IntrospectionSchema>> {

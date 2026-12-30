@@ -10,7 +10,7 @@
 //! Read from the select and the definitions alone, never a source document,
 //! so a view-only peer resolves a view as a maintaining node does.
 
-use schema::{CollectionVersion, FieldKind};
+use schema::CollectionVersion;
 use serde_json::{Map, Value};
 
 /// What a view's select reaches on this node.
@@ -177,7 +177,7 @@ impl<'held> Reach<'held> {
         }
     }
 
-    fn related(&self, collection: &CollectionVersion, name: &str) -> Related<'held> {
+    fn related(&self, collection: &'held CollectionVersion, name: &str) -> Related<'held> {
         let Some(field) = collection.fields.iter().find(|field| field.name == name) else {
             return Related::NotARelation;
         };

@@ -14,7 +14,7 @@ use storage::RegolithStore;
 use views::single::{choose_head, Head};
 use views::sync::{Admitted, ReceivedVersion, StagedItem, StagedMarker};
 
-use super::pull::{fetch, served, view_only_peer, Untouched, USERS};
+use super::pull::{fetch, served, Untouched, USERS};
 
 /// A producer of the view that holds `John`, renamed to `name` after the
 /// view's first build and refreshed, so its group's version follows the

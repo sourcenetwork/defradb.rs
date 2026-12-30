@@ -10,7 +10,7 @@ use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
 use crate::error::Result;
-use crate::mapper::Select;
+use crate::mapper::{Requestable, Select};
 
 use super::super::QueryRunner;
 use super::relation_aggregate::{float32_relation_targets, Float32Sum};
@@ -41,12 +41,10 @@ impl RelationRowFinish {
 
     /// Whether rows of the select need any finishing at all.
     pub(crate) fn needed(select: &Select) -> bool {
-        select.fields.iter().any(|field| {
-            matches!(
-                field,
-                crate::mapper::Requestable::Aggregate(_) | crate::mapper::Requestable::Select(_)
-            )
-        })
+        select
+            .fields
+            .iter()
+            .any(|field| matches!(field, Requestable::Aggregate(_) | Requestable::Select(_)))
     }
 
     /// The rows, finished as the query runner finishes a query's rows.
@@ -58,6 +56,38 @@ impl RelationRowFinish {
             &self.float32_targets,
         )?;
         let rows = QueryRunner::clean_filter_only_relation_fields(rows, &self.select);
-        Ok(QueryRunner::apply_relation_limits(rows, &self.select))
+        Ok(limit_relations(rows, &self.select))
     }
+}
+
+/// Applies the `limit` and `offset` of every relation list `select` nests, at
+/// every depth (`defra.view.query_arguments`). A list's own window is taken
+/// before the lists inside its rows are cut.
+fn limit_relations(rows: Vec<JsonValue>, select: &Select) -> Vec<JsonValue> {
+    let mut rows = QueryRunner::apply_relation_limits(rows, select);
+    for field in &select.fields {
+        let Requestable::Select(nested) = field else {
+            continue;
+        };
+        if !nested
+            .fields
+            .iter()
+            .any(|field| matches!(field, Requestable::Select(_)))
+        {
+            continue;
+        }
+        for row in &mut rows {
+            match row.get_mut(nested.field.output_name()) {
+                Some(JsonValue::Array(items)) => {
+                    *items = limit_relations(std::mem::take(items), nested);
+                }
+                Some(related @ JsonValue::Object(_)) => {
+                    let limited = limit_relations(vec![related.take()], nested).pop();
+                    *related = limited.unwrap_or_default();
+                }
+                _ => {}
+            }
+        }
+    }
+    rows
 }

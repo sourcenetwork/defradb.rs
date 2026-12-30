@@ -603,6 +603,8 @@ impl DbTransactionRegistry {
                 let registered = registered.clone();
                 Box::pin(async move {
                     let created = db.stage_view(txn, &request, collections, creator).await?;
+                    db.check_view_lens_scopes(txn, &created, db.lens_store().as_ref())
+                        .await?;
                     db.bootstrap_views(txn, &request, &created, bootstrap.as_ref())
                         .await?;
                     stage_build_records(&txn.systemstore()?, &created).await?;

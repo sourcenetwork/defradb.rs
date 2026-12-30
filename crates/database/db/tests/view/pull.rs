@@ -17,6 +17,8 @@ use schema::CollectionVersion;
 use serde_json::Value;
 use storage::RegolithStore;
 use views::eligibility::SyncRefusal;
+use views::generation::{Generation, GenerationRecord};
+use views::role::ViewRole;
 use views::sync::{Admitted, Assembly, ReceivedVersion, Refusal};
 
 pub(super) const USERS: &str = "type Users { name: String }";
@@ -62,7 +64,7 @@ const SWITCH: u64 = 1 << 40;
 /// (`defra.view.sync.view_only.switch`), so it takes other nodes' versions
 /// (`defra.view.sync.admission.maintained_refusal`). A node that adds a view
 /// maintains it, so the record is written as the switch's start writes it.
-async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
+pub(super) async fn view_only_peer() -> (Arc<DB>, CollectionVersion) {
     let (db, view) = node(&[]).await;
     let switch = Generation {
         id: SWITCH,
@@ -192,11 +194,10 @@ async fn pull<T>(from: &DB, into: &Arc<DB>, view: &CollectionVersion, tamper: T)
 where
     T: Tamper,
 {
-    let (definition, mut assembly) = fetch(from, into, view, tamper).await;
-    let versions = assembly.complete();
+    let fetched = fetch(from, into, view, tamper).await;
     Pulled {
-        admitted: admit(into, view, definition, versions).await,
-        refused: assembly.finish(),
+        admitted: admit(into, view, fetched.definition, fetched.versions).await,
+        refused: fetched.refused,
     }
 }
 
@@ -217,9 +218,14 @@ async fn admit(
     .unwrap()
 }
 
-/// The definition `from` answers a pull with, and the blocks it sends for the
-/// entries `into` lacks.
-async fn fetch<T>(from: &DB, into: &Arc<DB>, view: &CollectionVersion, tamper: T) -> (Cid, Assembly)
+/// Fetches the versions `into` lacks of `from`'s view, as a pull over the
+/// network does, with `tamper` changing the blocks `from` sends first.
+pub(super) async fn fetch<T>(
+    from: &DB,
+    into: &Arc<DB>,
+    view: &CollectionVersion,
+    tamper: T,
+) -> Fetched
 where
     T: Tamper,
 {
@@ -255,7 +261,12 @@ where
             .collect();
         wanted = assembly.blocks(blocks);
     }
-    (definition, assembly)
+    let versions = assembly.complete();
+    Fetched {
+        definition,
+        versions,
+        refused: assembly.finish(),
+    }
 }
 
 /// Changes a block on its way.
@@ -346,9 +357,9 @@ fn a_pull_brings_every_version_whole_and_the_trees_then_agree() {
 fn a_policy_added_while_a_pull_runs_stops_it_at_that_commit() {
     workers::block_on(async {
         let (producer, view) = node(&["Fred", "John"]).await;
-        let (puller, _) = node(&[]).await;
-        let (definition, mut assembly) = fetch(&producer, &puller, &view, Untouched).await;
-        let mut first = assembly.complete();
+        let (puller, _) = view_only_peer().await;
+        let fetched = fetch(&producer, &puller, &view, Untouched).await;
+        let (definition, mut first) = (fetched.definition, fetched.versions);
         let second = first.split_off(1);
         assert_eq!(second.len(), 1);
         assert_eq!(
@@ -372,6 +383,7 @@ fn a_policy_added_while_a_pull_runs_stops_it_at_that_commit() {
             admit(&puller, &view, definition, second).await,
             [Admitted::NoGeneration]
         );
+        complete_switch(&puller, &view).await;
         assert_eq!(served(&puller, &view).await.len(), 1);
     })
     .unwrap();

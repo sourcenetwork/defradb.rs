@@ -772,6 +772,7 @@ impl crate::database::DB {
             schema_heads: self.schema_heads.clone(),
             vector_codes: self.vector_codes.clone(),
             switches: self.view_switches.clone(),
+            requests: self.owed.requests.clone(),
         }
     }
 
@@ -894,6 +895,7 @@ pub(super) struct DeleteVersions {
     schema_heads: Arc<HopscotchMap<String, (Vec<cid::Cid>, u64), RandomState>>,
     vector_codes: Arc<CodeCaches>,
     switches: Arc<views::switch_wait::SwitchWaits>,
+    requests: crate::owed::Requests,
 }
 
 impl DeleteVersions {

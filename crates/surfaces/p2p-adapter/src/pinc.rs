@@ -117,8 +117,10 @@ pub struct PincP2PAdapter {
     nac_checker: Option<Arc<dyn db::NodeAccessChecker>>,
     network: p2p::network::Network,
     view_puller: Option<Arc<crate::view_pull::ViewPuller>>,
+    view_pusher: Option<Arc<crate::view_push::ViewPusher>>,
     /// The switch pull loops' driver, which the database holds only weakly.
     switch_pull: Option<Arc<dyn db::ViewSwitchDriver>>,
+    replicator_change_gate: Option<Arc<dyn crate::ReplicatorChangeGate>>,
 }
 
 impl PincP2PAdapter {
@@ -269,8 +271,33 @@ impl PincP2PAdapter {
             nac_checker: Some(nac_checker),
             network,
             view_puller: None,
+            view_pusher: None,
             switch_pull: None,
+            replicator_change_gate: None,
         }
+    }
+
+    /// Hold each replicator add and removal at `gate` between its durable
+    /// write and its live apply.
+    pub fn with_replicator_change_gate(
+        mut self,
+        gate: Arc<dyn crate::ReplicatorChangeGate>,
+    ) -> Self {
+        self.replicator_change_gate = Some(gate);
+        self
+    }
+
+    async fn pass_replicator_change_gate(&self, change: crate::ReplicatorChange) {
+        if let Some(gate) = &self.replicator_change_gate {
+            gate.between_disk_and_live(change).await;
+        }
+    }
+
+    /// Subscribes to the topics of views added to the P2P collections, and
+    /// lists its pushes' refusals in the sync status, with `pusher`.
+    pub fn with_view_pusher(mut self, pusher: Arc<crate::view_push::ViewPusher>) -> Self {
+        self.view_pusher = Some(pusher);
+        self
     }
 
     /// Keeps the driver of this node's switch pull loops alive with the adapter.
@@ -411,6 +438,9 @@ impl PincP2PAdapter {
             tracked_documents: Arc::clone(&self.tracked_documents),
             nac_checker: self.nac_checker.clone(),
             network: self.network.clone(),
+            view_puller: self.view_puller.clone(),
+            view_pusher: self.view_pusher.clone(),
+            switch_pull: self.switch_pull.clone(),
             replicator_change_gate: self.replicator_change_gate.clone(),
         }
     }
@@ -536,7 +566,9 @@ impl P2POperations for PincP2PAdapter {
                 .map(|checker| db::bound_node_access_checker(Arc::clone(checker), context.clone())),
             network: self.network.clone(),
             view_puller: self.view_puller.clone(),
+            view_pusher: self.view_pusher.clone(),
             switch_pull: self.switch_pull.clone(),
+            replicator_change_gate: self.replicator_change_gate.clone(),
         }))
     }
 
@@ -1361,6 +1393,7 @@ impl P2POperations for PincP2PAdapter {
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("no database context for sync"))?;
         pusher.validate_collection_exists(collection_name)?;
+        pusher.require_history(collection_name, "a document sync")?;
         pusher.refuse_unsyncable_view_pull(collection_name).await?;
 
         let event_bus = self

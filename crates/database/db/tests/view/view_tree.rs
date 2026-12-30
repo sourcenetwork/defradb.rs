@@ -98,7 +98,9 @@ async fn stored_nodes(db: &DB) -> usize {
 
 /// Runs the prolly-node reclaim over every node key; how many it deleted.
 async fn reclaim(db: &DB) -> usize {
-    ProllyNodes::reclaim(db.store().as_ref(), None, usize::MAX >> 1)
+    let store = db.store().as_ref();
+    let mut marks = ProllyNodes::mark(store).await.unwrap();
+    ProllyNodes::reclaim(store, &mut marks, None, usize::MAX >> 1)
         .await
         .unwrap()
         .deleted
@@ -175,8 +177,8 @@ fn a_one_group_change_rewrites_one_path() {
     workers::block_on(async {
         let (db, view) = node(&names(300), "Materialized").await;
         let generation = serving(&db, &view).await;
-        // A build of two pages edits the tree twice; the first page's
-        // replaced path is garbage before this test's edit.
+        // A build writes a page per transaction, and each page replaces part
+        // of the path the page before it wrote; the reclaim drops those first.
         reclaim(&db).await;
         let total = stored_nodes(&db).await;
         assert!(total >= 8, "a tree of several leaves: {total} nodes");

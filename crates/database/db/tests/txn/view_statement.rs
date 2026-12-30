@@ -185,17 +185,11 @@ fn a_failed_build_keeps_its_view_and_output_and_can_be_retried() {
                 registry.refresh_views_in_txn(&context, txn.as_str(), first_only.clone()).await.unwrap();
                 registry.commit(&txn).await.unwrap();
             } else {
-                db.refresh_views(CollectionSelector::all()).await
-            };
-            assert!(result.unwrap_err().to_string().contains("cache write refused"));
-            let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
-            for view in &views {
-                let rows = view_rows(&fetcher, view.root_id).await;
-                assert_eq!(rows.len(), 1);
-                assert_eq!(serde_json::from_slice::<serde_json::Value>(&rows[0]).unwrap()["name"], "first");
+                let error = db.refresh_views(first_only.clone()).await.unwrap_err();
+                assert!(error.to_string().contains("cache write refused"));
             }
             let fetcher = db::DbDocFetcher::new(db.new_txn(true).await.unwrap());
-            let rows = fetcher.get_view_cache_items(views[0].root_id).await.unwrap();
+            let rows = view_rows(&fetcher, views[0].root_id).await;
             assert_eq!(rows.len(), 1, "a failed build keeps serving what the view served");
             assert_eq!(serde_json::from_slice::<serde_json::Value>(&rows[0]).unwrap()["name"], "first");
         }

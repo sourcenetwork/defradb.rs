@@ -3,7 +3,9 @@
 //! assembles from the entries of the peer's view-level tree that differ from
 //! this node's, the headers it fetches to compare them with the heads this
 //! node holds, and their admission into the generations of their definition
-//! that take other nodes' versions.
+//! that take other nodes' versions; and the staging of a version pushed with
+//! its header alone until its items are fetched, and the pages a node
+//! answers that fetch with.
 //!
 //! The data path only: `p2p-adapter` carries the messages and runs the walk
 //! at the network edge, and calls in here, on a database worker, for the

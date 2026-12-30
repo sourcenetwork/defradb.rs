@@ -153,6 +153,10 @@ impl DB {
         .await;
         let _ = txn.discard();
         let (eligible_here, record, role_now) = read?;
+        let building = record
+            .building
+            .as_ref()
+            .is_some_and(|generation| generation.version_id == definition_id);
         let served_or_building = views::sync::taking_generations(&record)
             .any(|generation| generation.version_id == definition_id);
         let checked = check_pushed(pushed, definition, &shape);

@@ -48,7 +48,14 @@ impl crate::database::DB {
                 .is_single();
         if !grouped {
             return Ok(BuildOutput::Rows(
-                views::run_view_query(fetcher, view, collections, registered, lenses).await?,
+                Box::pin(views::run_view_query(
+                    fetcher,
+                    view,
+                    collections,
+                    registered,
+                    lenses,
+                ))
+                .await?,
             ));
         }
         let outputs =
@@ -60,7 +67,7 @@ impl crate::database::DB {
             blockstore: txn.blockstore()?,
         };
         Ok(BuildOutput::Groups(
-            views::single::source_groups(&heads, &fields, outputs).await?,
+            Box::pin(views::single::source_groups(&heads, &fields, outputs)).await?,
         ))
     }
 }

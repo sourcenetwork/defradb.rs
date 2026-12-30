@@ -86,7 +86,6 @@ impl crate::database::DB {
         view: &CollectionVersion,
     ) -> Result<StartedSwitch> {
         let headstore = txn.headstore()?;
-        let datastore = txn.datastore()?;
         let generation = Generation {
             id: self.allocate_view_generation().await?,
             version_id: view.version_id.clone(),

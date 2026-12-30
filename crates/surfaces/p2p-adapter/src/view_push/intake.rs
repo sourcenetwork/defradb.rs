@@ -31,7 +31,7 @@
 
 use std::collections::BTreeSet;
 use std::hash::BuildHasher;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use cid::Cid;
@@ -84,8 +84,12 @@ pub fn intake_cell() -> IntakeCell {
 }
 
 /// Takes pushed versions in.
+///
+/// The intake holds the database weakly, as the database holds its switch
+/// driver: the transport's handlers and the intake's fetches keep no node
+/// alive past its close, and a fetch ends once the database is gone.
 pub struct PushIntake {
-    db: Arc<db::DB>,
+    db: Weak<db::DB>,
     transport: PincTransport,
     signer: MessageSigner,
     edge: edge::Edge,
@@ -133,14 +137,14 @@ impl PushIntake {
     /// running its fetches on `edge`, and waking `switches` when a push
     /// arrives under a definition a switch fills.
     pub fn new(
-        db: Arc<db::DB>,
+        db: &Arc<db::DB>,
         transport: PincTransport,
         signer: MessageSigner,
         edge: edge::Edge,
         switches: Arc<dyn ViewSwitchDriver>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            db,
+            db: Arc::downgrade(db),
             transport,
             signer,
             edge,
@@ -152,7 +156,9 @@ impl PushIntake {
 
     /// Resumes fetching every version staged before this start.
     pub async fn resume(self: &Arc<Self>) {
-        let db = Arc::clone(&self.db);
+        let Ok(db) = self.db() else {
+            return;
+        };
         let markers = self
             .on_worker(Target::LeastLoaded, move || async move {
                 db.view_staged_markers().await
@@ -362,7 +368,7 @@ impl PushIntake {
     /// One step of a staged version's fetch: `None` once nothing of it is
     /// staged, else what the step did, never [`Round::Unserved`].
     async fn fetch_step(self: &Arc<Self>, view: u32, header: Cid) -> P2PResult<Option<Round>> {
-        let db = Arc::clone(&self.db);
+        let db = self.db()?;
         let Some(staged) = self
             .on_worker(Target::LeastLoaded, move || async move {
                 db.view_staged(view, header).await
@@ -491,7 +497,7 @@ impl PushIntake {
                     continue;
                 }
             };
-            let db = Arc::clone(&self.db);
+            let db = self.db()?;
             let (view, header) = (staged.view, staged.header_cid);
             self.on_worker(admission_target(view), move || async move {
                 db.record_view_staged_items(view, header, items).await
@@ -529,7 +535,9 @@ impl PushIntake {
         let Ok(header) = GroupHeader::decode(&bytes) else {
             return;
         };
-        let db = Arc::clone(&self.db);
+        let Ok(db) = self.db() else {
+            return;
+        };
         let (collection_id, definition) = (collection.to_owned(), header.view);
         let blocks = PushedBlocks {
             header: bytes,
@@ -718,7 +726,7 @@ impl PushIntake {
 
     /// The group shape of the view `collection`'s active definition.
     async fn shape(&self, collection: &str) -> P2PResult<defra_core::view_block::GroupShape> {
-        let db = Arc::clone(&self.db);
+        let db = self.db()?;
         let collection = collection.to_owned();
         let pulled = self
             .on_worker(Target::LeastLoaded, move || async move {
@@ -750,7 +758,14 @@ impl PushIntake {
         Fut: std::future::Future<Output = db::Result<T>> + 'static,
         T: Send + 'static,
     {
-        let pool = self.db.pool().cloned();
+        let pool = self.db()?.pool().cloned();
         Ok(workers::run_on(pool.as_ref(), target, make).await??)
+    }
+
+    /// The database, while it is open.
+    fn db(&self) -> P2PResult<Arc<db::DB>> {
+        self.db
+            .upgrade()
+            .ok_or_else(|| P2PError::transport("the database is closed"))
     }
 }

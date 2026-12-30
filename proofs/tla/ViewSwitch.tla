@@ -53,7 +53,7 @@
 \* keeping their order and equalities (Norm). Versions of different
 \* definitions are never compared, so sharing one numbering is harmless.
 \*
-\* Code it models (planned code is marked so; the rest exists today):
+\* Code it models:
 \*   crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta
 \*                                                    (a synced definition arrives inactive)
 \*   crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version (activation)
@@ -81,12 +81,6 @@
 \*                                                    defradb.view.switch.pending)
 \*   crates/database/p2p/src/sync/receive_gate.rs     ArrivalRefusal (a push under a definition not served)
 \*   crates/database/views/src/generation/sweep.rs   sweep_page (the sweep)
-\* Planned code, named by module path as no file exists yet:
-\*   planned: db::view::generation::record::ViewGenerationRecord (h/vg/)
-\*   planned: db::view::generation::switch::switch_to_pulled (the completion test and the switch)
-\*   planned: db::view::sync::admit::admit_pulled_version (validated admission of a pulled version)
-\*   planned: p2p_adapter::view_sync::switch_pull::SwitchPull (the single-flight retry loop at the
-\*            edge, its backoff, the defradb.view.switch.pending gauge)
 EXTENDS Naturals, Integers, FiniteSets
 
 CONSTANTS

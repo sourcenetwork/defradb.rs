@@ -106,7 +106,7 @@ impl PincPeer {
             .stream_protocols
             .push(crate::view_pull::view_pull_registration(
                 Arc::clone(&database),
-                defra_pinc::MessageSigner::from_seed(&endpoint.seed)?,
+                defra_pinc::MessageSigner::from_seeds(&endpoint.seeds)?,
             ));
         // Direct view pushes are answered from the database too; what they
         // bring is taken in once the transport exists.
@@ -115,7 +115,7 @@ impl PincPeer {
             .stream_protocols
             .push(crate::view_push::view_push_registration(
                 Arc::clone(&database),
-                defra_pinc::MessageSigner::from_seed(&endpoint.seed)?,
+                defra_pinc::MessageSigner::from_seeds(&endpoint.seeds)?,
                 Arc::clone(&view_intake),
             ));
         // The items of a version pushed with its header alone are fetched
@@ -124,7 +124,7 @@ impl PincPeer {
             .stream_protocols
             .push(crate::view_push::view_group_registration(
                 Arc::clone(&database),
-                defra_pinc::MessageSigner::from_seed(&endpoint.seed)?,
+                defra_pinc::MessageSigner::from_seeds(&endpoint.seeds)?,
             ));
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
@@ -409,7 +409,7 @@ impl PincPeer {
             tracing::warn!(%error, "could not resume the view switches that run");
         }
         let intake = crate::view_push::PushIntake::new(
-            Arc::clone(&database),
+            &database,
             transport.clone(),
             transport.message_signer(),
             view_scope.edge().clone(),
@@ -430,6 +430,7 @@ impl PincPeer {
             db::node_access_checker(database),
         )
         .with_view_puller(view_puller)
+        .with_view_pusher(view_pusher)
         .with_switch_pull(switch_pull);
         if let Some(options) = replicator_push_options {
             adapter = adapter.with_replicator_push_options_state(options);

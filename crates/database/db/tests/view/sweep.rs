@@ -15,6 +15,7 @@ fn generation(id: u64) -> Generation {
     Generation {
         id,
         version_id: "bafy-view".into(),
+        role: views::role::ViewRole::Maintains,
     }
 }
 

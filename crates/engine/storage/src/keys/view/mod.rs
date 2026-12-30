@@ -8,6 +8,7 @@
 //! each piece's own length, never split at separators.
 
 mod entry_count;
+mod generation;
 mod group_head;
 mod position;
 mod read;
@@ -15,6 +16,7 @@ mod staging;
 mod tree_root;
 
 pub use entry_count::ViewEntryCountKey;
+pub use generation::ViewGenerationKey;
 pub use group_head::ViewGroupHeadKey;
 pub use position::ViewPositionKey;
 pub use staging::ViewStagingKey;

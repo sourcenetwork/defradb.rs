@@ -111,6 +111,9 @@
 \*                                                  DB::admit_view_versions (take nothing into an
 \*                                                  ineligible generation; ViewPageCheck has the
 \*                                                  page's transaction)
+\*   crates/database/db/src/view/staging.rs         DB::view_group_page (answers no deferred group
+\*                                                  fetch of a view ineligible here or in the
+\*                                                  served generation)
 \*   crates/surfaces/p2p-adapter/src/transport_doc_pusher.rs refuse_unsyncable_views,
 \*                                                  refuse_unsyncable_view_pull (the add and
 \*                                                  SyncDocuments refusals), warn_unsyncable_views

@@ -16,11 +16,14 @@ use serde_bytes::ByteBuf;
 
 use super::{build, protocol, Nodes, TREE};
 use crate::prolly_pull::{
-    node_cid, node_hash, ProllyExchange, Pull, MAX_NODES_PER_REQUEST, MAX_PULL_NODE_BYTES,
+    node_cid, node_hash, NodeSource, ProllyExchange, Pull, PullHandler, TreeSource,
+    MAX_NODES_PER_REQUEST, MAX_PULL_BLOCK_BYTES, MAX_PULL_BLOCK_REPLY, MAX_PULL_NODE_BYTES,
     MAX_PULL_REPLY, NODE_PAGE_BYTES,
 };
-use crate::tests::{connect, loopback, run, seed, TestNode};
-use crate::{wire, Error, InboundStream, MessageSigner, PincEndpointConfig, StreamHandler};
+use crate::tests::{connect, loopback, run, seeds, TestNode};
+use crate::{wire, Error, InboundStream, MessageSigner, PincEndpointConfig, Result, StreamHandler};
+use p2p::transport::PeerId;
+use rapidhash::{HashMapExt, RapidHashMap};
 
 /// The one way a [`Faulty`] responder breaks its reply.
 #[derive(Clone, Copy)]
@@ -116,14 +119,14 @@ impl StreamHandler for Faulty {
 async fn pull_from(fault: Fault) -> Error {
     let mut nodes = Nodes::default();
     let tree = build(&mut nodes, None).await;
-    let seed = seed();
+    let peer_seeds = seeds();
     let faulty = Faulty {
-        signer: MessageSigner::from_seed(&seed).unwrap(),
+        signer: MessageSigner::from_seeds(&peer_seeds).unwrap(),
         root: tree.root().unwrap(),
         nodes: Arc::new(nodes),
         fault,
     };
-    let mut config = PincEndpointConfig::new(seed, loopback());
+    let mut config = PincEndpointConfig::new(peer_seeds, loopback());
     config.max_connections = 8;
     config.stream_protocols = vec![(protocol(), Arc::new(faulty))];
     let server = TestNode::with_config(config).await;
@@ -236,7 +239,7 @@ fn reply_bytes(count: usize, size: usize) -> usize {
         })
         .collect();
     let mut reply = ProllyNodeReply::new(nodes);
-    MessageSigner::from_seed(&seed())
+    MessageSigner::from_seeds(&seeds())
         .unwrap()
         .sign(&mut reply)
         .unwrap();
@@ -323,14 +326,14 @@ fn a_block_up_to_the_message_limit_is_fetched_alone_and_one_past_it_is_refused()
         for (n, size) in sizes.iter().enumerate() {
             blocks.insert(block_cid(n as u8), vec![n as u8; *size]);
         }
-        let seed = seed();
+        let peer_seeds = seeds();
         let source = WithBlocks {
             root: tree.root().unwrap(),
             nodes: Arc::new(nodes.clone()),
             blocks: Arc::new(blocks),
         };
-        let handler = PullHandler::new(source, MessageSigner::from_seed(&seed).unwrap());
-        let mut config = PincEndpointConfig::new(seed, loopback());
+        let handler = PullHandler::new(source, MessageSigner::from_seeds(&peer_seeds).unwrap());
+        let mut config = PincEndpointConfig::new(peer_seeds, loopback());
         config.max_connections = 8;
         config.stream_protocols = vec![(protocol(), Arc::new(handler))];
         let server = TestNode::with_config(config).await;

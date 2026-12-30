@@ -7,6 +7,7 @@ use p2p::transport::PeerId;
 use pinc_crypto::IdentityAlg;
 
 use super::identity::PincIdentity;
+use super::seed::PeerSeeds;
 use super::Result;
 
 /// Signs messages as this node: its peer ID, its public key and signatures
@@ -17,10 +18,10 @@ pub struct MessageSigner {
 }
 
 impl MessageSigner {
-    /// The signer of the node whose stored Ed25519 seed is `seed`.
-    pub fn from_seed(seed: &[u8; 32]) -> Result<Self> {
+    /// The signer of the node whose two stored seeds are `seeds`.
+    pub fn from_seeds(seeds: &PeerSeeds) -> Result<Self> {
         Ok(Self {
-            identity: PincIdentity::from_ed_seed(seed)?,
+            identity: PincIdentity::from_seeds(seeds)?,
         })
     }
 
@@ -100,7 +101,7 @@ mod tests {
     use super::*;
 
     fn signer(seed: u8) -> MessageSigner {
-        MessageSigner::from_seed(&[seed; 32]).unwrap()
+        MessageSigner::from_seeds(&PeerSeeds::from_arrays([seed; 32], [seed; 32])).unwrap()
     }
 
     #[test]

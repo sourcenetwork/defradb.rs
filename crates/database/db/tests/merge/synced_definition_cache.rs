@@ -405,10 +405,11 @@ fn a_patched_definition_does_not_unmake_a_view() {
     .unwrap()
 }
 
-/// Materialization is local state no definition block carries, so a synced
-/// patch of a view this node materialized arrives non-materialized.
+/// A view's storage is local state no definition block carries, so a synced
+/// patch of a view this node stores is stored as the version active here is
+/// (`defra.view.settings.local`).
 #[test]
-fn a_patched_synced_view_arrives_non_materialized() {
+fn a_patched_synced_view_is_stored_as_the_active_version_is() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let db = Arc::new(DB::from_arc(store.clone()).unwrap());
@@ -441,7 +442,7 @@ fn a_patched_synced_view_arrives_non_materialized() {
         let handler = DbMergeHandler::new(db.clone(), blockstore.clone());
 
         let held = db.get_collection("Tally").unwrap().unwrap();
-        assert!(held.schema().is_materialized && held.schema().query.is_some());
+        assert!(held.schema().view_storage.is_stored() && held.schema().query.is_some());
         let previous: Cid = held.schema().version_id.parse().expect("a CID version id");
 
         let patch = Block::new(
@@ -470,10 +471,7 @@ fn a_patched_synced_view_arrives_non_materialized() {
             patched.query.is_some(),
             "the patch inherits the view's query"
         );
-        assert!(
-            !patched.is_materialized,
-            "a received view version must be non-materialized"
-        );
+        assert_eq!(patched.view_storage, held.schema().view_storage);
     })
     .unwrap()
 }

@@ -5,14 +5,17 @@
 mod build;
 mod record;
 mod sweep;
+mod switch;
 
 pub use build::{
     abandon_build, activate, building_record, complete_build, fail_build, owes_build, pages,
-    run_live_until_built, start_build, start_switch, switch_to, truncate, write_page, SwitchStart,
-    PAGE_MAX_BYTES, PAGE_MAX_ROWS,
+    run_live_until_built, start_build, truncate, write_page, PAGE_MAX_BYTES, PAGE_MAX_ROWS,
 };
 pub use record::{
     delete_record, read_record, runs_live, serving_generation, write_record, Generation,
     GenerationRecord,
 };
 pub use sweep::{row_place, sweep_page, RowPlace, SweptPage};
+pub use switch::{
+    complete_switch, running_switch, start_switch, switch_abandoned, switch_to, SwitchStart,
+};

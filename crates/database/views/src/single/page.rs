@@ -107,40 +107,6 @@ struct Target<'stores> {
     generation: u64,
     earlier: Option<u64>,
     definition: Cid,
-    group: &SourceGroup,
-) -> Result<()> {
-    let grouping_id = group.grouping_id();
-    let members = group.member_tree().await?;
-    let current = match earlier {
-        Some(earlier) => {
-            current_heads(
-                headstore,
-                blockstore,
-                &ViewGroupHeadKey::new(view, earlier, grouping_id),
-            )
-            .await?
-        }
-        None => Vec::new(),
-    };
-    let mut write = Write::default();
-    if current.iter().any(|head| head.root == members.root) {
-        for head in &current {
-            write.add(&head.cid.to_bytes(), head.priority);
-        }
-    } else {
-        let parents: Vec<(Cid, u64)> = current
-            .iter()
-            .map(|head| (head.cid, head.priority))
-            .collect();
-        let version = group.version(definition, members, &parents)?;
-        for (cid, bytes) in &version.blocks {
-            blockstore.set(&cid.to_bytes(), bytes).await?;
-        }
-        write.add(&version.header_cid.to_bytes(), version.priority);
-    }
-    let key = ViewGroupHeadKey::new(view, generation, grouping_id);
-    headstore.merge(&key.bytes(), &write.operand()).await?;
-    Ok(())
 }
 
 impl Target<'_> {
@@ -153,7 +119,7 @@ impl Target<'_> {
         group: &SourceGroup,
         tree: &mut TreeEdits,
     ) -> Result<Option<PushedBlocks>> {
-        let grouping_id = group.grouping_id().0;
+        let grouping_id = group.grouping_id();
         let members = group.member_tree().await?;
         let current = match self.earlier {
             Some(earlier) => {

@@ -7,8 +7,8 @@ use tracing::debug;
 
 use super::frame::{read_frame, write_frame};
 use super::{
-    node_hash, NodeSource, RootExchange, TreeSource, MAX_NODES_PER_REQUEST, MAX_PULL_NODE_BYTES,
-    MAX_PULL_REQUEST, NODE_PAGE_BYTES, PULL_MESSAGE_DEADLINE,
+    check_entry, NodeSource, RootExchange, TreeSource, MAX_NODES_PER_REQUEST, MAX_PULL_REQUEST,
+    NODE_PAGE_BYTES, PULL_MESSAGE_DEADLINE,
 };
 use crate::message_signer::{verify_signed, MessageSigner};
 use crate::stream_protocols::{InboundStream, StreamHandler};
@@ -67,12 +67,14 @@ where
     }
 }
 
-/// The page answering `request`: the nodes it asks for, from the front of its
-/// list and in its order, while they fit [`NODE_PAGE_BYTES`] and the source
-/// holds them. Every node fits alone, since none is over
-/// [`MAX_PULL_NODE_BYTES`]: a node past it is outside the contract of the
-/// trees a pull carries, and fails the page, so the stream ends unanswered
-/// rather than with a reply no opener reads.
+/// The page answering `request`: the entries it asks for, from the front of
+/// its list and in its order, while they fit [`NODE_PAGE_BYTES`] and the
+/// source holds them. Every tree node fits a page alone, being within
+/// [`MAX_PULL_NODE_BYTES`](super::MAX_PULL_NODE_BYTES); only a block may pass
+/// the budget, alone, up to [`MAX_PULL_BLOCK_BYTES`](super::MAX_PULL_BLOCK_BYTES).
+/// An entry past its cap fails the page ([`check_entry`]), so the stream ends
+/// unanswered rather than with a reply no opener reads. Every source's page,
+/// [`NodeSource::page`]'s default and each override, is checked here.
 async fn page<N>(nodes: &mut N, request: &ProllyNodeRequest) -> Result<Vec<(cid::Cid, ByteBuf)>>
 where
     N: NodeSource,
@@ -84,31 +86,14 @@ where
         ))
         .into());
     }
-    let mut page = Vec::new();
-    let mut bytes = 0;
-    for cid in &request.nodes {
-        let Some(hash) = node_hash(cid) else {
-            break;
-        };
-        let Some(node) = nodes.node(&hash).await? else {
-            break;
-        };
-        if node.len() > MAX_PULL_NODE_BYTES {
-            return Err(p2p::Error::Codec(format!(
-                "prolly tree node {hash} is {} bytes; a pull carries nodes of at most \
-                 {MAX_PULL_NODE_BYTES} bytes, items of at most {}",
-                node.len(),
-                super::MAX_PULL_ITEM_BYTES
-            ))
-            .into());
-        }
-        if !page.is_empty() && bytes + node.len() > NODE_PAGE_BYTES {
-            break;
-        }
-        bytes += node.len();
-        page.push((*cid, ByteBuf::from(node)));
+    let page = nodes.page(&request.nodes, NODE_PAGE_BYTES).await?;
+    for (cid, bytes) in &page {
+        check_entry(cid, bytes.len())?;
     }
-    Ok(page)
+    Ok(page
+        .into_iter()
+        .map(|(cid, bytes)| (cid, ByteBuf::from(bytes)))
+        .collect())
 }
 
 #[cfg(test)]
@@ -116,7 +101,7 @@ mod tests {
     use prolly::Hash;
 
     use super::*;
-    use crate::prolly_pull::node_cid;
+    use crate::prolly_pull::{node_cid, MAX_PULL_BLOCK_BYTES, MAX_PULL_NODE_BYTES};
 
     /// Holds every node but `missing`, each `size` bytes long.
     struct Sized {
@@ -129,6 +114,33 @@ mod tests {
         async fn node(&mut self, hash: &Hash) -> Result<Option<Vec<u8>>> {
             Ok((self.missing != Some(*hash)).then(|| vec![0; self.size]))
         }
+
+        async fn block(&mut self, _cid: &cid::Cid) -> Result<Option<Vec<u8>>> {
+            Ok(Some(vec![0; self.size]))
+        }
+    }
+
+    /// A request for `count` blocks: DAG-CBOR CIDs, which name no node.
+    fn blocks(count: u8) -> ProllyNodeRequest {
+        ProllyNodeRequest::new(
+            (0..count)
+                .map(|n| cid::Cid::new_v1(0x71, *node_cid(&Hash::of(&[n])).hash()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_block_past_the_page_budget_goes_alone_and_one_past_the_message_limit_is_refused() {
+        let mut source = Sized {
+            size: NODE_PAGE_BYTES + 1,
+            missing: None,
+        };
+        assert_eq!(page_of(&mut source, &blocks(3)).len(), 1);
+        source.size = MAX_PULL_BLOCK_BYTES;
+        assert_eq!(page_of(&mut source, &blocks(3)).len(), 1);
+        source.size = MAX_PULL_BLOCK_BYTES + 1;
+        let refused = workers::block_on(page(&mut source, &blocks(1))).unwrap();
+        assert!(refused.is_err());
     }
 
     fn request(count: u8) -> ProllyNodeRequest {
