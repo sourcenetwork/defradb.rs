@@ -66,6 +66,7 @@ The model proves:
 | `RetrySchedule.restart_rung_le_one` / `restart_never_later` / `restart_within_first_rung` / `restart_respects_backpressure` / `bump_climbs` | A delivery returns a peer's retry clock to the first rung at most, never later than its deadline, and never before the receiver's backpressure deadline; a failed pass climbs one rung. | `crates/engine/storage/src/stores/retry_info.rs` |
 | `TxnAdmission.embedder_admits_every` / `byIdentity_admits_iff` / `byIdentity_turns_away_stranger` / `admits_beginner` / `default_is_byIdentity` | An embedder registry lets every request into its transactions; an identity registry, the default, lets in exactly the identity that began one; the beginner always gets in. | `crates/database/db/src/txn/registry/mod.rs` |
 | `PincHybridIdentity.invalid_ed25519_half_is_refused` / `invalid_ml_dsa_65_half_is_refused` / `missing_hybrid_public_key_is_refused` / `mismatched_hybrid_public_key_is_refused` / `mismatched_legacy_public_key_is_refused` / `mismatch_is_checked_before_length` / `legacy_origin_without_key_still_verifies` / `hybrid_node_id_encoding` / `legacy_node_id_encoding` / `context_is_the_domain_separator` / `same_seed_same_identity` | A hybrid origin needs both signatures, its source key and a key binding to the node id; a legacy origin needs only its Ed25519 half and may omit its key, but a key it carries must bind to its node id. A key that does not bind is refused before any length check. A hybrid node id prints as `04.` and 64 hex characters, a legacy one without the prefix. The derivation uses the exact Rust domain separator and is deterministic for one seed. | `crates/database/pinc/src/identity.rs`, `crates/database/pinc/src/serve.rs`, `crates/database/pinc/src/topics.rs` |
+| `RelationMembers.collection` / `allChecked` / `singular` | Every supplied member must have the expected type, including identifiers hidden by another key. | `crates/foundation/schema/src/field_kind.rs` |
 | `ProviderHealth.rank_perm` / `rank_keeps_healthy_source_first` / `rank_all_healthy` / `next_delay_in_range` / `stale_starts_over` / `forget_keeps_fresh` / `forget_drops_stale` | Ranking a root's fetch providers only reorders them and keeps a healthy announcer first; a fast-failure cool-down stays within 2..30 s, starts over once stale, and pruning drops exactly the stale entries. | `crates/database/p2p/src/sync/coordinator/provider_health.rs` |
 | `LocalFetchPermit.released_before_send` / `release_preserves_queue` | A locally complete fetch returns its peer permit before waiting to send its merge event, without changing queue occupancy. | `crates/database/p2p/src/sync/coordinator/dag_fetcher.rs` |
 | `UniqueRefusal.autocommit_loser_is_unique` / `explicit_loser_is_conflict` / `code_injective` / `message_injective` / `modes_differ` | The loser of a unique race is told by its commit mode: an explicit transaction hears `transaction conflict. Please retry` with no code, an autocommit write a unique violation with `UNIQUE_CONSTRAINT_VIOLATION`; the two refusals differ in code and message. `Conformance.lean` binds them to the Rust constants. | `crates/engine/query/src/executor.rs`, `crates/database/db/src/error/mod.rs` |
@@ -175,6 +176,11 @@ Hybrid pinc identity (`PincHybridIdentity`):
 Local-link identity (`PincLocalLinkIdentity`): `roundtrip` and
 `accepted_kind_is_the_tag` use `[propext]`; `legacy_length_is_not_a_hybrid_proof`
 uses no axioms.
+
+JSON relation members (`RelationMembers`):
+
+- `collection`, `singular`: *(no axioms)*
+- `allChecked`: `[propext]`
 
 Disconnect isolation (`PincRevocationIsolation`): both `*_stays_barred`
 theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.

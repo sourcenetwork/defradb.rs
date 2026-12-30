@@ -326,6 +326,73 @@ fn test_go_compat_deserialize_named_string() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.collection_version.define.relation_members")]
+fn mistyped_relation_members_are_not_omitted() {
+    for (input, member) in [
+        (r#"{"CollectionID":42,"Array":true}"#, "CollectionID"),
+        (r#"{"RelativeID":42}"#, "RelativeID"),
+        (r#"{"Name":42}"#, "Name"),
+        (r#"{"CollectionID":"books","Array":"true"}"#, "Array"),
+        (r#"{"Name":"Book","Array":null}"#, "Array"),
+        (
+            r#"{"CollectionID":"books","RelativeID":false}"#,
+            "RelativeID",
+        ),
+        (r#"{"RelativeID":"self","Name":null}"#, "Name"),
+    ] {
+        let expected = if member == "Array" {
+            "boolean"
+        } else {
+            "string"
+        };
+        let error = serde_json::from_str::<FieldKind>(input).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("FieldKind {member} must be a {expected}"),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.define.relation_members")]
+fn relation_members_keep_their_identifiers_and_cardinality() {
+    for (input, expected) in [
+        (
+            r#"{"CollectionID":""}"#,
+            FieldKind::SelfRef {
+                relative_id: String::new(),
+                is_array: false,
+            },
+        ),
+        (
+            r#"{"CollectionID":"","RelativeID":"next","Array":true}"#,
+            FieldKind::SelfRef {
+                relative_id: "next".into(),
+                is_array: true,
+            },
+        ),
+        (
+            r#"{"CollectionID":"books","Name":"Book"}"#,
+            FieldKind::Relation {
+                collection_id: "books".into(),
+                is_array: false,
+            },
+        ),
+        (
+            r#"{"Name":"Book","Array":true}"#,
+            FieldKind::named("Book", true),
+        ),
+    ] {
+        assert_eq!(
+            serde_json::from_str::<FieldKind>(input).unwrap(),
+            expected,
+            "{input}"
+        );
+    }
+}
+
+#[test]
 fn test_go_compat_deserialize_collection_object() {
     // Go's CollectionKind object format
     let json = r#"{"Array": true, "CollectionID": "bafkrei123"}"#;

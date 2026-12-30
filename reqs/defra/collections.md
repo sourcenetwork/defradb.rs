@@ -299,6 +299,14 @@ An `update_` mutation on a document written at an older version returns migrated
 
 A collection version whose `PreviousVersion.Transform` names a lens, committed by `PATCH /api/v0/collections` with a lens or by a migration set in an explicit transaction, has its transform available to every request that sees the version, from the moment the commit lands: reads, `update_` mutations, deferred index drains and P2P merges that read the version from storage or from the collection cache while the patch or commit is still returning migrate documents through the lens, and none fails with `transform not found: <lens id>` or `lens migration failed for document <docID>: transform not found: <lens id>`. A commit that fails leaves its lens unknown.
 
+# `defra.collection_version.define.relation_members`: Relation kind members have explicit types
+
+- **Parents:** ["go.collection_version.define"]
+- **Scenarios:** ["field_kind_tests::mistyped_relation_members_are_not_omitted", "field_kind_tests::relation_members_keep_their_identifiers_and_cardinality"]
+- **Scope:** "Native tests in crates/foundation/schema/tests/integration/field_kind_tests.rs: Testo's SDL does not expose the JSON object decoder for FieldKind."
+
+A supplied `CollectionID`, `RelativeID` or `Name` must be a string, even if another member determines the kind. Invalid values report `FieldKind CollectionID must be a string`, `FieldKind RelativeID must be a string` or `FieldKind Name must be a string`. A supplied `Array` must be a boolean or decoding reports `FieldKind Array must be a boolean`. Omitted `Array` still means singular and an empty `CollectionID` still denotes a self-reference.
+
 # `go.collection_version.define.scalar_kinds`: Every scalar kind is accepted and introspected
 
 - **Parents:** ["go.collection_version.define"]

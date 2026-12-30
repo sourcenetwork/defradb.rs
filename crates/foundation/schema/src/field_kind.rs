@@ -619,44 +619,41 @@ impl<'de> Deserialize<'de> for FieldKind {
 
             // Object → CollectionKind, SelfKind, or NamedKind
             serde_json::Value::Object(map) => {
-                // A non-empty CollectionID → Relation; Go's `parseFieldKind`
-                // reads an empty one as a self kind.
-                let collection_id = map
-                    .get("CollectionID")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if !collection_id.is_empty() {
-                    let collection_id = collection_id.to_string();
-                    let is_array = map.get("Array").and_then(|v| v.as_bool()).unwrap_or(false);
+                // Only missing members have defaults. Check even the identifiers
+                // shadowed by a higher-priority key before selecting the kind.
+                let string = |key: &str| -> Result<Option<&str>, D::Error> {
+                    match map.get(key) {
+                        None => Ok(None),
+                        Some(serde_json::Value::String(value)) => Ok(Some(value)),
+                        Some(_) => Err(de::Error::custom(format_args!(
+                            "FieldKind {key} must be a string"
+                        ))),
+                    }
+                };
+                let collection_id = string("CollectionID")?;
+                let relative_id = string("RelativeID")?;
+                let name = string("Name")?;
+                let is_array = match map.get("Array") {
+                    None => false,
+                    Some(serde_json::Value::Bool(value)) => *value,
+                    Some(_) => return Err(de::Error::custom("FieldKind Array must be a boolean")),
+                };
+
+                // Go's parseFieldKind treats an empty CollectionID as a self kind.
+                if let Some(id) = collection_id.filter(|id| !id.is_empty()) {
                     return Ok(FieldKind::Relation {
-                        collection_id,
+                        collection_id: id.to_owned(),
                         is_array,
                     });
                 }
-
-                // Check for RelativeID → SelfRef
-                if map.contains_key("RelativeID") || map.contains_key("CollectionID") {
-                    let relative_id = map
-                        .get("RelativeID")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let is_array = map.get("Array").and_then(|v| v.as_bool()).unwrap_or(false);
+                if relative_id.is_some() || collection_id.is_some() {
                     return Ok(FieldKind::SelfRef {
-                        relative_id,
+                        relative_id: relative_id.unwrap_or_default().to_owned(),
                         is_array,
                     });
                 }
-
-                // Check for Name → Named
-                if map.contains_key("Name") {
-                    let name = map
-                        .get("Name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let is_array = map.get("Array").and_then(|v| v.as_bool()).unwrap_or(false);
-                    return Ok(FieldKind::Named { name, is_array });
+                if let Some(name) = name {
+                    return Ok(FieldKind::named(name, is_array));
                 }
 
                 Err(de::Error::custom(
