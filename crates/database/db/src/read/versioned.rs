@@ -465,7 +465,7 @@ impl VersionedFetcher {
                         });
                     };
                     self.collect_history(txn, root, block, &mut blocks, &mut missing)
-                        .await;
+                        .await?;
                 }
             }
             Ok::<_, Error>(blocks)
@@ -485,7 +485,7 @@ impl VersionedFetcher {
         let doc_id = get_doc_id(&store, short_id)
             .await?
             .ok_or_else(|| Error::InvalidDocument(format!("no DocID for document {short_id}")))?;
-        let missing: Vec<Cid> = missing.into_iter().collect();
+
         self.refuse_pruned(txn, std::slice::from_ref(&doc_id), &missing)
             .await?;
         self.decrypt_blocks(txn, &cid, &mut blocks).await?;
@@ -557,68 +557,16 @@ impl VersionedFetcher {
         start_block: &Block,
         doc_ids: &[String],
     ) -> Result<RapidHashMap<Cid, Block>> {
-        let mut missing = Vec::new();
+        let mut missing = RapidHashSet::new();
         let mut blocks = RapidHashMap::new();
-        let mut visited: RapidHashSet<Cid> = RapidHashSet::new();
-        let mut queue: VecDeque<Cid> = VecDeque::new();
-
-        // Start with the target block
-        blocks.insert(*start_cid, start_block.clone());
-        visited.insert(*start_cid);
-
-        // Queue up heads for traversal
-        if let Some(ref heads) = start_block.heads {
-            for head_cid in heads {
-                queue.push_back(*head_cid);
-            }
-        }
-
-        // Also traverse links (for composite blocks that link to field blocks)
-        if let Some(ref links) = start_block.links {
-            for link in links {
-                if !visited.contains(&link.link) {
-                    queue.push_back(link.link);
-                }
-            }
-        }
-
-        // BFS traversal
-        while let Some(cid) = queue.pop_front() {
-            if visited.contains(&cid) {
-                continue;
-            }
-            visited.insert(cid);
-
-            let block = match self.find_block(txn, &cid).await {
-                Ok(Some(block)) => block,
-                Ok(None) => {
-                    missing.push(cid);
-                    continue;
-                }
-                Err(_) => continue,
-            };
-
-            // Queue heads for further traversal
-            if let Some(ref heads) = block.heads {
-                for head_cid in heads {
-                    if !visited.contains(head_cid) {
-                        queue.push_back(*head_cid);
-                    }
-                }
-            }
-
-            // Queue links for composite blocks
-            if let Some(ref links) = block.links {
-                for link in links {
-                    if !visited.contains(&link.link) {
-                        queue.push_back(link.link);
-                    }
-                }
-            }
-
-            blocks.insert(cid, block);
-        }
-
+        self.collect_history(
+            txn,
+            *start_cid,
+            start_block.clone(),
+            &mut blocks,
+            &mut missing,
+        )
+        .await?;
         self.refuse_pruned(txn, doc_ids, &missing).await?;
         self.decrypt_blocks(txn, start_cid, &mut blocks).await?;
         Ok(blocks)
@@ -633,7 +581,7 @@ impl VersionedFetcher {
         block: Block,
         blocks: &mut RapidHashMap<Cid, Block>,
         missing: &mut RapidHashSet<Cid>,
-    ) {
+    ) -> Result<()> {
         let mut queue = VecDeque::new();
         let mut budget = workers::Budget::new(128);
         Self::enqueue_ancestors(&block, &mut queue);
@@ -643,13 +591,14 @@ impl VersionedFetcher {
             if blocks.contains_key(&cid) || missing.contains(&cid) {
                 continue;
             }
-            if let Ok(block) = self.load_block(txn, &cid).await {
+            if let Some(block) = self.find_block(txn, &cid).await? {
                 Self::enqueue_ancestors(&block, &mut queue);
                 blocks.insert(cid, block);
             } else {
                 missing.insert(cid);
             }
         }
+        Ok(())
     }
 
     fn enqueue_ancestors(block: &Block, queue: &mut VecDeque<Cid>) {
@@ -660,7 +609,12 @@ impl VersionedFetcher {
     /// Fail when a block the walk did not find is one of `doc_ids`' commits:
     /// its priority index entry outlives the block only when a history prune
     /// deleted it.
-    async fn refuse_pruned(&self, txn: &DbTxn, doc_ids: &[String], missing: &[Cid]) -> Result<()> {
+    async fn refuse_pruned(
+        &self,
+        txn: &DbTxn,
+        doc_ids: &[String],
+        missing: &RapidHashSet<Cid>,
+    ) -> Result<()> {
         if missing.is_empty() {
             return Ok(());
         }
@@ -711,8 +665,8 @@ impl VersionedFetcher {
 
     /// Decrypts the encrypted field deltas of a walk, with every distinct
     /// key it needs asked for in one request. A block whose key is not
-    /// released is left out of the history, as a block that cannot be read
-    /// is; the walk's own `start` block fails the read instead.
+    /// released is left out of the history; the walk's own `start` block
+    /// fails the read instead.
     async fn decrypt_blocks(
         &self,
         txn: &DbTxn,

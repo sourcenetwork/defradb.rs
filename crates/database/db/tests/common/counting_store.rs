@@ -38,6 +38,7 @@ struct Counts {
     scan_prefixes: SegQueue<Vec<u8>>,
     written_keys: SegQueue<Vec<u8>>,
     on_commits: AtomicUsize,
+    failed_get: Option<(Vec<u8>, usize, AtomicUsize)>,
     blocked_get: Option<Vec<u8>>,
 }
 
@@ -69,6 +70,17 @@ where
         Self {
             inner,
             counts: Arc::new(Counts::default()),
+        }
+    }
+
+    /// Refuse exactly the nth read of one raw key in a plain transaction.
+    pub(crate) fn failing_get(inner: S, key: Vec<u8>, nth: usize) -> Self {
+        Self {
+            inner,
+            counts: Arc::new(Counts {
+                failed_get: Some((key, nth, AtomicUsize::new(0))),
+                ..Default::default()
+            }),
         }
     }
 
@@ -171,6 +183,11 @@ impl Sealed for CountingTxn {}
 impl Reader for CountingTxn {
     async fn get(&self, key: &[u8]) -> Result<Option<bytes::Bytes>> {
         self.counts.point(key);
+        if let Some((target, nth, reads)) = &self.counts.failed_get {
+            if key == target.as_slice() && reads.fetch_add(1, Ordering::SeqCst) + 1 == *nth {
+                return Err(storage::Error::Other("block read interrupted".into()));
+            }
+        }
         if self.counts.blocked_get.as_deref() == Some(key) {
             return Err(storage::Error::Other("point read interrupted".into()));
         }

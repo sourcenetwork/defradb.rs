@@ -23,6 +23,7 @@
             // fixture compares the live index with a collection rebuild.
             // Mantra matches the whole path, not just the file name.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "*/index_string_timestamp.rs" },
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "*/history_read.rs" },
             // Only the DB boundary exposes the typed lookup failure and key bytes.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "*/seek.rs" },
             // Reopen the store and check typed values before their GraphQL projection.
