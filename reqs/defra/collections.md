@@ -797,6 +797,13 @@ picked up by the running job, not only by a node that started with it. This
 downsample job is the only automatic view refresh path; there is no separate
 `RefreshViews` scheduler for downsampled views.
 
+# `defra.downsample.refresh.sparse`: A later child closes an earlier sparse window
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::a_later_child_closes_a_sparse_parent", "downsample_windows::a_delayed_child_completes_its_own_parent", "downsample_windows::an_unfinished_tail_keeps_its_first_child"]
+
+A two-second rollup over one-second windows waits for the second child even when the clock is past the end of the window. If that series next reports a later window instead, the earlier nonempty window is complete. Progress in another series does not count. Each parent appears once in chronological order, with only its own children's values. Empty intervals do not produce rows.
+
 # `defra.downsample.sum.integer_window`: Integer downsample sums use the completed window total
 
 - **Parents:** ["go.view"]
@@ -808,3 +815,10 @@ When the completed total is outside the signed 64-bit range, a `Float`
 target stores that total rounded to its floating-point precision. Creating
 an `Int` target over an existing such window fails with
 `downsample field '<view>.sum' can not store floating-point values`.
+
+# `defra.downsample.refresh.commit_prefix`: A refresh cannot skip an earlier commit
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::a_reverse_bucket_history_is_refused_before_publication"]
+
+If a later commit falls in an earlier window than its predecessor, the refresh refuses that series before publishing any of its pending windows, even if only one has closed. For example, a second reading that moves back by one window reports `downsample source 'Metric' moves back to an earlier window at commit height 2`. Backfilling the same history again reports the same error. Readings within one window may arrive in any order.
