@@ -3,7 +3,7 @@
 - **Parents:** ["go.collection_version.define"]
 - **Scenarios:** ["collection_version.col-version-simple-adds-col-given-empty-type", "collection_version.inline-array-adds-collection-given-second-type", "collection_version.inline-array-adds-collection-given-single-type", "collection_version.simple-adds-collection-given-leading-comment", "collection_version.simple-adds-collection-given-leading-comment-with-multi-byte-char", "collection_version.simple-adds-collection-given-new-types", "collection_version.simple-adds-collection-given-type-with-string-field", "collection_version.simple-adds-collection-with-default-fields-given-empty-type"]
 
-Adding an SDL type (empty, with scalar fields, with inline arrays, several types in one SDL, or preceded by `#` comments including multi-byte characters) produces a GraphQL object type whose fields are the default system fields (`_docID`, `_version`, `_deleted`, aggregates, `_group`) plus the declared fields, as seen through `__type(name: ...)` introspection.
+Adding an SDL type (empty, with scalar fields, with inline arrays, several types in one SDL, or preceded by `#` comments including multi-byte characters) produces a GraphQL object type whose fields are the default system fields (`_docID`, `_version`, `_deleted`, aggregates, `GROUP`) plus the declared fields, as seen through `__type(name: ...)` introspection.
 
 # `go.collection_version.define.default_values`: `@default` field values
 
@@ -372,14 +372,14 @@ Two relation fields in one collection that infer the same relation name fail wit
 - **Parents:** ["go.collection_version.introspection"]
 - **Scenarios:** ["collection_version.aggregates.inline-array-adds-users-average", "collection_version.aggregates.inline-array-adds-users-boolean-count-filter", "collection_version.aggregates.inline-array-adds-users-count", "collection_version.aggregates.inline-array-adds-users-float-count-filter", "collection_version.aggregates.inline-array-adds-users-integer-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-boolean-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-float-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-integer-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-string-count-filter", "collection_version.aggregates.inline-array-adds-users-string-count-filter", "collection_version.aggregates.inline-array-adds-users-sum"]
 
-For inline array fields, `_count`, `_sum` and `_avg` expose arguments for the array field, and `_count` takes a filter input whose operator block matches the element kind (nillable and non-nillable Boolean, Int, Float, String).
+For inline array fields, `COUNT`, `SUM` and `AVG` expose arguments for the array field, and `COUNT` takes a filter input whose operator block matches the element kind (nillable and non-nillable Boolean, Int, Float, String).
 
 # `go.collection_version.introspection.aggregate_fields`: Aggregate fields on collections and relations
 
 - **Parents:** ["go.collection_version.introspection"]
 - **Scenarios:** ["collection_version.aggregates.simple-adds-users-average", "collection_version.aggregates.simple-adds-users-count", "collection_version.aggregates.simple-adds-users-sum", "collection_version.aggregates.top-level-adds-average-given-collection", "collection_version.aggregates.top-level-adds-count-given-collection", "collection_version.aggregates.top-level-adds-sum-given-collection"]
 
-Every collection type exposes `_count`, `_sum` and `_avg` with arguments naming its related many-side fields, and the top-level `Query` exposes `_count`, `_sum` and `_avg` taking the collection as argument.
+Every collection type exposes `COUNT`, `SUM` and `AVG` with arguments naming its related many-side fields, and the top-level `Query` exposes `COUNT`, `SUM` and `AVG` taking the collection as argument.
 
 # `go.collection_version.introspection.filter_inputs`: Filter input types
 
@@ -753,10 +753,18 @@ Go resolves the renamed collection by its new name instead.
 # `go.collection.delete.with_documents`: Collections with documents cannot be deleted
 
 - **Parents:** ["go.collection.delete"]
-- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::materialized_rows_block_deletion", "db::txn::catalog::tests::an_inactive_write_attempt_conflicts_with_deletion_of_its_definition"]
+- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::materialized_rows_block_deletion", "db::txn::catalog::tests::an_inactive_write_attempt_conflicts_with_deletion_of_its_definition", "crates/surfaces/http/tests/integration/collection_version_delete.rs::populated_version_keeps_both_versions_and_the_document"]
 - **Scope:** "Testo checks the refusal for stored rows. Only the database test an_inactive_write_attempt_conflicts_with_deletion_of_its_definition can pause a write to an inactive version after it has read the definition and commit the deletion first. Clients cannot order these internal transaction steps."
 
 Deleting a collection that has documents, soft-deleted ones included, fails with `invalid patch: cannot delete a collection that has documents, first delete the documents and then delete the version`. The same applies to cached rows of a materialized view and to removing the last version even when inactive. A concurrent write and a deletion cannot both commit and leave rows without a definition.
+
+# `defra.collection_version.delete.http_batch`: HTTP deletes collection versions all or none
+
+- **Parents:** ["go.collection.delete"]
+- **Scenarios:** ["crates/surfaces/http/tests/integration/collection_version_delete.rs::deletes_both_empty_versions", "crates/surfaces/http/tests/integration/collection_version_delete.rs::missing_version_keeps_the_valid_version", "crates/surfaces/http/tests/integration/collection_version_delete.rs::populated_version_keeps_both_versions_and_the_document"]
+- **Scope:** "Native test in crates/surfaces/http/tests/integration/collection_version_delete.rs: the client scenarios do not expose the HTTP status and response body alongside the underlying version store."
+
+`DELETE /api/v0/collections/versions` accepts a JSON array of version IDs. If all can be deleted, it returns 200 with `{}` and none remain listed, even with `get_inactive=true`. An unknown ID returns 404 with `collection not found. collection version: <id>`. A collection with documents returns 422 with the refusal in `go.collection.delete.with_documents`. Either refusal leaves every version listed, including an earlier valid version, and existing documents remain queryable.
 
 # `go.collection.delete.recreate`: Re-adding a deleted collection
 
