@@ -101,19 +101,19 @@ pub static BLOB_READERS: Lazy<BlobStreamRegistry<BlobSeekReader>> =
 
 /// An open writer: of a new value, or of one made from a stored value.
 pub enum OpenBlob {
-    New(BlobStream),
+    New(Box<BlobStream>),
     Edit(Box<BlobEdit>),
 }
 
 impl OpenBlob {
-    pub async fn write(&mut self, chunk: Vec<u8>) -> db::Result<()> {
+    pub(crate) async fn write(&mut self, chunk: Vec<u8>) -> db::Result<()> {
         match self {
             Self::New(stream) => stream.write(chunk).await,
             Self::Edit(edit) => edit.write(chunk).await,
         }
     }
 
-    pub async fn finish(self) -> db::Result<WrittenBlob> {
+    pub(crate) async fn finish(self) -> db::Result<WrittenBlob> {
         match self {
             Self::New(stream) => stream.finish().await,
             Self::Edit(edit) => edit.finish().await,

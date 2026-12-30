@@ -45,7 +45,7 @@ pub unsafe fn defra_blob_writer_open(
                 .map_err(|error| error.to_string())
         });
         match writer {
-            Ok(stream) => opened(node, OpenBlob::New(stream)),
+            Ok(stream) => opened(node, OpenBlob::New(Box::new(stream))),
             Err(error) => DefraResult::error(error),
         }
     }
