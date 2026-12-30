@@ -1,6 +1,7 @@
 //! Cursor pagination with `_cursor` (`defra.cursor`).
 
 mod composite_index;
+mod directions;
 mod errors;
 mod filter_index;
 mod fragment_path;
