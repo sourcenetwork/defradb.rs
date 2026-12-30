@@ -2,6 +2,7 @@
 \* Rust: tools/integration-test/src/scenario/matcher/explain.rs is_plan_node, trim_pattern, find_target, match_explain_graph, match_explain_scan
 \* A scan reports two fetches. A cursor can request one or five rows;
 \* neither page size is a fetch count. An attribute may also contain a scan.
+\* The matcher must never report the requested page size as a scan count or follow an attribute as a plan edge.
 EXTENDS Naturals, Sequences                                                  \* Preserve wrapper and child order.
 CONSTANT Mode                                                                \* One matcher fault for each RED.
 VARIABLES phase,key,size,shape,found,fetches                                  \* Pattern, named target and scan count.
