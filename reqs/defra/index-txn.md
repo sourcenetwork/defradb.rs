@@ -159,6 +159,13 @@ Filtering on an indexed field of a one-to-one related document, from the primary
 
 Scalar and relation conditions at the top level apply as an AND; `_and`, `_or` and `_not` over an indexed one-to-many relation return the right documents or none; filters on two relations, `groupBy` with a filter on an indexed relation, and a composite index on several indexed child fields all return correct results.
 
+# `defra.index.relation.patch_self`: One-to-one links added to the same collection
+
+- **Parents:** ["go.index.definition.one-to-one-patch"]
+- **Scenarios:** ["index::patch_self_relation::a_patched_mentor_is_unique_after_restart", "index::patch_self_relation::a_patched_mentor_can_have_many_mentees"]
+
+When a patch adds a mentor and a single mentee to `Person`, the primary link gets one unique ascending index on `_mentorID`. After a restart the index still prevents a second person from naming the same mentor. With a list of mentees the patch adds no unique index and both links succeed.
+
 # `defra.index.relation.filter_keeps_joined_parent`: An indexed FK filter keeps joined relations
 
 - **Parents:** ["go.index.relation"]
