@@ -4,7 +4,10 @@
 use std::sync::Arc;
 
 use db::DB;
-use schema::{HnswParams, IndexKind, IndexedFieldDescription, VectorIndexDescription};
+use schema::{
+    DiskAnnParams, DistanceMetric, HnswParams, IndexKind, IndexedFieldDescription,
+    VectorAlgorithm, VectorIndexDescription,
+};
 use storage::RegolithStore;
 
 use crate::common::schema::{vector_kind, DOCS_SDL};
@@ -83,7 +86,7 @@ fn a_vector_index_repeated_with_unset_defaults_is_refused() {
 }
 
 #[test]
-fn a_vector_index_with_other_parameters_is_created() {
+fn a_second_vector_index_on_the_same_field_is_refused() {
     workers::block_on(async {
         let db = Arc::new(DB::from_arc(Arc::new(RegolithStore::in_memory().unwrap())).unwrap());
         db.add_collection(&defra_core::RequestContext::ambient(), DOCS_SDL)
@@ -95,6 +98,8 @@ fn a_vector_index_with_other_parameters_is_created() {
         let IndexKind::Vector(defaults) = vector_kind() else {
             unreachable!("vector_kind is a vector index")
         };
+
+        // Different HNSW parameters on the same field are refused.
         let wider = VectorIndexDescription {
             hnsw: Some(HnswParams {
                 ef_search: HnswParams::default().ef_search + 1,
@@ -102,15 +107,61 @@ fn a_vector_index_with_other_parameters_is_created() {
             }),
             ..defaults
         };
+        let err = db
+            .create_index(
+                "docs",
+                Some("by_embedding_wide"),
+                embedding(),
+                IndexKind::Vector(wider),
+            )
+            .await
+            .expect_err("a second vector index with different parameters must be refused");
+        assert_eq!(
+            err.to_string(),
+            "vector index already exists on this field. Field: embedding, Name: by_embedding"
+        );
 
-        db.create_index(
-            "docs",
-            Some("by_embedding_wide"),
-            embedding(),
-            IndexKind::Vector(wider),
-        )
-        .await
-        .unwrap();
+        // A different algorithm on the same field is refused.
+        let diskann = VectorIndexDescription {
+            algorithm: VectorAlgorithm::DiskAnn,
+            metric: DistanceMetric::Cosine,
+            dimensions: defaults.dimensions,
+            hnsw: None,
+            diskann: Some(DiskAnnParams::default()),
+            ..VectorIndexDescription::default()
+        };
+        let err = db
+            .create_index(
+                "docs",
+                Some("by_embedding_diskann"),
+                embedding(),
+                IndexKind::Vector(diskann),
+            )
+            .await
+            .expect_err("a second vector index with a different algorithm must be refused");
+        assert_eq!(
+            err.to_string(),
+            "vector index already exists on this field. Field: embedding, Name: by_embedding"
+        );
+
+        // A different metric on the same field is refused.
+        let dot = VectorIndexDescription {
+            metric: DistanceMetric::Dot,
+            ..defaults
+        };
+        let err = db
+            .create_index(
+                "docs",
+                Some("by_embedding_dot"),
+                embedding(),
+                IndexKind::Vector(dot),
+            )
+            .await
+            .expect_err("a second vector index with a different metric must be refused");
+        assert_eq!(
+            err.to_string(),
+            "vector index already exists on this field. Field: embedding, Name: by_embedding"
+        );
     })
     .unwrap()
 }

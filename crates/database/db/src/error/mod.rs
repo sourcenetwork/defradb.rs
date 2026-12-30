@@ -171,6 +171,10 @@ pub enum Error {
     #[error("index with the same definition already exists. Name: {0}")]
     IndexDefinitionExists(String),
 
+    /// A field may carry at most one vector index.
+    #[error("vector index already exists on this field. Field: {field}, Name: {existing}")]
+    VectorIndexExists { field: String, existing: String },
+
     /// Go's `NewErrEncryptedIndexOnNonExistentField`.
     #[error("encrypted index on non-existent field. Field: {0}")]
     EncryptedIndexFieldMissing(String),

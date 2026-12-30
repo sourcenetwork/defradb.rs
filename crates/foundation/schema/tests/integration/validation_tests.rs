@@ -517,3 +517,47 @@ fn an_add_does_not_judge_the_diskann_index_it_keeps() {
     .unwrap_err();
     assert!(error.to_string().contains("lower R or m"), "{error}");
 }
+
+#[test]
+fn a_second_vector_index_on_the_same_field_is_refused() {
+    let base = diskann_collection(64, 0);
+    let mut second = schema::IndexDescription::new("second_vec")
+        .with_field("embedding", false)
+        .as_vector(schema::VectorIndexDescription::with_defaults(
+            schema::VectorAlgorithm::Hnsw,
+            schema::DistanceMetric::Dot,
+            768,
+        ));
+    second.id = 2;
+
+    let mut both = base.clone();
+    both.indexes.push(second.clone());
+
+    let error = schema::definition_validation::validate_new_vector_indexes(&[both.clone()])
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("vector index already exists on this field. Field: embedding"),
+        "{error}"
+    );
+
+    // Adding a second vector index via collection change is also refused.
+    let mut updated = base.clone();
+    updated.version_id = "v2".into();
+    updated.indexes.push(second);
+    let error = schema::definition_validation::validate_collection_changes(&[base], &[updated])
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("vector index already exists on this field. Field: embedding"),
+        "{error}"
+    );
+
+    // A stored collection that already carried two vector indexes is not broken
+    // by an unrelated change that leaves them alone.
+    let mut unchanged = both.clone();
+    unchanged.version_id = "v2".into();
+    schema::definition_validation::validate_collection_changes(&[both], &[unchanged]).unwrap();
+}

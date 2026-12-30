@@ -913,6 +913,12 @@ impl<'a> SdlParser<'a> {
         // so a collection definition carries one list whichever runtime wrote
         // it.
         for field in &type_def.fields {
+            if field.directives.vector_index.len() > 1 {
+                return Err(QueryError::parse(format!(
+                    "field '{}' cannot have more than one @index(vector:) directive",
+                    field.name
+                )));
+            }
             for config in &field.directives.vector_index {
                 let name = config.name.clone().unwrap_or_else(|| {
                     generate_index_name(&type_def.name, &field.name, &existing_index_names)
