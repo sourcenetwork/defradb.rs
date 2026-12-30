@@ -1,4 +1,6 @@
-//! Integer totals and completion of chained downsample windows.
+//! Aggregation and publication of downsample windows.
+
+mod race;
 
 use integration_test::actions::{Actions, AddCollection, AddDoc, AddView, Request, UpdateDoc};
 use integration_test::m;

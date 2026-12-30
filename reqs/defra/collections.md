@@ -816,6 +816,13 @@ target stores that total rounded to its floating-point precision. Creating
 an `Int` target over an existing such window fails with
 `downsample field '<view>.sum' can not store floating-point values`.
 
+# `defra.downsample.refresh.source`: A closed window includes every accepted sample
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::race::sample_before_publication_attempt_is_included", "downsample_windows::race::sample_before_commit_forces_reaggregation"]
+
+If a second sample commits while a refresh is closing the first sample's window, that refresh includes both. Values 2 and 3 give count 2, sum 5 and source height 2, unchanged by another refresh. A write to that same bucket after publication is still refused as late.
+
 # `defra.downsample.refresh.commit_prefix`: A refresh cannot skip an earlier commit
 
 - **Parents:** ["go.view"]
