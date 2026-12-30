@@ -326,6 +326,39 @@ fn auto_keeps_one_hybrid_worker_when_the_quota_cannot_cover_the_set_aside() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node_options.custom_cpu_sharing")]
+fn custom_singletons_report_forced_cpu_sharing() {
+    let topology = machine(1, 1, 4, 1);
+    for masks in [["1,8", "1,9"], ["1", "1"]] {
+        let sets = masks
+            .into_iter()
+            .map(|mask| CpuSet::parse(mask).unwrap())
+            .collect();
+        let plan = plan(&topology, &config(Workers::Auto, Placement::Custom(sets)));
+        assert_eq!(cpus(&plan), ["1", "1"]);
+        assert!(plan.oversubscribed);
+        assert_eq!(
+            plan.notes,
+            ["custom workers 0 and 1 are both pinned to CPU 1"]
+        );
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.custom_cpu_sharing")]
+fn custom_masks_with_alternatives_do_not_force_sharing() {
+    let topology = machine(1, 1, 4, 1);
+    for masks in [["0", "1"], ["0-1", "1-2"], ["1", "0-1"]] {
+        let sets = masks
+            .into_iter()
+            .map(|mask| CpuSet::parse(mask).unwrap())
+            .collect();
+        let plan = plan(&topology, &config(Workers::Auto, Placement::Custom(sets)));
+        assert!(!plan.oversubscribed);
+        assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+    }
+}
+#[test]
 fn custom_sets_are_kept_restricted_to_allowed_cpus() {
     let topology = machine(2, 1, 2, 1);
     let sets = vec![

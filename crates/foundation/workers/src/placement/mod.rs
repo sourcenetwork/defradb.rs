@@ -5,8 +5,8 @@
 //! placement: spread alternates nodes and, within a node, L3 domains; pack
 //! fills a node (an L3 domain at a time) before the next. Every core's first
 //! sibling comes before any core's second, so physical cores are used before
-//! SMT siblings. No two workers share a CPU unless more workers than allowed
-//! CPUs were asked for, which the plan flags. CPUs no worker sits on (whole
+//! SMT siblings. The plan flags more workers than available slots, and
+//! custom masks that force workers onto the same CPU. Unused CPUs (whole
 //! spare cores first, spare siblings otherwise) are the background set the
 //! compaction and blocking threads run on, and network threads placed
 //! through the pool; a network runtime sized from the machine holds whole
@@ -52,7 +52,7 @@ pub(crate) struct Plan {
     pub seats: Vec<Seat>,
     /// Per node, the CPUs no worker sits on.
     pub background: Vec<(usize, CpuSet)>,
-    /// More workers than allowed CPUs: some CPUs hold two workers.
+    /// The placement forces workers to share CPUs.
     pub oversubscribed: bool,
     /// Things the report should say about the plan.
     pub notes: Vec<String>,
@@ -185,10 +185,16 @@ pub(crate) fn plan(topology: &Topology, config: &Config) -> Plan {
             ],
             false,
         ),
-        Placement::Custom(sets) => (custom(topology, sets, &mut notes), false),
+        Placement::Custom(sets) => custom(topology, sets, &mut notes),
         placement => {
             let slots = slots(topology, *placement != Placement::Pack);
             let oversubscribed = count > slots.len();
+            if oversubscribed {
+                notes.push(format!(
+                    "{count} workers on {} allowed CPUs: some CPUs run two workers",
+                    topology.cpu_count()
+                ));
+            }
             let seats = slots
                 .iter()
                 .cycle()
@@ -201,12 +207,6 @@ pub(crate) fn plan(topology: &Topology, config: &Config) -> Plan {
             (seats, oversubscribed)
         }
     };
-    if oversubscribed {
-        notes.push(format!(
-            "{count} workers on {} allowed CPUs: some CPUs run two workers",
-            topology.cpu_count()
-        ));
-    }
     let background = background(topology, &seats);
     Plan {
         seats,
@@ -218,23 +218,36 @@ pub(crate) fn plan(topology: &Topology, config: &Config) -> Plan {
 
 /// Each custom set restricted to the allowed CPUs; a set with none left runs
 /// unpinned.
-fn custom(topology: &Topology, sets: &[CpuSet], notes: &mut Vec<String>) -> Vec<Seat> {
+fn custom(topology: &Topology, sets: &[CpuSet], notes: &mut Vec<String>) -> (Vec<Seat>, bool) {
     let allowed = topology.allowed();
-    sets.iter()
-        .map(|set| {
+    let mut pinned = rapidhash::RapidHashMap::default();
+    let mut shared = false;
+    let seats = sets
+        .iter()
+        .enumerate()
+        .map(|(worker, set)| {
             let cpus = set.intersection(&allowed);
-            if cpus.is_empty() {
-                notes.push(format!(
+            let first = cpus.first();
+            match first {
+                None => notes.push(format!(
                     "custom CPU set {set} holds no allowed CPU: that worker runs unpinned"
-                ));
+                )),
+                Some(cpu) if cpus.len() == 1 => {
+                    if let Some(previous) = pinned.insert(cpu, worker) {
+                        shared = true;
+                        notes.push(format!(
+                            "custom workers {previous} and {worker} are both pinned to CPU {cpu}"
+                        ));
+                    }
+                }
+                // Overlapping masks still allow different CPUs.
+                Some(_) => {}
             }
-            let node = cpus
-                .first()
-                .and_then(|cpu| topology.node_of(cpu))
-                .unwrap_or(0);
+            let node = first.and_then(|cpu| topology.node_of(cpu)).unwrap_or(0);
             Seat { node, cpus }
         })
-        .collect()
+        .collect();
+    (seats, shared)
 }
 
 /// Every allowed CPU as `(node, cpu)`, in the order workers take them: every

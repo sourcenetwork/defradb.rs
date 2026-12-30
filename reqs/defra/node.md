@@ -88,6 +88,14 @@ A node whose data directory holds the Badger datastore Go DefraDB writes there (
 
 `defradb start --rootdir <go rootdir>` opens `config.data_path()` in its own process, and `defradb storage stats` opens it read-only; `crates/entry-points/cli/tests/integration/go_datastore.rs` runs the binary for both commands against a rootdir whose `data` folder holds Badger's `MANIFEST` header: it asserts the non-zero exit, the message above on stderr, and that the folder still holds only that `MANIFEST` with its bytes unchanged.
 
+# `defra.node_options.custom_cpu_sharing`: Custom worker pinning reports forced CPU sharing
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["placement::tests::custom_singletons_report_forced_cpu_sharing", "placement::tests::custom_masks_with_alternatives_do_not_force_sharing"]
+- **Scope:** "Native tests in crates/foundation/workers/src/placement/tests.rs: Testo cannot supply a synthetic CPU topology and inspect the worker placement plan."
+
+When two custom masks each leave only the same allowed CPU, the start report names the workers and that CPU, for example `custom workers 0 and 1 are both pinned to CPU 1`. The plan flags oversubscription without moving either worker. Overlap alone is not forced sharing if a mask has alternatives. A mask with no allowed CPU still gets the unpinned warning.
+
 # `defra.node_options.development`: Development mode is a node option
 
 - **Parents:** ["defra.node_options"]
