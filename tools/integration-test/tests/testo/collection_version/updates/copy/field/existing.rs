@@ -1,4 +1,4 @@
-use integration_test::actions::{AddCollection, AddDoc, PatchCollection, Request};
+use integration_test::actions::{AddCollection, AddDoc, GetCollections, PatchCollection, Request};
 use integration_test::m;
 use integration_test::scenario::{captures, Common};
 use integration_test::test_case::TestCase;
@@ -7,16 +7,42 @@ use serde_json::json;
 #[test]
 #[mantra_macros::req_test("go.collection_version.patch.copy_field")]
 fn copying_a_field_does_not_copy_existing_values() {
+    check_copy(
+        integration_test::scenario_id!(),
+        r#"[
+            {"op":"copy", "from":"/Users/Fields/1", "path":"/Users/Fields/3"},
+            {"op":"replace", "path":"/Users/Fields/3/Name", "value":"fax"},
+            {"op":"remove", "path":"/Users/Fields/3/FieldID"}
+        ]"#,
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("go.collection_version.patch.copy_field")]
+fn a_copy_with_the_original_id_gets_independent_storage() {
+    check_copy(
+        integration_test::scenario_id!(),
+        r#"[
+            {"op":"copy", "from":"/Users/Fields/1", "path":"/Users/Fields/3"},
+            {"op":"replace", "path":"/Users/Fields/3/Name", "value":"fax"}
+        ]"#,
+    );
+}
+
+fn check_copy(id: &'static str, patch: &'static str) {
     let read = |fax: Option<&str>| Request {
         request: "{ Users { _docID name fax } }".into(),
-        expected_data: json!({"Users":[{"_docID":m::r("ada"), "name":"Ada", "fax":fax}]}),
+        expected_data: json!({"Users": m::unordered(json!([
+            {"_docID": m::r("ada"), "name": "Ada", "fax": fax},
+            {"_docID": m::r("unnamed"), "name": null, "fax": null}
+        ]))}),
         ..Default::default()
     };
     TestCase {
-        id: integration_test::scenario_id!(),
+        id,
         ..TestCase::from_actions(vec![
             AddCollection {
-                sdl: "type Users { name: String }".into(),
+                sdl: "type Users { name: String tag: Int }".into(),
                 ..Default::default()
             }.into(),
             AddDoc {
@@ -25,12 +51,37 @@ fn copying_a_field_does_not_copy_existing_values() {
                 common: Common { capture: captures([("ada", "/docID")]), ..Default::default() },
                 ..Default::default()
             }.into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({"tag":1})),
+                common: Common { capture: captures([("unnamed", "/docID")]), ..Default::default() },
+                ..Default::default()
+            }.into(),
+            GetCollections {
+                filtered: true,
+                common: Common {
+                    capture: captures([("original", "/collections/0/Fields/1/FieldID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }.into(),
             PatchCollection {
-                patch: r#"[
-                    {"op":"copy", "from":"/Users/Fields/1", "path":"/Users/Fields/2"},
-                    {"op":"replace", "path":"/Users/Fields/2/Name", "value":"fax"},
-                    {"op":"remove", "path":"/Users/Fields/2/FieldID"}
-                ]"#.into(),
+                patch: patch.into(),
+                ..Default::default()
+            }.into(),
+            GetCollections {
+                filtered: true,
+                expected_data: json!({"collections": [m::object(json!({
+                    "Name": "Users",
+                    "Fields": [
+                        m::object(json!({"Name": "_docID"})),
+                        m::object(json!({"Name": "name", "FieldID": m::r("original")})),
+                        m::object(json!({"Name": "tag"})),
+                        m::object(json!({"Name": "fax", "FieldID": m::all(json!([
+                            m::nonempty_string(), m::not(m::r("original"))
+                        ]))})),
+                    ]
+                }))]}),
                 ..Default::default()
             }.into(),
             read(None).into(),

@@ -162,9 +162,11 @@ Copying or moving a field onto another position fails with `moving fields is not
 # `go.collection_version.patch.copy_field`: Copying a field as a new field
 
 - **Parents:** ["go.collection_version.patch"]
-- **Scenarios:** ["collection_version.updates.copy.field.collection-version-updates-copy-field-and-replace-name-and-invalid-kind-substitution", "collection_version.updates.copy.field.collection-version-updates-copy-field-introspection-with-remove-id-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-replace-name-and-kind-substitution", "collection_version::updates::copy::field::existing::copying_a_field_does_not_copy_existing_values", "db::definition::copied_field::a_copy_with_the_original_id_gets_independent_storage"]
+- **Scenarios:** ["collection_version.updates.copy.field.collection-version-updates-copy-field-and-replace-name-and-invalid-kind-substitution", "collection_version.updates.copy.field.collection-version-updates-copy-field-introspection-with-remove-id-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-replace-name-and-kind-substitution", "collection_version::updates::copy::field::existing::copying_a_field_does_not_copy_existing_values", "collection_version::updates::copy::field::existing::a_copy_with_the_original_id_gets_independent_storage"]
 
-Copying a field to the end of the field list and renaming it (optionally replacing its kind by name) adds a new queryable field with no values for existing documents; an invalid substituted kind fails with `no type found for given name. Field: Age, Kind: NotAValidKind`.
+Copying a field to the end of the field list and renaming it (optionally replacing its kind by name) adds a new queryable field with no values for existing documents. Writing the copy leaves the original field's value intact. Where the original field was never written, both fields read as `null` until written. An invalid substituted kind fails with `no type found for given name. Field: Age, Kind: NotAValidKind`.
+
+When the patch leaves the original `FieldID` on the renamed copy, Rust assigns the copy a distinct, non-empty `FieldID` and keeps the source ID unchanged. Go refuses this patch as a mutation of an existing field.
 
 # `go.collection_version.patch.immutable_identity`: IDs and sources are immutable
 
