@@ -15,7 +15,8 @@
 \* the marker; a newer version, which may replace it; and a crash, which
 \* forgets everything held in memory.
 \*
-\* HOW IT STAYS SAFE. The marker says "staged" (being brought in) or
+\* HOW IT STAYS SAFE. The marker says "staged" (being brought in; the code
+\* also says by whom, which is ViewStagedOwner's) or
 \* "dropping" (its item keys are going), and carries a tag, new for every
 \* push. A drop starts only if the tag is the one the fetch saw before it
 \* asked the peers, and every page reads the marker again, so a push that
