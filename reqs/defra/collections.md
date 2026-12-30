@@ -823,6 +823,13 @@ downsample job is the only automatic view refresh path; there is no separate
 
 A two-second rollup over one-second windows waits for the second child even when the clock is past the end of the window. If that series next reports a later window instead, the earlier nonempty window is complete. Progress in another series does not count. Each parent appears once in chronological order, with only its own children's values. Empty intervals do not produce rows.
 
+# `defra.downsample.interval.chain`: Chained windows contain whole source windows
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::a_chained_interval_must_fit_whole_child_windows"]
+
+A downsample over another downsample requires an interval equal to or a whole multiple of its source interval. With a `1000ms` source, `1s` and `2s` work; `500ms` and `1500ms` are refused because they would split a source window.
+
 # `defra.downsample.sum.integer_window`: Integer downsample sums use the completed window total
 
 - **Parents:** ["go.view"]

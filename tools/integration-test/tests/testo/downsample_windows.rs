@@ -391,6 +391,66 @@ fn integer_window_sum_is_exact_after_an_out_of_range_prefix() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.downsample.interval.chain")]
+fn a_chained_interval_must_fit_whole_child_windows() {
+    let parent = |name: &str, interval: &str, expected_error| {
+        AddView {
+        query: "MetricRollup { label source_doc_id source_height window_start window_end count sum avg min max }".into(),
+        sdl: ROLLUP_SDL.replace("MetricRollup", name)
+            .replace("1000ms", interval)
+            .replace("\"ts\"", "\"window_start\"").into(),
+        expected_error,
+        ..Default::default()
+    }
+    };
+    let refused = |interval: &str| {
+        let error = format!(
+            "downsample interval '{interval}' for 'ParentRollup' must be a whole multiple of source interval '1000ms'"
+        );
+        parent("ParentRollup", interval, Some(error))
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection { sdl: METRIC_SDL.into(), ..Default::default() }.into(),
+            AddView { query: METRIC_QUERY.into(), sdl: ROLLUP_SDL.into(), ..Default::default() }.into(),
+            refused("1500ms").into(),
+            refused("500ms").into(),
+            // A rejected definition must leave the name free. Register both
+            // readers before writing so each child records all sample fields.
+            parent("ParentRollup", "2s", None).into(),
+            parent("SameGrid", "1s", None).into(),
+            AddDoc {
+                collection: "Metric".into(),
+                doc_map: Some(json!({"label":"cpu","ts":"2020-01-01T00:00:00.250Z","value":2})),
+                ..Default::default()
+            }.into(),
+            Request {
+                request: r#"mutation { update_Metric(filter: {label: {_eq: "cpu"}},
+                    input: {ts: "2020-01-01T00:00:01.750Z", value: 7}) { value } }"#.into(),
+                expected_data: json!({"update_Metric":[{"value":7}]}),
+                ..Default::default()
+            }.into(),
+            Request {
+                request: "{ ParentRollup { window_start window_end count sum avg } SameGrid { window_start count sum } }".into(),
+                expected_data: json!({
+                    "ParentRollup":[{"window_start":"2020-01-01T00:00:00Z",
+                        "window_end":"2020-01-01T00:00:02Z","count":2,"sum":9,"avg":4.5}],
+                    "SameGrid":[{"window_start":"2020-01-01T00:00:01Z","count":1,"sum":7}]
+                }),
+                common: Common {
+                    eventually: Some(Eventually { timeout_millis: Some(15_000), ..Default::default() }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }.into(),
+        ],
+        client_types: Some(CLIENTS),
+        ..Default::default()
+    }.execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.downsample.sum.integer_window")]
 fn wide_integer_window_sum_is_stored_only_by_a_float_target() {
     TestCase {
