@@ -9,6 +9,13 @@ In an aborted transaction, an empty simple query or portal execution still retur
 
 Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalog.pg_type WHERE (`, portal `Describe` reports SQLSTATE `42601`. If the client skips `Describe`, `Execute` reports the same SQLSTATE.
 
+# `defra.pg_compat.client_encoding`: A client starts with a supported encoding or is refused
+
+- **Parents:** ["defra.pg_compat"]
+- **Scenarios:** ["pg_compat::client_encoding::startup_accepts_only_utf8_client_encodings"]
+
+The PostgreSQL listener advertises `client_encoding=UTF8` when the startup option is omitted or names `UTF8`, `UTF-8` or `UNICODE`, ignoring ASCII case. Non-ASCII text round-trips as UTF-8. An unsupported value ends startup with `FATAL`, SQLSTATE `22023`, `invalid value for parameter "client_encoding": "<value>"`. The server closes the connection without `ReadyForQuery`.
+
 # `defra.pg_compat.jsonb_results`: JSONB result cells preserve JSON types
 
 - **Parents:** ["defra"]

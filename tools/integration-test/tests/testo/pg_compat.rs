@@ -11,6 +11,7 @@ use testo::prelude::*;
 mod abort;
 mod cascade;
 mod catalog;
+mod client_encoding;
 mod conflict_target;
 mod frames;
 mod grouped_join;

@@ -9,7 +9,7 @@ use pgwire::api::auth::{
     finish_authentication, protocol_negotiation, save_startup_parameters_to_metadata,
     DefaultServerParameterProvider, StartupHandler,
 };
-use pgwire::api::{ClientInfo, PgWireConnectionState, METADATA_USER};
+use pgwire::api::{ClientInfo, PgWireConnectionState, METADATA_CLIENT_ENCODING, METADATA_USER};
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
 use pgwire::messages::startup::Authentication;
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
@@ -106,6 +106,20 @@ impl StartupHandler for DIDAuthHandler {
         match message {
             PgWireFrontendMessage::Startup(ref startup) => {
                 protocol_negotiation(client, startup).await?;
+                // The server sends UTF-8; pgwire's default parameter provider does not
+                // check the client setting before it advertises that encoding.
+                if let Some(name) = startup.parameters.get(METADATA_CLIENT_ENCODING) {
+                    if !["UTF8", "UTF-8", "UNICODE"]
+                        .iter()
+                        .any(|alias| name.eq_ignore_ascii_case(alias))
+                    {
+                        return Err(PgWireError::UserError(Box::new(ErrorInfo::new(
+                            "FATAL".into(),
+                            "22023".into(),
+                            format!(r#"invalid value for parameter "client_encoding": "{name}""#),
+                        ))));
+                    }
+                }
                 save_startup_parameters_to_metadata(client, startup);
 
                 let user = client.metadata().get(METADATA_USER).cloned();

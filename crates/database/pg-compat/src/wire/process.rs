@@ -458,6 +458,10 @@ async fn report<S>(
     connection
         .send(PgWireBackendMessage::ErrorResponse(info.into()))
         .await?;
+    // A refused startup never entered a query cycle. The error is already flushed.
+    if fatal && matches!(connection.state(), PgWireConnectionState::AwaitingStartup) {
+        return connection.close().await;
+    }
     connection.set_transaction_status(status);
     if wait_for_sync {
         connection.set_state(PgWireConnectionState::AwaitingSync);
