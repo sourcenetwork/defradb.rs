@@ -105,6 +105,7 @@ mod update {
         mod array_float;
         mod array_int;
         mod array_nillable_bool;
+        mod array_nillable_clear;
         mod array_nillable_float;
         mod array_nillable_int;
         mod array_nillable_string;
