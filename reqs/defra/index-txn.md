@@ -288,16 +288,23 @@ Elements of JSON arrays are indexed: `_any: {_eq|_gt: ...}` matches top-level el
 # `go.txn.docs.uncommitted-invisible`: Uncommitted document writes are invisible
 
 - **Parents:** ["go.txn.docs"]
-- **Scenarios:** ["txn.txn-add-doc-without-commit-empty-results", "txn.txn-delete-doc-without-commit-does-not-delete", "txn.txn-request-without-commit-empty-results", "txn.txn-update-doc-with-filter-without-commit-does-not-update-document", "txn.txn-update-doc-without-commit-does-not-update-document", "basic::rest_id_pages::document_id_pages_count_and_list_the_same_transaction"]
+- **Scenarios:** ["txn.txn-add-doc-without-commit-empty-results", "txn.txn-delete-doc-without-commit-does-not-delete", "txn.txn-request-without-commit-empty-results", "txn.txn-update-doc-with-filter-without-commit-does-not-update-document", "txn.txn-update-doc-without-commit-does-not-update-document"]
 
 Before commit, documents added, updated (by ID or filter), deleted or created by a mutation inside a transaction are not visible to queries outside it, which still return the previous state.
 
 # `go.txn.docs.read-own-writes`: Transactions see their own document writes
 
 - **Parents:** ["go.txn.docs"]
-- **Scenarios:** ["txn.txn-delete-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-with-filter-exhibits-transactional-isolation-succeeds", "basic::rest_id_pages::document_id_pages_count_and_list_the_same_transaction"]
+- **Scenarios:** ["txn.txn-delete-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-with-filter-exhibits-transactional-isolation-succeeds"]
 
 Inside a transaction, `UpdateDoc`, update-with-filter and `DeleteDoc` operate on documents created earlier in the same transaction, and the result is visible after commit.
+
+# `defra.txn.docs.rest-id-pages`: REST document ID pages count and list the same visible documents
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["txn::rest_id_pages::document_id_pages_count_and_list_the_same_transaction"]
+
+On the Rust HTTP API, `GET /api/v0/collections/{name}?limit=L&offset=O` returns the number of visible documents in `total` and echoes `limit` and `offset`. `doc_ids` holds up to `L` distinct IDs in the order of the collection's full list, starting after the first `O` IDs. At or beyond `total` the page is empty. `has_more` is true exactly when more IDs follow the page. With `x-defradb-tx`, both the count and the IDs include that transaction's creates and exclude its deletes. Without the header, neither changes until commit; a discard leaves both unchanged.
 
 # `go.index.definition.patch-immutable`: Indexes cannot be changed through PatchCollection
 
