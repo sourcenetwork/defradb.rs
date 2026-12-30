@@ -1797,7 +1797,7 @@ mod tests {
             }
             // The node purges it before the import merges it.
             assert_eq!(
-                db.purge_by_doc_ids("Users", &[doc_id.clone()], None)
+                db.purge_by_doc_ids("Users", std::slice::from_ref(&doc_id), None)
                     .await
                     .unwrap(),
                 1
