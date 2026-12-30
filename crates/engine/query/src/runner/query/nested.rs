@@ -71,8 +71,8 @@ impl QueryRunner {
         profile.precompute_fulltext_elapsed = precompute_fulltext_start.elapsed();
 
         let index_estimates = estimate_select(fetcher, &collection, select).await?;
-        let unordered_view = self
-            .unordered_view(&select.collection_name, &collections_map)
+        let view_orders = self
+            .view_orders(&select.collection_name, &collections_map)
             .await;
         let live_views = super::super::live_views::live_views(
             fetcher,
@@ -95,7 +95,7 @@ impl QueryRunner {
             .with_cutters(self.cutters.clone())
             .with_index_estimates(index_estimates)
             .with_live_views(live_views)
-            .with_unordered_view(unordered_view);
+            .with_view_orders(view_orders);
         if !fts_scores.is_empty() {
             planner = planner.with_fts_scores(fts_scores);
         }

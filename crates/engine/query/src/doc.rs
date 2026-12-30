@@ -2,6 +2,8 @@
 
 use serde_json::Value as JsonValue;
 
+use crate::plan::row_key::RowKey;
+
 /// Document status (active or deleted)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DocStatus {
@@ -29,6 +31,8 @@ pub struct Doc {
     /// A selected JSON field cannot be rendered. Only the output path may
     /// defer its error until after the row passes filtering and permissions.
     pub(crate) unrenderable_json: bool,
+    /// What orders a view's row among the rows a view above it reads.
+    row_key: Option<Box<RowKey>>,
 }
 
 impl Doc {
@@ -41,6 +45,7 @@ impl Doc {
             collection_version_id: None,
             stored_field_count: 0,
             unrenderable_json: false,
+            row_key: None,
         }
     }
 
@@ -53,6 +58,7 @@ impl Doc {
             collection_version_id: None,
             stored_field_count: 0,
             unrenderable_json: false,
+            row_key: None,
         }
     }
 
@@ -70,6 +76,15 @@ impl Doc {
             self.fields.push(None);
         }
         self.fields[0] = Some(JsonValue::String(doc_id.into()));
+    }
+
+    /// The row key of a view's row, when a view above it sorts by it.
+    pub(crate) fn row_key(&self) -> Option<&RowKey> {
+        self.row_key.as_deref()
+    }
+
+    pub(crate) fn set_row_key(&mut self, key: RowKey) {
+        self.row_key = Some(Box::new(key));
     }
 
     /// Get a field value by index
@@ -103,6 +118,27 @@ impl Doc {
     /// Clone the document
     pub fn deep_clone(&self) -> Self {
         self.clone()
+    }
+
+    /// Clone the document with the field at `index` left unset.
+    ///
+    /// For a field that is large (a vector) and no longer needed downstream.
+    pub fn clone_without_field(&self, index: usize) -> Self {
+        let fields = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, field)| if i == index { None } else { field.clone() })
+            .collect();
+        Self {
+            hidden: self.hidden,
+            fields,
+            status: self.status,
+            collection_version_id: self.collection_version_id.clone(),
+            stored_field_count: self.stored_field_count,
+            unrenderable_json: self.unrenderable_json,
+            row_key: self.row_key.clone(),
+        }
     }
 
     /// Mark as deleted
