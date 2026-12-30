@@ -589,6 +589,53 @@ impl Wake for Count {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node_options.timer_dispatch")]
+fn time_queued_before_timer_dispatch_counts_against_the_limit() {
+    for local in [true, false] {
+        for (start, limit, elapsed, remaining) in [
+            (100, 10, 4, 6),
+            (100, 10, 12, 0),
+            (100, 0, 0, 0),
+            (u64::MAX - 4, 10, 3, 1),
+        ] {
+            let clock = Arc::new(ManualClock::default());
+            clock.advance(start);
+            let mut config = small(1);
+            config.clock = Some(clock.clone());
+            let (pool, mut driver) = Pool::driven(config, Waker::noop().clone()).unwrap();
+            let mut timeout = std::pin::pin!(timeout_on(
+                Some(&pool),
+                Duration::from_micros(limit),
+                std::future::pending::<()>()
+            ));
+            // The driving thread is itself a worker; submit from another thread
+            // to cover admission through the supplied pool's inbox as well.
+            let first = if local {
+                poll_once(timeout.as_mut())
+            } else {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| poll_once(timeout.as_mut())).join().unwrap()
+                })
+            };
+            assert!(first.is_pending());
+            clock.advance(elapsed);
+            while driver.turn() > 0 {}
+            if remaining > 0 {
+                assert_eq!(driver.next_due(), Some(Duration::from_micros(remaining)));
+                assert!(poll_once(timeout.as_mut()).is_pending());
+                clock.advance(remaining);
+                while driver.turn() > 0 {}
+            }
+            assert_eq!(
+                poll_once(timeout.as_mut()),
+                Poll::Ready(Err(Error::TimedOut)),
+                "local={local}, start={start}, elapsed={elapsed}"
+            );
+            assert_eq!(driver.next_due(), None);
+        }
+    }
+}
+#[test]
 fn a_driven_pool_runs_on_the_callers_thread_when_woken() {
     let wakes = Arc::new(Count(AtomicUsize::new(0)));
     let (pool, mut driver) = Pool::driven(small(4), Waker::from(wakes.clone())).unwrap();

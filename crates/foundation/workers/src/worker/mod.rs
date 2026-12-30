@@ -38,6 +38,7 @@ pub(crate) use run::Worker;
 pub use shared::WorkerStats;
 pub(crate) use shared::{bump, Admitted, Job, Start, WorkerShared};
 pub(crate) use signal::{Parker, Signal};
+pub(crate) use timers::sleep_until;
 pub use timers::{every, sleep, EveryCallback, Sleep};
 pub use yield_now::{yield_now, Budget, YieldNow};
 
@@ -63,6 +64,11 @@ thread_local! {
 
 fn current() -> Option<Rc<Local>> {
     CURRENT.with(|current| current.borrow().clone())
+}
+
+/// The calling worker's clock, if this thread drives one.
+pub(crate) fn now_micros() -> Option<u64> {
+    current().map(|local| local.now())
 }
 
 /// The timers pending on the calling worker.

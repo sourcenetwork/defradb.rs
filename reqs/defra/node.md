@@ -104,6 +104,14 @@ A node in development mode lists its store's keys on `dump` (`GET /api/v0/debug/
 
 This is an intentional divergence from Go, whose `PrintDump` is served on any node: Go only writes the store to its own log, while this dump hands the store's keys to the caller. testo cannot show it under go-http, because a Go node's dump returns no lines to the caller (`debug.dump` is an unsupported op on a Go node), so it is recorded here rather than in `.github/testo/divergences.txt`.
 
+# `defra.node_options.timer_dispatch`: Dispatch time counts toward a worker delay
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::tests::time_queued_before_timer_dispatch_counts_against_the_limit"]
+- **Scope:** "Native tests in crates/foundation/workers/src/pool/tests.rs: Testo cannot advance a pool's manual clock while holding its timer queue."
+
+A delay counts from submission on the selected pool clock, including time spent in the queue. For a ten-microsecond timeout first polled at tick 100, servicing the timer at 104 leaves six ticks. Servicing it at 112 times out pending work without another clock advance. This applies on a worker and when an external caller uses that pool.
+
 # `defra.node_options.development.purge`: Only a development node purges its database
 
 - **Parents:** ["defra.node_options.development"]
