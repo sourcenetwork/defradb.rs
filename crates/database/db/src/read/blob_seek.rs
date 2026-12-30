@@ -7,6 +7,7 @@ use futures::channel::oneshot;
 use pieces::{Entry, PieceList};
 use query::blob_handle::BlobHandleBody;
 use query::fetcher::{BlobFetch, BlobMissing, BlobSource};
+use storage::stores::sealed_range::block_end;
 
 use crate::database::spawn::{spawn_reported, spawn_task};
 use crate::error::{Error, Result};
@@ -30,6 +31,14 @@ pub struct BlobSeekReader {
     /// Known after the first read of a value that had to be fetched.
     list: Option<Arc<PieceList>>,
     window: Window,
+    rest: Rest,
+}
+
+/// What was opened of a sealed block past the end of a read, for the next one.
+#[derive(Default)]
+struct Rest {
+    start: u64,
+    bytes: Vec<u8>,
 }
 
 /// The places already asked for ahead of the reader.
@@ -54,6 +63,7 @@ impl BlobSeekReader {
             position: 0,
             list: None,
             window: Window::default(),
+            rest: Rest::default(),
         }
     }
 
@@ -98,7 +108,7 @@ impl BlobSeekReader {
 
     /// The next bytes, `max` at most and none at the end of the value.
     pub async fn read(&mut self, max: u64) -> Result<Vec<u8>> {
-        let bytes = self.reader.read(self.position, max).await?;
+        let bytes = self.take(max).await?;
         if bytes.is_empty() {
             return Ok(bytes);
         }
@@ -106,6 +116,25 @@ impl BlobSeekReader {
         // The read that needs a piece reports what stands in its way.
         if let Err(error) = self.fetch_ahead(self.position - 1).await {
             tracing::debug!(%error, "nothing is fetched ahead of a Blob reader");
+        }
+        Ok(bytes)
+    }
+
+    async fn take(&mut self, max: u64) -> Result<Vec<u8>> {
+        if !matches!(self.source(), Some(BlobSource::Sealed(_))) {
+            return self.reader.read(self.position, max).await;
+        }
+        let end = self.position.saturating_add(max).min(self.size());
+        let mut bytes = self.rest.between(self.position, end).to_vec();
+        let at = self.position + bytes.len() as u64;
+        if at < end {
+            let stop = block_end(end).min(self.size());
+            let mut opened = self.reader.read(at, stop - at).await?;
+            self.rest = Rest {
+                start: end,
+                bytes: opened.split_off(opened.len().min((end - at) as usize)),
+            };
+            bytes.append(&mut opened);
         }
         Ok(bytes)
     }
@@ -208,6 +237,19 @@ impl BlobSeekReader {
         )
         .await
         .map_err(|_| Error::other("the piece lookup ended without reporting"))?
+    }
+}
+
+impl Rest {
+    /// The bytes from `position` that are here, none past `end`.
+    fn between(&self, position: u64, end: u64) -> &[u8] {
+        let place = |at: u64| at.checked_sub(self.start).map(|at| at as usize);
+        let (Some(from), Some(to)) = (place(position), place(end)) else {
+            return &[];
+        };
+        self.bytes
+            .get(from..to.min(self.bytes.len()))
+            .unwrap_or_default()
     }
 }
 
