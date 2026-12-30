@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use crate::error::{Error, Result};
 
 /// Runs `view`'s query live through `fetcher` and returns its output, one
-/// serialized item per row, in the order the query returns them.
+/// serialized item per row, in the query's order, docID last.
 ///
 /// `collections` are the node's collection versions; only those active and
 /// bound to a registered name (`registered`) resolve the query, because a
@@ -119,6 +119,8 @@ where
     let mut runner = QueryRunner::new(fetcher, live_collections).with_lens_store(lenses);
     if sources {
         runner = runner.with_view_sources();
+    } else {
+        runner = runner.with_ordered_view();
     }
     let results = runner
         .execute_query(&query_str)

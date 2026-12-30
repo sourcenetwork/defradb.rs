@@ -63,9 +63,13 @@ before `order_children` runs). For a view's query,
 list's order and to each relation aggregate target's order, or orders by docID
 alone where there is no order, so both sorts compare the full order. It
 leaves the top level of one view as the query has it, the queried view when it
-is `OnDemand` and Single (`crates/engine/query/src/runner/view_order.rs`,
-`unordered_view`; a build runs its view as `OnDemand`), and orders every view
-that one reads. A build groups the outputs by source document
+is `OnDemand`, its query is not All scope and its lens is Single
+(`crates/engine/query/src/runner/view_order.rs`, `unordered_view`), and orders
+every view that one reads. A "document" of `single_any_order` is then one root
+document with its related documents, whose nested lists are still sorted. A
+build runs its view as `OnDemand`: a stored Single view's is unordered too, and
+one that stores numbered rows asks for the order (`with_ordered_view`). The
+Single build groups the outputs by source document
 (`crates/database/views/src/single/sources.rs`, `source_groups`); a direct
 query returns them as they come, each document's together. A scan
 stops at a limit only when its index delivers that full order: an index

@@ -10,22 +10,27 @@ use super::QueryRunner;
 use crate::view_shape::{QueryScope, QueryShape};
 
 impl QueryRunner {
-    /// `name`, when it is an `OnDemand` view of Single scope, whose documents
-    /// a query of it then reads in no particular order: no output depends on
-    /// more than one of them (`ViewOutputOrder.single_any_order`). A stored
-    /// view's build runs its view as `OnDemand`, so the same holds there. A
-    /// view that `name` reads is never named here, and keeps its order.
+    /// `name`, when it is an `OnDemand` view whose query is not All scope and
+    /// whose lens is Single: a query of it then reads its top-level documents
+    /// in no particular order, since each output depends on one of them, with
+    /// its related documents (`ViewOutputOrder.single_any_order`). A build
+    /// runs its view as `OnDemand` too, and one that stores its rows in the
+    /// order they come says so ([`QueryRunner::with_ordered_view`]). A view
+    /// that `name` reads is never named here, and keeps its order.
     pub(super) async fn unordered_view(
         &self,
         name: &str,
         collections: &RapidHashMap<String, Arc<CollectionVersion>>,
     ) -> Option<String> {
+        if self.ordered_view {
+            return None;
+        }
         let view = collections.get(name)?;
         let source = view.query.as_ref()?;
-        let single = view.view_storage == ViewStorage::OnDemand
-            && QueryShape::of(&source.query).is_ok_and(|shape| shape.scope() == QueryScope::Single)
+        let unordered = view.view_storage == ViewStorage::OnDemand
+            && QueryShape::of(&source.query).is_ok_and(|shape| shape.scope() != QueryScope::All)
             && lens_is_single(source, self.lens_store.as_deref()).await;
-        single.then(|| name.to_string())
+        unordered.then(|| name.to_string())
     }
 }
 

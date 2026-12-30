@@ -200,6 +200,9 @@ pub struct QueryRunner {
     /// Whether a view's outputs carry the source document each came from as
     /// their `_docID` ([`QueryRunner::with_view_sources`]).
     pub(crate) view_sources: bool,
+    /// Whether the queried view keeps its query's order whatever its scope
+    /// ([`QueryRunner::with_ordered_view`]).
+    pub(crate) ordered_view: bool,
     /// Query execution timeout in seconds (0 = no timeout). Default: 30.
     pub(crate) query_timeout: u64,
     /// Pool that owns this runner's off-worker deadline timers.
@@ -280,6 +283,7 @@ impl QueryRunner {
             acp_registration_projection: None,
             lens_store: None,
             view_sources: false,
+            ordered_view: false,
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -629,6 +633,14 @@ impl QueryRunner {
     /// it off, so a view's `_docID` reads as it always has.
     pub fn with_view_sources(mut self) -> Self {
         self.view_sources = true;
+        self
+    }
+
+    /// Reads the queried view's documents in its query's order, docID last,
+    /// whatever its scope: for a build that stores the rows in the order they
+    /// come, and so serves them in it.
+    pub fn with_ordered_view(mut self) -> Self {
+        self.ordered_view = true;
         self
     }
 
