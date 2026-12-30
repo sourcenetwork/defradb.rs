@@ -108,3 +108,78 @@ fn failed_ordered_hook_keeps_the_commit_its_events_and_later_commits() {
     })
     .unwrap()
 }
+
+#[test]
+#[mantra_macros::req_test("defra.txn.retry_body_error")]
+fn retry_body_errors_run_only_abort_work() {
+    use regolith::sync::SegQueue;
+    use storage::corekv::{
+        Error, OnAbort, RetryAttemptError, RetryAttemptFn, RetryAttemptFuture, RetryOptions,
+        RetryTxn, TxnCallbacks,
+    };
+
+    struct Rejected;
+
+    struct RejectAfterIo {
+        error: Option<RetryAttemptError>,
+        events: Arc<SegQueue<&'static str>>,
+    }
+
+    impl RetryAttemptFn for RejectAfterIo {
+        fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+            Box::pin(async move {
+                let error = self.error.take().expect("body errors must not retry");
+                let mut io = retry.begin_attempt_io()?;
+                io.set(b"staged", b"value").await?;
+
+                let mut callbacks = TxnCallbacks::default();
+                let events = Arc::clone(&self.events);
+                callbacks.before_commit(Box::new(move || {
+                    events.push("before");
+                    Ok(())
+                }));
+                let events = Arc::clone(&self.events);
+                callbacks.on_commit(OnCommit::Sync(Box::new(move || events.push("commit"))))?;
+                let events = Arc::clone(&self.events);
+                callbacks.on_abort(OnAbort::Sync(Box::new(move || events.push("sync abort"))));
+                let events = Arc::clone(&self.events);
+                callbacks.on_abort(OnAbort::Async(Box::new(move || {
+                    Box::pin(async move { events.push("async abort") })
+                })));
+                retry.finish_attempt_io(io, callbacks)?;
+                Err(error)
+            })
+        }
+    }
+
+    async fn reject(error: RetryAttemptError) -> RetryAttemptError {
+        let store = RegolithStore::in_memory().expect("store");
+        let events = Arc::new(SegQueue::new());
+        let attempt = RejectAfterIo {
+            error: Some(error),
+            events: Arc::clone(&events),
+        };
+        let returned = store
+            .transact_retry(RetryOptions::new(2), Box::new(attempt))
+            .await
+            .expect_err("body rejected the attempt");
+        assert_eq!(events.pop(), Some("async abort"));
+        assert_eq!(events.pop(), Some("sync abort"));
+        assert_eq!(events.pop(), None);
+        let reader = store.new_txn(true).await.expect("read txn");
+        assert_eq!(reader.get(b"staged").await.expect("read"), None);
+        returned
+    }
+
+    workers::block_on(async {
+        reject(RetryAttemptError::Abort(Box::new(Rejected)))
+            .await
+            .downcast_abort::<Rejected>()
+            .expect("original caller error");
+        assert!(matches!(
+            reject(RetryAttemptError::Storage(Error::EmptyKey)).await,
+            RetryAttemptError::Storage(Error::EmptyKey)
+        ));
+    })
+    .unwrap()
+}

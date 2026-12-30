@@ -578,6 +578,13 @@ An explicit transaction whose commit answered success has all its writes after i
 
 A transaction that reads document alice and updates her `age` to 10 commits successfully even though another writer rewrote every field of bob (the next document in the collection) and committed in between.
 
+# `defra.txn.retry_body_error`: A failed retry body runs its registered abort work
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["ordered_event_receipt::retry_body_errors_run_only_abort_work"]
+- **Scope:** "Native test in crates/engine/storage/tests/integration/ordered_event_receipt.rs: Testo cannot return a typed caller or storage error after closing a scoped engine writer."
+
+A body that finishes scoped I/O then returns an error runs the registered abort callbacks once without running validation or commit callbacks. It returns the original error, stores nothing and does not retry a non-conflict refusal.
 # `defra.txn.returned_field_not_decided`: A field an update returns does not conflict
 
 - **Parents:** ["defra.txn"]

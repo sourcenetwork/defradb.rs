@@ -159,19 +159,20 @@ async fn run_attempt(
             "retry attempt returned with scoped IO still active".into(),
         )));
     }
+    let mut callbacks = retry_txn.callbacks;
     if value.is_ok() {
-        let mut callbacks = std::mem::take(&mut retry_txn.callbacks);
         match callbacks.run_before_commit() {
             Ok(()) => {
                 held.latest = Some(PostCommit::bind(event_order, retry_txn.txn, callbacks));
+                return value;
             }
-            Err(error) => {
-                let (_, aborted) = callbacks.into_ends();
-                aborted.run().await;
-                value = Err(RetryAttemptError::Storage(error));
-            }
+            Err(error) => value = Err(RetryAttemptError::Storage(error)),
         }
     }
+    // A body may reject the attempt after returning its scoped callbacks.
+    // Until they are bound to a receipt, abort work belongs to this attempt.
+    let (_, aborted) = callbacks.into_ends();
+    aborted.run().await;
     value
 }
 
