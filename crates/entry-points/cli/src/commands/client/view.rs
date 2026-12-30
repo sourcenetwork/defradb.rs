@@ -31,7 +31,7 @@ pub struct ViewAddArgs {
     pub query: Option<String>,
 
     /// Path to a file containing the GraphQL query
-    #[arg(long)]
+    #[arg(long, conflicts_with = "query")]
     pub query_file: Option<String>,
 
     /// The SDL for the view
@@ -39,7 +39,7 @@ pub struct ViewAddArgs {
     pub sdl: Option<String>,
 
     /// Path to a file containing the SDL
-    #[arg(long)]
+    #[arg(long, conflicts_with = "sdl")]
     pub sdl_file: Option<String>,
 
     /// CID of the lens transform

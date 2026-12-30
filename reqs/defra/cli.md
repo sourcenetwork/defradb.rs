@@ -184,6 +184,13 @@ A `--member` that is not a peer id fails the start, exit code 1, before an addre
 
 `open` is whether the hub runs with `--open`, `members` the number of distinct peers it lists with `--member` (ids naming one peer, repeated or in another case, count once; the `members` of its `pinc hub running` log line counts the same way), `refusals` each counted peer's refusals by peer id (`defra.cli.hub.members`), `uncounted_refusals` the refusals of the peers past `max_counted_peers`, together, and `carriers_opened` how many stream carriers its relay took, WebSocket or TCP, which is zero for a hub started without `--ws` or `--tcp` (`defra.cli.hub.ws`, `defra.cli.hub.tcp`). It is the only route: any other method on it, HEAD included, answers 405, and the hub reads no request body.
 
+# `defra.cli.client.view_sources`: Each part of a view has one source
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::client_url::view_add_refuses_competing_sources_before_io", "node::client_url::view_add_accepts_a_file_for_either_component"]
+
+`defradb client view add` refuses `--query` with `--query-file` and `--sdl` with `--sdl-file` as usage errors before reading any file or contacting the node. The error names the two options that cannot be used together and the exit status is 2. The query and SDL may come from different sources.
+
 # `defra.cli.client.url`: Client `--url` accepts an HTTP URL or a bare socket address
 
 - **Parents:** ["defra"]

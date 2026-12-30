@@ -81,6 +81,74 @@ fn every_spelling_of_a_node_url_reaches_the_node_with_a_valid_token() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.cli.client.view_sources")]
+fn view_add_refuses_competing_sources_before_io() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("definition");
+    let file = file.to_str().unwrap();
+    for exists in [false, true] {
+        if exists {
+            std::fs::write(file, "other definition").unwrap();
+        }
+        for (inline, from_file, other) in [
+            ("--query", "--query-file", "--sdl"),
+            ("--sdl", "--sdl-file", "--query-file"),
+        ] {
+            let output = client(
+                "http://127.0.0.1:0",
+                &[
+                    "view", "add", inline, "inline", from_file, file, other, file,
+                ],
+            );
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{error}");
+            assert!(
+                error.contains("cannot be used with")
+                    && error.contains(inline)
+                    && error.contains(from_file),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.client.view_sources")]
+fn view_add_accepts_a_file_for_either_component() {
+    let state = testo::action::execute(
+        State::default(),
+        &ClientType::RustHttp.apply(&[AddCollection {
+            sdl: "type User { name: String }".into(),
+            ..Default::default()
+        }
+        .into()]),
+    );
+    let url = state.url_on("db").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("definition");
+    let file = file.to_str().unwrap();
+    let query = "User { name }";
+    let sdl = "type InlineSchema { name: String }";
+    for (name, contents, [flag1, value1, flag2, value2]) in [
+        ("InlineSchema", query, ["--query-file", file, "--sdl", sdl]),
+        (
+            "FileSchema",
+            "type FileSchema { name: String }",
+            ["--query", query, "--sdl-file", file],
+        ),
+    ] {
+        std::fs::write(file, contents).unwrap();
+        let output = client(&url, &["view", "add", flag1, value1, flag2, value2]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result[0]["Name"], name);
+    }
+}
+#[test]
 #[mantra_macros::req_test("defra.cli.client.url")]
 fn a_managed_peer_identity_is_refused_over_remote_http() {
     // An invalid identity would fail first if the endpoint were checked too late.
