@@ -576,6 +576,27 @@ impl CollectionVersion {
             if !seen.insert(&index.name) {
                 return Err(SchemaError::DuplicateIndexName(index.name.clone()));
             }
+            self.validate_index_writer_name(index)?;
+        }
+        Ok(())
+    }
+
+    /// SDL postings share a writer map with ordinary and dynamic indexes.
+    /// A stored full-text description of the same field may use the SDL name.
+    pub fn validate_index_writer_name(&self, index: &IndexDescription) -> Result<()> {
+        if self.fulltext_indexes.is_empty() {
+            return Ok(());
+        }
+        let Some(field) = index.name.strip_prefix(crate::FULLTEXT_INDEX_PREFIX) else {
+            return Ok(());
+        };
+        if index.fulltext().is_none_or(|ft| ft.field_name != field)
+            && self
+                .fulltext_indexes
+                .iter()
+                .any(|ft| ft.field_name == field)
+        {
+            return Err(SchemaError::DuplicateIndexName(index.name.clone()));
         }
         Ok(())
     }

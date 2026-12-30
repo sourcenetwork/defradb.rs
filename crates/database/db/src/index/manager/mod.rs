@@ -294,6 +294,7 @@ impl IndexManager {
         manager.collection_id = schema.collection_id.clone();
         manager.crdts = crdts.clone();
         for desc in indexes {
+            schema.validate_index_writer_name(desc)?;
             if desc.fields.is_empty() {
                 return Err(Error::Other(format!(
                     "index '{}' in schema has no fields",

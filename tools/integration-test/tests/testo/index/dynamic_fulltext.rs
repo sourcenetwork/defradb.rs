@@ -262,6 +262,59 @@ fn a_fulltext_backfill_resumes_after_restart_and_indexes_writes_made_while_gated
 
 #[test]
 #[mantra_macros::req_test("defra.index.fulltext.manage")]
+fn a_fulltext_posting_cannot_replace_a_unique_index() {
+    let sdl = |name: &str| {
+        format!(
+            r#"type Article {{ title: String @fulltext code: String @index(name: "{name}", unique: true) }}"#
+        )
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions: vec![
+            AddCollection {
+                sdl: sdl("__fulltext__:title").into(),
+                expected_error: Some(
+                    "index with name already exists. Name: __fulltext__:title".into(),
+                ),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: sdl("title_fulltext").into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Article".into(),
+                doc_map: Some(json!({"title": "alpha", "code": "A"})),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Article".into(),
+                doc_map: Some(json!({"title": "bravo", "code": "A"})),
+                expected_error: Some(
+                    "can not index a doc's field(s) that violates unique index".into(),
+                ),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"{ Article { title score: BM25(query: "alpha", fields: ["title"]) } }"#
+                    .into(),
+                expected_data: json!({"Article": [{"title": "alpha", "score": m::positive()}]}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.fulltext.manage")]
 fn fulltext_creation_validates_requests() {
     let mut non_string = fulltext("rating");
     non_string.expected_error = Some("full-text index field 'rating' must be a String".into());

@@ -86,6 +86,8 @@
             // prepared operation into a native create.
             { path: "crates/database/db/src/read/", source: "content", pattern: "*/versioned_replay_tests.rs" },
             { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/document_parts.rs" },
+            // Testo cannot supply conflicting stored writer descriptions.
+            { path: "crates/database/db/tests/index/", source: "content", pattern: "*/manager.rs" },
             { path: "crates/database/db/tests/index/", source: "content", pattern: "*/legacy_json.rs" },
             { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
