@@ -228,6 +228,12 @@ Retry ladder (`RetrySchedule.Ladder`):
 - `RetrySchedule.cap_follows_ladder`, `cap_repeats_last`: `[propext, Quot.sound]`
 - `RetrySchedule.default_accepted`: `[propext, Quot.sound]`
 
+Character column widths (`PgCharacterWidth`): Reject bounded or fixed-width character columns before exposing an unbounded string.
+See `crates/database/pg-compat/src/bridge/ddl.rs`.
+
+- `refuse`: `[propext]`
+- `forms`: *(no axioms)*
+
 Retry clock after a delivery (`RetrySchedule.Delivery`):
 
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`

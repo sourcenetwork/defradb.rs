@@ -18,6 +18,13 @@ For a collection field returned as `jsonb` (OID 3802, text format), `SELECT` and
 
 A missing field or a top-level null returns SQL `NULL`, not the text `null`. Ordinary `text` stays unquoted and ordinary `boolean` stays `t` or `f`. None of these values causes a SQL error.
 
+# `defra.pg_compat.character_width`: Do not discard character widths or padding
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::character_width::bounded_and_padded_text_cannot_become_unrestricted"]
+
+`CREATE TABLE` rejects bounded `VARCHAR`, `CHAR VARYING` and `CHARACTER VARYING`, and fixed `CHAR` or `CHARACTER` even without a size. The statement returns `42601` and `unsupported SQL: bounded or fixed-width character columns are not supported` before creating the table. Unbounded varying columns and `TEXT` still accept multibyte strings without padding or truncation.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]
