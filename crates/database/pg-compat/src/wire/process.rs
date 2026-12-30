@@ -233,6 +233,12 @@ where
             connection.suspended_rows.clear();
         }
         if let Err(mut error) = handled {
+            // Do not expose the internal key in missing-portal diagnostics.
+            if let PgWireError::PortalNotFound(name) = &mut error {
+                if name.is_empty() {
+                    name.push_str(pgwire::api::DEFAULT_NAME);
+                }
+            }
             errors.on_error(&connection, &mut error);
             report(&mut connection, error, extended_query).await?;
         }
@@ -343,9 +349,30 @@ where
     Ok(Some(connection))
 }
 
+// pgwire maps None to DEFAULT_NAME. An empty wire string decodes to None,
+// so Some("") is a free internal key for a client that used that literal name.
+fn portal_key(message: &mut PgWireFrontendMessage) {
+    let name = match message {
+        PgWireFrontendMessage::Bind(bind) => &mut bind.portal_name,
+        PgWireFrontendMessage::Execute(execute) => &mut execute.name,
+        PgWireFrontendMessage::Describe(describe)
+            if describe.target_type == TARGET_TYPE_BYTE_PORTAL =>
+        {
+            &mut describe.name
+        }
+        PgWireFrontendMessage::Close(close) if close.target_type == TARGET_TYPE_BYTE_PORTAL => {
+            &mut close.name
+        }
+        _ => return,
+    };
+    if name.as_deref() == Some(pgwire::api::DEFAULT_NAME) {
+        *name = Some(String::new());
+    }
+}
+
 /// One frontend message through pgwire's handlers, by connection state.
 async fn dispatch<S, A, Q, EQ, C, CR>(
-    message: PgWireFrontendMessage,
+    mut message: PgWireFrontendMessage,
     connection: &mut Connection<S>,
     startup: &A,
     simple: &Q,
@@ -361,6 +388,7 @@ where
     C: CopyHandler,
     CR: CancelHandler,
 {
+    portal_key(&mut message);
     if let PgWireFrontendMessage::CancelRequest(request) = message {
         cancel.on_cancel_request(request).await;
         connection.close().await?;

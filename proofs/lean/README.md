@@ -126,6 +126,12 @@ HTTP client redirects (`HttpClient.Redirect`):
 - `HttpClient.endless_redirects_fail`: `[propext, Quot.sound]`
 - `HttpClient.per_hop_defaults_leak`, `shipped_defaults_stay_home`, `host_only_downgrade_leaks`, `host_only_port_leaks`, `shipped_strips_downgrade_and_port`, `unlimited_runs_past_the_limit`, `shipped_stops_at_the_limit`: *(no axioms)*
 
+Portal name separation (`PortalNames`): The literal marker and the empty wire name always select different portals.
+See `crates/database/pg-compat/src/wire/process.rs`.
+
+- `separate`: *(no axioms)*
+- `unique`: `[propext]`
+
 HTTP body deadline (`HttpClient.BodyDeadline`):
 
 - `HttpClient.BodyDeadline.ends_after_timeout`, `at_most_one_timeout`: `[propext, Quot.sound]`
