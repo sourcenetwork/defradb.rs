@@ -6,7 +6,7 @@ use axum::{
 };
 use serde::Serialize;
 
-use super::{map_p2p_bad_request, map_p2p_internal};
+use super::{map_p2p_bad_request, map_p2p_internal, PeerList};
 use crate::error::peer_refused;
 use crate::identity_extractor::ExtractIdentity;
 use crate::query_context::check_node_access;
@@ -115,7 +115,7 @@ pub async fn active_peers(
 pub async fn connect(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    Json(addresses): Json<Vec<String>>,
+    PeerList(addresses): PeerList,
 ) -> crate::Result<()> {
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::connect(&*p2p, &addresses).await.map_err(peer_refused)
@@ -125,7 +125,7 @@ pub async fn connect(
 pub async fn disconnect(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    Json(addresses): Json<Vec<String>>,
+    PeerList(addresses): PeerList,
 ) -> crate::Result<()> {
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::disconnect(&*p2p, &addresses)

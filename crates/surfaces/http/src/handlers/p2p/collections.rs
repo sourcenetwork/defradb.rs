@@ -2,7 +2,7 @@
 
 use axum::{extract::State, Json};
 
-use super::sync_refused;
+use super::{sync_refused, PeerList};
 use crate::error::peer_refused;
 use crate::identity_extractor::ExtractIdentity;
 use crate::request_scope::bound;
@@ -29,7 +29,7 @@ pub async fn list_collections(
 pub async fn add_collections(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    Json(collections): Json<Vec<String>>,
+    PeerList(collections): PeerList,
 ) -> crate::Result<()> {
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::add_p2p_collections(&*p2p, &collections)
@@ -41,7 +41,7 @@ pub async fn add_collections(
 pub async fn remove_collections(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    Json(collections): Json<Vec<String>>,
+    PeerList(collections): PeerList,
 ) -> crate::Result<()> {
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::delete_p2p_collections(&*p2p, &collections)

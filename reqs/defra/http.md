@@ -35,6 +35,14 @@ With the HTTPS server feature enabled, the native HTTP client offers `X25519MLKE
 
 Every TLS connection the node opens offers `X25519MLKEM768` first in TLS 1.3: the shared `net` HTTP client (used by the CLI client, Vera JSON-RPC, OpenTelemetry export and native embedding requests), the direct socket dialer and PINC `wss://` carrier configuration, and the gRPC channel used by Orbis. The Vera light client's HTTP requests use reqwest with Rustls and AWS-LC; neither enables `prefer-post-quantum` itself, but `net` enables it on the one Rustls build the node links, so through Cargo feature unification they offer the hybrid group as well. Local TLS servers record the negotiated group for the HTTP client, the PINC `wss://` configuration, the shared provider and gRPC; the reqwest path negotiates the same group through its default Rustls provider. One upstream exception remains: the Vera light client's header WebSocket uses `tokio-tungstenite` without a TLS feature or connector, so a `wss://` header stream cannot make a TLS handshake and offers no group until `sourcenetwork/vera.rs#450` adds TLS or an injected stream.
 
+# `defra.http.p2p_list_errors`: Peer list routes reject malformed lists before dispatch
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["p2p_list_errors::malformed_peer_lists_do_not_dispatch", "p2p_list_errors::valid_peer_lists_reach_each_operation", "p2p_list_errors::peer_list_transport_rejections_stay_distinct"]
+- **Scope:** "Native tests in crates/surfaces/http/tests/integration/p2p_list_errors.rs: Testo cannot observe raw extractor failures and calls to the peer service."
+
+The connect and disconnect operations and the add and remove operations for collections and documents take a JSON array of strings. For malformed JSON or a different shape, the node returns HTTP 400 with a JSON object containing a nonempty `error` string and makes no peer service call. A valid list reaches the requested operation. Body-size limits and media type checks still apply: over-limit bodies get 413 and unsupported content types get 415.
+
 # `defra.http.max_concurrent_requests`: The server serves no more than its set number of requests at once
 
 - **Parents:** ["defra.http"]

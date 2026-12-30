@@ -2,7 +2,7 @@
 
 use axum::{extract::State, Json};
 
-use super::sync_refused;
+use super::{sync_refused, PeerList};
 use crate::error::peer_refused;
 use crate::identity_extractor::ExtractIdentity;
 use crate::request_scope::bound;
@@ -31,7 +31,7 @@ pub async fn list_documents(
 pub async fn add_documents(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    Json(doc_ids): Json<Vec<String>>,
+    PeerList(doc_ids): PeerList,
 ) -> crate::Result<()> {
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::add_p2p_documents(&*p2p, &doc_ids)
@@ -43,7 +43,7 @@ pub async fn add_documents(
 pub async fn remove_documents(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-    Json(doc_ids): Json<Vec<String>>,
+    PeerList(doc_ids): PeerList,
 ) -> crate::Result<()> {
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::delete_p2p_documents(&*p2p, &doc_ids)

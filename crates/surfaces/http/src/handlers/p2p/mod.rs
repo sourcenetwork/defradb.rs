@@ -9,14 +9,35 @@
 //!
 //! All endpoints enforce NAC permissions when NAC is enabled.
 
+use axum::extract::{rejection::JsonRejection, FromRequest, Request};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+
 use crate::error::{http_error_from_backend_message, peer_refused, HttpError};
-use crate::router::{peer, P2PError};
+use crate::router::{peer, AppState, P2PError};
 
 mod collections;
 mod documents;
 mod manage;
 mod peers;
 mod replicators;
+
+/// A peer address, collection or document list, decoded before service dispatch.
+pub struct PeerList(Vec<String>);
+
+impl FromRequest<AppState> for PeerList {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &AppState) -> Result<Self, Self::Rejection> {
+        match Json::<Vec<String>>::from_request(request, state).await {
+            Ok(Json(items)) => Ok(Self(items)),
+            Err(JsonRejection::JsonSyntaxError(_) | JsonRejection::JsonDataError(_)) => Err(
+                HttpError::BadRequest("expected a JSON array of strings".into()).into_response(),
+            ),
+            Err(other) => Err(other.into_response()),
+        }
+    }
+}
 
 fn map_p2p_bad_request(error: P2PError) -> HttpError {
     match error {

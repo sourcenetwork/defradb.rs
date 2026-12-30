@@ -156,6 +156,11 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+Peer list extraction (`HttpPeerLists`): A list reaches the selected service only after decoding. Syntax and shape errors get a JSON bad request without masking size or media type errors.
+See `crates/surfaces/http/src/handlers/p2p/mod.rs`.
+
+- `dispatch`, `malformed`, `transport`: *(no axioms)*
+
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
