@@ -414,10 +414,15 @@ fn test_float64_nan_roundtrip_descending() {
 
 #[test]
 fn test_float64_zero_descending_no_negative_zero() {
-    let encoded = encoding::encode_float64_descending(vec![], 0.0);
-    let (_, decoded) = encoding::decode_float64_descending(&encoded).unwrap();
-    // Should be positive zero, not negative zero
-    assert!(decoded.is_sign_positive() || decoded == 0.0);
+    let mut encoded = encoding::encode_float64_descending(vec![], 0.0);
+    let (rest, decoded) = encoding::decode_float64_descending(&encoded).unwrap();
+    assert!(rest.is_empty());
+    assert_eq!(decoded.to_bits(), 0.0_f64.to_bits());
+
+    encoded.push(0x42);
+    let (rest, decoded) = encoding::decode_float64_descending(&encoded).unwrap();
+    assert_eq!(rest, &[0x42]);
+    assert_eq!(decoded.to_bits(), 0.0_f64.to_bits());
 }
 
 // ============================================================================
