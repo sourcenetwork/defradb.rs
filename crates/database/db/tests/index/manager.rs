@@ -1966,6 +1966,62 @@ mod unique_boundaries {
         .unwrap()
     }
 
+    #[test]
+    #[mantra_macros::req_test("defra.index.unique_survivor")]
+    fn three_claimants_promote_in_public_id_order() {
+        workers::block_on(async {
+            let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+            let txn = db.new_txn(false).await.unwrap();
+            let mut store = txn.datastore().unwrap();
+            let system = txn.systemstore().unwrap();
+            let schema = unique_email_schema();
+            let manager = IndexManager::from_collection(
+                COLLECTION_SHORT_ID,
+                &schema,
+                &crdt::Crdts::default(),
+            )
+            .unwrap();
+            let mut docs = [
+                register(&system, "a@x").await,
+                register(&system, "a@x").await,
+                register(&system, "a@x").await,
+            ];
+            docs.sort_by_key(|d| d.doc.id().unwrap().to_string());
+            let [first, middle, last] = &docs;
+            for entry in [last, first, middle, first, last] {
+                write_doc_body(&mut store, entry).await;
+                manager
+                    .on_document_create_merge(&store, &system, &entry.doc, entry.short_id, &schema)
+                    .await
+                    .unwrap();
+            }
+            let index = manager.get_index("idx_email_unique").unwrap();
+            for entry in &docs {
+                let mut rows = index
+                    .get(&store, &[NormalValue::String("a@x".into())])
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    rows.next().await.unwrap().unwrap().doc_short_id,
+                    entry.short_id
+                );
+                assert!(rows.next().await.unwrap().is_none());
+                rows.close().await.unwrap();
+                manager
+                    .on_document_delete(&store, &entry.doc, entry.short_id, &schema)
+                    .await
+                    .unwrap();
+                write_tombstone(&mut store, entry).await;
+            }
+            let fresh = register(&system, "a@x").await;
+            manager
+                .on_document_create(&store, &fresh.doc, fresh.short_id, &schema)
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    }
+
     /// #1111: the merge path resolves a live conflict deterministically —
     /// the lexicographically smallest PUBLIC DocID wins — instead of failing
     /// the merge and wedging the document's history in permanent retry. The

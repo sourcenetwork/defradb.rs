@@ -155,6 +155,12 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+Surviving unique holders (`UniqueSurvivor`): A value is free only after its final live claimant leaves.
+See `crates/database/db/src/index/manager/unique.rs`.
+
+- `survives`, `promote`, `retain`: `[propext, Quot.sound]`
+- `released`: `[propext, Classical.choice, Quot.sound]`
+
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`

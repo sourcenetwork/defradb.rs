@@ -21,3 +21,4 @@ mod patch;
 mod publication;
 mod reindex_resume;
 mod under_writes;
+mod unique_upgrade;

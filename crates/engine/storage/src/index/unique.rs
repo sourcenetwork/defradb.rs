@@ -14,13 +14,48 @@ use crate::keys::datastore::IndexedField;
 use crate::keys::doc_id_index::{decode_doc_short_id, encode_doc_short_id};
 use crate::keys::IndexDataStoreKey;
 
+// A zero byte cannot start a nonzero short ID. Singletons keep the original
+// ordered varint; a contested value starts with zero and holds two or more
+// fixed-width short IDs in *public* ID order, never in numeric short-ID order.
+const CONTESTED: u8 = 0;
+
+/// Read a single winner without allocating. Maintenance can also inspect the
+/// other claimants without exposing them to equality or range queries.
+pub(super) fn decode_holders(value: &[u8]) -> Result<(u64, impl Iterator<Item = u64> + '_)> {
+    let (winner, others) = if let Some(bytes) = value.strip_prefix(&[CONTESTED]) {
+        let (ids, remainder) = bytes.as_chunks::<8>();
+        if !remainder.is_empty() || ids.len() < 2 || ids.contains(&[0; 8]) {
+            return Err(crate::corekv::Error::Other(
+                "invalid unique index holders".into(),
+            ));
+        }
+        (u64::from_be_bytes(ids[0]), &ids[1..])
+    } else {
+        (decode_doc_short_id(value)?, &[][..])
+    };
+    Ok((winner, others.iter().copied().map(u64::from_be_bytes)))
+}
+
+fn encode_holders(holders: &[u64]) -> Vec<u8> {
+    if let [only] = holders {
+        return encode_doc_short_id(*only);
+    }
+    let mut bytes = Vec::with_capacity(1 + 8 * holders.len());
+    bytes.push(CONTESTED);
+    for id in holders {
+        bytes.extend_from_slice(&id.to_be_bytes());
+    }
+    bytes
+}
+
 /// A unique index implementation.
 ///
 /// UniqueIndex stores the encoded doc short ID in the value, enforcing
 /// that each indexed field value combination can only appear once.
 ///
 /// Key format: `/[ColID]/[IdxID]/[EncodedFields]`
-/// Value: order-preserving uvarint doc short ID (or empty for NULL values)
+/// Value: one short ID, or a tagged sequence in public ID order for a
+/// replicated collision. Only the first ID appears in query results.
 ///
 /// For fields that allow NULL, entries fall back to the short-ID-in-key
 /// layout (like SimpleIndex) so multiple documents with NULL can coexist.
@@ -147,6 +182,45 @@ impl UniqueIndex {
         txn.set(&key, &encode_doc_short_id(doc_short_id)).await
     }
 
+    /// Return all claims, winner first, for merge and stale-entry repair.
+    /// Never-unique entries have no shared slot.
+    pub async fn holders(&self, txn: &dyn Reader, values: &[NormalValue]) -> Result<Vec<u64>> {
+        if Self::has_never_unique_field(values) {
+            return Ok(Vec::new());
+        }
+        let Some(existing) = txn.get(&self.build_key(values)?).await? else {
+            return Ok(Vec::new());
+        };
+        let (winner, others) = decode_holders(&existing)?;
+        Ok(std::iter::once(winner).chain(others).collect())
+    }
+
+    /// Persist a nonempty set of distinct claims in ascending public ID order.
+    /// Only the database layer knows the public IDs behind the local numbers.
+    pub async fn save_holders(
+        &self,
+        txn: &mut dyn ReaderWriter,
+        values: &[NormalValue],
+        holders: &[u64],
+    ) -> Result<()> {
+        let Some(&first) = holders.first() else {
+            return Err(crate::corekv::Error::Other(
+                "missing unique index holder".into(),
+            ));
+        };
+        if Self::has_never_unique_field(values) {
+            return Err(crate::corekv::Error::Other(
+                "no shared slot for a non-unique value".into(),
+            ));
+        }
+        self.validate_field_count(values, first)?;
+        for &holder in holders {
+            validate_doc_short_id(holder, &self.desc.name)?;
+        }
+        txn.set(&self.build_key(values)?, &encode_holders(holders))
+            .await
+    }
+
     /// The doc short ID currently holding the unique entry for `values`, if any.
     ///
     /// Unique enforcement's error path needs to know *who* holds the entry so
@@ -168,7 +242,7 @@ impl UniqueIndex {
         }
         let key = self.build_key(values)?;
         match txn.get(&key).await? {
-            Some(existing) if !existing.is_empty() => Ok(Some(decode_doc_short_id(&existing)?)),
+            Some(existing) if !existing.is_empty() => Ok(Some(decode_holders(&existing)?.0)),
             _ => Ok(None),
         }
     }
@@ -193,7 +267,7 @@ impl UniqueIndex {
         let options = IterOptions::default().with_prefix(key.clone());
         let mut entries = txn.iterator(options).await?;
         let holder = match entries.next().await? {
-            Some(entry) if !entry.value.is_empty() => Some(decode_doc_short_id(&entry.value)?),
+            Some(entry) if !entry.value.is_empty() => Some(decode_holders(&entry.value)?.0),
             _ => None,
         };
         entries.close().await?;
@@ -319,35 +393,20 @@ impl CollectionIndex for UniqueIndex {
         self.validate_field_count(old_values, doc_short_id)?;
         self.validate_field_count(new_values, doc_short_id)?;
 
-        // Check uniqueness of new values BEFORE deleting old entry
-        // This prevents data loss if the uniqueness check fails
-        if !Self::has_never_unique_field(new_values) {
-            let new_key = self.build_key(new_values)?;
-            if let Some(existing) = txn.get(&new_key).await? {
-                let existing_doc_short_id = decode_doc_short_id(&existing)?;
-                if existing_doc_short_id != doc_short_id {
-                    return Err(crate::corekv::Error::UniqueConstraintViolation);
-                }
-            }
+        // Check the destination first. Replaying the winner must not replace a
+        // contested slot with a singleton or promote a loser temporarily.
+        let held = self.conflicting_doc_id(txn, new_values).await?;
+        if held.is_some_and(|id| id != doc_short_id) {
+            return Err(crate::corekv::Error::UniqueConstraintViolation);
         }
-
-        // Delete old entry (safe now that we've validated the new values)
-        if Self::has_never_unique_field(old_values) {
-            let old_key = self.build_key_with_doc_short_id(old_values, doc_short_id)?;
-            txn.delete(&old_key).await?;
-        } else {
-            let old_key = self.build_key(old_values)?;
-            txn.delete(&old_key).await?;
+        if held.is_some() && old_values == new_values {
+            return Ok(());
         }
-
-        // Insert new entry
-        if Self::has_never_unique_field(new_values) {
-            let key = self.build_key_with_doc_short_id(new_values, doc_short_id)?;
-            txn.set(&key, &[]).await
-        } else {
-            let key = self.build_key(new_values)?;
-            txn.set(&key, &encode_doc_short_id(doc_short_id)).await
+        self.delete(txn, doc_short_id, old_values).await?;
+        if held.is_some() {
+            return Ok(());
         }
+        self.save_blind(txn, doc_short_id, new_values).await
     }
 
     async fn delete(
@@ -364,16 +423,24 @@ impl CollectionIndex for UniqueIndex {
             txn.delete(&key).await
         } else {
             let key = self.build_key(values)?;
-            // Only the entry's owner may delete it. With deterministic merge
-            // conflict resolution (#1111) a document can exist UNINDEXED for a
-            // value another document holds; deleting that loser must not free
-            // the winner's slot.
-            if let Some(existing) = txn.get(&key).await? {
-                if !existing.is_empty() && existing != encode_doc_short_id(doc_short_id) {
-                    return Ok(());
+            let Some(existing) = txn.get(&key).await? else {
+                return Ok(());
+            };
+            let (winner, others) = decode_holders(&existing)?;
+            if existing[0] != CONTESTED {
+                if winner == doc_short_id {
+                    txn.delete(&key).await?;
                 }
+                return Ok(());
             }
-            txn.delete(&key).await
+            // Remove this document only. The remaining claims are already in
+            // public ID order, so the first survivor is the next winner.
+            let mut remaining = std::iter::once(winner).chain(others).collect::<Vec<_>>();
+            let Some(at) = remaining.iter().position(|&id| id == doc_short_id) else {
+                return Ok(());
+            };
+            remaining.remove(at);
+            txn.set(&key, &encode_holders(&remaining)).await
         }
     }
 

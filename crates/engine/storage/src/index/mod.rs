@@ -17,8 +17,8 @@
 //! ```
 //!
 //! For SimpleIndex, the doc short ID is appended to the key (empty value).
-//! For UniqueIndex, the encoded doc short ID is stored as the value; a key
-//! collision is a uniqueness violation. Entries with a nil field fall back
+//! For UniqueIndex, the value names the winner and, on a replicated collision,
+//! the remaining claimants. Entries with a nil field fall back
 //! to the short-ID-in-key layout so multiple NULLs can coexist.
 //!
 //! Iterators yield node-local doc short IDs; callers resolve them to public
