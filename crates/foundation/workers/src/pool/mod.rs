@@ -201,9 +201,10 @@ impl PoolShared {
 
     /// Stops accepting work and tells every worker to finish and stop, and
     /// the blocking threads to run the jobs queued and stop.
-    fn shutdown(&self) {
+    /// Returns true only for the caller that starts shutdown.
+    fn shutdown(&self) -> bool {
         if self.closing.swap(true, Ordering::AcqRel) {
-            return;
+            return false;
         }
         self.polling.close();
         self.workers.iter().for_each(|worker| worker.shutdown());
@@ -211,6 +212,7 @@ impl PoolShared {
         if let Some(blocking) = &self.blocking {
             blocking.close();
         }
+        true
     }
 
     /// Completes once every worker and every blocking thread has stopped: a
@@ -261,8 +263,9 @@ struct Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        self.shared.shutdown();
-        self.shared.abandon();
+        if self.shared.shutdown() {
+            self.shared.abandon();
+        }
     }
 }
 

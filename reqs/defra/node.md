@@ -88,6 +88,13 @@ A node whose data directory holds the Badger datastore Go DefraDB writes there (
 
 `defradb start --rootdir <go rootdir>` opens `config.data_path()` in its own process, and `defradb storage stats` opens it read-only; `crates/entry-points/cli/tests/integration/go_datastore.rs` runs the binary for both commands against a rootdir whose `data` folder holds Badger's `MANIFEST` header: it asserts the non-zero exit, the message above on stderr, and that the folder still holds only that `MANIFEST` with its bytes unchanged.
 
+# `defra.node_options.final_pool_handle`: Dropping the last pool handle respects graceful shutdown
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::tests::last_drop_preserves_a_requested_drain_but_not_an_unrequested_one"]
+- **Scope:** "Native test in crates/foundation/workers/src/pool/tests.rs: Testo cannot separate a job completion from the last pool handle or hold a worker behind a gate."
+
+Once a caller asks the pool to shut down, dropping the last pool handle does not cancel admitted jobs. A caller that kept a completion can still release a waiting job and receive its value. Without a shutdown request the last drop stops unfinished work with `Error::ShutDown`. Explicit abandonment and an expired shutdown deadline still stop it.
 # `defra.node_options.development`: Development mode is a node option
 
 - **Parents:** ["defra.node_options"]

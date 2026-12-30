@@ -404,6 +404,68 @@ fn shutdown_finishes_admitted_work_then_refuses_more() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node_options.final_pool_handle")]
+fn last_drop_preserves_a_requested_drain_but_not_an_unrequested_one() {
+    for (shutdown, abandon) in [(true, false), (false, false), (true, true)] {
+        let pool = Pool::start(Config {
+            run_batch: 1,
+            ..small(1)
+        })
+        .unwrap();
+        let shared = pool.handle.shared.clone();
+        let entered = Arc::new(Event::new());
+        let resume = Arc::new(Event::new());
+        let draining = Arc::new(Event::new());
+        let release = Arc::new(Event::new());
+        let done = {
+            let entered = entered.clone();
+            let resume = resume.clone();
+            let draining = draining.clone();
+            let release = release.clone();
+            block_on(pool.submit(Target::Worker(0), move || async move {
+                entered.set();
+                resume.wait().await;
+                crate::yield_now().await;
+                draining.set();
+                release.wait().await;
+                17
+            }))
+            .unwrap()
+            .unwrap()
+        };
+        let drain = shutdown && !abandon;
+        let result = crate::block_on_timeout(
+            async {
+                entered.wait().await;
+                if shutdown {
+                    pool.shutdown();
+                }
+                if abandon {
+                    pool.abandon();
+                }
+                drop(pool);
+                if drain {
+                    assert!(!shared.workers[0].abandon.load(Ordering::Acquire));
+                    // One poll per turn: process shutdown before resuming the task.
+                    resume.set();
+                    draining.wait().await;
+                    release.set();
+                }
+                let outcome = done.await;
+                shared.all_stopped().await;
+                outcome
+            },
+            Duration::from_secs(10),
+        );
+        if result.is_err() {
+            shared.abandon();
+        }
+        let expected = if drain { Ok(17) } else { Err(Error::ShutDown) };
+        assert_eq!(result.unwrap(), expected);
+    }
+}
+
+#[test]
 fn shutdown_past_its_deadline_abandons_what_is_left() {
     let pool = Pool::start(Config {
         shutdown_deadline: Duration::from_millis(20),
