@@ -110,6 +110,11 @@ Downsample refresh order (`WindowHeightPrefix`):
 - `orderedPair`, `reverse`, `sameBucket`: `[propext]`.
 - `closedPrefix`: `[propext, Quot.sound]`.
 
+Global argument precedence (`GlobalOptionOrder`): The last explicit value wins on either side of a command.
+See `crates/entry-points/cli/src/cli.rs`.
+
+- `placement`, `fallback`: *(no axioms)*
+
 View ACP cleanup and action recovery:
 
 - `ViewAcpAbort.commit_keeps`, `abort_cleans_unused`, `abort_keeps_twin`: *(no axioms)*. Transaction aborts undo only registrations no committed view uses; commits retain their registrations.
