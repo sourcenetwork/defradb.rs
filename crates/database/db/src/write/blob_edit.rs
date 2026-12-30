@@ -25,26 +25,35 @@ impl DB {
         context: &RequestContext,
         collection: &str,
         field: &str,
-        mut base: BlobSeekReader,
+        base: BlobSeekReader,
         at: u64,
         resume: u64,
     ) -> Result<BlobEdit> {
+        let stream = self.write_blob(context, collection, field).await?;
+        BlobEdit::open(base, stream, at, resume).await
+    }
+}
+
+impl BlobEdit {
+    /// Starts the value of `stream` with `base[..at]`; it will end with `base[resume..]`.
+    pub async fn open(
+        mut base: BlobSeekReader,
+        mut stream: BlobStream,
+        at: u64,
+        resume: u64,
+    ) -> Result<Self> {
         let size = base.size();
         if at > resume || resume > size {
             return Err(Error::BlobEditOutside { at, resume, size });
         }
-        let mut stream = self.write_blob(context, collection, field).await?;
         copy(&mut base, &mut stream, 0, at).await?;
-        base.seek(resume);
-        Ok(BlobEdit {
+        Ok(Self {
             base,
             stream,
             resume,
         })
     }
-}
 
-impl BlobEdit {
     /// Adds bytes between the two kept parts.
     pub async fn write(&mut self, chunk: Vec<u8>) -> Result<()> {
         self.stream.write(chunk).await

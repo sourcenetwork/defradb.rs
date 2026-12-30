@@ -49,7 +49,7 @@ async fn edited(
 ) -> WrittenBlob {
     let mut edit = node
         .with_identity(who.clone())
-        .edit_blob("Recording", doc_id, "audio", at, resume)
+        .edit_blob("Recording", doc_id, "audio", None, at, resume)
         .await
         .unwrap();
     for chunk in new.chunks(30000) {
@@ -201,6 +201,48 @@ fn an_edit_leaves_the_old_value_to_the_version_that_names_it() {
 
 #[test]
 #[mantra_macros::req_test("defra.blob.writer.edit")]
+fn an_edit_of_a_named_version_starts_from_its_value() {
+    workers::block_on(async {
+        let node = Node::builder().build().await.unwrap();
+        node.add_collection("type Recording { title: String audio: Blob }")
+            .await
+            .unwrap();
+        let who = caller();
+        let value = xorshift(17, 100000);
+        let doc_id = create(&node, &who, "versions", &value).await;
+        let response = node
+            .with_identity(who.clone())
+            .execute("query { Recording { _version { cid } } }")
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let cid = response.data.unwrap()["Recording"][0]["_version"][0]["cid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let cut = edited(&node, &who, &doc_id, 10, 100000, &[]).await;
+        assert_eq!(
+            updated_value(&node, &who, &doc_id, &cut.id).await,
+            value[..10]
+        );
+
+        let mut edit = node
+            .with_identity(who.clone())
+            .edit_blob("Recording", &doc_id, "audio", Some(&cid), 50000, 60000)
+            .await
+            .unwrap();
+        edit.write(b"new".to_vec()).await.unwrap();
+        let written = edit.finish().await.unwrap();
+
+        let expected = [&value[..50000], b"new", &value[60000..]].concat();
+        assert_eq!(written.id, ValueId::of(&expected));
+
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
 fn an_edit_of_an_encrypted_value_reads_back() {
     workers::block_on(async {
         let node = Node::builder().build().await.unwrap();
@@ -279,7 +321,7 @@ fn an_edit_outside_the_value_is_refused() {
 
         let err = node
             .with_identity(who.clone())
-            .edit_blob("Recording", &doc_id, "audio", 10, 5)
+            .edit_blob("Recording", &doc_id, "audio", None, 10, 5)
             .await
             .err()
             .expect("edit outside the value must be refused");
@@ -292,7 +334,14 @@ fn an_edit_outside_the_value_is_refused() {
 
         let err = node
             .with_identity(who.clone())
-            .edit_blob("Recording", &doc_id, "audio", size as u64, size as u64 + 1)
+            .edit_blob(
+                "Recording",
+                &doc_id,
+                "audio",
+                None,
+                size as u64,
+                size as u64 + 1,
+            )
             .await
             .err()
             .expect("edit outside the value must be refused");
