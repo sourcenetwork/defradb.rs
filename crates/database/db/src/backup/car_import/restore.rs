@@ -48,7 +48,9 @@
 use std::sync::Arc;
 
 use blockstore::{Blockstore, DefraBlockstore};
-use car::record::{LensState, PolicyState, RelationshipState, StateRecord, VersionState};
+use car::record::{
+    AwaitedState, LensState, PolicyState, RelationshipState, StateRecord, VersionState,
+};
 use car::{ArchiveReader, BackupKind, Event, HeaderRecord, ReaderOptions, Record};
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta, Encryption, Signature};
@@ -120,6 +122,12 @@ struct Span {
     /// (`held::ImportMerges`): a purge since its record arrived makes that
     /// merge mark it created (`defra.backup.car.import.populated`).
     created: bool,
+    /// The node had not merged the document's genesis when its record came:
+    /// this run commits it, so a document of a collection with a policy
+    /// awaits its owner from before that commit until the file's
+    /// relationships are stored ([`super::awaited`]). A document an earlier
+    /// run or an earlier file of the chain committed keeps what it has.
+    fresh: bool,
     /// Where the span is in the file, before every later span.
     place: u64,
 }
@@ -130,8 +138,8 @@ struct Owner {
     collection_id: String,
     created: bool,
     /// The document's genesis, when the node held the document as its record
-    /// arrived: the head's merge decides again whether it still does
-    /// (`held::ImportMerges`).
+    /// arrived or another caller's run claimed it: the head's merge decides
+    /// again whether the node holds it (`held::ImportMerges`).
     held: Option<Cid>,
     /// Where the span that named the head is in the file, before every later
     /// span.
@@ -222,6 +230,23 @@ pub(super) struct Restore {
     /// before it marked the DocID (`defra.backup.car.import.access_control`).
     /// Only such documents, so as many as the file names at most.
     foreign: RapidHashSet<String>,
+    /// The objects this file holds an owner relationship for, as
+    /// `<policy>/<resource>/<object>`: the release keeps the record of one
+    /// that has no owner on the node, which a purge removed and another run
+    /// of the file created again (`defra.backup.car.import.access_control`).
+    owned: RapidHashSet<String>,
+    /// The file's `awaited` records not yet written again, a batch at most:
+    /// what an unfinished import on the exporting node created, kept closed
+    /// here under that import's file (`defra.backup.car.import.access_control`).
+    carried: Vec<AwaitedState>,
+    /// Every lock the file carries, `<policy>/<resource>/<object>` to the
+    /// headers of the files whose unfinished imports hold it: the release
+    /// keeps a record of one whose lock a purge took away since it was
+    /// carried (`defra.backup.car.import.access_control`).
+    locks: RapidHashMap<String, Vec<Cid>>,
+    /// The policy each collection of the file's versions is bound to: an
+    /// `awaited` record must name the policy of its object's collection.
+    bindings: Arc<Vec<super::awaited::Binding>>,
     /// The relationships this file's import removes, moved with the completion
     /// that records it (`defra.backup.car.format.state`).
     revocations: Vec<(String, zanzibar::types::Relationship)>,
@@ -242,6 +267,9 @@ pub(super) struct Restore {
     /// Marks of what this backup created, and the pending marks of the
     /// blocks held, waiting for that write.
     marks: Vec<Vec<u8>>,
+    /// The documents this run creates that await their owner, waiting for
+    /// that write: written before any of them merges ([`super::awaited`]).
+    awaiting: Vec<super::awaited::Awaiting>,
     span: Option<Span>,
     /// Documents whose span ended, to merge when their batch settles.
     pending: Vec<Span>,
@@ -327,6 +355,7 @@ impl Restore {
             keys: Vec::new(),
             put_bytes: 0,
             marks: Vec::new(),
+            awaiting: Vec::new(),
             span: None,
             pending: Vec::new(),
             pending_heads: RapidHashSet::new(),
@@ -348,6 +377,10 @@ impl Restore {
             unrecorded_relationships: Vec::new(),
             report: ImportReport::default(),
             foreign: RapidHashSet::new(),
+            owned: RapidHashSet::new(),
+            carried: Vec::new(),
+            locks: RapidHashMap::new(),
+            bindings: Arc::new(Vec::new()),
             revocations: Vec::new(),
         })
     }
@@ -386,6 +419,21 @@ impl Restore {
         };
         if self.recorded.is_some() {
             return Ok(ImportReport::default());
+        }
+        // Every relationship of the file is stored, so what the import's
+        // documents await is on the node: a document with an owner in the
+        // file has it, and one with none is public in the backup. Never on a
+        // stop or a refusal, which keep their documents closed
+        // (`defra.backup.car.import.access_control`). A record the release
+        // keeps is another run's, on an object created again since this run
+        // stored its owner: the file is left unrecorded, so that run's
+        // caller sending it again gives the object its owner.
+        if self.local_acp {
+            let owned = Arc::new(std::mem::take(&mut self.owned));
+            let locks = Arc::new(std::mem::take(&mut self.locks));
+            if !super::awaited::release(&self.caller, &self.database, header, owned, locks).await? {
+                return Ok(self.report);
+            }
         }
         let revocations = std::mem::take(&mut self.revocations);
         record::record(
@@ -452,6 +500,7 @@ impl Restore {
                             self.body().await?;
                             self.merge_pending_at_trailer().await?;
                             self.flush_relationships().await?;
+                            self.flush_carried().await?;
                             self.revoked().await?;
                         }
                     }
@@ -549,9 +598,44 @@ impl Restore {
                     return Err(BackupError::RemoteAcp.into());
                 }
                 self.body().await?;
+                if relationship.relation == acp::OWNER_RELATION {
+                    self.owned.insert(format!(
+                        "{}/{}/{}",
+                        relationship.policy, relationship.resource, relationship.object
+                    ));
+                }
                 self.relationships.push(relationship);
                 if self.relationships.len() >= RELATIONSHIPS {
                     self.flush_relationships().await?;
+                }
+            }
+            Record::State(StateRecord::Awaited(awaited)) => {
+                if !self.local_acp {
+                    return Err(BackupError::RemoteAcp.into());
+                }
+                self.body().await?;
+                // A `/` would split the record's keys elsewhere than written.
+                let slashed = [&awaited.policy, &awaited.resource, &awaited.object]
+                    .iter()
+                    .any(|part| part.contains('/'));
+                if slashed {
+                    return Err(BackupError::AwaitedPolicy(Box::new((
+                        awaited.object,
+                        awaited.policy,
+                        awaited.resource,
+                    )))
+                    .into());
+                }
+                self.locks
+                    .entry(format!(
+                        "{}/{}/{}",
+                        awaited.policy, awaited.resource, awaited.object
+                    ))
+                    .or_default()
+                    .push(awaited.holder);
+                self.carried.push(awaited);
+                if self.carried.len() >= RELATIONSHIPS {
+                    self.flush_carried().await?;
                 }
             }
             Record::Doc(doc) => {
@@ -572,12 +656,13 @@ impl Restore {
                         return Err(BackupError::RepeatedHead(*head).into());
                     }
                 }
-                let created = self.created(&doc.genesis).await?;
+                let (created, fresh) = self.created(&doc.genesis).await?;
                 self.span = Some(Span {
                     collection_id: doc.collection_id.to_string(),
                     genesis: Some(doc.genesis),
                     heads: doc.heads,
                     created,
+                    fresh,
                     place: 0,
                 });
             }
@@ -598,6 +683,7 @@ impl Restore {
                     genesis: None,
                     heads: coll.heads,
                     created: true,
+                    fresh: false,
                     place: 0,
                 });
             }
@@ -629,7 +715,9 @@ impl Restore {
     /// genesis mark, or an earlier run of this import created it for this
     /// caller. Its genesis is marked created in the next store write, before
     /// any of its blocks is stored, so a run cut short after storing them
-    /// still knows the document as this backup's.
+    /// still knows the document as this backup's. The second answer is
+    /// whether this run may commit it: the node does not hold it, whichever
+    /// caller holds its genesis mark.
     ///
     /// The node holds a document whose genesis it merged and a document of
     /// the node still owns: one purged from a `@branchable` collection keeps
@@ -638,7 +726,7 @@ impl Restore {
     /// it (`defra.backup.car.import.populated`). The decision is the record's:
     /// a document held here is decided again in each transaction merging it
     /// (`held::ImportMerges::begin`), so a purge in between is not missed.
-    async fn created(&mut self, genesis: &Cid) -> crate::Result<bool> {
+    async fn created(&mut self, genesis: &Cid) -> crate::Result<(bool, bool)> {
         let held = self
             .blockstore
             .is_merged(genesis)
@@ -651,23 +739,23 @@ impl Restore {
         if !held {
             let mark = record::genesis_mark(&header, genesis);
             if record::held_by_other(&self.database, &mark, &self.caller).await? {
-                return Ok(false);
+                return Ok((false, true));
             }
             self.marks.push(mark);
-            return Ok(true);
+            return Ok((true, true));
         }
         if record::has_genesis_mark(&self.database, &header, genesis, &self.caller).await? {
-            return Ok(true);
+            return Ok((true, false));
         }
         // A document the chain's earlier files created is still one this chain
         // creates: an incremental writes its entry and none of its blocks.
         for parent in &self.chain_headers {
             if record::has_genesis_mark(&self.database, parent, genesis, &self.caller).await? {
                 self.marks.push(record::genesis_mark(&header, genesis));
-                return Ok(true);
+                return Ok((true, false));
             }
         }
-        Ok(false)
+        Ok((false, false))
     }
 
     /// A block, checked against its signature and held for its stage.
@@ -802,6 +890,27 @@ impl Restore {
             .filter(|version| version.branchable)
             .map(|version| version.collection_id)
             .collect();
+        let mut bindings: Vec<super::awaited::Binding> = Vec::new();
+        for version in &versions {
+            let Some(policy) = &version.policy else {
+                continue;
+            };
+            let collection_id = version.collection_id.to_string();
+            if policy.id == acp::NODE_POLICY_ID
+                || bindings
+                    .iter()
+                    .any(|bound| bound.collection_id == collection_id)
+            {
+                continue;
+            }
+            bindings.push(super::awaited::Binding {
+                collection_id,
+                policy: policy.id.clone(),
+                resource: policy.resource.clone(),
+                branchable: version.branchable,
+            });
+        }
+        self.bindings = Arc::new(bindings);
         state::name_policies(&self.caller, &self.database, &versions).await?;
         state::mark_branchable(&self.caller, &self.database, &versions).await?;
         let header = self
@@ -851,7 +960,10 @@ impl Restore {
             .map_err(BackupError::from)?
             .ok_or(BackupError::MissingHead(cid))?;
         if let Some(genesis) = owner.held {
-            self.merges.held(owner.doc_id.clone(), genesis).await;
+            let awaiting = self.awaiting_owner(&owner.doc_id, &owner.collection_id, genesis)?;
+            self.merges
+                .held(owner.doc_id.clone(), genesis, awaiting)
+                .await;
         }
         let merged = self.merge_head(cid, &bytes, &owner).await;
         self.merges.settled().await;
@@ -950,8 +1062,9 @@ impl Restore {
 
     /// Writes what is held, in one transaction that checks the caller may
     /// still import: the encryption blocks, the marks of what this backup
-    /// created (leaving a mark another caller holds unchanged), and each
-    /// block the node does not hold yet, pending
+    /// created (leaving a mark another caller holds unchanged), the records
+    /// that the documents this run creates await their owner
+    /// ([`super::awaited`]), and each block the node does not hold yet, pending
     /// (`defra.backup.car.import.local`). A block the node holds unmerged
     /// and untagged, a peer's fetch, is tagged pending, its age kept, since
     /// this import needs it; a merged one, or one already pending, is left
@@ -964,18 +1077,28 @@ impl Restore {
     /// through a peer's merge and forwards what it merges, and passes over a
     /// pending block, which this import merges.
     async fn flush(&mut self) -> crate::Result<()> {
-        if self.puts.is_empty() && self.keys.is_empty() && self.marks.is_empty() {
+        if self.puts.is_empty()
+            && self.keys.is_empty()
+            && self.marks.is_empty()
+            && self.awaiting.is_empty()
+        {
             return Ok(());
         }
         let puts = Arc::new(std::mem::take(&mut self.puts));
         self.put_cids.clear();
         let keys = Arc::new(std::mem::take(&mut self.keys));
         let marks = Arc::new(std::mem::take(&mut self.marks));
+        let awaiting = Arc::new(std::mem::take(&mut self.awaiting));
+        let header = self.header;
         let (caller, database) = (self.caller.clone(), Arc::clone(&self.database));
         self.database
             .transact_db(move |txn| {
-                let (puts, keys, marks) =
-                    (Arc::clone(&puts), Arc::clone(&keys), Arc::clone(&marks));
+                let (puts, keys, marks, awaiting) = (
+                    Arc::clone(&puts),
+                    Arc::clone(&keys),
+                    Arc::clone(&marks),
+                    Arc::clone(&awaiting),
+                );
                 let (caller, database) = (caller.clone(), Arc::clone(&database));
                 Box::pin(async move {
                     crate::backup::allowed_in(&caller, &database, txn).await?;
@@ -984,7 +1107,18 @@ impl Restore {
                         encstore.set(&cid.to_bytes(), bytes).await?;
                     }
                     let systemstore = txn.systemstore()?;
+                    let blockstore = txn.blockstore()?;
                     let mark_value = record::caller_value(&caller);
+                    if let (Some(header), false) = (header, awaiting.is_empty()) {
+                        super::awaited::write(
+                            txn.acpstore()?,
+                            &systemstore,
+                            &blockstore,
+                            &header,
+                            &awaiting,
+                        )
+                        .await?;
+                    }
                     for mark in marks.iter() {
                         if let Some(held) = systemstore.get(mark).await? {
                             if held.as_ref() != mark_value.as_slice() {
@@ -993,7 +1127,6 @@ impl Restore {
                         }
                         systemstore.set(mark, &mark_value).await?;
                     }
-                    let blockstore = txn.blockstore()?;
                     let now = now_unix();
                     for (cid, bytes) in puts.iter() {
                         let merge_key = ToMergeIndexKey::new(*cid).bytes();
@@ -1098,6 +1231,40 @@ impl Restore {
             }
         }
         Ok(())
+    }
+
+    /// Writes the held `awaited` records again under the files they name,
+    /// once the documents they close are merged and the relationships read
+    /// before them are stored: before the release takes this file's own
+    /// records away, and never onto an object one of those relationships
+    /// gives an owner.
+    async fn flush_carried(&mut self) -> crate::Result<()> {
+        if self.carried.is_empty() {
+            return Ok(());
+        }
+        self.merge_pending().await?;
+        self.flush_relationships().await?;
+        let header = self
+            .header
+            .ok_or(BackupError::Archive(car::Error::NotABackup))?;
+        // A document this run merged that another caller's run marked as
+        // its own is that run's, as for a relationship on it.
+        let carried = std::mem::take(&mut self.carried)
+            .into_iter()
+            .map(|record| {
+                let foreign = record.genesis.is_some() && self.foreign.contains(&record.object);
+                (record, foreign)
+            })
+            .collect();
+        super::awaited::carry(
+            &self.caller,
+            &self.database,
+            header,
+            &self.chain_headers,
+            Arc::clone(&self.bindings),
+            carried,
+        )
+        .await
     }
 }
 
@@ -1298,6 +1465,7 @@ mod tests {
                     genesis: None,
                     heads,
                     created: true,
+                    fresh: false,
                     place: 0,
                 });
                 restore.end_span().await.unwrap();
@@ -1344,6 +1512,7 @@ mod tests {
                 genesis: None,
                 heads: heads("over", 70_000),
                 created: true,
+                fresh: false,
                 place: 0,
             });
             restore.end_span().await.unwrap();
@@ -1357,6 +1526,7 @@ mod tests {
                 genesis: None,
                 heads: heads("next", 3),
                 created: true,
+                fresh: false,
                 place: 0,
             });
             restore.end_span().await.unwrap();
@@ -1598,6 +1768,7 @@ mod tests {
 
     const DAC_POLICY: &str = "name: Sensitive Rows\nresources:\n  - name: users\n    relations:\n      - name: reader\n    permissions:\n      - name: read\n        expr: reader\n      - name: update\n      - name: delete\n";
     const OWNER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    const STRANGER: &str = "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH";
 
     /// A node with local document access control, its ACP store, and a
     /// caller acting as `OWNER`.
@@ -1814,7 +1985,29 @@ mod tests {
                 };
                 restore.merge_awaited(genesis, owner).await.unwrap();
                 assert_eq!(merges.count().await, 0);
+            } else {
+                restore.end_span().await.unwrap();
+                restore.merge_pending().await.unwrap();
             }
+            // Merged again with no owner yet: closed to a stranger until the
+            // file's relationships are stored
+            // (`defra.backup.car.import.access_control`).
+            assert!(
+                record::owned(&db, &genesis).await.unwrap(),
+                "the document was not merged again"
+            );
+            assert!(
+                !acp.check_doc_access(
+                    &acp::Identity::from(STRANGER.parse::<identity::Did>().unwrap()),
+                    acp::DocumentPermission::Read,
+                    &policy_id,
+                    "users",
+                    &doc_id.to_string(),
+                )
+                .await
+                .unwrap(),
+                "the document came back readable by anyone"
+            );
             for chunk in &chunks[next..] {
                 restore.feed(chunk).await.unwrap();
             }

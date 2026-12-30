@@ -79,13 +79,128 @@ impl TransactionZanzibarStore {
         format!("{}{}", POLICY_PREFIX, policy_id)
     }
 
-    /// The two prefixes holding a policy's objects: its relationship tuples,
-    /// and the subject-first index entries written beside them.
-    fn policy_key_prefixes(policy_id: &str) -> [String; 2] {
+    /// The prefixes holding a policy's objects: its relationship tuples, the
+    /// subject-first index entries written beside them, and the records of
+    /// objects awaiting their owner.
+    fn policy_key_prefixes(policy_id: &str) -> [String; 3] {
         [
             format!("/zanzibar/{}/rel/", policy_id),
             format!("/zanzibar/{}/subject-index/", policy_id),
+            format!("/zanzibar/{}/awaited/", policy_id),
         ]
+    }
+
+    /// The prefix of the records that `object_id` of `resource` awaits its
+    /// owner, one per holder: an object ID holds no `/`, so it names that
+    /// object's records alone.
+    pub(super) fn awaited_prefix(policy_id: &str, resource: &str, object_id: &str) -> String {
+        format!("/zanzibar/{policy_id}/awaited/{resource}/{object_id}/")
+    }
+
+    /// The record that `object_id` of `resource` awaits its owner for
+    /// `holder`.
+    fn awaited_key(policy_id: &str, resource: &str, object_id: &str, holder: &[u8]) -> Vec<u8> {
+        let mut key = Self::awaited_prefix(policy_id, resource, object_id).into_bytes();
+        key.extend_from_slice(holder);
+        key
+    }
+
+    /// Records, in this transaction, that `object_id` of `resource` awaits
+    /// its owner, for `holder`: until every holder's record is released,
+    /// local document access control lets nobody act on the object while it
+    /// has no owner ([`ZanzibarStore::awaits_owner`]). A backup import writes
+    /// one, with its header as `holder`, before it commits a document it
+    /// creates (`defra.backup.car.import.access_control`). A blind write: it
+    /// decides nothing, and each holder's record is its own, so one import's
+    /// release never opens what another still holds.
+    pub async fn await_owner(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+        holder: &[u8],
+    ) -> Result<()> {
+        self.view
+            .set(
+                &Self::awaited_key(policy_id, resource, object_id, holder),
+                &[],
+            )
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))
+    }
+
+    /// Takes away `holder`'s record that `object_id` awaits its owner. The
+    /// records other holders wrote stay theirs to release.
+    pub async fn release_owner(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+        holder: &[u8],
+    ) -> Result<()> {
+        self.view
+            .delete(&Self::awaited_key(policy_id, resource, object_id, holder))
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))
+    }
+
+    /// Whether `holder`'s record that `object_id` awaits its owner is here:
+    /// a purge takes every holder's away, so a backup import's release
+    /// tells a record written again after a purge from a stale index entry
+    /// (`defra.backup.car.import.access_control`).
+    pub async fn awaits_owner_for(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+        holder: &[u8],
+    ) -> Result<bool> {
+        self.has_value(&Self::awaited_key(policy_id, resource, object_id, holder))
+            .await
+    }
+
+    /// Takes away every record that `object_id` awaits its owner, whoever
+    /// wrote it: for an object this node no longer holds, purged, so one
+    /// added again under the same ID awaits nothing.
+    pub async fn forget_awaited(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+    ) -> Result<()> {
+        let opts = IterOptions::new()
+            .with_validation(self.validated)
+            .with_keys_only(true)
+            .with_prefix(Self::awaited_prefix(policy_id, resource, object_id).into_bytes());
+        let mut iter = self
+            .view
+            .iterator(opts)
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))?;
+        let mut keys = Vec::new();
+        while let Some(kv) = iter
+            .next()
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))?
+        {
+            keys.push(kv.key);
+        }
+        drop(iter);
+        for key in keys {
+            self.view
+                .delete(&key)
+                .await
+                .map_err(|error| Error::Serialization(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// The prefix of every record that an object of `resource` awaits its
+    /// owner under `policy_id`: `<object>/<holder>` follows it. A backup
+    /// export writes each it covers as an `awaited` state record
+    /// (`defra.backup.car.format.state`).
+    pub fn awaited_resource_prefix(policy_id: &str, resource: &str) -> String {
+        format!("/zanzibar/{policy_id}/awaited/{resource}/")
     }
 
     fn relationship_key(policy_id: &str, rel: &Relationship) -> String {
@@ -221,10 +336,11 @@ impl ZanzibarStore for TransactionZanzibarStore {
                 .await
                 .map_err(|e| Error::Serialization(e.to_string()))?;
 
-            // The policy's relationship tuples (`/rel/`) and their
-            // subject-first index entries (`/subject-index/`) live under two
-            // prefixes. Deleting one family alone leaves the other orphaned,
-            // and a later `remove_admin` would read a stale entry.
+            // The policy's relationship tuples (`/rel/`), their subject-first
+            // index entries (`/subject-index/`) and the records of objects
+            // awaiting their owner (`/awaited/`) live under three prefixes.
+            // Deleting one family alone leaves the others orphaned, and a
+            // later `remove_admin` would read a stale entry.
             let mut keys_to_delete = Vec::new();
             for prefix in Self::policy_key_prefixes(policy_id) {
                 let iter_opts = IterOptions::new()
@@ -534,6 +650,23 @@ impl ZanzibarStore for TransactionZanzibarStore {
             }
         }
         Ok(objects)
+    }
+
+    async fn awaits_owner(&self, policy_id: &str, resource: &str, object_id: &str) -> Result<bool> {
+        let opts = IterOptions::new()
+            .with_validation(self.validated)
+            .with_keys_only(true)
+            .with_prefix(Self::awaited_prefix(policy_id, resource, object_id).into_bytes());
+        let mut iter = self
+            .view
+            .iterator(opts)
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))?;
+        Ok(iter
+            .next()
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))?
+            .is_some())
     }
 }
 

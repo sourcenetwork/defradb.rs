@@ -390,7 +390,7 @@ fn an_unknown_major_version_is_refused() {
 }
 
 #[test]
-fn a_major_two_header_with_a_deep_extension_is_refused_for_its_version() {
+fn a_major_three_header_with_a_deep_extension_is_refused_for_its_version() {
     // A major this codec does not read may allow what this decoder cannot
     // follow: the extension here nests past the nesting budget. Classifying the
     // fields first would answer a depth refusal, so the version has to be read
@@ -402,7 +402,7 @@ fn a_major_two_header_with_a_deep_extension_is_refused_for_its_version() {
     bytes.extend_from_slice(b"header");
     bytes.push(0x65);
     bytes.extend_from_slice(b"major");
-    bytes.push(0x02);
+    bytes.push(0x03);
     bytes.push(0x69);
     bytes.extend_from_slice(b"extension");
     bytes.extend(std::iter::repeat_n(0x81u8, 130));
@@ -412,21 +412,21 @@ fn a_major_two_header_with_a_deep_extension_is_refused_for_its_version() {
     let stream = [section(&car_header), section(&support::cided(&cid, &bytes))].concat();
     let file = support::framed(&[stream], 1 << 20);
     match read_all(&file) {
-        Err(Error::UnsupportedVersion(2)) => {}
+        Err(Error::UnsupportedVersion(3)) => {}
         other => panic!("expected the version refusal, got {other:?}"),
     }
 }
 
 #[test]
-fn a_major_two_header_is_refused_before_the_rest_is_read() {
+fn a_major_three_header_is_refused_before_the_rest_is_read() {
     // A header of a major this codec does not know, carrying only its version:
     // a v1-shaped decode would fail on the missing fields first.
-    let (cid, bytes) = headered(&[("$dbk", "header")], &[("major", 2u64), ("minor", 0u64)]);
+    let (cid, bytes) = headered(&[("$dbk", "header")], &[("major", 3u64), ("minor", 0u64)]);
     let car_header = car::CarHeader::new(cid).encode().expect("car header");
     let stream = [section(&car_header), section(&support::cided(&cid, &bytes))].concat();
     let file = support::framed(&[stream], 1 << 20);
     match read_all(&file) {
-        Err(Error::UnsupportedVersion(2)) => {}
+        Err(Error::UnsupportedVersion(3)) => {}
         other => panic!("expected an unsupported version, got {other:?}"),
     }
 }
@@ -1207,9 +1207,11 @@ fn a_writer_keeps_its_frame_count_after_finish() {
 fn a_writer_refuses_a_header_of_another_major() {
     let mut writer = ArchiveWriter::new(WriterOptions::default()).expect("writer");
     let mut header = header_record();
-    header.major = car::FORMAT_MAJOR + 1;
+    header.major = car::FORMAT_MAJOR_AWAITED + 1;
     match writer.header(&header) {
-        Err(Error::UnsupportedVersion(major)) => assert_eq!(major, car::FORMAT_MAJOR + 1),
+        Err(Error::UnsupportedVersion(major)) => {
+            assert_eq!(major, car::FORMAT_MAJOR_AWAITED + 1)
+        }
         other => panic!("expected an unsupported major, got {other:?}"),
     }
     // Nothing was written, so a header the reader accepts still can be.

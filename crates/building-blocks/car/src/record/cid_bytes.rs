@@ -106,6 +106,30 @@ pub mod list {
     }
 }
 
+/// A CID that may be absent, as a byte string when present: the field skips
+/// serializing `None` and is read as absent where its key is, so the value
+/// read here is always present, and a `null` is refused.
+pub mod optional {
+    use super::*;
+
+    pub fn serialize<S>(cid: &Option<Cid>, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match cid {
+            Some(cid) => super::one::serialize(cid, serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> std::result::Result<Option<Cid>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        super::one::deserialize(deserializer).map(Some)
+    }
+}
+
 /// A 32-byte digest as a byte string.
 pub mod digest {
     use super::*;

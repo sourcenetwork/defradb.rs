@@ -607,14 +607,23 @@ impl AcpCompositeMergeHook {
         if frame.is_genesis {
             return Ok(None);
         }
-        let registration = acp
-            .document_registration(&policy.id, &policy.resource_name, doc_id)
+        // A node that is not strict judges only registered documents, and
+        // reads no more than whether one is: whether an unregistered one is
+        // public or awaits its owner changes nothing here, so its records
+        // stay out of this merge's reads.
+        let registration = if self.strict() {
+            acp.document_registration(&policy.id, &policy.resource_name, doc_id)
+                .await
+                .map_err(lookup_failed)?
+        } else if acp
+            .is_doc_registered(&policy.id, &policy.resource_name, doc_id)
             .await
-            .map_err(lookup_failed)?;
-        // A node that is not strict judges only registered documents.
-        if registration != DocumentRegistration::Live && !self.strict() {
+            .map_err(lookup_failed)?
+        {
+            DocumentRegistration::Live
+        } else {
             return Ok(None);
-        }
+        };
         let permission = if frame.status == DELETED_STATUS {
             DocumentPermission::Delete
         } else {

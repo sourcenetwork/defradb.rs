@@ -111,6 +111,11 @@ pub enum Error {
     /// The stream holds a backup format version this reader does not know.
     #[error("unsupported backup format version: {0}")]
     UnsupportedVersion(u32),
+    /// An `awaited` state record in a file whose header names another format
+    /// major than 2, the one such a record is written in: a reader of major 1
+    /// alone would read past it and open what it keeps closed.
+    #[error("backup state record `awaited` is only written in format major 2, and this file's header names major {0}")]
+    AwaitedOutsideItsMajor(u32),
     /// The stream ends before the trailer.
     #[error("backup is truncated: no trailer")]
     Truncated,

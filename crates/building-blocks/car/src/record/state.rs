@@ -1,9 +1,10 @@
 //! State records: what another node needs to rebuild a collection, by content.
 //!
-//! Four kinds, named by a `kind` field: a collection version with its indexes
-//! and policy, a policy's body, a relationship, and a lens configuration
-//! between two versions. An index's `config` is a DAG-CBOR value passed through
-//! untouched: this crate carries it and never reads inside it.
+//! Five kinds, named by a `kind` field: a collection version with its indexes
+//! and policy, a policy's body, a relationship, a lens configuration between
+//! two versions, and an object an unfinished import left awaiting its owner.
+//! An index's `config` is a DAG-CBOR value passed through untouched: this
+//! crate carries it and never reads inside it.
 
 use std::collections::BTreeMap;
 
@@ -13,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::record::{
-    cid_bytes, decode_record, encode_record, LensTag, PolicyTag, RelationshipTag, StateTag, Tagged,
-    VersionTag,
+    cid_bytes, decode_record, encode_record, AwaitedTag, LensTag, PolicyTag, RelationshipTag,
+    StateTag, Tagged, VersionTag,
 };
 
 /// What an index orders by.
@@ -386,6 +387,58 @@ impl RelationshipState {
     }
 }
 
+/// An object of a covered collection that an import on the exporting node
+/// created and that awaits its owner there: the import of the backup whose
+/// header is `holder` has not stored the file's relationships yet. A file
+/// holding one is written at [`crate::FORMAT_MAJOR_AWAITED`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AwaitedState {
+    #[serde(rename = "$dbk")]
+    dbk: Tagged<StateTag>,
+    /// The tag naming this kind.
+    pub kind: Tagged<AwaitedTag>,
+    /// The policy's ID.
+    pub policy: String,
+    /// The resource the object is under.
+    pub resource: String,
+    /// The DocID, or the collection ID of a `@branchable` collection.
+    pub object: String,
+    /// A document's genesis composite; absent for a collection, and a `null`
+    /// is refused rather than read as one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "cid_bytes::optional"
+    )]
+    pub genesis: Option<Cid>,
+    /// The CID of the header record of the backup whose import awaits the
+    /// owner.
+    #[serde(with = "cid_bytes::one")]
+    pub holder: Cid,
+}
+
+impl AwaitedState {
+    /// An awaited object's state record.
+    pub fn new(
+        policy: String,
+        resource: String,
+        object: String,
+        genesis: Option<Cid>,
+        holder: Cid,
+    ) -> Self {
+        Self {
+            dbk: Tagged::new(),
+            kind: Tagged::new(),
+            policy,
+            resource,
+            object,
+            genesis,
+            holder,
+        }
+    }
+}
+
 /// One lens migration in a lens state record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -449,6 +502,8 @@ pub enum StateRecord {
     Relationship(RelationshipState),
     /// A lens configuration.
     Lens(LensState),
+    /// An object awaiting its owner.
+    Awaited(AwaitedState),
 }
 
 impl StateRecord {
@@ -459,6 +514,7 @@ impl StateRecord {
             StateRecord::Policy(_) => PolicyTag::VALUE,
             StateRecord::Relationship(_) => RelationshipTag::VALUE,
             StateRecord::Lens(_) => LensTag::VALUE,
+            StateRecord::Awaited(_) => AwaitedTag::VALUE,
         }
     }
 
@@ -469,6 +525,7 @@ impl StateRecord {
             StateRecord::Policy(record) => encode_record(record),
             StateRecord::Relationship(record) => encode_record(record),
             StateRecord::Lens(record) => encode_record(record),
+            StateRecord::Awaited(record) => encode_record(record),
         }
     }
 
@@ -479,6 +536,7 @@ impl StateRecord {
             PolicyTag::VALUE => StateRecord::Policy(decode_record(bytes)?),
             RelationshipTag::VALUE => StateRecord::Relationship(decode_record(bytes)?),
             LensTag::VALUE => StateRecord::Lens(decode_record(bytes)?),
+            AwaitedTag::VALUE => StateRecord::Awaited(decode_record(bytes)?),
             other => return Err(Error::UnknownRecord(format!("state/{other}"))),
         };
         Ok(record)

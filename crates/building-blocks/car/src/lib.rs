@@ -71,7 +71,7 @@ pub const MAX_SECTION: usize = 32 << 20;
 pub use error::{CborError, Error, Result};
 pub use record::{
     record_kind, BackupKind, CollRecord, DocRecord, HeaderRecord, Record, RecordKind, StateRecord,
-    TrailerRecord, FORMAT_MAJOR, FORMAT_MINOR,
+    TrailerRecord, FORMAT_MAJOR, FORMAT_MAJOR_AWAITED, FORMAT_MINOR,
 };
 pub use section::{
     cid_len, record_cid, verify_block, CarHeader, Section, SectionReader, DAG_CBOR_CODEC, SHA2_256,

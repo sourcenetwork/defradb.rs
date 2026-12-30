@@ -11,7 +11,9 @@ use cid::Cid;
 
 use crate::error::{Error, Result};
 use crate::frames::FrameWriter;
-use crate::record::{HeaderRecord, Record, RecordKind, StateRecord, TrailerRecord, FORMAT_MAJOR};
+use crate::record::{
+    known_major, HeaderRecord, Record, RecordKind, StateRecord, TrailerRecord, FORMAT_MAJOR_AWAITED,
+};
 use crate::section::{record_cid, verify_block, CarHeader};
 use crate::trailer::Seal;
 use crate::trailer::TrailerDigest;
@@ -79,6 +81,8 @@ pub struct ArchiveWriter {
     digest: TrailerDigest,
     max_section: usize,
     header_cid: Option<Cid>,
+    /// The major the header names, once it is written.
+    major: Option<u32>,
     finished: bool,
 }
 
@@ -116,6 +120,7 @@ impl ArchiveWriter {
             digest: TrailerDigest::new(),
             max_section: options.max_section,
             header_cid: None,
+            major: None,
             finished: false,
         })
     }
@@ -152,7 +157,7 @@ impl ArchiveWriter {
         }
         // A header of another major is one this codec's own reader refuses, so
         // writing it would only make a file nothing here can read.
-        if record.major != FORMAT_MAJOR {
+        if !known_major(record.major) {
             return Err(Error::UnsupportedVersion(record.major));
         }
         let bytes = record.encode()?;
@@ -168,6 +173,7 @@ impl ArchiveWriter {
         // Set only once the header record is buffered: `finish` names the CAR
         // root by this CID, so a header that failed must not be named.
         self.header_cid = Some(cid);
+        self.major = Some(record.major);
         Ok(chunks)
     }
 
@@ -208,6 +214,14 @@ impl ArchiveWriter {
         }
         let bytes = record.encode()?;
         if let Record::State(state) = record {
+            // Only a file of major 2 holds an awaited object, which the
+            // reader refuses anywhere else.
+            if matches!(state, StateRecord::Awaited(_)) && self.major != Some(FORMAT_MAJOR_AWAITED)
+            {
+                return Err(Error::AwaitedOutsideItsMajor(
+                    self.major.unwrap_or_default(),
+                ));
+            }
             check_state_bytes(state, &bytes)?;
         } else {
             // A doc or coll record is a fixed shape of CIDs, which no decode can
@@ -415,6 +429,13 @@ fn state_over_budget(state: &StateRecord, charge: u64) -> Error {
             format!(
                 "the relationship on {} `{}`",
                 relationship.resource, relationship.object
+            ),
+            ("the whole record".to_string(), charge),
+        ),
+        StateRecord::Awaited(awaited) => (
+            format!(
+                "the awaited record of {} `{}`",
+                awaited.resource, awaited.object
             ),
             ("the whole record".to_string(), charge),
         ),

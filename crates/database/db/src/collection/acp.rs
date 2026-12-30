@@ -314,9 +314,11 @@ pub(crate) async fn unregister_doc_if_needed_acp(
 
 /// Remove the ACP objects of `doc_ids`, whose history the purge running in
 /// `acpstore`'s transaction removes from this node, so a document added again
-/// under the same DocID takes no earlier owner or grant. Only a provider that
-/// joins the transaction holds this node's objects; a remote provider's object
-/// is shared with the other nodes that still hold the document, and stays.
+/// under the same DocID takes no earlier owner or grant, and awaits no owner
+/// a backup import's record says is on its way
+/// (`defra.backup.car.import.access_control`). Only a provider that joins the
+/// transaction holds this node's objects; a remote provider's object is
+/// shared with the other nodes that still hold the document, and stays.
 pub(crate) async fn release_purged_doc_objects<'ids, I>(
     acp: Option<&Arc<dyn DocumentACP>>,
     acpstore: datastore::NamespaceView,
@@ -326,14 +328,18 @@ pub(crate) async fn release_purged_doc_objects<'ids, I>(
 where
     I: IntoIterator<Item = &'ids str>,
 {
-    if collection.policy.is_none() {
+    let Some(policy) = &collection.policy else {
         return Ok(());
-    }
+    };
+    let awaited = acp::zanzibar::store::TransactionZanzibarStore::new(acpstore.clone());
     let Some(scoped) = acp.and_then(|acp| acp.bind_transaction(acpstore)) else {
         return Ok(());
     };
     for doc_id in doc_ids {
         unregister_doc_if_needed_acp(&*scoped, collection, doc_id).await?;
+        awaited
+            .forget_awaited(&policy.id, &policy.resource_name, doc_id)
+            .await?;
     }
     Ok(())
 }

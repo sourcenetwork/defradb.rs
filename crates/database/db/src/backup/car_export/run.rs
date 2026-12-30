@@ -200,6 +200,11 @@ async fn write(
         car::check_state(state)?;
     }
     check_documents(snapshot, scope, options, chain.as_ref(), output, gate).await?;
+    // What an unfinished import created awaits its owner here: the file
+    // carries each such record, and its header names the major a reader of
+    // major 1 alone refuses, so no importer opens what the record keeps
+    // closed (`defra.backup.car.format.state`).
+    let awaits = write_awaited(snapshot, scope, None).await?;
     output.ready();
 
     let mut writer = ArchiveWriter::new(WriterOptions::default())?;
@@ -214,6 +219,10 @@ async fn write(
         database.peer_id().to_owned(),
         parents,
     );
+    let header = match awaits {
+        true => header.with_awaited(),
+        false => header,
+    };
     output.push(writer.header(&header)?).await?;
     for cid in &prepared.definitions {
         write_block(&snapshot.blocks, &mut writer, output, cid).await?;
@@ -247,6 +256,7 @@ async fn write(
     write_chunk_deletes(snapshot, scope, &mut writer, output, chain.as_ref()).await?;
     write_collections(snapshot, scope, prepared.collections, &mut writer, output).await?;
     write_relationships(snapshot, scope, &mut writer, output).await?;
+    write_awaited(snapshot, scope, Some((&mut writer, output))).await?;
     // The node identity seals the trailer (`defra.backup.car.seal`): a node
     // without one writes a file with no seal. A node whose identity is a
     // registered remote signer seals through it, so its file is sealed like
@@ -859,6 +869,147 @@ async fn write_collections(
     Ok(())
 }
 
+/// The policy and resource pairs of the covered collections with a document
+/// policy, each once, in order.
+fn covered_resources(scope: &Scope) -> Vec<(&str, &str)> {
+    let mut resources: Vec<(&str, &str)> = scope
+        .collections
+        .iter()
+        .filter_map(|collection| collection.policy.as_ref())
+        .filter(|policy| policy.id != acp::NODE_POLICY_ID)
+        .map(|policy| (policy.id.as_str(), policy.resource_name.as_str()))
+        .collect();
+    resources.sort_unstable();
+    resources.dedup();
+    resources
+}
+
+/// The records that a covered object with no owner awaits its owner, each
+/// written as an `awaited` state record naming the backup whose unfinished
+/// import holds it, with a document's genesis
+/// (`defra.backup.car.format.state`); one on an object with an owner locks
+/// nothing and is not written. With no `writer`, writes nothing and reads
+/// them all, so a record the export cannot write refuses it before its first
+/// byte: whether the file holds any, which its header's major says.
+async fn write_awaited(
+    snapshot: &Snapshot,
+    scope: &Scope,
+    mut writer: Option<(&mut ArchiveWriter, &Output)>,
+) -> Result<bool, Stop> {
+    let store =
+        acp::zanzibar::store::TransactionZanzibarStore::new_unvalidated(snapshot.acpstore.clone());
+    let mut written = 0usize;
+    for (policy, resource) in covered_resources(scope) {
+        let prefix = acp::zanzibar::store::TransactionZanzibarStore::awaited_resource_prefix(
+            policy, resource,
+        );
+        let start = prefix.len();
+        let mut pages = Pages::new(snapshot.acpstore.clone(), prefix.into_bytes()).keys_only();
+        while let Some(pair) = pages.next().await? {
+            // `<object>/<holder>`: an object ID holds no `/`.
+            let rest = &pair.key[start..];
+            let Some(end) = rest.iter().position(|byte| *byte == b'/') else {
+                continue;
+            };
+            let (object, holder) = (&rest[..end], &rest[end + 1..]);
+            if !covers(snapshot, scope, policy, resource, object).await? {
+                continue;
+            }
+            // `covers` read it as text.
+            let object = String::from_utf8_lossy(object).into_owned();
+            let owned = !zanzibar::store::ZanzibarStore::get_relation_subjects(
+                &store,
+                policy,
+                resource,
+                &object,
+                acp::OWNER_RELATION,
+            )
+            .await
+            .map_err(|error| BackupError::Corrupt(error.to_string()))?
+            .is_empty();
+            if owned {
+                continue;
+            }
+            let holder = Cid::try_from(holder).map_err(|error| {
+                BackupError::Corrupt(format!(
+                    "the awaited-owner record of {object} names a holder that is not a backup header: {error}"
+                ))
+            })?;
+            let genesis = match Cid::try_from(object.as_str()) {
+                Ok(_) => None,
+                Err(_) => match genesis_of(snapshot, &object).await? {
+                    Some(genesis) => Some(genesis),
+                    // No history left: the file holds no entry for it.
+                    None => continue,
+                },
+            };
+            written += 1;
+            if let Some((writer, output)) = writer.as_mut() {
+                let record = Record::State(StateRecord::Awaited(car::record::AwaitedState::new(
+                    policy.to_owned(),
+                    resource.to_owned(),
+                    object,
+                    genesis,
+                    holder,
+                )));
+                output.push(writer.record(&record)?).await?;
+                if written.is_multiple_of(RELATIONSHIP_SLICE) {
+                    output.gone()?;
+                }
+            }
+            if written.is_multiple_of(RELATIONSHIP_SLICE) {
+                workers::yield_now().await;
+            }
+        }
+    }
+    Ok(written > 0)
+}
+
+/// Blocks a genesis walk reads between yields.
+const GENESIS_SLICE: usize = 256;
+
+/// The genesis composite of the covered document `doc_id`, walked from its
+/// heads, or `None` when it has none left.
+async fn genesis_of(snapshot: &Snapshot, doc_id: &str) -> crate::Result<Option<Cid>> {
+    let Some(doc_ref) = crate::docid::map::peek_doc_ref(&snapshot.systemstore, doc_id).await?
+    else {
+        return Ok(None);
+    };
+    let heads = heads(&snapshot.headstore, doc_ref.doc_short_id).await?;
+    if heads.is_empty() {
+        return Ok(None);
+    }
+    // The genesis is the oldest composite: following each composite's own
+    // heads from the document's reaches it. A field's head is read once and
+    // not followed, and no encryption block is read.
+    let mut stack = heads;
+    let mut seen = RapidHashSet::default();
+    let mut genesis: Option<Cid> = None;
+    while let Some(cid) = stack.pop() {
+        if !seen.insert(cid) {
+            continue;
+        }
+        if seen.len().is_multiple_of(GENESIS_SLICE) {
+            workers::yield_now().await;
+        }
+        let Some(bytes) = snapshot.blocks.block(&cid).await? else {
+            return Err(BackupError::PrunedHistory(vec![doc_id.to_owned()]).into());
+        };
+        let block = Block::from_dag_cbor(&bytes).map_err(|error| {
+            BackupError::Corrupt(format!("block {cid} of document {doc_id}: {error}"))
+        })?;
+        if !matches!(block.delta, CrdtDelta::Composite(_)) {
+            continue;
+        }
+        let parents = block.heads.unwrap_or_default();
+        if parents.is_empty() && genesis.is_none_or(|first| cid < first) {
+            genesis = Some(cid);
+        }
+        stack.extend(parents);
+    }
+    Ok(genesis)
+}
+
 /// The relationships of every covered document whose collection has a
 /// policy, and of every covered `@branchable` collection with one (its
 /// creator's registration, whose object is the collection ID): each policy
@@ -870,17 +1021,8 @@ async fn write_relationships(
     writer: &mut ArchiveWriter,
     output: &Output,
 ) -> Result<(), Stop> {
-    let mut resources: Vec<(&str, &str)> = scope
-        .collections
-        .iter()
-        .filter_map(|collection| collection.policy.as_ref())
-        .filter(|policy| policy.id != acp::NODE_POLICY_ID)
-        .map(|policy| (policy.id.as_str(), policy.resource_name.as_str()))
-        .collect();
-    resources.sort_unstable();
-    resources.dedup();
     let mut written = 0usize;
-    for (policy, resource) in resources {
+    for (policy, resource) in covered_resources(scope) {
         let prefix = format!("/zanzibar/{policy}/rel/{resource}/");
         let start = prefix.len();
         let mut pages = Pages::new(snapshot.acpstore.clone(), prefix.into_bytes());

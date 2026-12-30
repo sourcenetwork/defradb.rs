@@ -264,7 +264,18 @@ impl Restore {
     /// stops the runs after it: a head that merged stays merged, and its
     /// failure answers (`defra.backup.car.import`, the first failure in file
     /// order; a deferred head's failure is weighed against it later).
+    ///
+    /// The documents this run creates that await their owner are recorded
+    /// so first, in a write of their own, so none of them is ever committed
+    /// public (`defra.backup.car.import.access_control`): a write that fails
+    /// merges nothing.
     async fn merge_runs(&mut self, merges: Vec<BatchMerge>) -> std::result::Result<(), Failure> {
+        if !self.awaiting.is_empty() {
+            let place = merges.first().map_or(u64::MAX, |merge_of| merge_of.place);
+            self.flush()
+                .await
+                .map_err(|error| Failure { place, error })?;
+        }
         let mut merges = merges.into_iter().peekable();
         while let Some(first) = merges.next() {
             let mut run = vec![first];
@@ -555,14 +566,21 @@ impl Restore {
                             break;
                         }
                     }
-                    // One the node held: whether it still holds it is
-                    // decided again in each merge of it, so a purge that
-                    // commits before then has the merge create it
-                    // (`defra.backup.car.import.populated`).
-                    if !self.foreign.contains(&doc_id) {
-                        self.merges.held(doc_id.clone(), *genesis).await;
-                        held_genesis = Some(*genesis);
-                    }
+                }
+                // One the node held, one another caller's run claimed, or
+                // one an earlier run or file of the chain created: whether
+                // the node still holds it is decided again in each merge of
+                // it, so a purge that commits before then has the merge
+                // create it (`defra.backup.car.import.populated`), closed
+                // until its owner lands
+                // (`defra.backup.car.import.access_control`). One this run
+                // creates awaits its owner from the write before its merge.
+                if !(span.created && span.fresh) {
+                    let awaiting = self
+                        .awaiting_owner(&doc_id, &span.collection_id, *genesis)
+                        .map_err(fail)?;
+                    self.merges.held(doc_id.clone(), *genesis, awaiting).await;
+                    held_genesis = Some(*genesis);
                 }
                 doc_id
             }
@@ -570,8 +588,11 @@ impl Restore {
         };
         // Stage the document's created mark only once a head that can
         // publish it is queued or awaited: a record with no such head creates
-        // nothing and leaves no entry behind.
-        let staging = span.created && span.genesis.is_some();
+        // nothing and leaves no entry behind. A document whose genesis the
+        // node had not merged awaits its owner however its created mark
+        // went: another caller's run that claimed it may never commit it,
+        // and this run's merge then would.
+        let staging = (span.created || span.fresh) && span.genesis.is_some();
         let mut staged = false;
         // Whether this head may share a transaction with the one before it:
         // the first head of a document does, the rest follow it, since two
@@ -591,7 +612,14 @@ impl Restore {
                     continue;
                 }
                 if staging && !staged {
-                    self.creating.insert(doc_id.clone());
+                    self.stage_created(
+                        &doc_id,
+                        &span.collection_id,
+                        span.genesis,
+                        span.created,
+                        span.fresh,
+                    )
+                    .map_err(fail)?;
                     staged = true;
                 }
                 self.awaited.insert(
@@ -610,7 +638,14 @@ impl Restore {
                 continue;
             }
             if staging && !staged {
-                self.creating.insert(doc_id.clone());
+                self.stage_created(
+                    &doc_id,
+                    &span.collection_id,
+                    span.genesis,
+                    span.created,
+                    span.fresh,
+                )
+                .map_err(fail)?;
                 staged = true;
             }
             // The byte bound is met before this head joins the batch, so no
@@ -679,6 +714,54 @@ impl Restore {
             }
         }
         Ok(())
+    }
+
+    /// Stages `doc_id`, whose first block is `genesis`, as a document this
+    /// run merges a head of: when the run `created` it, its created mark is
+    /// published once one of its heads merges; when the node had not merged
+    /// its genesis as the record arrived (`fresh`) and its collection has a
+    /// policy, it awaits its owner from before any head of it merges, unless
+    /// the write that records that reads its genesis merged by then
+    /// ([`super::super::awaited::write`]).
+    fn stage_created(
+        &mut self,
+        doc_id: &str,
+        collection_id: &str,
+        genesis: Option<Cid>,
+        created: bool,
+        fresh: bool,
+    ) -> crate::Result<()> {
+        if created {
+            self.creating.insert(doc_id.to_owned());
+        }
+        if let (true, Some(genesis)) = (fresh, genesis) {
+            let awaiting = self.awaiting_owner(doc_id, collection_id, genesis)?;
+            self.awaiting.extend(awaiting);
+        }
+        Ok(())
+    }
+
+    /// What records that the document `doc_id` awaits its owner, when local
+    /// document access control judges it: its collection has a policy.
+    pub(super) fn awaiting_owner(
+        &self,
+        doc_id: &str,
+        collection_id: &str,
+        genesis: Cid,
+    ) -> crate::Result<Option<super::super::awaited::Awaiting>> {
+        if !self.local_acp {
+            return Ok(None);
+        }
+        let policy = self
+            .database
+            .find_collection_by_id(collection_id)?
+            .and_then(|collection| collection.schema().policy.clone());
+        Ok(policy.map(|policy| super::super::awaited::Awaiting {
+            policy_id: policy.id,
+            resource: policy.resource_name,
+            object_id: doc_id.to_owned(),
+            genesis: Some(genesis),
+        }))
     }
 
     /// The ID of the document whose genesis is `genesis`. Whether this backup

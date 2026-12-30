@@ -781,6 +781,652 @@ fn an_import_restores_more_relationships_than_it_holds() {
     run(actions);
 }
 
+/// `db0`, on local document ACP, with a policy and a `Users` collection under
+/// it, `@branchable` when `branchable`: `owned` documents of identity 1,
+/// `Ada 0` to `Ada <owned - 1>`, and `Open`, added with no identity, public.
+/// Exported to the default backup, each section a frame of its own, so an
+/// import applies it a frame at a time; `users` names the collection's ID
+/// and `open` the public document's.
+fn owned_and_open_documents_on_db0(owned: usize, branchable: bool) -> Vec<Actions> {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut users = on("db0");
+    users.capture = captures([("users", "/collections/0/CollectionID")]);
+    let mut open = on("db0");
+    open.capture = captures([("open", "/docID")]);
+    let directive = match branchable {
+        true => r#"type Users @branchable @policy(id: ""#,
+        false => r#"type Users @policy(id: ""#,
+    };
+    let mut actions: Vec<Actions> = vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(directive),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        GetCollections {
+            collection_name: Some("Users".into()),
+            filtered: true,
+            common: users,
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Open" })),
+            common: open,
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for n in 0..owned {
+        actions.push(
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": format!("Ada {n}") })),
+                common: as_seed("db0", 1),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
+        export("db0", ""),
+        DamageBackup {
+            frame_each_section: true,
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    actions
+}
+
+/// The names of the `Users` documents identity `seed` reads on `node`.
+fn users_read_by(node: &str, seed: u64, names: Value) -> Request {
+    Request {
+        request: "query { Users { name } }".into(),
+        expected_data: json!({ "Users": m::unordered(names) }),
+        common: as_seed(node, seed),
+        ..Default::default()
+    }
+}
+
+/// The names of the `Users` documents an anonymous caller reads on `node`.
+fn users_read_anonymously(node: &str, names: Value) -> Request {
+    Request {
+        request: "query { Users { name } }".into(),
+        expected_data: json!({ "Users": m::unordered(names) }),
+        common: on(node),
+        ..Default::default()
+    }
+}
+
+/// Every name of [`owned_and_open_documents_on_db0`]'s documents.
+fn owned_and_open_names(owned: usize) -> Value {
+    let mut names: Vec<Value> = (0..owned)
+        .map(|n| json!({ "name": format!("Ada {n}") }))
+        .collect();
+    names.push(json!({ "name": "Open" }));
+    Value::Array(names)
+}
+
+/// What an upload stopped before the file's relationships answers.
+fn stopped() -> Value {
+    json!({ "stopped": true, "header": m::cid() })
+}
+
+/// A document an import creates under a policy is closed from its commit
+/// until its owner relationship lands, and a public one until every
+/// relationship of the file is stored: a stranger reads none of them after
+/// any frame of the upload, the frames after the first 64 relationships are
+/// stored included, and reads the public one once the import ends.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_document_an_import_creates_is_never_public_while_the_import_runs() {
+    const OWNED: usize = 65;
+    let mut actions = owned_and_open_documents_on_db0(OWNED, false);
+    actions.extend([
+        node("db1"),
+        ImportBackup {
+            between_frames: Some(Box::new(users_read_by("db1", 3, json!([])))),
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_by("db1", 3, json!([{ "name": "Open" }])).into(),
+        users_read_by("db1", 1, owned_and_open_names(OWNED)).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// An upload stopped before the file's relationships leaves the documents
+/// it committed closed, the public one included: neither a stranger, an
+/// anonymous caller nor their owner reads them. Two owned documents, so one
+/// of them is committed and closed to its owner, whose relationship has not
+/// landed. The same caller's import of the whole file then finishes it: the
+/// owner reads their documents, and everyone the public one.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_stopped_imports_documents_stay_closed_until_its_caller_finishes_it() {
+    let mut actions = owned_and_open_documents_on_db0(2, false);
+    actions.extend([
+        node("db1"),
+        ImportBackup {
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        // The stop settles the two documents whose records ended before the
+        // relationships, so an owned one is committed, closed to its owner.
+        users_read_by("db1", 3, json!([])).into(),
+        users_read_anonymously("db1", json!([])).into(),
+        users_read_by("db1", 1, json!([])).into(),
+        import("db1", ""),
+        users_read_by("db1", 3, json!([{ "name": "Open" }])).into(),
+        users_read_anonymously("db1", json!([{ "name": "Open" }])).into(),
+        users_read_by("db1", 1, owned_and_open_names(2)).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A run of the file that stalled after its documents' records, while a
+/// second run of it by the same caller merged them, released what they
+/// awaited and recorded the file, records nothing as it settles: whether a
+/// document awaits its owner is read in the write that would record it, and
+/// the second run merged them all. The stranger reads the public document,
+/// the owner every document, and an export of the node runs.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_stalled_run_records_nothing_on_what_a_finished_run_merged() {
+    let mut actions = owned_and_open_documents_on_db0(2, false);
+    actions.extend([
+        node("db1"),
+        ImportBackup {
+            before_relationships: Some(Box::new(ImportBackup {
+                expected_data: json!({}),
+                common: on("db1"),
+                ..Default::default()
+            })),
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_by("db1", 3, json!([{ "name": "Open" }])).into(),
+        users_read_by("db1", 1, owned_and_open_names(2)).into(),
+        export("db1", "again.car"),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A document whose genesis another caller's stopped run marked as its own
+/// but never committed awaits its owner when a second caller's run commits
+/// it: that run did not create it, so a relationship on it, or on any
+/// document the first run committed, refuses the second run, and the
+/// stranger reads none of the documents either run committed.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_document_another_callers_stopped_run_marked_stays_closed_after_a_refusal() {
+    let mut actions = owned_and_open_documents_on_db0(2, false);
+    actions.extend([
+        node("db1"),
+        ImportBackup {
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: as_seed("db1", 5),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            expected_error: Some(Text::from(", which this import did not create")),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_by("db1", 3, json!([])).into(),
+        users_read_anonymously("db1", json!([])).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// The commits identity `seed` reads on `node`, or an anonymous identity
+/// with none: none.
+fn no_commits_read(node: &str, seed: Option<u64>) -> Request {
+    Request {
+        request: "query { _commits { cid } }".into(),
+        expected_data: json!({ "_commits": [] }),
+        common: match seed {
+            Some(seed) => as_seed(node, seed),
+            None => on(node),
+        },
+        ..Default::default()
+    }
+}
+
+/// db0's backup of two owned documents and a public one, imported into db1
+/// by an upload stopped before its relationships, so what it created awaits
+/// its owner there; db1 exported to `carried.car`, which a fresh db2 imports
+/// whole.
+fn an_unfinished_import_exported_into_db2(branchable: bool) -> Vec<Actions> {
+    let mut actions = owned_and_open_documents_on_db0(2, branchable);
+    actions.extend([
+        node("db1"),
+        ImportBackup {
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        export("db1", "carried.car"),
+        node("db2"),
+        import("db2", "carried.car"),
+    ]);
+    actions
+}
+
+/// An export includes what an unfinished import created, with its lock: a
+/// fresh node that imports it shows none of those documents or their commits
+/// to a stranger, to the owner the unfinished file holds, or to an anonymous
+/// identity.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_export_carries_an_unfinished_imports_locks_to_a_fresh_node() {
+    let mut actions = an_unfinished_import_exported_into_db2(false);
+    actions.extend([
+        users_read_by("db2", 3, json!([])).into(),
+        users_read_by("db2", 1, json!([])).into(),
+        users_read_anonymously("db2", json!([])).into(),
+        no_commits_read("db2", Some(3)).into(),
+        no_commits_read("db2", Some(1)).into(),
+        no_commits_read("db2", None).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A carried lock opens as the unfinished import would have: the same
+/// caller's import of the unfinished file on the new node stores the owners
+/// it holds, the owner reads every document, and a stranger only the one the
+/// backup leaves public.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_carried_lock_opens_once_its_file_is_imported_on_the_new_node() {
+    let mut actions = an_unfinished_import_exported_into_db2(false);
+    actions.extend([
+        import("db2", ""),
+        users_read_by("db2", 1, owned_and_open_names(2)).into(),
+        users_read_by("db2", 3, json!([{ "name": "Open" }])).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A `@branchable` collection an unfinished import created carries its own
+/// lock the same way: on the fresh node nobody reads its documents or its
+/// own commits, the would-be owner included, until the same caller imports
+/// the unfinished file there and its owner lands.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_branchable_collections_lock_is_carried_by_an_export() {
+    let mut actions = an_unfinished_import_exported_into_db2(true);
+    actions.extend([
+        users_read_by("db2", 3, json!([])).into(),
+        users_read_by("db2", 1, json!([])).into(),
+        users_read_anonymously("db2", json!([])).into(),
+        no_collection_commits_read_by("db2", 3).into(),
+        no_collection_commits_read_by("db2", 1).into(),
+        import("db2", ""),
+        users_read_by("db2", 3, json!([])).into(),
+        users_read_by("db2", 1, owned_and_open_names(2)).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A later file of the chain does not take a carried lock away: once the
+/// unfinished import finishes on the exporting node, an incremental export
+/// from there carries no lock, and its import on the new node gives the
+/// owned documents their owner and keeps the one the backup leaves public
+/// closed, until the same caller imports the unfinished file there.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_later_file_keeps_a_carried_lock_until_its_holder_is_imported() {
+    let mut actions = an_unfinished_import_exported_into_db2(false);
+    actions.extend([
+        import("db1", ""),
+        ExportBackup {
+            file: "carried-inc.car".into(),
+            parents: vec!["carried.car".into()],
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        import("db2", "carried-inc.car"),
+        users_read_by("db2", 3, json!([])).into(),
+        users_read_anonymously("db2", json!([])).into(),
+        users_read_by("db2", 1, json!([{ "name": "Ada 0" }, { "name": "Ada 1" }])).into(),
+        import("db2", ""),
+        users_read_by("db2", 3, json!([{ "name": "Open" }])).into(),
+        users_read_by("db2", 1, owned_and_open_names(2)).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A run that stored every relationship takes away only what it gave an
+/// owner. While it has not yet taken its records away, one of its owned
+/// documents is purged and another run of the file creates it again, then
+/// stops before its relationships. The first run then ends: the stranger
+/// reads only the public document, and the file stays unrecorded, so the
+/// same caller sending it again gives the document its owner.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_finished_run_keeps_closed_what_a_purge_let_another_run_create_again() {
+    // Exactly one batch of relationships, stored before the trailer's frame.
+    const OWNED: usize = 64;
+    let mut actions = owned_and_open_documents_on_db0(OWNED, false);
+    let mut ada = as_seed("db0", 1);
+    ada.capture = captures([("ada", "/data/Users/0/_docID")]);
+    actions.extend([
+        Request {
+            request: r#"query { Users(filter: {name: {_eq: "Ada 0"}}) { _docID } }"#.into(),
+            common: ada,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        ImportBackup {
+            before_trailer: vec![
+                PurgeDocs {
+                    collection: "Users".into(),
+                    doc_ids: vec![Text::reference("ada")],
+                    expected_count: Some(1),
+                    common: on("db1"),
+                    ..Default::default()
+                }
+                .into(),
+                ImportBackup {
+                    stop_before_relationships: true,
+                    expected_data: stopped(),
+                    common: on("db1"),
+                    ..Default::default()
+                }
+                .into(),
+            ],
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_by("db1", 3, json!([{ "name": "Open" }])).into(),
+        users_read_anonymously("db1", json!([{ "name": "Open" }])).into(),
+        import("db1", ""),
+        users_read_by("db1", 3, json!([{ "name": "Open" }])).into(),
+        users_read_by("db1", 1, owned_and_open_names(OWNED)).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A purge ends what a document awaits: after an upload stopped before the
+/// relationships, the public document it created is purged and added again
+/// under the same DocID with no identity, and everyone reads it, as any
+/// document added with no identity.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_purged_document_a_stopped_import_created_awaits_nothing_once_added_again() {
+    let mut actions = owned_and_open_documents_on_db0(1, false);
+    actions.extend([
+        node("db1"),
+        ImportBackup {
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_anonymously("db1", json!([])).into(),
+        PurgeDocs {
+            collection: "Users".into(),
+            doc_ids: vec![Text::reference("open")],
+            expected_count: Some(1),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Open" })),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_anonymously("db1", json!([{ "name": "Open" }])).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// The collection's own commits on `node` that identity `seed` reads: none.
+fn no_collection_commits_read_by(node: &str, seed: u64) -> Request {
+    Request {
+        request: "query { _commits(filter: {fieldName: {_eq: null}}) { cid } }".into(),
+        expected_data: json!({ "_commits": [] }),
+        common: as_seed(node, seed),
+        ..Default::default()
+    }
+}
+
+/// The documents an import creates in a `@branchable` collection with a
+/// policy stay closed after an upload stopped before the relationships. On
+/// the exporting node a stranger reads none of them, the collection's owner
+/// holding it; on the importing node nobody owns the collection yet, and a
+/// stranger still reads none. The same caller's import of the whole file
+/// then gives the owner every document back, and the stranger still nothing.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_stopped_imports_branchable_documents_stay_closed_until_its_caller_finishes_it() {
+    let mut actions = owned_and_open_documents_on_db0(1, true);
+    actions.extend([
+        users_read_by("db0", 3, json!([])).into(),
+        node("db1"),
+        ImportBackup {
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_by("db1", 3, json!([])).into(),
+        import("db1", ""),
+        users_read_by("db1", 3, json!([])).into(),
+        users_read_by("db1", 1, owned_and_open_names(1)).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A `@branchable` collection with a policy that an import creates shows a
+/// stranger none of its own commits at any point of the import: they merge
+/// with the first 64 relationships, before the collection's owner, which
+/// the file holds after its documents' owners, lands.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_branchable_collection_an_import_creates_shows_no_commit_before_its_owner_lands() {
+    const OWNED: usize = 65;
+    let mut actions = owned_and_open_documents_on_db0(OWNED, true);
+    actions.extend([
+        no_collection_commits_read_by("db0", 3).into(),
+        node("db1"),
+        ImportBackup {
+            between_frames: Some(Box::new(no_collection_commits_read_by("db1", 3))),
+            expected_data: json!({}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        no_collection_commits_read_by("db1", 3).into(),
+        users_read_by("db1", 1, owned_and_open_names(OWNED)).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// An incremental never closes a document an earlier file of its chain
+/// created: a public document of the full backup, updated since, stays
+/// public while an incremental that holds its update runs, after that
+/// incremental's upload stopped before its relationships, and after it
+/// finishes.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn an_incremental_never_closes_a_document_an_earlier_file_created() {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut open = on("db0");
+    open.capture = captures([("open", "/docID")]);
+    let mut actions: Vec<Actions> = vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Open" })),
+            common: open,
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Ada" })),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+        export("db0", "full.car"),
+        UpdateDoc {
+            collection: "Users".into(),
+            doc_id: Text::reference("open"),
+            doc_map: json!({ "name": "Open again" }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    // Documents the incremental creates, so the public one's record is not
+    // its last and its span ends before the relationships.
+    for n in 0..3 {
+        actions.push(
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": format!("Grace {n}") })),
+                common: as_seed("db0", 1),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    let open_read = |node: &str| -> Actions {
+        Request {
+            request: "query { Users { _docID } }".into(),
+            expected_data: json!({ "Users": [{ "_docID": m::r("open") }] }),
+            common: on(node),
+            ..Default::default()
+        }
+        .into()
+    };
+    actions.extend([
+        ExportBackup {
+            file: "inc.car".into(),
+            parents: vec!["full.car".into()],
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        DamageBackup {
+            file: "inc.car".into(),
+            frame_each_section: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        import("db1", "full.car"),
+        open_read("db1"),
+        ImportBackup {
+            file: "inc.car".into(),
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        open_read("db1"),
+        import("db1", "inc.car"),
+        open_read("db1"),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// A forged relationship past the file's first 64 refuses the import in a
+/// later relationship transaction, after the first 64 relationships are
+/// stored: no document the import created is public then, neither the one
+/// whose owner relationship the refused transaction held nor the one the
+/// backup gives no relationship. The whole file, unforged, then finishes
+/// the import and opens the public document.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_relationship_refused_past_the_first_64_leaves_no_created_document_public() {
+    const OWNED: usize = 65;
+    let mut actions = owned_and_open_documents_on_db0(OWNED, false);
+    actions.extend([
+        DamageBackup {
+            into: "forged.car".into(),
+            forge_relationship_last: Some("users".into()),
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        ImportBackup {
+            file: "forged.car".into(),
+            expected_error: Some(Text::concat([
+                Text::from("backup relationship names collection "),
+                Text::reference("users"),
+                Text::from(", which this import did not create"),
+            ])),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_by("db1", 3, json!([])).into(),
+        import("db1", ""),
+        users_read_by("db1", 3, json!([{ "name": "Open" }])).into(),
+        users_read_by("db1", 1, owned_and_open_names(OWNED)).into(),
+    ]);
+    run(actions);
+}
+
 /// A node on remote document ACP (a shared Vera node) cannot hold the
 /// backup's policy and relationship, so it refuses the backup before it
 /// writes anything, rather than restore the document without them.
@@ -2626,6 +3272,83 @@ fn an_import_restores_the_owner_of_a_document_purged_from_a_branchable_collectio
         }
         .into(),
     ]);
+}
+
+/// A document purged from a `@branchable` collection keeps its blocks merged
+/// with no owner, so the import that creates it again records that it
+/// awaits its owner: the write that records it reads it as not held, since
+/// no document of the node owns its genesis. The collection's owner, who
+/// reads none of the documents another identity owns, reads none of them
+/// after an upload stopped before the relationships either: with no record
+/// the collection's policy would judge them, unregistered, and let it read
+/// them. The whole file then gives their owner them back.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_stopped_import_keeps_closed_what_a_branchable_purge_removed() {
+    let mut policy = as_seed("db0", 1);
+    policy.capture = captures([("policy", "/policyID")]);
+    let mut actions: Vec<Actions> = vec![
+        node("db0"),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @branchable @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed("db0", 1),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for name in ["Ada", "Grace"] {
+        let mut added = as_seed("db0", 3);
+        added.capture = captures([(name, "/docID")]);
+        actions.push(
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": name })),
+                common: added,
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
+        users_read_by("db0", 1, json!([])).into(),
+        export("db0", ""),
+        DamageBackup {
+            frame_each_section: true,
+            ..Default::default()
+        }
+        .into(),
+        PurgeDocs {
+            collection: "Users".into(),
+            doc_ids: vec![Text::reference("Ada"), Text::reference("Grace")],
+            expected_count: Some(2),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            stop_before_relationships: true,
+            expected_data: stopped(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        users_read_by("db0", 1, json!([])).into(),
+        users_read_by("db0", 2, json!([])).into(),
+        import("db0", ""),
+        users_read_by("db0", 1, json!([])).into(),
+        users_read_by("db0", 3, json!([{ "name": "Ada" }, { "name": "Grace" }])).into(),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
 }
 
 /// A second backup that names another owner for a document the node holds,

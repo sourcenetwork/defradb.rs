@@ -246,7 +246,11 @@ struct CompactColl {
 /// What the chain holds, its blocks spooled.
 struct Gathered {
     prelude: Vec<Item>,
+    /// The newest file's relationship and `awaited` records, in its order.
     relationships: Vec<(u64, u64)>,
+    /// Whether the newest file holds an `awaited` record, so the compacted
+    /// file is written at the major that carries one.
+    awaited: bool,
     documents: Vec<CompactDoc>,
     collections: Vec<CompactColl>,
     /// The composites that delete a chunk document, each once and in the order
@@ -285,6 +289,7 @@ async fn gather(
     let mut gathered = Gathered {
         prelude: Vec::new(),
         relationships: Vec::new(),
+        awaited: false,
         documents: Vec::new(),
         collections: Vec::new(),
         deletes: Vec::new(),
@@ -363,10 +368,14 @@ async fn gather(
             };
             match record {
                 Record::Header(_) | Record::Trailer(_) => {}
-                // A relationship record closes a file and is judged by its
-                // kind, not its place (`defra.backup.car.format.order`).
-                Record::State(state @ car::StateRecord::Relationship(_)) => {
+                // A relationship or awaited record closes a file and is judged
+                // by its kind, not its place (`defra.backup.car.format.order`);
+                // the newest file holds the complete set of both.
+                Record::State(
+                    state @ (car::StateRecord::Relationship(_) | car::StateRecord::Awaited(_)),
+                ) => {
                     if newest {
+                        gathered.awaited |= matches!(state, car::StateRecord::Awaited(_));
                         let bytes = Record::State(state).encode().map_err(BackupError::from)?;
                         gathered
                             .relationships
@@ -505,6 +514,10 @@ async fn write(
         base.map(|base| base.node.clone()).unwrap_or_default(),
         Vec::new(),
     );
+    let header = match gathered.awaited {
+        true => header.with_awaited(),
+        false => header,
+    };
     emit(out, writer.header(&header).map_err(BackupError::from)?).await?;
     for item in &gathered.prelude {
         write_item(spool, item, &mut writer, out).await?;

@@ -101,6 +101,23 @@ pub enum BackupError {
     /// chain, not the node, holds those, so the import cannot restore them.
     #[error("backup holds document access control policies and relationships, which a node on remote document ACP cannot restore: import it into a node with local document ACP, or export it again without the collections that have a policy")]
     RemoteAcp,
+    /// A backup's `awaited` record on a document this import created names
+    /// another genesis than the one it created the document from: the record
+    /// would mark another history created by the file it names
+    /// (`defra.backup.car.import.access_control`).
+    #[error("backup awaited record names document {} with genesis {}, which is not the genesis this import created it from", .0.0, .0.1)]
+    AwaitedGenesis(Box<(String, Cid)>),
+    /// A backup's `awaited` record on a document or collection an import of
+    /// the file or its chain created for another caller: this import's
+    /// release would open it, so the import is refused, as a relationship on
+    /// it is (`defra.backup.car.import.access_control`).
+    #[error("backup awaited record names {0}, which this import did not create")]
+    ForeignAwaited(String),
+    /// A backup's `awaited` record under a policy and resource no collection
+    /// version of the file has: object, policy, resource
+    /// (`defra.backup.car.format.state`).
+    #[error("backup awaited record names {} under policy {} and resource {}, which no collection of the file has", .0.0, .0.1, .0.2)]
+    AwaitedPolicy(Box<(String, String, String)>),
     /// A full backup naming the files of a chain: an import reads one file,
     /// and a full backup is the first of a chain, naming none
     /// (`defra.backup.car.verify.chain`).

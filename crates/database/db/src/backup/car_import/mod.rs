@@ -10,6 +10,7 @@
 //! or the peer-to-peer coordinator's. Run again, it skips what is merged
 //! (`proofs/tla/BackupRestoreResume.tla`).
 
+mod awaited;
 mod held;
 mod record;
 mod report;

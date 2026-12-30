@@ -245,4 +245,61 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/backup/car_import.rs an_import_merges_an_update_to_a_held_document_its_signer_may_not_make, an_import_merges_an_update_to_a_held_document_with_no_registration, an_import_skips_a_collection_relationship_on_a_collection_the_node_held, an_import_skips_a_relationship_on_a_document_it_did_not_create, an_import_refuses_relationships_another_caller_created_on_a_cut_off_run, a_cut_off_imports_mark_stays_with_its_caller, an_import_restores_the_owner_of_a_document_purged_from_a_branchable_collection, a_second_backup_naming_another_owner_for_a_held_document_grants_nothing; tools/integration-test/tests/testo/backup/car_incremental.rs an_unchanged_incremental_does_not_restore_a_grant_on_a_recreated_document, an_incremental_leaves_a_grant_the_node_made_on_a_recreated_document; tools/integration-test/tests/testo/backup/node_access.rs an_import_whose_permission_is_revoked_while_it_runs_stops; tools/integration-test/tests/testo/backup/local_import.rs a_local_import_prints_the_relationships_it_skipped; crates/database/db/src/backup/car_import/state.rs a_relationship_revoked_before_its_accepting_write_commits_is_skipped; crates/database/db/src/backup/car_import/restore.rs a_relationship_the_file_holds_is_never_revoked, a_document_purged_before_its_merge_comes_back_with_its_owner, a_document_purged_before_its_late_heads_merge_comes_back_with_its_owner; crates/engine/storage/src/backends/regolith/retry.rs a_write_free_attempts_read_for_update_conflicts_with_an_update_of_it; crates/entry-points/ffi/src/backup/tests.rs an_import_reports_a_relationship_it_skips",
     },
+    Property {
+        // #4816: a backup holds its relationships after every document, so
+        // an import commits a document it creates before its owner lands,
+        // and local document access control holds a document with no owner
+        // public. Each document, and each `@branchable` collection, the import
+        // creates under a policy carries an awaited-owner mark, written before
+        // its merge commits, that local document access control honours; a run
+        // of the file takes the marks away only once every relationship of it
+        // is stored, and a stopped or refused run never does; a purge does.
+        family: "CAR block backup",
+        name: "INV_NeverWider / INV_OpenOnFinish / INV_ChainedStaysOpen / INV_OwnersLand / INV_RefusedStaysClosed / PROP_Ends / PROP_Finishes: no document an import creates is ever readable by a stranger the backup does not let read it, during the upload, after a stopped upload, or after a relationship transaction past the first is refused; a document the backup leaves public is public once the import is recorded; a document an earlier file of the chain created keeps its access during an incremental; every owner lands before the import is recorded; the import ends, and a later run of the unforged file ends recorded",
+        axis: Tla,
+        anchor: "crates/database/db/src/backup/car_import/restore/batch.rs Restore::heads, Restore::stage_created, Restore::merge_runs; crates/database/db/src/backup/car_import/restore.rs Restore::created, Restore::flush, Restore::end, Restore::stopped, Restore::abort; crates/database/db/src/backup/car_import/held.rs ImportMerges::begin, ImportMerges::created_since; crates/database/db/src/backup/car_import/awaited.rs write, release; crates/database/db/src/backup/car_import/state.rs store_relationships, activate_unserved; crates/database/db/src/collection/acp.rs release_purged_doc_objects; crates/engine/acp/src/zanzibar/acp/document_acp.rs ZanzibarDocumentACP::check_doc_access, ZanzibarDocumentACP::document_registration, ZanzibarDocumentACP::is_doc_unregistered; crates/engine/acp/src/zanzibar/store/transaction.rs TransactionZanzibarStore::awaits_owner, TransactionZanzibarStore::await_owner, TransactionZanzibarStore::release_owner, TransactionZanzibarStore::forget_awaited, TransactionZanzibarStore::delete_policy, TransactionZanzibarStore::policy_key_prefixes; crates/engine/acp/src/zanzibar/store/persistent.rs PersistentZanzibarStore::delete_policy",
+        model_ref: "MC_BackupRestorePrivate_{Green,Green_Forged,Red_NoMark,Red_MarkAfter,Red_Unhonoured,Red_EarlyRelease,Red_ReleaseOnStop,Red_ReleaseOnRefusal,Red_NoRelease,Red_MarkChained,Red_PurgeUnclosed}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs a_document_an_import_creates_is_never_public_while_the_import_runs, a_stopped_imports_documents_stay_closed_until_its_caller_finishes_it, a_purged_document_a_stopped_import_created_awaits_nothing_once_added_again, a_stopped_imports_branchable_documents_stay_closed_until_its_caller_finishes_it, a_branchable_collection_an_import_creates_shows_no_commit_before_its_owner_lands, an_incremental_never_closes_a_document_an_earlier_file_created, a_relationship_refused_past_the_first_64_leaves_no_created_document_public, a_document_another_callers_stopped_run_marked_stays_closed_after_a_refusal, a_finished_run_keeps_closed_what_a_purge_let_another_run_create_again; crates/database/db/src/backup/car_import/restore.rs a_document_purged_before_its_merge_comes_back_with_its_owner, a_document_purged_before_its_late_heads_merge_comes_back_with_its_owner",
+    },
+    Property {
+        // #4816: an export of a node where an import is unfinished. The
+        // export writes each lock left as an `awaited` record naming the
+        // unfinished file, and the import of that export writes it again
+        // under that file, with its created marks, before it releases its
+        // own: what the unfinished import created stays closed on the new
+        // node until the same caller imports the unfinished file there.
+        family: "CAR block backup",
+        name: "INV_NeverWider / INV_HeldKeepsAccess / INV_OwnerOnFinish / PROP_Ends: a document an unfinished import created is readable by nobody on a node that imports an export of it until its owner lands there; a document that node held keeps its access; the same caller's import of the unfinished file there lands the owner and takes the lock away",
+        axis: Tla,
+        anchor: "crates/database/db/src/backup/car_export/run.rs write, write_awaited, genesis_of; crates/database/db/src/backup/car_export/compact.rs gather, write; crates/database/db/src/backup/car_import/restore.rs Restore::record, Restore::flush_carried, Restore::end; crates/database/db/src/backup/car_import/awaited.rs carry, release; crates/engine/acp/src/zanzibar/store/transaction.rs TransactionZanzibarStore::awaits_owner_for; crates/database/db/src/backup/car_import/state.rs mark, store_relationships",
+        model_ref: "MC_BackupRestoreCarriedLock_{Green,Green_OtherCaller,Green_Held,Red_DropLock,Red_LateCarry,Red_CarryHeld,Red_NoMarks}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs an_export_carries_an_unfinished_imports_locks_to_a_fresh_node, a_carried_lock_opens_once_its_file_is_imported_on_the_new_node, a_branchable_collections_lock_is_carried_by_an_export, a_later_file_keeps_a_carried_lock_until_its_holder_is_imported",
+    },
+    Property {
+        family: "CAR block backup",
+        name: "decode_encode / encode_no_genesis_key / encode_genesis_key / decode_absent_genesis_is_a_collection / decode_refuses_a_null_genesis / decode_refuses_a_text_holder / admitted_awaited_only_in_major_two / admitted_other_kinds: an awaited record reads back as written, a collection's with no genesis key, a null genesis and a holder that is not a CID refused, and the record read only in a major 2 file",
+        axis: Lean,
+        anchor: "crates/building-blocks/car/src/record/state.rs AwaitedState; crates/building-blocks/car/src/record/cid_bytes.rs optional; crates/building-blocks/car/src/record/header.rs FORMAT_MAJOR_AWAITED, known_major, HeaderRecord::with_awaited; crates/building-blocks/car/src/reader.rs push_state; crates/building-blocks/car/src/writer.rs ArchiveWriter::record",
+        model_ref: "BackupAwaitedState (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/building-blocks/car/tests/awaited.rs an_awaited_record_reads_back_as_written_in_a_major_two_file, a_collections_awaited_record_writes_no_genesis_key, a_null_genesis_is_refused_rather_than_read_as_a_collection, a_major_one_writer_refuses_an_awaited_record, a_reader_refuses_an_awaited_record_in_a_major_one_file",
+    },
+    Property {
+        // #4816: two runs of one file at once. A run notes whether a
+        // document is fresh as its record arrives, but the write that
+        // records what the document awaits re-reads, in its own
+        // transaction, whether the document is merged, so a run that
+        // stalled while the other merged, released and recorded leaves no
+        // record behind (AGENTS.md section 8: no decision on a read outside
+        // the write it decides).
+        family: "CAR block backup",
+        name: "INV_NeverWider / INV_OpenOnFinish: with two runs of one backup file at once, the document the backup gives an owner is never readable by a stranger, and once the file is recorded and both runs are over the document the backup leaves public is public",
+        axis: Tla,
+        anchor: "crates/database/db/src/backup/car_import/awaited.rs write; crates/database/db/src/backup/car_import/restore.rs Restore::created, Restore::flush, Restore::end, Restore::stopped; crates/database/db/src/backup/car_import/restore/batch.rs Restore::stage_created",
+        model_ref: "MC_BackupRestorePrivateRuns_{Green,Red_DecideOutside}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs a_stalled_run_records_nothing_on_what_a_finished_run_merged, a_stopped_import_keeps_closed_what_a_branchable_purge_removed",
+    },
 ];

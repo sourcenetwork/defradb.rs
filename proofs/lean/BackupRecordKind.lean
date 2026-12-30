@@ -108,7 +108,7 @@ inductive Kind where
   | doc
   -- A `@branchable` collection's heads.
   | coll
-  -- A collection version, policy, relationship or lens configuration.
+  -- A collection version, policy, relationship, lens configuration or carried lock.
   | state
   -- The file's last record: its counts and digest.
   | trailer
@@ -184,9 +184,11 @@ inductive Verdict where
   | notABackup
   deriving DecidableEq, Repr
 
-/-- The state sub-kinds this version writes, as `record/tag.rs` names them. -/
+/-- The state sub-kinds this version writes, as `record/tag.rs` names them;
+`awaited` only in a major 2 file, which `BackupAwaitedState.admitted` proves. -/
 def subkindKnown (name : String) : Bool :=
   name = "version" || name = "policy" || name = "relationship" || name = "lens"
+    || name = "awaited"
 
 /-- The classification of one block after the file's first section: its kind by
 its `$dbk`, then the version's decision on an unknown one, then the state

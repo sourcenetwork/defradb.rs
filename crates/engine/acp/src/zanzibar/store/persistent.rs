@@ -343,14 +343,16 @@ impl ZanzibarStore for PersistentZanzibarStore {
                 .await
                 .map_err(|e| Error::Serialization(e.to_string()))?;
 
-            // The policy's relationship tuples (`/rel/`) and their
-            // subject-first index entries (`/subject-index/`) live under two
-            // prefixes. Deleting one family alone leaves the other orphaned,
-            // and a later `remove_admin` would read a stale entry.
+            // The policy's relationship tuples (`/rel/`), their subject-first
+            // index entries (`/subject-index/`) and the records of objects
+            // awaiting their owner (`/awaited/`) live under three prefixes.
+            // Deleting one family alone leaves the others orphaned, and a
+            // later `remove_admin` would read a stale entry.
             let mut keys_to_delete = Vec::new();
             for prefix in [
                 format!("/zanzibar/{}/rel/", policy_id),
                 format!("/zanzibar/{}/subject-index/", policy_id),
+                format!("/zanzibar/{}/awaited/", policy_id),
             ] {
                 let iter_opts = IterOptions::new().with_prefix(prefix.into_bytes());
                 let mut iter = txn
@@ -699,5 +701,28 @@ impl ZanzibarStore for PersistentZanzibarStore {
         // A standalone store has no caller transaction to validate the scan
         // in, so it cannot decide this set; the transaction-bound store does.
         Err(Error::DecidingScanOutsideTransaction)
+    }
+
+    async fn awaits_owner(&self, policy_id: &str, resource: &str, object_id: &str) -> Result<bool> {
+        let txn = self
+            .store
+            .new_txn(true)
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        let prefix = super::transaction::TransactionZanzibarStore::awaited_prefix(
+            policy_id, resource, object_id,
+        );
+        let opts = IterOptions::new()
+            .with_keys_only(true)
+            .with_prefix(prefix.into_bytes());
+        let mut iter = txn
+            .iterator(opts)
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        Ok(iter
+            .next()
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?
+            .is_some())
     }
 }

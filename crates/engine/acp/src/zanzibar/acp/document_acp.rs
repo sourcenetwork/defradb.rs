@@ -162,6 +162,55 @@ impl DocumentACP for ZanzibarDocumentACP {
         Ok(!subjects.is_empty())
     }
 
+    /// A document awaiting its owner (`ZanzibarStore::awaits_owner`) is not
+    /// unregistered: its missing owner opens nothing
+    /// (`defra.backup.car.import.access_control`).
+    async fn is_doc_unregistered(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .document_registration(policy_id, resource_name, doc_id)
+            .await?
+            == crate::DocumentRegistration::Public)
+    }
+
+    /// Live with an owner; awaited with none while a backup import's owner
+    /// for it is on its way, so nobody reads it and no collection policy
+    /// opens it; public otherwise. Both reads come from one snapshot.
+    async fn document_registration(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<crate::DocumentRegistration> {
+        if let Some(scope) = self.store.begin_scope(true).await? {
+            let scoped = self.scoped(scope.store());
+            let result = scoped
+                .document_registration(policy_id, resource_name, doc_id)
+                .await?;
+            drop(scoped);
+            scope.commit().await?;
+            return Ok(result);
+        }
+        if self
+            .is_doc_registered(policy_id, resource_name, doc_id)
+            .await?
+        {
+            return Ok(crate::DocumentRegistration::Live);
+        }
+        if self
+            .store
+            .awaits_owner(policy_id, resource_name, doc_id)
+            .await?
+        {
+            return Ok(crate::DocumentRegistration::Awaited);
+        }
+        Ok(crate::DocumentRegistration::Public)
+    }
+
     async fn get_doc_owner(
         &self,
         policy_id: &str,
@@ -210,7 +259,11 @@ impl DocumentACP for ZanzibarDocumentACP {
             .is_doc_registered(policy_id, resource_name, doc_id)
             .await?
         {
-            return Ok(true);
+            // Public, unless it awaits the owner a backup import restores.
+            return Ok(!self
+                .store
+                .awaits_owner(policy_id, resource_name, doc_id)
+                .await?);
         }
 
         let subject = match identity {
