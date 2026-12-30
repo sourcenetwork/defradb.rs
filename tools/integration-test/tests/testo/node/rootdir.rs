@@ -46,6 +46,8 @@ fn relative_and_absolute_roots_share_paths() {
 
     fs::create_dir(&absolute).unwrap();
     let file = absolute.join("config.yaml");
+    assert_eq!(load(&absolute).data_path(), absolute.join("data"));
+    assert!(!file.exists());
     for (setting, expected) in [
         (Path::new("custom"), absolute.join("custom")),
         (dir.path(), dir.path().to_owned()),
@@ -60,6 +62,8 @@ fn relative_and_absolute_roots_share_paths() {
             let config = load(root);
             assert_eq!(config.data_path(), expected.join("data"));
             assert_eq!(config.keyring_path(), expected.join("keys"));
+            config.create_if_missing().unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), yaml);
         }
         assert_eq!(fs::read_to_string(&file).unwrap(), yaml);
         assert!(!expected.join("data").exists());
@@ -82,6 +86,60 @@ fn commands(cwd: &Path) -> [Command; 3] {
     let mut absolute = command(cwd, "other");
     absolute.arg("--rootdir").arg(cwd.join("workspace"));
     [command(cwd, "workspace"), relative, absolute]
+}
+
+#[cfg(unix)]
+fn assert_config_read_failure(mut command: Command, root: &Path) {
+    let config = root.join("config.yaml");
+    let cause = fs::read_to_string(&config).unwrap_err();
+    assert_ne!(cause.kind(), std::io::ErrorKind::NotFound);
+    let expected = format!("failed to read config file {}: {cause}", config.display());
+    let result = command
+        .args(["--secret-file", "absent.env", "version"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap(),
+        format!("Error: {expected}\n")
+    );
+
+    // Creation also checks the path directly if it changes after a successful load.
+    let defaults = Config {
+        rootdir: root.to_owned(),
+        ..Config::default()
+    };
+    assert_eq!(
+        defaults.create_if_missing().unwrap_err().to_string(),
+        expected
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[mantra_macros::req_test("defra.cli.config.lookup")]
+fn version_reports_config_read_error_when_root_is_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    let contents = integration_test::scenario_id!();
+    fs::write(&root, contents).unwrap();
+    let mut version = command(dir.path(), "other");
+    version.arg("--rootdir").arg(&root);
+    assert_config_read_failure(version, &root);
+    assert_eq!(fs::read_to_string(root).unwrap(), contents);
+}
+
+#[cfg(unix)]
+#[test]
+#[mantra_macros::req_test("defra.cli.config.lookup")]
+fn a_config_link_loop_is_not_a_missing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join(integration_test::scenario_id!());
+    fs::create_dir(&root).unwrap();
+    let config = root.join("config.yaml");
+    std::os::unix::fs::symlink("config.yaml", &config).unwrap();
+    assert_config_read_failure(command(dir.path(), root.to_str().unwrap()), &root);
+    assert_eq!(fs::read_link(config).unwrap(), Path::new("config.yaml"));
 }
 
 #[test]

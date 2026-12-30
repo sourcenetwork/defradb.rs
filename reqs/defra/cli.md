@@ -1,3 +1,10 @@
+# `defra.cli.config.lookup`: Only a missing configuration file selects defaults
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::rootdir::version_reports_config_read_error_when_root_is_a_file", "node::rootdir::a_config_link_loop_is_not_a_missing_file"]
+
+When the selected root or its `config.yaml` is absent, a read uses defaults without creating either. An existing file is read. If the system cannot look up or read the selected file, even `version` exits 1 with `Error: failed to read config file <absolute root>/config.yaml: <system error>`. It does not replace a regular file used as the root or overwrite a link that loops back on itself.
+
 # `defra.cli.config.rootdir`: A relative root selects the same files as its absolute path
 
 - **Parents:** ["go.node"]

@@ -118,12 +118,15 @@ impl Config {
         // Determine rootdir
         let rootdir = Self::resolve_rootdir(cli.rootdir.as_deref())?;
 
-        // Load from config file if it exists, otherwise use defaults
         let config_path = rootdir.join("config.yaml");
-        let mut config = if config_path.exists() {
-            Self::load_from_file(&config_path)?
-        } else {
-            Self::default()
+        let mut config = match Self::load_from_file(&config_path) {
+            Ok(config) => config,
+            Err(Error::ReadConfig { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Self::default()
+            }
+            Err(error) => return Err(error),
         };
         config.rootdir = rootdir;
 
@@ -401,16 +404,18 @@ impl Config {
 
     /// Create the config file with defaults if it doesn't exist
     pub fn create_if_missing(&self) -> Result<()> {
-        // Create rootdir if it doesn't exist
-        if !self.rootdir.exists() {
-            fs::create_dir_all(&self.rootdir).map_err(|e| Error::CreateDirectory {
-                path: self.rootdir.clone(),
-                source: e,
-            })?;
-        }
-
         let config_path = self.rootdir.join("config.yaml");
-        if !config_path.exists() {
+        if !config_path
+            .try_exists()
+            .map_err(|source| Error::ReadConfig {
+                path: config_path.clone(),
+                source,
+            })?
+        {
+            fs::create_dir_all(&self.rootdir).map_err(|source| Error::CreateDirectory {
+                path: self.rootdir.clone(),
+                source,
+            })?;
             let yaml = yaml_value::serialize_yaml(&Self::default())?;
             fs::write(&config_path, yaml).map_err(|e| Error::WriteConfig {
                 path: config_path,
