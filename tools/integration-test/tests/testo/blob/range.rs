@@ -1,6 +1,6 @@
 //! A `Blob` value read whole and by range over HTTP (`defra.blob.range`,
 //! `defra.blob.partial.read`, `defra.blob.partial.offline`,
-//! `defra.piece.fetch.resume`).
+//! `defra.piece.fetch.resume`, `defra.piece.fetch.partial`).
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use integration_test::actions::{
@@ -375,6 +375,15 @@ fn a_range_nobody_reachable_holds_answers_503() {
     over_http(actions);
 }
 
+fn restart(node: &str, stop: bool) -> Actions {
+    Restart {
+        stop,
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
 #[test]
 #[mantra_macros::req_test("defra.piece.fetch.resume")]
 fn a_restarted_node_keeps_what_it_fetched_and_brings_the_rest() {
@@ -386,14 +395,6 @@ fn a_restarted_node_keeps_what_it_fetched_and_brings_the_rest() {
             node.database_dir = Some(String::new());
         }
     }
-    let restart = |node: &str, stop: bool| -> Actions {
-        Restart {
-            stop,
-            common: on(node),
-            ..Default::default()
-        }
-        .into()
-    };
     actions.extend([
         added_by_writer(&value),
         reader_sees_hash(&value),
@@ -428,6 +429,99 @@ fn a_restarted_node_keeps_what_it_fetched_and_brings_the_rest() {
             ..get(None, whole(&value))
         }
         .into(),
+    ]);
+    over_http(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.fetch.partial")]
+fn a_value_held_for_another_document_is_still_fetched_for_this_one() {
+    let value = bytes_of(LARGE);
+    let encoded = STANDARD.encode(&value);
+    let mut actions = subscribed_peers(None, false);
+    // A node with no directory keeps nothing across a restart.
+    for action in &mut actions {
+        if let Actions::NewNode(node) = action {
+            node.database_dir = Some(String::new());
+        }
+    }
+    let reads_copy = |common: Common, expected: Value| -> Actions {
+        BlobGet {
+            doc_id: Text::reference("copy"),
+            common,
+            ..get(Some("bytes=0-1023"), expected)
+        }
+        .into()
+    };
+    let sees_local = |talk: bool, copy: bool| -> Actions {
+        Request {
+            request: "query { Recording(order: {title: ASC}) { title audio { local } } }".into(),
+            expected_data: json!({
+                "Recording": [
+                    { "title": "copy", "audio": { "local": copy } },
+                    { "title": "talk", "audio": { "local": talk } },
+                ]
+            }),
+            common: Common {
+                eventually: Some(Eventually {
+                    timeout_millis: Some(30_000),
+                    ..Default::default()
+                }),
+                ..on(READER)
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    actions.extend([
+        added_by_writer(&value),
+        // The same bytes in a second document.
+        AddDoc {
+            collection: "Recording".into(),
+            doc_map: Some(json!({
+                "title": "copy",
+                "audio": encoded,
+            })),
+            common: Common {
+                capture: captures([("copy", "/docID")]),
+                ..on(WRITER)
+            },
+            ..Default::default()
+        }
+        .into(),
+        sees_local(false, false),
+        BlobGet {
+            doc_id: Text::reference("doc0_0"),
+            common: on(READER),
+            ..get(None, whole(&value))
+        }
+        .into(),
+        sees_local(true, false),
+        restart(WRITER, true),
+        reads_copy(
+            on(READER),
+            refused(
+                503,
+                m::substring("not available offline. Field: Recording.audio, Version: "),
+            ),
+        ),
+        restart(WRITER, false),
+        ConnectPeers {
+            target: WRITER.into(),
+            common: on(READER),
+            ..Default::default()
+        }
+        .into(),
+        reads_copy(
+            Common {
+                eventually: Some(Eventually {
+                    timeout_millis: Some(30_000),
+                    ..Default::default()
+                }),
+                ..on(READER)
+            },
+            partial(&value, 0, 1023),
+        ),
     ]);
     over_http(actions);
 }

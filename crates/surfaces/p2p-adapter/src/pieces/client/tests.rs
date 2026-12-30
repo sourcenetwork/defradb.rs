@@ -38,6 +38,8 @@ struct FakeLink {
 
 enum Behaviour {
     Serves(Arc<Harness>),
+    /// Holds only the stored bytes before this offset.
+    HoldsUpTo(Arc<Harness>, u64),
     /// Its link ends at the first request; it answers from then on.
     Restarts(Arc<Harness>, AtomicBool),
     Refuses,
@@ -83,6 +85,10 @@ impl PeerLink for FakeLink {
             Some(Behaviour::Serves(harness)) => {
                 Ok(harness.server.answer(peer, request.clone()).await)
             }
+            Some(Behaviour::HoldsUpTo(harness, held)) => match request.want {
+                Want::Stored { end, .. } if end > *held => Ok(PieceReply::Missing),
+                _ => Ok(harness.server.answer(peer, request.clone()).await),
+            },
             Some(Behaviour::Restarts(harness, is_back)) => {
                 if !is_back.swap(true, Ordering::Relaxed) {
                     let lost = p2p::Error::Transport("the peer stopped answering".into());
@@ -581,6 +587,7 @@ async fn the_only_peer_is_asked_again_when_its_link_was_lost() {
 
 #[nuclei::test]
 #[mantra_macros::req_test("defra.piece.fetch.resume")]
+#[mantra_macros::req_test("defra.piece.fetch.partial")]
 async fn a_resumed_fetch_asks_only_for_what_is_missing() {
     let (harness, created) = served_and_created(FIXED).await;
     let root = root_of(&harness, &created).await;
@@ -677,4 +684,65 @@ async fn a_lost_link_repeats_only_the_request_it_cut() {
     let mut expected: BTreeMap<u64, usize> = (0..50).map(|place| (place * 4096, 1)).collect();
     expected.insert(repeated, 2);
     assert_eq!(counts, expected);
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.piece.fetch.slow")]
+async fn a_silent_peer_does_not_hold_back_what_another_peer_has() {
+    let (harness, created) = served_and_created(FIXED).await;
+    let root = root_of(&harness, &created).await;
+    let list = list_of(&harness, root).await;
+    let doc_id = created.doc_id.as_str();
+    let block = created.audio_block;
+    let items = piece_items(&list, doc_id, block, root);
+    let fast = peer("peer-fast");
+    let slow = peer("peer-slow");
+    // The fast peer has 42 of the 50 pieces, so only the slow one can be asked for the last 8.
+    let held = 42 * 4096;
+    let reader = patient_reader(
+        FIXED,
+        vec![
+            (fast.clone(), Behaviour::HoldsUpTo(harness.clone(), held)),
+            (slow.clone(), Behaviour::Silent),
+        ],
+        Duration::from_secs(60),
+    )
+    .await;
+    reader
+        .db
+        .piece_store()
+        .put_list_for(doc_id, &list)
+        .await
+        .unwrap();
+
+    let waits = reader
+        .start(vec![fast.clone(), slow.clone()], items[42..].to_vec())
+        .await;
+    // The four fetches of this read are all at the slow peer.
+    for _ in 0..4 {
+        let asked = timeout(PATIENCE * 20, reader.silent.recv_async())
+            .await
+            .expect("the slow peer is asked");
+        assert_eq!(asked, Some(true));
+    }
+    let rx = reader
+        .start(vec![fast, slow.clone()], items[..42].to_vec())
+        .await;
+    whole(rx).await;
+
+    let to_slow: Vec<u64> = reader
+        .link
+        .asked()
+        .into_iter()
+        .filter(|(asked, _)| *asked == slow)
+        .map(|(_, want)| match want {
+            Want::Stored { start, .. } => start,
+            Want::List => panic!("the list was asked for"),
+        })
+        .collect();
+    assert_eq!(to_slow.len(), 4);
+    assert!(to_slow.iter().all(|start| *start >= held));
+    // Still waiting: nothing the slow peer owes was given up.
+    assert_eq!(reader.silent.try_recv(), None);
+    drop(waits);
 }
