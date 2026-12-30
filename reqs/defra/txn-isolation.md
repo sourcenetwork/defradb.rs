@@ -52,6 +52,13 @@ With `name: String @index(unique: true)`, two explicit transactions that run `ad
 
 With `type User { name: String age: Int }` and no index, two explicit transactions that each read `User(filter: {name: {_eq: "alice"}}) { name }` as `[]` and then add `{name: "alice", age: 1}` and `{name: "alice", age: 2}` both commit, and `User { name age }` returns both documents. This is a deliberate divergence from Go, which validates the filter scan and fails the second commit with `transaction conflict. Please retry`: a query read decides nothing (AGENTS.md § Reads and writes).
 
+# `defra.index.unique.drop`: Dropping a unique index releases its values
+
+- **Parents:** ["defra.index.unique"]
+- **Scenarios:** ["txn::unique_isolation::dropping_a_unique_index_allows_the_refused_create_to_commit"]
+
+With `name` unique and `alice` already stored, adding a different user named `alice` in a transaction fails with `can not index a doc's field(s) that violates unique index. DocID: <writer's DocID>, name: alice`. After discarding that transaction and deleting only the index, the same add succeeds in a new transaction. Once it commits, both users are readable under their own document IDs and the collection lists no indexes.
+
 # `defra.txn.isolation.point-read-conflict`: Point reads validate their document at commit
 
 - **Parents:** ["defra.txn.isolation"]

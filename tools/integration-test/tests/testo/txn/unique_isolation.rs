@@ -134,6 +134,62 @@ fn the_losers_rerun_is_refused_with_the_unique_code() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.unique.drop")]
+fn dropping_a_unique_index_allows_the_refused_create_to_commit() {
+    use integration_test::actions::{DeleteIndex, ListIndexes, TxnDiscard};
+    use integration_test::m;
+
+    const SECOND: &str = r#"name: "alice", age: 2"#;
+    TestCase {
+        id: integration_test::scenario_id!(),
+        ..TestCase::from_actions(vec![
+            collection(UNIQUE),
+            add(None, r#"name: "alice", age: 1"#, Some("original")),
+            TxnBegin::default().into(),
+            Request {
+                txn: Some(0),
+                request: format!("mutation {{ add_User(input: {{{SECOND}}}) {{ _docID }} }}")
+                    .into(),
+                expected_error: Some(format!("{VIOLATION}. DocID: {ALICE_2}, name: alice")),
+                ..Default::default()
+            }
+            .into(),
+            TxnDiscard {
+                txn: 0,
+                ..Default::default()
+            }
+            .into(),
+            users(json!([{ "name": "alice", "age": 1 }])),
+            DeleteIndex {
+                collection: "User".into(),
+                index_name: "User_name_ASC".into(),
+                ..Default::default()
+            }
+            .into(),
+            TxnBegin::default().into(),
+            add(Some(1), SECOND, Some("retry")),
+            commit(1, None),
+            ListIndexes {
+                collection: "User".into(),
+                expected_data: json!({ "indexes": m::unordered(json!([])) }),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { User(order: {age: ASC}) { _docID name age } }".into(),
+                expected_data: json!({ "User": [
+                    { "_docID": m::r("original"), "name": "alice", "age": 1 },
+                    { "_docID": m::r("retry"), "name": "alice", "age": 2 }
+                ] }),
+                ..Default::default()
+            }
+            .into(),
+        ])
+    }
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.txn.isolation.unique-nil")]
 fn nil_values_are_not_refused() {
     TestCase::from_actions(vec![
