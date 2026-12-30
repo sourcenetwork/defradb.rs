@@ -46,6 +46,8 @@ mod sse_ends_when_closing;
 mod subscription_collection_skip;
 #[path = "integration/transaction_outcome.rs"]
 mod transaction_outcome;
+#[path = "integration/transaction_preflight.rs"]
+mod transaction_preflight;
 #[path = "integration/unversioned_api_mount.rs"]
 mod unversioned_api_mount;
 #[path = "integration/vector_index_api.rs"]

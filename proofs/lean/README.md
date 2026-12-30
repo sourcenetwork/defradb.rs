@@ -211,6 +211,11 @@ Retry ladder (`RetrySchedule.Ladder`):
 - `RetrySchedule.cap_follows_ladder`, `cap_repeats_last`: `[propext, Quot.sound]`
 - `RetrySchedule.default_accepted`: `[propext, Quot.sound]`
 
+Transaction header preflight (`HttpCorsTransaction`): A configured origin can send all three supported headers with a GraphQL POST. Extra names and unconfigured origins gain no permission.
+See `crates/surfaces/http/src/server.rs`.
+
+- `supported`, `unrelated`, `refused`: *(no axioms)*
+
 Retry clock after a delivery (`RetrySchedule.Delivery`):
 
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`

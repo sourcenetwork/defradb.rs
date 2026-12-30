@@ -26,6 +26,7 @@ use query::QueryLimits;
 use serde_json::Map;
 
 use crate::error::Result;
+use crate::handlers::graphql::TX_HEADER_NAME;
 use crate::router::{
     create_router_with_state_and_body_limits, AppState, AppStateBuilder, BodyLimits,
     CollectionLookup, CollectionManagementOperations, IndexOperations, ManageRequester,
@@ -794,8 +795,11 @@ impl Server {
                 Method::PATCH,
                 Method::DELETE,
             ])
-            // Headers matching Go DefraDB: Content-Type, Authorization
-            .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
+            .allow_headers([
+                header::CONTENT_TYPE,
+                header::AUTHORIZATION,
+                header::HeaderName::from_static(TX_HEADER_NAME),
+            ])
             // MaxAge matching Go DefraDB: 300 seconds
             .max_age(Duration::from_secs(300));
 

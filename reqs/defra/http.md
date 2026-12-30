@@ -46,6 +46,14 @@ A place is freed when the request is answered, not when its handler ends. Every 
 
 testo cannot reach this: it has no action that holds a request inside the server's handler while another one is sent, which the check needs. The Rust test above drives the router `Server::router` builds for the node and holds its GraphQL handlers open, so nothing is covered only by a unit test.
 
+# `defra.http.transaction_preflight`: A configured browser client can send the transaction header
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["transaction_preflight::configured_origin_can_request_the_transaction_header", "transaction_preflight::preflight_keeps_origin_and_header_boundaries"]
+- **Scope:** "Native tests in crates/surfaces/http/tests/integration/transaction_preflight.rs: Testo cannot issue an OPTIONS preflight at the configured server and inspect the response header tokens."
+
+For a configured origin, a preflight for a GraphQL POST advertises `Content-Type`, `Authorization` and `X-DefraDB-Tx`. The server does not reflect unrelated request headers or grant access to an origin outside the configured origin policy.
+
 # `defra.http.http2`: TLS clients negotiate HTTP/2 when the build serves it
 
 - **Parents:** ["defra.http"]
