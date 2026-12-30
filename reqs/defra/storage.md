@@ -661,6 +661,14 @@ In an explicit transaction, a document created by an earlier statement stays aft
 
 What a document is, how it is named (`defra.document.id`, in `document-id.md`), and how client values become its fields, beyond what Go's tests check.
 
+# `defra.document.float32_overflow`: A finite stored float never becomes infinity on a narrower read
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["float32_tests::from_cbor_rejects_finite_overflow_only_under_float32", "float32_tests::from_cbor_narrows_widened_float32_extremes_exactly", "float32_tests::load_preserves_the_entire_wide_value_on_float32_overflow", "float32_tests::set_refuses_float32_overflow_without_replacing_the_previous_value"]
+- **Scope:** "document crate tests, not Testo: these decode the same CBOR bytes with two supplied definitions and inspect the value retained by the infallible loader"
+
+`Document::from_cbor` and `Document::set` refuse a finite number that rounds to infinity at the declared `Float32` width. `InvalidFieldValue` names the field and reports `value out of Float32 range`. Refusing a replacement leaves the previous value and the document's change state unchanged. This applies to an optional number and to every number in a compatible list, even after an integer or a null. `Document::load`, which cannot return an error, retains the original wide number or the entire original list instead of narrowing part of it. A `Float64` field still reads the wide number, and the largest finite `Float32` of either sign still reads at its declared width.
+
 # `defra.document.typed_nillable_arrays`: Typed lists fill nillable-element arrays
 
 - **Parents:** ["defra.document"]

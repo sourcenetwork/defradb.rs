@@ -41,6 +41,8 @@
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },
+            // Only the document codec can read the same bytes with two supplied field widths.
+            { path: "crates/building-blocks/document/tests/integration/", source: "content", pattern: "*/float32_tests.rs" },
             // The query runner's install-point tests: each drives one path of
             // the NAC walk directly (preparation, a batch, a turn, an export
             // step, the direct mutation API), which only a testo client's
