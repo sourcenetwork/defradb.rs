@@ -166,6 +166,10 @@ a singular opposite on a primary link calls for uniqueness.
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
+Service disposal (`ServiceDisposal`): a stopped clock cannot substitute for a native task join.
+See `crates/foundation/edge/src/task.rs`.
+
+- `held`, `joined`, `refused`: *(no axioms)*
 Hybrid pinc identity (`PincHybridIdentity`):
 
 - `context_is_the_domain_separator`, `same_seed_same_identity`: *(no axioms)*

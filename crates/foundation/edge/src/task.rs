@@ -218,6 +218,13 @@ impl Service {
     pub async fn stopped(mut self) {
         if let Some(task) = self.task.take() {
             task.abort();
+            // Runtime shutdown closes task timers before an in-progress poll
+            // necessarily returns. Only the native join confirms disposal.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(running) = task.running {
+                let _ = running.inner.join.await;
+            }
+            #[cfg(target_arch = "wasm32")]
             let _ = task.await;
         }
     }

@@ -117,6 +117,14 @@ A purge (`POST /api/v0/purge`, `defradb client purge --force`, `Node::purge_as`)
 
 A lens (adding a lens, setting a migration, a collection patch's migration) whose module names a file path is read from the node's disk only in development mode. Out of development mode it fails on every client with `file path not allowed: a lens module is read from a file path only in development mode; use inline module bytes instead`, and no lens is added. A module given as inline bytes is taken in either mode.
 
+# `defra.node_options.service_disposal`: Stopping a service waits for the service to release its resources
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["tests::scope::service_stop_waits_for_disposal_during_shutdown"]
+- **Scope:** "Native test in crates/foundation/edge/src/tests/scope.rs: Testo cannot hold a native service poll open while the runtime stops its timers."
+
+A service that is being polled is not stopped until it has been disposed of, even if the runtime has already stopped its timers. A service refused before it started has nothing to wait for.
+
 # `defra.node_options.development.nac_purge`: Only a development node purges its node access control
 
 - **Parents:** ["defra.node_options.development"]

@@ -96,6 +96,8 @@
             // transport and the status the node reports test them.
             { path: "crates/engine/vera/", source: "content", pattern: "*.rs" },
             { path: "crates/engine/vera-embedded/", source: "content", pattern: "*.rs" },
+            // Only the native host can observe disposal during runtime teardown.
+            { path: "crates/foundation/edge/src/tests/", source: "content", pattern: "*/scope.rs" },
             { path: "crates/engine/acp/", source: "content", pattern: "*.rs" },
             // The KMS envelope's version refusals and its need for both X-Wing
             // secrets: testo cannot publish a version 1 request, hand a node a

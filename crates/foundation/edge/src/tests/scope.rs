@@ -1,6 +1,6 @@
 use std::future::pending;
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
@@ -107,6 +107,71 @@ fn a_stopped_service_has_let_go_of_what_it_held() {
     assert!(service.is_running());
     edge.block_on(service.stopped()).unwrap();
     assert!(released.load(Ordering::SeqCst));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.service_disposal")]
+fn service_stop_waits_for_disposal_during_shutdown() {
+    use nuclei::sync::oneshot;
+    use nuclei::time::timeout;
+
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    struct CountDrop(Arc<AtomicUsize>);
+
+    impl Drop for CountDrop {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let runtime = runtime();
+    let edge = runtime.edge();
+    let worker = edge.clone();
+    let host = super::single_threaded();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let probe = CountDrop(Arc::clone(&drops));
+    let (entered, ready) = oneshot::channel();
+    let (release, wait) = oneshot::channel();
+
+    let service = edge.spawn_service(async move {
+        let _probe = probe;
+        // Keep this poll on the stack without stalling the shard. Dropping
+        // the sender on unwind also releases the nested wait.
+        worker
+            .block_on(async move {
+                if entered.send(()).is_ok() {
+                    let _ = timeout(LIMIT, wait)
+                        .await
+                        .expect("service poll not released");
+                }
+            })
+            .unwrap();
+        pending::<()>().await;
+    });
+
+    host.block_on(async { timeout(LIMIT, ready).await })
+        .expect("service never entered its poll")
+        .unwrap();
+    edge.gate.close();
+    edge.shared.stop();
+
+    let mut stopped = pin!(service.stopped());
+    assert_eq!(poll_once(stopped.as_mut()), Poll::Pending);
+
+    let refused = edge.spawn_service(pending());
+    assert!(!refused.is_running());
+    assert_eq!(poll_once(refused.stopped()), Poll::Ready(()));
+    assert_eq!(poll_once(stopped.as_mut()), Poll::Pending);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+    release
+        .send(())
+        .expect("service left its poll before release");
+    host.block_on(async { timeout(LIMIT, stopped).await })
+        .expect("service did not finish after release");
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(edge.stats().panicked, 0);
 }
 
 /// A service that owns a server's connection set keeps it through the scope's
