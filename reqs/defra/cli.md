@@ -202,6 +202,13 @@ The client signs and sends the same normalized URL. Before loading an identity, 
 
 `defradb client --identity <key>` (or `--identity-name`) asks the node for `GET /api/v0/acp/status` first, carrying the identity token as its `Authorization: Bearer` credential. When the answer names a `delegation` audience, the node's document ACP is a vera.rs deployment, and the client sends, as its `Authorization: Bearer` token, a Vera delegation the identity's key signs for that audience's worker and deployment, in place of the identity token it sends any other node. The node authenticates the caller from that delegation and acts on Vera for it: a document actor relationship the identity adds through the CLI is submitted under the identity's authority instead of failing with `no authority to submit ACP changes as <did>: the request's token is not a delegation`. When the status request fails, or its answer names no audience, the client sends the identity token, as before. An Ed25519 identity can therefore read the status and use the delegation on a node with NAC enabled when its identity has `DacStatus`. A secp256k1 key (32 bytes) and an Ed25519 key (64 bytes) both sign delegations.
 
+# `defra.cli.start.shell_booleans`: Start toggles use the same shell booleans
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::start_toggles::start_toggles_accept_shell_booleans"]
+
+`start --at-rest-encryption` and `--p2p-rebroadcast-on-merge` are true when bare. An explicit value follows `=` and accepts `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`, ignoring case. Invalid values such as `maybe` are usage errors. With no flag or environment override the setting is left unset. `DEFRA_P2P_REBROADCAST_ON_MERGE=0` sets false unless a flag overrides it.
+
 # `defra.cli.start.vera_identity`: Vera document ACP requires a secp256k1 node identity
 
 - **Parents:** ["defra.cli.identity.vera_delegation"]

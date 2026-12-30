@@ -153,7 +153,7 @@ pub struct StartArgs {
 
     /// Enable engine file encryption at rest for the storage backend,
     /// keyed by the keyring `encryption-key`. Default: false.
-    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
     pub at_rest_encryption: Option<bool>,
 
     /// Private key used to authenticate with ACP: hex, its type read by its
@@ -345,7 +345,8 @@ pub struct StartArgs {
         env = "DEFRA_P2P_REBROADCAST_ON_MERGE",
         num_args = 0..=1,
         require_equals = true,
-        default_missing_value = "true"
+        default_missing_value = "true",
+        value_parser = crate::cli::bool_value_parser()
     )]
     pub p2p_rebroadcast_on_merge: Option<bool>,
 
