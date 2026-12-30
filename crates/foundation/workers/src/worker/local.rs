@@ -340,7 +340,10 @@ impl Local {
 
     /// Nothing admitted is left to run.
     pub(super) fn drained(&self) -> bool {
-        self.live.get() == 0 && self.keyed.borrow().is_empty() && !self.shared.has_messages()
+        self.live.get() == 0
+            && self.keyed.borrow().is_empty()
+            && self.shared.admissions_drained()
+            && !self.shared.has_messages()
     }
 
     pub(super) fn timers_due(&self) -> bool {

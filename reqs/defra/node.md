@@ -73,6 +73,13 @@ filter, so a changed selection cannot reuse another truncate's approval.
 An execute-explain request reports `truncate mutations cannot be explained`
 without asking the validator or calling the truncator.
 
+# `defra.node_options.worker_handoff`: A shutting-down worker waits for admitted batch jobs
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::batch::tests::shutdown_drains_a_batch_job_still_held_by_the_submitter", "pool::batch::tests::cancelling_the_last_handoff_releases_room_and_wakes_shutdown"]
+- **Scope:** "Native test in crates/foundation/workers/src/pool/batch.rs: Testo cannot pause a native submission after it reserves room but before it queues its job."
+
+Graceful shutdown waits for every admitted job even while the submitter still holds it. Publishing runs it once and delivers its answer. Cancellation releases the reservation and wakes shutdown without running it. The pool refuses new work during shutdown.
 # `defra.node_options`: Options every node entry point takes
 
 - **Parents:** ["defra"]

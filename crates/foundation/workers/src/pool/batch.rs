@@ -82,11 +82,113 @@ fn hand_over(jobs: &mut Vec<Job>) {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
     use std::time::Duration;
 
-    use crate::{block_on_timeout, current_worker, Config, Pool, Target};
+    use crate::{block_on_timeout, current_worker, Config, Driver, Error, Pool, Submit, Target};
 
     const LIMIT: Duration = Duration::from_secs(10);
+
+    struct Woken(AtomicBool);
+
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn driven_pool() -> (Pool, Driver, Arc<Woken>) {
+        let woken = Arc::new(Woken(AtomicBool::new(false)));
+        let config = Config {
+            inbox_items: 1,
+            inbox_bytes: 1,
+            shutdown_deadline: LIMIT,
+            ..Config::unplaced(1)
+        };
+        let (pool, driver) = Pool::driven(config, Waker::from(woken.clone())).unwrap();
+        (pool, driver, woken)
+    }
+
+    fn park_during_shutdown(pool: &Pool, driver: &mut Driver) {
+        let worker = &pool.handle.shared.workers[0];
+        assert_eq!(worker.load(), 1);
+        assert!(!worker.has_messages());
+        pool.shutdown();
+        assert!(driver.turn() > 0, "the worker took the shutdown message");
+        assert_eq!(driver.turn(), 0);
+        assert!(!driver.finished(), "the submitter still holds a job");
+    }
+
+    fn ready<F>(future: F) -> F::Output
+    where
+        F: Future,
+    {
+        let Poll::Ready(value) = pin!(future).poll(&mut Context::from_waker(Waker::noop())) else {
+            panic!("expected the result without waiting");
+        };
+        value
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.worker_handoff")]
+    fn shutdown_drains_a_batch_job_still_held_by_the_submitter() {
+        let (pool, mut driver, woken) = driven_pool();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&runs);
+        let job = move || async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            42
+        };
+        // The iterator's last call falls between admission and hand_over.
+        let jobs = std::iter::once((Target::Worker(0), job)).chain(std::iter::from_fn(|| {
+            park_during_shutdown(&pool, &mut driver);
+            assert!(!woken.0.load(Ordering::SeqCst));
+            None
+        }));
+        let mut completions = ready(pool.submit_batch(jobs));
+        assert!(
+            woken.0.load(Ordering::SeqCst),
+            "handoff must wake the worker"
+        );
+        assert!(!driver.finished(), "the job is now in the inbox");
+        driver.turn();
+        assert!(driver.finished());
+        assert_eq!(ready(completions.pop().unwrap().unwrap()), Ok(42));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        drop(driver);
+        pool.shutdown_blocking().unwrap();
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.worker_handoff")]
+    fn cancelling_the_last_handoff_releases_room_and_wakes_shutdown() {
+        let (pool, mut driver, woken) = driven_pool();
+        let target = Target::Worker(0);
+        let first = pool.try_admit(target, 1).unwrap();
+        assert!(matches!(pool.try_admit(target, 1), Err(Error::Full)));
+        drop(first);
+        let last = pool.try_admit(target, 1).expect("both item and byte back");
+        park_during_shutdown(&pool, &mut driver);
+        assert!(!woken.0.load(Ordering::SeqCst));
+        drop(last);
+        assert!(
+            woken.0.load(Ordering::SeqCst),
+            "cancellation must wake the worker"
+        );
+        assert_eq!(pool.handle.shared.workers[0].load(), 0);
+        assert!(matches!(
+            pool.try_submit_with(target, Submit::default(), || async {}),
+            Err(Error::ShutDown)
+        ));
+        driver.turn();
+        assert!(driver.finished());
+        drop(driver);
+        pool.shutdown_blocking().unwrap();
+    }
 
     #[test]
     fn each_job_runs_where_its_target_names_and_answers_in_order() {

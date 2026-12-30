@@ -12,7 +12,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use regolith::sync::{ArrayQueue, Semaphore};
@@ -126,6 +126,14 @@ pub(crate) struct Admitted {
 }
 
 impl Admitted {
+    fn new(worker: &Arc<WorkerShared>, bytes: usize) -> Self {
+        worker.outstanding.fetch_add(1, Ordering::Relaxed);
+        Self {
+            worker: Arc::clone(worker),
+            bytes,
+        }
+    }
+
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }
@@ -140,6 +148,10 @@ impl Drop for Admitted {
     fn drop(&mut self) {
         self.worker.items.add_permits(1);
         self.worker.bytes.add_permits(self.bytes);
+        // The last handoff may be cancelled without an inbox push.
+        if self.worker.outstanding.fetch_sub(1, Ordering::Release) == 1 {
+            self.worker.signal.notify();
+        }
     }
 }
 
@@ -213,6 +225,9 @@ pub(crate) struct WorkerShared {
     pub signal: Arc<Signal>,
     bound: ArrayQueue<Message>,
     free: ArrayQueue<Message>,
+    /// One per fully admitted job, plus one while admission is open. A
+    /// caller still waiting for bytes holds an item permit but is not a job.
+    outstanding: AtomicUsize,
     items: Semaphore,
     bytes: Semaphore,
     items_cap: usize,
@@ -263,6 +278,7 @@ impl WorkerShared {
             // One slot more than admission allows, for the shutdown message.
             bound: ArrayQueue::new(items + 1),
             free: ArrayQueue::new(items),
+            outstanding: AtomicUsize::new(1),
             items: Semaphore::new(items),
             bytes: Semaphore::new(bytes),
             items_cap: items,
@@ -392,10 +408,7 @@ impl WorkerShared {
         let room = self.bytes.acquire(bytes).await;
         item.forget();
         room.forget();
-        Admitted {
-            worker: self.clone(),
-            bytes,
-        }
+        Admitted::new(self, bytes)
     }
 
     /// Room for one job of `bytes` if there is some now.
@@ -405,10 +418,7 @@ impl WorkerShared {
         let room = self.bytes.try_acquire(bytes)?;
         item.forget();
         room.forget();
-        Some(Admitted {
-            worker: self.clone(),
-            bytes,
-        })
+        Some(Admitted::new(self, bytes))
     }
 
     /// Submissions admitted and not finished.
@@ -463,8 +473,15 @@ impl WorkerShared {
         !self.bound.is_empty() || !self.free.is_empty()
     }
 
+    /// All admitted jobs, including those not yet queued, have ended.
+    pub(super) fn admissions_drained(&self) -> bool {
+        self.outstanding.load(Ordering::Acquire) == 0
+    }
+
     /// Tells the worker to finish its admitted work and stop.
     pub(crate) fn shutdown(&self) {
+        // The pool closes admission once, before sending this message.
+        self.outstanding.fetch_sub(1, Ordering::Release);
         let _ = self.bound.push(Message::Shutdown);
         self.signal.notify();
     }
