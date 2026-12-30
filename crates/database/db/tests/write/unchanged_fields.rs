@@ -1,5 +1,7 @@
-//! An update that writes a field's current value adds no block for it, and an
-//! update that changes nothing writes nothing at all (#1986).
+//! Ordinary updates skip unchanged fields (#1986). Downsample sources keep
+//! repeated measurements even when both sample fields are unchanged.
+
+mod downsample;
 
 use crate::common::schema::parsed;
 use db::AutoCommitMutator;
