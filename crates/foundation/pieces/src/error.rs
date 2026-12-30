@@ -52,6 +52,18 @@ pub enum Error {
     /// Bytes that are not a DAG-CBOR map of this shape, or that end inside one.
     #[error("a piece list is not DAG-CBOR: {0}")]
     Cbor(String),
+    /// A splice that starts after it resumes, or resumes past the end of the old value.
+    #[error("a splice from byte {at} to byte {resume} is outside a value of {total} bytes")]
+    SpliceOutside { at: u64, resume: u64, total: u64 },
+    /// New bytes written after old bytes were fed.
+    #[error("a splice takes no new bytes after the old bytes that follow them")]
+    SpliceFed,
+    /// Old bytes of another length than the ones wanted.
+    #[error("a splice was fed {got} old bytes where it wanted {want}")]
+    SpliceFeed { got: u64, want: u64 },
+    /// Finished with old bytes still to come.
+    #[error("a splice was finished before its old bytes {from}..{to} came")]
+    SpliceUnfinished { from: u64, to: u64 },
 }
 
 /// The crate's result.

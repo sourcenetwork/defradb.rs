@@ -8,6 +8,7 @@ mod inline;
 pub mod list;
 pub mod offset;
 pub mod piece;
+pub mod splice;
 pub mod value_id;
 pub mod writer;
 
@@ -21,5 +22,6 @@ pub use inline::{is_inline, INLINE_LIMIT};
 pub use list::{Entry, PieceList, PieceListBuilder, Region, VERSION};
 pub use offset::Offsets;
 pub use piece::Piece;
+pub use splice::PieceSplice;
 pub use value_id::ValueId;
 pub use writer::{PieceSink, PieceWriter};
