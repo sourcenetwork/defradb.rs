@@ -648,6 +648,13 @@ The public scenario covers delivery within the same registered scope after a sch
 Listing replicators returns each entry as `{ID, Addresses, CollectionIDs, Status, LastStatusChange}`, with `Addresses` as an array and `Status` as Go's numeric status.
 Adding a new replicator records the current time as `LastStatusChange`; updating its collections retains its existing status and timestamp.
 
+# `defra.net.replicator.start_schedule`: Start validates the retry intervals that it will use
+
+- **Parents:** ["go.net.replicator.push"]
+- **Scenarios:** ["crates/entry-points/cli/tests/integration/retry_config.rs::start_validates_the_effective_retry_schedule"]
+- **Scope:** "Native test in crates/entry-points/cli/tests/integration/retry_config.rs: Testo cannot run the CLI file loader and start flag parser separately with invalid input."
+
+`start --replicator-retry-intervals=1,600` replaces an empty retry list in the file. Without a replacement the empty list is invalid. An override containing zero is invalid even when the file is valid. Other commands still validate the file while loading it.
 # `defra.net.replicator.remove_add_race`: Concurrent replicator changes agree with the stored record
 
 - **Parents:** ["defra.net"]

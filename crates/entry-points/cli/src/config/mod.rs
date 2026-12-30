@@ -136,13 +136,13 @@ impl Config {
 
         config.load_secret_file()?;
 
-        // `defradb start` applies its own network flags next and checks the
+        // `defradb start` applies network and retry flags next and checks the
         // whole config they leave (`StartArgs::apply_to_config`), so the
-        // file's network settings are checked there: a flag that replaces
+        // file's network and retry settings are checked there: a flag that replaces
         // one, or `--no-p2p`, starts the node. A legacy `net` value the
         // loader could not read is checked there for the same reason.
         match cli.command {
-            crate::cli::Command::Start(_) => config.validate_all_but_net()?,
+            crate::cli::Command::Start(_) => config.validate_before_start()?,
             _ => config.validate()?,
         }
 
@@ -153,7 +153,8 @@ impl Config {
     /// command opens the store, after `start` has applied its own flags, so a
     /// valid flag can replace an invalid value in `config.yaml`.
     pub fn validate(&self) -> Result<()> {
-        self.validate_all_but_net()?;
+        self.validate_before_start()?;
+        self.retry_schedule()?;
         // A value the file's migration could not read is reported with the
         // migration's words, before the endpoint check reads the effective
         // one: a flag replaces it rather than re-describing it.
@@ -188,11 +189,10 @@ impl Config {
             .retain(|pending| pending.key != setting);
     }
 
-    /// Validate every section but `net`.
-    fn validate_all_but_net(&self) -> Result<()> {
+    /// Network and retry settings are checked after the start flags are applied.
+    fn validate_before_start(&self) -> Result<()> {
         self.api.validate()?;
         self.acp.validate()?;
-        self.retry_schedule()?;
         self.workers.validate()?;
         Ok(())
     }

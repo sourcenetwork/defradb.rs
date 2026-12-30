@@ -57,12 +57,47 @@ fn retry_flag_overrides_config_and_changes_the_runtime_schedule() {
 }
 
 #[test]
-fn zero_retry_flag_is_rejected_before_startup() {
-    let cli = Cli::try_parse_from(["defra", "start", "--replicator-retry-intervals=1,0"]).unwrap();
-    let Command::Start(args) = cli.command else {
-        panic!("expected start command")
+#[mantra_macros::req_test("defra.net.replicator.start_schedule")]
+fn start_validates_the_effective_retry_schedule() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config.yaml");
+    let secret_file = root.path().join(".env");
+    let global = [
+        "defra",
+        "--rootdir",
+        root.path().to_str().unwrap(),
+        "--secret-file",
+        secret_file.to_str().unwrap(),
+    ];
+    let start = |flag: Option<&str>| {
+        let cli = Cli::try_parse_from(global.into_iter().chain(["start"]).chain(flag)).unwrap();
+        let mut config = Config::load(&cli).unwrap();
+        let Command::Start(args) = cli.command else {
+            panic!("expected start command")
+        };
+        args.apply_to_config(&mut config).map(|()| config)
     };
-    assert!(args.apply_to_config(&mut Config::default()).is_err());
+    let assert_invalid = |error| {
+        assert!(
+            matches!(
+                error,
+                cli::error::Error::InvalidRetrySchedule(storage::Error::InvalidRetryIntervals)
+            ),
+            "{error:?}"
+        );
+    };
+
+    std::fs::write(&path, "replicator_retry_intervals: []\n").unwrap();
+    let config = start(Some("--replicator-retry-intervals=1,600")).unwrap();
+    assert_eq!(config.replicator_retry_intervals, [1, 600]);
+    config.retry_schedule().unwrap();
+
+    assert_invalid(start(None).unwrap_err());
+    let version = Cli::try_parse_from(global.into_iter().chain(["version"])).unwrap();
+    assert_invalid(Config::load(&version).unwrap_err());
+
+    std::fs::write(&path, "replicator:\n  retryintervals: [30, 60]\n").unwrap();
+    assert_invalid(start(Some("--replicator-retry-intervals=1,0")).unwrap_err());
 }
 
 #[test]
