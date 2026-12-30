@@ -8,6 +8,9 @@ Rust owner: crates/foundation/schema/src/collection.rs
 
 Rust owner: crates/database/db/src/index/manager/mod.rs
 `IndexManager::from_indexes`.
+
+Rust owner: crates/database/db/src/merge/merge_handler/definition.rs
+`DbMergeHandler::process_collection_definition_delta_merge`.
 -/
 namespace FulltextWriterNames
 

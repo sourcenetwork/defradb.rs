@@ -6,6 +6,8 @@
 \* `CollectionVersion::validate_index_writer_name`, `CollectionVersion::validate_no_duplicate_index_names`
 \* Rust: crates/database/db/src/index/manager/mod.rs
 \* `IndexManager::from_indexes`
+\* Rust: crates/database/db/src/merge/merge_handler/definition.rs
+\* `DbMergeHandler::process_collection_definition_delta_merge`
 CONSTANT Mode                                                     \* one fault per run
 VARIABLES phase, fresh, kind, name, sdl, accept, writers, duplicate \* inputs and observations
 vars == <<phase,fresh,kind,name,sdl,accept,writers,duplicate>>     \* all state

@@ -361,6 +361,22 @@ fn stored_fulltext_names_cannot_replace_an_ordinary_writer() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.fulltext.manage")]
+fn a_different_fulltext_suffix_keeps_both_writers() {
+    let mut schema = test_schema();
+    schema
+        .fulltext_indexes
+        .push(FullTextIndexDescription::new("name"));
+    let mut index = IndexDescription::new("__fulltext__:other").with_field("email", false);
+    index.id = 1;
+    schema.indexes.push(index);
+
+    let manager = IndexManager::from_collection(1, &schema, &crdt::Crdts::default()).unwrap();
+    assert!(manager.has_index("__fulltext__:other"));
+    assert!(manager.has_index(RESERVED_FULLTEXT_INDEX_NAME_FOR_NAME));
+}
+
+#[test]
 fn test_fulltext_indexes_use_reserved_internal_names() {
     workers::block_on(async {
         let mut schema = test_schema();

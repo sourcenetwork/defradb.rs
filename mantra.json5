@@ -75,6 +75,8 @@
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_history_control.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_block_links.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_embedding_switch.rs" },
+            // Only the receiver knows its local indexes when it overlays a field delta.
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/field_definition_overlay.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/dispatch_retry.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/batch_retry.rs" },
             // The governed-root policy clauses: testo cannot install the merge
