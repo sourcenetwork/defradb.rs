@@ -3,7 +3,11 @@
 \* sources may travel between nodes: a view with no policy, none of whose
 \* source collections (read by its query directly, through a relation, or
 \* through a migration) has a policy. Until every scope's sync is built, the
-\* view must also be Single scope: one output group per source document. The
+\* view must also be Single scope: one output group per source document. A view
+\* whose query reads another view does not sync yet either: it is stored without
+\* those groups. Both causes come from a view definition and behave alike on
+\* every path, so this model has one flag for the two and calls it the scope: "not
+\* Single scope" below stands for either. The
 \* scope comes from the view's active definition, so a node that activates a
 \* definition of another scope stops syncing the view, as a policy stops it.
 \* Every path also reads the scope of the generation it works on: a node that
@@ -87,11 +91,12 @@
 \*   crates/database/views/src/eligibility/mod.rs  view_sync_eligibility (decides from this node's
 \*                                                  own definitions: the view, every source through
 \*                                                  the query, relations and source views, and the
-\*                                                  active definition's scope, from views::grouping,
+\*                                                  active definition's scope and whether its query
+\*                                                  reads another view, from views::grouping,
 \*                                                  the query's shape and the lens modules'
 \*                                                  shared_state exports; then OnDemand, then the
 \*                                                  truncated mark); generation_refusal (GenOk:
-\*                                                  the scope of the definition of the generation
+\*                                                  the scope and source of the definition of the generation
 \*                                                  a path works on, read on top of the active
 \*                                                  definition's eligibility)
 \*   crates/database/views/src/eligibility/watch.rs SyncWatch::observe (logs once when a commit
@@ -189,7 +194,7 @@ ASSUME GenCheck \in {"Generation", "ActiveOnly"}
 \* What a view's eligibility reads: the view itself, its direct source, a
 \* source it reaches through a relation, one it reaches through a migration,
 \* and "scope", the view's active definition, which counts as refusing when
-\* its scope is not Single. A policy and a wrong scope refuse the same way.
+\* its scope is not Single or its query reads another view. A policy and a wrong scope refuse the same way.
 Sources == {"view", "direct", "related", "migrated", "scope"}
 \* What the check reads about sources: everything, or, in the bug, the view,
 \* its direct source and its scope.

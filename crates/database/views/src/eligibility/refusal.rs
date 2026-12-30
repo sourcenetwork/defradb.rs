@@ -32,6 +32,15 @@ pub enum SyncRefusal {
         /// The scope of the view's active definition.
         scope: ViewScope,
     },
+    /// The view's query reads another view
+    /// (`defra.view.sync.eligibility.view_source_refusal`).
+    #[error("view {view} does not sync: it reads the view {source_view}")]
+    ViewSource {
+        /// The view's name.
+        view: String,
+        /// The name of the view it reads.
+        source_view: String,
+    },
     /// The view is stored `OnDemand` (`defra.view.sync.on_demand`).
     #[error("view {view} is not materialized; only materialized views sync")]
     NotMaterialized {
@@ -55,12 +64,15 @@ impl SyncRefusal {
     }
 
     /// Whether this cause comes from the definitions this node holds, a
-    /// source's policy or the active definition's scope, rather than from
-    /// the view's storage on this node. Only these are logged when an
+    /// source's policy, the active definition's scope or a source that is a
+    /// view, rather than from the view's storage on this node. Only these are logged when an
     /// activation makes a view ineligible
     /// (`defra.view.sync.eligibility.becomes_ineligible`).
     pub fn from_definitions(&self) -> bool {
-        matches!(self, Self::Policy { .. } | Self::Scope { .. })
+        matches!(
+            self,
+            Self::Policy { .. } | Self::Scope { .. } | Self::ViewSource { .. }
+        )
     }
 }
 
