@@ -4025,6 +4025,7 @@ dependencies = [
  "cid",
  "defra-core",
  "kovan",
+ "mantra-macros",
  "rapidhash",
  "regolith",
  "thiserror 2.0.21",

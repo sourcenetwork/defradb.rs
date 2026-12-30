@@ -44,6 +44,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+mantra-macros = "0.9"
 regolith.workspace = true
 workers = { path = "../../foundation/workers" }
 

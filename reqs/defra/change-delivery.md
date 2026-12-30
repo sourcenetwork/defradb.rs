@@ -12,6 +12,14 @@ A node tells its clients what changed through event subscriptions and through jo
 
 A subscription's bounded queue drops an update it cannot hold and counts the loss. The stream checks that counter before each update and once more when its queue ends: a loss recorded after the last message, just before the queue closed, still ends the stream with a resync notice rather than a plain complete, so the client reopens and reads the current state instead of trusting stale results. A queue that ends with no loss to report simply completes. The client sees this through the core's `DeliveryFrame::ResyncRequired`; over SSE the adapter ends the stream there and the client reopens it.
 
+# `defra.events.subscription.receiver-loss`: Taking the receiver preserves the subscription's loss count
+
+- **Parents:** ["defra.events"]
+- **Scenarios:** ["channel_bus::tests::receiver_counts_overflow_and_keeps_delivering_after_reset", "channel_bus::tests::receiver_counts_losses_before_and_after_conversion", "channel_bus::tests::receiver_reports_loss_after_draining_a_queue_closed_by_overflow"]
+- **Scope:** "crate test, not testo: a testo client cannot set a one-slot event buffer or inspect the loss count on the raw receiver returned by Subscription::into_receiver"
+
+`Subscription::into_receiver` keeps the count of messages dropped on overflow, including losses before conversion. On the receiver, `dropped_count()` reads the count without clearing it and `check_and_reset_dropped()` returns it and resets it to zero. An ordinary receiver keeps the queued message and accepts another once the reader frees its slot. A receiver set to close on overflow still delivers the queued message, then reports disconnection. Draining either queue does not clear or increase the loss count.
+
 # `defra.events.subscription.shutdown`: Shutting the node down ends the subscriptions an embedder holds
 
 - **Parents:** ["defra.events"]
