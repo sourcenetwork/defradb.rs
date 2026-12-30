@@ -19,6 +19,16 @@ A node started from a Go config with `net.p2pdisabled: false` runs P2P on pinc a
 
 A Rust key that is present in the same section wins over its Go spelling. Keys only Go has (`api.audience`, `log.caller`, `net.p2pblocksynctimeout`, and libp2p's `net.p2paddresses`, `net.pubsubenabled` and `net.relay`) are ignored, with one warning each when the value is not Go's default (`""`, `false`, `30`, `[/ip4/127.0.0.1/tcp/9171]`, `true`, `false`). `datastore.badger.valuelogfilesize` and viper's `""` rootdir key are dropped without a warning. `log.format: csv` still fails to load, with a parse error naming `csv`: defradb.rs has no CSV log format.
 
+# `defra.cli.config.log_overrides`: A log override changes only its target prefix
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["log_overrides::target_overrides_filter_emitted_events", "log_overrides::invalid_directives_stop_the_command"]
+- **Scope:** "Native tests in crates/entry-points/cli/tests/integration/log_overrides.rs: Testo cannot install a fresh process-wide subscriber for each argument and environment combination or emit controlled events at distinct tracing targets."
+
+`--log-overrides 'db,level=debug;other,level=error'` sets the levels of those tracing target prefixes. `DEFRA_LOG_OVERRIDES` supplies the same setting when the flag is absent. A valid `RUST_LOG` supplies the base filter; otherwise the configured log level applies. The most specific prefix wins. A later setting for the same prefix replaces an earlier one, including a `RUST_LOG` directive.
+
+An empty override string leaves the base filter alone. Each nonempty entry needs a target and `level` set to `debug`, `info`, `error` or `fatal`. Missing settings, unsupported keys and invalid levels stop the command with an invalid configuration error naming the offending directive.
+
 # `defra.cli.config.unknown_net_key`: An unknown `net` key fails the load
 
 - **Parents:** ["defra.cli.config.go_layout"]

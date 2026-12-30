@@ -26,6 +26,8 @@ mod identity_token;
 mod index_output;
 #[path = "integration/index_vector_args.rs"]
 mod index_vector_args;
+#[path = "integration/log_overrides.rs"]
+mod log_overrides;
 #[path = "integration/node_identity_tests.rs"]
 mod node_identity_tests;
 #[path = "integration/retry_config.rs"]
