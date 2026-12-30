@@ -472,6 +472,14 @@ A Text block records the number of characters, not bytes, in the version its edi
 
 Decoding edits for either concurrent merge or historical replay does not validate their unused recorded counts. A previously merged block does not become unreadable just because its recorded count is outside the range. If a critical block's count does not fit the host's unsigned size (`usize`) or signed span width (`isize`), replay the full field history instead of using that count as a span. A successful shortcut yields the same text as full replay.
 
+# `defra.crdt.text_null_codec`: Text preserves null separately from an empty string
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["field_contract::text_codec_keeps_null_distinct_from_empty_text"]
+- **Scope:** "Native tests in crates/building-blocks/crdt/tests/integration/field_contract.rs: Testo cannot call the raw Text field codec or distinguish an omitted block from explicit CBOR null."
+
+The Text codec writes null as `0xf6` and reads it back as null. Empty and nonempty strings remain strings. An initial null without an operation omits the block, while an explicit null set writes the null marker.
+
 # `defra.crdt.text_upsert`: An upsert edits an existing text
 
 - **Parents:** ["defra"]

@@ -205,8 +205,11 @@ impl FieldCrdt for TextField {
         }
     }
 
-    /// The block data of a first write of `data`: an insert of the whole text.
+    /// Encode null as the clear marker and a string as an insert of its whole text.
     fn encode(&self, data: &NormalValue) -> crate::Result<Vec<u8>> {
+        if data.is_nil() {
+            return Ok(NIL.to_vec());
+        }
         let text = text_of(Some(data))?;
         encode_edits(TextOp::diff("", text), text)
     }

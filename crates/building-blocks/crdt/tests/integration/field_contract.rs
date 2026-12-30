@@ -143,6 +143,25 @@ fn text_sets_distinguish_strings_from_a_null_clear() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.crdt.text_null_codec")]
+fn text_codec_keeps_null_distinct_from_empty_text() {
+    let text = crdt(CType::Text);
+    let field = field(FieldKind::string(), CType::Text);
+    let null = NormalValue::Null;
+    let clear = text.op(null.clone(), true).unwrap();
+    let encoded = text.encode(text.write(&null, Some(&clear)).data).unwrap();
+    assert_eq!(encoded, [0xf6]);
+    assert_eq!(text.decode(&field, &encoded).unwrap(), null);
+    assert_eq!(text.block_data(&null, None).unwrap(), None);
+    assert_eq!(text.block_data(&null, Some(&clear)).unwrap(), Some(encoded));
+    for value in ["", "café 猫"] {
+        let value = NormalValue::String(value.into());
+        let encoded = text.encode(&value).unwrap();
+        assert_eq!(text.decode(&field, &encoded).unwrap(), value);
+    }
+}
+
+#[test]
 fn text_meets_the_contract() {
     check_field_crdt(
         crdt(CType::Text),
