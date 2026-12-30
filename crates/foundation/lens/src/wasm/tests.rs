@@ -76,11 +76,14 @@ fn a_refused_pool_clock_stops_lens_work_before_input() {
         crate::PoolTicks(pool),
     )
     .unwrap();
-    let refused = block_on(store.add(identity_config()));
-    assert!(
-        matches!(&refused, Err(Error::WasmLoad(reason)) if reason.contains("epoch clock") && reason.contains("shut down")),
-        "{refused:?}"
-    );
+    let assert_refused = |error: Error| {
+        assert!(matches!(error, Error::WasmLoad(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "failed to load WASM module: failed to start lens epoch clock: the worker pool is shut down"
+        );
+    };
+    assert_refused(block_on(store.add(identity_config())).unwrap_err());
     assert!(block_on(store.list()).unwrap().is_empty());
 
     // An empty pipeline postpones engine startup until the first call.
@@ -88,9 +91,10 @@ fn a_refused_pool_clock_stops_lens_work_before_input() {
     config.lenses.clear();
     let id = block_on(store.add(config)).unwrap();
     let docs = futures::stream::poll_fn(|_| panic!("a refused clock consumed input"));
-    assert!(
-        matches!(store.transform(&id, Box::pin(docs)), Err(Error::WasmLoad(reason)) if reason.contains("epoch clock"))
-    );
+    let Err(error) = store.transform(&id, Box::pin(docs)) else {
+        panic!("a refused clock started a transform")
+    };
+    assert_refused(error);
     assert!(!store.engine.is_built());
 }
 
