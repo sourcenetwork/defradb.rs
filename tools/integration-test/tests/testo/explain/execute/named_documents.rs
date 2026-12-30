@@ -22,7 +22,7 @@ fn naming(query: &str, captured: &[&str]) -> Text {
     Text::concat(parts)
 }
 
-fn scan_reads(documents: u64) -> Value {
+fn scan_reads(documents: u64, results: u64) -> Value {
     json!(m::explain_target(
         "scanNode",
         false,
@@ -31,7 +31,7 @@ fn scan_reads(documents: u64) -> Value {
             "docFetches": documents,
             "fieldFetches": documents * 2,
             "indexFetches": 0,
-            "iterations": documents + 1,
+            "iterations": results + 1,
         })
     ))
 }
@@ -111,7 +111,7 @@ fn a_filter_on_a_list_of_ids_reads_only_those_documents() {
                     "query @explain(type: execute) { User(filter: {_docID: {_in: $ids}}) { name } }",
                     &named,
                 ),
-                scan_reads(2),
+                scan_reads(2, 2),
             ),
             request(
                 naming(
@@ -125,7 +125,7 @@ fn a_filter_on_a_list_of_ids_reads_only_those_documents() {
                     "query @explain(type: execute) { User(filter: {_and: [{_docID: {_in: $ids}}, {age: {_eq: 30}}]}) { name } }",
                     &["Alice", "Bob"],
                 ),
-                scan_reads(2),
+                scan_reads(2, 1),
             ),
             request(
                 naming(
