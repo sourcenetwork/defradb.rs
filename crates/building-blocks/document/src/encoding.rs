@@ -172,6 +172,11 @@ pub(crate) fn infer_json_value(
     }
 }
 
+fn json_float32(value: &serde_json::Value) -> Option<f32> {
+    let rounded = value.as_f64()? as f32;
+    rounded.is_finite().then_some(rounded)
+}
+
 /// Coerce a JSON value to a `NormalValue` according to a declared scalar field
 /// kind. This is the single source of truth shared by the mutation-create path
 /// and the migration/reindex path so the two cannot drift on scalar encoding.
@@ -198,7 +203,7 @@ pub fn json_to_normal_value_for_kind(
     match kind.base_kind() {
         ScalarKind::NillableInt => value.as_i64().map(NormalValue::Int),
         ScalarKind::NillableFloat64 => value.as_f64().map(NormalValue::Float64),
-        ScalarKind::NillableFloat32 => value.as_f64().map(|f| NormalValue::Float32(f as f32)),
+        ScalarKind::NillableFloat32 => json_float32(value).map(NormalValue::Float32),
         ScalarKind::NillableBool => value.as_bool().map(NormalValue::Bool),
         ScalarKind::NillableString | ScalarKind::DocID | ScalarKind::NillableBlob => {
             value.as_str().map(|s| NormalValue::String(s.to_string()))
@@ -288,19 +293,14 @@ pub fn json_to_normal_value_for_array_kind(
             .map(NormalValue::NillableFloat64ElementArray),
         ScalarArrayKind::Float32Array => values
             .iter()
-            .map(|value| match value {
-                JsonValue::Number(value) => value.as_f64().map(|value| value as f32),
-                JsonValue::Null => None,
-                _ => None,
-            })
+            .map(json_float32)
             .collect::<Option<Vec<_>>>()
             .map(NormalValue::Float32Array),
         ScalarArrayKind::NillableFloat32Array => values
             .iter()
             .map(|value| match value {
-                JsonValue::Number(value) => value.as_f64().map(|value| Some(value as f32)),
                 JsonValue::Null => Some(None),
-                _ => None,
+                _ => json_float32(value).map(Some),
             })
             .collect::<Option<Vec<_>>>()
             .map(NormalValue::NillableFloat32ElementArray),

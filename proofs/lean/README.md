@@ -156,6 +156,12 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+Typed JSON numbers (`TypedJsonFloat`): An out-of-range Float32 rejects the full list without erasing real nulls.
+See `crates/building-blocks/document/src/encoding.rs`.
+
+- `rejectList`: `[propext]`
+- `keepNull`: *(no axioms)*
+
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
