@@ -277,6 +277,9 @@ testo index::update_filter::a_concurrent_write_of_another_field_commits_beside_a
 testo index::update_filter::an_indexed_filter_update_sees_an_earlier_statement_of_its_request
 # Rust returns an indexed `_or` filter update's documents in collection order, as an unindexed one; Go returns them in the order the index branches match.
 testo index::update_filter::an_indexed_or_filter_update_returns_its_documents_in_collection_order
+# Go emits the indexed `_or` branches in request order even with an explicit order.
+# Rust orders the distinct matches before applying limit and offset.
+testo index::ordered_union::branch_order_cannot_choose_the_first_row
 # Rust decides a query's node access with `get-collection`; Go's node policy has no `get-collection` relation and refuses the grant the scenario needs.
 testo acp::nac::core_decision::a_document_the_caller_may_not_read_is_left_out_without_an_error
 # Rust refuses a mutation sent as GET /graphql (400, nothing written); Go runs it (#3828).
