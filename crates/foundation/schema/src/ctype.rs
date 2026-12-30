@@ -277,6 +277,7 @@ mod tests {
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.collection_version.define.crdt_byte")]
     fn a_custom_type_carries_its_name_beside_code_eight() {
         let custom = CType::Custom(CrdtName::new("maxreg").unwrap());
         assert_eq!(custom.to_u8(), 8);
@@ -371,6 +372,10 @@ mod tests {
                 );
             }
         }
+        let wider = serde_json::from_str::<CType>("18446744073709551616").unwrap_err();
+        assert!(wider
+            .to_string()
+            .contains("CType must be a positive integer"));
     }
 
     #[test]
