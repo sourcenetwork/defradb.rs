@@ -23,6 +23,7 @@ use query::QueryExecutor;
 use query::QueryRequest;
 use std::sync::Arc;
 use storage::corekv::Store;
+use storage::namespace::Namespace;
 use storage::RegolithStore;
 
 const COLLECTION_SIZE: usize = 2000;
@@ -162,13 +163,23 @@ where
     S: Store + 'static,
 {
     let (db, store) = seeded_db(store).await;
-    let keys_before = store.keys_read();
-    let gets_before = store.point_gets();
-
     let runner = query::QueryRunner::with_provider(
         LensedAutoCommitFetcher::new(db.clone()),
         db::DbCollectionProvider::new_arc(db.clone()),
     );
+
+    // Execute reports counters, not collection names. Identify the scan at the store.
+    let users = db.require_collection("Users").unwrap();
+    let users_prefix = [
+        [Namespace::Datastore.prefix()].as_slice(),
+        storage::keys::DOC_KEY_PREFIX,
+        users.collection_id().as_bytes(),
+        b"/",
+    ]
+    .concat();
+    store.take_scan_prefixes();
+    let keys_before = store.keys_read();
+    let gets_before = store.point_gets();
 
     let response = runner
         .execute(QueryRequest::new(format!(
@@ -176,8 +187,18 @@ where
         )))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let explain = &response.data.expect("missing execute response")["explain"];
+    assert_eq!(explain["executionSuccess"], true, "{explain}");
+    let top = &explain["operationNode"][0]["selectTopNode"];
+    let scan = &top["limitNode"]["selectNode"]["scanNode"];
+    assert_eq!(scan["docFetches"], LIMIT, "{explain}");
+    assert!(
+        store.take_scan_prefixes().contains(&users_prefix),
+        "explain(execute) did not scan Users"
+    );
 
     let keys = store.keys_read() - keys_before;
+    assert!(keys > 0, "explain(execute) read no keys from storage");
     assert!(
         keys <= LIMIT * 2,
         "explain(execute) on a limit-{LIMIT} query read {keys} keys from \
