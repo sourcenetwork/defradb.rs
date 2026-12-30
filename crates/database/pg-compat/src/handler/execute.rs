@@ -17,7 +17,7 @@ use crate::encode;
 use crate::metadata::{IndexInfo, PrimaryKeyInfo};
 
 use super::auth;
-use super::{cascade, format_errors, pg_error, DefraQueryHandler, Mutation, TXN_ID_KEY};
+use super::{cascade, format_errors, pg_error, DefraQueryHandler, Mutation};
 
 /// What the rows of one `INSERT ... ON CONFLICT` produced.
 struct UpsertOutcome {
@@ -26,7 +26,7 @@ struct UpsertOutcome {
     row_count: usize,
 }
 
-fn upsert_error(errors: &[query::QueryResponseError]) -> PgWireError {
+fn mutation_error(errors: &[query::QueryResponseError]) -> PgWireError {
     use query::executor::{
         PERMISSION_DENIED_ERROR_CODE, TXN_CONFLICT_ERROR_CODE, TXN_RETRY_EXHAUSTED_ERROR_CODE,
     };
@@ -52,6 +52,39 @@ impl DefraQueryHandler {
 
     /// Translate SQL, execute, and return a single Response.
     pub(crate) async fn execute_sql<C>(&self, client: &mut C, sql: &str) -> PgWireResult<Response>
+    where
+        C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+    {
+        let result = self.execute_statement(client, sql, false).await;
+        if self.implicit(client) && !matches!(result, Ok(Response::TransactionStart(_))) {
+            if result.is_ok() {
+                self.commit_pipeline(client).await?;
+            } else {
+                self.abandon_open_txn();
+            }
+        }
+        result
+    }
+
+    pub(super) async fn commit_pipeline(
+        &self,
+        client: &mut (impl ClientInfo + Send),
+    ) -> PgWireResult<()> {
+        self.take_transaction(client)?
+            .commit()
+            .await
+            .map_err(|error| {
+                // Previously returned rows cannot be replayed on a commit conflict.
+                mutation_error(&[query::QueryResponseError::from_query_error(error)])
+            })
+    }
+
+    pub(super) async fn execute_statement<C>(
+        &self,
+        client: &mut C,
+        sql: &str,
+        extended: bool,
+    ) -> PgWireResult<Response>
     where
         C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
     {
@@ -96,7 +129,18 @@ impl DefraQueryHandler {
             }
         };
 
-        let txn_id = client.metadata().get(TXN_ID_KEY).cloned();
+        // Read-only pipelines need no write transaction. Once the first
+        // write starts one, all subsequent reads and writes use its snapshot.
+        if extended
+            && self.transaction.is_none()
+            && matches!(
+                statement,
+                SqlStatement::Mutation { .. } | SqlStatement::Upsert { .. }
+            )
+        {
+            self.begin(client).await?;
+        }
+        let txn_id = self.txn_id();
         let caller = auth::session_caller(client);
 
         match statement {
@@ -440,7 +484,7 @@ impl DefraQueryHandler {
             {
                 Err(error)
             }
-            (Err(error), _) => Err(upsert_error(&[
+            (Err(error), _) => Err(mutation_error(&[
                 query::QueryResponseError::from_query_error(error),
             ])),
             (Ok(_), Some(Ok(response))) => Ok(response),
@@ -473,7 +517,7 @@ impl DefraQueryHandler {
                 if check_response.has_errors() {
                     // A failed existence check is not a miss: inserting on it
                     // would turn a failed statement into an apparent success.
-                    return Err(upsert_error(&check_response.errors));
+                    return Err(mutation_error(&check_response.errors));
                 }
                 check_response
                     .data
@@ -502,7 +546,7 @@ impl DefraQueryHandler {
 
             let mut response = Self::execute_on(executor, graphql, txn_id, caller).await?;
             if response.has_errors() {
-                return Err(upsert_error(&response.errors));
+                return Err(mutation_error(&response.errors));
             }
             if let Some(docs) = response
                 .data

@@ -18,6 +18,22 @@ For a collection field returned as `jsonb` (OID 3802, text format), `SELECT` and
 
 A missing field or a top-level null returns SQL `NULL`, not the text `null`. Ordinary `text` stays unquoted and ordinary `boolean` stays `t` or `f`. None of these values causes a SQL error.
 
+# `defra.pg_compat.transaction.pipeline`: Extended writes commit together at Sync
+
+- **Parents:** ["defra"]
+- **Scope:** "The native test in crates/database/pg-compat/tests/wire.rs observes handle abandonment and injects a commit failure. Testo cannot force a commit conflict or inspect the transaction registry."
+- **Scenarios:** ["pg_compat::write_pipeline::missing_portal_before_sync_rolls_back_completed_insert", "pg_compat::write_pipeline::flush_keeps_both_inserts_private_until_sync", "pg_compat::write_pipeline::explicit_transaction_survives_sync_until_commit", "pg_compat::write_pipeline::explicit_transaction_survives_sync_until_rollback", "pg_compat::write_pipeline::a_failed_statement_discards_an_earlier_write_at_sync", "pg_compat::write_pipeline::disconnect_before_sync_discards_the_write", "pg_compat::write_pipeline::a_pipeline_reads_its_own_writes_before_sync", "wire::a_pipeline_releases_its_handle_on_commit_failure_or_disconnect"]
+
+Outside `BEGIN`, extended-protocol writes through one connection share a
+transaction until `Sync`. The writer sees its changes; `CommandComplete` and
+`Flush` do not make them visible to other connections. Successful `Sync`
+commits all the writes. An error, including a missing portal, discards the
+pending writes at recovery `Sync`. The session returns to idle in either
+case. Disconnecting before `Sync` does not commit. A Simple Query that ends
+an implicit pipeline commits on success and rolls back on error. `BEGIN`
+leaves the transaction under the client's control across `Sync`, until
+`COMMIT` or `ROLLBACK`.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]

@@ -10,13 +10,13 @@ mod query_set_ops;
 
 use std::sync::Arc;
 
-use futures::Sink;
 use identity::auth::{request_context, Caller};
-use kovan::Atom;
+use kovan::{Atom, AtomOption};
 use pgwire::api::results::{Response, Tag};
 use pgwire::api::ClientInfo;
 use pgwire::error::{PgWireError, PgWireResult};
-use pgwire::messages::PgWireBackendMessage;
+use pgwire::messages::response::TransactionStatus;
+
 use query::{CollectionProvider, QueryExecutor, QueryRequest, TransactionHandle};
 use tracing::debug;
 
@@ -27,8 +27,6 @@ use crate::metadata::DdlMetadata;
 pub(crate) use cascade::CascadeChildError;
 pub use protocol::DefraHandlerFactory;
 use protocol::DefraQueryParser;
-
-const TXN_ID_KEY: &str = "txn_id";
 
 fn session_context(caller: Option<&Caller>) -> defra_core::RequestContext {
     request_context(caller.map(|c| &c.did), None, caller.map(|c| c.expires_at))
@@ -50,7 +48,9 @@ pub struct DefraQueryHandler {
     collections: Arc<dyn CollectionProvider>,
     parser: Arc<DefraQueryParser>,
     schema_manager: Option<Arc<dyn SchemaManager>>,
-    ddl_metadata: Atom<DdlMetadata>,
+    ddl_metadata: Arc<Atom<DdlMetadata>>,
+    // Shared by pgwire's Simple and Extended handlers for this connection only.
+    transaction: AtomOption<TransactionHandle>,
     pub(super) join_memory_bytes: usize,
     #[cfg(test)]
     join_visits: std::sync::atomic::AtomicUsize,
@@ -70,12 +70,30 @@ impl DefraQueryHandler {
             collections,
             parser,
             schema_manager,
-            ddl_metadata: Atom::new(DdlMetadata::default()),
+            ddl_metadata: Arc::new(Atom::new(DdlMetadata::default())),
+            transaction: AtomOption::none(),
             join_memory_bytes: crate::DEFAULT_JOIN_MEMORY_BYTES,
             #[cfg(test)]
             join_visits: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             join_reads: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    // The server shares the catalog, never the transaction, across sockets.
+    pub(super) fn for_connection(&self) -> Self {
+        Self {
+            executor: self.executor.clone(),
+            collections: self.collections.clone(),
+            parser: self.parser.clone(),
+            schema_manager: self.schema_manager.clone(),
+            ddl_metadata: self.ddl_metadata.clone(),
+            transaction: AtomOption::none(),
+            join_memory_bytes: self.join_memory_bytes,
+            #[cfg(test)]
+            join_visits: Default::default(),
+            #[cfg(test)]
+            join_reads: Default::default(),
         }
     }
 
@@ -85,7 +103,7 @@ impl DefraQueryHandler {
     {
         // A FATAL expiry ends the session and abandons its transaction
         // before either Describe or Execute can inspect the snapshot.
-        auth::ensure_session_live(client).inspect_err(|_| self.abandon_open_txn(client))
+        auth::ensure_session_live(client).inspect_err(|_| self.abandon_open_txn())
     }
 
     async fn execute_graphql(
@@ -279,17 +297,17 @@ impl DefraQueryHandler {
         Ok(execution_tag(&kind, row_count))
     }
 
-    async fn handle_begin_single<C>(&self, client: &mut C) -> PgWireResult<Response>
-    where
-        C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
-    {
-        if client.metadata().contains_key(TXN_ID_KEY) {
-            return Err(pg_error(
-                "25001",
-                "there is already a transaction in progress".to_string(),
-            ));
-        }
+    // pgwire changes its transaction status only for BEGIN and an explicit
+    // transaction end. An idle client with a handle owns an implicit group.
+    fn implicit(&self, client: &impl ClientInfo) -> bool {
+        client.transaction_status() == TransactionStatus::Idle && self.transaction.is_some()
+    }
 
+    fn txn_id(&self) -> Option<String> {
+        self.transaction.load().map(|handle| handle.to_string())
+    }
+
+    async fn begin(&self, client: &(impl ClientInfo + Sync)) -> PgWireResult<()> {
         let handle = self
             .executor
             .begin_txn_as(
@@ -298,76 +316,78 @@ impl DefraQueryHandler {
             )
             .await
             .map_err(|e| pg_error("XX000", e.to_string()))?;
+        self.transaction.store_some(handle);
+        Ok(())
+    }
 
-        client
-            .metadata_mut()
-            .insert(TXN_ID_KEY.to_string(), handle.to_string());
-
+    async fn handle_begin_single(
+        &self,
+        client: &(impl ClientInfo + Sync),
+    ) -> PgWireResult<Response> {
+        if client.transaction_status() != TransactionStatus::Idle {
+            return Err(pg_error(
+                "25001",
+                "there is already a transaction in progress".to_string(),
+            ));
+        }
+        // BEGIN in a pipeline promotes the existing transaction.
+        if self.transaction.is_none() {
+            self.begin(client).await?;
+        }
         Ok(Response::TransactionStart(Tag::new("BEGIN")))
     }
 
-    async fn handle_commit_single<C>(&self, client: &mut C) -> PgWireResult<Response>
-    where
-        C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
-    {
-        let txn_id =
-            client.metadata().get(TXN_ID_KEY).cloned().ok_or_else(|| {
-                pg_error("25P01", "there is no transaction in progress".to_string())
-            })?;
-
-        let handle: TransactionHandle = txn_id
-            .parse()
-            .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
-
+    fn take_transaction(
+        &self,
+        client: &mut impl ClientInfo,
+    ) -> PgWireResult<query::TransactionGuard<'_, dyn QueryExecutor>> {
+        let handle = self
+            .transaction
+            .take()
+            .ok_or_else(|| pg_error("25P01", "there is no transaction in progress".to_string()))?;
         let owner = session_context(auth::session_caller(client).as_ref());
-        client.metadata_mut().remove(TXN_ID_KEY);
-        // The guard finalizes or abandons the handle even on failure. Report
-        // errors outside the block so the next statement can start afresh.
-        client.set_transaction_status(pgwire::messages::response::TransactionStatus::Idle);
-        query::TransactionGuard::adopt(self.executor.as_ref(), owner, handle)
+        // The guard finalizes or abandons the handle even on failure.
+        client.set_transaction_status(TransactionStatus::Idle);
+        Ok(query::TransactionGuard::adopt(
+            self.executor.as_ref(),
+            owner,
+            (*handle).clone(),
+        ))
+    }
+
+    async fn handle_commit_single(
+        &self,
+        client: &mut (impl ClientInfo + Send),
+    ) -> PgWireResult<Response> {
+        self.take_transaction(client)?
             .commit()
             .await
             .map_err(commit_error)?;
-
         Ok(Response::TransactionEnd(Tag::new("COMMIT")))
     }
 
-    async fn handle_discard_single<C>(&self, client: &mut C) -> PgWireResult<Response>
-    where
-        C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
-    {
-        let txn_id =
-            client.metadata().get(TXN_ID_KEY).cloned().ok_or_else(|| {
-                pg_error("25P01", "there is no transaction in progress".to_string())
-            })?;
-
-        let handle: TransactionHandle = txn_id
-            .parse()
-            .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
-
-        let owner = session_context(auth::session_caller(client).as_ref());
-        client.metadata_mut().remove(TXN_ID_KEY);
-        client.set_transaction_status(pgwire::messages::response::TransactionStatus::Idle);
-        query::TransactionGuard::adopt(self.executor.as_ref(), owner, handle)
+    async fn handle_discard_single(
+        &self,
+        client: &mut (impl ClientInfo + Send),
+    ) -> PgWireResult<Response> {
+        self.take_transaction(client)?
             .discard()
             .await
             .map_err(|e| pg_error("XX000", e.to_string()))?;
-
         Ok(Response::TransactionEnd(Tag::new("ROLLBACK")))
     }
 
-    /// Drops the session's open transaction, if any, without committing it:
-    /// a session ending without a ROLLBACK leaves nothing registered.
-    fn abandon_open_txn<C>(&self, client: &mut C)
-    where
-        C: ClientInfo,
-    {
-        let Some(txn_id) = client.metadata_mut().remove(TXN_ID_KEY) else {
-            return;
-        };
-        if let Ok(handle) = txn_id.parse::<TransactionHandle>() {
+    fn abandon_open_txn(&self) {
+        if let Some(handle) = self.transaction.take() {
             self.executor.abandon_txn(&handle);
         }
+    }
+}
+
+impl Drop for DefraQueryHandler {
+    fn drop(&mut self) {
+        // Includes EOF, a failed socket write, and cancellation before Sync.
+        self.abandon_open_txn();
     }
 }
 

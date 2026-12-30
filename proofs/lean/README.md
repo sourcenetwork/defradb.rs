@@ -218,6 +218,11 @@ Retry clock after a delivery (`RetrySchedule.Delivery`):
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`
 - `RetrySchedule.bump_climbs`: *(no axioms)*
 
+PostgreSQL implicit writes (`PipelineCommit`): Only a successful Sync publishes an implicit group.
+See `crates/database/pg-compat/src/handler/execute.rs`.
+
+- `recovery`, `privateUntilSync`, `complete`, `callerOwned`: *(no axioms)*
+
 Convergence:
 
 - `lwwState_merge_assoc`: `[propext]`

@@ -1,0 +1,26 @@
+use super::{Axis, Property, Tier};
+
+pub(super) const CRATES: &str = "pg-compat, integration-test";
+const PLAN: &str = "crates/database/pg-compat/src/handler/execute.rs DefraQueryHandler::execute_statement; crates/database/pg-compat/src/handler/protocol.rs DefraQueryHandler::on_sync; crates/database/pg-compat/src/wire/process.rs run, dispatch";
+const CASE: &str = "tools/integration-test/tests/testo/pg_compat/write_pipeline.rs missing_portal_before_sync_rolls_back_completed_insert, flush_keeps_both_inserts_private_until_sync, explicit_transaction_survives_sync_until_commit, explicit_transaction_survives_sync_until_rollback, a_failed_statement_discards_an_earlier_write_at_sync, disconnect_before_sync_discards_the_write, a_pipeline_reads_its_own_writes_before_sync";
+
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "Extended writes share a transaction through Sync",
+        name: "Extended writes share a transaction through Sync",
+        axis: Axis::Lean,
+        anchor: PLAN,
+        model_ref: "PipelineCommit.recovery / privateUntilSync / complete / callerOwned",
+        tiers: &[Tier::Contract],
+        bound_by: CASE,
+    },
+    Property {
+        family: "Extended writes share a transaction through Sync",
+        name: "INV_Group",
+        axis: Axis::Tla,
+        anchor: PLAN,
+        model_ref: "MC_PipelineCommit_{Green,Red_Last,Red_Eager,Red_Blind,Red_Flush,Red_Portal,Red_Sql,Red_Close,Red_Steal,Red_Drop}.cfg",
+        tiers: &[Tier::Contract],
+        bound_by: CASE,
+    },
+];

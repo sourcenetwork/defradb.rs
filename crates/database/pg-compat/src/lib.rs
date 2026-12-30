@@ -113,10 +113,7 @@ impl PgServer {
             self.address
         );
 
-        let factory = Arc::new(DefraHandlerFactory::new(
-            Arc::new(self.handler),
-            self.address.to_string(),
-        ));
+        let auth = Arc::new(handler::auth::DIDAuthHandler::new(self.address.to_string()));
         let mut connections = TaskSet::new(self.edge.clone());
         let mut closing = pin!(self.edge.closing());
         loop {
@@ -134,7 +131,8 @@ impl PgServer {
             }
             info!("PG connection from {}", peer);
 
-            let factory = factory.clone();
+            let factory =
+                DefraHandlerFactory::new(Arc::new(self.handler.for_connection()), auth.clone());
             let edge = self.edge.clone();
             let tls = self.tls.clone();
             let require_tls = self.require_tls;
