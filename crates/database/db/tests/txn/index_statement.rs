@@ -156,12 +156,12 @@ fn commit_waits_for_backfill_and_a_committed_drop_removes_the_index() {
             matches!(early, Err(workers::Error::TimedOut)),
             "commit finished before the backfill was released: {early:?}"
         );
+        entered.expect("backfill never reached the build gate");
         workers::timeout(wait, commit)
             .await
             .expect("commit stalled after releasing the backfill")
             .unwrap()
             .unwrap();
-        entered.expect("backfill never reached the build gate");
         assert_committed_index(&db, root, &index, &keys).await;
 
         let discard = registry.begin_as(&context, false).await.unwrap();
