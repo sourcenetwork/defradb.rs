@@ -34,7 +34,9 @@
 \*   it no longer serves the version and no connected peer serves it either,
 \*   and the broadcast once no connected peer serves it, whether or not its
 \*   sender is connected: a broadcast was never acknowledged, so nothing is
-\*   owed to its sender. No clock is read anywhere;
+\*   owed to its sender. No clock is read anywhere. This model keeps every
+\*   direct pusher as an owner; the code keeps only the latest, which
+\*   ViewStagedOwner explains;
 \* * the node restarts: no call survives it, so calls let go, while pushes
 \*   and the switch go on from what is on disk;
 \* * a responder goes offline and comes back; a responder holds a version
