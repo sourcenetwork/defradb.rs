@@ -5948,6 +5948,7 @@ dependencies = [
  "futures",
  "hex",
  "kovan-map",
+ "mantra-macros",
  "rapidhash",
  "regolith",
  "serde",
