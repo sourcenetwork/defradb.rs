@@ -208,17 +208,17 @@ impl DefraQueryHandler {
                 index_name,
                 table_name,
                 columns,
+                if_not_exists,
             } => {
-                if let Some(name) = &index_name {
-                    self.ddl_metadata.rcu(|current| {
-                        let mut next = current.clone();
-                        next.add_index(IndexInfo {
-                            index_name: name.clone(),
-                            table_name: table_name.clone(),
-                            columns: columns.clone(),
-                        });
-                        next
-                    });
+                if let Some(index_name) = index_name {
+                    self.register_index(
+                        IndexInfo {
+                            index_name,
+                            table_name,
+                            columns,
+                        },
+                        if_not_exists,
+                    )?;
                 }
                 debug!(sql, "DDL CREATE INDEX accepted");
                 Ok(encode::encode_empty_response("CREATE INDEX"))
@@ -318,6 +318,34 @@ impl DefraQueryHandler {
                 )
                 .await
             }
+        }
+    }
+
+    fn register_index(&self, mut index: IndexInfo, if_not_exists: bool) -> PgWireResult<()> {
+        loop {
+            let current = self.ddl_metadata.load();
+            if current
+                .indexes
+                .iter()
+                .any(|entry| entry.index_name == index.index_name)
+            {
+                return if if_not_exists {
+                    Ok(())
+                } else {
+                    Err(pg_error(
+                        "42P07",
+                        format!("relation \"{}\" already exists", index.index_name),
+                    ))
+                };
+            }
+            let mut next = current.clone();
+            next.add_index(index);
+            let Err(mut unpublished) = self.ddl_metadata.compare_and_swap(&current, next) else {
+                return Ok(());
+            };
+            // A concurrent DDL statement won. Reuse our entry, but check its
+            // name again against the new snapshot before trying to publish.
+            index = unpublished.indexes.pop().expect("just appended the index");
         }
     }
 

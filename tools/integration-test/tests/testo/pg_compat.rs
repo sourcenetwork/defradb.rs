@@ -14,6 +14,7 @@ mod catalog;
 mod conflict_target;
 mod frames;
 mod grouped_join;
+mod index_name;
 mod join_width;
 mod jsonb;
 mod predicate_depth;
