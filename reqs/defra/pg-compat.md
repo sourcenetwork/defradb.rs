@@ -152,6 +152,14 @@ A write or a predicate that needs field types must stop before execution when th
 
 In an explicit transaction, resolve the statement against that transaction’s collection view, including both operands of a set operation. A table still visible there remains available for filtering, writes and result encoding even after it disappears from the global catalog.
 
+# `defra.pg_compat.missing_relation`: An absent source is not an empty result
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::missing_relation::absent_tables_fail_before_an_ordinary_request", "wire::failed_write_schema_lookup_cannot_dispatch_an_untyped_mutation"]
+- **Scope:** "`crates/database/pg-compat/tests/wire.rs` observes the request queue and injects a provider failure. A Testo client cannot distinguish an early refusal from a failure after dispatch."
+
+A simple or prepared read, including `DISTINCT` without a predicate, must resolve its named table before fetching any rows. A missing table returns `42P01` and `relation "<name>" does not exist` for a read, `INSERT`, `UPDATE` or `DELETE`. Describing a table result reports the same absence. A provider failure reports `XX000` with its diagnostic, never a missing table or a successful empty result. An existing empty table retains its columns and returns zero rows. `SELECT 1` works without a table.
+
 # `defra.pg_compat.parameters`: Parameter values follow their destination columns
 
 - **Parents:** ["defra"]

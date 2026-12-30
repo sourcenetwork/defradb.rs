@@ -194,6 +194,7 @@ impl DefraQueryHandler {
     async fn handle_query_single(
         &self,
         graphql: &str,
+        collection: &schema::CollectionVersion,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
@@ -216,11 +217,9 @@ impl DefraQueryHandler {
             _ => return Ok(encode::encode_empty_response("SELECT 0")),
         };
 
-        let collections = self.session_collections(txn_id, caller)?;
-        let col = Self::require_collection(collections.as_ref(), &table_name).await?;
         let fields_str = extract_fields_from_graphql(graphql);
         let requested = encode::extract_requested_fields(&fields_str);
-        encode::encode_response(docs, &col, &requested)
+        encode::encode_response(docs, collection, &requested)
     }
 
     async fn handle_mutation_single(

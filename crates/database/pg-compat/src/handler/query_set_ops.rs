@@ -96,6 +96,10 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
+        let collections = self.session_collections(txn_id, caller)?;
+        let collection = Self::require_collection(collections.as_ref(), outer_table).await?;
+        Self::require_collection(collections.as_ref(), inner_table).await?;
+
         // Execute inner query to get values
         let inner_graphql = format!("query {{ {} {{ {} }} }}", inner_table, inner_column);
 
@@ -145,7 +149,7 @@ impl DefraQueryHandler {
 
         debug!(graphql = %outer_graphql, "Executing subquery outer");
 
-        self.handle_query_single(&outer_graphql, txn_id, caller)
+        self.handle_query_single(&outer_graphql, &collection, txn_id, caller)
             .await
     }
 }

@@ -243,10 +243,7 @@ impl DefraQueryHandler {
         let txn_id = client.metadata().get(super::TXN_ID_KEY).map(String::as_str);
         let caller = super::auth::session_caller(client);
         let collections = self.session_collections(txn_id, caller.as_ref())?;
-        let collection = match collections.get_collection(&table_name).await {
-            Ok(Some(col)) => col,
-            _ => return Ok(vec![]),
-        };
+        let collection = Self::require_collection(collections.as_ref(), &table_name).await?;
 
         let columns = {
             let select_cols = encode::extract_select_columns(sql);
