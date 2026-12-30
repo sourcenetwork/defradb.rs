@@ -58,7 +58,7 @@ For `numbers: [Int!] @constraints(size: 2)`, creating or updating with a two-ele
 # `defra.mutation.counter_result`: An update returns the new counter total
 
 - **Parents:** ["go.mutation.crdt", "go.mutation.update"]
-- **Scenarios:** ["mutation_counter_return::a_filtered_counter_update_returns_the_new_total"]
+- **Scenarios:** ["mutation::update::crdt::counter_return::a_filtered_counter_update_returns_the_new_total"]
 
 When a filtered update adds to or subtracts from an integer PN counter, the
 returned row has the matching document's ID and its new total, not the amount
