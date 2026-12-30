@@ -1,6 +1,8 @@
 ------------------------- MODULE OrderedUnion -------------------------
-\* Rust: crates/engine/query/src/planner/builder/mod.rs plan_with_index_info
-\* Rust: crates/engine/query/src/planner/builder/index_methods.rs is_merged, try_select_index
+\* Rust: crates/engine/query/src/planner/builder/mod.rs
+\* `plan_with_index_info`
+\* Rust: crates/engine/query/src/planner/builder/index_methods.rs
+\* `is_merged`, `try_select_index`
 \* Two ages appear in either branch order. A third match can overlap the
 \* first one. A scan that concatenates branches cannot stop at the end of
 \* the first group: an unseen branch can contain the top result.
