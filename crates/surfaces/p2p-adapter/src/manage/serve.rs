@@ -494,6 +494,42 @@ mod tests {
         );
     }
 
+    fn check_listing(filter: p2p::ReplicationFilter, expected: serde_json::Value) {
+        let mut peer = p2p::ReplicatorInfo::from_raw("peer".into(), vec!["User".into()], vec![]);
+        peer.filters.insert("User".into(), filter.clone());
+        let mut listing = crate::to_http_replicator_info(peer);
+        let mut wire = serde_json::to_value(&listing).unwrap();
+        assert_eq!(wire["filters"]["User"], expected);
+        listing.filters = serde_json::from_value(wire["filters"].take()).unwrap();
+        assert_eq!(to_p2p_replicator_info(listing).filters["User"], filter);
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.replicator_filter.listing")]
+    fn replicator_listing_keeps_sibling_operators() {
+        use serde_json::json;
+        for conditions in [
+            json!({"age": {"_eq": 5, "_gt": 10}}),
+            json!({"age": {"_gt": 10, "_eq": 5}}),
+            json!({"age": {"_eq": 5}, "name": {"_eq": "Sam"}}),
+            json!({"age": {"_gt": 10}}),
+        ] {
+            check_listing(
+                p2p::ReplicationFilter::predicate(conditions.as_object().unwrap().clone()),
+                json!({"Conditions": conditions}),
+            );
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.replicator_filter.listing")]
+    fn a_single_equality_keeps_the_legacy_shape() {
+        check_listing(
+            p2p::ReplicationFilter::eq("age", 5.into()),
+            serde_json::json!({"Field": "age", "Value": 5}),
+        );
+    }
+
     /// A rich (non-`_eq`) predicate must survive the reply-path http->p2p
     /// conversion intact. Reconstructing via `new(field, value)` would ignore
     /// `conditions` and corrupt it into `Predicate({"": {"_eq": null}})`.

@@ -225,6 +225,11 @@ Convergence:
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
+Replicator listings (`ReplicatorPredicateShape`): The single-equality shortcut preserves the complete predicate.
+See `crates/surfaces/p2p-adapter/src/lib.rs`.
+
+- `round_trip`, `compatible`: *(no axioms)*
+
 Generic `CrdtField` core:
 
 - `CrdtField.swap`: *(no axioms)*

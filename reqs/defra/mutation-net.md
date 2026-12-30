@@ -319,6 +319,14 @@ A node's peer info lists its addresses as pinc writes them, `<peer id>@<ip>:<por
 
 With `{agent_did: {_in: ["did:a", "did:b"]}}`, documents for `did:a` and `did:b` reach the target and one for `did:c`, written before them, does not. With `{agent_did: {_eq: "did:a"}, kind: {_eq: "x"}}`, only the document matching both fields reaches it; `(did:a, y)` and `(did:b, x)` do not. `{_and: [{agent_did: {_eq: "did:a"}}, {kind: {_eq: "x"}}]}` composes filters the same way. A relay with a filtered replicator applies that filter to a document it received from an unfiltered replicator just as it does to its own write: in a `db0 -> db1 -> db2` chain where `db1 -> db2` matches `agent_did: did:a`, the matching documents written on `db0` and `db1` both reach `db2`, while a non-matching document written on `db0` stops at `db1`. When `db0` later deletes its matching document, the delete reaches `db2` and removes it there too.
 
+# `defra.replicator_filter.listing`: Replicator listings preserve the whole predicate
+
+- **Parents:** ["defra.replicator_filter"]
+- **Scenarios:** ["manage::serve::tests::replicator_listing_keeps_sibling_operators", "manage::serve::tests::a_single_equality_keeps_the_legacy_shape"]
+- **Scope:** "Native tests in crates/surfaces/p2p-adapter/src/manage/serve.rs: Testo cannot inspect the serialized listing before the management adapter reconstructs a peer predicate."
+
+A listing uses `Field` and `Value` for one field with just `_eq`. With another operator on that field, or another field, `Conditions` carries the entire predicate. The order of the operators makes no difference.
+
 # `defra.replicator_filter.validation`: A filter the schema cannot satisfy is refused
 
 - **Parents:** ["defra.replicator_filter"]

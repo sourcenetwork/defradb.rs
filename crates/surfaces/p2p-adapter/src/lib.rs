@@ -825,7 +825,12 @@ pub(crate) fn p2p_filter_to_http(
         p2p::ReplicationFilter::Predicate(conds) => {
             if conds.len() == 1 {
                 let (field, condition) = conds.iter().next()?;
-                if let Some(value) = condition.as_object().and_then(|op| op.get("_eq")).cloned() {
+                if let Some(value) = condition
+                    .as_object()
+                    .filter(|ops| ops.len() == 1)
+                    .and_then(|ops| ops.get("_eq"))
+                    .cloned()
+                {
                     return Some(crate::ReplicationFilter::eq(field.clone(), value));
                 }
             }
