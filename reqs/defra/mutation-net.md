@@ -448,6 +448,15 @@ Replacing a `[DateTime!]` or `[DateTime]` element with the same instant at a dif
 
 Scope: `whole_document_put_preserves_only_untouched_legacy_registers` seeds a legacy document directly and checks that saving an unrelated field preserves untouched register bytes and priorities.
 
+# `defra.crdt.edit_after_restart`: Text and JSON edits survive a restart and can continue
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation_crdt_restart::text_and_json_remain_editable_after_restart"]
+
+After a node restarts, the same document keeps its edited text and JSON.
+Deleting part of that text and changing a different JSON member preserves
+the remaining text and the first member’s value, even after another restart.
+
 # `defra.crdt.text_convergence`: Concurrent text edits converge with both kept
 
 - **Parents:** ["defra"]
