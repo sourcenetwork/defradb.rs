@@ -2,36 +2,31 @@ use rapidhash::RapidHashSet;
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
+use crate::error::Result;
 use crate::mapper::{AggregateTarget, GroupBy, OrderDirection};
 use crate::plan::{compare_json_values, resolve_nested_field};
 
 /// Select the items a relation or inline-array aggregate target reads.
 pub(crate) fn select_target_items<'a>(
-    items: &'a [JsonValue],
+    items: impl IntoIterator<Item = &'a JsonValue>,
     target: &AggregateTarget,
-) -> Vec<&'a JsonValue> {
-    let mut selected: Vec<&JsonValue> = if let Some(ref filter) = target.filter {
-        let field_name = target.field_name.as_deref();
-        let has_field_conditions = !filter.referenced_fields().is_empty();
-        items
-            .iter()
-            .filter(|item| {
-                if has_field_conditions {
-                    filter.matches_json_object(item).unwrap_or(false)
-                } else {
-                    let value = match field_name {
-                        Some(field) => item
-                            .as_object()
-                            .and_then(|object| object.get(field))
-                            .unwrap_or(&JsonValue::Null),
-                        None => *item,
-                    };
-                    filter.matches_scalar_value(value).unwrap_or(false)
-                }
-            })
-            .collect()
+) -> Result<Vec<&'a JsonValue>> {
+    let mut selected = if let Some(filter) = &target.filter {
+        let mut selected = Vec::new();
+        for item in items {
+            // The target field is projected only after matching the whole child.
+            let matches = if item.is_object() {
+                filter.matches_json_object(item)?
+            } else {
+                filter.matches_scalar_value(item)?
+            };
+            if matches {
+                selected.push(item);
+            }
+        }
+        selected
     } else {
-        items.iter().collect()
+        items.into_iter().collect()
     };
 
     if let Some(ref order) = target.order {
@@ -63,7 +58,7 @@ pub(crate) fn select_target_items<'a>(
         }
     }
 
-    if let Some(ref limit) = target.limit {
+    Ok(if let Some(limit) = &target.limit {
         let offset = usize::try_from(limit.offset)
             .unwrap_or(usize::MAX)
             .min(selected.len());
@@ -77,7 +72,7 @@ pub(crate) fn select_target_items<'a>(
         }
     } else {
         selected
-    }
+    })
 }
 
 /// Number of distinct `group_by` keys across relation items.
@@ -101,4 +96,29 @@ pub(crate) fn distinct_group_count(items: &[&JsonValue], group_by: &GroupBy) -> 
         })
         .collect::<RapidHashSet<_>>()
         .len() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::QueryError;
+    use crate::mapper::Filter;
+    use serde_json::json;
+
+    #[test]
+    fn aggregate_predicate_error_is_not_an_empty_selection() {
+        let mut target = AggregateTarget::with_field("books", "score");
+        target.filter = Some(Filter::from_conditions_with_max_depth(
+            [("_and".into(), json!([{"score": {"_gt": 2}}]))]
+                .into_iter()
+                .collect(),
+            1,
+        ));
+        let items = [json!({"score": 5})];
+        assert!(matches!(
+            select_target_items(&items, &target),
+            Err(QueryError::InvalidFilter(message))
+                if message == "filter exceeds maximum nesting depth of 1"
+        ));
+    }
 }
