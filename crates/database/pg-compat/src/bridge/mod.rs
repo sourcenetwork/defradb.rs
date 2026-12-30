@@ -186,6 +186,7 @@ pub enum SqlStatement {
         table_name: String,
         aggregates: Vec<AggregateExpr>,
         filter: Option<String>,
+        having_filter: Option<HavingPredicate>,
     },
     /// GROUP BY query with aggregates.
     GroupBy {

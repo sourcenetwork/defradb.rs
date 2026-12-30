@@ -245,11 +245,13 @@ impl DefraQueryHandler {
                 table_name,
                 aggregates,
                 filter,
+                having_filter,
             } => {
                 self.handle_aggregate(
                     &table_name,
                     &aggregates,
                     filter.as_deref(),
+                    having_filter.as_ref(),
                     txn_id.as_deref(),
                     caller.as_ref(),
                 )

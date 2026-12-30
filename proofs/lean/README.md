@@ -213,6 +213,12 @@ Retry ladder (`RetrySchedule.Ladder`):
 - `RetrySchedule.cap_follows_ladder`, `cap_repeats_last`: `[propext, Quot.sound]`
 - `RetrySchedule.default_accepted`: `[propext, Quot.sound]`
 
+Implicit aggregate groups (`ImplicitHaving`): Test the completed group after row filtering and retain the projected columns even if no aggregate row passes.
+See `crates/database/pg-compat/src/handler/query_aggregate.rs`.
+
+- `header`, `empty`: *(no axioms)*
+- `above`: `[propext]`
+
 Grouped HAVING with null results (`HavingNull`): Checking only the true outcomes of comparisons preserves SQL group selection under AND and OR.
 See `crates/database/pg-compat/src/handler/query_aggregate.rs`.
 

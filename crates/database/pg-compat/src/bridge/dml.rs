@@ -92,13 +92,9 @@ pub(crate) fn translate_query(
         ));
     }
 
-    // Validate grouped HAVING even when no recognized aggregate is projected.
-    if select.having.is_some() && aggregate::has_group_by(select) {
-        return aggregate::translate_group_by(select, query, field_types);
-    }
-
-    // Check for aggregates in projection
-    if aggregate::is_aggregate_query(select) {
+    // HAVING implies one group even without keys. Do not let an unsupported
+    // projection fall through to a plain SELECT that ignores its predicate.
+    if select.having.is_some() || aggregate::is_aggregate_query(select) {
         if aggregate::has_group_by(select) {
             return aggregate::translate_group_by(select, query, field_types);
         }

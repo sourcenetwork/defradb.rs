@@ -18,17 +18,18 @@ impl DefraQueryHandler {
         table_name: &str,
         aggregates: &[AggregateExpr],
         filter: Option<&str>,
+        having_filter: Option<&HavingPredicate>,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
-        let mut result_values: Vec<(String, serde_json::Value)> = Vec::new();
+        let mut result_values = Vec::with_capacity(aggregates.len());
 
         for agg in aggregates {
             if agg.distinct && agg.func == AggFunc::Count {
                 let value = self
                     .count_distinct(table_name, agg, filter, txn_id, caller)
                     .await?;
-                result_values.push((agg.alias.clone(), value));
+                result_values.push((agg, value));
                 continue;
             }
 
@@ -57,22 +58,29 @@ impl DefraQueryHandler {
                 ));
             }
 
-            let mut value = response
+            let mut value = match response
                 .data
-                .as_ref()
-                .and_then(|d| d.get(gql_name))
-                .cloned()
-                .unwrap_or(serde_json::Value::Number(0.into()));
+                .and_then(|mut data| data.get_mut(gql_name).map(serde_json::Value::take))
+            {
+                Some(value) => value,
+                None if having_filter.is_some() => {
+                    return Err(super::pg_error(
+                        "XX000",
+                        format!("missing HAVING result for {gql_name}"),
+                    ))
+                }
+                None => serde_json::Value::Number(0.into()),
+            };
             if agg.constant == Some(ConstantArgument::Distinct) {
                 let present = value.as_i64().is_some_and(|count| count > 0);
                 value = serde_json::Value::Number((present as i64).into());
             } else if agg.constant == Some(ConstantArgument::Null) {
                 value = serde_json::Value::Number(0.into());
             }
-            result_values.push((agg.alias.clone(), value));
+            result_values.push((agg, value));
         }
 
-        encode_aggregate_response(&result_values)
+        encode_aggregate_response(&result_values, having_filter)
     }
 
     async fn count_distinct(
@@ -208,23 +216,31 @@ fn agg_func_name(func: &AggFunc) -> &'static str {
     }
 }
 
-fn encode_aggregate_response(values: &[(String, serde_json::Value)]) -> PgWireResult<Response> {
+fn encode_aggregate_response(
+    values: &[(&AggregateExpr, serde_json::Value)],
+    having_filter: Option<&HavingPredicate>,
+) -> PgWireResult<Response> {
     let field_infos: Vec<FieldInfo> = values
         .iter()
-        .map(|(alias, val)| {
+        .map(|(agg, val)| {
             let pg_type = match val {
                 serde_json::Value::Number(n) if n.is_f64() => Type::FLOAT8,
                 serde_json::Value::Number(_) => Type::INT8,
                 _ => Type::TEXT,
             };
-            FieldInfo::new(alias.clone(), None, None, pg_type, FieldFormat::Text)
+            FieldInfo::new(agg.alias.clone(), None, None, pg_type, FieldFormat::Text)
         })
         .collect();
 
     let schema = Arc::new(field_infos);
+    if let Some(having) = having_filter {
+        if !evaluate_having(values, having)? {
+            return Ok(Response::Query(QueryResponse::new(schema, stream::empty())));
+        }
+    }
     let mut encoder = DataRowEncoder::new(schema.clone());
 
-    for (_alias, val) in values {
+    for (_, val) in values {
         match val {
             serde_json::Value::Number(n) if n.is_f64() => {
                 encoder.encode_field(&n.as_f64().unwrap_or(0.0))?;
@@ -248,7 +264,7 @@ fn encode_aggregate_response(values: &[(String, serde_json::Value)]) -> PgWireRe
     let row = encoder.take_row();
     Ok(Response::Query(QueryResponse::new(
         schema,
-        stream::iter(vec![Ok(row)]),
+        stream::iter([Ok(row)]),
     )))
 }
 
@@ -345,9 +361,32 @@ fn encode_grouped_response(
     )))
 }
 
+trait HavingValues {
+    fn aggregate_value(&self, func: &AggFunc) -> Option<&serde_json::Value>;
+}
+
+impl HavingValues for serde_json::Value {
+    fn aggregate_value(&self, func: &AggFunc) -> Option<&serde_json::Value> {
+        self.get(agg_func_name(func))
+    }
+}
+
+// Translation already checked that each referenced function has one matching
+// projection. Its public alias need not match the backend's function name.
+impl HavingValues for [(&AggregateExpr, serde_json::Value)] {
+    fn aggregate_value(&self, func: &AggFunc) -> Option<&serde_json::Value> {
+        self.iter()
+            .find(|(agg, _)| agg.func == *func)
+            .map(|(_, value)| value)
+    }
+}
+
 /// HAVING only keeps SQL TRUE. For comparisons combined with AND and OR,
 /// tracking truth suffices: neither FALSE nor UNKNOWN can satisfy a branch.
-fn evaluate_having(doc: &serde_json::Value, having: &HavingPredicate) -> PgWireResult<bool> {
+fn evaluate_having<Row>(doc: &Row, having: &HavingPredicate) -> PgWireResult<bool>
+where
+    Row: HavingValues + ?Sized,
+{
     match having {
         // Check both operands so a malformed result never depends on branch order.
         HavingPredicate::And(children) => {
@@ -358,7 +397,7 @@ fn evaluate_having(doc: &serde_json::Value, having: &HavingPredicate) -> PgWireR
         }
         HavingPredicate::Compare(agg, op, threshold) => {
             let name = agg_func_name(agg);
-            let value = doc.get(name).ok_or_else(|| {
+            let value = doc.aggregate_value(agg).ok_or_else(|| {
                 super::pg_error("XX000", format!("missing HAVING result for {name}"))
             })?;
             if value.is_null() {
