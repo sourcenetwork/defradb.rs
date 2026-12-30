@@ -384,6 +384,7 @@ fn execution_tag(kind: &MutationKind, row_count: usize) -> Response {
 
 fn translation_error(err: crate::error::PgCompatError) -> PgWireError {
     let code = match err {
+        crate::error::PgCompatError::Float8OutOfRange => "22003",
         crate::error::PgCompatError::DuplicateAlias(_) => "42712",
         crate::error::PgCompatError::MissingFromEntry(_)
         | crate::error::PgCompatError::MissingRelation(_) => "42P01",

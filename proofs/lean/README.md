@@ -142,6 +142,12 @@ branch order. It does not model deduplication or group flushing. The TLA+
 model and the `branch_order_cannot_choose_the_first_row` scenario cover
 those cases.
 
+Double precision underflow (`PgFloatUnderflow`): Nonzero literals that would round to zero fail before dispatch, without rejecting representable subnormals or text.
+See `crates/database/pg-compat/src/bridge/expr.rs`.
+
+- `lost`: `[propext]`
+- `kept`: *(no axioms)*
+
 Relation aggregate predicates (`AggregatePredicate`):
 
 - `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`

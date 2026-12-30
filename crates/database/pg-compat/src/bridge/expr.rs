@@ -445,6 +445,20 @@ pub(crate) fn typed_graphql_value(
     Ok(typed_literal(expr, type_hint)?.render())
 }
 
+// The binary64 parser rounds both a true zero and a tiny nonzero value
+// to zero. Only digits in the significand distinguish these two cases.
+fn check_float8_underflow(text: &str, rounded: f64) -> Result<(), PgCompatError> {
+    if rounded == 0.0
+        && text
+            .bytes()
+            .take_while(|b| !matches!(b, b'e' | b'E'))
+            .any(|b| matches!(b, b'1'..=b'9'))
+    {
+        return Err(PgCompatError::Float8OutOfRange);
+    }
+    Ok(())
+}
+
 fn typed_literal<'a>(
     expr: &'a Expr,
     type_hint: Option<&ScalarKind>,
@@ -481,6 +495,12 @@ fn typed_literal<'a>(
     let kind = type_hint.map(|kind| kind.base_kind());
     match value {
         Value::Number(number, _) => {
+            if matches!(kind, Some(ScalarKind::NillableFloat64)) && !is_integer_token(number) {
+                let rounded = number.parse::<f64>().map_err(|_| {
+                    PgCompatError::UnsupportedSql(format!("invalid float: {number}"))
+                })?;
+                check_float8_underflow(number, rounded)?;
+            }
             let is_string_field = matches!(
                 kind,
                 Some(
@@ -526,6 +546,9 @@ fn typed_literal<'a>(
                     let mut number = text.parse::<f64>().map_err(|_| {
                         PgCompatError::UnsupportedSql(format!("invalid float: {text}"))
                     })?;
+                    if matches!(kind, Some(ScalarKind::NillableFloat64)) {
+                        check_float8_underflow(text, number)?;
+                    }
                     if !minus_count.is_multiple_of(2) {
                         number = -number;
                     }

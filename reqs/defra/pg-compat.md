@@ -42,6 +42,13 @@ Quoted integer text must fit **before** the outer signs apply. For example, `- -
 
 In `SELECT` and `UPDATE` predicates on integer columns, a bare integer must fit the signed 64-bit range **after** combining its signs. Thus `-9223372036854775808` and `- - -9223372036854775808` are valid, but `- -9223372036854775808` fails with `42601` and `unsupported SQL: invalid integer: 9223372036854775808`. This predicate check does not apply to `VALUES` or `SET` expressions, decimal or exponent literals, floating-point columns or the wider JSON integer range in `DELETE` filters (see `defra.pg_compat.cascade.parents`).
 
+# `defra.pg_compat.float8_underflow`: A nonzero double cannot silently become zero
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::float8_underflow::nonzero_double_precision_literals_cannot_vanish"]
+
+When a numeric or quoted literal for a `DOUBLE PRECISION` field is nonzero but rounds to zero, reject the statement with SQLSTATE `22003` and `double precision out of range` before any write. Both signs follow this rule. A zero significand with a nonzero exponent is still zero. Nonzero representable subnormals survive and a text field keeps the original spelling.
+
 # `defra.pg_compat.having.exact_equality`: HAVING compares computed numbers without a tolerance
 
 - **Parents:** ["defra"]
