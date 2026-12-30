@@ -404,6 +404,30 @@ fn shutdown_finishes_admitted_work_then_refuses_more() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node_options.native_wait")]
+fn blocking_and_async_shutdown_drain_work_with_an_unrepresentable_deadline() {
+    for blocking in [true, false] {
+        let pool = Pool::start(Config {
+            shutdown_deadline: Duration::MAX,
+            ..small(1)
+        })
+        .unwrap();
+        let done = block_on(pool.submit(Target::Worker(0), || async { 31 }))
+            .unwrap()
+            .unwrap();
+        let stopped = if blocking {
+            pool.shutdown_blocking()
+        } else {
+            block_on(pool.stop()).unwrap()
+        };
+        assert_eq!(stopped, Ok(()));
+        assert!(done.is_finished());
+        assert_eq!(done.wait(), Ok(31));
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.native_wait")]
 fn shutdown_past_its_deadline_abandons_what_is_left() {
     let pool = Pool::start(Config {
         shutdown_deadline: Duration::from_millis(20),
@@ -418,6 +442,7 @@ fn shutdown_past_its_deadline_abandons_what_is_left() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node_options.native_wait")]
 fn async_stop_past_its_deadline_abandons_what_is_left() {
     let pool = Pool::start(Config {
         shutdown_deadline: Duration::from_millis(20),

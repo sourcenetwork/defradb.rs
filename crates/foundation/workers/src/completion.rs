@@ -298,10 +298,11 @@ impl<T> Completion<T> {
     }
 
     /// [`wait`](Self::wait) for at most `timeout`; [`Error::TimedOut`] after
-    /// it, and the task runs on.
+    /// it, and the task runs on. A timeout beyond the clock's range acts
+    /// like [`wait`](Self::wait).
     #[cfg(not(target_family = "wasm"))]
     pub fn wait_timeout(self, timeout: std::time::Duration) -> crate::Result<T> {
-        self.wait_with_deadline(Some(std::time::Instant::now() + timeout))
+        self.wait_with_deadline(std::time::Instant::now().checked_add(timeout))
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -382,12 +383,13 @@ where
 }
 
 /// [`block_on`] for at most `timeout`; [`Error::TimedOut`] after it.
+/// A timeout beyond the clock's range acts like [`block_on`].
 #[cfg(not(target_family = "wasm"))]
 pub fn block_on_timeout<F>(future: F, timeout: std::time::Duration) -> crate::Result<F::Output>
 where
     F: Future,
 {
-    park_on(future, Some(std::time::Instant::now() + timeout))
+    park_on(future, std::time::Instant::now().checked_add(timeout))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -559,6 +561,24 @@ mod tests {
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.node_options.native_wait")]
+    fn a_ready_future_returns_its_value_with_an_unrepresentable_deadline() {
+        assert_eq!(
+            block_on_timeout(std::future::ready(17), Duration::MAX),
+            Ok(17)
+        );
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.native_wait")]
+    fn a_sent_completion_returns_its_value_with_an_unrepresentable_deadline() {
+        let (sender, completion) = channel();
+        sender.send(23);
+        assert_eq!(completion.wait_timeout(Duration::MAX), Ok(23));
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.native_wait")]
     fn a_timed_wait_gives_up_and_a_second_poll_says_consumed() {
         let (sender, completion) = channel::<u8>();
         assert_eq!(
@@ -716,6 +736,7 @@ mod tests {
     /// A future that wakes itself and stays pending never sleeps, so the
     /// deadline is checked after the poll, not only before a sleep.
     #[test]
+    #[mantra_macros::req_test("defra.node_options.native_wait")]
     fn a_future_that_wakes_itself_still_times_out() {
         let future = std::future::poll_fn(|cx| {
             cx.waker().wake_by_ref();

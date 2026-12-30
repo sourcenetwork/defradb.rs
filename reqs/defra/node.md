@@ -149,6 +149,14 @@ The owner is recorded only when node ACP is first set up on the store. A later s
 
 The configured reader is the node's identity, so the node needs one it keeps: `identity_ptr` names it, signing need not be enabled, and the identity's key may stay on the host with a remote signer. With signing turned off and no `identity_ptr`, the node refuses to start with `genesis_readers needs a node identity this node keeps: signing is disabled and identity_ptr is unset, so no document can name this node`.
 
+# `defra.node_options.native_wait`: Native waits handle timeouts beyond the clock range
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["completion::tests::a_ready_future_returns_its_value_with_an_unrepresentable_deadline", "completion::tests::a_sent_completion_returns_its_value_with_an_unrepresentable_deadline", "completion::tests::a_timed_wait_gives_up_and_a_second_poll_says_consumed", "completion::tests::a_future_that_wakes_itself_still_times_out", "pool::tests::blocking_and_async_shutdown_drain_work_with_an_unrepresentable_deadline", "pool::tests::shutdown_past_its_deadline_abandons_what_is_left", "pool::tests::async_stop_past_its_deadline_abandons_what_is_left"]
+- **Scope:** "Native worker tests, not Testo: only an embedder supplies the full duration range to a completion, a future and the two shutdown paths"
+
+A timeout beyond the native clock's last representable instant acts as a wait without a deadline. A ready future and a sent completion still return their values, and a pool with that shutdown interval drains accepted work on both blocking and asynchronous shutdown. A representable timeout on pending work still returns `TimedOut`.
+
 # `defra.node_options.compiled_queries`: A node compiles the queries it runs
 
 - **Parents:** ["defra.node_options"]
