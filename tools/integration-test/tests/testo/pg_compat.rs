@@ -19,6 +19,7 @@ mod jsonb;
 mod predicate_depth;
 mod prepared;
 mod regclass;
+mod statement_close;
 mod tls;
 
 const LIMIT: Duration = Duration::from_secs(30);

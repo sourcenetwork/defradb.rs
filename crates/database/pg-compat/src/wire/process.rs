@@ -23,9 +23,10 @@ use pgwire::api::query::{send_ready_for_query, ExtendedQueryHandler, SimpleQuery
 use pgwire::api::store::PortalStore;
 use pgwire::api::{
     ClientInfo, ClientPortalStore, ErrorHandler, PgWireConnectionState, PgWireServerHandlers,
+    DEFAULT_NAME,
 };
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
-use pgwire::messages::extendedquery::TARGET_TYPE_BYTE_PORTAL;
+use pgwire::messages::extendedquery::{TARGET_TYPE_BYTE_PORTAL, TARGET_TYPE_BYTE_STATEMENT};
 use pgwire::messages::response::{GssEncResponse, ReadyForQuery, SslResponse, TransactionStatus};
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage, SslNegotiationMetaMessage};
 
@@ -230,7 +231,7 @@ where
         // on success or error. An extended Execute alone does not.
         if may_end_block && connection.transaction_status() == TransactionStatus::Idle {
             connection.portal_store().clear_portals();
-            connection.suspended_rows.clear();
+            connection.clear_bindings();
         }
         if let Err(mut error) = handled {
             errors.on_error(&connection, &mut error);
@@ -373,7 +374,7 @@ where
         }
         PgWireConnectionState::AwaitingSync => {
             if let PgWireFrontendMessage::Sync(sync) = message {
-                connection.suspended_rows.clear();
+                connection.clear_bindings();
                 extended.on_sync(connection, sync).await?;
                 connection.set_state(PgWireConnectionState::ReadyForQuery);
             }
@@ -404,10 +405,16 @@ where
             PgWireFrontendMessage::Query(query) => simple.on_query(connection, query).await?,
             PgWireFrontendMessage::Parse(parse) => extended.on_parse(connection, parse).await?,
             PgWireFrontendMessage::Bind(bind) => {
-                if let Some(name) = &bind.portal_name {
-                    connection.suspended_rows.remove(name);
-                }
+                let named = bind
+                    .portal_name
+                    .as_deref()
+                    .filter(|&name| name != DEFAULT_NAME)
+                    .map(|name| (name.to_owned(), connection.portal_store().get_portal(name)));
+                // A refused Bind must not detach the original portal.
                 extended.on_bind(connection, bind).await?;
+                if let Some((name, previous)) = named {
+                    connection.remember_binding(name, previous.as_deref());
+                }
             }
             PgWireFrontendMessage::Execute(execute) => {
                 let name = connection.begin_execute(&execute)?;
@@ -421,12 +428,19 @@ where
             PgWireFrontendMessage::Flush(flush) => extended.on_flush(connection, flush).await?,
             PgWireFrontendMessage::Sync(sync) => {
                 // pgwire drops all portals on Sync.
-                connection.suspended_rows.clear();
+                connection.clear_bindings();
                 extended.on_sync(connection, sync).await?;
             }
             PgWireFrontendMessage::Close(close) => {
-                if let (TARGET_TYPE_BYTE_PORTAL, Some(name)) = (close.target_type, &close.name) {
-                    connection.suspended_rows.remove(name);
+                let name = close.name.as_deref().unwrap_or(DEFAULT_NAME);
+                match close.target_type {
+                    TARGET_TYPE_BYTE_STATEMENT => connection.close_statement_portals(name),
+                    TARGET_TYPE_BYTE_PORTAL => {
+                        if let Some(portal) = connection.portal_store().get_portal(name) {
+                            connection.forget_binding(&portal);
+                        }
+                    }
+                    _ => {}
                 }
                 extended.on_close(connection, close).await?;
             }

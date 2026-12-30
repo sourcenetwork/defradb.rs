@@ -9,6 +9,15 @@ In an aborted transaction, an empty simple query or portal execution still retur
 
 Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalog.pg_type WHERE (`, portal `Describe` reports SQLSTATE `42601`. If the client skips `Describe`, `Execute` reports the same SQLSTATE.
 
+# `defra.pg_compat.portal.statement_close`: Closing a statement closes its dependent portals
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::statement_close::closing_a_statement_retires_only_its_own_portals"]
+
+When the server acknowledges `Close` for a prepared statement, `Describe` and `Execute` on any portal still bound to that statement report a missing portal, even before `Sync`. This includes an unnamed portal. A suspended portal releases its paging slot immediately.
+
+Portals bound to another statement, including an earlier statement that used the same name, retain their rows and position. Closing a portal alone does not close its statement or sibling portals. Closing a missing statement succeeds without disturbing other portals.
+
 # `defra.pg_compat.jsonb_results`: JSONB result cells preserve JSON types
 
 - **Parents:** ["defra"]

@@ -156,6 +156,11 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+Statement closure (`StatementPortalClose`): Retire the exact preparation’s portals and saved counts without disturbing another generation.
+See `crates/database/pg-compat/src/wire/connection.rs`.
+
+- `retired`, `retained`, `missing`: `[propext, Quot.sound]`
+
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`

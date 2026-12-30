@@ -7,6 +7,7 @@ use std::fmt::Write;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 
 use bytes::{Buf, BytesMut};
@@ -14,7 +15,7 @@ use futures::io::{AsyncRead, AsyncWrite};
 use futures::Sink;
 use net::tls::ServerTlsStream;
 use nuclei::net::TcpStream;
-use pgwire::api::portal::PortalExecutionState;
+use pgwire::api::portal::{Portal, PortalExecutionState};
 use pgwire::api::store::PortalStore;
 use pgwire::api::{
     ClientInfo, ClientPortalStore, DefaultClient, PgWireConnectionState, DEFAULT_NAME,
@@ -26,7 +27,7 @@ use pgwire::messages::startup::SecretKey;
 use pgwire::messages::{
     DecodeContext, PgWireBackendMessage, PgWireFrontendMessage, ProtocolVersion,
 };
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use rustls::pki_types::CertificateDer;
 
 /// Includes the tag, if any, and the length word.
@@ -91,7 +92,9 @@ pub(crate) struct Connection<S> {
     write: BytesMut,
     client: DefaultClient<S>,
     decode: DecodeContext,
-    pub(super) suspended_rows: RapidHashMap<String, usize>,
+    // Statement name to live named portals, owned by this connection alone.
+    dependents: RapidHashMap<String, RapidHashSet<String>>,
+    suspended_rows: RapidHashMap<String, usize>,
     paging_refusals: u64,
     page: Option<Page>,
     closed: bool,
@@ -159,6 +162,7 @@ impl<S> Connection<S> {
             write: BytesMut::with_capacity(READ_CHUNK),
             client: DefaultClient::new(peer, secure),
             decode: DecodeContext::default(),
+            dependents: RapidHashMap::new(),
             suspended_rows: RapidHashMap::new(),
             paging_refusals: 0,
             page: None,
@@ -179,6 +183,71 @@ impl<S> Connection<S> {
         match self.socket {
             ConnectionStream::Plain(socket) => Ok(socket),
             ConnectionStream::Tls(_) => Err(io::Error::other("TLS is already active")),
+        }
+    }
+
+    pub(super) fn clear_bindings(&mut self) {
+        self.dependents.clear();
+        self.suspended_rows.clear();
+    }
+
+    pub(super) fn forget_binding(&mut self, portal: &Portal<S>) {
+        self.suspended_rows.remove(&portal.name);
+        let owner = &portal.statement.id;
+        if let Some(names) = self.dependents.get_mut(owner) {
+            names.remove(&portal.name);
+            if names.is_empty() {
+                self.dependents.remove(owner);
+            }
+        }
+    }
+
+    pub(super) fn remember_binding(&mut self, name: String, previous: Option<&Portal<S>>)
+    where
+        S: Clone + Send + Sync,
+    {
+        if let Some(previous) = previous {
+            self.forget_binding(previous);
+        }
+        let Some(portal) = self.portal_store().get_portal(&name) else {
+            return;
+        };
+        let owner = &portal.statement.id;
+        if let Some(names) = self.dependents.get_mut(owner) {
+            names.insert(name);
+        } else {
+            self.dependents
+                .insert(owner.clone(), RapidHashSet::from_iter([name]));
+        }
+    }
+
+    /// pgwire's store can look up a portal, but cannot enumerate a statement's
+    /// dependents. The name narrows the search; only the original Arc proves
+    /// ownership. Replacing an unnamed statement can leave older portals live.
+    pub(super) fn close_statement_portals(&mut self, name: &str)
+    where
+        S: Clone + Send + Sync,
+    {
+        let store = self.client.portal_store();
+        let Some(statement) = store.get_statement(name) else {
+            return;
+        };
+        let named = self.dependents.remove(name);
+        // pgwire may discard the unnamed slot on Execute. Read it directly
+        // rather than keeping a second copy of its changing owner.
+        for key in named
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .chain([DEFAULT_NAME])
+        {
+            if store
+                .get_portal(key)
+                .is_some_and(|p| Arc::ptr_eq(&p.statement, &statement))
+            {
+                store.rm_portal(key);
+                self.suspended_rows.remove(key);
+            }
         }
     }
 
