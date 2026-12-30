@@ -571,6 +571,14 @@ An explicit transaction that creates two documents in a collection with an index
 
 An explicit transaction whose commit answered success has all its writes after its node is killed with SIGKILL straight after the answer and started again on the same directory. A Go node keeps them too.
 
+# `defra.txn.namespace_keys`: An empty key cannot address the namespace prefix
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["namespace_tests::empty_point_keys_cannot_reach_the_namespace_byte"]
+- **Scope:** "Native test in crates/engine/storage/tests/integration/namespace_tests.rs: Testo cannot address raw namespace bytes or use a retry attempt's scoped writer."
+
+A namespaced point read, set, merge or delete with an empty logical key returns `empty key` (`Error::EmptyKey`), including shared writes, direct retries and scoped attempt operations. Refused writes cannot create or remove the bare namespace byte. An empty scan prefix still selects the whole namespace.
+
 # `defra.txn.no_neighbour_conflict`: Updating one document does not conflict with its neighbour
 
 - **Parents:** ["defra.txn"]

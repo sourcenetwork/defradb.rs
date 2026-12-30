@@ -33,6 +33,104 @@ fn test_namespace_name() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.txn.namespace_keys")]
+fn empty_point_keys_cannot_reach_the_namespace_byte() {
+    use storage::corekv::{
+        RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryOptions, RetryTxn,
+        TxnCallbacks, Writer,
+    };
+    use storage::Error;
+    async fn rejected<W>(writer: &mut W, delete: bool)
+    where
+        W: storage::corekv::Reader + Writer + ?Sized,
+    {
+        assert_eq!(writer.get(b"").await, Err(Error::EmptyKey));
+        assert_eq!(writer.get_parts(b"", &[]).await, Err(Error::EmptyKey));
+        assert_eq!(writer.get_size(b"").await, Err(Error::EmptyKey));
+        assert_eq!(writer.has(b"").await, Err(Error::EmptyKey));
+        if delete {
+            assert_eq!(writer.delete(b"").await, Err(Error::EmptyKey));
+            assert_eq!(writer.delete_shared(b"").await, Err(Error::EmptyKey));
+        } else {
+            assert_eq!(writer.set(b"", b"bad").await, Err(Error::EmptyKey));
+            assert_eq!(writer.set_shared(b"", b"bad").await, Err(Error::EmptyKey));
+            assert_eq!(writer.merge_shared(b"", b"bad").await, Err(Error::EmptyKey));
+        }
+    }
+
+    struct CheckRetry {
+        delete: bool,
+    }
+    impl RetryAttemptFn for CheckRetry {
+        fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+            Box::pin(async move {
+                assert_eq!(retry.get(b"").await, Err(Error::EmptyKey));
+                assert_eq!(retry.has(b"").await, Err(Error::EmptyKey));
+                if self.delete {
+                    assert_eq!(retry.delete(b"").await, Err(Error::EmptyKey));
+                } else {
+                    assert_eq!(retry.set(b"", b"bad").await, Err(Error::EmptyKey));
+                }
+                retry.set(b"retry", b"direct").await?;
+                let mut io = retry.begin_attempt_io()?;
+                rejected(io.as_mut(), self.delete).await;
+                io.set(b"scoped", b"attempt").await?;
+                retry.finish_attempt_io(io, TxnCallbacks::default())?;
+                Ok(Box::new(()) as RetryAttemptValue)
+            })
+        }
+    }
+    workers::block_on(async {
+        let raw = Arc::new(RegolithStore::in_memory().unwrap());
+        let ns = NamespacedStore::new(raw.clone(), Namespace::Datastore);
+        let prefix = [Namespace::Datastore.prefix()];
+        for delete in [false, true] {
+            if delete {
+                let mut seed = raw.new_txn(false).await.unwrap();
+                seed.set(&prefix, b"sentinel").await.unwrap();
+                seed.commit().await.unwrap();
+            }
+            for store in [raw.as_ref() as &dyn Store, &ns] {
+                let mut txn = store.new_txn(false).await.unwrap();
+                rejected(txn.as_mut(), delete).await;
+                txn.set(b"key", b"value").await.unwrap();
+                txn.commit().await.unwrap();
+                store
+                    .transact_retry(RetryOptions::new(1), Box::new(CheckRetry { delete }))
+                    .await
+                    .unwrap();
+                let reader = raw.new_txn(true).await.unwrap();
+                assert_eq!(
+                    reader.get(&prefix).await.unwrap().as_deref(),
+                    delete.then_some(b"sentinel".as_slice())
+                );
+            }
+            let reader = ns.new_txn(true).await.unwrap();
+            assert_eq!(
+                reader.get(b"key").await.unwrap().as_deref(),
+                Some(b"value".as_slice())
+            );
+            if !delete {
+                let mut scan = reader
+                    .iterator(IterOptions::new().with_prefix(Vec::new()))
+                    .await
+                    .unwrap();
+                for (key, value) in [
+                    (b"key".as_slice(), b"value".as_slice()),
+                    (b"retry", b"direct"),
+                    (b"scoped", b"attempt"),
+                ] {
+                    let pair = scan.next().await.unwrap().unwrap();
+                    assert_eq!(pair.key.as_slice(), key);
+                    assert_eq!(pair.value.as_ref(), value);
+                }
+                assert!(scan.next().await.unwrap().is_none());
+            }
+        }
+    })
+    .unwrap();
+}
+#[test]
 fn test_namespaced_store_isolation() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());

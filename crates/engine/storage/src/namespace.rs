@@ -65,6 +65,15 @@ impl Namespace {
         }
     }
 
+    // A point key must be nonempty before encoding. Range bounds may
+    // legitimately refer to the namespace prefix alone.
+    fn point_key(&self, key: &[u8]) -> Result<Vec<u8>> {
+        if key.is_empty() {
+            return Err(Error::EmptyKey);
+        }
+        Ok(self.prefix_key(key))
+    }
+
     /// Add prefix to a key
     pub(crate) fn prefix_key(&self, key: &[u8]) -> Vec<u8> {
         let mut prefixed = Vec::with_capacity(1 + key.len());
@@ -228,19 +237,19 @@ impl crate::corekv::RetryTxn for NamespacedRetryTxn<'_> {
     }
 
     async fn get(&self, key: &[u8]) -> Result<Option<bytes::Bytes>> {
-        self.txn.get(&self.namespace.prefix_key(key)).await
+        self.txn.get(&self.namespace.point_key(key)?).await
     }
 
     async fn has(&self, key: &[u8]) -> Result<bool> {
-        self.txn.has(&self.namespace.prefix_key(key)).await
+        self.txn.has(&self.namespace.point_key(key)?).await
     }
 
     async fn set(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.txn.set(&self.namespace.prefix_key(key), value).await
+        self.txn.set(&self.namespace.point_key(key)?, value).await
     }
 
     async fn delete(&mut self, key: &[u8]) -> Result<()> {
-        self.txn.delete(&self.namespace.prefix_key(key)).await
+        self.txn.delete(&self.namespace.point_key(key)?).await
     }
 
     fn begin_attempt_io(&mut self) -> Result<Box<dyn crate::corekv::RetryAttemptIO>> {
@@ -295,21 +304,21 @@ impl crate::corekv::RetryAttemptIO for NamespacedRetryAttemptIO {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Reader for NamespacedRetryAttemptIO {
     async fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
-        self.inner().get(&self.namespace.prefix_key(key)).await
+        self.inner().get(&self.namespace.point_key(key)?).await
     }
 
     async fn get_parts(&self, key: &[u8], parts: &[u32]) -> Result<Option<Bytes>> {
         self.inner()
-            .get_parts(&self.namespace.prefix_key(key), parts)
+            .get_parts(&self.namespace.point_key(key)?, parts)
             .await
     }
 
     async fn has(&self, key: &[u8]) -> Result<bool> {
-        self.inner().has(&self.namespace.prefix_key(key)).await
+        self.inner().has(&self.namespace.point_key(key)?).await
     }
 
     async fn get_size(&self, key: &[u8]) -> Result<Option<usize>> {
-        self.inner().get_size(&self.namespace.prefix_key(key)).await
+        self.inner().get_size(&self.namespace.point_key(key)?).await
     }
 
     async fn iterator(&self, opts: IterOptions) -> Result<Box<dyn Iterator>> {
@@ -324,7 +333,7 @@ impl Reader for NamespacedRetryAttemptIO {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Writer for NamespacedRetryAttemptIO {
     async fn merge_shared(&self, key: &[u8], operand: &[u8]) -> Result<()> {
-        let key = self.namespace.prefix_key(key);
+        let key = self.namespace.point_key(key)?;
         self.inner().merge_shared(&key, operand).await
     }
 
@@ -356,12 +365,12 @@ impl Writer for NamespacedRetryAttemptIO {
     }
 
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> Result<()> {
-        let key = self.namespace.prefix_key(key);
+        let key = self.namespace.point_key(key)?;
         self.inner().set_shared(&key, value).await
     }
 
     async fn delete_shared(&self, key: &[u8]) -> Result<()> {
-        let key = self.namespace.prefix_key(key);
+        let key = self.namespace.point_key(key)?;
         self.inner().delete_shared(&key).await
     }
 }
@@ -385,22 +394,22 @@ impl crate::corekv::private::Sealed for NamespacedTxn {}
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Reader for NamespacedTxn {
     async fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
-        let prefixed = self.namespace.prefix_key(key);
+        let prefixed = self.namespace.point_key(key)?;
         self.txn.get(&prefixed).await
     }
 
     async fn get_parts(&self, key: &[u8], parts: &[u32]) -> Result<Option<Bytes>> {
-        let prefixed = self.namespace.prefix_key(key);
+        let prefixed = self.namespace.point_key(key)?;
         self.txn.get_parts(&prefixed, parts).await
     }
 
     async fn has(&self, key: &[u8]) -> Result<bool> {
-        let prefixed = self.namespace.prefix_key(key);
+        let prefixed = self.namespace.point_key(key)?;
         self.txn.has(&prefixed).await
     }
 
     async fn get_size(&self, key: &[u8]) -> Result<Option<usize>> {
-        let prefixed = self.namespace.prefix_key(key);
+        let prefixed = self.namespace.point_key(key)?;
         self.txn.get_size(&prefixed).await
     }
 
@@ -418,7 +427,7 @@ impl Reader for NamespacedTxn {
 impl Writer for NamespacedTxn {
     async fn merge_shared(&self, key: &[u8], operand: &[u8]) -> Result<()> {
         self.txn
-            .merge_shared(&self.namespace.prefix_key(key), operand)
+            .merge_shared(&self.namespace.point_key(key)?, operand)
             .await
     }
 
@@ -450,12 +459,12 @@ impl Writer for NamespacedTxn {
     }
 
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> Result<()> {
-        let prefixed = self.namespace.prefix_key(key);
+        let prefixed = self.namespace.point_key(key)?;
         self.txn.set_shared(&prefixed, value).await
     }
 
     async fn delete_shared(&self, key: &[u8]) -> Result<()> {
-        let prefixed = self.namespace.prefix_key(key);
+        let prefixed = self.namespace.point_key(key)?;
         self.txn.delete_shared(&prefixed).await
     }
 }
