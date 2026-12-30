@@ -57,7 +57,7 @@ With an index on User (age, score), `order: [{age: ASC}, {score: ASC}]` pages. I
 # `defra.cursor.seek`: A token resumes by its field's own kind
 
 - **Parents:** ["defra.cursor"]
-- **Scenarios:** ["cursor::seek::a_date_like_string_pages_as_a_string", "cursor::seek::a_datetime_pages_across_the_boundary", "cursor::seek::offset_text_resumes_in_lexical_order", "cursor::seek::offset_datetimes_resume_in_instant_order", "planner::builder::cursor::round_trip::full_keys_survive_the_page_token"]
+- **Scenarios:** ["cursor::seek::a_date_like_string_pages_as_a_string", "cursor::seek::a_datetime_pages_across_the_boundary", "cursor::seek::offset_text_resumes_in_lexical_order", "cursor::seek::offset_datetimes_resume_in_instant_order", "db::read::seek::cursor_boundary_uses_doc_short_id_suffix", "db::read::seek::cursor_without_boundary_preserves_seek_key", "db::read::seek::cursor_boundary_rejects_unknown_and_foreign_doc_ids", "db::read::seek::cursor_boundary_read_failure_is_an_execution_error", "planner::builder::cursor::round_trip::full_keys_survive_the_page_token"]
 
 A token resumes at the value encoded for the order field's kind. A `String` field holding dates and a `DateTime` field, each indexed and holding jan, feb, mar and apr stamps, both page `first: 2` as [jan, feb] then, `after` the end token, [mar, apr].
 

@@ -23,6 +23,10 @@
             // fixture compares the live index with a collection rebuild.
             // Mantra matches the whole path, not just the file name.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "*/index_string_timestamp.rs" },
+            // Only the DB boundary exposes the typed lookup failure and key bytes.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "*/seek.rs" },
+            // Reopen the store and check typed values before their GraphQL projection.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "*/float32_reopen.rs" },
             // Deferred index fixtures check pending keys on cleanup and
             // legacy whole-key position records during a drain or rebuild.
             { path: "crates/database/db/src/index/deferred/", source: "content", pattern: "*.rs" },
@@ -45,6 +49,8 @@
             { path: "crates/engine/query/src/planner/builder/cursor/", source: "content", pattern: "*/round_trip.rs" },
             // The transaction test pins an inactive writer during definition deletion.
             { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
+            // Only the database handle distinguishes the typed error after close.
+            { path: "crates/database/db/src/database/", source: "content", pattern: "*/close_tests.rs" },
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator or pause
             // a pending stream handler before the builder installs it.
