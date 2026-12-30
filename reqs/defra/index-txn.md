@@ -19,6 +19,14 @@ A unique index on a JSON field is unique per leaf value path (and per element of
 
 With `@index` on one field, `_eq`, `_ne`, `_gt`, `_ge`, `_lt`, `_le`, `_in`, `_nin`, `_like` and `_nlike` (Int, Float, String) return the matching documents, several matches are all returned, an empty filter on the field returns all, and filters on non-indexed fields still work; explain reports the expected index fetch count.
 
+# `defra.index.query.mixed-bounds`: Integer and floating-point index bounds
+
+- **Parents:** ["go.index.query"]
+- **Scenarios:** ["storage::index::matcher::tests::integer_float_bounds_preserve_the_integer_remainder"]
+- **Scope:** "Storage crate tests: Testo cannot supply a mixed pair directly to an index matcher or represent NaN and infinity in JSON."
+
+When an `Int` and a `Float64` meet in a strict or inclusive index comparison, the result follows their numeric order in either direction. Rounding the integer to a float cannot turn neighboring values into a tie. Neither strict nor inclusive comparisons match NaN.
+
 # `go.index.query.single-null`: Null semantics of indexed filters
 
 - **Parents:** ["go.index.query"]
