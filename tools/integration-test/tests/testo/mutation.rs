@@ -73,6 +73,7 @@ mod delete {
     mod with_null_input;
 }
 mod mix {
+    mod delete_update;
     mod with_multiple_operations;
     mod with_txn;
 }
@@ -113,6 +114,7 @@ mod update {
         mod blob;
         mod bool;
         mod date_time;
+        mod date_time_required;
         mod float;
         mod int;
         mod json;
