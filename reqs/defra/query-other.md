@@ -606,12 +606,14 @@ Separate `COUNT(books: {})` and `COUNT(articles: {})` count each relation; a sin
 
 # `defra.query.nested_list_page`: Each nested list has its own ordered page
 
-- **Parents:** ["go.query.one_to_many_to_many.joins", "go.query.one_to_many.child-order-paging"]
-- **Scenarios:** ["query::one_to_many_to_many::pages::each_book_pages_its_own_chapters", "query::one_to_many_to_many::pages::a_book_page_does_not_change_the_count_or_the_chapter_page", "query::one_to_many_to_many::pages::a_single_parent_can_also_hold_a_paged_list", "query::one_to_many_to_many::pages::a_zero_limit_keeps_all_matches_for_the_deferred_page"]
+- **Parents:** ["go.query.one_to_many_to_many", "go.query.one_to_many"]
+- **Scenarios:** ["query::one_to_many_to_many::pages::each_book_pages_its_own_chapters", "query::one_to_many_to_many::pages::a_book_page_does_not_change_the_count_or_the_chapter_page", "query::one_to_many_to_many::pages::a_single_parent_can_also_hold_a_paged_list", "query::one_to_many_to_many::pages::a_zero_limit_keeps_all_matches_for_the_deferred_page", "query::one_to_many_to_many::pages::repeated_pages_share_their_child_projection", "query::one_to_many_to_many::pages::an_exact_repeat_under_a_single_parent_takes_one_page", "query::one_to_many_to_many::pages::conflicting_pages_require_distinct_response_keys"]
 
 `Author { books { chapters(order: {title: ASC}, offset: 1) { title } } }` skips the first chapter of each book, just as a query starting at `Book` does. A book with chapters A, B, C returns B and C, only B with `limit: 1`, and an empty list at `offset: 3`. Aliases and an independent page of books do not change the chapter page or the author's book count.
 
 `limit: 0` places no upper bound on a relation list. With `offset: 1`, the book still returns B and C.
+
+Repeated selections of the same relation with the same arguments under one response key share one page, even through a fragment. A request for `title` and another for `_bookID` return both fields on B. Repeating `title` does not skip B a second time. Distinct aliases may ask for different pages. Two offsets for the same key `page` fail with `Fields "page" conflict because they have differing arguments.` Using that key for `chapters` and `author` fails with `Fields "page" conflict because chapters and author are different fields.` Both errors suggest using different aliases.
 
 # `go.query.one_to_many_to_one.joins`: Two-hop links
 

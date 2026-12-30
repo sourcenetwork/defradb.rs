@@ -124,7 +124,7 @@ HTTP body deadline (`HttpClient.BodyDeadline`):
 Deferred child pages (`NestedListWindow`):
 
 - `perRow`, `once`, `unbounded`: *(no axioms)*
-- `pastEnd`: `[propext]`
+- `pastEnd`, `shared`, `conflict`: `[propext]`
 
 Relation aggregate predicates (`AggregatePredicate`):
 

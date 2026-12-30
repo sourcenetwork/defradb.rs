@@ -122,6 +122,67 @@ fn a_zero_limit_keeps_all_matches_for_the_deferred_page() {
 
 #[test]
 #[mantra_macros::req_test("defra.query.nested_list_page")]
+fn repeated_pages_share_their_child_projection() {
+    let mut actions = library();
+    actions.push(read(
+        r#"query {
+            Author {
+                books(order:{title:ASC}) { title page:chapters(order:{title:ASC},offset:1,limit:1){title} }
+                books(order:{title:ASC}) { ...Owners }
+            }
+        }
+        fragment Owners on Book { page:chapters(limit:1,offset:1,order:{title:ASC}){_bookID} }"#,
+        json!({"Author":[{"books":[
+            {"title":"One","page":[{"title":"B","_bookID":m::r("One")}]},
+            {"title":"Two","page":[{"title":"E","_bookID":m::r("Two")}]}
+        ]}]}),
+    ));
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.nested_list_page")]
+fn an_exact_repeat_under_a_single_parent_takes_one_page() {
+    let mut actions = library();
+    actions.push(read(
+        r#"{ Chapter(filter:{title:{_eq:"A"}}) { book {
+            chapters(order:{title:ASC},offset:1,limit:1){title}
+            chapters(order:{title:ASC},offset:1,limit:1){title}
+            first:chapters(order:{title:ASC},limit:1){title}
+        } } }"#,
+        json!({"Chapter":[{"book":{"chapters":[{"title":"B"}],"first":[{"title":"A"}]}}]}),
+    ));
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.nested_list_page")]
+fn conflicting_pages_require_distinct_response_keys() {
+    let mut actions = library();
+    for (request, error) in [
+        (
+            "{ Author { books { page:chapters(offset:1){title} page:chapters(offset:2){title} } } }",
+            r#"Fields "page" conflict because they have differing arguments"#,
+        ),
+        (
+            "{ Author { books { page:chapters(limit:1){title} page:author{name} } } }",
+            r#"Fields "page" conflict because chapters and author are different fields"#,
+        ),
+    ] {
+        actions.push(
+            Request {
+                request: request.into(),
+                expected_error: Some(error.into()),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.nested_list_page")]
 fn a_single_parent_can_also_hold_a_paged_list() {
     let mut actions = library();
     actions.push(read(r#"{ Chapter(filter:{title:{_eq:"A"}}) { book { chapters(order:{title:DESC},offset:2){title} } } }"#,
