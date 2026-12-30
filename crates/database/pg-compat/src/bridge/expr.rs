@@ -47,7 +47,10 @@ trait WhereFilter<'a>: Sized {
     fn is_null(&self) -> bool;
     fn list(values: Vec<Self>) -> Self;
     fn compare(field: &'a str, op: &'static str, value: Self) -> Self;
-    fn combine(op: &'static str, left: Self, right: Self) -> Self;
+    fn group(op: &'static str, terms: Vec<Self>) -> Self;
+    fn combine(op: &'static str, left: Self, right: Self) -> Self {
+        Self::group(op, vec![left, right])
+    }
 }
 
 /// Bind types once, but borrow the SQL text until the input is fetched.
@@ -63,7 +66,7 @@ pub(crate) enum Filter<'a> {
     Number(serde_json::Number),
     List(Vec<Self>),
     Compare(&'a str, &'static str, Box<Self>),
-    Combine(&'static str, Box<[Self; 2]>),
+    Combine(&'static str, Vec<Self>),
 }
 
 impl Filter<'_> {
@@ -95,12 +98,17 @@ impl Filter<'_> {
                 value.write(out)?;
                 out.write_all(b"}")
             }
-            Self::Combine(op, pair) => {
-                write!(out, "{op}: [{{")?;
-                pair[0].write(out)?;
-                out.write_all(b"}, {")?;
-                pair[1].write(out)?;
-                out.write_all(b"}]")
+            Self::Combine(op, terms) => {
+                write!(out, "{op}: [")?;
+                for (index, term) in terms.iter().enumerate() {
+                    if index != 0 {
+                        out.write_all(b", ")?;
+                    }
+                    out.write_all(b"{")?;
+                    term.write(out)?;
+                    out.write_all(b"}")?;
+                }
+                out.write_all(b"]")
             }
         }
     }
@@ -154,8 +162,8 @@ impl<'a> WhereFilter<'a> for Filter<'a> {
     fn compare(field: &'a str, op: &'static str, value: Self) -> Self {
         Self::Compare(field, op, Box::new(value))
     }
-    fn combine(op: &'static str, left: Self, right: Self) -> Self {
-        Self::Combine(op, Box::new([left, right]))
+    fn group(op: &'static str, terms: Vec<Self>) -> Self {
+        Self::Combine(op, terms)
     }
 }
 
@@ -192,8 +200,8 @@ impl WhereFilter<'_> for JsonValue {
     fn compare(field: &str, op: &str, value: Self) -> Self {
         member(field, member(op, value))
     }
-    fn combine(op: &str, left: Self, right: Self) -> Self {
-        member(op, Self::Array(vec![left, right]))
+    fn group(op: &str, terms: Vec<Self>) -> Self {
+        member(op, Self::Array(terms))
     }
 }
 
@@ -333,6 +341,34 @@ where
     }
 }
 
+// Collect a maximal run before lowering its operands. This builds one list
+// even for right-nested input, without repeatedly copying intermediate groups.
+fn collect_terms<'a, F>(
+    expr: &'a Expr,
+    op: &BinaryOperator,
+    types: Option<&FieldTypeMap>,
+    invert: bool,
+    terms: &mut Vec<F>,
+) -> Result<(), PgCompatError>
+where
+    F: WhereFilter<'a>,
+{
+    let expr = peel_nested(expr);
+    if let Expr::BinaryOp {
+        left,
+        op: nested,
+        right,
+    } = expr
+    {
+        if nested == op {
+            collect_terms(left, op, types, invert, terms)?;
+            return collect_terms(right, op, types, invert, terms);
+        }
+    }
+    terms.push(predicate(expr, types, invert)?);
+    Ok(())
+}
+
 fn translate_binary_op<'a, F>(
     left: &'a Expr,
     op: &BinaryOperator,
@@ -345,14 +381,15 @@ where
 {
     match op {
         BinaryOperator::And | BinaryOperator::Or => {
-            let l = predicate(left, types, invert)?;
-            let r = predicate(right, types, invert)?;
+            let mut terms = Vec::with_capacity(2);
+            collect_terms(left, op, types, invert, &mut terms)?;
+            collect_terms(right, op, types, invert, &mut terms)?;
             let join = if matches!(op, BinaryOperator::And) ^ invert {
                 "_and"
             } else {
                 "_or"
             };
-            Ok(F::combine(join, l, r))
+            Ok(F::group(join, terms))
         }
         _ => {
             let field = field_name(left)?;
