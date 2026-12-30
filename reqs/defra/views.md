@@ -161,6 +161,17 @@ A related list in a view's query with no `order` clause, such as `Author { name 
 
 A lens reads its view query's outputs in the query's own order: the top-level `order` clause's keys, then ascending docID, or ascending docID alone when there is no top-level `order`. A view over `User(order: {name: ASC}) { name }` whose lens keeps only the first document it reads returns the user whose name sorts first, on every node, whatever the users' docIDs; without the `order` it returns the user with the smallest docID. The same holds under every `ViewStorage` setting, with one exception: a Single lens may be fed the query's outputs in any order when the view's query is not All scope and the view is either `OnDemand` and queried directly, or stored with Single scope (`defra.view.grouping.combined`) and being built. No output of such a view depends on more than one of the query's outputs, so each one's results, and a stored view's blocks and view-level tree, are the same whatever order the lens read them in. Nested lists and aggregates keep their order (`defra.view.order.nested`). A view that another view reads feeds its lens in the query's order, whatever its scope, since the other view's output can depend on it.
 
+# `defra.view.order.view_rows`: A view orders the rows it reads from another view itself
+
+- **Parents:** ["defra.view.order"]
+- **Status:** "proposed"
+
+A view whose query reads another view, such as `OuterView` over `UserView { name }`, sorts the rows of each of its own output groups itself, by its query's `order`, then by the output group of the inner view each row belongs to, then by the row's place in that group's output. The order of the inner view's groups is fixed but arbitrary, and the same on every node. `OuterView`'s output, the rows a `limit` or `offset` of its query keeps and what its lens reads included, is therefore the same on every node with the same source documents, whatever order the inner view returns its rows in, and patching the inner view's `ViewStorage` does not change it. With `OuterView` over `UserView(limit: 10) { name }`, two nodes keep the same ten users, whether `UserView` is `OnDemand` on one and `Materialized` on the other. Where `UserView` has a top-level `order`, it is one group, so an `OuterView` with no `order` of its own reads its rows in that order. The same holds for views stacked to any depth.
+
+A query of a view runs and orders the view the same way whether or not another view reads it: adding, patching or deleting `OuterView` changes nothing about `UserView`.
+
+This replaces the rule in `defra.view.order.lens_input` that a view another view reads feeds its lens in the query's order whatever its scope.
+
 # `defra.view.order.read_order`: Read order within and across groups
 
 - **Parents:** ["defra.view.order"]
