@@ -214,13 +214,12 @@ impl DocFetcher for LensedAutoCommitFetcher {
             .await
     }
 
-    async fn resolve_doc_short_ids(
+    async fn stream_by_doc_ids(
         &self,
         collection_name: &str,
         doc_ids: &[String],
-    ) -> query::error::Result<Option<Vec<u64>>> {
-        self.resolve_doc_short_ids_impl(collection_name, doc_ids)
-            .await
+    ) -> query::error::Result<Option<Box<dyn query::doc_stream::DocStream>>> {
+        self.stream_by_doc_ids_impl(collection_name, doc_ids).await
     }
 
     async fn get_by_ids(

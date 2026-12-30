@@ -221,15 +221,9 @@ impl ScanNode {
         if collection.chunk_of.is_some() {
             return Ok(None);
         }
-        let Some(mut short_ids) = fetcher.resolve_doc_short_ids(&collection.name, ids).await?
-        else {
+        let Some(mut stream) = fetcher.stream_by_doc_ids(&collection.name, ids).await? else {
             return Ok(None);
         };
-        short_ids.sort_unstable();
-        short_ids.dedup();
-        let mut stream = fetcher
-            .stream_by_doc_short_ids(&collection.name, &short_ids, false)
-            .await?;
         stream.set_projection(projection);
         Ok(Some(stream))
     }
@@ -1190,21 +1184,25 @@ mod stream_tests {
     #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
     #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
     impl DocFetcher for CountingFetcher {
-        async fn resolve_doc_short_ids(
+        async fn stream_by_doc_ids(
             &self,
-            _collection_name: &str,
+            collection_name: &str,
             doc_ids: &[String],
-        ) -> Result<Option<Vec<u64>>> {
+        ) -> Result<Option<Box<dyn crate::doc_stream::DocStream>>> {
+            let mut short_ids = doc_ids
+                .iter()
+                .filter_map(|id| {
+                    let position = self.docs.iter().position(|(doc, deleted)| {
+                        !deleted && doc.id().is_some_and(|doc_id| doc_id.to_string() == *id)
+                    })?;
+                    Some(position as u64 + 1)
+                })
+                .collect::<Vec<_>>();
+            short_ids.sort_unstable();
+            short_ids.dedup();
             Ok(Some(
-                doc_ids
-                    .iter()
-                    .filter_map(|id| {
-                        let position = self.docs.iter().position(|(doc, _)| {
-                            doc.id().is_some_and(|doc_id| doc_id.to_string() == *id)
-                        })?;
-                        Some(position as u64 + 1)
-                    })
-                    .collect(),
+                self.stream_by_doc_short_ids(collection_name, &short_ids, false)
+                    .await?,
             ))
         }
 

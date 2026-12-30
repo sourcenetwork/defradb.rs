@@ -10,23 +10,6 @@ use crate::collection::loader::get_collection_with_lazy_load_query;
 use super::LensedDocFetcher;
 
 impl LensedDocFetcher {
-    /// The short ids naming documents of `collection_name` among `doc_ids`,
-    /// resolved against the same collection the short-id stream reads.
-    pub(super) async fn resolve_doc_short_ids_impl(
-        &self,
-        collection_name: &str,
-        doc_ids: &[String],
-    ) -> query::error::Result<Option<Vec<u64>>> {
-        let (collection, _datastore, systemstore) =
-            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
-
-        let short_ids = collection
-            .resolve_input_doc_short_ids(&systemstore, doc_ids)
-            .await
-            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))?;
-        Ok(Some(short_ids))
-    }
-
     /// Every live document, read for a decision on `deciding_on` when it is
     /// given (see `Collection::get_all_with_datastore_deciding_on`).
     pub(super) async fn get_all_impl(

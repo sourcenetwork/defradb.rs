@@ -161,19 +161,19 @@ impl DocFetcher for FetcherWrapper {
             })
     }
 
-    async fn resolve_doc_short_ids(
+    async fn stream_by_doc_ids(
         &self,
         collection_name: &str,
         doc_ids: &[String],
-    ) -> Result<Option<Vec<u64>>> {
+    ) -> Result<Option<Box<dyn DocStream>>> {
         self.get_fetcher()
-            .resolve_doc_short_ids(collection_name, doc_ids)
+            .stream_by_doc_ids(collection_name, doc_ids)
             .await
             .map_err(|e| {
                 planner_read_error(
                     format!(
                         "fetcher error during planner execution for collection '{collection_name}' \
-                         (resolve_doc_short_ids)"
+                         (stream_by_doc_ids)"
                     ),
                     e,
                 )

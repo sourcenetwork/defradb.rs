@@ -75,11 +75,11 @@ impl DocFetcher for Recording {
         Ok(None)
     }
 
-    async fn resolve_doc_short_ids(
+    async fn stream_by_doc_ids(
         &self,
         _collection_name: &str,
         _doc_ids: &[String],
-    ) -> Result<Option<Vec<u64>>> {
+    ) -> Result<Option<Box<dyn DocStream>>> {
         Ok(None)
     }
 

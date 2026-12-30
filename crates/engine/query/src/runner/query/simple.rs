@@ -203,11 +203,11 @@ mod tests {
         async fn stream_all_with_deleted(&self, _: &str, _: bool) -> Result<Box<dyn DocStream>> {
             panic!("unexpected stream")
         }
-        async fn resolve_doc_short_ids(
+        async fn stream_by_doc_ids(
             &self,
             _collection_name: &str,
             _doc_ids: &[String],
-        ) -> Result<Option<Vec<u64>>> {
+        ) -> Result<Option<Box<dyn DocStream>>> {
             Ok(None)
         }
 

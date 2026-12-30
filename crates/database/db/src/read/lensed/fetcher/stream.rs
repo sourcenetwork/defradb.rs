@@ -147,6 +147,37 @@ impl LensedDocFetcher {
 }
 
 impl LensedDocFetcher {
+    /// The documents `doc_ids` name, resolved and streamed on the shared
+    /// transaction.
+    pub(super) async fn stream_by_doc_ids_impl(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> query::error::Result<Option<Box<dyn DocStream>>> {
+        let (collection, datastore, systemstore) =
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
+        let short_ids =
+            crate::read::doc::DbDocFetcher::resolve_short_ids(&collection, &systemstore, doc_ids)
+                .await?;
+        let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
+
+        Ok(Some(Box::new(LensedDocStream {
+            inner: Box::new(crate::collection::stream::ShortIdDocStream::new(
+                collection.clone(),
+                datastore.clone(),
+                systemstore,
+                short_ids,
+                false,
+            )),
+            fetcher: self.stream_clone(),
+            collection,
+            datastore,
+            has_migrations,
+        })))
+    }
+}
+
+impl LensedDocFetcher {
     pub(super) async fn stream_index_scan_impl(
         &self,
         collection_name: &str,

@@ -517,17 +517,17 @@ pub trait DocFetcher: MaybeSendSync {
         show_deleted: bool,
     ) -> Result<Box<dyn crate::doc_stream::DocStream>>;
 
-    /// The short ids of the documents `doc_ids` name in the collection.
+    /// Stream the documents `doc_ids` name in the collection: the ones that
+    /// exist and are not deleted, each once, in ascending short-id order.
     /// Malformed, unknown and foreign ids are skipped.
     ///
-    /// `None` when this fetcher has no short ids to give: the caller then
-    /// reads the collection. Required, so a wrapper cannot lose the lookup
-    /// silently.
-    async fn resolve_doc_short_ids(
+    /// `None` when this fetcher cannot do it: the caller then reads the
+    /// collection. Required, so a wrapper cannot lose the lookup silently.
+    async fn stream_by_doc_ids(
         &self,
         collection_name: &str,
         doc_ids: &[String],
-    ) -> Result<Option<Vec<u64>>>;
+    ) -> Result<Option<Box<dyn crate::doc_stream::DocStream>>>;
 
     /// Stream documents from a collection with their deletion status.
     ///
@@ -1086,11 +1086,11 @@ mod tests {
             unreachable!()
         }
 
-        async fn resolve_doc_short_ids(
+        async fn stream_by_doc_ids(
             &self,
             _collection_name: &str,
             _doc_ids: &[String],
-        ) -> Result<Option<Vec<u64>>> {
+        ) -> Result<Option<Box<dyn DocStream>>> {
             Ok(None)
         }
 

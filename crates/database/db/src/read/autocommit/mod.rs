@@ -15,6 +15,7 @@ use storage::corekv::IterOptions;
 use tracing::warn;
 
 use crate::collection::stream::CollectionDocStream;
+use crate::collection::Collection;
 use crate::database::DB;
 use crate::read::versioned::VersionedFetcher;
 use crate::txn::DbTxn;
@@ -32,6 +33,51 @@ impl AutoCommitFetcher {
     /// Create a new auto-committing fetcher wrapping the given database.
     pub fn new(db: Arc<DB>) -> Self {
         Self { db }
+    }
+
+    /// The short ids naming documents of `collection` among `doc_ids`,
+    /// resolved on `txn` so the stream reads the same snapshot.
+    async fn resolve_short_ids(
+        &self,
+        collection: &Collection,
+        txn: &DbTxn,
+        doc_ids: &[String],
+    ) -> query::error::Result<Vec<u64>> {
+        let systemstore = txn.systemstore().map_err(|e| {
+            query::error::QueryError::execution(format!("failed to get systemstore: {}", e))
+        })?;
+        crate::read::doc::DbDocFetcher::resolve_short_ids(collection, &systemstore, doc_ids).await
+    }
+
+    /// Open the short-id stream on `txn` and hand the transaction over to it:
+    /// the read transaction must outlive the stream.
+    fn short_id_stream(
+        &self,
+        collection_name: &str,
+        collection: Collection,
+        txn: DbTxn,
+        doc_short_ids: Vec<u64>,
+        show_deleted: bool,
+    ) -> query::error::Result<Box<dyn DocStream>> {
+        let datastore = txn.datastore().map_err(|e| {
+            query::error::QueryError::execution(format!(
+                "failed to get datastore for collection '{}': {}",
+                collection_name, e
+            ))
+        })?;
+        let systemstore = txn.systemstore().map_err(|e| {
+            query::error::QueryError::execution(format!("failed to get systemstore: {}", e))
+        })?;
+        Ok(Box::new(AutoCommitDocStream::new(
+            Box::new(crate::collection::stream::ShortIdDocStream::new(
+                collection,
+                datastore,
+                systemstore,
+                doc_short_ids,
+                show_deleted,
+            )),
+            txn,
+        )))
     }
 }
 
@@ -218,38 +264,23 @@ impl DocFetcher for AutoCommitFetcher {
             .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
             .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
 
-        // The read transaction must outlive the stream, so it is handed over
-        // rather than dropped here, exactly as the full-scan stream does.
         let txn = self.db.new_txn(true).await.map_err(|e| {
             query::error::QueryError::execution(format!("failed to create txn: {}", e))
         })?;
-        let datastore = txn.datastore().map_err(|e| {
-            query::error::QueryError::execution(format!(
-                "failed to get datastore for collection '{}': {}",
-                collection_name, e
-            ))
-        })?;
-        let systemstore = txn.systemstore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get systemstore: {}", e))
-        })?;
-
-        Ok(Box::new(AutoCommitDocStream::new(
-            Box::new(crate::collection::stream::ShortIdDocStream::new(
-                collection,
-                datastore,
-                systemstore,
-                doc_short_ids.to_vec(),
-                show_deleted,
-            )),
+        self.short_id_stream(
+            collection_name,
+            collection,
             txn,
-        )))
+            doc_short_ids.to_vec(),
+            show_deleted,
+        )
     }
 
-    async fn resolve_doc_short_ids(
+    async fn stream_by_doc_ids(
         &self,
         collection_name: &str,
         doc_ids: &[String],
-    ) -> query::error::Result<Option<Vec<u64>>> {
+    ) -> query::error::Result<Option<Box<dyn DocStream>>> {
         let collection = self
             .db
             .get_collection(collection_name)
@@ -259,24 +290,21 @@ impl DocFetcher for AutoCommitFetcher {
         let txn = self.db.new_txn(true).await.map_err(|e| {
             query::error::QueryError::execution(format!("failed to create txn: {}", e))
         })?;
-        let systemstore = txn.systemstore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get systemstore: {}", e))
-        })?;
-
-        let short_ids = collection
-            .resolve_input_doc_short_ids(&systemstore, doc_ids)
-            .await
-            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))?;
-
-        if let Err(e) = txn.discard() {
-            warn!(
-                collection = %collection_name,
-                error = %e,
-                "Failed to discard read-only transaction after resolve_doc_short_ids"
-            );
-        }
-
-        Ok(Some(short_ids))
+        let short_ids = match self.resolve_short_ids(&collection, &txn, doc_ids).await {
+            Ok(short_ids) => short_ids,
+            Err(e) => {
+                if let Err(discard) = txn.discard() {
+                    warn!(
+                        collection = %collection_name,
+                        error = %discard,
+                        "Failed to discard read-only transaction after stream_by_doc_ids"
+                    );
+                }
+                return Err(e);
+            }
+        };
+        self.short_id_stream(collection_name, collection, txn, short_ids, false)
+            .map(Some)
     }
 
     async fn stream_all_with_deleted(

@@ -79,6 +79,39 @@ impl DbDocFetcher {
             .get()
             .ok_or_else(|| query::error::QueryError::execution("transaction already consumed"))
     }
+
+    /// The short ids naming documents of `collection` among `doc_ids`,
+    /// ascending and without duplicates.
+    pub(crate) async fn resolve_short_ids(
+        collection: &crate::collection::Collection,
+        systemstore: &datastore::NamespaceView,
+        doc_ids: &[String],
+    ) -> query::error::Result<Vec<u64>> {
+        let mut short_ids = collection
+            .resolve_input_doc_short_ids(systemstore, doc_ids)
+            .await
+            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))?;
+        short_ids.sort_unstable();
+        short_ids.dedup();
+        Ok(short_ids)
+    }
+
+    /// The short-id stream over an existing snapshot.
+    pub(crate) fn short_id_stream(
+        collection: crate::collection::Collection,
+        datastore: datastore::NamespaceView,
+        systemstore: datastore::NamespaceView,
+        doc_short_ids: Vec<u64>,
+        show_deleted: bool,
+    ) -> Box<dyn query::doc_stream::DocStream> {
+        Box::new(crate::collection::stream::ShortIdDocStream::new(
+            collection,
+            datastore,
+            systemstore,
+            doc_short_ids,
+            show_deleted,
+        ))
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -181,28 +214,31 @@ impl DocFetcher for DbDocFetcher {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
-        Ok(Box::new(crate::collection::stream::ShortIdDocStream::new(
+        Ok(Self::short_id_stream(
             collection,
             datastore,
             systemstore,
             doc_short_ids.to_vec(),
             show_deleted,
-        )))
+        ))
     }
 
-    async fn resolve_doc_short_ids(
+    async fn stream_by_doc_ids(
         &self,
         collection_name: &str,
         doc_ids: &[String],
-    ) -> query::error::Result<Option<Vec<u64>>> {
-        let (collection, _datastore, systemstore) =
+    ) -> query::error::Result<Option<Box<dyn query::doc_stream::DocStream>>> {
+        let (collection, datastore, systemstore) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
+        let short_ids = Self::resolve_short_ids(&collection, &systemstore, doc_ids).await?;
 
-        let short_ids = collection
-            .resolve_input_doc_short_ids(&systemstore, doc_ids)
-            .await
-            .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))?;
-        Ok(Some(short_ids))
+        Ok(Some(Self::short_id_stream(
+            collection,
+            datastore,
+            systemstore,
+            short_ids,
+            false,
+        )))
     }
 
     async fn stream_all_with_deleted(

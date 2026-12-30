@@ -135,11 +135,11 @@ impl DocFetcher for Store {
         Ok(self.docs(collection_name))
     }
 
-    async fn resolve_doc_short_ids(
+    async fn stream_by_doc_ids(
         &self,
         _collection_name: &str,
         _doc_ids: &[String],
-    ) -> query::error::Result<Option<Vec<u64>>> {
+    ) -> query::error::Result<Option<Box<dyn DocStream>>> {
         Ok(None)
     }
 
