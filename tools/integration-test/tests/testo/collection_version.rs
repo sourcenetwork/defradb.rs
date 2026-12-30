@@ -106,6 +106,7 @@ mod updates {
                 mod string_nil_array;
             }
             mod simple;
+            mod stored_relation;
             mod with_filter;
             mod with_index_sub;
             mod with_introspection;

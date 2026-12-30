@@ -3,7 +3,7 @@
 - **Parents:** ["go.collection_version.define"]
 - **Scenarios:** ["collection_version.col-version-simple-adds-col-given-empty-type", "collection_version.inline-array-adds-collection-given-second-type", "collection_version.inline-array-adds-collection-given-single-type", "collection_version.simple-adds-collection-given-leading-comment", "collection_version.simple-adds-collection-given-leading-comment-with-multi-byte-char", "collection_version.simple-adds-collection-given-new-types", "collection_version.simple-adds-collection-given-type-with-string-field", "collection_version.simple-adds-collection-with-default-fields-given-empty-type"]
 
-Adding an SDL type (empty, with scalar fields, with inline arrays, several types in one SDL, or preceded by `#` comments including multi-byte characters) produces a GraphQL object type whose fields are the default system fields (`_docID`, `_version`, `_deleted`, aggregates, `_group`) plus the declared fields, as seen through `__type(name: ...)` introspection.
+Adding an SDL type (empty, with scalar fields, with inline arrays, several types in one SDL, or preceded by `#` comments including multi-byte characters) produces a GraphQL object type whose fields are the default system fields (`_docID`, `_version`, `_deleted`, aggregates, `GROUP`) plus the declared fields, as seen through `__type(name: ...)` introspection.
 
 # `go.collection_version.define.default_values`: `@default` field values
 
@@ -50,7 +50,7 @@ When a patch derives from an inactive version, the new version stays inactive wh
 # `go.collection_version.patch.add_field.basic`: Added fields become queryable
 
 - **Parents:** ["go.collection_version.patch.add_field"]
-- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-does-not-affect-existing-relation", "collection_version.updates.add.field.collection-version-updates-add-field-introspection", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-in-patch", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-patches", "collection_version.updates.add.field.collection-version-updates-add-field-simple", "collection_version.updates.add.field.collection-version-updates-add-field-simple-do-not-set-default-version-is-queryable", "collection_version.updates.add.field.collection-version-updates-add-field-simple-inactive-false-errors", "collection_version.updates.add.field.collection-version-updates-add-field-simple-with-filter", "collection_version.updates.add.field.collection-version-updates-add-field-simple-with-filter-on-populated-database", "collection_version.updates.add.field.constraint.collection-version-updates-add-field-size-contraint-should-succeed"]
+- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-does-not-affect-existing-relation", "collection_version.updates.add.field.collection-version-updates-add-field-introspection", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-in-patch", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-patches", "collection_version.updates.add.field.collection-version-updates-add-field-simple", "collection_version.updates.add.field.collection-version-updates-add-field-simple-do-not-set-default-version-is-queryable", "collection_version.updates.add.field.collection-version-updates-add-field-simple-inactive-false-errors", "collection_version.updates.add.field.collection-version-updates-add-field-simple-with-filter", "collection_version.updates.add.field.collection-version-updates-add-field-simple-with-filter-on-populated-database", "collection_version.updates.add.field.constraint.collection-version-updates-add-field-size-contraint-should-succeed", "collection_version::updates::add::field::stored_relation::adding_and_setting_rating_preserves_both_directions"]
 
 After adding one or several fields (in one or successive patches) the new version is active and the fields can be queried, filtered and introspected, existing relations are unaffected, and `@constraints(size: 2)` on an added array field is enforced (`array size mismatch. Actual: 3, Expected: 2`). With `SetAsActiveVersion` false the new field is not queryable (`Cannot query field "email" on type "Users".`) but the version is still returned by `GetCollections`.
 
@@ -78,7 +78,7 @@ Adding a non-nillable field (Boolean, Int, Float64, Float32, String, DateTime, B
 # `go.collection_version.patch.add_field.existing_docs`: Documents across a field addition
 
 - **Parents:** ["go.collection_version.patch.add_field"]
-- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-with-add", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-after-collection-update", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-with-update-after-collection-update-and-commit-query", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-with-update-after-collection-update-and-version-join", "collection_version.updates.add.field.collection-version-updates-add-field-with-existing-secondary-one-to-one-relationship"]
+- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-with-add", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-after-collection-update", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-with-update-after-collection-update-and-commit-query", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-with-update-after-collection-update-and-version-join", "collection_version.updates.add.field.collection-version-updates-add-field-with-existing-secondary-one-to-one-relationship", "collection_version::updates::add::field::stored_relation::adding_and_setting_rating_preserves_both_directions"]
 
 Documents created before a field is added return `null` for it; documents created afterwards, updates after the patch, version joins and `_commits` queries all work across the version change, including with an existing secondary one-to-one relation.
 
@@ -372,14 +372,14 @@ Two relation fields in one collection that infer the same relation name fail wit
 - **Parents:** ["go.collection_version.introspection"]
 - **Scenarios:** ["collection_version.aggregates.inline-array-adds-users-average", "collection_version.aggregates.inline-array-adds-users-boolean-count-filter", "collection_version.aggregates.inline-array-adds-users-count", "collection_version.aggregates.inline-array-adds-users-float-count-filter", "collection_version.aggregates.inline-array-adds-users-integer-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-boolean-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-float-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-integer-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-string-count-filter", "collection_version.aggregates.inline-array-adds-users-string-count-filter", "collection_version.aggregates.inline-array-adds-users-sum"]
 
-For inline array fields, `_count`, `_sum` and `_avg` expose arguments for the array field, and `_count` takes a filter input whose operator block matches the element kind (nillable and non-nillable Boolean, Int, Float, String).
+For inline array fields, `COUNT`, `SUM` and `AVG` expose arguments for the array field, and `COUNT` takes a filter input whose operator block matches the element kind (nillable and non-nillable Boolean, Int, Float, String).
 
 # `go.collection_version.introspection.aggregate_fields`: Aggregate fields on collections and relations
 
 - **Parents:** ["go.collection_version.introspection"]
 - **Scenarios:** ["collection_version.aggregates.simple-adds-users-average", "collection_version.aggregates.simple-adds-users-count", "collection_version.aggregates.simple-adds-users-sum", "collection_version.aggregates.top-level-adds-average-given-collection", "collection_version.aggregates.top-level-adds-count-given-collection", "collection_version.aggregates.top-level-adds-sum-given-collection"]
 
-Every collection type exposes `_count`, `_sum` and `_avg` with arguments naming its related many-side fields, and the top-level `Query` exposes `_count`, `_sum` and `_avg` taking the collection as argument.
+Every collection type exposes `COUNT`, `SUM` and `AVG` with arguments naming its related many-side fields, and the top-level `Query` exposes `COUNT`, `SUM` and `AVG` taking the collection as argument.
 
 # `go.collection_version.introspection.filter_inputs`: Filter input types
 
@@ -491,7 +491,7 @@ Removing a collection's source transform by patch (`{"op": "remove", "path": "/U
 - **Parents:** ["go.collection_version.migrations.query.index"]
 - **Scenarios:** ["collection_version::migrations::query::with_unique_index::migration_giving_two_documents_one_unique_value_fails_the_index", "collection_version::migrations::query::with_unique_index::switching_back_after_a_unique_clash_rebuilds_the_index", "collection_version::migrations::query::with_unique_index::migration_keeping_unique_values_distinct_keeps_the_index"]
 
-A migration whose lens gives two documents the same value of a unique index still commits, and the index lists as a failed build: with `Users { name: String, age: Int @index(unique: true) }` holding `{name: "Andy", age: 20}` and `{name: "John", age: 30}`, a patch whose `set-default` lens sets `age` to 5 makes the listing of `Users_age_ASC` show `Action` 3 (index backfill), `Status` 2 (errored) and the `Reason` `can not index a doc's field(s) that violates unique index. DocID: <docID>, age: 5`. Reads return the migrated values (`Users(filter: {age: {_eq: 5}})` returns both documents) by scanning (0 index fetches), and the failed index is not maintained by writes, as Go abandons a failed index, so it refuses no write: `{name: "Fred", age: 5}` and then `{name: "Gina", age: 5}` can both be created, the index still lists as failed, and `age: 5` returns all four documents. Switching the active version back to the first one while the index lists as failed rebuilds the index from the old values: it lists as completed (`Status` 3, empty `Reason`) and `Users(filter: {age: {_eq: 20}})` returns `Andy` through 1 index fetch. A migration that keeps the values distinct (an `increment` lens adding 5) leaves the index completed and used (`age: 25` returns `Andy` through 1 index fetch).
+A migration whose lens gives two documents the same value of a unique index still commits, and the index lists as a failed build: with `Users { name: String, age: Int @index(unique: true) }` holding `{name: "Andy", age: 20}` and `{name: "John", age: 30}`, a patch whose `set-default` lens sets `age` to 5 makes the listing of `Users_age_ASC` show `Action` 3 (index backfill), `Status` 2 (errored) and the `Reason` `can not index a doc's field(s) that violates unique index. DocID: <docID>, age: 5`. Reads return the migrated values (`Users(filter: {age: {_eq: 5}})` returns both documents) by scanning (0 index fetches), and the failed index is not maintained by writes, as Go abandons a failed index, so it refuses no write: `{name: "Fred", age: 5}` and then `{name: "Gina", age: 5}` can both be created, the index still lists as failed, and `age: 5` returns all four documents. Switching the active version back to the first one while the index lists as failed rebuilds the index from the old values: it lists as completed (`Status` 3, empty `Reason`) and `Users(filter: {age: {_eq: 20}})` returns `Andy` through 1 index fetch. A migration that keeps the values distinct (an `increment` lens adding 5) leaves the index completed and used (`age: 25` returns `Andy` through 1 index fetch). A new document at age 25 is rejected without being stored: a scan still returns only Andy at 25 and John at 35. Andy’s old age 20 is free for Sam, and Jane can use the distinct age 26. Both new owners can be found by age.
 
 # `defra.view.unique_clash`: A lensed view whose items share a unique value
 
@@ -753,10 +753,18 @@ Go resolves the renamed collection by its new name instead.
 # `go.collection.delete.with_documents`: Collections with documents cannot be deleted
 
 - **Parents:** ["go.collection.delete"]
-- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::materialized_rows_block_deletion", "db::txn::catalog::tests::an_inactive_write_attempt_conflicts_with_deletion_of_its_definition"]
+- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::materialized_rows_block_deletion", "db::txn::catalog::tests::an_inactive_write_attempt_conflicts_with_deletion_of_its_definition", "crates/surfaces/http/tests/integration/collection_version_delete.rs::populated_version_keeps_both_versions_and_the_document"]
 - **Scope:** "Testo checks the refusal for stored rows. Only the database test an_inactive_write_attempt_conflicts_with_deletion_of_its_definition can pause a write to an inactive version after it has read the definition and commit the deletion first. Clients cannot order these internal transaction steps."
 
 Deleting a collection that has documents, soft-deleted ones included, fails with `invalid patch: cannot delete a collection that has documents, first delete the documents and then delete the version`. The same applies to cached rows of a materialized view and to removing the last version even when inactive. A concurrent write and a deletion cannot both commit and leave rows without a definition.
+
+# `defra.collection_version.delete.http_batch`: HTTP deletes collection versions all or none
+
+- **Parents:** ["go.collection.delete"]
+- **Scenarios:** ["crates/surfaces/http/tests/integration/collection_version_delete.rs::deletes_both_empty_versions", "crates/surfaces/http/tests/integration/collection_version_delete.rs::missing_version_keeps_the_valid_version", "crates/surfaces/http/tests/integration/collection_version_delete.rs::populated_version_keeps_both_versions_and_the_document"]
+- **Scope:** "Native test in crates/surfaces/http/tests/integration/collection_version_delete.rs: the client scenarios do not expose the HTTP status and response body alongside the underlying version store."
+
+`DELETE /api/v0/collections/versions` accepts a JSON array of version IDs. If all can be deleted, it returns 200 with `{}` and none remain listed, even with `get_inactive=true`. An unknown ID returns 404 with `collection not found. collection version: <id>`. A collection with documents returns 422 with the refusal in `go.collection.delete.with_documents`. Either refusal leaves every version listed, including an earlier valid version, and existing documents remain queryable.
 
 # `go.collection.delete.recreate`: Re-adding a deleted collection
 
@@ -783,6 +791,17 @@ When a single `PatchCollection` removes every version of an empty collection or 
 A surviving relation can still point to an active replacement with the same name and collection ID. Removing the target without a replacement fails with `cannot remove a collection while another field references it`.
 
 With collection ownership enabled, the replacement belongs to its creator. Readers of the removed collection do not inherit access. Keeping a version of the original collection preserves its existing ownership and grants.
+
+# `defra.downsample.raw_measure`: A raw downsample selects one numeric measure
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::value_wins_in_either_selection_order", "downsample_windows::a_passthrough_field_is_not_a_measure", "downsample_windows::a_missing_or_ambiguous_measure_is_refused"]
+
+A raw `@downsample` source uses the selected numeric field `value` regardless
+of selection order. Otherwise exactly one selected numeric field must remain
+after excluding the timestamp and fields copied through to the target.
+With none or more than one, adding the view fails with `downsample source
+'<collection>' must select exactly one numeric measure field`.
 
 # `defra.downsample.refresh.background`: A node refreshes `@downsample` views itself
 

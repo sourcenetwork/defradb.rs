@@ -12,6 +12,10 @@ testo cursor::composite_index::a_prefix_of_a_unique_index_pages #2651
 testo cursor::composite_index::a_prefix_of_a_unique_index_resumes_after_a_token #2651
 testo cursor::composite_index::a_prefix_of_a_unique_index_returns_the_lowest_rows #2651
 testo cursor::composite_index::ordering_by_every_field_pages #2651
+testo cursor::directions::before_returns_the_logical_endpoints #2651
+testo cursor::directions::before_without_a_seek_returns_the_same_endpoints #2651
+testo cursor::directions::descending_pages_on_a_descending_index #2651
+testo cursor::directions::descending_pages_on_an_ascending_index #2651
 testo cursor::errors::a_token_that_is_not_base64_fails #2651
 testo cursor::errors::an_order_field_without_an_index_fails #2651
 testo cursor::errors::first_and_last_together_fail #2651
@@ -21,6 +25,7 @@ testo cursor::filter_index::order_ties_keep_their_order_across_a_page_boundary #
 testo cursor::page_info::a_block_alias_is_ignored #2651
 testo cursor::page_info::field_aliases_are_ignored #2651
 testo cursor::page_info::only_the_selected_fields_appear #2651
+testo cursor::paging::a_saved_cursor_resumes_tied_rows_after_restart #2651
 testo cursor::paging::before_excludes_its_boundary #2651
 testo cursor::paging::first_after_follows_doc_id_desc #2651
 testo cursor::paging::last_before_follows_doc_id_desc #2651
@@ -30,6 +35,8 @@ testo cursor::paging::pages_through_duplicate_index_keys #2651
 testo cursor::reindex::a_datetime_index_stays_cursor_visible_after_a_lens_reindex #2651
 testo cursor::seek::a_date_like_string_pages_as_a_string #2651
 testo cursor::seek::a_datetime_pages_across_the_boundary #2651
+testo cursor::seek::offset_datetimes_resume_in_instant_order #2651
+testo cursor::seek::offset_text_resumes_in_lexical_order #2651
 testo encryption::commit::doc_encryption_upon_encryption_several_docs_should_store_all_commits_delta_encrypted #2519
 testo encryption::commit::doc_encryption_upon_update_on_counter_crdt_should_encrypted_commit_delta #2519
 testo encryption::commit::doc_encryption_upon_update_on_lwwcrdt_should_encrypt_commit_delta #2519
