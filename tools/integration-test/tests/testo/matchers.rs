@@ -533,15 +533,24 @@ fn explain_ignores_attributes_even_if_they_look_like_nodes() {
 #[test]
 #[mantra_macros::req_test("defra.explain.scenario_shape")]
 fn explain_scan_reads_the_cursor_source() {
-    for wrapper in ["cursorNode", "allDocsNode"] {
+    let source = json!({"scanNode":{"docFetches":2}});
+    for (wrapper, plan) in [
+        ("cursorNode", json!({"pageSize":5,"selectNode":source})),
+        ("allDocsNode", json!({"selectNode":source})),
+    ] {
         let actual = json!({"explain": {"executionSuccess": true, "operationNode": [{
-            "selectTopNode":{(wrapper):{"selectNode":{"scanNode":{"docFetches":2}}}}
+            "selectTopNode":{(wrapper):plan}
         }]}});
         assert!(matches(
             m::explain_scan(json!({"docFetches":2})),
             actual.clone()
         ));
-        assert!(!matches(m::explain_scan(json!({"docFetches":1})), actual));
+        for wrong in [1, 5] {
+            assert!(!matches(
+                m::explain_scan(json!({"docFetches":wrong})),
+                actual.clone()
+            ));
+        }
     }
 }
 
