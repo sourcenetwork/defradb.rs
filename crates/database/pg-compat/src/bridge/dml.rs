@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+
+use rapidhash::{HashSetExt, RapidHashSet};
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, OrderByKind,
     SelectItem, SetExpr, Statement, TableObject, Value,
@@ -31,6 +34,7 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
     let Some(mut statement) = super::parse_statement(sql)? else {
         return Ok(DescribeTarget::NoData);
     };
+    validate_assignment_targets(&statement)?;
     if let Statement::Query(query) = &mut statement {
         if let Some(plan) = join::describe_query(query)? {
             return Ok(DescribeTarget::Join(plan));
@@ -289,7 +293,7 @@ fn translate_upsert(
             let mut fields = Vec::new();
             for assign in &do_update.assignments {
                 let col = assignment_target_name(&assign.target)?;
-                let type_hint = field_types.and_then(|ft| ft.get(col.as_str()));
+                let type_hint = field_types.and_then(|ft| ft.get(col.as_ref()));
                 let val = typed_graphql_value(&assign.value, type_hint)?;
                 fields.push(format!("{}: {}", col, val));
             }
@@ -395,7 +399,7 @@ pub(super) fn translate_update(
     for assign in assignments {
         let col = assignment_target_name(&assign.target)?;
         validate_assignment_value(&col, &assign.value)?;
-        let type_hint = field_types.and_then(|ft| ft.get(col.as_str()));
+        let type_hint = field_types.and_then(|ft| ft.get(col.as_ref()));
         let val = typed_graphql_value(&assign.value, type_hint)?;
         input_fields.push(format!("{}: {}", col, val));
     }
@@ -496,9 +500,44 @@ fn try_extract_docid(expr: &Expr) -> Option<&str> {
     }
 }
 
-fn assignment_target_name(target: &AssignmentTarget) -> Result<String, PgCompatError> {
+// GraphQL input objects cannot represent two assignments to the same field.
+// Check the whole SET list before binding values or choosing a conflict row.
+pub(super) fn validate_assignment_targets(statement: &Statement) -> crate::Result<()> {
+    let assignments = match statement {
+        Statement::Update { assignments, .. } => assignments,
+        Statement::Insert(insert) => {
+            let Some(OnInsert::OnConflict(conflict)) = &insert.on else {
+                return Ok(());
+            };
+            let OnConflictAction::DoUpdate(update) = &conflict.action else {
+                return Ok(());
+            };
+            &update.assignments
+        }
+        _ => return Ok(()),
+    };
+    if assignments.len() < 2 {
+        return Ok(());
+    }
+    let mut seen = RapidHashSet::with_capacity(assignments.len());
+    for assignment in assignments {
+        if let Some(repeated) = seen.replace(assignment_target_name(&assignment.target)?) {
+            return Err(PgCompatError::MultipleAssignments(repeated.into_owned()));
+        }
+    }
+    Ok(())
+}
+
+fn assignment_target_name(target: &AssignmentTarget) -> crate::Result<Cow<'_, str>> {
     match target {
-        AssignmentTarget::ColumnName(name) => Ok(object_name_to_string(name)),
+        AssignmentTarget::ColumnName(name) => {
+            if let [part] = name.0.as_slice() {
+                if let Some(ident) = part.as_ident() {
+                    return Ok(Cow::Borrowed(&ident.value));
+                }
+            }
+            Ok(Cow::Owned(object_name_to_string(name)))
+        }
         _ => Err(PgCompatError::UnsupportedSql(
             "only simple column assignments are supported".into(),
         )),

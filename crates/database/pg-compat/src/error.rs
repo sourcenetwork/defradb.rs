@@ -17,6 +17,8 @@ pub enum PgCompatError {
     MissingFromEntry(String),
     #[error("column reference \"{0}\" is ambiguous")]
     AmbiguousColumn(String),
+    #[error("multiple assignments to same column \"{0}\"")]
+    MultipleAssignments(String),
     #[error("relation \"{0}\" does not exist")]
     MissingRelation(String),
     #[error("set operation requires SELECT")]
