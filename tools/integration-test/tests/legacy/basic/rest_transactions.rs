@@ -46,12 +46,7 @@ async fn begin_read_only(client: &Client, api: &str) -> String {
 #[nuclei::test]
 async fn rust_rest_transactions_preserve_isolation() {
     edge::compat(async move {
-        let cluster = TestCluster::builder()
-            .rust_nodes(1)
-            .with_store("regolith")
-            .build()
-            .await
-            .unwrap();
+        let cluster = TestCluster::builder().rust_nodes(1).build().await.unwrap();
         let api = cluster.api_url(0);
         let client = Client::builder(edge::testing::edge())
             .timeout(std::time::Duration::from_secs(10))
@@ -243,14 +238,61 @@ async fn rust_rest_transactions_preserve_isolation() {
         assert_eq!(inside["_docID"], ids[0]);
         assert_eq!(inside["name"], "one");
 
+        // Change the second document after the snapshot has read the first.
+        let second = format!(
+            "/collections/RestItem/document/{}",
+            ids[1].as_str().unwrap()
+        );
+        request(
+            &client,
+            api,
+            Method::PATCH,
+            &second,
+            None,
+            Some(json!({"name":"later"})),
+            StatusCode::OK,
+        )
+        .await;
+        let live = request(
+            &client,
+            api,
+            Method::GET,
+            &second,
+            None,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(live["_docID"], ids[1]);
+        assert_eq!(live["name"], "later");
+        let previous = request(
+            &client,
+            api,
+            Method::GET,
+            &second,
+            Some(&snapshot),
+            None,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(previous["_docID"], ids[1]);
+        assert_eq!(previous["name"], "two");
+
         // The JSON helper maps both an empty body and a JSON null to Value::Null.
         let response = client
             .post(format!("{api}/api/v0/tx/{snapshot}"))
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(response.bytes().await.unwrap().is_empty());
+        let status = response.status();
+        let body = response.bytes().await.unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "/tx/{snapshot}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        assert!(body.is_empty(), "{}", String::from_utf8_lossy(&body));
 
         let expired = request(
             &client,

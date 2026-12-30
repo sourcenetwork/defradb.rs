@@ -105,6 +105,13 @@ Creating or updating a document whose relation ID (`_publishedID`, `published`, 
 
 The collection's update-with-filter accepts a filter as GraphQL text, a map, or an optional filter, plus a JSON updater (`{"name": "Eric"}`), and updates matching documents; no filter updates every document. An int filter `_eq: 9007199254740993` updates only that document, not its neighbour 9007199254740992.
 
+# `defra.mutation.update.required_timestamp`: A refused null update keeps the stored timestamp
+
+- **Parents:** ["go.mutation.update"]
+- **Scenarios:** ["mutation::update::field_kinds::date_time_required::rejected_null_update_preserves_required_timestamp_and_prior_edit"]
+
+An update can omit a `DateTime!` field and change another field. Setting the required timestamp to null fails with `null value provided for non-nillable field. Name: <field>`. The rejected update changes no fields, even when it also supplies a valid name. The document keeps its ID, timestamp and prior edit.
+
 # `go.mutation.update.set_null`: Setting a scalar to null
 
 - **Parents:** ["go.mutation.update"]
@@ -129,9 +136,10 @@ Updating `[Boolean!]`, `[Float!]`, `[Int!]` or `[String!]` with a same-size, sho
 # `go.mutation.update.nillable_arrays`: Updating arrays with null elements
 
 - **Parents:** ["go.mutation.update"]
-- **Scenarios:** ["mutation.update.field_kinds.with-array-of-nillable-booleans", "mutation.update.field_kinds.with-array-of-nillable-floats", "mutation.update.field_kinds.with-array-of-nillable-ints", "mutation.update.field_kinds.with-array-of-strings-ints"]
+- **Scenarios:** ["mutation.update.field_kinds.with-array-of-nillable-booleans", "mutation.update.field_kinds.with-array-of-nillable-floats", "mutation.update.field_kinds.with-array-of-nillable-ints", "mutation.update.field_kinds.with-array-of-strings-ints", "mutation::update::field_kinds::array_nillable_clear::clear_boolean_list", "mutation::update::field_kinds::array_nillable_clear::clear_float_list", "mutation::update::field_kinds::array_nillable_clear::clear_int_list", "mutation::update::field_kinds::array_nillable_clear::clear_string_list"]
 
 Updating a `[Boolean]`, `[Float]`, `[Int]` or `[String]` field from e.g. `[1, null, 3]` to `[null, 2, 3, null, 8]` returns the new list with nulls in their positions.
+A query by document ID returns `null`, `[]` or `[null]` according to which value was last written. Setting the whole field to `null` returns `null` even when its previous value was `[null]`.
 
 # `go.mutation.upsert.apply`: Upsert adds on no match and updates on one match
 
@@ -195,6 +203,24 @@ A write to a discarded transaction fails with `transaction not found` and nothin
 - **Scenarios:** ["mutation.mix.test-mutation-multiple-operations-execute-in-request-order", "mutation.mix.test-mutation-multiple-operations-via-fragment-spread-execute-in-request-order"]
 
 Several aliased `add_User` fields in one mutation execute serially in the order they appear, so an unordered `User` query returns them in that insertion order; a fragment spread executes where it is spread, not where the fragment is defined.
+
+# `defra.mutation.delete_update_order`: An update after a delete sees no live row
+
+- **Parents:** ["go.mutation"]
+- **Scenarios:** ["mutation::mix::delete_update::a_delete_leaves_no_row_for_the_next_update", "mutation::mix::delete_update::an_update_before_the_delete_is_in_the_history", "mutation::mix::delete_update::a_later_request_cannot_update_a_deleted_row", "mutation::mix::delete_update::a_filtered_update_skips_a_pending_delete"]
+
+Deleting Ada by ID and updating the same ID to Bea in the next root of one
+mutation returns the deleted ID and an empty update list. Ada stays deleted
+with just the create and delete commits. Go v1.2.0 instead reports `document
+not found or not authorized to access` and rolls back both roots. In the
+reverse order both roots return the ID, and the deleted row is Bea with
+three commits. A separate update after deletion returns no rows and adds no
+commit.
+
+In an explicit transaction, an update filtered by Ada's name skips the
+pending deletion. An ordinary query sees no row inside the transaction and
+still sees Ada outside it. After commit the ordinary query returns no row,
+and the deleted document still has only the create and delete commits.
 
 # `go.mutation.request_validation`: Malformed mutation requests
 

@@ -188,9 +188,11 @@ theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
 Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
 uses `[propext]`; the other two theorems use no axioms.
 
-Explain prediction (`ExplainPrediction`):
+Explain plan shape (`ExplainPlanShape`):
 
-- `ExplainPlanShape.keep_wrapper`, `scan_reachable`, `ignore_attribute`: `[propext]`. Scenario checks keep the children of cursor and all-documents nodes and ignore page size.
+- `keep_wrapper`, `scan_reachable`, `ignore_attribute`: `[propext]`.
+
+Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
