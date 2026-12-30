@@ -62,6 +62,14 @@ pub struct ReplayPacing {
 #[serde(transparent)]
 pub struct HoldMerges(pub String);
 
+/// The collection and field a node's peer-read validator decides by.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerReadSpec {
+    pub collection: String,
+    pub field: String,
+}
+
 /// A Rust node's orphan block sweep schedule.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,6 +333,11 @@ pub struct NewNode {
     /// Boxed to keep `Actions` within clippy's `large_enum_variant` bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_merges: Option<Box<HoldMerges>>,
+    /// A Rust node whose embedder's peer-read validator allows a document of
+    /// this collection while one field's value is in the list `SetPeerReadValues`
+    /// sets. It runs pinc even when it is not networked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_read: Option<Box<PeerReadSpec>>,
     /// A Rust node with local links on the test's radio, under the
     /// in-process client: local links are an embedder API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -426,6 +439,7 @@ impl Op for NewNode {
         probe.write_validator = None;
         probe.replication_filter = None;
         probe.hold_merges = None;
+        probe.peer_read = None;
         probe.local_links = None;
         if probe != Self::default() {
             let options = serde_json::to_string(&probe).unwrap_or_default();
@@ -667,6 +681,12 @@ impl Op for NewNode {
                 .hold_merges
                 .clone()
                 .map(|collection| Arc::new(crate::merge_hold::MergeHold::new(collection.0))),
+            peer_read: self.peer_read.clone().map(|spec| {
+                Arc::new(crate::peer_read_field::PeerReadByField::new(
+                    spec.collection.clone(),
+                    spec.field.clone(),
+                ))
+            }),
             ..Default::default()
         };
         spec.backups = Self::backup_directory(state.client_type(), &spec)?;

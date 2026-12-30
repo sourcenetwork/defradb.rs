@@ -1,5 +1,8 @@
 //! DocSync request and reply handling.
 
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use blockstore::Blockstore;
 use cid::Cid;
 use futures::future::join_all;
@@ -14,7 +17,85 @@ use crate::sync::doc_sync_continuation::DocSyncExpectation;
 use crate::sync::doc_sync_ids::{
     check_doc_id_limit, page_with_followers, snapshot, with_followers, DocIdPage, FollowerError,
 };
+use crate::sync::head_provider::DocumentHeadProvider;
 use crate::transport::{DynResponseToken, P2PTransport, PeerId};
+
+/// The documents one peer may be told about.
+///
+/// A document the peer-read gate refuses reads here exactly as one this node
+/// never held, so paging, cursors and the snapshot are the same for both.
+struct PeerReadHeads<'a> {
+    coordinator: &'a SyncCoordinator,
+    peer_id: String,
+    inner: Arc<dyn DocumentHeadProvider>,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl DocumentHeadProvider for PeerReadHeads<'_> {
+    async fn get_document_heads(&self, doc_id: &str) -> Result<Vec<Cid>> {
+        let heads = self.inner.get_document_heads(doc_id).await?;
+        if !self
+            .coordinator
+            .may_serve_doc(&self.peer_id, doc_id, &heads)
+            .await
+        {
+            tracing::debug!(
+                peer_id = %self.peer_id,
+                doc_id = %doc_id,
+                "DocSync: hiding a document the peer-read validator refuses"
+            );
+            return Ok(Vec::new());
+        }
+        Ok(heads)
+    }
+
+    async fn get_collection_heads(&self, collection_id: &str) -> Result<Vec<Cid>> {
+        self.inner.get_collection_heads(collection_id).await
+    }
+
+    async fn get_document_json(
+        &self,
+        collection_id: &str,
+        doc_id: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        self.inner.get_document_json(collection_id, doc_id).await
+    }
+
+    async fn collection_id_for_version(&self, version_id: &str) -> Result<Option<String>> {
+        self.inner.collection_id_for_version(version_id).await
+    }
+
+    async fn following_doc_ids(&self, doc_id: &str) -> Result<Vec<String>> {
+        let heads = self.inner.get_document_heads(doc_id).await?;
+        if !self
+            .coordinator
+            .may_serve_doc(&self.peer_id, doc_id, &heads)
+            .await
+        {
+            return Ok(Vec::new());
+        }
+        let followers = self.inner.following_doc_ids(doc_id).await?;
+        let mut served = Vec::with_capacity(followers.len());
+        for follower in followers {
+            let heads = self.inner.get_document_heads(&follower).await?;
+            if self
+                .coordinator
+                .may_serve_doc(&self.peer_id, &follower, &heads)
+                .await
+            {
+                served.push(follower);
+            } else {
+                tracing::debug!(
+                    peer_id = %self.peer_id,
+                    doc_id = %follower,
+                    "DocSync: hiding a follower the peer-read validator refuses"
+                );
+            }
+        }
+        Ok(served)
+    }
+}
 
 impl SyncCoordinator {
     async fn send_doc_sync_reply(
@@ -139,13 +220,18 @@ impl SyncCoordinator {
 
         let max_doc_ids = self.runtime.max_doc_sync_request_doc_ids;
         let page_size = max_doc_ids.min(MAX_DOC_IDS);
+        // Everything below reads what this peer may be told about, so a refused
+        // document looks like one this node does not hold.
+        let heads = PeerReadHeads {
+            coordinator: self,
+            peer_id: peer_id.to_string(),
+            inner: Arc::clone(&self.subscriptions.head_provider),
+        };
         let requested_snapshot = if request.paging {
             check_doc_id_limit(request.doc_ids.len(), page_size)?;
-            let current = snapshot(self.subscriptions.head_provider.as_ref(), &request.doc_ids)
-                .await
-                .map_err(|error| {
-                    Error::Transport(format!("failed to snapshot DocSync documents: {error}"))
-                })?;
+            let current = snapshot(&heads, &request.doc_ids).await.map_err(|error| {
+                Error::Transport(format!("failed to snapshot DocSync documents: {error}"))
+            })?;
             if request.page > 0 && request.snapshot.as_deref() != Some(current.as_str()) {
                 let reply = DocSyncReply::error(
                     &request.message_id,
@@ -160,7 +246,7 @@ impl SyncCoordinator {
 
         let page = if request.paging {
             match page_with_followers(
-                self.subscriptions.head_provider.as_ref(),
+                &heads,
                 &request.doc_ids,
                 request.followers_only,
                 request.start_after.as_deref(),
@@ -181,13 +267,7 @@ impl SyncCoordinator {
                 }
             }
         } else {
-            let doc_ids = match with_followers(
-                self.subscriptions.head_provider.as_ref(),
-                &request.doc_ids,
-                max_doc_ids,
-            )
-            .await
-            {
+            let doc_ids = match with_followers(&heads, &request.doc_ids, max_doc_ids).await {
                 Ok(doc_ids) => doc_ids,
                 Err(refusal) => {
                     let error = match refusal {
@@ -226,12 +306,7 @@ impl SyncCoordinator {
         for doc_id in page.doc_ids {
             let doc_id = &doc_id;
             tracing::trace!(doc_id = %doc_id, "Looking up heads for document");
-            match self
-                .subscriptions
-                .head_provider
-                .get_document_heads(doc_id)
-                .await
-            {
+            match heads.get_document_heads(doc_id).await {
                 Ok(heads) => {
                     let heads = self
                         .filter_authorized_doc_heads(&peer_id, doc_id, heads)

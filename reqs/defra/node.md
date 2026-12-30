@@ -73,6 +73,82 @@ filter, so a changed selection cannot reuse another truncate's approval.
 An execute-explain request reports `truncate mutations cannot be explained`
 without asking the validator or calling the truncator.
 
+# `defra.peer_read_validator`: An embedder decides which documents a peer may receive
+
+- **Parents:** ["defra"]
+
+An embedder may give a node a `db::peer_read::PeerReadValidator`
+(`AccessHooks::with_peer_read_validator`, re-exported from `defra_node`),
+asked `may_receive` for every answer this node gives a peer: each document
+of a doc sync reply, each block of a CAR reply, and a collection commit,
+which names no document (`doc_id: None`). It is not asked for what this
+node pushes on its own, to a replicator or on a topic. The request carries
+the peer id the transport proves and never one a request names, the
+collection's id and name, the document id if there is one, and a read-only
+view of this node's copy of the document, read from one snapshot taken for
+the check and dropped after it; the validator may await while deciding, and
+nothing it decides is cached, so a peer that loses access gets nothing from
+the next answer on. The check only narrows: it runs after every existing
+check and vetoes a document, a block, a rooted CAR grant, a replicator
+registration and `AccessMode::Open`, and it never grants what another
+check refuses. With no validator installed, or a collection its `governs`
+returns false for, behaviour and cost are as before. A refused peer sees
+exactly what it sees when it asks this node for a document the node never
+held: the call itself succeeds and the document does not arrive. This
+embedding hook is Rust-specific; it changes no Go wire format.
+
+# `defra.peer_read_validator.doc_sync`: A refused document does not arrive by doc sync
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scenarios:** ["net::peer_read_validator::a_refused_document_answers_as_one_the_node_never_held", "net::peer_read_validator::a_value_taken_away_keeps_the_update_from_arriving"]
+
+A peer that asks for a document the validator refuses does not receive it
+by doc sync: the sync call itself succeeds, answers the peer as this node
+answers for a document it never held, and the document does not arrive,
+while a document the peer may receive arrives. Document sync and the block
+requests that follow it are two separate checks, so a refused document's
+blocks are refused too.
+
+# `defra.peer_read_validator.ungoverned`: A collection the validator does not govern syncs as before
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scenarios:** ["net::peer_read_validator::an_ungoverned_collection_syncs_as_before"]
+
+A collection the validator's `governs` returns false for is served exactly
+as if no validator were installed, however the validator answers other
+collections.
+
+# `defra.peer_read_validator.car`: A refused document's block does not arrive by CAR request
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scenarios:** ["net::peer_read_validator::a_refused_document_answers_as_one_the_node_never_held"]
+
+A peer that asks this node for a block by its id receives none of the
+blocks of a document the validator refuses, whether or not it holds a
+rooted grant for the block, and receives the blocks of a document the peer
+may receive. A block of a governed collection whose document cannot be
+found here is refused.
+
+# `defra.peer_read_validator.shared_block`: A shared block is served with an allowed document
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scenarios:** ["net::peer_read_validator::a_refused_document_answers_as_one_the_node_never_held"]
+
+A block that several documents share is served to a peer that may receive
+at least one of those documents, and refused when it may receive none of
+them.
+
+# `defra.peer_read_validator.collection_commit`: A collection commit is asked with no document
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scope:** "a crate test, not testo: the stub validator in `crates/database/p2p/tests/unit/peer_read_gate.rs` (`a_collection_commit_is_asked_with_no_document_and_a_refusal_drops_its_heads`) records what it was asked, and no testo client can inspect the request a validator receives"
+
+A collection commit names no document, so the validator is asked for it
+with `doc_id: None`, and a refusal drops the heads the peer would
+otherwise be sent, so the reply looks to the peer as a collection this
+node does not hold. A collection definition names no document either: its
+block is served as before, and the validator is not asked about it.
+
 # `defra.node_options`: Options every node entry point takes
 
 - **Parents:** ["defra"]

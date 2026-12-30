@@ -209,13 +209,41 @@ impl SyncCoordinator {
         Ok(())
     }
 
+    /// Whether a block a granted or open peer was always served must now be
+    /// dropped.
+    ///
+    /// One naming a governed collection is refused, as is one whose collection
+    /// cannot be read, so a validator is never bypassed through a rooted grant.
+    /// The verdict for a document is not asked here: this block names no
+    /// document, so only whether the collection is governed can decide.
+    /// Kinds that carry no document data stay served.
+    async fn trusted_block_is_refused(&self, payload: &[u8]) -> bool {
+        if defra_core::Signature::from_dag_cbor(payload).is_ok() {
+            return false;
+        }
+        let Ok(block) = defra_core::Block::from_dag_cbor(payload) else {
+            return !defra_core::is_lens_block(payload);
+        };
+        if block.delta.is_definition() {
+            return false;
+        }
+        let Some(collection_version_id) = block.delta.collection_version_id() else {
+            return true;
+        };
+        self.governed_by_peer_read(collection_version_id).await
+    }
+
     async fn filter_car_response_blocks(
         &self,
         peer_id: &PeerId,
         root_cid: &Cid,
         mut blocks: CarCollectOutcome,
     ) -> CarCollectOutcome {
-        if self.access.access_mode.is_open() {
+        let open = self.access.access_mode.is_open();
+        // With no validator installed an open node serves every block without
+        // classifying it, as it always has.
+        let validator_installed = self.peer_read.is_some();
+        if open && !validator_installed {
             return blocks;
         }
 
@@ -268,13 +296,17 @@ impl SyncCoordinator {
             let granted = granted_cids
                 .as_ref()
                 .is_some_and(|cids| cids.contains(&cid));
+            // A rooted grant or an open mode stands in for the per-block
+            // checks below, but a peer-read validator must still see the
+            // block, so those blocks are classified when it is installed.
+            let trusted = open || granted;
             // Authorize notices at the same boundary as block bytes, without
             // retaining oversized payloads for the entire response. An
             // oversized candidate is only ever re-advertised as a notice, so
             // its authorization reads durable metadata, never the payload:
             // an ungranted peer must not be able to price a full disk read
             // and hash into every denial (#1729).
-            let meta = if granted {
+            let meta = if trusted && !validator_installed {
                 if let Some(size) = oversized {
                     blocks.oversized_blocks.push((cid, size));
                     continue;
@@ -290,6 +322,15 @@ impl SyncCoordinator {
                             continue;
                         }
                         BlockClass::Deny => {
+                            // A granted or open peer keeps the blocks it always
+                            // received here, unless the payload names a
+                            // collection the validator governs.
+                            if trusted && !self.trusted_block_is_refused(payload).await {
+                                blocks
+                                    .blocks
+                                    .push((cid, data.expect("classified from its own payload")));
+                                continue;
+                            }
                             tracing::debug!(
                                 cid = %cid,
                                 peer_id = %peer_id,
@@ -318,17 +359,18 @@ impl SyncCoordinator {
                     },
                 }
             };
-            let allowed = match meta {
+            let allowed = match meta.as_ref() {
                 None => true,
                 Some(meta) => {
-                    if self
+                    if trusted {
+                        true
+                    } else if self
                         .access
                         .replicators
                         .is_filtered_replicator(&meta.collection_id, &peer_str)
                     {
                         continue;
-                    }
-                    if self
+                    } else if self
                         .access
                         .replicators
                         .is_replicator(&meta.collection_id, &peer_str)
@@ -346,11 +388,25 @@ impl SyncCoordinator {
                         }
                         serve
                             .gate
-                            .may_read(identity.as_ref().expect("identity set"), &meta)
+                            .may_read(identity.as_ref().expect("identity set"), meta)
                             .await
                     }
                 }
             };
+            if allowed {
+                if let Some(meta) = meta.as_ref() {
+                    if !self.may_serve_block_to(&peer_str, meta).await {
+                        tracing::debug!(
+                            cid = %cid,
+                            peer_id = %peer_id,
+                            collection_id = %meta.collection_id,
+                            doc_ids = ?meta.doc_ids,
+                            "CAR handler: dropping block the peer-read validator refuses"
+                        );
+                        continue;
+                    }
+                }
+            }
             if allowed {
                 if let Some(size) = oversized {
                     blocks.oversized_blocks.push((cid, size));

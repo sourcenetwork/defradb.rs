@@ -209,6 +209,9 @@ pub struct NodeSpec {
     /// one collection until the scenario releases them; it lives across a
     /// restart. Access hooks need a transport, so the node runs pinc.
     pub merge_hold: Option<Arc<crate::merge_hold::MergeHold>>,
+    /// The embedder's peer-read validator, which decides by one field's value
+    /// which documents of one collection a peer may receive.
+    pub peer_read: Option<Arc<crate::peer_read_field::PeerReadByField>>,
     /// The node's place on the test's radio and its local links. A node
     /// with links names no hub, so nothing tells it another node's UDP
     /// address: what it reaches, it reaches over a link or by a dial the
@@ -350,6 +353,7 @@ impl NodeSpec {
             || self.write_validator.is_some()
             || self.replication_filter.is_some()
             || self.merge_hold.is_some()
+            || self.peer_read.is_some()
             || self.compiled_query_gate.is_some()
             || self.relay_hub
             || self.without_hub
@@ -756,6 +760,7 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         || spec.refused_reads.is_some()
         || write_validator.is_some()
         || spec.merge_hold.is_some()
+        || spec.peer_read.is_some()
         || spec.orphan_sweep.is_some()
     {
         builder = pinc_transport(builder, spec, listen);
@@ -772,13 +777,20 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     // `with_access_hooks` replaces the hooks it holds, so a node that both
     // refuses reads and validates writes gets both validators on one value.
-    if spec.refused_reads.is_some() || write_validator.is_some() || spec.merge_hold.is_some() {
+    if spec.refused_reads.is_some()
+        || write_validator.is_some()
+        || spec.merge_hold.is_some()
+        || spec.peer_read.is_some()
+    {
         let mut hooks = match &spec.merge_hold {
             Some(hold) => {
                 defra_node::AccessHooks::new([hold.collection()]).with_merge_validator(hold.clone())
             }
             None => defra_node::AccessHooks::default(),
         };
+        if let Some(validator) = &spec.peer_read {
+            hooks = hooks.with_peer_read_validator(validator.clone());
+        }
         if let Some(collection) = &spec.refused_reads {
             let validator = crate::refused_reads::RefusedReads::new(collection.clone());
             hooks = hooks.with_read_validator(Arc::new(validator));

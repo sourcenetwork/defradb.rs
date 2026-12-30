@@ -1,0 +1,608 @@
+use super::*;
+use crate::access::{PeerReadGate, PeerReadVerdict};
+use defra_core::{Block, CrdtDelta, LwwDeltaPayload};
+
+/// A gate that governs the named collections, or all of them, refuses the named
+/// documents, answers every other question the same way, and records each
+/// question it was asked.
+struct TestGate {
+    governed: Vec<String>,
+    verdict: PeerReadVerdict,
+    refused_docs: Vec<String>,
+    asked: std::sync::Mutex<Vec<(String, Option<String>)>>,
+}
+
+impl TestGate {
+    fn governing(governed: &[&str], verdict: PeerReadVerdict) -> Arc<Self> {
+        Arc::new(Self {
+            governed: governed.iter().map(ToString::to_string).collect(),
+            verdict,
+            refused_docs: Vec::new(),
+            asked: std::sync::Mutex::default(),
+        })
+    }
+
+    fn refusing_doc(governed: &[&str], doc_id: &str) -> Arc<Self> {
+        Self::refusing_docs(governed, &[doc_id])
+    }
+
+    fn refusing_docs(governed: &[&str], doc_ids: &[&str]) -> Arc<Self> {
+        Arc::new(Self {
+            governed: governed.iter().map(ToString::to_string).collect(),
+            verdict: PeerReadVerdict::Allowed,
+            refused_docs: doc_ids.iter().map(ToString::to_string).collect(),
+            asked: std::sync::Mutex::default(),
+        })
+    }
+
+    /// Every `(collection_id, doc_id)` this gate was asked about, in order.
+    fn asked(&self) -> Vec<(String, Option<String>)> {
+        self.asked
+            .lock()
+            .expect("the gate's record is not poisoned")
+            .clone()
+    }
+}
+
+#[async_trait]
+impl PeerReadGate for TestGate {
+    async fn governs(&self, collection_id: &str) -> bool {
+        self.governed.is_empty() || self.governed.iter().any(|id| id == collection_id)
+    }
+
+    async fn decide(
+        &self,
+        _peer_id: &str,
+        collection_id: &str,
+        doc_id: Option<&str>,
+    ) -> PeerReadVerdict {
+        self.asked
+            .lock()
+            .expect("the gate's record is not poisoned")
+            .push((collection_id.to_string(), doc_id.map(str::to_string)));
+        if !self.governs(collection_id).await {
+            return PeerReadVerdict::Ungoverned;
+        }
+        if doc_id.is_some_and(|id| self.refused_docs.iter().any(|refused| refused == id)) {
+            return PeerReadVerdict::Refused;
+        }
+        self.verdict
+    }
+}
+
+/// Classifies a block as data of a collection, owned by the documents the
+/// table names for the field the block holds.
+struct FieldOwners(Vec<(String, String, Vec<String>)>);
+
+impl FieldOwners {
+    fn new(entries: &[(&str, &str, &[&str])]) -> Arc<Self> {
+        Arc::new(Self(
+            entries
+                .iter()
+                .map(|(field, collection_id, doc_ids)| {
+                    (
+                        (*field).to_string(),
+                        (*collection_id).to_string(),
+                        doc_ids.iter().map(|id| (*id).to_string()).collect(),
+                    )
+                })
+                .collect(),
+        ))
+    }
+}
+
+#[async_trait]
+impl BlockClassifier for FieldOwners {
+    async fn classify(&self, _cid: &Cid, data: &[u8]) -> BlockClass {
+        let Ok(block) = Block::from_dag_cbor(data) else {
+            return BlockClass::Deny;
+        };
+        let Some(field) = block.delta.field() else {
+            return BlockClass::Deny;
+        };
+        match self
+            .0
+            .iter()
+            .find(|(name, _, _)| name.as_str() == field.field_name)
+        {
+            Some((_, collection_id, doc_ids)) => BlockClass::Data(BlockAcpMeta {
+                collection_id: collection_id.clone(),
+                is_branchable: false,
+                policy: None,
+                doc_ids: doc_ids.clone(),
+            }),
+            None => BlockClass::Deny,
+        }
+    }
+}
+
+/// Heads by document id, and nothing else.
+struct DocHeads(Vec<(String, Vec<Cid>)>);
+
+#[async_trait]
+impl DocumentHeadProvider for DocHeads {
+    async fn get_document_heads(&self, doc_id: &str) -> crate::Result<Vec<Cid>> {
+        Ok(self
+            .0
+            .iter()
+            .find(|(id, _)| id == doc_id)
+            .map(|(_, heads)| heads.clone())
+            .unwrap_or_default())
+    }
+
+    async fn get_collection_heads(&self, _collection_id: &str) -> crate::Result<Vec<Cid>> {
+        Ok(Vec::new())
+    }
+}
+
+async fn coordinator_with(
+    blockstore: Arc<DefraBlockstore>,
+    transport: NoopTransport,
+    access_mode: AccessMode,
+    heads: Arc<dyn DocumentHeadProvider>,
+    gate: Arc<dyn PeerReadGate>,
+) -> SyncCoordinator {
+    coordinator_with_classifier(
+        blockstore,
+        transport,
+        access_mode,
+        heads,
+        gate,
+        Arc::new(crate::access::DefaultBlockClassifier),
+    )
+    .await
+}
+
+async fn coordinator_with_classifier(
+    blockstore: Arc<DefraBlockstore>,
+    transport: NoopTransport,
+    access_mode: AccessMode,
+    heads: Arc<dyn DocumentHeadProvider>,
+    gate: Arc<dyn PeerReadGate>,
+    classifier: Arc<dyn BlockClassifier>,
+) -> SyncCoordinator {
+    let (coordinator, _events) = SyncCoordinator::with_peer_read_gate(
+        transport,
+        blockstore,
+        crate::network::test_network(),
+        SyncConfig::default(),
+        access_mode,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(MemoryCollectionStorage::default()),
+        heads,
+        Arc::new(crate::replicator::EqOnlyFilterMatcher),
+        classifier,
+        Arc::new(LateBoundServeAcp::new()),
+        Some(gate),
+    )
+    .await
+    .unwrap();
+    coordinator
+}
+
+fn empty_blockstore() -> Arc<DefraBlockstore> {
+    Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ))
+}
+
+fn field_block(collection_version_id: &str, field_name: &str) -> (Cid, Vec<u8>) {
+    let block = Block::new(
+        CrdtDelta::Lww(LwwDeltaPayload {
+            field_name: field_name.into(),
+            collection_version_id: collection_version_id.into(),
+            priority: 1,
+            data: b"served".to_vec(),
+        }),
+        vec![],
+        vec![],
+    );
+    (block.generate_cid().unwrap(), block.to_dag_cbor().unwrap())
+}
+
+fn lww_block(collection_version_id: &str) -> (Cid, Vec<u8>) {
+    field_block(collection_version_id, "body")
+}
+
+/// A block whose links are `children`, the root of a granted reply.
+fn linking_block(children: &[(&str, Cid)]) -> (Cid, Vec<u8>) {
+    let block = Block::new(
+        CrdtDelta::Lww(LwwDeltaPayload {
+            field_name: "root".into(),
+            collection_version_id: "users-v1".into(),
+            priority: 1,
+            data: b"served".to_vec(),
+        }),
+        vec![],
+        children
+            .iter()
+            .map(|(name, cid)| defra_core::DAGLink::new(*name, *cid))
+            .collect(),
+    );
+    (block.generate_cid().unwrap(), block.to_dag_cbor().unwrap())
+}
+
+/// Collection heads for any collection asked about.
+struct CollectionHeads(Vec<Cid>);
+
+#[async_trait]
+impl DocumentHeadProvider for CollectionHeads {
+    async fn get_document_heads(&self, _doc_id: &str) -> crate::Result<Vec<Cid>> {
+        Ok(Vec::new())
+    }
+
+    async fn get_collection_heads(&self, _collection_id: &str) -> crate::Result<Vec<Cid>> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The CIDs of the blocks a selective CAR request was answered with.
+async fn car_reply(
+    access_mode: AccessMode,
+    gate: Arc<dyn PeerReadGate>,
+    classifier: Arc<dyn BlockClassifier>,
+    blockstore: Arc<DefraBlockstore>,
+    granted: bool,
+    root: Cid,
+    wanted: Vec<Cid>,
+) -> Vec<Cid> {
+    let transport = NoopTransport::new();
+    let coordinator = coordinator_with_classifier(
+        blockstore,
+        transport.clone(),
+        access_mode,
+        Arc::new(DocHeads(Vec::new())),
+        gate,
+        classifier,
+    )
+    .await;
+    let peer = random_peer_id();
+    let _grant = granted.then(|| {
+        coordinator
+            .head_hint_car_authority()
+            .register(peer.clone(), root)
+            .expect("the peer is granted the root")
+    });
+    coordinator
+        .handle_transport_event(selective_car_fetch_event(peer, root, wanted))
+        .await
+        .unwrap();
+    let response = transport.car_responses().last().cloned().unwrap();
+    let (_roots, blocks) = crate::sync::car::decode_car(&response).unwrap();
+    coordinator.shutdown().await;
+    blocks.into_iter().map(|(cid, _)| cid).collect()
+}
+
+/// The reply this node sends to a branchable sync request for `users-v1`.
+async fn branchable_reply(
+    gate: Arc<dyn PeerReadGate>,
+    head: Cid,
+) -> crate::message::BranchableSyncReply {
+    let transport = NoopTransport::new();
+    let coordinator = coordinator_with(
+        empty_blockstore(),
+        transport.clone(),
+        AccessMode::Open,
+        Arc::new(CollectionHeads(vec![head])),
+        gate,
+    )
+    .await;
+    let peer = random_peer_id();
+    transport.set_connected_peers(vec![peer.clone()]);
+    coordinator
+        .handle_transport_event(branchable_sync_event(peer, "users-v1"))
+        .await
+        .unwrap();
+    let reply = transport
+        .branchable_replies()
+        .pop()
+        .expect("a BranchableSync reply was sent");
+    coordinator.shutdown().await;
+    reply
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.doc_sync")]
+async fn doc_sync_hides_a_document_whose_heads_have_no_readable_block() {
+    let transport = NoopTransport::new();
+    let missing = cid_for(b"a head whose block was never stored here");
+    let coordinator = coordinator_with(
+        empty_blockstore(),
+        transport.clone(),
+        AccessMode::Open,
+        Arc::new(DocHeads(vec![("doc1".into(), vec![missing])])),
+        TestGate::governing(&[], PeerReadVerdict::Allowed),
+    )
+    .await;
+
+    coordinator
+        .handle_transport_event(doc_sync_event(random_peer_id()))
+        .await
+        .unwrap();
+
+    let replies = transport.doc_sync_replies();
+    let reply = replies.last().expect("a DocSync reply was sent");
+    assert!(
+        reply.results.is_empty(),
+        "a document with heads but no readable head block must not be served: {:?}",
+        reply.results
+    );
+    coordinator.shutdown().await;
+}
+
+#[nuclei::test(threads = 0)]
+async fn a_document_with_no_heads_is_left_alone() {
+    let transport = NoopTransport::new();
+    let coordinator = coordinator_with(
+        empty_blockstore(),
+        transport.clone(),
+        AccessMode::Open,
+        Arc::new(DocHeads(Vec::new())),
+        TestGate::governing(&[], PeerReadVerdict::Refused),
+    )
+    .await;
+
+    let result = coordinator
+        .handle_transport_event(doc_sync_event(random_peer_id()))
+        .await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(transport
+        .doc_sync_replies()
+        .last()
+        .expect("a DocSync reply was sent")
+        .results
+        .is_empty());
+    coordinator.shutdown().await;
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.doc_sync")]
+async fn a_refused_document_gets_the_same_reply_as_one_never_held() {
+    let transport = NoopTransport::new();
+    let blockstore = empty_blockstore();
+    let (head, data) = lww_block("users-v1");
+    blockstore.put(&head, &data).await.unwrap();
+    let coordinator = coordinator_with(
+        blockstore.clone(),
+        transport.clone(),
+        AccessMode::Open,
+        Arc::new(DocHeads(vec![
+            ("refused-doc".into(), vec![head]),
+            ("served-doc".into(), vec![head]),
+        ])),
+        TestGate::refusing_doc(&["users-v1"], "refused-doc"),
+    )
+    .await;
+    let peer = random_peer_id();
+
+    let mut replies = Vec::new();
+    for doc_id in ["refused-doc", "never-held"] {
+        coordinator
+            .handle_transport_event(doc_sync_event_with_ids(peer.clone(), vec![doc_id.into()]))
+            .await
+            .unwrap();
+        let reply = transport
+            .doc_sync_replies()
+            .last()
+            .cloned()
+            .expect("a DocSync reply was sent");
+        replies.push((
+            reply
+                .results
+                .iter()
+                .map(|item| (item.doc_id.clone(), item.heads.clone()))
+                .collect::<Vec<_>>(),
+            reply.snapshot,
+            reply.next_after,
+            reply.next_followers_only,
+            reply.current_after,
+            reply.page,
+        ));
+    }
+    assert_eq!(
+        replies[0], replies[1],
+        "a refused document must read exactly as one this node never held"
+    );
+
+    coordinator
+        .handle_transport_event(doc_sync_event_with_ids(
+            peer,
+            vec!["served-doc".into(), "refused-doc".into()],
+        ))
+        .await
+        .unwrap();
+    let reply = transport.doc_sync_replies().pop().unwrap();
+    let served: Vec<_> = reply
+        .results
+        .iter()
+        .map(|item| item.doc_id.as_str())
+        .collect();
+    assert_eq!(served, vec!["served-doc"]);
+    coordinator.shutdown().await;
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.car")]
+async fn a_trusted_peer_is_not_served_a_block_of_a_governed_collection() {
+    let transport = NoopTransport::new();
+    let blockstore = empty_blockstore();
+    let (cid, data) = lww_block("users-v1");
+    blockstore.put(&cid, &data).await.unwrap();
+    let coordinator = coordinator_with(
+        blockstore.clone(),
+        transport.clone(),
+        AccessMode::Controlled,
+        Arc::new(DocHeads(Vec::new())),
+        TestGate::governing(&["users-v1"], PeerReadVerdict::Allowed),
+    )
+    .await;
+    let peer = random_peer_id();
+    let _grant = coordinator
+        .head_hint_car_authority()
+        .register(peer.clone(), cid)
+        .expect("the peer is granted the root");
+
+    coordinator
+        .handle_transport_event(selective_car_fetch_event(peer, cid, vec![cid]))
+        .await
+        .unwrap();
+
+    let response = transport.car_responses().last().cloned().unwrap();
+    let (_roots, blocks) = crate::sync::car::decode_car(&response).unwrap();
+    assert!(
+        blocks.is_empty(),
+        "a governed collection's block must not ride a rooted grant"
+    );
+    coordinator.shutdown().await;
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.ungoverned")]
+async fn a_trusted_peer_is_served_a_block_of_an_ungoverned_collection() {
+    let transport = NoopTransport::new();
+    let blockstore = empty_blockstore();
+    let (cid, data) = lww_block("free-v1");
+    blockstore.put(&cid, &data).await.unwrap();
+    let coordinator = coordinator_with(
+        blockstore.clone(),
+        transport.clone(),
+        AccessMode::Controlled,
+        Arc::new(DocHeads(Vec::new())),
+        TestGate::governing(&["users-v1"], PeerReadVerdict::Refused),
+    )
+    .await;
+    let peer = random_peer_id();
+    let _grant = coordinator
+        .head_hint_car_authority()
+        .register(peer.clone(), cid)
+        .expect("the peer is granted the root");
+
+    coordinator
+        .handle_transport_event(selective_car_fetch_event(peer, cid, vec![cid]))
+        .await
+        .unwrap();
+
+    let response = transport.car_responses().last().cloned().unwrap();
+    let (_roots, blocks) = crate::sync::car::decode_car(&response).unwrap();
+    assert_eq!(blocks, vec![(cid, data)]);
+    coordinator.shutdown().await;
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.car")]
+async fn a_rooted_grant_drops_a_refused_documents_block_and_keeps_an_allowed_one() {
+    let blockstore = empty_blockstore();
+    let (allowed, allowed_data) = field_block("users-v1", "body");
+    let (refused, refused_data) = field_block("users-v1", "secret");
+    let (root, root_data) = linking_block(&[("body", allowed), ("secret", refused)]);
+    for (cid, data) in [
+        (allowed, allowed_data),
+        (refused, refused_data),
+        (root, root_data),
+    ] {
+        blockstore.put(&cid, &data).await.unwrap();
+    }
+    let gate = TestGate::refusing_doc(&["users-v1"], "refused-doc");
+
+    let served = car_reply(
+        AccessMode::Controlled,
+        gate.clone(),
+        FieldOwners::new(&[
+            ("root", "users-v1", &["allowed-doc"]),
+            ("body", "users-v1", &["allowed-doc"]),
+            ("secret", "users-v1", &["refused-doc"]),
+        ]),
+        blockstore,
+        true,
+        root,
+        vec![root, allowed, refused],
+    )
+    .await;
+
+    assert!(
+        served.contains(&root) && served.contains(&allowed),
+        "the rooted grant serves the root and the allowed document's block: {served:?}"
+    );
+    assert!(
+        !served.contains(&refused),
+        "a refused document's block must not ride the rooted grant: {served:?}"
+    );
+    assert!(
+        gate.asked()
+            .iter()
+            .any(|(collection, doc)| collection == "users-v1"
+                && doc.as_deref() == Some("refused-doc"))
+    );
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.shared_block")]
+async fn a_block_two_documents_share_is_served_while_one_may_receive_it() {
+    let blockstore = empty_blockstore();
+    let (cid, data) = field_block("users-v1", "body");
+    blockstore.put(&cid, &data).await.unwrap();
+    let classifier = FieldOwners::new(&[("body", "users-v1", &["allowed-doc", "refused-doc"])]);
+
+    let served = car_reply(
+        AccessMode::Open,
+        TestGate::refusing_doc(&["users-v1"], "refused-doc"),
+        classifier.clone(),
+        blockstore.clone(),
+        false,
+        cid,
+        vec![cid],
+    )
+    .await;
+    assert_eq!(
+        served,
+        vec![cid],
+        "a block a document the peer may receive shares is served"
+    );
+
+    let served = car_reply(
+        AccessMode::Open,
+        TestGate::refusing_docs(&["users-v1"], &["allowed-doc", "refused-doc"]),
+        classifier,
+        blockstore,
+        false,
+        cid,
+        vec![cid],
+    )
+    .await;
+    assert!(
+        served.is_empty(),
+        "a block both documents are refused for is dropped: {served:?}"
+    );
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.collection_commit")]
+async fn a_collection_commit_is_asked_with_no_document_and_a_refusal_drops_its_heads() {
+    let head = cid_for(b"a branchable collection head");
+
+    let allowed = TestGate::governing(&["users-v1"], PeerReadVerdict::Allowed);
+    let reply = branchable_reply(allowed.clone(), head).await;
+    let asked = allowed.asked();
+    assert!(
+        asked
+            .iter()
+            .any(|(collection, doc)| collection == "users-v1" && doc.is_none()),
+        "a collection commit is asked with no document: {asked:?}"
+    );
+    assert!(asked.iter().all(|(_, doc)| doc.is_none()), "{asked:?}");
+    assert_eq!(reply.heads, vec![head.to_bytes()]);
+
+    let refused = TestGate::governing(&["users-v1"], PeerReadVerdict::Refused);
+    let reply = branchable_reply(refused.clone(), head).await;
+    assert!(refused
+        .asked()
+        .iter()
+        .any(|(collection, doc)| collection == "users-v1" && doc.is_none()));
+    assert!(
+        reply.heads.is_empty(),
+        "a refused collection commit's heads must not be served: {:?}",
+        reply.heads
+    );
+}

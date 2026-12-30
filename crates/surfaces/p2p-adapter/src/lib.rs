@@ -37,9 +37,14 @@ pub mod peer;
 #[cfg(feature = "pinc")]
 mod peer_details;
 #[cfg(feature = "pinc")]
+mod peer_read_gate;
+#[cfg(feature = "pinc")]
 mod pieces;
 #[cfg(feature = "pinc")]
 mod pinc;
+
+#[cfg(feature = "pinc")]
+pub use peer_read_gate::DbPeerReadGate;
 #[cfg(feature = "pinc")]
 mod pinc_peer;
 #[cfg(feature = "pinc")]
