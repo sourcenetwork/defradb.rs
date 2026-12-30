@@ -57,9 +57,13 @@ With an index on User (age, score), `order: [{age: ASC}, {score: ASC}]` pages. I
 # `defra.cursor.seek`: A token resumes by its field's own kind
 
 - **Parents:** ["defra.cursor"]
-- **Scenarios:** ["cursor::seek::a_date_like_string_pages_as_a_string", "cursor::seek::a_datetime_pages_across_the_boundary"]
+- **Scenarios:** ["cursor::seek::a_date_like_string_pages_as_a_string", "cursor::seek::a_datetime_pages_across_the_boundary", "cursor::seek::offset_text_resumes_in_lexical_order", "cursor::seek::offset_datetimes_resume_in_instant_order"]
 
 A token resumes at the value encoded for the order field's kind. A `String` field holding dates and a `DateTime` field, each indexed and holding jan, feb, mar and apr stamps, both page `first: 2` as [jan, feb] then, `after` the end token, [mar, apr].
+
+With A at `2026-01-01T00:30:00+02:00` and B at `2025-12-31T23:00:00Z`,
+`first: 1` in ascending order followed by `after` its end token returns B
+then A for `String`, but A then B for `DateTime`: A is 22:30 UTC on December 31.
 
 # `defra.cursor.filter_index`: Filtering by one index and ordering by another pages consistently
 
