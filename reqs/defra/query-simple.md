@@ -178,7 +178,7 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 # `go.query.simple.doc-id.filter`: `_docID` in `filter`
 
 - **Parents:** ["go.query.simple.doc-id"]
-- **Scenarios:** ["query.simple.with-doc-idfilter-block", "query.simple.with-doc-idfilter-in-block"]
+- **Scenarios:** ["query.simple.with-doc-idfilter-block", "query.simple.with-doc-idfilter-in-block", "query::simple::with_doc_id_exclusions::negated_filters_return_the_complement"]
 
 `filter: {_docID: {_eq: "<id>"}}` returns that document and `filter: {_docID: {_in: [...]}}` returns the listed ones.
 
