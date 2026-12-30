@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-b89659ff.js";
+            window.path_to_searchindex_js = "searchindex-009f11aa.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-88eb4745.js"></script>
@@ -3753,6 +3753,12 @@ wakes nobody (<code>Red_CounterNoWake</code>).</p>
 </tbody>
 </table>
 </div>
+<h3 id="polling-a-graphql-subscription-through-the-c-api"><a class="header" href="#polling-a-graphql-subscription-through-the-c-api">Polling a GraphQL subscription through the C API</a></h3>
+<p>If the event queue loses an update, <code>defra_subscription_poll</code> returns a final
+GraphQL result (status <code>0</code>) with <code>data: null</code> and <code>errors[0].extensions.code</code>
+set to <code>RESYNC_REQUIRED</code>. Close that ID, subscribe again, then read the
+current state. A subscription that ends normally reports the end (status <code>1</code>)
+without a resync result.</p>
 <h3 id="skipping-a-clients-own-writes"><a class="header" href="#skipping-a-clients-own-writes">Skipping a client’s own writes</a></h3>
 <p>A client that both writes and subscribes can tag its requests with an origin of its
 own choosing: the <code>x-defradb-origin</code> header over HTTP (<code>HttpClient::with_origin</code> in
