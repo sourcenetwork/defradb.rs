@@ -20,6 +20,22 @@ pub use types::{AddOptions, DocumentsResult, Filter};
 
 use crate::executor::{FilterOrigin, QueryRequest, QueryResponse};
 
+/// Take one ID per result row, preserving the positions used by both
+/// mutation callers and REST pages. The caller owns and discards the rows.
+pub(crate) fn take_row_ids(rows: &mut [Value], key: &str) -> Result<Vec<String>> {
+    let mut ids = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter_mut().enumerate() {
+        let Some(Value::String(id)) = row.get_mut("_docID") else {
+            return Err(Error::Request(format!(
+                "{key} row {} has no string _docID",
+                index + 1
+            )));
+        };
+        ids.push(std::mem::take(id));
+    }
+    Ok(ids)
+}
+
 /// Add `docs` to `collection` and return their IDs in order.
 ///
 /// Fields to encrypt go as typed mutations, as Go's collection API checks

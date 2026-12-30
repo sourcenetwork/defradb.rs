@@ -12,20 +12,20 @@ use crate::executor::{
 
 /// The `_docID` of each document mutation `op` on `collection` returned, or
 /// the request's first error with its text unchanged.
-pub(super) fn doc_ids(response: QueryResponse, op: &str, collection: &str) -> Result<Vec<String>> {
+pub(super) fn doc_ids(
+    mut response: QueryResponse,
+    op: &str,
+    collection: &str,
+) -> Result<Vec<String>> {
     refused(&response)?;
     let key = format!("{op}_{collection}");
     let docs = response
         .data
-        .as_ref()
-        .and_then(|data| data.get(&key))
-        .and_then(Value::as_array)
+        .as_mut()
+        .and_then(|data| data.get_mut(&key))
+        .and_then(Value::as_array_mut)
         .ok_or_else(|| Error::Request(format!("{key} returned no documents")))?;
-    Ok(docs
-        .iter()
-        .filter_map(|doc| doc.get("_docID").and_then(Value::as_str))
-        .map(str::to_owned)
-        .collect())
+    super::take_row_ids(docs, &key)
 }
 
 /// Success when the mutation touched its one document; Go's not-found error

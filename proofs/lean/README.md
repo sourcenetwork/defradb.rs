@@ -218,6 +218,12 @@ Retry clock after a delivery (`RetrySchedule.Delivery`):
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`
 - `RetrySchedule.bump_climbs`: *(no axioms)*
 
+Document ID results (`DocumentIdRows`): Every ID row is required, in order, unless the query already failed.
+See `crates/engine/query/src/documents/response.rs`.
+
+- `ordered`, `malformed`: `[propext]`
+- `priority`: *(no axioms)*
+
 Convergence:
 
 - `lwwState_merge_assoc`: `[propext]`
