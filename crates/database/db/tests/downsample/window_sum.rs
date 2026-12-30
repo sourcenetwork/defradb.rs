@@ -48,6 +48,56 @@ fn complete_through() -> DateTime<FixedOffset> {
     DateTime::from_timestamp(10, 0).unwrap().fixed_offset()
 }
 
+#[test]
+fn a_cutoff_cannot_hide_an_earlier_unprocessed_commit() {
+    let db = database();
+    let reading = |millis, height, value| {
+        let mut row = sample(0, height, value);
+        row.time = DateTime::from_timestamp_millis(millis)
+            .unwrap()
+            .fixed_offset();
+        row
+    };
+    for millis in [1500, 2000] {
+        let cutoff = DateTime::from_timestamp_millis(millis)
+            .unwrap()
+            .fixed_offset();
+        let reversed = vec![reading(1250, 1, 8), reading(250, 2, 3)];
+        let error = db
+            .aggregate_samples_into_windows(&plan(), reversed, cutoff)
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("moves back to an earlier window at commit height 2"));
+
+        let forward = vec![reading(250, 1, 3), reading(1250, 2, 8)];
+        let ready = db
+            .aggregate_samples_into_windows(&plan(), forward, cutoff)
+            .unwrap();
+        assert_eq!(ready.len(), if millis == 1500 { 1 } else { 2 });
+        assert_eq!(
+            (ready[0].source_height, ready[0].sum),
+            (1, Some(NumericValue::Int(3)))
+        );
+        if millis == 2000 {
+            assert_eq!(
+                (ready[1].source_height, ready[1].sum),
+                (2, Some(NumericValue::Int(8)))
+            );
+        }
+    }
+    // Reversed times within the same window still consume a complete prefix.
+    let same = vec![reading(750, 1, 8), reading(250, 2, 3)];
+    let ready = db
+        .aggregate_samples_into_windows(&plan(), same, complete_through())
+        .unwrap();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(
+        (ready[0].source_height, ready[0].sum),
+        (2, Some(NumericValue::Int(11)))
+    );
+}
+
 /// An `Int` target cannot store a total past `i64::MAX`, and reports it
 /// rather than wrapping to a negative number. The target field decides,
 /// so a window that stores no sum is unaffected (see the count-only case).
