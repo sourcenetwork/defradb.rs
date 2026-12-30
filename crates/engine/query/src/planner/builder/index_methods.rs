@@ -193,7 +193,7 @@ impl super::Planner {
 }
 
 /// A merge of scans, as `_all` adds its empty arrays, is in no index order.
-fn is_merged(params: &IndexScanParams) -> bool {
+pub(super) fn is_merged(params: &IndexScanParams) -> bool {
     matches!(params.scan_type, IndexScanType::OrScan { .. })
 }
 
