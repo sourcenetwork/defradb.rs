@@ -104,6 +104,14 @@ A parent's writes only create chunk documents, so they add no row to its `@chunk
 
 `_documentArrivals(collection, after, limit, docID)` pages the documents that arrived in one collection, created locally or merged: `head` is the last cursor assigned (initially "0"), `next` the cursor to read after, and each entry names a `cursor` and a `docID`. Rust-only: Go has no `_documentArrivals`, so none of these requirements has a Go test.
 
+# `defra.events.arrivals.pending`: Pending arrivals are private and ordered per journal
+
+- **Parents:** ["defra.events.arrivals"]
+- **Scenarios:** ["regolith_backend::pending_appends_are_private_and_ordered_per_log"]
+- **Scope:** "Native test in crates/engine/storage/tests/integration/regolith_backend.rs: Testo cannot inspect a transaction's pending appends alongside its positioned journal rows."
+
+With `seed` at position 1 in A and B empty, a writer appending A:`one`, B:`other`, A:`two` sees only `one`, `two` pending in A, in that order, and only `other` pending in B. A read-only transaction has no pending entries. Until commit both see only the seed at a position, and discard leaves both heads unchanged. Commit assigns `one` and `two` positions 2 and 3 in A and `other` position 1 in B. A fresh reader sees those rows and the seed, with nothing pending.
+
 # `defra.events.arrivals.retention`: A full truncate removes arrivals without reusing cursors
 
 - **Parents:** ["defra.events.arrivals"]
