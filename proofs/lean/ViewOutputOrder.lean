@@ -81,6 +81,11 @@ key after them. A nested `limit` and `offset`, and an aggregate target's, are
 applied to the sorted list (`page`) by
 `crates/engine/query/src/plan/view_rows.rs` (`ViewRowsNode`), through the
 query runner's `apply_relation_limits` and `compute_relation_aggregates`.
+Because no scan of one parent's children could stop early, a view reads a
+related list's children once for all its parents (`Select::read_once`, set by
+`view_source_select` and read by
+`crates/engine/query/src/planner/joins/join_many.rs`); `page` then cuts the
+same sorted list as a scan for each parent would give.
 `crates/engine/query/src/plan/lens_node.rs`
 (`LensNode`) already reads its source plan's documents in the order that plan
 gives them. The model assumes the existing field comparison is a total

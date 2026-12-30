@@ -20,8 +20,12 @@ struct Node {
 
 impl Node {
     async fn new() -> Self {
+        Self::with_sdl(SDL).await
+    }
+
+    async fn with_sdl(sdl: &str) -> Self {
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
-        db.add_collection(&defra_core::RequestContext::ambient(), SDL)
+        db.add_collection(&defra_core::RequestContext::ambient(), sdl)
             .await
             .unwrap();
         let registry = Arc::new(DbTransactionRegistry::new(Arc::clone(&db)));
@@ -159,6 +163,80 @@ fn a_nested_limit_keeps_the_tie_with_the_smaller_docid() {
                     json!([{"name": "A", "books": [{"title": tied[0].1}]}]),
                     "{storage}, written {titles:?}"
                 );
+            }
+        }
+    })
+    .unwrap();
+}
+
+/// Every author keeps its own page of a limited list, with and without an
+/// index on the relation, and with a filter another index serves.
+#[test]
+#[mantra_macros::req_test("defra.view.stored_query")]
+#[mantra_macros::req_test("defra.view.order.nested")]
+fn a_nested_limit_pages_each_parent_with_and_without_an_index() {
+    workers::block_on(async {
+        let indexed = SDL.replace("author: Author }", "author: Author @index }");
+        assert_ne!(indexed, SDL);
+        for sdl in [SDL, indexed.as_str()] {
+            for storage in STORAGES {
+                let node = Node::with_sdl(sdl).await;
+                let mut authors = Vec::new();
+                for name in ["A", "B"] {
+                    let id = node
+                        .create("Author", &format!(r#"{{name: "{name}"}}"#))
+                        .await;
+                    authors.push((id, name, Vec::new()));
+                }
+                for rating in 1..=3 {
+                    for (author, name, books) in &mut authors {
+                        let title = format!("{name}{rating}");
+                        let id = node
+                            .create(
+                                "Book",
+                                &format!(
+                                    r#"{{title: "{title}", rating: {rating}, _authorID: "{author}"}}"#
+                                ),
+                            )
+                            .await;
+                        books.push((id, rating, title));
+                    }
+                }
+                let mut pages = Vec::new();
+                for (view, list, lowest) in [
+                    ("PageView", "books(limit: 2)", 1),
+                    ("FilterView", "books(filter: {rating: {_gt: 1}}, limit: 1)", 2),
+                ] {
+                    node.view(
+                        &format!("Author {{ name {list} {{ title }} }}"),
+                        &format!(
+                            "type {view} @storage(mode: {storage}) \
+                             {{ name: String books: [{view}Book] }} \
+                             interface {view}Book {{ title: String }}"
+                        ),
+                    )
+                    .await;
+                    pages.push((view, lowest, 3 - lowest as usize));
+                }
+                for (view, lowest, count) in pages {
+                    let rows = node.rows(view, "name books { title }").await;
+                    let rows = rows.as_array().unwrap();
+                    assert_eq!(rows.len(), 2, "{view} {storage}");
+                    for (_, name, books) in &authors {
+                        let mut kept: Vec<_> =
+                            books.iter().filter(|book| book.1 >= lowest).collect();
+                        kept.sort();
+                        let titles: Vec<Value> = kept[..count]
+                            .iter()
+                            .map(|book| json!({ "title": book.2 }))
+                            .collect();
+                        let expected = json!({ "name": name, "books": titles });
+                        assert!(
+                            rows.contains(&expected),
+                            "{view} {storage}: {rows:?} lacks {expected}"
+                        );
+                    }
+                }
             }
         }
     })

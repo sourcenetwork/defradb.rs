@@ -330,6 +330,7 @@ impl QueryRunner {
             show_deleted: false,
             is_encrypted: false,
             exhaustive: false,
+            read_once: false,
             selection_type: crate::mapper::SelectionType::Object,
             document_mapping: crate::document::DocumentMapping::default(),
             is_cursor: false,
