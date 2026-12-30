@@ -69,7 +69,8 @@ impl HttpClient {
         let mut body: Value = response.json().await?;
         match body.get_mut("lenses").map(Value::take) {
             Some(Value::Object(lenses)) => Ok(lenses),
-            Some(Value::Null) | None => Ok(Map::new()),
+            Some(Value::Null) => Ok(Map::new()),
+            None => Err(Error::Server("missing lenses in response".into())),
             Some(other) => Err(Error::Server(format!("unexpected lenses: {other}"))),
         }
     }
