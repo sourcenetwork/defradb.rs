@@ -443,6 +443,17 @@ When a nested ID or score has the same output name as the stored text, the filte
 
 With `author { posts { title: _docID } }`, the predicate still compares the stored title with `x`. Each nested `title` in the response contains the requested document ID, not the stored title.
 
+# `defra.query.one_to_many.filter.logical-projection`: Logical filters test posts before selecting their fields
+
+- **Parents:** ["go.query.one_to_many.filter"]
+- **Scenarios:** ["query::one_to_many::with_root_filter_projection::negation_tests_all_posts_before_projection", "query::one_to_many::with_root_filter_projection::conjunction_keeps_unselected_titles_for_matching", "query::one_to_many::with_root_filter_projection::disjunction_keeps_unselected_titles_for_matching"]
+
+If A wrote `y` and `x` and B wrote `z`, negating a match on post title
+`x` returns only B. The same match inside `_and` or `_or` returns only A.
+Omitting posts, requesting IDs or also requesting titles selects the same
+users. Selecting IDs alone returns all their post IDs without the titles.
+Naming the ID `title` still tests the stored title and returns only the ID.
+
 # `go.query.one_to_many.child-docid`: Selecting children by docID
 
 - **Parents:** ["go.query.one_to_many"]

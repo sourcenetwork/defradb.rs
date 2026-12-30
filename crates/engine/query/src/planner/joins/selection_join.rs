@@ -114,15 +114,13 @@ impl Planner {
             &multi_level_paths_for_relation,
         );
 
-        let child_conditions = if depth == 0 && multi_level_paths_for_relation.is_empty() {
-            Vec::new()
-        } else {
-            child_mapping::retain_root_filter_inputs(
-                &mut child_scan_mapping,
-                root_conditions,
-                relation_field_name,
-            )
-        };
+        // A logical predicate can end at the first hop. Keep its inputs
+        // for the parent without restricting the children returned here.
+        let child_conditions = child_mapping::retain_root_filter_inputs(
+            &mut child_scan_mapping,
+            root_conditions,
+            relation_field_name,
+        );
 
         // Get the relation field index in the parent mapping.
         // First try by render_key (for aliased fields), then fall back to name lookup.

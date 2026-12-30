@@ -43,6 +43,81 @@ fn posts(titles: [&str; 2]) -> Vec<Actions> {
     actions
 }
 
+fn logical_projections(id: &'static str, filter: &str, owner: &str, titles: &[&str]) {
+    // A nonmatching sibling comes first. Matching a parent must not
+    // filter that sibling out of its displayed posts.
+    let mut actions = posts(["y", "x"]);
+    for selection in [
+        "",
+        "posts { _docID }",
+        "posts { _docID title }",
+        "posts { title: _docID }",
+    ] {
+        let mut user = json!({"_docID": m::r(owner)});
+        if !selection.is_empty() {
+            let children: Vec<_> = titles
+                .iter()
+                .map(|&title| {
+                    if selection == "posts { title: _docID }" {
+                        json!({"title": m::r(title)})
+                    } else if selection == "posts { _docID title }" {
+                        json!({"_docID": m::r(title), "title": title})
+                    } else {
+                        json!({"_docID": m::r(title)})
+                    }
+                })
+                .collect();
+            user["posts"] = m::unordered(json!(children));
+        }
+        actions.push(
+            Request {
+                request: format!("{{ users(filter: {filter}) {{ _docID {selection} }} }}").into(),
+                expected_data: json!({"users": [user]}),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    TestCase {
+        id,
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_many.filter.logical-projection")]
+fn negation_tests_all_posts_before_projection() {
+    logical_projections(
+        integration_test::scenario_id!(),
+        r#"{_not: {posts: {title: {_eq: "x"}}}}"#,
+        "B",
+        &["z"],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_many.filter.logical-projection")]
+fn conjunction_keeps_unselected_titles_for_matching() {
+    logical_projections(
+        integration_test::scenario_id!(),
+        r#"{_and: [{posts: {title: {_eq: "x"}}}]}"#,
+        "A",
+        &["x", "y"],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_many.filter.logical-projection")]
+fn disjunction_keeps_unselected_titles_for_matching() {
+    logical_projections(
+        integration_test::scenario_id!(),
+        r#"{_or: [{posts: {title: {_eq: "x"}}}]}"#,
+        "A",
+        &["x", "y"],
+    );
+}
+
 fn select_posts(selection: &str, children: Option<Value>) -> Actions {
     let rows = ["x", "y"].map(|title| match &children {
         Some(list) => json!({"title": title, "author": {"posts": list}}),
