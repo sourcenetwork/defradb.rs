@@ -18,6 +18,7 @@ use query::mutator::DocMutator;
 use regolith::sync::{Mutex, OnceCell};
 use storage::keys::PieceOwnerKey;
 use storage::stores::piece_layout::CAP;
+use storage::stores::sealed_range::{sealed_len, BLOCK};
 use storage::RegolithStore;
 
 use super::{PieceReply, PieceRequest, PieceServer, Want};
@@ -619,7 +620,7 @@ async fn an_encrypted_value_is_served_as_its_stored_bytes_only() {
         panic!("the reader is served the list, got {reply:?}");
     };
 
-    let sealed = LARGE as u64 + 28;
+    let sealed = sealed_len(LARGE as u64);
     let mut joined = Vec::new();
     let mut start = 0u64;
     while start < sealed {
@@ -655,7 +656,12 @@ async fn an_encrypted_value_is_served_as_its_stored_bytes_only() {
     assert_eq!(list_bytes, list.encode());
     assert_eq!(list.total_len(), sealed);
     let key = value.sealed_key().expect("the value carries its key");
-    let opened = crypto::encryption::aes::decrypt_aes(None, &joined, key.as_bytes(), &[]).unwrap();
+    let mut opened = Vec::new();
+    for (number, block) in joined.chunks(BLOCK as usize).enumerate() {
+        let number = (number as u64).to_be_bytes();
+        let part = crypto::encryption::aes::decrypt_aes(None, block, key.as_bytes(), &number);
+        opened.extend(part.expect("the value's key opens each served block"));
+    }
     assert_eq!(opened, plain);
 }
 

@@ -221,7 +221,9 @@ async fn seal_and_cut(
         return Ok(made);
     }
     let key = fresh_key()?;
-    let root = cut(db, settings, &seal(bytes, &key)?).await?;
+    let sealed = storage::stores::sealed_range::seal_blocks(bytes, &key)
+        .map_err(|error| crate::error::storage_query_error(error.into(), "seal blob"))?;
+    let root = cut(db, settings, &sealed).await?;
     db.piece_store()
         .put_seal(root, &key)
         .await
@@ -394,14 +396,6 @@ fn fresh_key() -> query::error::Result<PieceKey> {
         query::error::QueryError::execution("seal key: generator returned a key of another size")
     })?;
     Ok(PieceKey::new(bytes))
-}
-
-/// The stored bytes of a sealed value: nonce, ciphertext and tag.
-fn seal(bytes: &[u8], key: &PieceKey) -> query::error::Result<Vec<u8>> {
-    let (sealed, _nonce) =
-        crypto::encryption::aes::encrypt_aes(bytes, key.as_bytes(), &[], true)
-            .map_err(|error| query::error::QueryError::execution(format!("seal blob: {error}")))?;
-    Ok(sealed)
 }
 
 /// Store `bytes` cut to `settings` and answer the list root.

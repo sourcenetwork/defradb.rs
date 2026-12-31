@@ -135,8 +135,8 @@ pub enum PieceError {
         /// The root of the sealed value.
         root: ListRoot,
     },
-    /// A sealed value's list is too short to hold its nonce and tag.
-    #[error("sealed value {root} holds {stored} bytes, too few for a nonce and a tag")]
+    /// A sealed value's list adds up to a length no blocks make.
+    #[error("sealed value {root} holds {stored} bytes, a length no sealed value has")]
     SealedLength {
         /// The root of the sealed value.
         root: ListRoot,
@@ -149,6 +149,9 @@ pub enum PieceError {
         /// The root of the sealed value.
         root: ListRoot,
     },
+    /// A value could not be sealed with its key.
+    #[error("seal value: {0}")]
+    Seal(crypto::Error),
 }
 
 /// The result of a private piece read or write, refused with its own cause.
