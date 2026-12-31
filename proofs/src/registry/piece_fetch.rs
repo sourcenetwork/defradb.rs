@@ -23,16 +23,18 @@ pub(super) const PROPERTIES: &[Property] = &[
         // The server's two checks and the client's one: bytes go only to a
         // peer that may read the document and only for a (document, piece) the
         // server holds an ownership record for, and the client stores no bad
-        // bytes. The model turns each guard off in its own red config; the
-        // first two anchors name the code that will hold the checks, the third
-        // names the commit that verifies bytes together with their record.
+        // bytes. The model turns each guard off in its own red config. The
+        // server checks access in `allows` and the record in `answer_stored`; a
+        // write leaves the record with `set_piece_owner`, one for a value's whole
+        // list where the model has one for each piece; `put_verified` is the
+        // client's check.
         family: "Piece fetch",
         name: "ServedOnlyToReaders / ServedOnlyOwned / StoredIsVerified — the server never sends bytes for a document the asking peer could not read at that moment, never sends bytes for a (document, piece) it holds no ownership record for, and the client verifies every answer against the piece's hash before it stores it",
         axis: Tla,
-        anchor: "crates/surfaces/p2p-adapter/src/read_gate.rs may_read; crates/engine/storage/src/stores/piece_store.rs put_verified",
+        anchor: "crates/surfaces/p2p-adapter/src/pieces/server.rs allows, answer_stored; crates/surfaces/p2p-adapter/src/read_gate.rs may_read; crates/database/db/src/docid/map.rs set_piece_owner, owns_pieces; crates/engine/storage/src/stores/piece_store.rs put_verified",
         model_ref: "MC_PieceFetch_{Green,Red_NoAccessCheck,Red_NoOwnershipCheck,Red_NoVerify}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "crates/surfaces/p2p-adapter/src/pieces/server_tests.rs a_peer_without_access_is_refused_with_the_same_text, access_revoked_between_two_requests_refuses_the_second, an_allowed_document_without_an_ownership_record_is_missing",
     },
     Property {
         // The client's bookkeeping: an ownership record never names bytes the
