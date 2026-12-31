@@ -168,6 +168,110 @@ func TestBrokenAccessIsRefusedNamingEveryRule(t *testing.T) {
 	}
 }
 
+// openBrokenWithKeptNamingStrange opens the broken fixture with one more
+// grant on its Go node: `Kept`, which nothing broken is on, is also read by
+// the readers of `Strange`, which a broken grant locks. The policy's `reader`
+// is edited to take an article's readers.
+func openBrokenWithKeptNamingStrange(t *testing.T) (s *store.Store, kept, strange, policy string) {
+	t.Helper()
+	dir := filepath.Join("..", "fixtures", "broken")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+	articles := fixtureDocIDs(t, dir, "Article", "title")
+	kept, strange = articles["Kept"], articles["Strange"]
+	_, policy = fixtureCollection(t, dir, "Article")
+
+	definition, err := os.ReadFile(filepath.Join(dir, "policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := "- name: reader\n    types:\n    - actor\n"
+	edited := strings.Replace(string(definition), reader, reader+"    - article->reader\n", 1)
+	if edited == string(definition) {
+		t.Fatalf("the fixture policy declares no reader of actors:\n%s", definition)
+	}
+	manager, err := runtime.NewRuntimeManager(runtime.WithPersistentKV(filepath.Join(root, "local_document_acp")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, err := acptypes.NewDIDPrincipal(ownerDID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, ctx := services.NewACPEngine(manager), auth.InjectPrincipal(context.Background(), principal)
+	if _, err := engine.EditPolicy(ctx, &acptypes.EditPolicyRequest{
+		PolicyId: policy, Policy: edited, MarshalType: acptypes.PolicyMarshalingType_YAML,
+	}); err != nil {
+		t.Fatalf("edit the fixture policy: %v", err)
+	}
+	if _, err := engine.SetRelationship(ctx, &acptypes.SetRelationshipRequest{
+		PolicyId: policy,
+		Relationship: &acptypes.Relationship{
+			Object:   &acptypes.Object{Resource: "article", Id: kept},
+			Relation: "reader",
+			Subject: &acptypes.Subject{Subject: &acptypes.Subject_ActorSet{ActorSet: &acptypes.ActorSet{
+				Object:   &acptypes.Object{Resource: "article", Id: strange},
+				Relation: "reader",
+			}}},
+		},
+	}); err != nil {
+		t.Fatalf("share Kept with the readers of Strange: %v", err)
+	}
+	if err := manager.Terminate(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = store.Open(root)
+	if err != nil {
+		t.Fatalf("open the fixture: %v", err)
+	}
+	return s, kept, strange, policy
+}
+
+// namesStrange is the rule that locks Kept in openBrokenWithKeptNamingStrange.
+func namesStrange(kept, strange, policy string) string {
+	return fmt.Sprintf("the reader relationship on article %s of policy %s, to article:%s#reader, "+
+		"names article %s, which is locked, so it would no longer grant or withhold what it did on "+
+		"the Go node", kept, policy, strange, strange)
+}
+
+// TestALockedConversionLocksADocumentThatNamesALockedOne requires a locking
+// conversion to lock a document a relationship of which names a locked one:
+// `Kept`, read by the readers of the locked `Strange`, is carried with the
+// node's identity as its owner and none of its Go relationships, and the
+// report names the relationship that locked it.
+func TestALockedConversionLocksADocumentThatNamesALockedOne(t *testing.T) {
+	s, kept, strange, policy := openBrokenWithKeptNamingStrange(t)
+	defer s.Close()
+	node := fixtureNodeIdentity(t, filepath.Join("..", "fixtures", "broken"))
+
+	var out bytes.Buffer
+	report, err := convert.Run(s, &out, convert.Options{
+		Created: fixtureCreated, IncludeKeys: true, LockBrokenAccess: true,
+	})
+	if err != nil {
+		t.Fatalf("convert with LockBrokenAccess: %v", err)
+	}
+	var carried []string
+	for _, relationship := range relationshipsOf(t, out.Bytes()) {
+		if strings.HasPrefix(relationship, kept+" ") {
+			carried = append(carried, relationship)
+		}
+	}
+	if want := []string{kept + " owner " + node}; !slices.Equal(carried, want) {
+		t.Errorf("Kept is carried with %q, want %q", carried, want)
+	}
+	var reasons []string
+	for _, object := range report.Locked {
+		if object.Object == kept {
+			reasons = object.Reasons
+		}
+	}
+	if want := []string{namesStrange(kept, strange, policy)}; len(report.Locked) != 8 ||
+		!slices.Equal(reasons, want) {
+		t.Errorf("%d objects locked, Kept for %q, want 8 and %q", len(report.Locked), reasons, want)
+	}
+}
+
 // TestALockedConversionLocksOnlyWhatABrokenRuleIsOn requires the broken
 // fixture, converted with LockBrokenAccess, to carry every document, each
 // one nothing broken is on with its Go relationships, and each one a broken
