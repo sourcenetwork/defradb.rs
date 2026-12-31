@@ -233,7 +233,12 @@ impl Action for ConvertGoStore {
     }
 }
 
-fn io(doing: &str) -> impl Fn(std::io::Error) -> crate::Error + '_ {
+/// Says in an I/O error what the action was doing.
+trait IoFailure: Fn(std::io::Error) -> crate::Error {}
+
+impl<F> IoFailure for F where F: Fn(std::io::Error) -> crate::Error {}
+
+fn io(doing: &str) -> impl IoFailure + '_ {
     move |error| Failure::operation(format!("could not {doing}: {error}"))
 }
 
