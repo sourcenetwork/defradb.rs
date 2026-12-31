@@ -34,7 +34,7 @@ pub(crate) fn cache_selection(view: &CollectionVersion, query: &Value) -> Result
             let selected = inner.get(field.name.as_str());
             if field.kind.is_blob() {
                 // A bare Blob select is refused; its identity answers without bytes.
-                let inner = selected.map_or("hash size", String::as_str);
+                let inner = selected.map_or("hash size local", String::as_str);
                 Some(format!("{} {{ {inner} }}", field.name))
             } else if field.kind.is_relation() {
                 // A relation the source does not select is left out: selecting
@@ -132,7 +132,7 @@ mod tests {
         let selection =
             cache_selection(&recording(), &parsed("query { Recording { title } }")).unwrap();
 
-        assert_eq!(selection, "audio { hash size } title");
+        assert_eq!(selection, "audio { hash size local } title");
     }
 
     #[test]
