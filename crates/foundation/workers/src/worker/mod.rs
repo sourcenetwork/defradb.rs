@@ -38,6 +38,7 @@ pub(crate) use run::Worker;
 pub use shared::WorkerStats;
 pub(crate) use shared::{bump, Admitted, Job, Start, WorkerShared};
 pub(crate) use signal::{Parker, Signal};
+pub(crate) use timers::sleep_until;
 pub use timers::{every, sleep, EveryCallback, Sleep};
 pub use yield_now::{yield_now, Budget, YieldNow};
 
@@ -144,6 +145,11 @@ pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
 /// Drops `value` without letting a panic in its destructor reach the worker.
 pub(super) fn drop_quietly<T>(value: T) {
     let _ = panic::catch_unwind(AssertUnwindSafe(move || drop(value)));
+}
+
+/// What the calling worker's clock reads.
+pub(crate) fn now() -> crate::Result<u64> {
+    current().map(|local| local.now()).ok_or(Error::NotOnWorker)
 }
 
 /// A duration in whole microseconds, the pool clock's unit.

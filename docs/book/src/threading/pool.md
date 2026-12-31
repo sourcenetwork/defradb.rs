@@ -52,8 +52,15 @@ The target is chosen once, at the edge ([`crates/foundation/workers/src/pool/rou
   exactly one document here
   ([`crates/engine/query/src/pooled/route.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/engine/query/src/pooled/route.rs)); P2P merges use the same affinity
   ([`crates/database/db/src/merge/pooled.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/db/src/merge/pooled.rs)).
-- **`Target::LeastLoaded`**: everything else (read-only queries, batch work), a
-  power-of-two choice among the caller's node.
+- **`Target::LeastLoaded`**: everything else (read-only queries, batch work). The
+  calling thread goes back to the worker it used last while that one is free (nothing
+  submitted, no task running, neither stuck nor stopped): it is likely still awake, and waking a parked
+  worker costs more than a short query. Otherwise a power-of-two choice among the
+  caller's node. A deadline set off a worker is a job too, so
+  [`timeout_on`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/foundation/workers/src/pool/deadline.rs)
+  sets one only once its future has to wait: set for every request, it would take the
+  worker the request goes back to. It holds a place for that job from the start, so work that fills the pool never keeps out the timer that ends the
+  wait for it.
 
 No request hops worker to worker. Correctness never depends on placement: regolith
 validates every commit wherever it runs. Affinity is a performance and contention

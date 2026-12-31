@@ -417,6 +417,28 @@ impl WorkerShared {
             .saturating_sub(self.items.available_permits())
     }
 
+    /// Whether a job handed over now would start at once, as far as another
+    /// thread can tell: nothing is submitted, no task runs or is ready to, and
+    /// the worker is neither stuck nor stopped. The tasks a worker spawned for
+    /// itself hold no admission, so [`load`](Self::load) alone does not show
+    /// them. Ready tasks are read before the running one, the way a task moves,
+    /// so one that starts between the two reads is still seen.
+    ///
+    /// A hint: the worker may take on work right after, and a job sent there
+    /// then waits behind it, as one sent to a drawn worker can.
+    pub(crate) fn free(&self) -> bool {
+        self.load() == 0
+            && !self.signal.has_ready()
+            && !self.heartbeat.in_task()
+            && !self.is_stuck()
+            && !self.has_exited()
+    }
+
+    /// Whether the worker has stopped, so a job sent to it is refused.
+    pub(crate) fn has_exited(&self) -> bool {
+        self.exited.load(Ordering::Relaxed)
+    }
+
     /// Queues an admitted job and wakes the worker if it parks. The job's
     /// admission reserved its room, so the push finds space.
     pub(crate) fn push(&self, job: Job) {

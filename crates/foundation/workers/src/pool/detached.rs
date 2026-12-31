@@ -10,7 +10,7 @@
 
 use std::future::Future;
 
-use super::{default_pool, Pool, Submit, Target};
+use super::{default_pool, Pool, Target};
 use crate::worker::{Admitted, Job};
 
 /// Runs the future `make` builds to its end: on the calling worker when
@@ -110,29 +110,6 @@ where
     Fut: Future<Output = ()> + 'static,
 {
     spawn(pool, name, make).map(drop)
-}
-
-/// Submits `make` from a caller that cannot await (off any worker): with
-/// room now, at once; without, waiting for room on the calling plain thread.
-#[track_caller]
-pub(super) fn submit_now<F, Fut>(
-    pool: &Pool,
-    target: Target,
-    options: Submit,
-    make: F,
-) -> crate::Result<crate::Completion<Fut::Output>>
-where
-    F: crate::TaskFactory<Future = Fut> + Send + 'static,
-    Fut: Future + 'static,
-    Fut::Output: Send + 'static,
-{
-    let caller = std::panic::Location::caller().file();
-    let name = options.name.unwrap_or(caller);
-    let bytes = options.bytes.unwrap_or(std::mem::size_of::<F>());
-    let admitted = pool.admit_blocking(target, bytes)?;
-    let (start, fail, completion) = Job::prepare(make);
-    Pool::push_job(target, name, admitted, start, fail);
-    Ok(completion)
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

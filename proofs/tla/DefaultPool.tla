@@ -118,8 +118,9 @@
 \*   |                   | mod.rs Pool::wait_for_stop: a dedicated thread waits        |
 \*   |                   | on the pool's latch and asks no default pool. In a browser  |
 \*   |                   | that thread cannot start, so wait_for_stop is crate::timeout |
-\*   |                   | -> deadline.rs:101 -> deadline.rs:59 default_pool (the ask;  |
-\*   |                   | deadline.rs:114 returns its NotOnWorker). A bare           |
+\*   |                   | -> deadline.rs Place::reserve -> default_pool (the ask;       |
+\*   |                   | timeout_on returns its NotOnWorker, unless the pool had     |
+\*   |                   | stopped before the wait looked, when it says so). A bare    |
 \*   |                   | Pool::shutdown (mod.rs Pool::shutdown) is a Stop whose      |
 \*   |                   | caller never asks                                           |
 \*   | Ask               | pool/default.rs:43-45 default_pool -> get (pool/default.rs:107) ->    |
@@ -169,7 +170,8 @@
 \*   | StopShutsFirst    | mod.rs Pool::stop native Pool::stop never asks for the      |
 \*   |                   | default (RED: the old shared timeout path asks after        |
 \*   |                   | closing); wasm timeout asks default_pool for its timer and  |
-\*   |                   | can return NotOnWorker when no default can answer           |
+\*   |                   | can return NotOnWorker when no default can answer and the   |
+\*   |                   | pool has yet to stop                                        |
 \*   | StartedKept       | pool/default.rs:5-8, 32-33 kept for the life of the process      |
 \*   |                   | (RED: a caller shuts it down)                               |
 \*   | RegisterOwnRunning| crates/engine/storage/src/backends/regolith/worker_io/mod.rs:92-93 |

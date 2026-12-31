@@ -124,6 +124,16 @@ pub fn sleep(duration: Duration) -> crate::Result<Sleep> {
     })
 }
 
+/// [`sleep`] until the pool's clock reads `due`.
+pub(crate) fn sleep_until(due: u64) -> crate::Result<Sleep> {
+    let local = super::current().ok_or(Error::NotOnWorker)?;
+    Ok(Sleep {
+        local,
+        due,
+        key: None,
+    })
+}
+
 /// The future [`sleep`] returns.
 #[must_use = "futures do nothing unless awaited"]
 pub struct Sleep {

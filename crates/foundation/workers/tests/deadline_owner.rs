@@ -47,3 +47,21 @@ fn configured_pool_keeps_off_worker_deadline_when_default_shuts_down() {
     assert_eq!(result, 42);
     owner.shutdown_blocking().unwrap();
 }
+
+#[test]
+fn only_a_future_that_waits_sets_a_timer() {
+    // A stopped pool runs no timer, so one set there ends the wait with an error.
+    let stopped = Pool::start(Config::unplaced(1)).unwrap();
+    stopped.shutdown_blocking().unwrap();
+    let limit = Duration::from_secs(30);
+
+    let ready = workers::block_on(timeout_on(Some(&stopped), limit, async { 42 })).unwrap();
+    assert_eq!(ready.unwrap(), 42);
+
+    let waits = workers::block_on(timeout_on(
+        Some(&stopped),
+        limit,
+        std::future::pending::<()>(),
+    ));
+    assert!(matches!(waits.unwrap(), Err(workers::Error::ShutDown)));
+}

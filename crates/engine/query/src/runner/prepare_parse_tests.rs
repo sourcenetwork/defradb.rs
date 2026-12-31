@@ -20,7 +20,7 @@ use crate::test_utils::MockFetcher;
 
 /// Creates every document it is given under a fresh ID.
 #[derive(Default)]
-struct Creates;
+pub(super) struct Creates;
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]

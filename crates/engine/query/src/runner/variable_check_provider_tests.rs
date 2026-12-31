@@ -13,6 +13,7 @@ use crate::error::{QueryError, Result};
 use crate::executor::{QueryExecutor, QueryRequest, QueryResponse};
 use crate::fetcher::{CollectionProvider, DocFetcher};
 use crate::prepared::PreparedInputMemo;
+use crate::runner::prepare_parse_tests::Creates;
 use crate::runner::turn::{Start, Turned};
 use crate::runner::QueryRunner;
 use crate::test_utils::MockFetcher;
@@ -133,6 +134,38 @@ fn a_stalled_provider_ends_at_the_query_deadline() {
                 .message
                 .contains("query execution timed out after 1 second;"),
             "{error:?}"
+        );
+    })
+    .unwrap()
+}
+
+/// A stopped pool runs no timer, so a wait that would set one there fails, and
+/// that failure shows which pool a request's preparation asked. One that has
+/// nothing to wait for asks none.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_preparation_that_waits_sets_its_deadline_on_the_nodes_pool() {
+    workers::block_on(async {
+        let pool = workers::Pool::start(workers::Config::unplaced(1)).unwrap();
+        pool.shutdown_blocking().unwrap();
+        let runner = QueryRunner::with_provider(MockFetcher::new(), Arc::new(StalledProvider))
+            .with_mutator(Arc::new(Creates))
+            .with_deadline_pool(Some(pool));
+
+        let read = runner.prepare_request(&request()).await;
+        assert!(read.unwrap().is_none());
+
+        let write =
+            QueryRequest::new("mutation($n: String) { create_Users(input: {name: $n}) { name } }")
+                .with_variables(serde_json::json!({ "n": "a" }));
+        let error = runner
+            .prepare_request(&write)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("deadline could not be kept: the worker pool is shut down"),
+            "{error}"
         );
     })
     .unwrap()
