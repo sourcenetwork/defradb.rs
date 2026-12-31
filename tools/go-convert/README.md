@@ -89,10 +89,11 @@ reported as its own (`defradb client node-identity`); a Rust node started on
 that keyring (the Go root's `keys/`, copied, or named with `keyring.path`) has
 it as its own identity too. `--locked-owner <did>` names another owner, such as
 the identity of the node the backup is restored into, and hands the locked
-documents to whoever holds that DID's key; it must be the `did:key` of a public
-key (ed25519, secp256k1, P-256 or ML-DSA-65), checked on every run. With
-neither (a Go node that ran without a keyring), a locking conversion is
-refused.
+documents to whoever holds that DID's key; it must be the `did:key` the Rust
+node derives from an ed25519, secp256k1, P-256 or ML-DSA-65 public key (for
+secp256k1 and P-256, of the uncompressed point on its curve), checked on every
+run. With neither (a Go node that ran without a keyring), a locking conversion
+is refused.
 
 On the node the backup is restored into, a locked document is never public, and
 with the default owner belongs to no user: no identity but the owning one (not

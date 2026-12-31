@@ -1,11 +1,15 @@
 package convert
 
 import (
+	"bytes"
+	"crypto/ecdh"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
+	"filippo.io/edwards25519"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/multiformats/go-multibase"
 	"github.com/multiformats/go-varint"
 
@@ -37,21 +41,11 @@ func lockedOwner(s *store.Store, named string) (string, error) {
 	return did, nil
 }
 
-// The multicodecs of the public keys an identity the Rust node accepts holds
-// (`crypto::did::parse_did_key`), each with the lengths its public key takes:
-// one an identity can sign a request's token with.
-var keyCodecs = map[uint64][]int{
-	0xed:   {32},     // ed25519-pub
-	0xe7:   {33, 65}, // secp256k1-pub
-	0x1200: {33, 65}, // p256-pub
-	0x1211: {1952},   // mldsa-65-pub
-}
-
 // checkLockedOwner refuses an owner named for the locked objects that is not
-// a `did:key` of a public key an identity can hold: the base58btc multibase
-// of a key multicodec and a public key of its length. A DID of no key, such
-// as a mistyped one, would leave the locked objects to an owner no one can act
-// as.
+// the `did:key` the Rust node derives from a public key an identity can hold:
+// the base58btc multibase of the key's multicodec and the key. A DID of no
+// key, such as a mistyped one, would leave the locked objects to an owner no
+// one can act as.
 func checkLockedOwner(named string) error {
 	refused := fmt.Errorf("the locked documents' owner %q is not the did:key of a public key "+
 		"(ed25519, secp256k1, P-256 or ML-DSA-65) an identity can hold", named)
@@ -59,20 +53,38 @@ func checkLockedOwner(named string) error {
 	if !ok {
 		return refused
 	}
+	// Base58btc spells a byte string one way and FromUvarint takes only the
+	// shortest varint, so an accepted DID is the very text the node derives.
 	base, decoded, err := multibase.Decode(encoded)
 	if err != nil || base != multibase.Base58BTC {
 		return refused
 	}
 	codec, read, err := varint.FromUvarint(decoded)
-	if err != nil {
+	if err != nil || !isIdentityKey(codec, decoded[read:]) {
 		return refused
 	}
-	for _, length := range keyCodecs[codec] {
-		if len(decoded)-read == length {
-			return nil
-		}
+	return nil
+}
+
+// isIdentityKey reports whether key is the bytes the Rust node derives the DID
+// of a public key of that multicodec from (`crypto::keys`), for the key types
+// an identity can sign a request's token with.
+func isIdentityKey(codec uint64, key []byte) bool {
+	switch codec {
+	case 0xed: // ed25519-pub: a point, decoded as `ed25519-dalek` decodes it
+		_, err := new(edwards25519.Point).SetBytes(key)
+		return err == nil
+	case 0xe7: // secp256k1-pub: the uncompressed point
+		// ParsePubKey also reads the compressed and hybrid forms.
+		public, err := secp256k1.ParsePubKey(key)
+		return err == nil && bytes.Equal(public.SerializeUncompressed(), key)
+	case 0x1200: // p256-pub: the uncompressed point, the one form ecdh reads
+		_, err := ecdh.P256().NewPublicKey(key)
+		return err == nil
+	case 0x1211: // mldsa-65-pub
+		return len(key) == 1952
 	}
-	return refused
+	return false
 }
 
 // LockedObject is one object a locking conversion carries locked.

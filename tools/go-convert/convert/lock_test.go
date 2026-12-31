@@ -3,20 +3,27 @@ package convert_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/multiformats/go-multibase"
 	"github.com/multiformats/go-varint"
 	"github.com/sourcenetwork/acp_core/pkg/auth"
 	"github.com/sourcenetwork/acp_core/pkg/runtime"
 	"github.com/sourcenetwork/acp_core/pkg/services"
 	acptypes "github.com/sourcenetwork/acp_core/pkg/types"
+	"github.com/sourcenetwork/defradb/crypto"
 
 	"github.com/sourcenetwork/defradb-rs/tools/go-convert/convert"
 	"github.com/sourcenetwork/defradb-rs/tools/go-convert/store"
@@ -305,60 +312,142 @@ func TestTheNodeIdentityIsTheOneTheGoNodeReported(t *testing.T) {
 	}
 }
 
-// TestALockedOwnerNamedReplacesTheNodeIdentity requires an owner the caller
-// names to own every locked object in place of the node's identity, and a
-// name that is not the did:key of a public key to be refused before anything
-// is written, from a store with nothing to lock as well.
-func TestALockedOwnerNamedReplacesTheNodeIdentity(t *testing.T) {
-	_, s := openFixture(t, "broken")
-	defer s.Close()
-	var out bytes.Buffer
-	report, err := convert.Run(s, &out, convert.Options{
-		Created: fixtureCreated, IncludeKeys: true, LockBrokenAccess: true, LockedOwner: readerDID,
-	})
-	if err != nil {
-		t.Fatalf("convert with LockedOwner: %v", err)
-	}
-	node := fixtureNodeIdentity(t, filepath.Join("..", "fixtures", "broken"))
-	owned := 0
-	for _, relationship := range relationshipsOf(t, out.Bytes()) {
-		if strings.Contains(relationship, node) {
-			t.Errorf("the node identity is still on %s", relationship)
-		}
-		if strings.HasSuffix(relationship, " owner "+readerDID) {
-			owned++
-		}
-	}
-	if owned != len(report.Locked) || owned != 7 || report.LockedOwner != readerDID {
-		t.Errorf("%d objects owned by the named owner, %d locked for %s", owned, len(report.Locked),
-			report.LockedOwner)
-	}
+// ownerKeys is a public key of each elliptic curve an identity holds, as the
+// bytes a did:key names it by.
+type ownerKeys struct {
+	ed25519 ed25519.PublicKey
+	k1      *secp256k1.PublicKey
+	r1      *ecdsa.PublicKey
+	// r1Point is r1's uncompressed point.
+	r1Point []byte
+}
 
-	// A base58btc multibase of a hash's multicodec, and one of a secp256k1
-	// public key's multicodec with too few bytes for one.
-	notKeys := []string{"did:example:administrator", "did:key:typo", "did:key:defradb-convert-locked"}
-	for _, codec := range []struct {
-		code   uint64
-		length int
-	}{{0x12, 32}, {0xe7, 10}} {
-		encoded, err := multibase.Encode(multibase.Base58BTC,
-			append(varint.ToUvarint(codec.code), make([]byte, codec.length)...))
+func newOwnerKeys(t *testing.T) ownerKeys {
+	t.Helper()
+	seed := bytes.Repeat([]byte{42}, 32)
+	r1, err := ecdh.P256().NewPrivateKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point := r1.PublicKey().Bytes()
+	return ownerKeys{
+		ed25519: ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey),
+		k1:      secp256k1.PrivKeyFromBytes(seed).PubKey(),
+		r1: &ecdsa.PublicKey{
+			Curve: elliptic.P256(),
+			X:     new(big.Int).SetBytes(point[1:33]),
+			Y:     new(big.Int).SetBytes(point[33:]),
+		},
+		r1Point: point,
+	}
+}
+
+// didKey is the did:key of a multicodec's varint and a key.
+func didKey(t *testing.T, codec, key []byte) string {
+	t.Helper()
+	encoded, err := multibase.Encode(multibase.Base58BTC, slices.Concat(codec, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "did:key:" + encoded
+}
+
+// TestALockedOwnerNamedReplacesTheNodeIdentity requires an owner the caller
+// names, the DID a node derives from each type of key an identity holds, to
+// own every locked object in place of the node's identity.
+func TestALockedOwnerNamedReplacesTheNodeIdentity(t *testing.T) {
+	keys := newOwnerKeys(t)
+	derived := func(key crypto.PublicKey) string {
+		t.Helper()
+		did, err := key.DID()
 		if err != nil {
 			t.Fatal(err)
 		}
-		notKeys = append(notKeys, "did:key:"+encoded)
+		return did
+	}
+	_, s := openFixture(t, "broken")
+	defer s.Close()
+	node := fixtureNodeIdentity(t, filepath.Join("..", "fixtures", "broken"))
+	for name, named := range map[string]string{
+		"ed25519":   derived(crypto.NewPublicKey(keys.ed25519)),
+		"secp256k1": derived(crypto.NewPublicKey(keys.k1)),
+		"P-256":     derived(crypto.NewPublicKey(keys.r1)),
+		"ML-DSA-65": didKey(t, varint.ToUvarint(0x1211), bytes.Repeat([]byte{42}, 1952)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			report, err := convert.Run(s, &out, convert.Options{
+				Created: fixtureCreated, IncludeKeys: true, LockBrokenAccess: true, LockedOwner: named,
+			})
+			if err != nil {
+				t.Fatalf("convert with LockedOwner: %v", err)
+			}
+			owned := 0
+			for _, relationship := range relationshipsOf(t, out.Bytes()) {
+				if strings.Contains(relationship, node) {
+					t.Errorf("the node identity is still on %s", relationship)
+				}
+				if strings.HasSuffix(relationship, " owner "+named) {
+					owned++
+				}
+			}
+			if owned != len(report.Locked) || owned != 7 || report.LockedOwner != named {
+				t.Errorf("%d objects owned by the named owner, %d locked for %s", owned, len(report.Locked),
+					report.LockedOwner)
+			}
+		})
+	}
+}
+
+// TestALockedOwnerThatIsNoKeysDIDIsRefused requires a name that is not the
+// DID a node derives from a public key to be refused before anything is
+// written, from a store with nothing to lock as well.
+func TestALockedOwnerThatIsNoKeysDIDIsRefused(t *testing.T) {
+	keys := newOwnerKeys(t)
+	k1Point := keys.k1.SerializeUncompressed()
+	k1, p256 := varint.ToUvarint(0xe7), varint.ToUvarint(0x1200)
+
+	// A point with one bit of Y flipped has a key's prefix and length, and is
+	// on neither curve.
+	offCurve := func(point []byte) []byte {
+		bad := slices.Clone(point)
+		bad[64] ^= 1
+		return bad
+	}
+	// The hybrid form is the uncompressed point under a prefix naming the
+	// parity of Y, which the secp256k1 parser reads.
+	hybrid := slices.Clone(k1Point)
+	hybrid[0] = 0x06 | hybrid[64]&1
+	if _, err := secp256k1.ParsePubKey(hybrid); err != nil {
+		t.Fatalf("the hybrid form of a key: %v", err)
+	}
+
+	refused := map[string]string{
+		"another method":             "did:example:administrator",
+		"not base58btc":              "did:key:typo",
+		"not a key":                  "did:key:defradb-convert-locked",
+		"a hash's multicodec":        didKey(t, varint.ToUvarint(0x12), make([]byte, 32)),
+		"too few bytes":              didKey(t, k1, make([]byte, 10)),
+		"compressed secp256k1":       didKey(t, k1, keys.k1.SerializeCompressed()),
+		"compressed P-256":           didKey(t, p256, elliptic.MarshalCompressed(elliptic.P256(), keys.r1.X, keys.r1.Y)),
+		"off-curve secp256k1":        didKey(t, k1, offCurve(k1Point)),
+		"off-curve P-256":            didKey(t, p256, offCurve(keys.r1Point)),
+		"hybrid secp256k1":           didKey(t, k1, hybrid),
+		"ed25519 bytes of no point":  didKey(t, varint.ToUvarint(0xed), append([]byte{2}, make([]byte, 31)...)),
+		"a varint longer than it is": didKey(t, []byte{0xe7, 0x81, 0x00}, k1Point),
 	}
 	for _, fixture := range []string{"broken", "policied"} {
 		_, s := openFixture(t, fixture)
 		defer s.Close()
-		for _, named := range notKeys {
+		for name, named := range refused {
 			var out bytes.Buffer
 			_, err := convert.Run(s, &out, convert.Options{
 				Created: fixtureCreated, IncludeKeys: true, LockBrokenAccess: true, LockedOwner: named,
 			})
 			if err == nil || !strings.Contains(err.Error(), "is not the did:key of a public key") ||
 				out.Len() != 0 {
-				t.Errorf("the %s fixture locked to %s: %v, %d bytes written", fixture, named, err, out.Len())
+				t.Errorf("the %s fixture locked to %s (%s): %v, %d bytes written",
+					fixture, name, named, err, out.Len())
 			}
 		}
 	}
