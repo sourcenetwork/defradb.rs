@@ -114,6 +114,7 @@ mod unit_tests {
             let caller = NacCaller {
                 identity: Some(owner.clone()),
                 node: None,
+                ..Default::default()
             };
             let add = db::nac::NacChange::Add;
             let remove = db::nac::NacChange::Remove;
@@ -162,6 +163,7 @@ mod unit_tests {
             let caller = NacCaller {
                 identity: Some(owner.clone()),
                 node: None,
+                ..Default::default()
             };
             let first = restarted(&store, NacConfig::new().with_enabled());
             first.initialize(Some(&owner)).await.unwrap();
@@ -190,6 +192,7 @@ mod unit_tests {
             let caller = NacCaller {
                 identity: Some(owner.clone()),
                 node: None,
+                ..Default::default()
             };
             manager.disable_as(&caller).await.unwrap();
 
@@ -213,6 +216,7 @@ mod unit_tests {
             let caller = NacCaller {
                 identity: Some(owner.clone()),
                 node: None,
+                ..Default::default()
             };
             manager.disable_as(&caller).await.unwrap();
             assert_eq!(manager.status().await, NacStatus::DisabledTemporarily);

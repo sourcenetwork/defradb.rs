@@ -54,7 +54,16 @@ impl ViewError {
             crate::Error::ViewBuild(error) => Self::Refresh(*error),
             crate::Error::ViewBootstrap(error) => Self::DownsampleBootstrap(*error),
             crate::Error::InvalidViewDownsample(error) => Self::InvalidDownsample(*error),
+            refusal @ crate::Error::DevelopmentModeRequired(_) => Self::Db(refusal),
             error => Self::Create(error),
+        }
+    }
+
+    /// A failed refresh; a refusal of the caller keeps its own words.
+    pub(super) fn refresh(error: crate::Error) -> Self {
+        match error {
+            refusal @ crate::Error::DevelopmentModeRequired(_) => Self::Db(refusal),
+            error => Self::Refresh(error),
         }
     }
 

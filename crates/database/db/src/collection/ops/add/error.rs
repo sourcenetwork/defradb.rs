@@ -60,6 +60,9 @@ impl AddCollectionError {
         match error {
             crate::Error::AddCollection(refused) => refused,
             crate::Error::Nac(source) => Self::Nac(source),
+            refusal @ crate::Error::DevelopmentModeRequired(_) => {
+                Self::NotAuthorized(refusal.to_string())
+            }
             other => Self::Create(other.to_string()),
         }
     }

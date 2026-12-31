@@ -30,6 +30,8 @@ pub(crate) struct CollectionTxnAuth {
     node_did: Option<Did>,
     identity: Option<Did>,
     permission: NodePermission,
+    /// The request is refused while NAC is off ([`DB::requires_node_acp`]).
+    required: bool,
 }
 
 impl CollectionTxnAuth {
@@ -47,11 +49,8 @@ impl CollectionTxnAuth {
         view: datastore::NamespaceView,
         collection_id: Option<&str>,
     ) -> Result<()> {
-        if self
-            .identity
-            .as_ref()
-            .is_some_and(|identity| self.node_did.as_ref() == Some(identity))
-        {
+        let node = self.identity.is_some() && self.identity == self.node_did;
+        if node && !self.required {
             return Ok(());
         }
         let wildcard;
@@ -63,6 +62,10 @@ impl CollectionTxnAuth {
             }
         };
         let permissions = self.permission.go_order();
+        if self.required {
+            let asked: &[NodePermission] = if node { &[] } else { &permissions };
+            return decide_required(&*self.nac, Some(view), collection_id, identity, asked).await;
+        }
         let decision = match collection_id {
             Some(id) => {
                 self.nac
@@ -89,19 +92,68 @@ impl CollectionTxnAuth {
 
 impl DB {
     /// Build a transaction-bound collection authorization handle for
-    /// page-oriented maintenance operations, or `None` when NAC is absent.
+    /// page-oriented maintenance operations, or `None` when NAC is absent,
+    /// which refuses a request that requires it.
     pub(crate) fn collection_txn_auth(
         &self,
         context: &RequestContext,
         permission: NodePermission,
-    ) -> Option<CollectionTxnAuth> {
-        let nac = self.nac_manager()?.clone();
-        Some(CollectionTxnAuth {
+    ) -> Result<Option<CollectionTxnAuth>> {
+        let Some(nac) = self.nac_manager() else {
+            return self.allowed_while_off(context).map(|()| None);
+        };
+        Ok(Some(CollectionTxnAuth {
             nac,
             node_did: self.node_did(),
             identity: acting_did(context),
             permission,
-        })
+            required: self.requires_node_acp(context),
+        }))
+    }
+
+    /// Whether `context` is refused while node access control is off: it
+    /// requires it ([`RequestContext::with_node_acp_required`]) and the node
+    /// is not in development mode, which serves every caller then.
+    pub(crate) fn requires_node_acp(&self, context: &RequestContext) -> bool {
+        context.node_acp_required() && !self.options().development
+    }
+
+    /// What node access control being off means for `context`: everyone may go
+    /// on, except a request that requires it.
+    pub(crate) fn allowed_while_off(&self, context: &RequestContext) -> Result<()> {
+        match self.requires_node_acp(context) {
+            true => Err(required_but_off()),
+            false => Ok(()),
+        }
+    }
+
+    /// Refuses a request that requires node access control while it is off,
+    /// for an operation that asks for no node permission of its own.
+    pub async fn require_node_acp(&self, context: &RequestContext) -> Result<()> {
+        match self.requires_node_acp(context) {
+            true => {
+                self.check_required_node_permissions(context, None, None, &[])
+                    .await
+            }
+            false => Ok(()),
+        }
+    }
+
+    /// [`Self::require_node_acp`] read in the transaction `view` belongs to.
+    /// Every later decision of that transaction reads the same status, and
+    /// turning node access control off before it commits aborts its commit.
+    pub(crate) async fn require_node_acp_in_txn(
+        &self,
+        context: &RequestContext,
+        view: datastore::NamespaceView,
+    ) -> Result<()> {
+        match self.requires_node_acp(context) {
+            true => {
+                self.check_required_node_permissions(context, Some(view), None, &[])
+                    .await
+            }
+            false => Ok(()),
+        }
     }
 
     /// [`Self::check_node_access_as`] read in the transaction `view` belongs
@@ -124,6 +176,11 @@ impl DB {
         view: datastore::NamespaceView,
         permissions: &[NodePermission],
     ) -> Result<()> {
+        if self.requires_node_acp(context) {
+            return self
+                .check_required_node_permissions(context, Some(view), None, permissions)
+                .await;
+        }
         let identity = acting_did(context);
         match self
             .decide_node_permissions_in_txn(view, identity.as_ref(), permissions)
@@ -193,6 +250,16 @@ impl DB {
         collection_id: &str,
         permissions: &[NodePermission],
     ) -> Result<()> {
+        if self.requires_node_acp(context) {
+            return self
+                .check_required_node_permissions(
+                    context,
+                    Some(view),
+                    Some(collection_id),
+                    permissions,
+                )
+                .await;
+        }
         let identity = acting_did(context);
         match self
             .decide_collection_permissions_in_txn(
@@ -302,6 +369,9 @@ impl DB {
         context: &RequestContext,
         permissions: &[NodePermission],
     ) -> Result<bool> {
+        if self.requires_node_acp(context) {
+            return self.holds_any_required(context, None, permissions).await;
+        }
         let Some(nac) = self.nac_manager() else {
             return Ok(true);
         };
@@ -328,6 +398,11 @@ impl DB {
         view: datastore::NamespaceView,
         permissions: &[NodePermission],
     ) -> Result<bool> {
+        if self.requires_node_acp(context) {
+            return self
+                .holds_any_required(context, Some(view), permissions)
+                .await;
+        }
         let Some(nac) = self.nac_manager() else {
             return Ok(true);
         };
@@ -416,9 +491,9 @@ impl DB {
         context: &RequestContext,
         permissions: &[NodePermission],
     ) -> Result<()> {
-        if context.node_acp_required() {
+        if self.requires_node_acp(context) {
             return self
-                .check_required_node_permissions(context, permissions)
+                .check_required_node_permissions(context, None, None, permissions)
                 .await;
         }
         let nac = match self.nac_manager() {
@@ -443,18 +518,20 @@ impl DB {
         authorized(decided)
     }
 
-    /// [`Self::check_node_permissions_as`] for a context that requires node
-    /// access control. Its status and the decision come from one read. The
-    /// node's own identity holds every permission, so only the status is asked
-    /// for it.
+    /// `permissions` in order, on `collection` when it names one and else on
+    /// the node, for a context that requires node access control: read in the
+    /// transaction `view` belongs to when it gives one. The status and the
+    /// decision come from one read. The node's own identity holds every
+    /// permission, so only the status is asked for it.
     async fn check_required_node_permissions(
         &self,
         context: &RequestContext,
+        view: Option<datastore::NamespaceView>,
+        collection: Option<&str>,
         permissions: &[NodePermission],
     ) -> Result<()> {
-        let off = || self.require_development(crate::DevelopmentOperation::P2pManagement);
         let Some(nac) = self.nac_manager() else {
-            return off();
+            return Err(required_but_off());
         };
         let resolved = acting_did(context);
         let asked = match resolved.is_some() && resolved == self.node_did() {
@@ -462,14 +539,38 @@ impl DB {
             false => permissions,
         };
         let did = resolved.unwrap_or_else(Did::wildcard);
-        let decided = nac
-            .decide_while_enabled(&did, asked)
-            .await
-            .map_err(|error| Error::Acp(error.to_string()))?;
-        match decided {
-            Some(decided) => authorized(decided),
-            None => off(),
+        decide_required(&*nac, view, collection, &did, asked).await
+    }
+
+    /// Whether the identity acting in a context that requires node access
+    /// control holds any one of `permissions` on the node.
+    async fn holds_any_required(
+        &self,
+        context: &RequestContext,
+        view: Option<datastore::NamespaceView>,
+        permissions: &[NodePermission],
+    ) -> Result<bool> {
+        if permissions.is_empty() {
+            self.check_required_node_permissions(context, view, None, &[])
+                .await?;
+            return Ok(false);
         }
+        for permission in permissions {
+            match self
+                .check_required_node_permissions(
+                    context,
+                    view.clone(),
+                    None,
+                    std::slice::from_ref(permission),
+                )
+                .await
+            {
+                Ok(()) => return Ok(true),
+                Err(Error::NotAuthorized { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(false)
     }
 
     /// Check [`NodePermission::go_order`] for `permission` against
@@ -493,6 +594,11 @@ impl DB {
         collection_id: &str,
         permissions: &[NodePermission],
     ) -> Result<()> {
+        if self.requires_node_acp(context) {
+            return self
+                .check_required_node_permissions(context, None, Some(collection_id), permissions)
+                .await;
+        }
         let nac = match self.nac_manager() {
             Some(nac) => nac,
             None => return Ok(()),
@@ -548,6 +654,41 @@ impl DB {
             None => self.check_node_permissions_as(context, permissions).await,
         }
     }
+}
+
+/// The refusal of a request that requires node access control while it is off.
+pub(crate) fn required_but_off() -> Error {
+    Error::DevelopmentModeRequired(crate::DevelopmentOperation::P2pManagement)
+}
+
+/// `permissions` in order for `identity`, on `collection` or on the node,
+/// refused while NAC is off: status and grants from one read, in the
+/// transaction `view` belongs to when NAC can bind it.
+async fn decide_required(
+    nac: &dyn crate::NacManagerApi,
+    view: Option<datastore::NamespaceView>,
+    collection: Option<&str>,
+    identity: &Did,
+    permissions: &[NodePermission],
+) -> Result<()> {
+    let view = view.filter(|_| nac.binds_transactions());
+    let decided = match (view, collection) {
+        (Some(view), Some(collection)) => {
+            nac.decide_collection_bound_in_txn(view, collection, identity, permissions, true)
+                .await
+        }
+        (Some(view), None) => {
+            nac.decide_bound_in_txn(view, identity, permissions, true)
+                .await
+        }
+        (None, Some(collection)) => {
+            nac.decide_collection_while_enabled(collection, identity, permissions)
+                .await
+        }
+        (None, None) => nac.decide_while_enabled(identity, permissions).await,
+    }
+    .map_err(|error| Error::Acp(error.to_string()))?;
+    decided.map_or_else(|| Err(required_but_off()), authorized)
 }
 
 /// `decided` as the access it allows: refused names the permission missing.

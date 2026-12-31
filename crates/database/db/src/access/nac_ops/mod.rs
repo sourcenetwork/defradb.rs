@@ -40,7 +40,7 @@ impl DB {
     /// `DisableNAC`: refused when NAC is not set up or already off, then
     /// checked against `NacDisable`, all in the write that turns it off.
     pub async fn disable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
-        let nac = self.nac_manager().ok_or(NodeAcpError::NotConfigured)?;
+        let nac = self.nac_for(context)?;
         Ok(nac
             .disable_as(&self.nac_caller(context))
             .await
@@ -52,7 +52,7 @@ impl DB {
     /// `NacReEnable` in the stored relationships even while NAC is off; then
     /// refused when NAC is already on, all in the write that turns it on.
     pub async fn re_enable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
-        let nac = self.nac_manager().ok_or(NodeAcpError::NotConfigured)?;
+        let nac = self.nac_for(context)?;
         Ok(nac
             .re_enable_as(&self.nac_caller(context))
             .await
@@ -141,7 +141,8 @@ impl DB {
         context: &RequestContext,
         subject: &str,
     ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
-        let nac = self.nac_manager().ok_or(NodeAcpError::NotConfigured)?;
+        let nac = self.nac_for(context)?;
+        self.require_node_acp(context).await?;
         if nac.status().await == NacStatus::NotConfigured {
             return Err(NodeAcpError::NotConfigured.into());
         }
@@ -150,7 +151,7 @@ impl DB {
         if subject.is_wildcard() {
             return Err(NodeAcpError::InvalidActor.into());
         }
-        nac.explain_subject(&requestor, &subject)
+        nac.explain_subject(&self.nac_caller(context), &requestor, &subject)
             .await
             .map_err(|error| match error {
                 crate::Error::Nac(crate::nac::Error::PermissionDenied) => Error::NotAuthorized {
@@ -160,11 +161,28 @@ impl DB {
             })
     }
 
+    /// The manager serving `context`, or why it cannot: a request that
+    /// requires node access control is told that rather than that it was never
+    /// set up.
+    fn nac_for(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<std::sync::Arc<dyn crate::NacManagerApi>> {
+        match self.nac_manager() {
+            Some(nac) => Ok(nac),
+            None => {
+                self.allowed_while_off(context)?;
+                Err(NodeAcpError::NotConfigured.into())
+            }
+        }
+    }
+
     /// Who asks in `context`, with the node's own identity beside it.
     fn nac_caller(&self, context: &RequestContext) -> NacCaller {
         NacCaller {
             identity: acting_did(context),
             node: self.node_did(),
+            requires_enabled: self.requires_node_acp(context),
         }
     }
 
@@ -178,7 +196,7 @@ impl DB {
         relation: &str,
         target_actor: &str,
     ) -> Result<bool, NodeAcpError> {
-        let nac = self.nac_manager().ok_or(NodeAcpError::NotConfigured)?;
+        let nac = self.nac_for(context)?;
         let request = NacRelationshipRequest {
             change,
             relation: match relation {
@@ -248,7 +266,7 @@ impl DB {
         relation: &str,
         target_actor: &str,
     ) -> Result<bool, NodeAcpError> {
-        let nac = self.nac_manager().ok_or(NodeAcpError::NotConfigured)?;
+        let nac = self.nac_for(context)?;
         let caller = self.nac_caller(context);
         let request = NacCollectionRelationshipRequest {
             change,
@@ -292,7 +310,11 @@ impl DB {
         {
             Some(result) => result,
             None => {
-                return Err(match nac.status().await {
+                let status = nac.status().await;
+                if status != NacStatus::Enabled {
+                    self.allowed_while_off(context)?;
+                }
+                return Err(match status {
                     NacStatus::NotConfigured => NodeAcpError::NotConfigured,
                     NacStatus::DisabledTemporarily => NodeAcpError::AcpNotAvailable,
                     _ => NodeAcpError::Nac(crate::nac::Error::UnboundTransaction {

@@ -224,6 +224,7 @@ impl QueryRunner {
                 };
                 let refused = match checked {
                     Ok(()) => None,
+                    Err(refusal @ QueryError::AccessRefused(_)) => return Err(refusal),
                     Err(refusal) => match refusal
                         .to_string()
                         .strip_prefix("not authorized to perform operation. Permission: ")

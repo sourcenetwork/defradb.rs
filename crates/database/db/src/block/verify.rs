@@ -43,6 +43,9 @@ pub async fn verified_block_signer_did_as(
         .new_txn(true)
         .await
         .map_err(|e| format!("failed to create transaction: {}", e))?;
+    database
+        .require_node_acp_in_txn(context, txn.acpstore()?)
+        .await?;
 
     Ok(verified_block_signer_did_with_txn(
         database,
@@ -167,6 +170,9 @@ pub async fn verified_block_signer_did_in_txn_as(
     cid_str: &str,
     caller_identity: &acp::Identity,
 ) -> crate::Result<String> {
+    database
+        .require_node_acp_in_txn(context, txn.acpstore()?)
+        .await?;
     Ok(verified_block_signer_did_with_txn(
         database,
         document_acp,

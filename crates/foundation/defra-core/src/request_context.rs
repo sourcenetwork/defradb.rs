@@ -149,12 +149,12 @@ impl RequestContext {
         self.0.require_transactional_authority
     }
 
-    /// This context requiring node access control: `db`'s check of a node
-    /// permission refuses it while node access control is off or was never
+    /// This context requiring node access control: every node access decision
+    /// `db` makes for it, on the node or on a collection, in a transaction or
+    /// outside one, refuses it while node access control is off or was never
     /// set up, unless the node runs in development mode, instead of allowing
-    /// everyone. Set on every operation a peer asks for over the P2P
-    /// management channel. Checks of a collection's own permissions do not
-    /// read it.
+    /// everyone. So does every transaction it reads or writes in. Set on
+    /// every operation a peer asks for.
     #[must_use]
     pub fn with_node_acp_required(mut self) -> Self {
         Arc::make_mut(&mut self.0).require_node_acp = true;
@@ -216,11 +216,16 @@ impl RequestContext {
     }
 
     /// This context with every field it leaves unset taken from
-    /// [`RequestContext::ambient`]; unchanged outside tests.
+    /// [`RequestContext::ambient`]; unchanged outside tests, and for a
+    /// request that requires node access control, which acts only as what its
+    /// caller proved.
     #[must_use]
     pub fn or_ambient(self) -> Self {
         #[cfg(any(test, feature = "ambient"))]
         {
+            if self.node_acp_required() {
+                return self;
+            }
             let ambient = Self::ambient();
             let mut context = self;
             let fields = Arc::make_mut(&mut context.0);
@@ -688,6 +693,23 @@ mod tests {
         assert_eq!(merged.identity(), Some("did:key:explicit"));
         assert!(merged.dac_bypass());
         assert_eq!(merged.batch_session(), Some("ambient-session"));
+    }
+
+    #[test]
+    fn or_ambient_gives_nothing_to_a_request_that_requires_node_access_control() {
+        crate::ambient::set_dac_bypass(true);
+        crate::ambient::set_batch_session_key(Some("ambient-session".to_string()));
+        crate::current_identity::set_current_identity(Some("did:key:ambient".to_string()));
+        let kept = RequestContext::default()
+            .with_node_acp_required()
+            .or_ambient();
+        crate::ambient::set_dac_bypass(false);
+        crate::ambient::set_batch_session_key(None);
+        crate::current_identity::set_current_identity(None);
+
+        assert_eq!(kept.identity(), None);
+        assert!(!kept.dac_bypass());
+        assert_eq!(kept.batch_session(), None);
     }
 
     #[test]

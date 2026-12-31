@@ -50,10 +50,12 @@ impl Node {
     /// names, or else the node's principal, which a request that names none
     /// runs under inside a transaction ([`crate::TxnNode::execute_request`]): the
     /// node on a node that acts as its identity, no one on an identity-only
-    /// node.
+    /// node. A request that requires node access control comes from a peer and
+    /// never runs as the node: without an identity it is no one's.
     pub(crate) fn txn_owner(&self, context: &RequestContext) -> RequestContext {
         match context.identity() {
             Some(_) => context.clone(),
+            None if context.node_acp_required() => context.clone(),
             None => self.node_context().with_txn(context.txn()),
         }
     }

@@ -629,6 +629,7 @@ impl crate::database::DB {
         context: &RequestContext,
         names: Option<&[String]>,
     ) -> Result<()> {
+        self.require_node_acp(context).await?;
         let name_set = names.map(|names| names.iter().cloned().collect::<RapidHashSet<_>>());
         let mut plans = self.downsample_plans(name_set.as_ref(), None)?;
 

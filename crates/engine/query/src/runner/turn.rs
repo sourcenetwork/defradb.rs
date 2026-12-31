@@ -822,6 +822,15 @@ pub(super) fn answered(outcome: crate::Result<QueryResponse>) -> QueryResponse {
     }
 }
 
+/// The refusal in `response` as the error of the operation it stopped.
+pub(super) fn refused(response: QueryResponse) -> QueryError {
+    match response.errors.into_iter().next() {
+        Some(error) if error.made_from_access_refusal() => QueryError::AccessRefused(error.message),
+        Some(error) => QueryError::permission_denied(error.message),
+        None => QueryError::permission_denied("not authorized to perform operation"),
+    }
+}
+
 /// The error with the commit outcome it carries, when the class has a wire
 /// value. This is where the typed decision made at the engine reaches a
 /// GraphQL error (`defra.txn.commit_outcome`).

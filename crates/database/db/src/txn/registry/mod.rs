@@ -381,6 +381,7 @@ impl DbTransactionRegistry {
         T: MaybeSend + 'static,
         W: InTxnCallback<T> + MaybeSend + 'static,
     {
+        let db = self.db.clone();
         let prepared = self
             .parse_in_txn_target(owner, txn_id)
             .map(|(owners, id, caller)| {
@@ -388,11 +389,21 @@ impl DbTransactionRegistry {
                 owners.prepare_run_async_after(
                     id,
                     &caller,
-                    async move |owned: &mut OwnedTxn| scope.mirror(work(owned)).await,
+                    async move |owned: &mut OwnedTxn| {
+                        owned.require_node_acp(&db, &scope).await?;
+                        scope.mirror(work(owned)).await
+                    },
                     OwnedTxn::after_request,
                 )
             });
-        self.await_in_txn(txn_id, prepared)
+        let asked = context.node_acp_required().then(|| context.clone());
+        async move {
+            // Before anything is said about the transaction itself.
+            if let Some(context) = asked {
+                self.db.require_node_acp(&context).await?;
+            }
+            self.await_in_txn(txn_id, prepared).await
+        }
     }
 
     fn parse_in_txn_target(

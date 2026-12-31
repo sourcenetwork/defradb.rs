@@ -155,6 +155,7 @@ impl QueryRunner {
                     if let Some(version) = selected {
                         batch_mutator.pin_collection((*version).clone())?;
                     }
+                    batch_fetcher.require_node_acp(&runner.context()).await?;
                     batch_mutator.set_document_acp(acp.clone());
                     // This batch's reads, behind the walk's backstop, as a
                     // plain mutation batch's: the selection, expected-value

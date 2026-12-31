@@ -17,6 +17,19 @@ pub struct NacCaller {
     pub identity: Option<Did>,
     /// The node's own identity, when it has one.
     pub node: Option<Did>,
+    /// The request is refused while NAC is off, before anything else about
+    /// its state is said (`RequestContext::with_node_acp_required`).
+    pub requires_enabled: bool,
+}
+
+impl NacCaller {
+    /// Refuses this caller when it requires NAC enabled and `status` is not.
+    pub(super) fn served_while(&self, status: NacStatus) -> crate::Result<()> {
+        match self.requires_enabled && status != NacStatus::Enabled {
+            true => Err(crate::access::nac::required_but_off()),
+            false => Ok(()),
+        }
+    }
 }
 
 /// Which way a status change goes.
@@ -61,6 +74,7 @@ impl NacManager {
     /// store.
     async fn decide_toggle(&self, caller: &NacCaller, toggle: Toggle) -> crate::Result<()> {
         let status = self.nac.status().await;
+        caller.served_while(status)?;
         if status == NacStatus::NotConfigured {
             return Err(Error::NotConfigured.into());
         }

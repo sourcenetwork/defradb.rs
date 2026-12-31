@@ -389,6 +389,7 @@ fn the_creator_owns_what_it_adds_in_the_same_transaction() {
             .disable_as(&db::NacCaller {
                 identity: Some(did(OWNER)),
                 node: None,
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -400,6 +401,7 @@ fn the_creator_owns_what_it_adds_in_the_same_transaction() {
             .re_enable_as(&db::NacCaller {
                 identity: Some(did(OWNER)),
                 node: None,
+                ..Default::default()
             })
             .await
             .unwrap();

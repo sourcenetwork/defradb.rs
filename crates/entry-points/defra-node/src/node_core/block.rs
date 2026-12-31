@@ -39,17 +39,27 @@ impl NodeCore<'_> {
         context: &RequestContext,
         cid: &str,
     ) -> Result<String> {
+        // Read as the node; only what a peer's request requires is carried on.
+        let required = context.node_acp_required();
         if let Some(id) = context.txn() {
             let transaction = TransactionHandle::new(id.to_string());
+            let owner = match required {
+                true => context.clone(),
+                false => self.node.node_context(),
+            };
             return self
                 .node
                 .block_ops
-                .verified_signer_did_in_txn(&self.node.node_context(), cid, &transaction)
+                .verified_signer_did_in_txn(&owner, cid, &transaction)
                 .await;
         }
+        let reader = match required {
+            true => context.clone(),
+            false => RequestContext::ambient(),
+        };
         let (ops, cid) = (self.node.block_ops.clone(), cid.to_owned());
         run_on_pool!(self.node.pool(), async move {
-            ops.verified_signer_did(&cid).await
+            ops.verified_signer_did(&reader, &cid).await
         })
     }
 

@@ -108,6 +108,7 @@ impl crate::database::DB {
     /// owner scans are all read in it, and a conflict runs it again.
     async fn prune_source_doc_history(
         self: &Arc<Self>,
+        context: &defra_core::RequestContext,
         doc_id: &str,
         pruneable_heights: &RapidHashSet<u64>,
     ) -> Result<()> {
@@ -116,10 +117,16 @@ impl crate::database::DB {
         }
         let doc_id = doc_id.to_owned();
         let pruneable_heights = pruneable_heights.clone();
+        let (db, context) = (Arc::clone(self), context.clone());
         self.transact_db(move |txn| {
+            let (db, context) = (Arc::clone(&db), context.clone());
             let doc_id = doc_id.clone();
             let pruneable_heights = pruneable_heights.clone();
-            Box::pin(async move { Self::prune_history_in(txn, &doc_id, &pruneable_heights).await })
+            Box::pin(async move {
+                db.require_node_acp_in_txn(&context, txn.acpstore()?)
+                    .await?;
+                Self::prune_history_in(txn, &doc_id, &pruneable_heights).await
+            })
         })
         .await
     }
@@ -207,6 +214,7 @@ impl crate::database::DB {
 
     async fn gc_source_doc_for_plans(
         self: &Arc<Self>,
+        context: &defra_core::RequestContext,
         plans: &[DownsamplePlan],
         source_doc: &document::Document,
     ) -> Result<()> {
@@ -260,7 +268,7 @@ impl crate::database::DB {
         }
 
         if let Some(pruneable_heights) = effective_pruneable_heights {
-            self.prune_source_doc_history(&source_doc_id, &pruneable_heights)
+            self.prune_source_doc_history(context, &source_doc_id, &pruneable_heights)
                 .await?;
         }
 
@@ -318,7 +326,8 @@ impl crate::database::DB {
 
             let source = plans[0].source.clone();
             for source_doc in self.load_source_documents(&source).await? {
-                self.gc_source_doc_for_plans(&plans, &source_doc).await?;
+                self.gc_source_doc_for_plans(context, &plans, &source_doc)
+                    .await?;
             }
         }
 

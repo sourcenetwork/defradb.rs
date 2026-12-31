@@ -173,7 +173,7 @@ impl AutoCommitMutator {
                 acp::nac::NodePermission::DocumentUpdate,
             )
             .await
-            .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
+            .map_err(crate::error::write_refusal)?;
 
         let (_collection_guard, collection) =
             self.guarded_collection(context, collection_name).await?;

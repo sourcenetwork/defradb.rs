@@ -55,6 +55,15 @@ impl NacManagerApi for NacManager {
     ) -> crate::Result<NodeDecision> {
         NacManager::decide_collection(self, collection_id, identity, permissions).await
     }
+    async fn decide_collection_while_enabled(
+        &self,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<Option<NodeDecision>> {
+        NacManager::decide_collection_while_enabled(self, collection_id, identity, permissions)
+            .await
+    }
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     async fn decide_collection_in_txn(
         &self,
@@ -63,7 +72,7 @@ impl NacManagerApi for NacManager {
         identity: &Did,
         permissions: &[NodePermission],
     ) -> crate::Result<NodeDecision> {
-        if !self.nac.supports_transactions() {
+        if !NacManagerApi::binds_transactions(self) {
             return NacManager::decide_collection(self, collection_id, identity, permissions).await;
         }
         let scoped = self.nac.scoped(std::sync::Arc::new(
@@ -90,7 +99,7 @@ impl NacManagerApi for NacManager {
         permissions: &[NodePermission],
         require_active: bool,
     ) -> crate::Result<Option<NodeDecision>> {
-        if !self.nac.supports_transactions() {
+        if !NacManagerApi::binds_transactions(self) {
             return Ok(None);
         }
         let scoped = self.nac.scoped(std::sync::Arc::new(
@@ -127,7 +136,7 @@ impl NacManagerApi for NacManager {
         identity: &Did,
         permissions: &[NodePermission],
     ) -> crate::Result<NodeDecision> {
-        if !self.nac.supports_transactions() {
+        if !NacManagerApi::binds_transactions(self) {
             return NacManager::decide(self, identity, permissions).await;
         }
         let scoped = self.nac.scoped(std::sync::Arc::new(
@@ -151,7 +160,7 @@ impl NacManagerApi for NacManager {
         permissions: &[NodePermission],
         require_active: bool,
     ) -> crate::Result<Option<NodeDecision>> {
-        if !self.nac.supports_transactions() {
+        if !NacManagerApi::binds_transactions(self) {
             return Ok(None);
         }
         let scoped = self.nac.scoped(std::sync::Arc::new(
@@ -172,7 +181,7 @@ impl NacManagerApi for NacManager {
         .map_err(|error| super::error::Error::Acp(error.to_string()))?)
     }
     fn binds_transactions(&self) -> bool {
-        self.nac.supports_transactions()
+        self.transaction_store_bound && self.nac.supports_transactions()
     }
     fn edge_refresh_owed(&self) -> storage::corekv::OnCommit {
         self.refresh_edge_on_commit()
@@ -400,9 +409,10 @@ impl NacManagerApi for NacManager {
     }
     async fn explain_subject(
         &self,
+        caller: &NacCaller,
         requestor: &Did,
         subject: &Did,
     ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
-        Ok(NacManager::explain_subject(self, requestor, subject).await?)
+        Ok(NacManager::explain_subject(self, caller, requestor, subject).await?)
     }
 }

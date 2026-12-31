@@ -217,7 +217,7 @@ impl QueryRunner {
         self.registry
             .run_as_erased(&context, handle, self.deadline(), job)
             .await
-            .map_err(|error| QueryError::execution(error.to_string()))?
+            .map_err(unobserved)?
             .into_value()
     }
 
@@ -283,7 +283,7 @@ impl QueryRunner {
                 .registry
                 .run_as_erased(&context, handle, self.deadline(), job)
                 .await
-                .map_err(|error| QueryError::execution(error.to_string()))?
+                .map_err(unobserved)?
                 .into_value::<Result<Vec<DocumentOwnerObservation>>>()
             {
                 Err(QueryError::NeedsInput(input)) => {
@@ -389,7 +389,10 @@ fn owner_job(
                     Turned::NeedsInput(input, _) => return Err(QueryError::NeedsInput(input)),
                 };
                 if let Some(error) = response.errors.first() {
-                    return Err(QueryError::execution(error.message.clone()));
+                    return Err(match error.made_from_access_refusal() {
+                        true => QueryError::AccessRefused(error.message.clone()),
+                        false => QueryError::execution(error.message.clone()),
+                    });
                 }
                 let rows = response
                     .data
@@ -528,4 +531,12 @@ async fn remote_owner(
     })?;
     staged.push((request, answer));
     Ok(owner)
+}
+
+/// A failed observation as its text; an access refusal stays one.
+fn unobserved(error: QueryError) -> QueryError {
+    match error {
+        refusal @ QueryError::AccessRefused(_) => refusal,
+        error => QueryError::execution(error.to_string()),
+    }
 }

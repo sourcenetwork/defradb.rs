@@ -80,6 +80,16 @@ impl DocFetcher for LensedAutoCommitFetcher {
         self.db.nac_manager().is_some()
     }
 
+    async fn require_node_acp(
+        &self,
+        context: &defra_core::RequestContext,
+    ) -> query::error::Result<()> {
+        self.db
+            .require_node_acp(context)
+            .await
+            .map_err(crate::error::node_acp_refusal)
+    }
+
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,

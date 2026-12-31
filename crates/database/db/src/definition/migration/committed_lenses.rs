@@ -412,15 +412,19 @@ impl DB {
         let txn = self.new_txn(false).await?;
         lens.write(&txn.blockstore()?, &txn.systemstore()?).await?;
         txn.commit().await?;
+        self.lens_committed(&lens).await;
+        Ok(lens.id)
+    }
 
+    /// Registers `lens`, whose blocks and config a transaction committed.
+    pub(crate) async fn lens_committed(&self, lens: &PreparedLens) {
         tracing::info!(
             transform_id = %lens.id,
             blocks_stored = lens.blocks.len(),
             "Lens added with IPLD blocks in blockstore"
         );
-        self.register_committed_lens(lens.id.clone(), lens.config)
+        self.register_committed_lens(lens.id.clone(), lens.config.clone())
             .await;
-        Ok(lens.id)
     }
 
     /// Keep a lens that P2P sync fetched under its block CID `id`: its config
