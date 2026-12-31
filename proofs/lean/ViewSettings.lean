@@ -14,8 +14,9 @@ Who acts: a user setting or patching a value; the node receiving or creating
 a new version of the view. What can happen: any string is offered as a value;
 a new version arrives on any branch of the definition chain. What must never
 happen: a valid name is refused or misread, an invalid one accepted, an old
-`IsMaterialized` value read as the wrong storage, or a new version taking its
-local values from a version this node never used.
+`IsMaterialized` value read as the wrong storage, a new version taking its
+local values from a version this node never used, or a version delivered twice
+losing what this node patched on it in between.
 
 We prove:
 
@@ -31,7 +32,10 @@ We prove:
 * a new version's local values are this node's previously active version's,
   whatever its parent (`carry_ignores_parent`), which a parent-based rule
   would get wrong (`parent_rule_differs`); they are copied once, at arrival
-  (`arrive_copies`, `later_patch_stays_put`); an inactive version can be
+  (`arrive_copies`, `later_patch_stays_put`); a version that arrives again
+  changes nothing (`arrive_held`), so it keeps a patch made since
+  (`patch_survives_rearrival`), which copying on every arrival would lose
+  (`copy_every_time_loses_patch`); an inactive version can be
   patched and keeps its patch when activated (`patch_survives_activation`);
   and patching a local value never changes a version ID (`patch_keeps_id`).
 
@@ -46,8 +50,10 @@ validators in `crates/foundation/schema/src/definition_validation/global_validat
 (`parse_view_setting`), the patch check in
 `crates/database/db/src/definition/patch/validate.rs` (`check_view_settings`),
 and the merge handler that copies a received version's local values from the
-version active here, `crates/database/db/src/merge/merge_handler/definition.rs`
-(`active_view_settings`).
+version active here, and returns early for a version this node already holds,
+`crates/database/db/src/merge/merge_handler/definition.rs`
+(`active_view_settings`, `process_collection_definition_delta_merge`; a
+placeholder it holds has no local values yet, so it counts as new).
 -/
 
 namespace ViewSettings
@@ -302,11 +308,22 @@ theorem parent_rule_differs :
     carry siblingNode ⟨3, some 1⟩ ≠ carryParent siblingNode ⟨3, some 1⟩ := by
   decide
 
-/-- A version arrives (received or created): its local values are copied now,
-    from the version active at arrival, and stored with it. -/
-def arrive (n : Node) (v : Version) : Node :=
-  -- Only the new version's entry changes; the active version stays as it was.
+/-- Copying on every arrival, held or not: the version's local values become
+    the active version's, whatever they were. -/
+def copyIn (n : Node) (v : Version) : Node :=
+  -- Only this version's entry changes; the active version stays as it was.
   { n with locals := fun i => if i = v.id then some (carry n v) else n.locals i }
+
+/-- A version arrives (received or created). One this node does not hold gets
+    its local values now, copied from the version active at arrival and stored
+    with it; one it already holds is left alone. -/
+def arrive (n : Node) (v : Version) : Node :=
+  -- Does this node already have local values for the version?
+  match n.locals v.id with
+  -- It does: the version was held, so nothing changes.
+  | some _ => n
+  -- It does not: copy the active version's values in.
+  | none => copyIn n v
 
 /-- A patch sets one version's local values, whether it is active or not. -/
 def patch (n : Node) (id : Nat) (l : Local) : Node :=
@@ -318,12 +335,36 @@ def activate (n : Node) (id : Nat) : Node :=
   -- Only the active pointer moves.
   { n with active := some id }
 
-/-- **Copied at arrival.** A version that arrives holds the values the active
-    version had at that moment. -/
-theorem arrive_copies (n : Node) (v : Version) :
+/-- **Copied at arrival.** A version this node did not hold arrives with the
+    values the active version had at that moment. -/
+theorem arrive_copies (n : Node) (v : Version) (new : n.locals v.id = none) :
     (arrive n v).locals v.id = some (carry n v) := by
-  -- The new version's entry is the copy.
-  simp [arrive]
+  -- The version is not held, so its entry is the copy.
+  simp [arrive, new, copyIn]
+
+/-- **Arriving again changes nothing.** A version this node already holds
+    leaves the node as it was. -/
+theorem arrive_held (n : Node) (v : Version) (l : Local) (held : n.locals v.id = some l) :
+    arrive n v = n := by
+  -- The version is held, so `arrive` takes its first branch.
+  simp [arrive, held]
+
+/-- **A patch survives a second delivery.** A version patched on this node and
+    then delivered again keeps the patched values. -/
+theorem patch_survives_rearrival (n : Node) (v : Version) (l : Local) :
+    (arrive (patch n v.id l) v).locals v.id = some l := by
+  -- The patch gave the version local values, so it is held.
+  have held : (patch n v.id l).locals v.id = some l := by simp [patch]
+  -- Arriving again leaves the node, and so the patch, as it was.
+  rw [arrive_held _ v l held, held]
+
+/-- **The held check is needed.** On `siblingNode`, version 3 patched to
+    `Materialized` and delivered again would go back to the active version's
+    `OnDemand` if every arrival copied the values in. -/
+theorem copy_every_time_loses_patch :
+    (copyIn (patch siblingNode 3 ⟨.materialized, .off, .noHistory⟩) ⟨3, some 1⟩).locals 3
+      ≠ some ⟨.materialized, .off, .noHistory⟩ := by
+  decide
 
 /-- **An inactive version can be patched, and keeps its patch when activated.** -/
 theorem patch_survives_activation (n : Node) (id : Nat) (l : Local) :
@@ -334,11 +375,11 @@ theorem patch_survives_activation (n : Node) (id : Nat) (l : Local) :
 /-- **A later patch of the old active version does not reach an arrived one.**
     Values are copied once, at arrival, never read through again. -/
 theorem later_patch_stays_put (n : Node) (v : Version) (old : Nat) (l : Local)
-    (h : old ≠ v.id) :
+    (new : n.locals v.id = none) (h : old ≠ v.id) :
     (patch (arrive n v) old l).locals v.id = some (carry n v) := by
   -- The patch changes another entry; the arrived entry is still the copy.
   have h' : v.id ≠ old := fun e => h e.symm
-  simp [patch, arrive, h']
+  simp [patch, arrive, new, copyIn, h']
 
 /-- A collection version: synced fields (their content decides the ID) and local ones. -/
 structure CollectionVersion (S : Type) where

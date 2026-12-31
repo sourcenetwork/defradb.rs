@@ -50,9 +50,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "View laws (#3647 stage 1)",
-        name: "parse_print_storage / check_refuses / toIs_ofIs / no_query_refused_same / carry_ignores_parent / arrive_copies / patch_survives_activation",
+        name: "parse_print_storage / check_refuses / toIs_ofIs / no_query_refused_same / carry_ignores_parent / arrive_copies / patch_survives_rearrival / patch_survives_activation",
         axis: Lean,
-        anchor: "crates/foundation/schema/src/view_settings.rs ViewStorage, ViewHeadMerge, ViewSourceRetention, ViewSetting; crates/foundation/schema/src/collection.rs CollectionVersion, view_storage, is_active; crates/foundation/schema/src/definition_validation/global_validators.rs validate_collection_materialized, validate_materialized_has_no_policy, validate_view_settings_on_views; crates/database/db/src/merge/merge_handler/definition.rs active_view_settings",
+        anchor: "crates/foundation/schema/src/view_settings.rs ViewStorage, ViewHeadMerge, ViewSourceRetention, ViewSetting; crates/foundation/schema/src/collection.rs CollectionVersion, view_storage, is_active; crates/foundation/schema/src/definition_validation/global_validators.rs validate_collection_materialized, validate_materialized_has_no_policy, validate_view_settings_on_views; crates/database/db/src/merge/merge_handler/definition.rs active_view_settings, process_collection_definition_delta_merge",
         model_ref: "ViewSettings (lake build)",
         tiers: &[Boundary],
         bound_by: "",
