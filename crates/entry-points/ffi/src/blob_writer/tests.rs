@@ -38,9 +38,16 @@ fn close_writer(id: &CString) {
 }
 
 fn edit(node: usize, doc_id: &str, at: u64, resume: u64) -> DefraResult {
+    edit_at(node, doc_id, None, at, resume)
+}
+
+fn edit_at(node: usize, doc_id: &str, version: Option<&str>, at: u64, resume: u64) -> DefraResult {
     let (collection, doc_id, field) = (cstr("Recording"), cstr(doc_id), cstr("audio"));
+    let version = version.map(cstr);
     let opts = DefraBlobEditOptions {
-        version: std::ptr::null(),
+        version: version
+            .as_ref()
+            .map_or(std::ptr::null(), |version| version.as_ptr()),
         identity: 0,
     };
     unsafe {
@@ -148,6 +155,39 @@ fn an_edit_changes_a_part_of_a_stored_value() {
         updated.to_string().contains(&STANDARD.encode(&expected)),
         "the update names the edited value"
     );
+    close(node);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn an_edit_starts_from_the_version_it_names() {
+    let node = recordings();
+    let created = query(
+        node,
+        &format!(
+            r#"mutation {{ add_Recording(input: {{title: "t", audio: "{}"}}) {{ _docID _version {{ cid }} }} }}"#,
+            STANDARD.encode(b"0123456789")
+        ),
+    );
+    let created = &created["data"]["add_Recording"][0];
+    let doc_id = created["_docID"].as_str().unwrap();
+    let first = created["_version"][0]["cid"].as_str().unwrap();
+    query(
+        node,
+        &format!(
+            r#"mutation {{ update_Recording(docID: "{doc_id}", input: {{audio: "{}"}}) {{ _docID }} }}"#,
+            STANDARD.encode(b"abcdefghij")
+        ),
+    );
+
+    let edited = |version: Option<&str>| {
+        let id = cstr(&ok(edit_at(node, doc_id, version, 2, 4)));
+        ok(write(&id, b"new"));
+        ok_json(finish(&id))["hash"].clone()
+    };
+    assert_eq!(edited(Some(first)), hash_of(b"01new456789"));
+    assert_eq!(edited(None), hash_of(b"abnewefghij"));
+    assert_eq!(edited(Some("")), hash_of(b"abnewefghij"));
     close(node);
 }
 
