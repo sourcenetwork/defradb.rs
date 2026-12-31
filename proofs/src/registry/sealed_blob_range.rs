@@ -27,7 +27,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/storage/src/stores/sealed_range.rs seal_blocks, sealed_len, plain_len; crates/database/db/src/write/blob_cut.rs seal_and_cut; crates/foundation/crypto/src/encryption/aes.rs encrypt_aes_in_place",
         model_ref: "SealedBlobRange.full_block_is_64_kib / stored_length / size_from_stored / block_is_where_it_is_looked_for / a_changed_block_leaves_the_others (lake build)",
         tiers: &[Contract],
-        bound_by: "crates/engine/storage/src/stores/sealed_range_tests.rs lengths_around_a_block_border, plain_len_refuses_lengths_no_value_has, the_whole_value_opens_and_checks_the_tag, equal_blocks_are_stored_differently; crates/foundation/crypto/src/encryption/aes.rs two_seals_of_one_text_differ_even_with_a_fixed_nonce; tools/integration-test/tests/testo/blob/encrypted.rs a_large_value_in_an_encrypted_field_is_sealed_under_its_own_key",
+        bound_by: "crates/engine/storage/src/stores/sealed_range_tests.rs lengths_around_a_block_border, plain_len_refuses_lengths_no_value_has, the_whole_value_opens_and_checks_the_tag; tools/integration-test/tests/testo/blob/encrypted.rs a_large_value_in_an_encrypted_field_is_sealed_under_its_own_key",
     },
     Property {
         // Two seals of the same bytes differ, and an immutable field is compared
