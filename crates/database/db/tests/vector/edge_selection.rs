@@ -234,6 +234,8 @@ fn robust_prune_without_slack_is_the_heuristic() {
 
 /// The alpha-RNG property FreshVamana's recall stability rests on: a kept edge
 /// `c` is never `alpha` times closer to an earlier kept edge than to the base.
+/// The strict cover test leaves an exact tie (`alpha * d == to_base`) keeping
+/// `c`; that tie does not occur in this random corpus.
 #[test]
 fn robust_prune_holds_the_alpha_rng_property() {
     let mut corpus = crate::support::Corpus::new(0x5A1F);
@@ -254,7 +256,7 @@ fn robust_prune_holds_the_alpha_rng_property() {
             let to_kept = squared_euclidean(&k.vector, &c.vector).sqrt();
             let to_base = squared_euclidean(&base, &c.vector).sqrt();
             assert!(
-                alpha * to_kept > to_base,
+                alpha * to_kept >= to_base,
                 "kept {:?} although {:?} covers it",
                 c.id,
                 k.id
@@ -286,11 +288,23 @@ fn robust_prune_slack_keeps_more_edges() {
     );
 }
 
-/// RobustPrune as the paper writes it: each candidate, nearest first, checked
-/// against every edge kept so far. The selector checks in blocks and must keep
-/// exactly these edges.
+/// Which copy group slot a candidate takes in RobustPrune's sort order.
+#[derive(Clone, Copy)]
+enum Slot {
+    Distinct,
+    Selected,
+    Left,
+}
+
+/// RobustPrune as the one-at-a-time walk documents it: nearest first; copies
+/// are never covered but their copy-group window keeps at most half the slots
+/// for the base's copies (rotating with the base id) and one representative
+/// for another vector's copies; a distinct candidate, a representative
+/// included, is covered by an edge kept before it only when strictly closer by
+/// `alpha`.
 fn robust_prune_one_at_a_time(
     alpha: f64,
+    base_id: NodeId,
     base: &[f32],
     candidates: &[Candidate],
     max: usize,
@@ -301,15 +315,86 @@ fn robust_prune_one_at_a_time(
         .map(|c| (squared_euclidean(base, &c.vector), c))
         .collect();
     pool.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
+
+    let copy_limit = max.div_ceil(2);
+    let mut slots = vec![Slot::Distinct; pool.len()];
+    let mut start = 0;
+    while start < pool.len() {
+        let mut end = start + 1;
+        while end < pool.len() && pool[end].0 == pool[start].0 {
+            end += 1;
+        }
+        if end - start == 1 {
+            if pool[start].0 == 0.0 {
+                slots[start] = if copy_limit > 0 {
+                    Slot::Selected
+                } else {
+                    Slot::Left
+                };
+            }
+            start = end;
+            continue;
+        }
+        let mut used = vec![false; end - start];
+        for at in 0..end - start {
+            if used[at] {
+                continue;
+            }
+            let is_base = pool[start + at].0 == 0.0;
+            let vector = &pool[start + at].1.vector;
+            let mut members = vec![at];
+            used[at] = true;
+            for other in at + 1..end - start {
+                if !used[other] && pool[start + other].1.vector == *vector {
+                    used[other] = true;
+                    members.push(other);
+                }
+            }
+            if members.len() == 1 && !is_base {
+                continue;
+            }
+            let count = members.len();
+            for &member in &members {
+                slots[start + member] = Slot::Left;
+            }
+            if is_base {
+                let below = members
+                    .iter()
+                    .filter(|&&m| pool[start + m].1.id < base_id)
+                    .count();
+                let selected: Vec<usize> = if below == count {
+                    (count.saturating_sub(copy_limit)..count).collect()
+                } else {
+                    (0..copy_limit.min(count))
+                        .map(|i| (below + i) % count)
+                        .collect()
+                };
+                for pos in selected {
+                    slots[start + members[pos]] = Slot::Selected;
+                }
+            } else {
+                slots[start + members[(base_id.0 % count as u64) as usize]] = Slot::Distinct;
+            }
+        }
+        start = end;
+    }
+
     let mut kept: Vec<&Candidate> = Vec::new();
-    for (to_base, candidate) in pool {
+    for (at, &(to_base, candidate)) in pool.iter().enumerate() {
         if kept.len() >= max {
             break;
         }
-        if !kept.iter().any(|edge| {
-            alpha_squared * squared_euclidean(&edge.vector, &candidate.vector) <= to_base
-        }) {
-            kept.push(candidate);
+        match slots[at] {
+            Slot::Left => continue,
+            Slot::Selected => kept.push(candidate),
+            Slot::Distinct => {
+                let covered = kept.iter().any(|edge| {
+                    alpha_squared * squared_euclidean(&edge.vector, &candidate.vector) < to_base
+                });
+                if !covered {
+                    kept.push(candidate);
+                }
+            }
         }
     }
     kept.into_iter().map(|c| c.id).collect()
@@ -358,20 +443,25 @@ fn robust_prune_keeps_the_edges_one_at_a_time_checking_keeps() {
                     .into_iter()
                     .map(|c| c.id)
                     .collect();
-                let expected = robust_prune_one_at_a_time(alpha, &base, &candidates, max);
+                let expected =
+                    robust_prune_one_at_a_time(alpha, NodeId(0), &base, &candidates, max);
                 assert_eq!(
                     blocked, expected,
                     "count={count} dims={dims} alpha={alpha} max={max}"
                 );
-                let from_ranked: Vec<NodeId> = RobustPrune::new(alpha)
-                    .select_ranked(&ranked, max)
-                    .into_iter()
-                    .map(|c| c.id)
-                    .collect();
-                assert_eq!(
-                    from_ranked, expected,
-                    "select_ranked count={count} dims={dims} alpha={alpha} max={max}"
-                );
+                for base_id in [NodeId(0), NodeId(1), NodeId(7), NodeId(120)] {
+                    let expected =
+                        robust_prune_one_at_a_time(alpha, base_id, &base, &candidates, max);
+                    let from_ranked: Vec<NodeId> = RobustPrune::new(alpha)
+                        .select_ranked(base_id, &ranked, max)
+                        .into_iter()
+                        .map(|c| c.id)
+                        .collect();
+                    assert_eq!(
+                        from_ranked, expected,
+                        "select_ranked base_id={base_id:?} count={count} dims={dims} alpha={alpha} max={max}"
+                    );
+                }
             }
         }
     }
@@ -401,5 +491,113 @@ fn repeated_vectors_fill_spare_slots_with_a_different_base() {
     assert_eq!(
         kept.iter().map(|edge| edge.id).collect::<Vec<_>>(),
         (1..=32).map(NodeId).collect::<Vec<_>>()
+    );
+}
+
+/// Copies of the base are decided by their copy-group window, not covered by
+/// one another; a copy group of another vector keeps one representative.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn robust_prune_keeps_every_copy_of_the_base() {
+    let base = unit(&[1.0, 0.0]);
+    let away = unit(&[0.0, 1.0]);
+    let mut candidates: Vec<_> = (1..=4).map(|id| candidate(id, &base, &base)).collect();
+    candidates.extend((5..=8).map(|id| candidate(id, &away, &base)));
+
+    for alpha in [1.0, 1.2] {
+        let kept = RobustPrune::new(alpha).select(Metric::Cosine, &base, &candidates, 16);
+        assert_eq!(
+            kept.iter().map(|edge| edge.id).collect::<Vec<_>>(),
+            [NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(5)],
+            "alpha {alpha}: every copy of the base, and one of the copies of `away`"
+        );
+    }
+}
+
+/// More copies than `R` take at most half of the edge slots, and different
+/// bases rotate the window so every copy can receive in-edges.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn more_copies_than_r_leave_slots_and_rotate_across_bases() {
+    let mut base = vec![0.0f32; 12];
+    base[0] = 1.0;
+    let mut candidates: Vec<_> = (100..=129).map(|id| candidate(id, &base, &base)).collect();
+    candidates.extend((1..=11u64).map(|id| {
+        let mut away = vec![0.0f32; 12];
+        away[0] = 0.5;
+        away[id as usize] = 1.0;
+        candidate(id, &unit(&away), &base)
+    }));
+    let ranked: Vec<Candidate> = candidates
+        .iter()
+        .map(|c| Candidate {
+            distance: squared_euclidean(&base, &c.vector),
+            ..c.clone()
+        })
+        .collect();
+
+    let mut ever_kept = std::collections::BTreeSet::new();
+    for base_id in 100..=129u64 {
+        let kept = RobustPrune::new(1.2).select_ranked(NodeId(base_id), &ranked, 24);
+        let copies: Vec<u64> = kept
+            .iter()
+            .filter(|c| c.id.0 >= 100)
+            .map(|c| c.id.0)
+            .collect();
+        let distinct = kept.len() - copies.len();
+        assert_eq!(
+            copies.len(),
+            12,
+            "base {base_id}: copies capped at half of R"
+        );
+        assert_eq!(
+            distinct, 11,
+            "base {base_id}: every distinct neighbour kept"
+        );
+        ever_kept.extend(copies);
+    }
+    assert_eq!(ever_kept.len(), 30, "every copy is in some base's window");
+}
+
+/// A base whose id is above every copy still rotates: it takes the copies
+/// nearest below it, not the group's first members, so a copy group built in
+/// ascending id order gives its newest members in-edges.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn a_base_above_its_copies_takes_the_newest_ones() {
+    let mut base = vec![0.0f32; 12];
+    base[0] = 1.0;
+    let ranked: Vec<Candidate> = (1..=40u64)
+        .map(|id| Candidate {
+            distance: 0.0,
+            ..candidate(id, &base, &base)
+        })
+        .collect();
+
+    let kept = RobustPrune::new(1.2).select_ranked(NodeId(100), &ranked, 24);
+    assert_eq!(
+        kept.iter().map(|edge| edge.id.0).collect::<Vec<_>>(),
+        (29..=40).collect::<Vec<_>>(),
+        "the 12 copies nearest below the base's id"
+    );
+}
+
+/// A neighbour's copy group goes through the cover test as one candidate: a
+/// strongly covered group is dropped, and distinct neighbours keep its slots.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann.duplicates")]
+fn a_covered_copy_group_of_another_vector_is_dropped() {
+    let base = [0.0f32, 0.0];
+    let mut candidates = vec![candidate(1, &[1.0, 0.0], &base)];
+    for (ids, x) in [((2, 3), 2.0f32), ((4, 5), 3.0), ((6, 7), 4.0)] {
+        candidates.push(candidate(ids.0, &[x, 0.0], &base));
+        candidates.push(candidate(ids.1, &[x, 0.0], &base));
+    }
+    candidates.push(candidate(8, &[0.0, 5.0], &base));
+
+    let kept = RobustPrune::new(1.2).select(Metric::Euclidean, &base, &candidates, 4);
+    assert_eq!(
+        kept.iter().map(|edge| edge.id).collect::<Vec<_>>(),
+        [NodeId(1), NodeId(8)]
     );
 }

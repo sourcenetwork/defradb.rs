@@ -69,6 +69,12 @@ pub const WALK_BUDGET_FACTOR: usize = 4;
 /// still gets past the entry's neighbourhood.
 pub const WALK_MIN_BUDGET: usize = 32;
 
+/// A walk expands at most this many times its slot budget in further copies of
+/// a code it already expanded one copy of. Copies of one code share a beam
+/// slot and the slot budget, so this is what stops a group of identical
+/// vectors, however large, from leading the walk through all of its copies.
+pub const WALK_COPY_BUDGET_FACTOR: usize = 4;
+
 /// Bytes of resident-codes records one cluster holds: four of a server
 /// store's blocks. Measured on 100k vectors of 384 dimensions with the page
 /// cache cold, 16, 64, 128 and 256 KiB all cut a search's reads; 64 cut them
@@ -191,15 +197,24 @@ impl DiskAnnParams {
         self.shape().insert_bound(m)
     }
 
-    /// Most nodes one walk with candidate list `l` expands.
+    /// Most slots one walk with candidate list `l` expands, a slot being the
+    /// copies of one code: they share a place in the candidate list and one
+    /// expansion of this budget.
     ///
     /// An ordinary walk expands about `1.2 * l` (115 at `l = 100` on 20k
     /// vectors), so this only stops a pathological one, such as a chain of
     /// ever-closer nodes that would otherwise lead through the whole graph.
-    /// It is what bounds a walk's memory: at most this many records, and
+    /// Together with [`walk_copy_budget`](Self::walk_copy_budget) it bounds a
+    /// walk's memory: at most the sum of the two in records, and
     /// `slack_limit` edges each.
     pub fn walk_budget(&self, l: usize) -> usize {
         (WALK_BUDGET_FACTOR * l).max(WALK_MIN_BUDGET)
+    }
+
+    /// Most further copies of an expanded code one walk with candidate list
+    /// `l` expands, so that every copy of a vector near the query is reached.
+    pub fn walk_copy_budget(&self, l: usize) -> usize {
+        WALK_COPY_BUDGET_FACTOR * self.walk_budget(l)
     }
 
     /// Records one cluster takes before a new node founds its own: as many
