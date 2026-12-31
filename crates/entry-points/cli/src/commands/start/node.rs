@@ -205,7 +205,7 @@ impl Node {
     async fn init_persistent_store_and_server(
         store: Arc<storage::DynStore>,
         config: &Config,
-        peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
+        peer_seed: Option<defra_pinc::PeerSeeds>,
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         node_identity: Option<Arc<identity::RawIdentity>>,
         hardware_owner: Option<&identity::Did>,
@@ -267,6 +267,8 @@ impl Node {
     ) -> Result<Self> {
         config.discover_api_certificates();
         config.api.validate()?;
+        #[cfg(feature = "postgres")]
+        config.api.validate_pg_tls()?;
         #[cfg(feature = "vera")]
         super::server_acp::require_vera_identity_key(&config, user_identity.as_deref())?;
         // Reject invalid TLS before starting stores or background tasks.
