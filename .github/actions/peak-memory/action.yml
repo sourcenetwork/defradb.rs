@@ -1,0 +1,33 @@
+name: Peak memory
+description: >-
+  Prints the job's peak memory (cgroup v2 memory.peak) to the log and the step
+  summary. A RunsOn runner is ephemeral per job, so the peak of the runner
+  service's cgroup covers the whole job. Call it last, with `if: always()`, from
+  a job of a pull request labelled ci:rustc-threads or ci:peak-mem.
+
+inputs:
+  name:
+    description: Names the job in the PEAK_MEM line
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: |
+        # memory.peak sits on the runner service's cgroup, or on an ancestor of
+        # the one the step runs in: walk up to the first cgroup that has it.
+        root=/sys/fs/cgroup
+        dir="$root$(sed -n 's/^0:://p' /proc/self/cgroup)"
+        dir="${dir%/}"
+        while [[ ! -r "$dir/memory.peak" && "$dir" != "$root" ]]; do dir="${dir%/*}"; done
+        if [[ -r "$dir/memory.peak" ]]; then bytes="$(<"$dir/memory.peak")"; else bytes=unavailable; fi
+        line="PEAK_MEM job=$NAME bytes=$bytes"
+        echo "$line"
+        echo "cgroup=$dir"
+        {
+          echo "$line"
+          echo
+        } >> "$GITHUB_STEP_SUMMARY"

@@ -6,6 +6,7 @@ use testo::prelude::*;
 
 use super::{assert_server_error, read_message, run_session, sql, Session, WireError};
 
+mod concurrent_index;
 mod joins;
 mod nulls;
 mod plus;
