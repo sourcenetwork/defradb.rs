@@ -14,7 +14,8 @@ use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
 use crate::mapper::{
-    AggregateType, Field as SelectField, GeneralJoin, Limit, Mutation, Requestable, Select,
+    AggregateTarget, AggregateType, Field as SelectField, GeneralJoin, Limit, Mutation,
+    Requestable, Select,
 };
 
 use super::aggregates::{parse_aggregate_field, parse_group_by_value, parse_top_level_aggregate};
@@ -1209,6 +1210,32 @@ fn parse_general_join_arguments(
     Ok((collection, GeneralJoin::new(conditions)))
 }
 
+/// Keep the literal spelling of a selector that `repeat` writes out and `kept`,
+/// its equal, takes from a variable: a literal's error comes before a variable's.
+fn keep_literal_selectors(kept: &mut Requestable, repeat: Requestable) {
+    match (kept, repeat) {
+        (Requestable::Aggregate(kept), Requestable::Aggregate(repeat)) => {
+            for (kept, repeat) in kept.targets.iter_mut().zip(repeat.targets) {
+                let literal = |target: &AggregateTarget| {
+                    target
+                        .written
+                        .as_ref()
+                        .is_some_and(|written| written.variable.is_none())
+                };
+                if literal(&repeat) && !literal(kept) {
+                    kept.written = repeat.written;
+                }
+            }
+        }
+        (Requestable::Select(kept), Requestable::Select(repeat)) => {
+            for (kept, repeat) in kept.fields.iter_mut().zip(repeat.fields) {
+                keep_literal_selectors(kept, repeat);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Record a parsed selection, dropping it if an identical one was already taken.
 ///
 /// GraphQL merges selections sharing a response key, so an identical repeat
@@ -1222,7 +1249,8 @@ fn push_unique(
     mapping: &mut DocumentMapping,
     requestable: Requestable,
 ) {
-    if fields.contains(&requestable) {
+    if let Some(kept) = fields.iter_mut().find(|field| **field == requestable) {
+        keep_literal_selectors(kept, requestable);
         return;
     }
 

@@ -103,7 +103,7 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
     // Validate aggregate target fields exist in schema
     // Note: For relation-based aggregates (e.g., _sum(books: {field: score})),
     // the field belongs to the related collection, not the current one.
-    // We skip validation here; it will be checked during execution.
+    // We skip validation here: `query_parse::filter_shape` checks it.
     for requestable in &select.fields {
         if let Requestable::Aggregate(agg) = requestable {
             for target in &agg.targets {

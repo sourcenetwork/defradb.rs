@@ -15,9 +15,10 @@ use crate::error::{QueryError, Result};
 use crate::mapper::{
     Aggregate, AggregateTarget, AggregateType, EnclosingArgument, Field as SelectField, Filter,
     FilterSource, GroupBy, Limit, OrderBy, OrderCondition, OrderDirection, Requestable, Select,
+    WrittenSelector,
 };
 
-use super::filters::{parse_filter_value, print_object_value};
+use super::filters::{parse_filter_value, print_object_value, print_value};
 use super::ordering::{parse_order_from_json, parse_order_value};
 use super::values::parse_int_value;
 
@@ -93,26 +94,27 @@ pub(super) fn parse_aggregate_target_obj(
     variables: Option<&RapidHashMap<String, JsonValue>>,
 ) -> Result<AggregateTarget> {
     let mut target = AggregateTarget::new(arg_name.to_string());
+    let printed = print_object_value(obj);
     for (key, val) in obj {
         match key.as_str() {
             "field" => {
-                let field_name = match val {
-                    Value::String(s) => s.clone(),
-                    Value::Enum(s) => s.clone(),
-                    _ => {
+                target.field_name = match val {
+                    Value::String(s) | Value::Enum(s) => Some(s.clone()),
+                    Value::Variable(_) => {
                         return Err(QueryError::parse(
                             "field in relation aggregate must be a string",
                         ))
                     }
+                    // `filter_shape` refuses it with the type it expected.
+                    _ => None,
                 };
-                target.field_name = Some(field_name);
             }
             "filter" => {
                 // Go reports a bad filter here against the whole selector.
                 let filter =
                     parse_filter_value(val, variables)?.with_enclosing(EnclosingArgument {
                         name: arg_name.to_string(),
-                        printed: print_object_value(obj),
+                        printed: printed.clone(),
                     });
                 target.filter = Some(filter);
             }
@@ -149,6 +151,17 @@ pub(super) fn parse_aggregate_target_obj(
             _ => {}
         }
     }
+    target.written = Some(Box::new(WrittenSelector {
+        keys: obj.keys().cloned().collect(),
+        printed,
+        printed_field: obj.get("field").map(|field| {
+            let mut out = String::new();
+            print_value(field, &mut out);
+            out
+        }),
+        variable: None,
+        not_object: false,
+    }));
     Ok(target)
 }
 
@@ -161,6 +174,7 @@ pub(super) fn parse_aggregate_target_from_json(
 ) -> Result<AggregateTarget> {
     let mut target = AggregateTarget::new(arg_name.to_string());
     if let JsonValue::Object(obj) = json {
+        let printed = super::filter_shape::go_json(json);
         for (key, val) in obj {
             match key.as_str() {
                 "field" => {
@@ -181,7 +195,7 @@ pub(super) fn parse_aggregate_target_from_json(
                             .with_source(FilterSource::SelectorVariable(variable.to_string()))
                             .with_enclosing(EnclosingArgument {
                                 name: variable.to_string(),
-                                printed: super::filter_shape::go_json(json),
+                                printed: printed.clone(),
                             }),
                     );
                 }
@@ -211,6 +225,23 @@ pub(super) fn parse_aggregate_target_from_json(
                 _ => {}
             }
         }
+        let mut keys: Vec<String> = obj.keys().cloned().collect();
+        keys.sort_unstable();
+        target.written = Some(Box::new(WrittenSelector {
+            keys,
+            printed,
+            printed_field: obj.get("field").map(super::filter_shape::go_json),
+            variable: Some(variable.to_string()),
+            not_object: false,
+        }));
+    } else {
+        target.written = Some(Box::new(WrittenSelector {
+            keys: Vec::new(),
+            printed: super::filter_shape::go_json(json),
+            printed_field: None,
+            variable: Some(variable.to_string()),
+            not_object: true,
+        }));
     }
     Ok(target)
 }
@@ -276,6 +307,10 @@ pub(super) fn parse_aggregate_field(
                         let json_val = vars.get(name).ok_or_else(|| {
                             QueryError::parse(format!("Variable \"${}\" was not provided", name))
                         })?;
+                        // GraphQL reads a null argument as one left out.
+                        if json_val.is_null() {
+                            continue;
+                        }
                         let target = parse_aggregate_target_from_json(arg_name, json_val, name)?;
                         relation_targets.push(target);
                     }
@@ -354,22 +389,6 @@ pub(super) fn parse_top_level_aggregate(
 ) -> Result<Select> {
     let mut aggregate = parse_aggregate_field(field, agg_type, variables)?;
 
-    // Top-level numeric aggregates require a field argument on each target.
-    // This matches Go's GraphQL schema validation where collection args require
-    // the "field" key (e.g., _avg(Users: {field: Age}) not _avg(Users: {})).
-    if agg_type != AggregateType::Count {
-        for target in &aggregate.targets {
-            if target.field_name.is_none() {
-                let type_name = format!("{}NumericFieldsArg!", capitalize_first(&target.host_name));
-                return Err(QueryError::parse(format!(
-                    "Argument \"{}\" has invalid value {{}}.\nIn field \"field\": Expected \"{}\", found null.",
-                    target.host_name,
-                    type_name
-                )));
-            }
-        }
-    }
-
     // Top-level aggregates require at least one target (collection argument).
     // query { COUNT } with no arguments should return this error.
     if aggregate.targets.is_empty() {
@@ -413,13 +432,4 @@ pub(super) fn parse_top_level_aggregate(
     select.fields.push(Requestable::Aggregate(aggregate));
 
     Ok(select)
-}
-
-/// Capitalize the first character of a string.
-fn capitalize_first(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(c) => c.to_uppercase().to_string() + chars.as_str(),
-        None => String::new(),
-    }
 }

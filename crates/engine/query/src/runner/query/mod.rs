@@ -63,11 +63,14 @@ impl QueryRunner {
                     .await;
             }
         }
-        self.execute_query_internal_with_vars(
-            query,
+        let selects = parse_query_with_limits(query, variables, self.query_limits)?;
+        crate::query_parse::check_query_shapes(&selects, self.effective_provider().as_ref())
+            .await?;
+        self.execute_selects_internal(
+            &selects,
             self.read_fetcher().as_ref(),
             caller_identity,
-            variables,
+            &mut Vec::new(),
         )
         .await
     }
@@ -95,28 +98,8 @@ impl QueryRunner {
         variables: Option<&RapidHashMap<String, JsonValue>>,
     ) -> Result<JsonValue> {
         let selects = parse_query_with_limits(query, variables, self.query_limits)?;
-
-        let mut results = Map::new();
-        let mut warnings = Vec::new();
-
-        for select in selects {
-            let result = self
-                .execute_select_internal(&select, fetcher, caller_identity.clone(), &mut warnings)
-                .await?;
-            let key = if select.is_cursor {
-                select
-                    .cursor_aliases
-                    .wrapper_alias
-                    .as_deref()
-                    .unwrap_or("_cursor")
-                    .to_string()
-            } else {
-                select.field.output_name().to_string()
-            };
-            results.insert(key, result);
-        }
-
-        Ok(JsonValue::Object(results))
+        self.execute_selects_internal(&selects, fetcher, caller_identity, &mut Vec::new())
+            .await
     }
 
     /// Execute already-parsed Select operations with a specific fetcher and identity.

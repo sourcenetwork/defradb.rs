@@ -31,6 +31,8 @@ mod context_tests;
 mod dac_bypass;
 #[cfg(test)]
 mod encrypted_select_tests;
+#[cfg(test)]
+mod execute_query_shape_tests;
 mod executor;
 mod explain;
 mod export;

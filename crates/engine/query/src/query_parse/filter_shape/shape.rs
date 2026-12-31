@@ -1,7 +1,7 @@
 //! The generated filter input types, as graphql-go sees them: which keys
 //! each block defines, and the block each key's value is checked against.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use schema::{CollectionVersion, FieldKind, ScalarKind};
@@ -167,6 +167,7 @@ pub(super) enum Field<'a> {
 pub(super) struct Collections<'a> {
     all: &'a [Arc<CollectionVersion>],
     missing: Cell<bool>,
+    missing_ids: RefCell<Vec<String>>,
 }
 
 impl<'a> Collections<'a> {
@@ -174,6 +175,7 @@ impl<'a> Collections<'a> {
         Self {
             all,
             missing: Cell::new(false),
+            missing_ids: RefCell::new(Vec::new()),
         }
     }
 
@@ -181,6 +183,12 @@ impl<'a> Collections<'a> {
     /// its filter was not checked.
     pub(super) fn missed(&self) -> bool {
         self.missing.get()
+    }
+
+    /// The collection IDs of the relations that missed, each once. Empty when
+    /// a miss has no ID of its own: a relative reference, or a name.
+    pub(super) fn take_missing(&self) -> Vec<String> {
+        self.missing_ids.take()
     }
 
     /// The loaded collection called `name`. Like [`Self::related`], a miss
@@ -229,6 +237,12 @@ impl<'a> Collections<'a> {
         };
         if found.is_none() {
             self.missing.set(true);
+            if matches!(kind, FieldKind::Relation { .. }) {
+                let mut ids = self.missing_ids.borrow_mut();
+                if !ids.iter().any(|known| known == id) {
+                    ids.push(id.to_string());
+                }
+            }
         }
         found
     }

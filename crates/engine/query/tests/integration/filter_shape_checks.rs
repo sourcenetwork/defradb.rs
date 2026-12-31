@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use query::query_parse::{parse_request_with_variables, validate_operation};
+use query::query_parse::{parse_request_with_variables, validate_operation, ParsedOperation};
 use query::{parse_sdl, CollectionProvider, QueryError, Result, StaticCollectionProvider};
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::CollectionVersion;
@@ -22,9 +22,9 @@ const SDL: &str = r#"
 struct Counting {
     inner: StaticCollectionProvider,
     gets: AtomicUsize,
+    gets_by_id: AtomicUsize,
     lists: AtomicUsize,
     failing_get: Option<&'static str>,
-    failing_list: bool,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -38,11 +38,16 @@ impl CollectionProvider for Counting {
         self.inner.get_collection(name).await
     }
 
+    async fn get_collection_by_collection_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
+        self.gets_by_id.fetch_add(1, Ordering::Relaxed);
+        self.inner.get_collection_by_collection_id(id).await
+    }
+
     async fn list_collections(&self) -> Result<Vec<String>> {
         self.lists.fetch_add(1, Ordering::Relaxed);
-        if self.failing_list {
-            return Err(QueryError::internal("the store read failed"));
-        }
         self.inner.list_collections().await
     }
 }
@@ -59,9 +64,9 @@ fn provider_for(sdl: &str) -> Counting {
     Counting {
         inner: StaticCollectionProvider::new(parse_sdl(sdl).expect("valid SDL")),
         gets: AtomicUsize::new(0),
+        gets_by_id: AtomicUsize::new(0),
         lists: AtomicUsize::new(0),
         failing_get: None,
-        failing_list: false,
     }
 }
 
@@ -103,6 +108,62 @@ fn a_relation_aggregate_without_a_filter_loads_no_other_collection() {
     )
     .unwrap();
     assert_eq!(provider.lists.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn a_numeric_relation_aggregate_loads_only_the_related_collection() {
+    let provider = provider(50);
+    check_with(
+        &provider,
+        "{ Author { name AVG(books: {field: rating}) } }",
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(provider.lists.load(Ordering::Relaxed), 0);
+    assert_eq!(provider.gets_by_id.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn a_count_with_no_filter_looks_up_no_related_collection() {
+    let provider = provider(50);
+    check_with(
+        &provider,
+        "{ Author { name COUNT(books: {limit: 2}) } }",
+        json!({}),
+    )
+    .unwrap();
+    assert_eq!(provider.gets_by_id.load(Ordering::Relaxed), 0);
+    assert_eq!(provider.lists.load(Ordering::Relaxed), 0);
+}
+
+/// Inside its documents, a list named like the collection is the list.
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn a_list_named_like_its_collection_takes_a_list_selector() {
+    check_with(
+        &provider_for("type Scores { name: String Scores: [Int] }"),
+        "{ Scores { name SUM(Scores: {}) COUNT(Scores: {filter: {_gt: 1}}) } }",
+        json!({}),
+    )
+    .unwrap();
+}
+
+/// Two spellings of one selector are one aggregate, as they read the same.
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn an_aggregate_repeated_with_another_spelling_is_kept_once() {
+    let op = parse_request_with_variables(
+        "{ Author { SUM(books: {field: rating}) SUM(books: {field: \"rating\"}) } }",
+        None,
+        None,
+    )
+    .unwrap();
+    let ParsedOperation::Query { selects, .. } = op else {
+        panic!("a query");
+    };
+    assert_eq!(selects[0].fields.len(), 1);
 }
 
 #[test]
@@ -299,7 +360,7 @@ fn a_variable_prints_its_numbers_as_go_does() {
 #[mantra_macros::req_test("defra.query.filter.input-validation")]
 fn a_literal_error_is_not_replaced_by_a_failed_relation_lookup() {
     let mut provider = provider(0);
-    provider.failing_list = true;
+    provider.failing_get = Some("Book");
     let text = message(check_with(
         &provider,
         r#"{ Author(filter: {nope: {_eq: 1}}) { books(filter: {title: {_eq: "x"}}) { title } } }"#,
@@ -340,19 +401,20 @@ fn a_root_without_a_filter_is_looked_up_once() {
     assert_eq!(provider.lists.load(Ordering::Relaxed), 0);
 }
 
-/// Relation filters under several roots load the other collections once
-/// for the request, not once per root.
+/// Relation filters under several roots load the related collection once for
+/// the request, not once per root, and no unrelated one.
 #[test]
 #[mantra_macros::req_test("defra.query.filter.input-validation")]
-fn relation_filters_under_several_roots_load_the_collections_once() {
-    let provider = provider(0);
+fn relation_filters_under_several_roots_load_the_related_collection_once() {
+    let provider = provider(50);
     check_with(
         &provider,
         r#"{ a: Author { books(filter: {title: {_eq: "x"}}) { title } } b: Author { books(filter: {title: {_eq: "y"}}) { title } } }"#,
         json!({}),
     )
     .unwrap();
-    assert_eq!(provider.lists.load(Ordering::Relaxed), 1);
+    assert_eq!(provider.gets_by_id.load(Ordering::Relaxed), 1);
+    assert_eq!(provider.lists.load(Ordering::Relaxed), 0);
 }
 
 /// With no `encrypted_<Collection>` field to check arguments on, a
@@ -414,7 +476,7 @@ fn a_non_object_aggregate_filter_on_a_scalar_list_names_its_filter_arg() {
 #[mantra_macros::req_test("defra.query.filter.input-validation")]
 fn a_failed_lookup_does_not_make_the_request_invalid() {
     let mut failing = provider(0);
-    failing.failing_list = true;
+    failing.failing_get = Some("Book");
     let lookup = check_with(
         &failing,
         r#"{ Author { books(filter: {title: {_eq: "x"}}) { title } } }"#,
