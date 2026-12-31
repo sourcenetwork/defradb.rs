@@ -3719,3 +3719,35 @@ fn prepared_plus_prefixed_catalog_text_matches_its_literal() {
         )]
     );
 }
+
+/// A table and its columns are named by GraphQL names: the definition is
+/// written as SDL, so any other name would be read as more SDL.
+#[test]
+fn a_created_table_and_its_columns_are_named_by_graphql_names() {
+    let sdl = |sql: &str| match sql_to_graphql(sql)? {
+        SqlStatement::CreateTable { sdl, .. } => Ok(sdl),
+        other => panic!("{other:?}"),
+    };
+
+    let created = sdl(r#"CREATE TABLE notes (title TEXT, "body_2" TEXT)"#).unwrap();
+    assert_eq!(query::parse_sdl(&created).unwrap().len(), 1);
+
+    for (sql, name) in [
+        (
+            r#"CREATE TABLE notes ("title: String } type Other { body" TEXT)"#,
+            "title: String } type Other { body",
+        ),
+        (
+            r#"CREATE TABLE "notes { a: Int } type Other" (title TEXT)"#,
+            "notes { a: Int } type Other",
+        ),
+        (r#"CREATE TABLE notes ("1st" TEXT)"#, "1st"),
+    ] {
+        match sdl(sql) {
+            Err(PgCompatError::UnsupportedSql(message)) => {
+                assert_eq!(message, schema::name_refusal(name), "{sql}");
+            }
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+}

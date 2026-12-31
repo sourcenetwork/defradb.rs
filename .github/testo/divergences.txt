@@ -341,3 +341,6 @@ testo collection_version::updates::copy::field::existing::a_copy_with_the_origin
 # Go also lists a parent as an orphan when its child's foreign key is indexed only
 # as the first field of a composite index, so John comes back twice; Rust once.
 testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans
+# Go stores the source query a patch gives a view without checking its names; Rust
+# refuses one that is not a GraphQL name, as both refuse such a field name.
+testo collection_version::names::collection_version_patch_view_source_query_name_is_not_a_graphql_name
