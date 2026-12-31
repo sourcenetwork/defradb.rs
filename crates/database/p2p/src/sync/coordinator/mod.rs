@@ -208,6 +208,11 @@ pub struct SyncStatus {
     /// pool is entered, so shedding here cannot lose a sync obligation.
     pub non_authoritative_broadcast_tasks: usize,
     pub non_authoritative_broadcast_high_water: usize,
+    /// Writes waiting for room in the pending gossip right now, before they
+    /// are saved.
+    pub non_authoritative_broadcast_waiting: usize,
+    /// Writes that have had to wait for room.
+    pub non_authoritative_broadcast_waits_total: u64,
     pub non_authoritative_broadcast_rejected_total: u64,
     pub missing_link_retries: u64,
     /// Length, pages, time, preemptions and failures of local missing-link
@@ -1445,6 +1450,8 @@ impl SyncCoordinator {
             pending_dag_fetch_slots: self.runtime.shutdown.pending_dag_fetch_slots(),
             non_authoritative_broadcast_tasks,
             non_authoritative_broadcast_high_water,
+            non_authoritative_broadcast_waiting: self.runtime.broadcast_room.waiting(),
+            non_authoritative_broadcast_waits_total: self.runtime.broadcast_room.waits(),
             non_authoritative_broadcast_rejected_total,
             missing_link_retries: diagnostics.missing_link_retries,
             missing_link_walks: diagnostics.missing_link_walks,
@@ -1765,17 +1772,18 @@ impl SyncCoordinator {
         }
     }
 
-    /// Waits until a new write's gossip finds room in the pending budget, or
-    /// until nothing was published for a whole wait deadline. A write waits
-    /// here before it is saved, so a client that stops waiting is right that
-    /// its write did not happen (#4804).
+    /// Waits until a new write's gossip finds room in the pending budget,
+    /// until nothing was published for a whole wait deadline, or until the
+    /// coordinator shuts down. A write waits here before it is saved, so a
+    /// client that stops waiting is right that its write did not happen
+    /// (#4804).
     pub async fn room_to_announce(&self) {
         if self.runtime.shutdown.is_shutting_down() {
             return;
         }
         self.runtime
             .broadcast_room
-            .wait_for_room(&self.network(), self.runtime.broadcast_wait_deadline)
+            .wait_for_room(&self.runtime.shutdown, self.runtime.broadcast_wait_deadline)
             .await;
     }
 

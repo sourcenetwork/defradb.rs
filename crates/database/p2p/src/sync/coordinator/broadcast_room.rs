@@ -12,13 +12,13 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use defra_core::thread_bounds::MaybeBoxFuture;
+use futures::future::{select, Either};
 use futures::stream::{FuturesUnordered, StreamExt};
 use futures::FutureExt;
 use kovan_queue::seg_queue::SegQueue;
 use regolith::sync::{Notify, UnboundedReceiver, UnboundedSender};
 
 use super::SyncShutdownHandle;
-use crate::network::Network;
 
 /// One saved write's gossip, holding its room until it finishes. A named
 /// type, so the channel's `T: 'static` bound holds under the lane's `Send`
@@ -46,11 +46,32 @@ struct Budget {
     stuck: AtomicBool,
     /// Room freed, or publishing found stuck.
     changed: Notify,
+    /// Writes waiting for room right now.
+    waiting: AtomicUsize,
+    /// Writes that had to wait for room.
+    waits: AtomicU64,
 }
 
 impl Budget {
     fn full(&self) -> bool {
         self.in_use.load(Ordering::SeqCst) >= self.bytes
+    }
+}
+
+/// A write counted as waiting for room until this drops.
+struct Waiting<'room>(&'room Budget);
+
+impl<'room> Waiting<'room> {
+    fn new(budget: &'room Budget) -> Self {
+        budget.waiting.fetch_add(1, Ordering::SeqCst);
+        budget.waits.fetch_add(1, Ordering::Relaxed);
+        Self(budget)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -90,26 +111,50 @@ impl BroadcastRoom {
                 finished: AtomicU64::new(0),
                 stuck: AtomicBool::new(false),
                 changed: Notify::new(),
+                waiting: AtomicUsize::new(0),
+                waits: AtomicU64::new(0),
             }),
             work,
             idle,
         }
     }
 
-    /// Returns once the budget has room, or once nothing was published for a
-    /// whole `deadline`: a write must not wait on a stuck network.
-    pub(crate) async fn wait_for_room(&self, network: &Network, deadline: Duration) {
+    /// Returns once the budget has room, once nothing was published for a
+    /// whole `deadline` (a write must not wait on a stuck network), or once
+    /// `shutdown` begins.
+    pub(crate) async fn wait_for_room(&self, shutdown: &SyncShutdownHandle, deadline: Duration) {
+        let network = shutdown.network();
+        // One future for the whole wait: it registers before it reads the
+        // flag, so a shutdown at any point ends the wait.
+        let mut stopping = std::pin::pin!(shutdown.cancelled());
+        let mut waiting = None;
         loop {
             // Taken before the checks, so a change after them wakes it.
             let changed = self.budget.changed.notified();
             if !self.budget.full() || self.budget.stuck.load(Ordering::SeqCst) {
                 return;
             }
+            waiting.get_or_insert_with(|| Waiting::new(&self.budget));
             let seen = self.finished();
-            if network.timeout(deadline, changed).await.is_err() {
-                self.stuck_since(seen);
+            let changed = std::pin::pin!(network.timeout(deadline, changed));
+            match select(stopping.as_mut(), changed).await {
+                Either::Left(_) => return,
+                Either::Right((Err(_), _)) => {
+                    self.stuck_since(seen);
+                }
+                Either::Right((Ok(()), _)) => {}
             }
         }
+    }
+
+    /// Writes waiting for room right now.
+    pub(crate) fn waiting(&self) -> usize {
+        self.budget.waiting.load(Ordering::SeqCst)
+    }
+
+    /// Writes that had to wait for room.
+    pub(crate) fn waits(&self) -> u64 {
+        self.budget.waits.load(Ordering::Relaxed)
     }
 
     /// Room for a saved write's `bytes`, without waiting: the writes that
@@ -145,7 +190,7 @@ impl BroadcastRoom {
         if self.finished() != seen {
             return false;
         }
-        self.budget.stuck.store(true, Ordering::SeqCst);
+        let turned = !self.budget.stuck.swap(true, Ordering::SeqCst);
         // A publish that finished in between may have cleared the flag before
         // it was set.
         if self.finished() != seen {
@@ -153,6 +198,15 @@ impl BroadcastRoom {
             return false;
         }
         self.budget.changed.notify_waiters();
+        if turned {
+            tracing::warn!(
+                pending_bytes = self.in_use(),
+                budget_bytes = self.budget.bytes,
+                waiting_writes = self.waiting(),
+                "no publish finished for a whole wait deadline: writes stop waiting for room, \
+                 and gossip past the budget is dropped until one does"
+            );
+        }
         true
     }
 

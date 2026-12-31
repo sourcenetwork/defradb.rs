@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,6 +6,7 @@ use blockstore::DefraBlockstore;
 use storage::RegolithStore;
 
 use super::access_tests::NoopTransport;
+use super::broadcast_room::BroadcastRoom;
 use super::{SyncCoordinator, NON_AUTHORITATIVE_BROADCAST_TASK_LIMIT};
 use crate::network::Network;
 use crate::sync::{BroadcastResult, SyncConfig};
@@ -464,4 +465,99 @@ async fn empty_doc_id_skips_document_topic_even_when_document_topics_enabled() {
         published[0],
         crate::topics::DefraTopic::collection("collection-1")
     );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.p2p.announce_backlog")]
+fn a_waiting_write_goes_on_when_the_coordinator_shuts_down() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (coordinator, _hold) = full_room(&edge, Duration::from_secs(30)).await;
+        let mut waiting = Box::pin(coordinator.room_to_announce());
+        assert!(
+            futures::poll!(waiting.as_mut()).is_pending(),
+            "a full budget holds the write back"
+        );
+        // The signal alone: the drain would end the filler and free its room.
+        coordinator.runtime.shutdown.begin_shutdown();
+        let deadline = std::pin::pin!(workers::delay(Duration::from_secs(5)).unwrap());
+        assert!(
+            matches!(
+                futures::future::select(waiting, deadline).await,
+                futures::future::Either::Left(_)
+            ),
+            "shutdown ends the wait"
+        );
+        assert_eq!(coordinator.runtime.broadcast_room.in_use(), ROOM);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.p2p.announce_backlog")]
+fn the_status_counts_the_writes_that_wait_for_room() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (coordinator, hold) = full_room(&edge, Duration::from_secs(30)).await;
+        let counts = || async {
+            let status = coordinator.sync_status().await;
+            (
+                status.non_authoritative_broadcast_waiting,
+                status.non_authoritative_broadcast_waits_total,
+            )
+        };
+        assert_eq!(counts().await, (0, 0));
+
+        let mut first = Box::pin(coordinator.room_to_announce());
+        let mut second = Box::pin(coordinator.room_to_announce());
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert!(futures::poll!(second.as_mut()).is_pending());
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert_eq!(counts().await, (2, 2), "a write is counted once");
+
+        drop(second);
+        assert_eq!(counts().await, (1, 2), "its caller stopped waiting");
+        drop(hold);
+        first.await;
+        coordinator.room_to_announce().await;
+        assert_eq!(
+            counts().await,
+            (0, 2),
+            "a write that found room never waited"
+        );
+    })
+    .unwrap();
+}
+
+/// Counts the warnings the pending-gossip budget emits on this thread.
+struct Warnings(Arc<AtomicUsize>);
+
+impl tracing::Subscriber for Warnings {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::WARN && metadata.target().ends_with("broadcast_room")
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+#[mantra_macros::req_test("defra.p2p.announce_backlog")]
+fn publishing_found_stuck_warns_once_until_a_publish_finishes() {
+    let warnings = Arc::new(AtomicUsize::new(0));
+    let _recording = tracing::subscriber::set_default(Warnings(Arc::clone(&warnings)));
+    let room = BroadcastRoom::new(1);
+    assert!(room.stuck_since(room.finished()));
+    assert!(room.stuck_since(room.finished()));
+    assert_eq!(warnings.load(Ordering::SeqCst), 1);
+    room.progressed();
+    assert!(room.stuck_since(room.finished()));
+    assert_eq!(warnings.load(Ordering::SeqCst), 2);
 }
