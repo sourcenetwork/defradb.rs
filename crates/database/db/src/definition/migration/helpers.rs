@@ -136,8 +136,8 @@ pub fn lens_doc_to_document(
     doc
 }
 
-/// A lens never sees a piece key, so a sealed value it answers has none. The key
-/// comes only from the lens's own input, or a lens could open another document.
+/// A lens never sees a piece key, so a sealed value it answers has none. The
+/// migrated document gets a key only for a value the lens's own input held.
 fn with_seal_key(value: document::NormalValue, original: &Document) -> document::NormalValue {
     let document::NormalValue::Blob(blob) = &value else {
         return value;
@@ -145,11 +145,11 @@ fn with_seal_key(value: document::NormalValue, original: &Document) -> document:
     let defra_core::BlobBody::Sealed(sealed) = blob.body() else {
         return value;
     };
+    // The input may hold the value under a name the active version no longer has.
     original
-        .collection()
-        .fields
-        .iter()
-        .find_map(|field| match original.get(&field.name)? {
+        .values()
+        .keys()
+        .find_map(|field| match original.get(field)? {
             document::NormalValue::Blob(held)
                 if held.id() == blob.id() && held.seal() == Some(sealed.seal()) =>
             {
