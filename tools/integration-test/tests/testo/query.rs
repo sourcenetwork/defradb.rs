@@ -129,6 +129,7 @@ mod numeric_comparison;
 mod one_to_many {
     mod one_sided;
     mod simple;
+    mod with_aggregate_relation_match;
     mod with_average;
     mod with_cid_doc_id;
     mod with_cid_historical_relation;
@@ -309,6 +310,7 @@ mod simple {
     mod with_group_sum_filter;
     mod with_group_sum_limit;
     mod with_group_sum_limit_offset;
+    mod with_group_target_filter;
     mod with_group_typename;
     mod with_limit_offset;
     mod with_max;

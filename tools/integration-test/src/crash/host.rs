@@ -8,7 +8,7 @@
 use std::io::BufRead;
 use std::sync::Arc;
 
-use defra_node::{HttpConfig, Node};
+use defra_node::HttpConfig;
 
 use super::{CrashEnv, CrashPoint};
 
@@ -35,7 +35,7 @@ pub fn serve() {
         .expect("http config")
         .with_collection_management(true);
     let node = workers::block_on(
-        Node::builder()
+        crate::node_builder()
             .data_path(dir)
             .with_regolith_options(options)
             .with_development(true)

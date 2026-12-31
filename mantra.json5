@@ -16,6 +16,9 @@
             { path: "crates/database/db/tests/block/", source: "content", pattern: "**/builder_tests.rs" },
             // Native optional lists can contain numbers no JSON client can send.
             { path: "crates/building-blocks/document/tests/integration/", source: "content", pattern: "*/encoding_tests.rs" },
+            // Sync queries have no client surface yet (#4044), so their
+            // tests drive the database API.
+            { path: "crates/database/db/tests/sync_query/", source: "content", pattern: "*.rs" },
             // The signer key's one spelling: the embedded client builders and their
             // evidence verifiers, the session's refusal before any wave, and the FFI
             // registration take a key through one check no testo client reaches
@@ -43,6 +46,8 @@
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
+            // The compiled-query close refused while a job writes the cache's files.
+            { path: "crates/database/db/tests/", source: "content", pattern: "*/compiled_queries.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },
@@ -50,6 +55,7 @@
             // the NAC walk directly (preparation, a batch, a turn, an export
             // step, the direct mutation API), which only a testo client's
             // GraphQL request reaches end to end.
+            { path: "crates/engine/query/src/planner/index_selection/", source: "content", pattern: "*/tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
             // Testo can resume a page but cannot inspect its storage seek bytes.
@@ -99,6 +105,12 @@
             { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/document_parts.rs" },
             { path: "crates/database/db/tests/index/", source: "content", pattern: "*/legacy_json.rs" },
             { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
+            // Testo cannot write a store from before a default changed, so a
+            // test rewrites the stored collection the way the old binary left
+            // it; KeepSame is an embedder's call that no testo client makes.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_stored_l_build.rs" },
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/if_missing.rs" },
+            { path: "crates/database/db/tests/database/", source: "content", pattern: "*/legacy_diskann_l_build.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
             // Testo cannot inspect the raw CRDT byte before collection validation.
