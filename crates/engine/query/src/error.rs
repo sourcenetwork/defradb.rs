@@ -63,6 +63,13 @@ pub enum TransactionError {
     #[error("{0}")]
     Operation(String),
 
+    /// An operation inside the transaction was refused as invalid (a patch, a
+    /// document, a name). It is answered as an invalid request whatever its
+    /// message says, so a name or other text in the message cannot change the
+    /// answer. The message is the same as [`Self::Operation`]'s.
+    #[error("{0}")]
+    Invalid(String),
+
     /// A field type declaration inside the transaction was refused, in Go's
     /// words, with the code it reaches a client with.
     #[error(transparent)]
@@ -107,6 +114,11 @@ impl TransactionError {
         Self::Operation(msg.into())
     }
 
+    /// Create an invalid-operation error.
+    pub fn invalid(msg: impl Into<String>) -> Self {
+        Self::Invalid(msg.into())
+    }
+
     /// Create a write-conflict error.
     pub fn conflict(msg: impl Into<String>) -> Self {
         Self::Conflict(msg.into())
@@ -133,7 +145,7 @@ impl TransactionError {
     /// - `AlreadyFinalized`: Not retryable - the transaction was already committed
     ///   or rolled back.
     /// - `NotSupported`: Not retryable - transactions aren't available in this config.
-    /// - `Operation`, `UnsupportedFieldType`: Not retryable - the operation
+    /// - `Operation`, `Invalid`, `UnsupportedFieldType`: Not retryable - the operation
     ///   itself was refused.
     /// - `Execution`: Retryable - transient storage errors that may succeed on retry
     ///   with a new transaction.
@@ -152,7 +164,7 @@ impl TransactionError {
             Self::NotFound(_) => false,
             Self::AlreadyFinalized(_) => false,
             Self::NotSupported(_) => false,
-            Self::Operation(_) | Self::UnsupportedFieldType(_) => false,
+            Self::Operation(_) | Self::Invalid(_) | Self::UnsupportedFieldType(_) => false,
             Self::Execution(_) | Self::CommitRefused(_) => true,
             Self::Storage(source) => source.is_retriable(),
             Self::Conflict(_) => true,
