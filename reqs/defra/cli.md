@@ -26,6 +26,14 @@ A Rust key that is present in the same section wins over its Go spelling. Keys o
 
 A `config.yaml` whose `net` section holds a key the node has no setting for (after known Go and legacy Rust keys are handled) fails to load with ``failed to parse config file <path>: unknown field `<key>`, expected one of …``, naming the key and every key the section takes. A misspelt `net.pinc_allowed_peers` stops the start.
 
+# `defra.cli.config.global_options`: The last explicit value of a single-value global option wins
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["cli_surface_tests::the_last_global_value_wins_across_command_levels", "cli_surface_tests::global_precedence_preserves_lists_and_local_conflicts"]
+- **Scope:** "Native tests in crates/entry-points/cli/tests/integration/cli_surface_tests.rs: Testo cannot inspect parsed values before a command is dispatched or vary the same option across multiple command levels."
+
+When a single-value global option appears more than once, the last explicit value wins, including when the command or a nested command separates two occurrences. For example, `--log-level info version --log-level debug` selects `debug`, just as it does with both flags before or after `version`. A value from the environment never replaces an explicit one. Repeatable lists still collect values, and repeating a single-value local option such as `version --format` is still a usage conflict.
+
 # `defra.cli.config.legacy_rust_net`: Load pre-pinc-only Rust config files
 
 - **Parents:** ["defra.cli.pinc"]
