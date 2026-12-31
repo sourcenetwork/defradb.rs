@@ -34,7 +34,8 @@
 \* its idle clock alone it looks unused, and the sweep would end it under the caller that is
 \* waiting to commit it. The commit therefore holds the transaction for as long as it waits, and
 \* the sweep leaves a held one alone. A caller that stops waiting lets go, and the idle rule
-\* applies again. Code: txn/registry/lifecycle.rs `gated_unless_kept` takes the hold
+\* applies again. Only a commit with something to announce waits; any other goes straight on.
+\* Code: txn/registry/lifecycle.rs `gated_unless_kept` takes the hold
 \* (txn/owner/table.rs `Table::hold`, `Hold`), and txn/owner/actor.rs `own` checks it on
 \* `Message::Expire`.
 EXTENDS Naturals, FiniteSets, TLC

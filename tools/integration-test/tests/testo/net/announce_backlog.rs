@@ -1,8 +1,17 @@
 //! A node that saves documents faster than it announces them keeps every
-//! write and every announcement (#4804): once the waiting announcements fill
-//! their budget, the next write waits before it is saved. Either batch here
-//! fills the writer's budget alone, so the second meets a full one, and
-//! announcing a batch takes longer than the wait deadline.
+//! write and every announcement (#4804). This guards that no write fails and
+//! no announcement is dropped, not the wait itself: without the wait the
+//! announcements pile past their budget and still all go out while publishing
+//! keeps up. The wait is guarded by the db tests
+//! `each_direct_write_waits_for_room_before_it_is_saved`
+//! (crates/database/db/tests/merge/broadcast_announce_backlog.rs),
+//! `a_write_that_waits_for_room_is_not_saved_yet` and
+//! `a_commit_that_waits_for_room_has_not_committed`
+//! (crates/database/db/tests/merge/broadcast_mutator_broadcast.rs).
+//!
+//! Two timing conditions are assumed, not asserted: either batch here fills
+//! the writer's budget alone, so the second meets a full one, and announcing a
+//! batch takes longer than the wait deadline.
 
 use integration_test::actions::shared::{EventType, Topic};
 use integration_test::actions::{

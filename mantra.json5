@@ -85,6 +85,10 @@
             // validator or drive the local and peer policy-CID patch paths.
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/governance/rooted.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/broadcast_mutator_broadcast.rs" },
+            // Testo cannot hold the pending gossip budget full, or see a write waiting for room.
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/broadcast_announce_backlog.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/batch_commit_wait.rs" },
+            { path: "crates/database/db/src/txn/owner/", source: "content", pattern: "*/tests.rs" },
             // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
             // The embedded node's tests are already covered by crates/engine/vera-embedded/.
             { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },

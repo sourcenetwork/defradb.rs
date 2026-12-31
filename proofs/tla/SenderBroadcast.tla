@@ -41,11 +41,21 @@
 \* node event `p2p-broadcast-dropped`. Every announcement runs on one lane task, never a
 \* task of its own, and is signed off that lane.
 \*
+\* What "stuck" means in the code: only that no publish finished for a whole
+\* deadline. A healthy network can get there when something other than a
+\* publish fills that gap: a long searchable-encryption artifact push, tasks
+\* started through `spawn_or_run_non_authoritative_broadcast` holding the
+\* publish slots, a coalescing window longer than the configured deadline, or
+\* announcements that all end without a publish (NoSubscribers). The effect is
+\* the one modelled here: writes stop waiting until a publish finishes. The
+\* code also ends a wait when the coordinator shuts down, which is not
+\* modelled.
+\*
 \* Code it models:
 \*   crates/database/p2p/src/sync/coordinator/mod.rs  room_to_announce  (the wait for room before the write is saved)
-\*   crates/database/db/src/merge/broadcast_mutator/mod.rs  create_as, create_many_as, update_as, update_if_unchanged_as, delete_as  (which wait first)
-\*   crates/database/db/src/merge/broadcast_mutator/batch.rs  run, commit  (which wait first)
-\*   crates/database/db/src/txn/registry/lifecycle.rs  gated_unless_kept  (an explicit transaction commit waits first, on its caller side)
+\*   crates/database/db/src/merge/broadcast_mutator/mod.rs  create_as, create_many_as, update_as, update_if_unchanged_as, delete_as  (which wait first, through room_for and room_for_named, except for a `@dagless` collection: nothing to announce)
+\*   crates/database/db/src/merge/broadcast_mutator/batch.rs  run, commit  (which wait first; commit only when something is pending)
+\*   crates/database/db/src/txn/registry/lifecycle.rs  gated_unless_kept  (an explicit transaction commit waits first, on its caller side, only when its writes left something to announce; a write still on its way to the transaction is not seen)
 \*   crates/database/db/src/definition/patch/mod.rs  patch_collection, and collection/ops/version.rs  set_active_collection_version_as, and backup/car_import/state.rs  activate_unserved  (which may rewrite chunks, and wait first)
 \*   crates/database/db/src/merge/merge_handler/  composite.rs, collection.rs, batch.rs, dispatch.rs  (a merge that replaces a late chunk: it waits between attempts, never inside its transaction, so its first attempt may pass the budget)
 \*   crates/database/p2p/src/sync/coordinator/broadcast_room.rs  BroadcastRoom::wait_for_room, BroadcastRoom::take, BroadcastRoom::progressed  (the pending set's byte budget, and the notice that publishing is stuck)
