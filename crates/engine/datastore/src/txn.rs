@@ -445,11 +445,12 @@ impl BasicTxn {
             return Err(Error::Storage(error));
         }
         let (committed, aborted) = callbacks.into_ends();
-        let shared = Arc::try_unwrap(self.shared_txn).map_err(|_| {
-            Error::Storage(storage::corekv::Error::Other(
+        let Ok(shared) = Arc::try_unwrap(self.shared_txn) else {
+            aborted.run().await;
+            return Err(Error::Storage(storage::corekv::Error::Other(
                 "Cannot commit: transaction still has references".into(),
-            ))
-        })?;
+            )));
+        };
 
         // The work ordered by the commit receipt goes to the transaction that
         // gets the receipt; the rest runs here once the outcome is known.
