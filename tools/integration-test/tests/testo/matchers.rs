@@ -458,6 +458,103 @@ fn explain_pattern_compares_the_plan_node_skeleton() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.explain.scenario_shape")]
+fn explain_preserves_cursor_and_all_docs_from_real_plans() {
+    use query::document::DocumentMapping;
+    use query::plan::{AllDocsNode, CursorDirection, CursorNode, ScanNode};
+    use query::planner::PlanNode;
+    use schema::CollectionVersion;
+
+    let scan = || {
+        Box::new(ScanNode::new(
+            CollectionVersion::new("Book", "v1", "books", vec![]),
+            DocumentMapping::new(),
+        ))
+    };
+    let docs = AllDocsNode::new(scan(), DocumentMapping::new());
+    let cursor = |size| {
+        CursorNode::new(
+            scan(),
+            CursorDirection::Forward,
+            Some(size),
+            None,
+            None,
+            Default::default(),
+            vec![],
+            false,
+        )
+    };
+    for node in [&docs as &dyn PlanNode, &cursor(2), &cursor(5)] {
+        let actual = json!({"explain": node.explain()});
+        let skeleton = json!({"explain": {(node.kind()): {"scanNode":{}}}});
+        assert!(
+            matches(m::explain_pattern(skeleton), actual.clone()),
+            "{actual}"
+        );
+        assert!(!matches(
+            m::explain_pattern(json!({"explain":{}})),
+            actual.clone()
+        ));
+        let scan_attributes = &actual["explain"][node.kind()]["scanNode"];
+        assert_eq!(scan_attributes["collectionName"], "Book");
+        assert!(matches(
+            m::explain_target("scanNode", false, 0, scan_attributes.clone()),
+            actual
+        ));
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.explain.scenario_shape")]
+fn explain_ignores_attributes_even_if_they_look_like_nodes() {
+    let actual = json!({"explain":{"cursorNode":{
+        "pageSize":3,"extraNode":{"scanNode":{"docFetches":99}},
+        "allDocsNode":{"scanNode":{"docFetches":2}}
+    }}});
+    let skeleton = json!({"explain":{"cursorNode":{"allDocsNode":{"scanNode":{}}}}});
+    assert!(matches(m::explain_pattern(skeleton), actual.clone()));
+    assert!(matches(
+        m::explain_target(
+            "cursorNode",
+            false,
+            0,
+            json!({
+                "pageSize":3,"extraNode":{"scanNode":{"docFetches":99}}
+            })
+        ),
+        actual.clone()
+    ));
+    assert!(!matches(
+        m::explain_target("scanNode", false, 1, json!({"docFetches":99})),
+        actual
+    ));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.explain.scenario_shape")]
+fn explain_scan_reads_the_cursor_source() {
+    let source = json!({"scanNode":{"docFetches":2}});
+    for (wrapper, plan) in [
+        ("cursorNode", json!({"pageSize":5,"selectNode":source})),
+        ("allDocsNode", json!({"selectNode":source})),
+    ] {
+        let actual = json!({"explain": {"executionSuccess": true, "operationNode": [{
+            "selectTopNode":{(wrapper):plan}
+        }]}});
+        assert!(matches(
+            m::explain_scan(json!({"docFetches":2})),
+            actual.clone()
+        ));
+        for wrong in [1, 5] {
+            assert!(!matches(
+                m::explain_scan(json!({"docFetches":wrong})),
+                actual.clone()
+            ));
+        }
+    }
+}
+
+#[test]
 fn explain_target_finds_the_named_node() {
     let actual = json!({"explain": {"operationNode": [{"selectTopNode": {"selectNode": {
         "scanNode": {"collectionName": "Users", "spans": [1]}

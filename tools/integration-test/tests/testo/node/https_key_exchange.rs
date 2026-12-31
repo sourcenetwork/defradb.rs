@@ -51,6 +51,7 @@ async fn check_https_key_exchange(edge: edge::Edge) {
     config.datastore.store = cli::config::DatastoreType::Memory;
     config.net.p2p_disabled = true;
     config.keyring.disabled = true;
+    integration_test::unpin_workers(&mut config);
     config.api.pubkey_path = cert_path.display().to_string();
     config.api.privkey_path = key_path.display().to_string();
 

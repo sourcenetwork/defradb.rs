@@ -1,6 +1,6 @@
 use std::fmt::Debug;
 use std::io::Write;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -137,11 +137,8 @@ impl State {
     /// directory holds no config, so only the defaults and `--url` apply.
     fn defra_client(&self, url: &str, args: &[&str]) -> Output {
         let binary = crate::rust_binary();
-        let rootdir = std::env::temp_dir().join("defra-cli-client-no-config");
         let (args, _files) = prepare_arguments(args);
-        Command::new(&binary)
-            .arg("--rootdir")
-            .arg(&rootdir)
+        crate::cli_command(&binary)
             .args(["--url", url, "client"])
             .args(&args)
             .output()
@@ -374,10 +371,7 @@ fn push_file(out: &mut Vec<String>, files: &mut Vec<NamedTempFile>, flag: &str, 
 /// files on its own host, such as `backup verify`. As [`client_result`].
 pub(crate) fn defradb_offline(args: &[&str]) -> Result<Value, String> {
     let binary = crate::rust_binary();
-    let rootdir = std::env::temp_dir().join("defra-cli-client-no-config");
-    let output = Command::new(&binary)
-        .arg("--rootdir")
-        .arg(&rootdir)
+    let output = crate::cli_command(&binary)
         .args(args)
         .output()
         .map_err(|e| format!("run {}: {e}", binary.display()))?;
