@@ -236,6 +236,22 @@ fn a_large_value_reads_through_a_related_record_a_group_and_a_view() {
             json!({ "RecordingView": [{ "audio": blob }] }),
         )
         .into(),
+        AddView {
+            query: format!("Recording {{ audio {{ bytes(offset: {}, length: 6) }} }}", LARGE - 9),
+            sdl: "type TailView @materialized(if: false) { audio: Blob }".into(),
+            ..Default::default()
+        }
+        .into(),
+        reads(
+            "query { TailView { audio { bytes } } }",
+            json!({ "TailView": [{ "audio": { "bytes": STANDARD.encode(&value[LARGE - 9..LARGE - 3]) } }] }),
+        )
+        .into(),
+        reads(
+            "query { TailView { audio { bytes(offset: 4) } } }",
+            json!({ "TailView": [{ "audio": { "bytes": STANDARD.encode(&value[LARGE - 5..LARGE - 3]) } }] }),
+        )
+        .into(),
     ])
     .execute();
 }

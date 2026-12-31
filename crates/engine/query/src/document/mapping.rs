@@ -308,7 +308,7 @@ pub fn project_blob_partial(
     let Some(source) = value.as_object() else {
         return (JsonValue::Null, None);
     };
-    let size = source.get("size").and_then(JsonValue::as_u64).unwrap_or(0);
+    let size = blob_length(source);
     let mut obj = serde_json::Map::new();
     if read.hash {
         obj.insert(
@@ -317,7 +317,10 @@ pub fn project_blob_partial(
         );
     }
     if read.size {
-        obj.insert("size".to_string(), JsonValue::Number(size.into()));
+        obj.insert(
+            "size".to_string(),
+            source.get("size").cloned().unwrap_or(JsonValue::Null),
+        );
     }
     let refuse = |error: BlobRefusal| (JsonValue::Object(obj.clone()), Some(error));
     let span = match blob_read_span(size, read) {
@@ -340,6 +343,22 @@ pub fn project_blob(value: &JsonValue, read: &BlobRead) -> Result<JsonValue> {
         (_, Some(refusal)) => Err(refusal.into()),
         (projected, None) => Ok(projected),
     }
+}
+
+fn blob_length(source: &serde_json::Map<String, JsonValue>) -> u64 {
+    if let Some(encoded) = source.get("bytes").and_then(JsonValue::as_str) {
+        let padding = encoded
+            .bytes()
+            .rev()
+            .take_while(|byte| *byte == b'=')
+            .count();
+        return (encoded.len() / 4 * 3).saturating_sub(padding) as u64;
+    }
+    source
+        .get("bytes")
+        .and_then(crate::document::deferred_len)
+        .or_else(|| source.get("size").and_then(JsonValue::as_u64))
+        .unwrap_or(0)
 }
 
 fn held_bytes(
@@ -807,5 +826,50 @@ mod tests {
             error.to_string(),
             "bytes are held in pieces and cannot be read here. Field: Recording.audio"
         );
+    }
+
+    #[test]
+    fn a_partial_value_reads_its_held_bytes_whole_with_a_null_size() {
+        let mut read = blob_read(Some(BlobBytes::Whole), 1_048_576);
+        read.size = true;
+        let projected = project_blob(&serde_json::json!({ "bytes": "ZWw=" }), &read).unwrap();
+        assert_eq!(
+            projected,
+            serde_json::json!({ "size": null, "bytes": "ZWw=" })
+        );
+    }
+
+    #[test]
+    fn a_partial_value_slices_its_held_bytes() {
+        let slice = BlobSlice::new(1, None);
+        let projected = project_blob(
+            &serde_json::json!({ "bytes": "ZWw=" }),
+            &blob_read(Some(BlobBytes::Slice(slice)), 1_048_576),
+        )
+        .unwrap();
+        assert_eq!(projected, serde_json::json!({ "bytes": "bA==" }));
+    }
+
+    #[test]
+    fn a_partial_value_slice_offset_past_its_end_names_its_held_length() {
+        let slice = BlobSlice::new(2, None);
+        let error = project_blob(
+            &serde_json::json!({ "bytes": "ZWw=" }),
+            &blob_read(Some(BlobBytes::Slice(slice)), 1_048_576),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "bytes offset is past the end. Field: Recording.audio, Offset: 2, Size: 2"
+        );
+    }
+
+    #[test]
+    fn a_partial_value_keeps_the_size_it_was_given() {
+        let mut read = blob_read(Some(BlobBytes::Whole), 1_048_576);
+        read.size = true;
+        let projected =
+            project_blob(&serde_json::json!({ "size": 5, "bytes": "ZWw=" }), &read).unwrap();
+        assert_eq!(projected, serde_json::json!({ "size": 5, "bytes": "ZWw=" }));
     }
 }

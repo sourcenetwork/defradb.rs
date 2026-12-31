@@ -49,14 +49,19 @@ pub(crate) fn cache_selection(view: &CollectionVersion, query: &Value) -> Result
 }
 
 /// Each field of the source query that names subfields, by the name it is
-/// returned under, with its inner field list.
+/// returned under, with its inner field list. A member with fields of its own
+/// is written with them, to any depth.
 fn relation_selections(query: &Value) -> Result<RapidHashMap<&str, String>> {
     let source_fields = query
         .get("Fields")
         .and_then(Value::as_array)
         .ok_or_else(|| Error::Other("view QuerySource.Query missing 'Fields' array".to_string()))?;
+    Ok(field_selections(source_fields))
+}
+
+fn field_selections(fields: &[Value]) -> RapidHashMap<&str, String> {
     let mut selections = RapidHashMap::new();
-    for field in source_fields {
+    for field in fields {
         let Some(inner) = field.get("Fields").and_then(Value::as_array) else {
             continue;
         };
@@ -65,46 +70,30 @@ fn relation_selections(query: &Value) -> Result<RapidHashMap<&str, String>> {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let returned_as = field.get("Alias").and_then(Value::as_str).unwrap_or(name);
-        let inner: Vec<String> = inner
-            .iter()
-            .map(|inner| {
-                let name = inner
-                    .get("Name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let call = match arguments(inner) {
-                    Some(arguments) if !arguments.is_empty() => format!("{name}({arguments})"),
-                    _ => name.to_string(),
-                };
-                match inner.get("Alias").and_then(Value::as_str) {
-                    Some(alias) => format!("{alias}: {call}"),
-                    None => call,
-                }
-            })
-            .collect();
-        selections.insert(returned_as, inner.join(" "));
+        selections.insert(returned_as, field_list(inner));
     }
-    Ok(selections)
+    selections
 }
 
-/// A stored member's arguments as GraphQL writes them, `offset` first and
-/// `length` dropped when it is null. The order is named here because the map
-/// holding them sorts, and a stored query should not read differently for it.
-fn arguments(member: &Value) -> Option<String> {
-    let arguments = member.get("Arguments")?.as_object()?;
-    let named = ["offset", "length"];
-    let ordered = named
+fn field_list(fields: &[Value]) -> String {
+    fields
         .iter()
-        .filter_map(|name| Some((*name, arguments.get(*name)?)))
-        .chain(
-            arguments
-                .iter()
-                .filter(|(name, _)| !named.contains(&name.as_str()))
-                .map(|(name, value)| (name.as_str(), value)),
-        )
-        .filter(|(_, value)| !value.is_null())
-        .map(|(name, value)| format!("{name}: {value}"));
-    Some(ordered.collect::<Vec<_>>().join(", "))
+        .map(|field| {
+            let name = field
+                .get("Name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let call = match field.get("Fields").and_then(Value::as_array) {
+                Some(inner) => format!("{name} {{ {} }}", field_list(inner)),
+                None => name.to_string(),
+            };
+            match field.get("Alias").and_then(Value::as_str) {
+                Some(alias) => format!("{alias}: {call}"),
+                None => call,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -147,14 +136,46 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_blob_slice_is_read_as_the_call_that_produced_it() {
+    fn a_stored_blob_slice_selects_only_its_member_names() {
         let selection = cache_selection(
             &recording(),
             &parsed("query { Recording { title audio { bytes(offset: 1, length: 2) } } }"),
         )
         .unwrap();
 
-        assert_eq!(selection, "audio { bytes(offset: 1, length: 2) } title");
+        assert_eq!(selection, "audio { bytes } title");
+    }
+
+    #[test]
+    fn a_stored_open_ended_slice_selects_only_its_member_names() {
+        let selection = cache_selection(
+            &recording(),
+            &parsed("query { Recording { title audio { bytes(offset: 1) } } }"),
+        )
+        .unwrap();
+
+        assert_eq!(selection, "audio { bytes } title");
+    }
+
+    #[test]
+    fn a_relation_with_a_blob_inside_writes_the_blobs_members() {
+        let view = query::parse_sdl(
+            "type Author { name: String avatar: Blob } type TrackView { author: Author title: String }",
+        )
+        .unwrap()
+        .into_iter()
+        .find(|collection| collection.name == "TrackView")
+        .unwrap();
+        let selection = cache_selection(
+            &view,
+            &parsed("query { Track { title author { name avatar { hash size bytes } } } }"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            selection,
+            "author { name avatar { hash size bytes } } title"
+        );
     }
 
     #[test]
@@ -167,17 +188,6 @@ mod tests {
         let selection = cache_selection(&view, &parsed("query { Book { title } }")).unwrap();
 
         assert_eq!(selection, "title");
-    }
-
-    #[test]
-    fn a_stored_open_ended_slice_drops_its_null_length() {
-        let selection = cache_selection(
-            &recording(),
-            &parsed("query { Recording { title audio { bytes(offset: 1) } } }"),
-        )
-        .unwrap();
-
-        assert_eq!(selection, "audio { bytes(offset: 1) } title");
     }
 
     fn view() -> CollectionVersion {

@@ -25,7 +25,7 @@ Rust owner:
   - crates/engine/query/src/planner/view_builder.rs select_from_go_json,
     apply_select_arguments, requestable_from_go_json,
     aggregate_target_from_go_json, child_mapping_from_fields
-  - crates/engine/query/src/plan/view.rs ViewSourceLimitsNode,
+  - crates/engine/query/src/plan/view.rs ViewSourceNode,
     apply_relation_limit
   - crates/engine/query/src/plan/aggregate/target_items.rs
     select_target_items, distinct_group_count
