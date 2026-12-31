@@ -280,7 +280,7 @@ impl Scan<'_, '_> {
                     ));
                 }
                 match directive.arguments.as_slice() {
-                    [(arg, Value::String(name))] if arg == "as" && valid_name(name) => {
+                    [(arg, Value::String(name))] if arg == "as" && schema::is_name(name) => {
                         self.bindings.push((name.clone(), path.clone()));
                     }
                     _ => return Err(QueryError::parse(r#"@export requires as: "variableName""#)),
@@ -316,14 +316,6 @@ impl Scan<'_, '_> {
             _ => {}
         }
     }
-}
-
-fn valid_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    bytes
-        .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == b'_')
-        && bytes.all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
 }
 
 fn check_width(width: usize, max_width: usize) -> Result<()> {

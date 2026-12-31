@@ -258,4 +258,108 @@ mod tests {
         })
         .unwrap();
     }
+
+    /// How often the abort callbacks of a body ran: one registered on the
+    /// transaction's own list, which counts 1, and one registered through a
+    /// shared reference, which counts 10.
+    #[derive(Clone, Default)]
+    struct Aborts(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Aborts {
+        fn counting(&self, by: usize) -> storage::corekv::OnAbort {
+            let count = Arc::clone(&self.0);
+            storage::corekv::OnAbort::Sync(Box::new(move || {
+                count.fetch_add(by, std::sync::atomic::Ordering::SeqCst);
+            }))
+        }
+
+        fn register(&self, txn: &mut BasicTxn) {
+            txn.on_abort(self.counting(1));
+            txn.on_abort_shared(self.counting(10));
+        }
+
+        fn ran(&self) -> usize {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn a_body_that_fails_runs_the_transactions_own_abort_callbacks() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let aborts = Aborts::default();
+            let registered = aborts.clone();
+            transact::<_, (), Refusal, _>(&store, engine_retry_options(1), move |txn| {
+                registered.register(txn);
+                Box::pin(async move { Err(Error::Abort(Refusal)) })
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(aborts.ran(), 11);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_body_that_is_dropped_runs_the_transactions_own_abort_callbacks() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let aborts = Aborts::default();
+            let registered = aborts.clone();
+            let mut running = Box::pin(transact::<_, (), Refusal, _>(
+                &store,
+                engine_retry_options(1),
+                move |txn| {
+                    registered.register(txn);
+                    Box::pin(std::future::pending())
+                },
+            ));
+            assert!(futures::poll!(running.as_mut()).is_pending());
+            assert_eq!(aborts.ran(), 0, "the body is still running");
+            drop(running);
+            assert_eq!(aborts.ran(), 11);
+        })
+        .unwrap()
+    }
+
+    /// The body succeeds, but a view it kept stops the transaction from going
+    /// back to the engine. What the view still holds ends with the view.
+    #[test]
+    fn a_transaction_the_engine_cannot_take_back_runs_its_abort_callbacks() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let aborts = Aborts::default();
+            let registered = aborts.clone();
+            let kept = Arc::new(regolith::sync::OnceCell::new());
+            let keep = Arc::clone(&kept);
+            transact::<_, (), Refusal, _>(&store, engine_retry_options(1), move |txn| {
+                registered.register(txn);
+                assert!(keep.set(txn.datastore()).is_ok());
+                Box::pin(async { Ok(()) })
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(aborts.ran(), 1, "the transaction's own list");
+            drop(kept);
+            assert_eq!(aborts.ran(), 11);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_body_that_commits_runs_no_abort_callback() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let aborts = Aborts::default();
+            let registered = aborts.clone();
+            transact::<_, (), Refusal, _>(&store, engine_retry_options(1), move |txn| {
+                registered.register(txn);
+                Box::pin(async { Ok(()) })
+            })
+            .await
+            .unwrap();
+            assert_eq!(aborts.ran(), 0);
+        })
+        .unwrap()
+    }
 }
