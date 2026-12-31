@@ -824,12 +824,41 @@ fn an_immutable_value_written_again_with_encryption_keeps_its_seal() {
             .unwrap_err()
             .to_string();
 
-        assert_eq!(audio_blob(&db, &doc_id).await, before);
+        let after = audio_blob(&db, &doc_id).await;
+        assert_eq!(after, before);
+        assert_eq!(after.seal(), before.seal());
+        assert!(after.sealed_key() == before.sealed_key(), "the key is kept");
         assert_opens(&db, &doc_id, &plain).await;
         assert!(
             refused.contains("immutable field 'audio' cannot be changed"),
             "{refused}"
         );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_clear_immutable_value_written_again_with_encryption_stays_clear() {
+    workers::block_on(async {
+        const FIXED: &str = "type Recording { title: String audio: Blob @immutable }";
+        let db = node(FIXED).await;
+        let plain = bytes(LARGE);
+        let mutator = AutoCommitMutator::new(Arc::clone(&db));
+        let doc_id = mutator
+            .create("Recording", recording(FIXED, "talk", &plain))
+            .await
+            .unwrap()
+            .doc_id;
+        let mut same = stored(&db, &doc_id).await;
+        same.set("audio", NormalValue::Blob(BlobValue::inline(plain.clone())))
+            .unwrap();
+
+        mutator
+            .update_as(&encrypted_doc(), "Recording", same, audio_only())
+            .await
+            .unwrap();
+
+        assert_clear(&db, &doc_id, &plain).await;
     })
     .unwrap();
 }
