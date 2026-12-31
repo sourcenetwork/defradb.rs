@@ -1,6 +1,6 @@
 //! Integration tests for AES-256-GCM encryption/decryption
 
-use crypto::encryption::aes::{decrypt_aes, encrypt_aes};
+use crypto::encryption::aes::{decrypt_aes, decrypt_aes_in_place, encrypt_aes};
 use crypto::keys::generation::generate_aes256;
 use crypto::types::AES_NONCE_SIZE;
 
@@ -122,6 +122,24 @@ fn test_nonce_prepending() {
     // Should be able to decrypt
     let decrypted = decrypt_aes(None, &ciphertext_with_nonce, &key, &[]).unwrap();
     assert_eq!(plaintext, &decrypted[..]);
+}
+
+#[test]
+fn test_decrypt_in_place_answers_what_decrypt_does() {
+    let key = generate_aes256().unwrap();
+    for plaintext in [&b""[..], &b"t"[..], &[7u8; 70_000][..]] {
+        let (sealed, _) = encrypt_aes(plaintext, &key, b"aad", true).unwrap();
+
+        let mut opened = sealed.clone();
+        let text = decrypt_aes_in_place(&mut opened, &key, b"aad").unwrap();
+        assert_eq!(&opened[text], plaintext);
+
+        assert!(decrypt_aes_in_place(&mut sealed.clone(), &key, b"other").is_err());
+        let mut changed = sealed.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(decrypt_aes_in_place(&mut changed, &key, b"aad").is_err());
+        assert!(decrypt_aes_in_place(&mut sealed.clone()[..27], &key, b"aad").is_err());
+    }
 }
 
 #[test]
