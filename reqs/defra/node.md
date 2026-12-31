@@ -91,11 +91,13 @@ nothing it decides is cached, so a peer that loses access gets nothing from
 the next answer on. The check only narrows: it runs after every existing
 check and vetoes a document, a block, a rooted CAR grant, a replicator
 registration and `AccessMode::Open`, and it never grants what another
-check refuses. With no validator installed, or a collection its `governs`
-returns false for, behaviour and cost are as before. A refused peer sees
-exactly what it sees when it asks this node for a document the node never
-held: the call itself succeeds and the document does not arrive. This
-embedding hook is Rust-specific; it changes no Go wire format.
+check refuses. A validator that has not answered after 10 seconds counts as a
+refusal, and the peer is answered as for a refused document. With no
+validator installed nothing changes, and a collection its `governs` returns
+false for is served as before. A refused peer sees exactly what it sees when
+it asks this node for a document the node never held: the call itself
+succeeds and the document does not arrive. This embedding hook is
+Rust-specific; it changes no Go wire format.
 
 # `defra.peer_read_validator.doc_sync`: A refused document does not arrive by doc sync
 

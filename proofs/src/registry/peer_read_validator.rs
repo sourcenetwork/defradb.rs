@@ -13,7 +13,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_NoRefusedDocumentServed / INV_AllowedStillServed",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs PeerReadHeads, filter_authorized_doc_heads; crates/database/p2p/src/sync/coordinator/peer_read.rs may_serve_doc, may_serve_to; crates/database/p2p/src/sync/coordinator/event_handler/car.rs filter_car_response_blocks; crates/surfaces/p2p-adapter/src/peer_read_gate.rs DbPeerReadGate::decide, DbPeerReadGate::answer; crates/database/db/src/peer_read/mod.rs may_receive, governs",
-        model_ref: "MC_PeerReadValidator_{Green,Red_DocSyncSkipsCheck,Red_GrantSkipsCheck,Red_CachedVerdict}.cfg",
+        model_ref: "MC_PeerReadValidator_{Green,Red_DocSyncSkipsCheck,Red_GrantSkipsCheck,Red_CachedVerdict,Red_SlowCountsAsYes}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

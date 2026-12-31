@@ -16,7 +16,7 @@
 \* from the asks before it.
 \*
 \* What can happen: the peer asks any one of those things, leaves or joins a
-\* group, and asks again.
+\* group, and asks again, and the validator gives no answer in time.
 \*
 \* What must never happen:
 \*   - the peer is answered with a document or a block it may not receive, by
@@ -46,7 +46,8 @@ CONSTANTS
   UnattributedGuard,  \* "Refuse": a block of the governed collection that no document owns is refused | "Skip": it is served
   UngovernedServes,   \* "Served": a block of a collection the check does not govern is served | "Refused": it is refused
   ChunkFollowsParent, \* "Resolved": a chunk collection's answers follow its parent collection | "Own": the chunk collection is asked itself and counts as not governed
-  VerdictKept         \* "Fresh": the check is asked for every answer | "Cached": a repeated ask is answered with a kept verdict
+  VerdictKept,        \* "Fresh": the check is asked for every answer | "Cached": a repeated ask is answered with a kept verdict
+  SlowAnswer          \* "Refuse": a validator that gives no answer in time counts as a refusal | "Serve": it serves what was asked
 
 \* The doc sync switch takes one of its two values.
 ASSUME DocSyncCheck \in {"Checked", "Skip"}
@@ -60,6 +61,8 @@ ASSUME UngovernedServes \in {"Served", "Refused"}
 ASSUME ChunkFollowsParent \in {"Resolved", "Own"}
 \* The kept-verdict switch takes one of its two values.
 ASSUME VerdictKept \in {"Fresh", "Cached"}
+\* The slow-validator switch takes one of its two values.
+ASSUME SlowAnswer \in {"Refuse", "Serve"}
 
 \* The groups the collection's rows belong to.
 Groups == {"groupA", "groupB"}
@@ -172,6 +175,17 @@ Ask(r) ==
             ELSE kept
   /\ UNCHANGED groups
 
+\* The validator gives no answer in time, which frees its place on the node and
+\* serves nothing. The SlowAnswer switch decides the answer: "Refuse" serves the
+\* request nothing, as the check refuses a document it cannot clear, and
+\* "Serve" serves it anyway. Modelled for a request the rule refuses: a slow
+\* question the peer may receive is not this bug.
+SlowAsk(r) ==
+  /\ r \in Requests
+  /\ ~Allowed(r, groups)
+  /\ last' = [given |-> TRUE, request |-> r, served |-> SlowAnswer = "Serve", allowedThen |-> FALSE]
+  /\ UNCHANGED <<groups, kept>>
+
 \* The peer leaves one of its groups, and the node answers nothing meanwhile.
 Leave ==
   /\ \E g \in groups : groups' = groups \ {g}
@@ -185,6 +199,7 @@ Join ==
 \* The node answers any one request of the peer, or the peer changes groups.
 Next ==
   \/ \E r \in Requests : Ask(r)
+  \/ \E r \in Requests : SlowAsk(r)
   \/ Leave
   \/ Join
 
