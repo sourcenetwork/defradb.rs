@@ -7,7 +7,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": "Whether to track the collection's history.",
+            "description": "Whether to track the collection's history. True when left out.",
             "isDeprecated": false,
             "name": "if",
             "type": {
@@ -293,7 +293,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": "Deprecated: this argument is ignored.",
+            "description": "Deprecated: the template is not applied. Leave it out when the field is split by @chunk.",
             "isDeprecated": false,
             "name": "template",
             "type": {
@@ -631,7 +631,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": "Whether to cache the collection.",
+            "description": "Whether to cache the collection. True when left out.",
             "isDeprecated": false,
             "name": "if",
             "type": {
@@ -922,6 +922,18 @@
                 "deprecationReason": null,
                 "description": null,
                 "isDeprecated": false,
+                "name": "ratings",
+                "type": {
+                  "kind": "INPUT_OBJECT",
+                  "name": "Author__ratings__NumericSelector",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": null,
+                "deprecationReason": null,
+                "description": null,
+                "isDeprecated": false,
                 "name": "scores",
                 "type": {
                   "kind": "INPUT_OBJECT",
@@ -991,6 +1003,30 @@
                 "type": {
                   "kind": "INPUT_OBJECT",
                   "name": "Book__CountSelector",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": null,
+                "deprecationReason": null,
+                "description": null,
+                "isDeprecated": false,
+                "name": "flags",
+                "type": {
+                  "kind": "INPUT_OBJECT",
+                  "name": "Author__flags__CountSelector",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": null,
+                "deprecationReason": null,
+                "description": null,
+                "isDeprecated": false,
+                "name": "ratings",
+                "type": {
+                  "kind": "INPUT_OBJECT",
+                  "name": "Author__ratings__CountSelector",
                   "ofType": null
                 }
               },
@@ -1185,6 +1221,18 @@
                 "deprecationReason": null,
                 "description": null,
                 "isDeprecated": false,
+                "name": "ratings",
+                "type": {
+                  "kind": "INPUT_OBJECT",
+                  "name": "Author__ratings__NumericSelector",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": null,
+                "deprecationReason": null,
+                "description": null,
+                "isDeprecated": false,
                 "name": "scores",
                 "type": {
                   "kind": "INPUT_OBJECT",
@@ -1246,6 +1294,18 @@
                 "deprecationReason": null,
                 "description": null,
                 "isDeprecated": false,
+                "name": "ratings",
+                "type": {
+                  "kind": "INPUT_OBJECT",
+                  "name": "Author__ratings__NumericSelector",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": null,
+                "deprecationReason": null,
+                "description": null,
+                "isDeprecated": false,
                 "name": "scores",
                 "type": {
                   "kind": "INPUT_OBJECT",
@@ -1278,6 +1338,18 @@
           },
           {
             "args": [
+              {
+                "defaultValue": null,
+                "deprecationReason": null,
+                "description": "Compares the given vector against the ratings field.",
+                "isDeprecated": false,
+                "name": "ratings",
+                "type": {
+                  "kind": "INPUT_OBJECT",
+                  "name": "Author__ratings__SimilaritySelector",
+                  "ofType": null
+                }
+              },
               {
                 "defaultValue": null,
                 "deprecationReason": null,
@@ -1336,6 +1408,18 @@
                 "type": {
                   "kind": "INPUT_OBJECT",
                   "name": "Book__NumericSelector",
+                  "ofType": null
+                }
+              },
+              {
+                "defaultValue": null,
+                "deprecationReason": null,
+                "description": null,
+                "isDeprecated": false,
+                "name": "ratings",
+                "type": {
+                  "kind": "INPUT_OBJECT",
+                  "name": "Author__ratings__NumericSelector",
                   "ofType": null
                 }
               },
@@ -1556,6 +1640,26 @@
             "deprecationReason": null,
             "description": null,
             "isDeprecated": false,
+            "name": "flags",
+            "type": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Boolean",
+                  "ofType": null
+                }
+              }
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
             "name": "height",
             "type": {
               "kind": "SCALAR",
@@ -1585,6 +1689,26 @@
               "kind": "SCALAR",
               "name": "Blob",
               "ofType": null
+            }
+          },
+          {
+            "args": [],
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
+            "name": "ratings",
+            "type": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "Float64",
+                  "ofType": null
+                }
+              }
             }
           },
           {
@@ -1713,6 +1837,12 @@
             "deprecationReason": null,
             "description": null,
             "isDeprecated": false,
+            "name": "flags"
+          },
+          {
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
             "name": "height"
           },
           {
@@ -1726,6 +1856,12 @@
             "description": null,
             "isDeprecated": false,
             "name": "picture"
+          },
+          {
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
+            "name": "ratings"
           },
           {
             "deprecationReason": null,
@@ -1822,6 +1958,12 @@
             "deprecationReason": null,
             "description": null,
             "isDeprecated": false,
+            "name": "flags"
+          },
+          {
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
             "name": "height"
           },
           {
@@ -1835,6 +1977,12 @@
             "description": null,
             "isDeprecated": false,
             "name": "picture"
+          },
+          {
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
+            "name": "ratings"
           },
           {
             "deprecationReason": null,
@@ -2004,6 +2152,18 @@
             "deprecationReason": null,
             "description": null,
             "isDeprecated": false,
+            "name": "flags",
+            "type": {
+              "kind": "INPUT_OBJECT",
+              "name": "NotNullBooleanListOperatorBlock",
+              "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
             "name": "height",
             "type": {
               "kind": "INPUT_OBJECT",
@@ -2032,6 +2192,18 @@
             "type": {
               "kind": "INPUT_OBJECT",
               "name": "StringOperatorBlock",
+              "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
+            "name": "ratings",
+            "type": {
+              "kind": "INPUT_OBJECT",
+              "name": "NotNullFloat64ListOperatorBlock",
               "ofType": null
             }
           },
@@ -2161,6 +2333,22 @@
             "deprecationReason": null,
             "description": null,
             "isDeprecated": false,
+            "name": "flags",
+            "type": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "Boolean",
+                "ofType": null
+              }
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
             "name": "height",
             "type": {
               "kind": "SCALAR",
@@ -2190,6 +2378,22 @@
               "kind": "SCALAR",
               "name": "Blob",
               "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
+            "name": "ratings",
+            "type": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+                "kind": "SCALAR",
+                "name": "Float64",
+                "ofType": null
+              }
             }
           },
           {
@@ -2403,6 +2607,18 @@
             "deprecationReason": null,
             "description": null,
             "isDeprecated": false,
+            "name": "flags",
+            "type": {
+              "kind": "ENUM",
+              "name": "Ordering",
+              "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
             "name": "height",
             "type": {
               "kind": "ENUM",
@@ -2428,6 +2644,18 @@
             "description": null,
             "isDeprecated": false,
             "name": "picture",
+            "type": {
+              "kind": "ENUM",
+              "name": "Ordering",
+              "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
+            "name": "ratings",
             "type": {
               "kind": "ENUM",
               "name": "Ordering",
@@ -2698,6 +2926,214 @@
         "isOneOf": false,
         "kind": "INPUT_OBJECT",
         "name": "Author___version__CountSelector",
+        "possibleTypes": null,
+        "specifiedByURL": null
+      },
+      {
+        "description": null,
+        "enumValues": null,
+        "fields": null,
+        "inputFields": [
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": "\nAn optional filter for this aggregate, only documents matching the given criteria\n will be aggregated.\n",
+            "isDeprecated": false,
+            "name": "filter",
+            "type": {
+              "kind": "INPUT_OBJECT",
+              "name": "NotNullBooleanFilterArg",
+              "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": "\nAn optional value that caps the number of results to the number provided.\n A limit of zero will be ignored.\n",
+            "isDeprecated": false,
+            "name": "limit",
+            "type": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": "\nAn optional value that skips the given number of results that would have\n otherwise been returned.  Commonly used alongside the 'limit' argument,\n this argument will still work on its own.\n",
+            "isDeprecated": false,
+            "name": "offset",
+            "type": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+            }
+          }
+        ],
+        "interfaces": null,
+        "isOneOf": false,
+        "kind": "INPUT_OBJECT",
+        "name": "Author__flags__CountSelector",
+        "possibleTypes": null,
+        "specifiedByURL": null
+      },
+      {
+        "description": null,
+        "enumValues": null,
+        "fields": null,
+        "inputFields": [
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": "\nAn optional filter for this aggregate, only documents matching the given criteria\n will be aggregated.\n",
+            "isDeprecated": false,
+            "name": "filter",
+            "type": {
+              "kind": "INPUT_OBJECT",
+              "name": "NotNullFloat64FilterArg",
+              "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": "\nAn optional value that caps the number of results to the number provided.\n A limit of zero will be ignored.\n",
+            "isDeprecated": false,
+            "name": "limit",
+            "type": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": "\nAn optional value that skips the given number of results that would have\n otherwise been returned.  Commonly used alongside the 'limit' argument,\n this argument will still work on its own.\n",
+            "isDeprecated": false,
+            "name": "offset",
+            "type": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+            }
+          }
+        ],
+        "interfaces": null,
+        "isOneOf": false,
+        "kind": "INPUT_OBJECT",
+        "name": "Author__ratings__CountSelector",
+        "possibleTypes": null,
+        "specifiedByURL": null
+      },
+      {
+        "description": null,
+        "enumValues": null,
+        "fields": null,
+        "inputFields": [
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": "\nAn optional filter for this aggregate, only documents matching the given criteria\n will be aggregated.\n",
+            "isDeprecated": false,
+            "name": "filter",
+            "type": {
+              "kind": "INPUT_OBJECT",
+              "name": "NotNullFloat64FilterArg",
+              "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": "\nAn optional value that caps the number of results to the number provided.\n A limit of zero will be ignored.\n",
+            "isDeprecated": false,
+            "name": "limit",
+            "type": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": "\nAn optional value that skips the given number of results that would have\n otherwise been returned.  Commonly used alongside the 'limit' argument,\n this argument will still work on its own.\n",
+            "isDeprecated": false,
+            "name": "offset",
+            "type": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": "\nAn optional set of field-orders which may be used to sort the results. An\n empty set will be ignored.\n",
+            "isDeprecated": false,
+            "name": "order",
+            "type": {
+              "kind": "ENUM",
+              "name": "Ordering",
+              "ofType": null
+            }
+          }
+        ],
+        "interfaces": null,
+        "isOneOf": false,
+        "kind": "INPUT_OBJECT",
+        "name": "Author__ratings__NumericSelector",
+        "possibleTypes": null,
+        "specifiedByURL": null
+      },
+      {
+        "description": null,
+        "enumValues": null,
+        "fields": null,
+        "inputFields": [
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": "\nThe vector to compare the field's value against. It must have the same number of\n dimensions as the values stored in the field.\n",
+            "isDeprecated": false,
+            "name": "vector",
+            "type": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+                "kind": "LIST",
+                "name": null,
+                "ofType": {
+                  "kind": "NON_NULL",
+                  "name": null,
+                  "ofType": {
+                    "kind": "SCALAR",
+                    "name": "Float64",
+                    "ofType": null
+                  }
+                }
+              }
+            }
+          },
+          {
+            "defaultValue": null,
+            "deprecationReason": null,
+            "description": null,
+            "isDeprecated": false,
+            "name": "metric",
+            "type": {
+              "kind": "ENUM",
+              "name": "VectorDistanceMetric",
+              "ofType": null
+            }
+          }
+        ],
+        "interfaces": null,
+        "isOneOf": false,
+        "kind": "INPUT_OBJECT",
+        "name": "Author__ratings__SimilaritySelector",
         "possibleTypes": null,
         "specifiedByURL": null
       },
@@ -4178,7 +4614,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": null,
+            "description": "Filter by the number of items in the array.",
             "isDeprecated": false,
             "name": "_count",
             "type": {
@@ -5241,7 +5677,7 @@
           {
             "defaultValue": "COSINE",
             "deprecationReason": null,
-            "description": "Distance metric used to compare vectors.",
+            "description": "Distance metric used to compare vectors. This algorithm supports only COSINE.",
             "isDeprecated": false,
             "name": "metric",
             "type": {
@@ -5897,7 +6333,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": null,
+            "description": "Filter by the number of items in the array.",
             "isDeprecated": false,
             "name": "_count",
             "type": {
@@ -6244,7 +6680,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": null,
+            "description": "Filter by the number of items in the array.",
             "isDeprecated": false,
             "name": "_count",
             "type": {
@@ -6536,7 +6972,7 @@
           {
             "defaultValue": "COSINE",
             "deprecationReason": null,
-            "description": "Distance metric used to compare vectors.",
+            "description": "Distance metric used to compare vectors. This algorithm supports only COSINE.",
             "isDeprecated": false,
             "name": "metric",
             "type": {
@@ -6597,7 +7033,7 @@
           {
             "defaultValue": "COSINE",
             "deprecationReason": null,
-            "description": "Distance metric used to compare vectors.",
+            "description": "Distance metric used to compare vectors. This algorithm supports only COSINE.",
             "isDeprecated": false,
             "name": "metric",
             "type": {
@@ -6918,7 +7354,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": null,
+            "description": "Filter by the number of items in the array.",
             "isDeprecated": false,
             "name": "_count",
             "type": {
@@ -7973,7 +8409,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": null,
+            "description": "Filter by the number of items in the array.",
             "isDeprecated": false,
             "name": "_count",
             "type": {
@@ -8191,7 +8627,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": null,
+            "description": "Filter by the number of items in the array.",
             "isDeprecated": false,
             "name": "_count",
             "type": {
@@ -8409,7 +8845,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": null,
+            "description": "Filter by the number of items in the array.",
             "isDeprecated": false,
             "name": "_count",
             "type": {
@@ -8627,7 +9063,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": null,
+            "description": "Filter by the number of items in the array.",
             "isDeprecated": false,
             "name": "_count",
             "type": {
@@ -8845,7 +9281,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": null,
+            "description": "Filter by the number of items in the array.",
             "isDeprecated": false,
             "name": "_count",
             "type": {
@@ -10135,7 +10571,7 @@
           {
             "defaultValue": null,
             "deprecationReason": null,
-            "description": null,
+            "description": "Filter by the number of items in the array.",
             "isDeprecated": false,
             "name": "_count",
             "type": {

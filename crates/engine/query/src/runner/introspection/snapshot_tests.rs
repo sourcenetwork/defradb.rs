@@ -22,7 +22,7 @@ use super::{build_introspection_schema, execute_against, IntrospectionSchema};
 /// The introspection query GraphQL clients send, with every option on.
 const FULL_QUERY: &str = include_str!("full_introspection.graphql");
 
-/// One field of each kind, and one relation.
+/// Scalar, list and vector fields, and one relation.
 const COLLECTIONS: &str = r#"
     type Author {
         name: String
@@ -35,6 +35,8 @@ const COLLECTIONS: &str = r#"
         settings: JSON
         scores: [Int!]
         tags: [String]
+        flags: [Boolean!]
+        ratings: [Float64!]
         vector: [Float32!]
         books: [Book]
     }
@@ -247,8 +249,8 @@ fn a_directive_type_skips_a_new_name_that_is_also_taken() {
     assert_eq!(value.ty.concrete_typename(), "AnyDirective_");
 }
 
-/// `Float` is the one built-in scalar no input used before the directives did,
-/// so a collection could already take its name.
+/// No directive argument may use `Float`: a collection can take that name, and
+/// an object is not an input type.
 #[mantra_macros::req_test("defra.request.introspection_name_clash")]
 #[test]
 fn a_collection_named_float_keeps_the_schema_valid() {

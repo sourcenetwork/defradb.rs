@@ -45,19 +45,19 @@ use input_types::{
     build_explicit_field_enum, build_field_enum, build_filter_input_type,
     build_mutation_input_type, build_order_input_type,
 };
-use mutations::{build_explain_enum, build_mutation_type, build_ordering_enum};
+use mutations::{build_mutation_type, build_ordering_enum};
 use operators::{
     build_bool_filter_arg, build_bool_list_operator_block, build_bool_operator_block,
     build_datetime_operator_block, build_float32_filter_arg, build_float32_list_operator_block,
     build_float32_operator_block, build_float64_filter_arg, build_float64_list_operator_block,
-    build_float64_operator_block, build_float_operator_block, build_id_operator_block,
-    build_int_filter_arg, build_int_list_operator_block, build_int_operator_block,
-    build_not_null_bool_filter_arg, build_not_null_bool_list_operator_block,
-    build_not_null_float32_filter_arg, build_not_null_float32_list_operator_block,
-    build_not_null_float64_filter_arg, build_not_null_float64_list_operator_block,
-    build_not_null_int_filter_arg, build_not_null_int_list_operator_block,
-    build_not_null_string_filter_arg, build_not_null_string_list_operator_block,
-    build_string_filter_arg, build_string_list_operator_block, build_string_operator_block,
+    build_float64_operator_block, build_id_operator_block, build_int_filter_arg,
+    build_int_list_operator_block, build_int_operator_block, build_not_null_bool_filter_arg,
+    build_not_null_bool_list_operator_block, build_not_null_float32_filter_arg,
+    build_not_null_float32_list_operator_block, build_not_null_float64_filter_arg,
+    build_not_null_float64_list_operator_block, build_not_null_int_filter_arg,
+    build_not_null_int_list_operator_block, build_not_null_string_filter_arg,
+    build_not_null_string_list_operator_block, build_string_filter_arg,
+    build_string_list_operator_block, build_string_operator_block,
 };
 
 /// The fields a `SIMILARITY` on `collection` may target: its own, and the
@@ -287,12 +287,10 @@ pub fn build_introspection_schema(
         .register_listed(Scalar::new("JSON").description(d::JSON_SCALAR))
         .register_listed(Scalar::new("Float32").description(d::FLOAT32_SCALAR))
         .register_listed(Scalar::new("Float64").description(d::FLOAT64_SCALAR))
-        .register_listed(build_explain_enum())
         .register_listed(build_ordering_enum())
         .register_listed(build_id_operator_block())
         .register_listed(build_string_operator_block())
         .register_listed(build_int_operator_block())
-        .register(build_float_operator_block())
         .register_listed(build_float32_operator_block())
         .register_listed(build_float64_operator_block())
         .register_listed(build_bool_operator_block())

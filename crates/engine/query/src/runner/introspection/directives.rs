@@ -12,6 +12,7 @@ use crate::sdl_parse::DEFAULT_CHUNK_MAX_CHARS;
 
 use super::aggregates::vector_distance_metric_enum;
 use super::descriptions as d;
+use super::mutations::build_explain_enum;
 use super::schema_model::{
     DirectiveDef, DirectiveLocation, EnumDef, EnumValueDef, InputObjectDef, InputValueDef,
     ScalarDef, TypeDef, TypeRef,
@@ -232,7 +233,7 @@ pub(super) fn defra_directives() -> Vec<DirectiveDef> {
                     TypeRef::STRING,
                     "The fields to pass to the model.",
                 ),
-                arg("template", TypeRef::STRING, "Deprecated: this argument is ignored."),
+                arg("template", TypeRef::STRING, "Deprecated: the template is not applied. Leave it out when the field is split by @chunk."),
                 arg("maxTokens", TypeRef::INT, d::EMBEDDING_MAX_TOKENS),
             ],
         ),
@@ -301,14 +302,14 @@ pub(super) fn defra_directives() -> Vec<DirectiveDef> {
             "materialized",
             "@materialized is a directive that specifies whether a collection is cached or not.\n It will default to true if omitted.",
             OBJECT,
-            vec![arg("if", TypeRef::BOOLEAN, "Whether to cache the collection.")],
+            vec![arg("if", TypeRef::BOOLEAN, "Whether to cache the collection. True when left out.")],
         ),
         directive(
             "branchable",
             d::BRANCHABLE_DIRECTIVE,
             OBJECT,
             vec![
-                arg("if", TypeRef::BOOLEAN, "Whether to track the collection's history."),
+                arg("if", TypeRef::BOOLEAN, "Whether to track the collection's history. True when left out."),
             ],
         ),
         directive(
@@ -450,6 +451,7 @@ pub(super) fn directive_types() -> Vec<TypeDef> {
             ))
             .into(),
         vector_distance_metric_enum().into(),
+        build_explain_enum().into(),
         algorithms.into(),
         maintenance.into(),
         ordered.into(),
@@ -555,12 +557,16 @@ fn algorithm_config(algorithm: VectorAlgorithm) -> InputObjectDef {
             )
         }
     };
-    let metric = arg(
-        "metric",
-        "VectorDistanceMetric",
-        "Distance metric used to compare vectors.",
-    )
-    .default_value(schema::DistanceMetric::default().as_str());
+    let metric_description = if schema::DistanceMetric::ALL
+        .iter()
+        .all(|metric| algorithm.supports_metric(*metric))
+    {
+        "Distance metric used to compare vectors."
+    } else {
+        "Distance metric used to compare vectors. This algorithm supports only COSINE."
+    };
+    let metric = arg("metric", "VectorDistanceMetric", metric_description)
+        .default_value(schema::DistanceMetric::default().as_str());
     params.into_iter().fold(
         InputObjectDef::new(name)
             .description(format!("{} vector index parameters.", algorithm.as_str()))
