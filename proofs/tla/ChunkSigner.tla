@@ -84,6 +84,7 @@ CONSTANTS
   WaitForParent, \* TRUE: a chunk whose article has not arrived waits instead of being refused (the fix)
   Provider,      \* "Local": the merge reads the article and grants in its transaction | "Remote": the provider judges at the edge before it
   Rebuild,       \* TRUE: R builds the chunks of a protected article itself (the bug)
+  LaterUpdates,  \* TRUE: a later update of Alice's chunk can come | FALSE: Bob's own chunks can come
   MaxFlips       \* how many grants and revokes of Bob's right R sees, at most
 
 \* The switches are yes-or-no.
@@ -93,6 +94,10 @@ ASSUME Sign \in BOOLEAN
 ASSUME WaitForParent \in BOOLEAN
 ASSUME Provider \in {"Local", "Remote"}
 ASSUME Rebuild \in BOOLEAN
+\* Bob's own chunks and a later update of Alice's chunk are different
+\* documents. Their merges read the same grants and change nothing the other
+\* reads, so each run looks at one of the two, and stays small.
+ASSUME LaterUpdates \in BOOLEAN
 \* The number of grants and revokes is a natural number.
 ASSUME MaxFlips \in Nat
 
@@ -166,12 +171,17 @@ AliceSends ==
   /\ UNCHANGED <<arrived, updaters, flips, pending, stored, rogue, refused, laterStage, laterDoc, laterSaw, rogueLater>>  \* nothing else changes
 
 \* Bob sends R a chunk of his own text, signed by him or by nobody.
-BobSends ==
+BobSendsOne ==
   \E s \in {"bob", "none"} :                                \* signed by Bob, or unsigned
     LET d == [text |-> "bob", sig |-> s]                    \* the chunk he sends
     IN /\ d \notin inflight \cup stored \cup refused        \* not sent yet
        /\ inflight' = inflight \cup {d}                     \* now on its way
        /\ UNCHANGED <<arrived, updaters, flips, pending, stored, rogue, refused, laterStage, laterDoc, laterSaw, rogueLater>>  \* nothing else changes
+
+\* Bob sends his chunks only in a run without later updates.
+BobSends ==
+  /\ ~LaterUpdates                                          \* this run is about his chunks
+  /\ BobSendsOne                                            \* he sends one of them
 
 \* The article reaches R. The bug also builds Alice's chunk there, unsigned.
 ParentArrives ==
@@ -231,6 +241,7 @@ Commit ==
 \* with an identity of its own, or a forged one: R cannot tell them apart, only
 \* the grant can. It can also be unsigned.
 LaterSends ==
+  /\ LaterUpdates                                           \* this run is about later updates
   /\ laterStage = "idle"                                    \* no later update sent
   /\ arrived                                                \* the article is here
   /\ \E target \in stored : target.text = "alice"           \* the chunk is held
