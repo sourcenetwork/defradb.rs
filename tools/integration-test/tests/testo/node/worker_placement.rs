@@ -33,6 +33,12 @@ fn asked_unpinned(report: &str) -> bool {
     report.contains("unpinned: unpinned on ") && !report.contains("free of other pools")
 }
 
+/// Whether `report` is of workers all pinned: a partly pinned pool also counts
+/// the workers left "unpinned on".
+fn all_pinned(report: &str) -> bool {
+    report.contains("pinned: pinned on ") && !report.contains("unpinned on ")
+}
+
 /// Start a node, in this process or as `defradb start` in one of its own,
 /// create a document, query it, and answer what the node reports of its
 /// workers.
@@ -103,6 +109,37 @@ fn harness_nodes_run_their_workers_unpinned() {
     }
 }
 
+/// [`asked_unpinned`] knows a fallback by the words of its note, so it is given
+/// a real one.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "macOS pins nothing, so no pool there holds a CPU to fall back from"
+)]
+fn a_fallback_to_unpinned_workers_is_not_asked_unpinned() {
+    // A worker on each allowed CPU holds them all, whatever the core kinds or a
+    // CPU quota would have `Workers::Auto` leave free.
+    let every_cpu = workers::topology::Topology::detect().cpu_count();
+    let first = workers::Pool::start(workers::Config {
+        workers: workers::Workers::Count(every_cpu),
+        ..Default::default()
+    })
+    .expect("start the first pool");
+    let second = workers::Pool::start(workers::Config::default()).expect("start the second pool");
+    let pinned = first.report().to_string();
+    let notes = second.report().notes.len();
+    let fallback = second.report().to_string();
+    second.shutdown_blocking().expect("stop the second pool");
+    first.shutdown_blocking().expect("stop the first pool");
+
+    assert!(all_pinned(&pinned), "{pinned}");
+    assert!(
+        notes > 0 && fallback.contains("unpinned: unpinned on "),
+        "{fallback}"
+    );
+    assert!(!asked_unpinned(&fallback), "{fallback}");
+}
+
 /// A stream node is built apart from the other nodes.
 #[test]
 fn a_stream_node_runs_its_workers_unpinned() {
@@ -155,9 +192,7 @@ fn a_node_given_no_placement_keeps_the_product_default() {
     for launched in [false, true] {
         let report = worker_report(launched, true);
         let kept = match cfg!(target_os = "linux") {
-            // Every worker pinned: a partly pinned pool also counts the
-            // workers left "unpinned on".
-            true => report.contains("pinned: pinned on ") && !report.contains("unpinned on "),
+            true => all_pinned(&report),
             false => asked_unpinned(&report),
         };
         assert!(kept, "launched {launched}: {report}");
