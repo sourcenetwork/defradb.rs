@@ -496,7 +496,9 @@ impl RetryTxn for NoCompletionTxn<'_> {
             return self.inner.finish_attempt_io(io, callbacks);
         }
         callbacks.run_before_commit()?;
-        // The commit can land, but its completion is never dispatched.
+        // The commit can land, but its completion is never dispatched:
+        // neither end's callbacks run.
+        callbacks.into_ends().1.forget();
         self.inner.finish_attempt_io(io, TxnCallbacks::new(false))
     }
 }
