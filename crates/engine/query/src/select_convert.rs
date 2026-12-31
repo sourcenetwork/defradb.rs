@@ -29,6 +29,26 @@ pub fn select_to_go_json(select: &Select) -> Value {
             Requestable::Select(sub) => select_to_go_json(sub),
             Requestable::Similarity(_) => Value::Null,
             Requestable::FullTextSearch(_) => Value::Null,
+            Requestable::Duration(duration) => {
+                let mut m = serde_json::Map::new();
+                m.insert("Name".into(), Value::String("DURATION".to_string()));
+                m.insert(
+                    "Alias".into(),
+                    duration
+                        .alias
+                        .as_ref()
+                        .map(|a| Value::String(a.clone()))
+                        .unwrap_or(Value::Null),
+                );
+                m.insert(
+                    "Duration".into(),
+                    duration
+                        .spec
+                        .as_ref()
+                        .map_or(Value::Null, |spec| spec.to_go_json()),
+                );
+                Value::Object(m)
+            }
             Requestable::Aggregate(agg) => {
                 let mut m = serde_json::Map::new();
                 m.insert(
@@ -108,6 +128,9 @@ fn aggregate_target_to_go_json(target: &AggregateTarget) -> Value {
             .map(|name| Value::String(name.clone()))
             .unwrap_or(Value::Null),
     );
+    if let Some(duration) = &target.duration {
+        m.insert("Duration".into(), duration.to_go_json());
+    }
     Value::Object(m)
 }
 

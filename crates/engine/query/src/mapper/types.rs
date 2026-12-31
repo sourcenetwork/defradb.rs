@@ -2,6 +2,7 @@
 
 use schema::CollectionVersion;
 
+use crate::date_maths::{DurationSpec, WrittenDuration};
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::cursor::{CursorAliases, CursorPageInfoFields, CursorParams};
@@ -297,7 +298,43 @@ impl FullTextSearch {
     }
 }
 
-/// Requestable items in a select (field, aggregate, sub-select, similarity, or full-text search)
+/// The time between two moments of each document, `DURATION(from:, to:, unit:)`
+#[derive(Debug, Clone, PartialEq)]
+pub struct DurationField {
+    /// What the request wrote, which is checked before it is run.
+    pub written: WrittenDuration,
+    /// The duration, when the request gave all three parts.
+    pub spec: Option<DurationSpec>,
+    /// Optional alias for output
+    pub alias: Option<String>,
+}
+
+impl DurationField {
+    pub fn new(written: WrittenDuration) -> Self {
+        Self {
+            spec: written.spec(),
+            written,
+            alias: None,
+        }
+    }
+
+    pub fn with_alias(mut self, alias: impl Into<String>) -> Self {
+        self.alias = Some(alias.into());
+        self
+    }
+
+    pub fn with_spec(mut self, spec: DurationSpec) -> Self {
+        self.spec = Some(spec);
+        self
+    }
+
+    /// Get the output name (alias if set, otherwise "DURATION")
+    pub fn output_name(&self) -> &str {
+        self.alias.as_deref().unwrap_or("DURATION")
+    }
+}
+
+/// Requestable items in a select (field, aggregate, sub-select, similarity, full-text search, or duration)
 #[derive(Debug, Clone, PartialEq)]
 pub enum Requestable {
     /// Simple field
@@ -310,6 +347,8 @@ pub enum Requestable {
     Similarity(Similarity),
     /// Full-text search scoring (BM25)
     FullTextSearch(FullTextSearch),
+    /// The time between two dates of the document
+    Duration(DurationField),
 }
 
 /// Aggregate function type
@@ -320,6 +359,8 @@ pub enum AggregateType {
     Average,
     Min,
     Max,
+    Earliest,
+    Latest,
 }
 
 impl AggregateType {
@@ -330,6 +371,8 @@ impl AggregateType {
             "AVG" => Some(Self::Average),
             "MIN" => Some(Self::Min),
             "MAX" => Some(Self::Max),
+            "EARLIEST" => Some(Self::Earliest),
+            "LATEST" => Some(Self::Latest),
             _ => None,
         }
     }
@@ -341,7 +384,15 @@ impl AggregateType {
             Self::Average => "AVG",
             Self::Min => "MIN",
             Self::Max => "MAX",
+            Self::Earliest => "EARLIEST",
+            Self::Latest => "LATEST",
         }
+    }
+
+    /// Whether it compares dates, so a collection's own field of that name
+    /// is left alone when the request gives it no argument.
+    pub fn is_date_extreme(&self) -> bool {
+        matches!(self, Self::Earliest | Self::Latest)
     }
 }
 
@@ -404,6 +455,15 @@ impl Aggregate {
         }
     }
 
+    pub fn of(aggregate_type: AggregateType, target: AggregateTarget) -> Self {
+        Self {
+            aggregate_type,
+            targets: vec![target],
+            filter: None,
+            alias: None,
+        }
+    }
+
     pub fn with_filter(mut self, filter: Filter) -> Self {
         self.filter = Some(filter);
         self
@@ -432,8 +492,11 @@ impl Aggregate {
 pub struct AggregateTarget {
     /// Host name (collection or field group)
     pub host_name: String,
-    /// Field name to aggregate
+    /// Field name to aggregate. For a duration it names the column the
+    /// duration is computed into.
     pub field_name: Option<String>,
+    /// The duration to aggregate in place of a field
+    pub duration: Option<DurationSpec>,
     /// Optional filter
     pub filter: Option<Filter>,
     /// Limit for the target
@@ -460,6 +523,8 @@ pub struct WrittenSelector {
     pub printed: String,
     /// The value of its `field` key, printed the same way.
     pub printed_field: Option<String>,
+    /// The parts of its `duration` key, as written.
+    pub duration: Option<WrittenDuration>,
     /// The variable that supplies the whole selector, if one does.
     pub variable: Option<String>,
     /// The variable's value is not an object, so nothing was read from it.
@@ -479,6 +544,7 @@ impl AggregateTarget {
         Self {
             host_name: host_name.into(),
             field_name: None,
+            duration: None,
             filter: None,
             limit: None,
             order: None,
@@ -492,6 +558,7 @@ impl AggregateTarget {
         Self {
             host_name: host_name.into(),
             field_name: Some(field_name.into()),
+            duration: None,
             filter: None,
             limit: None,
             order: None,
@@ -499,6 +566,14 @@ impl AggregateTarget {
             internal_key: None,
             written: None,
         }
+    }
+
+    /// A target that aggregates `duration`, read from the column it is
+    /// computed into.
+    pub fn with_duration(host_name: impl Into<String>, duration: DurationSpec) -> Self {
+        let mut target = Self::with_field(host_name, duration.column_name());
+        target.duration = Some(duration);
+        target
     }
 
     pub fn with_internal_key(mut self, key: impl Into<String>) -> Self {
@@ -560,7 +635,71 @@ pub struct Select {
     pub cursor_aliases: CursorAliases,
 }
 
+/// Whether `fields`, or any select among them, has an aggregate of a duration,
+/// `EARLIEST` or `LATEST`.
+pub fn any_date_aggregates(fields: &[Requestable]) -> bool {
+    fields.iter().any(|field| match field {
+        Requestable::Aggregate(agg) => {
+            agg.aggregate_type.is_date_extreme()
+                || agg.targets.iter().any(|target| target.duration.is_some())
+        }
+        Requestable::Select(select) => select.has_date_aggregates(),
+        Requestable::Field(_)
+        | Requestable::Duration(_)
+        | Requestable::Similarity(_)
+        | Requestable::FullTextSearch(_) => false,
+    })
+}
+
 impl Select {
+    /// Whether the select calculates with dates: a `DURATION`, an aggregate of
+    /// a duration, or `EARLIEST` or `LATEST`. Only the planner computes them.
+    pub fn has_date_maths(&self) -> bool {
+        self.fields.iter().any(|field| match field {
+            Requestable::Duration(_) => true,
+            Requestable::Aggregate(agg) => {
+                agg.aggregate_type.is_date_extreme()
+                    || agg.targets.iter().any(|target| target.duration.is_some())
+            }
+            Requestable::Field(_)
+            | Requestable::Select(_)
+            | Requestable::Similarity(_)
+            | Requestable::FullTextSearch(_) => false,
+        })
+    }
+
+    /// Whether the select, or any it selects, calculates with dates.
+    pub fn has_date_maths_deep(&self) -> bool {
+        self.has_date_maths()
+            || self.fields.iter().any(|field| {
+                matches!(field, Requestable::Select(select) if select.has_date_maths_deep())
+            })
+    }
+
+    /// Whether the select, or any it selects, has an aggregate of a duration,
+    /// `EARLIEST` or `LATEST`.
+    pub fn has_date_aggregates(&self) -> bool {
+        any_date_aggregates(&self.fields)
+    }
+
+    /// Whether this is an aggregate over a whole collection, `AVG(Users: {...})`,
+    /// which is parsed as a select of the collection named like the aggregate.
+    /// A collection of its own may be named `EARLIEST` or `LATEST`.
+    pub fn is_root_aggregate(&self) -> bool {
+        AggregateType::parse(&self.field.name).is_some_and(|kind| {
+            !kind.is_date_extreme()
+                || matches!(
+                    self.fields.as_slice(),
+                    [Requestable::Aggregate(aggregate)]
+                        if aggregate.aggregate_type == kind
+                            && aggregate
+                                .targets
+                                .first()
+                                .is_some_and(|target| target.host_name == self.collection_name)
+                )
+        })
+    }
+
     /// Create a new select for a collection
     pub fn new(collection_name: impl Into<String>) -> Self {
         let collection_name = collection_name.into();

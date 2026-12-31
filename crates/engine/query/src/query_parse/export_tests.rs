@@ -56,3 +56,24 @@ fn a_spread_excluded_by_its_type_is_not_repeated() {
 
     assert!(matches!(parse(query), Ok(ParsedOperation::Export(_))));
 }
+
+#[test]
+fn a_collection_named_earliest_is_its_own_root_target() {
+    let targets = |query: &str| match parse(query) {
+        Ok(ParsedOperation::Export(plan)) => plan
+            .root_targets()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        other => panic!("not an export: {other:?}"),
+    };
+    let own =
+        targets(r#"query { EARLIEST(filter: {title: {_eq: "a"}}) { title @export(as: "t") } }"#);
+    assert_eq!(own, vec![Some("EARLIEST".to_string())]);
+    let calculated =
+        targets(r#"query { Book { title @export(as: "t") } EARLIEST(Item: {field: at}) }"#);
+    assert_eq!(
+        calculated,
+        vec![Some("Book".to_string()), Some("Item".to_string())]
+    );
+}

@@ -6,6 +6,7 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, FieldKind, ScalarKind};
 use serde_json::Value as JsonValue;
 
+use crate::date_maths::DateExtremum;
 use crate::error::Result;
 use crate::mapper::{AggregateTarget, AggregateType, Requestable, Select};
 use crate::plan::aggregate::{Extreme, Extremum, SumTotal};
@@ -128,6 +129,9 @@ impl QueryRunner {
                             Requestable::FullTextSearch(fts) => {
                                 fields.insert(fts.output_name().to_string());
                             }
+                            Requestable::Duration(duration) => {
+                                fields.insert(duration.output_name().to_string());
+                            }
                         }
                     }
                     Some((s.field.output_name().to_string(), fields))
@@ -187,6 +191,7 @@ impl QueryRunner {
                         AggregateType::Min => Extremum::new(Extreme::Min),
                         _ => Extremum::new(Extreme::Max),
                     };
+                    let mut date_extremum = DateExtremum::new(agg_type == AggregateType::Latest);
 
                     for &(target, precision) in &aggregate.targets {
                         let relation_name = &target.host_name;
@@ -285,6 +290,13 @@ impl QueryRunner {
                                             }
                                         }
                                     }
+                                    AggregateType::Earliest | AggregateType::Latest => {
+                                        for item in &final_items {
+                                            if let Some(value) = extract_value(item, field_name) {
+                                                date_extremum.offer(value);
+                                            }
+                                        }
+                                    }
                                 }
                             } else {
                                 // Scalar data: multi-field per-document aggregate
@@ -309,6 +321,7 @@ impl QueryRunner {
                                         AggregateType::Min | AggregateType::Max => {
                                             extremum.offer(relation_data);
                                         }
+                                        AggregateType::Earliest | AggregateType::Latest => {}
                                     }
                                 }
                             }
@@ -336,6 +349,7 @@ impl QueryRunner {
                             }
                         }
                         AggregateType::Min | AggregateType::Max => extremum.to_integral_json(),
+                        AggregateType::Earliest | AggregateType::Latest => date_extremum.to_json(),
                     };
 
                     obj.insert(output_name.to_owned(), computed_value);

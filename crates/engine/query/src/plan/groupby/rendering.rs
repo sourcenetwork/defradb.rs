@@ -2,6 +2,7 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value as JsonValue;
 use std::fmt::Write;
 
+use crate::date_maths::DateExtremum;
 use crate::document::{DocumentMapping, RenderKey};
 use crate::mapper::{AggregateType, Filter, Limit, OrderBy, OrderDirection};
 use crate::plan::aggregate::{AggregateOp, Extreme, Extremum, SumOp};
@@ -534,6 +535,16 @@ impl GroupByNode {
                     }
                 }
                 max.to_json()
+            }
+            AggregateType::Earliest | AggregateType::Latest => {
+                let mut extremum =
+                    DateExtremum::new(agg_def.aggregate_type == AggregateType::Latest);
+                for doc in &visible_docs {
+                    if let Some(value) = doc.get(agg_def.field_index) {
+                        extremum.offer(value);
+                    }
+                }
+                extremum.to_json()
             }
         }
     }

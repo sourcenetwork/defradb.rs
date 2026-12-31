@@ -438,6 +438,7 @@ fn format_top_level_aggregate(
                 }
             }
             AggregateType::Count => JsonValue::Number((*f as i64).into()),
+            AggregateType::Earliest | AggregateType::Latest => JsonValue::Null,
         },
         other => scalar_to_json(other, ColumnRender::Aggregate(agg_type), non_finite),
     }

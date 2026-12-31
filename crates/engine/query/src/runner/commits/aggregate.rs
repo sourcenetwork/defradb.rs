@@ -189,6 +189,8 @@ impl QueryRunner {
                 let values = self.collect_commit_numeric_values(commit, group_docs, field_name);
                 max_commit_numeric_values(&values)
             }
+            // Commits hold no dates to compare.
+            AggregateType::Earliest | AggregateType::Latest => JsonValue::Null,
         }
     }
 }

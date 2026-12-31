@@ -1381,10 +1381,15 @@ impl QueryRunner {
         if let Some(version_sel) = version_select {
             let fetcher: &dyn crate::fetcher::DocFetcher = fetcher.as_ref();
             let output_name = version_sel.field.output_name().to_string();
+            let enriched_after = mutation.fields.iter().any(|field| match field {
+                Requestable::Select(select) => select.field.name != "_version",
+                Requestable::Duration(_) => true,
+                _ => false,
+            });
             let docid_explicitly_requested = mutation
                 .requested_fields()
                 .iter()
-                .any(|f| f.name == "_docID");
+                .any(|f| f.name == "_docID" && f.output_name() == "_docID");
 
             for result in &mut results {
                 if let JsonValue::Object(ref mut obj) = result {
@@ -1404,7 +1409,8 @@ impl QueryRunner {
                     }
 
                     // Remove _docID from output if it was only added internally for version lookup
-                    if !docid_explicitly_requested {
+                    // (the relations and durations of the result are still to read through it)
+                    if !docid_explicitly_requested && !enriched_after {
                         obj.remove("_docID");
                     }
                 }
@@ -1430,17 +1436,66 @@ impl QueryRunner {
             })
             .collect();
 
-        if !relation_selects.is_empty() {
+        // A date calculation is measured by the engine's own select of the
+        // document, which also gives its relations their arguments.
+        let measures = mutation
+            .fields
+            .iter()
+            .any(|field| matches!(field, Requestable::Duration(_)))
+            || relation_selects
+                .iter()
+                .any(|select| select.has_date_maths_deep());
+
+        if !relation_selects.is_empty() || measures {
             let docid_explicitly_requested = mutation
                 .requested_fields()
                 .iter()
-                .any(|f| f.name == "_docID");
+                .any(|f| f.name == "_docID" && f.output_name() == "_docID");
+            let mut runner = self.clone();
+            runner.request_time = Some(request_time);
 
             for result in &mut results {
                 if let JsonValue::Object(ref mut obj) = result {
                     if let Some(doc_id) =
                         obj.get("_docID").and_then(|v| v.as_str()).map(String::from)
                     {
+                        if measures {
+                            let mut select = crate::mapper::Select::new(&mutation.collection_name);
+                            select.doc_ids = Some(vec![doc_id.clone()]);
+                            select.fields = mutation
+                                .fields
+                                .iter()
+                                .filter(|field| match field {
+                                    Requestable::Duration(_) => true,
+                                    Requestable::Select(select) => select.field.name != "_version",
+                                    _ => false,
+                                })
+                                .cloned()
+                                .collect();
+                            let fetched = runner
+                                .execute_select_internal(
+                                    &select,
+                                    fetcher.as_ref(),
+                                    caller_identity.clone(),
+                                    &mut Vec::new(),
+                                )
+                                .await?;
+                            let Some(JsonValue::Object(fetched)) =
+                                fetched.as_array().and_then(|docs| docs.first())
+                            else {
+                                return Err(QueryError::execution(
+                                    "the result of the mutation can't be read back to calculate its dates",
+                                ));
+                            };
+                            // The ID goes first: a calculation may be named `_docID`.
+                            if !docid_explicitly_requested {
+                                obj.remove("_docID");
+                            }
+                            for (key, value) in fetched {
+                                obj.insert(key.clone(), value.clone());
+                            }
+                            continue;
+                        }
                         // Build a GQL query to fetch relation data for this document
                         let mut relation_fields = String::new();
                         for sel in &relation_selects {

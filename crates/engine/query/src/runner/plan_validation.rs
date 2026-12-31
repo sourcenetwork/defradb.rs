@@ -227,8 +227,19 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
                 Requestable::FullTextSearch(_) => {
                     // Full-text search is allowed at group level
                 }
+                Requestable::Duration(_) => {
+                    return Err(QueryError::parse(
+                        "cannot select a non-group-by field at group-level",
+                    ));
+                }
             }
         }
+    }
+
+    if select.group_by.is_some() && selects_dates_of_inner_groups(select) {
+        return Err(QueryError::invalid_argument(
+            "a filter, order, limit or offset is not available in a date calculation over the groups of a GROUP",
+        ));
     }
 
     // Validate _group references only appear within groupBy context
@@ -292,6 +303,31 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
     }
 
     Ok(())
+}
+
+/// Whether a grouped `GROUP` below `select` calculates with dates over a part
+/// of its groups: they are calculated over all their documents.
+fn selects_dates_of_inner_groups(select: &Select) -> bool {
+    select.fields.iter().any(|field| {
+        let Requestable::Select(group) = field else {
+            return false;
+        };
+        group.field.name == "GROUP"
+            && (selects_dates_of_inner_groups(group)
+                || group.group_by.is_some()
+                    && group.fields.iter().any(|field| match field {
+                        Requestable::Aggregate(aggregate) => {
+                            aggregate.targets.iter().any(|target| {
+                                (aggregate.aggregate_type.is_date_extreme()
+                                    || target.duration.is_some())
+                                    && (target.filter.is_some()
+                                        || target.order.is_some()
+                                        || target.limit.is_some())
+                            })
+                        }
+                        _ => false,
+                    }))
+    })
 }
 
 fn validate_filter_fields(

@@ -7,11 +7,12 @@
 use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value;
 
+use crate::date_maths::{DurationSpec, WrittenDuration};
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::{
-    Aggregate, AggregateTarget, AggregateType, Field, Filter, GroupBy, Limit, OrderBy,
-    OrderCondition, OrderDirection, Requestable, Select,
+    Aggregate, AggregateTarget, AggregateType, DurationField, Field, Filter, GroupBy, Limit,
+    OrderBy, OrderCondition, OrderDirection, Requestable, Select,
 };
 use crate::plan::{
     lens_node::LensNode,
@@ -21,6 +22,36 @@ use crate::plan::{
 use crate::planner::{PlanNode, PlanResult, Planner};
 
 impl Planner {
+    /// A view answers `DURATION` of its own documents. The aggregates of
+    /// durations, `EARLIEST` and `LATEST`, and the `DURATION` of a relation,
+    /// are refused: a view reads the results of its query, not the documents.
+    pub(super) fn check_date_maths_of_view(select: &Select) -> Result<()> {
+        let relation = select.fields.iter().any(
+            |field| matches!(field, Requestable::Select(nested) if nested.has_date_maths_deep()),
+        );
+        if select.has_date_aggregates() || relation {
+            return Err(QueryError::invalid_argument(
+                "the aggregates of a duration, EARLIEST, LATEST and the DURATION of a relation are not available on a view",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Keeps the fields of the view's own `DURATION`s in its mapping, unrendered unless selected.
+    pub(super) fn keep_view_duration_fields(
+        select: &Select,
+        collection: &schema::CollectionVersion,
+        mapping: &mut DocumentMapping,
+    ) {
+        for field in &select.fields {
+            if let Requestable::Duration(duration) = field {
+                if let Some(spec) = &duration.spec {
+                    super::builder::keep_duration_fields(mapping, collection, spec);
+                }
+            }
+        }
+    }
+
     /// Validate that all nested select fields exist in the target collection's schema.
     ///
     /// This catches invalid field references in view queries, e.g. querying
@@ -70,6 +101,7 @@ impl Planner {
         // This catches references to fields that don't exist in the view's SDL,
         // e.g. circular view references where an embedded type omits a relation.
         self.validate_nested_select_fields(select, collection)?;
+        Self::check_date_maths_of_view(select)?;
 
         let source_fields_json = query_source
             .query
@@ -88,6 +120,7 @@ impl Planner {
 
         // Build the target (view) mapping
         let mut target_mapping = self.build_mapping(select, collection)?;
+        Self::keep_view_duration_fields(select, collection, &mut target_mapping);
 
         // Build child mappings for nested selects (relations) in the view.
         // We use the stored Select JSON inner fields because they preserve
@@ -142,11 +175,21 @@ impl Planner {
 
         // Always wrap viewNode in SelectNode (Go always has selectNode → viewNode).
         // Apply user's query-level filter if present.
-        let plan: Box<dyn PlanNode> = if let Some(ref filter) = select.filter {
-            Box::new(SelectNode::new(view_plan, target_mapping).with_filter(filter.clone()))
+        let view_plan = self.add_duration_field_nodes(view_plan, select, &target_mapping)?;
+        let mut plan: Box<dyn PlanNode> = if let Some(ref filter) = select.filter {
+            Box::new(SelectNode::new(view_plan, target_mapping.clone()).with_filter(filter.clone()))
         } else {
-            Box::new(SelectNode::new(view_plan, target_mapping))
+            Box::new(SelectNode::new(view_plan, target_mapping.clone()))
         };
+        // A live view otherwise ignores the order and limit of the outer select;
+        // one that calculates a duration is ordered by it, so they apply.
+        if select
+            .fields
+            .iter()
+            .any(|field| matches!(field, Requestable::Duration(_)))
+        {
+            plan = Self::order_and_limit_view(plan, select, &target_mapping);
+        }
 
         Ok(PlanResult {
             plan,
@@ -185,6 +228,18 @@ fn requestable_from_go_json(value: &Value) -> Result<Requestable> {
     }
     if value.get("Targets").is_some() {
         return Ok(Requestable::Aggregate(aggregate_from_go_json(value)?));
+    }
+    if let Some(duration) = value.get("Duration") {
+        let spec = DurationSpec::from_go_json(duration).ok_or_else(|| {
+            QueryError::execution("view QuerySource.Query duration is not a valid duration")
+        })?;
+        let mut field = DurationField::new(WrittenDuration::default());
+        field.spec = Some(spec);
+        field.alias = value
+            .get("Alias")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        return Ok(Requestable::Duration(field));
     }
 
     let name = value
@@ -230,9 +285,18 @@ fn aggregate_target_from_go_json(value: &Value) -> Result<AggregateTarget> {
         .get("HostName")
         .and_then(Value::as_str)
         .ok_or_else(|| QueryError::execution("view QuerySource.Query target missing 'HostName'"))?;
-    let mut target = match value.get("ChildName").and_then(Value::as_str) {
-        Some(field_name) => AggregateTarget::with_field(host_name, field_name),
-        None => AggregateTarget::new(host_name),
+    let mut target = match (
+        value.get("Duration").filter(|duration| !duration.is_null()),
+        value.get("ChildName").and_then(Value::as_str),
+    ) {
+        (Some(duration), _) => {
+            let spec = DurationSpec::from_go_json(duration).ok_or_else(|| {
+                QueryError::execution("view QuerySource.Query duration is not a valid duration")
+            })?;
+            AggregateTarget::with_duration(host_name, spec)
+        }
+        (None, Some(field_name)) => AggregateTarget::with_field(host_name, field_name),
+        (None, None) => AggregateTarget::new(host_name),
     };
     target.filter = filter_from_go_json(value.get("Filter"))?;
     target.limit = limit_from_go_json(value)?;

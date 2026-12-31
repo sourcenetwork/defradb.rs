@@ -383,10 +383,13 @@ impl<'a> ScopeCollector<'a> {
         // parser sets `select.field.name` to the aggregate keyword (`agg.aggregate_type.as_str()`),
         // never to the collection name. A normal collection query whose sole field is a nested
         // aggregate (`{ Parent { _count(children: {}) } }`) has `select.field.name == "Parent"`
-        // and must NOT take this branch.
+        // and must NOT take this branch, even when the collection is named `EARLIEST` or `LATEST`.
         if select.fields.len() == 1 {
             if let Requestable::Aggregate(agg) = &select.fields[0] {
-                if !agg.targets.is_empty() && select.field.name == agg.aggregate_type.as_str() {
+                if !agg.targets.is_empty()
+                    && select.field.name == agg.aggregate_type.as_str()
+                    && select.is_root_aggregate()
+                {
                     for target in &agg.targets {
                         match self.resolve_by_name(&target.host_name).await? {
                             Some(col) => {
@@ -509,7 +512,7 @@ impl<'a> ScopeCollector<'a> {
                             self.push_collection(&related, NodePermission::CollectionGet);
                         }
                     }
-                    Requestable::Similarity(_) => {}
+                    Requestable::Similarity(_) | Requestable::Duration(_) => {}
                 }
             }
             Ok(())

@@ -280,6 +280,25 @@ impl Mutation {
         self
     }
 
+    /// What the result this mutation asks for cannot have, when it asks for a
+    /// date calculation: the aggregates of the result and of the documents it
+    /// selects are not calculated, and a
+    /// deleted document has nothing left to measure.
+    pub fn date_maths_refusal(&self) -> Option<&'static str> {
+        if super::types::any_date_aggregates(&self.fields) {
+            return Some(
+                "the aggregates of a duration, EARLIEST and LATEST are not available in the result of a mutation",
+            );
+        }
+        let measures = self.fields.iter().any(|field| match field {
+            Requestable::Duration(_) => true,
+            Requestable::Select(select) => select.has_date_maths_deep(),
+            _ => false,
+        });
+        (measures && self.mutation_type == MutationType::Delete)
+            .then_some("a date calculation is not available in the result of a delete")
+    }
+
     /// Get all requested simple fields (not nested selects or aggregates).
     pub fn requested_fields(&self) -> Vec<&super::Field> {
         self.fields

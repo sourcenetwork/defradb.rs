@@ -7,11 +7,16 @@ use rapidhash::RapidHashMap;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
-use crate::mapper::{AggregateType, Requestable, Select};
-use crate::plan::aggregate::target_stores_floats_in;
+use crate::mapper::{
+    Aggregate, AggregateTarget, AggregateType, Filter, Limit, OrderBy, Requestable, Select,
+};
+use crate::plan::aggregate::{
+    target_stores_floats_in, AggregateNode, AggregateOp, NumericSourceMeta,
+};
 use crate::plan::{
-    AverageNode, AvgSourceMeta, BM25Node, CountNode, CountSourceMeta, MaxNode, MaxSourceMeta,
-    MinNode, MinSourceMeta, SimilarityNode, SumNode, SumSourceMeta,
+    AverageNode, AvgSourceMeta, BM25Node, CountNode, CountSourceMeta, DurationNode, EarliestNode,
+    LatestNode, MaxNode, MaxSourceMeta, MinNode, MinSourceMeta, SimilarityNode, SumNode,
+    SumSourceMeta,
 };
 use crate::planner::PlanNode;
 use schema::{FieldKind, ScalarArrayKind};
@@ -83,6 +88,82 @@ impl Planner {
                         }),
                 ));
             }
+        }
+        Ok(plan)
+    }
+
+    /// Add a DurationNode to the plan for each duration the select computes
+    /// over its own documents: each `DURATION` field, and each aggregate of a
+    /// duration over the collection or its groups.
+    ///
+    /// They are added after the permission filter, so a duration is only ever
+    /// measured on a row the reader may read.
+    pub(super) fn add_duration_nodes(
+        &self,
+        plan: Box<dyn PlanNode>,
+        select: &Select,
+        mapping: &DocumentMapping,
+    ) -> Result<Box<dyn PlanNode>> {
+        let mut plan = self.add_duration_field_nodes(plan, select, mapping)?;
+        let mut aggregated: Vec<String> = Vec::new();
+        for (agg, host) in own_document_aggregates(select) {
+            for target in &agg.targets {
+                let Some(spec) = &target.duration else {
+                    continue;
+                };
+                if !target_reads_own_documents(target, host) {
+                    continue;
+                }
+                let column = spec.column_name();
+                if aggregated.contains(&column) {
+                    continue;
+                }
+                let index = mapping.first_index_of_name(&column).ok_or_else(|| {
+                    QueryError::internal(format!("duration column '{column}' not found in mapping"))
+                })?;
+                plan = Box::new(DurationNode::new(
+                    plan,
+                    mapping.clone(),
+                    spec.clone(),
+                    self.request_now(),
+                    index,
+                )?);
+                aggregated.push(column);
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Add a DurationNode to the plan for each `DURATION` field of the select.
+    pub(super) fn add_duration_field_nodes(
+        &self,
+        mut plan: Box<dyn PlanNode>,
+        select: &Select,
+        mapping: &DocumentMapping,
+    ) -> Result<Box<dyn PlanNode>> {
+        for field in &select.fields {
+            let Requestable::Duration(duration) = field else {
+                continue;
+            };
+            let spec = duration
+                .spec
+                .clone()
+                .ok_or_else(|| QueryError::execution("DURATION needs a from, a to and a unit"))?;
+            let index = mapping
+                .try_find_index_from_render_key(duration.output_name())
+                .ok_or_else(|| {
+                    QueryError::internal(format!(
+                        "duration output '{}' not found in mapping render keys",
+                        duration.output_name()
+                    ))
+                })?;
+            plan = Box::new(DurationNode::new(
+                plan,
+                mapping.clone(),
+                spec,
+                self.request_now(),
+                index,
+            )?);
         }
         Ok(plan)
     }
@@ -166,8 +247,13 @@ impl Planner {
 
                     if host_name == "GROUP" {
                         if let Some(ref fname) = target.field_name {
-                            let is_aggregate_name =
-                                matches!(fname.as_str(), "COUNT" | "SUM" | "AVG" | "MIN" | "MAX");
+                            // A date calculation reads a stored date only, so a name
+                            // it is given is a field, even one such as `EARLIEST`.
+                            let is_aggregate_name = !agg.aggregate_type.is_date_extreme()
+                                && matches!(
+                                    fname.as_str(),
+                                    "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "EARLIEST" | "LATEST"
+                                );
                             if is_aggregate_name || mapping.first_index_of_name(fname).is_none() {
                                 is_array_aggregate = true;
                                 array_field_index =
@@ -215,6 +301,15 @@ impl Planner {
                 } else {
                     None
                 };
+                // The documents of a group are ordered before the limit takes its
+                // page, for the aggregates that are new: a duration, EARLIEST and
+                // LATEST. The numeric aggregates of a group read them as stored.
+                let target_order = agg.targets.first().and_then(|target| {
+                    (target.host_name == "GROUP"
+                        && (agg.aggregate_type.is_date_extreme() || target.duration.is_some()))
+                    .then(|| target.order.clone())
+                    .flatten()
+                });
 
                 match agg.aggregate_type {
                     AggregateType::Count => {
@@ -233,6 +328,9 @@ impl Planner {
                         }
                         if let Some(limit) = target_limit {
                             node = node.with_limit(limit);
+                        }
+                        if let Some(order) = target_order.clone() {
+                            node = node.with_order(order);
                         }
                         let sources: Vec<CountSourceMeta> = agg
                             .targets
@@ -273,6 +371,9 @@ impl Planner {
                         if let Some(limit) = target_limit {
                             node = node.with_limit(limit);
                         }
+                        if let Some(order) = target_order.clone() {
+                            node = node.with_order(order);
+                        }
                         let sources: Vec<SumSourceMeta> = agg
                             .targets
                             .iter()
@@ -308,6 +409,9 @@ impl Planner {
                         if let Some(limit) = target_limit {
                             node = node.with_limit(limit);
                         }
+                        if let Some(order) = target_order.clone() {
+                            node = node.with_order(order);
+                        }
                         let sources: Vec<AvgSourceMeta> = agg
                             .targets
                             .iter()
@@ -341,6 +445,9 @@ impl Planner {
                         }
                         if let Some(limit) = target_limit {
                             node = node.with_limit(limit);
+                        }
+                        if let Some(order) = target_order.clone() {
+                            node = node.with_order(order);
                         }
                         let sources: Vec<MinSourceMeta> = agg
                             .targets
@@ -376,6 +483,9 @@ impl Planner {
                         if let Some(limit) = target_limit {
                             node = node.with_limit(limit);
                         }
+                        if let Some(order) = target_order.clone() {
+                            node = node.with_order(order);
+                        }
                         let sources: Vec<MaxSourceMeta> = agg
                             .targets
                             .iter()
@@ -393,9 +503,112 @@ impl Planner {
                         node = node.with_sources(sources);
                         plan = Box::new(node);
                     }
+                    AggregateType::Earliest | AggregateType::Latest => {
+                        let source = DateAggregateSource {
+                            array: is_array_aggregate.then_some((
+                                array_field_index,
+                                target_field_name.clone(),
+                                child_target.clone(),
+                            )),
+                            filter: target_filter,
+                            limit: target_limit,
+                            order: target_order,
+                            sources: agg
+                                .targets
+                                .iter()
+                                .map(|target| NumericSourceMeta {
+                                    field_name: if !target.host_name.is_empty() {
+                                        target.host_name.clone()
+                                    } else {
+                                        select.collection_name.clone()
+                                    },
+                                    child_field_name: target.field_name.clone(),
+                                    filter: target.filter.clone(),
+                                    is_inline_array: is_array_aggregate
+                                        && target.field_name.is_none(),
+                                })
+                                .collect(),
+                        };
+                        plan = if agg.aggregate_type == AggregateType::Earliest {
+                            source.wrap(EarliestNode::new(
+                                plan,
+                                mapping.clone(),
+                                field_index,
+                                agg_index,
+                            ))
+                        } else {
+                            source.wrap(LatestNode::new(
+                                plan,
+                                mapping.clone(),
+                                field_index,
+                                agg_index,
+                            ))
+                        };
+                    }
                 }
             }
         }
         Ok(plan)
+    }
+}
+
+/// The aggregates that read the documents of `select` itself: its own, and
+/// those inside its `GROUP`s, each with the select it is written in.
+pub(crate) fn own_document_aggregates(select: &Select) -> Vec<(&Aggregate, &Select)> {
+    let mut found = Vec::new();
+    for field in &select.fields {
+        match field {
+            Requestable::Aggregate(agg) => found.push((agg, select)),
+            Requestable::Select(group) if group.collection_name == "GROUP" => {
+                found.extend(own_document_aggregates(group));
+            }
+            Requestable::Select(_)
+            | Requestable::Field(_)
+            | Requestable::Similarity(_)
+            | Requestable::FullTextSearch(_)
+            | Requestable::Duration(_) => {}
+        }
+    }
+    found
+}
+
+/// Whether an aggregate target reads the documents of the select itself, its
+/// own or its groups', rather than those of a relation.
+pub(crate) fn target_reads_own_documents(target: &AggregateTarget, select: &Select) -> bool {
+    target.host_name.is_empty()
+        || target.host_name == "GROUP"
+        || target.host_name == select.collection_name
+}
+
+/// What an EARLIEST or LATEST node reads, set on it as the other aggregates' are.
+struct DateAggregateSource {
+    array: Option<(usize, String, Option<AggregateTarget>)>,
+    filter: Option<Filter>,
+    limit: Option<Limit>,
+    order: Option<OrderBy>,
+    sources: Vec<NumericSourceMeta>,
+}
+
+impl DateAggregateSource {
+    fn wrap<Op>(self, mut node: AggregateNode<Op>) -> Box<dyn PlanNode>
+    where
+        Op: AggregateOp<SourceMeta = NumericSourceMeta>,
+    {
+        if let Some((index, field_name, target)) = self.array {
+            node = node.with_child_aggregate_source(index, field_name);
+            if let Some(target) = target {
+                node = node.with_child_aggregate_target(target);
+            }
+        }
+        if let Some(filter) = self.filter {
+            node = node.with_filter(filter);
+        }
+        if let Some(limit) = self.limit {
+            node = node.with_limit(limit);
+        }
+        if let Some(order) = self.order {
+            node = node.with_order(order);
+        }
+        Box::new(node.with_sources(self.sources))
     }
 }

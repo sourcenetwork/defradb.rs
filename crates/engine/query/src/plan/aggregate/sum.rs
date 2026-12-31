@@ -299,6 +299,10 @@ pub fn target_stores_floats(
     collection: &schema::CollectionVersion,
     target: &crate::mapper::AggregateTarget,
 ) -> bool {
+    // A duration is a Float.
+    if target.duration.is_some() {
+        return true;
+    }
     let own = target.host_name.is_empty()
         || target.host_name == "GROUP"
         || target.host_name == collection.name;
@@ -335,13 +339,19 @@ pub fn target_stores_floats_in(
 ) -> bool {
     use crate::mapper::{AggregateType, Requestable};
 
+    if target.duration.is_some() {
+        return true;
+    }
     if target.host_name == "GROUP" {
         if let Some(name) = target.field_name.as_deref() {
             // The planner's own rule: a name that is an aggregate's output, or
             // is not a field of the collection, is read from the group array;
             // anything else is read as the field it names. Mirror it, or the
             // type would come from a source the plan does not read.
-            let is_aggregate_name = matches!(name, "COUNT" | "SUM" | "AVG" | "MIN" | "MAX");
+            let is_aggregate_name = matches!(
+                name,
+                "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "EARLIEST" | "LATEST"
+            );
             if !is_aggregate_name && collection.field_by_name(name).is_some() {
                 return target_stores_floats(collection, target);
             }

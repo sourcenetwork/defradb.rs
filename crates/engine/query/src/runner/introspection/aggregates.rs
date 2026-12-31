@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use super::schema_model::{
     EnumDef as Enum, EnumValueDef as EnumItem, InputObjectDef as InputObject,
     InputValueDef as InputValue, TypeDef as Type, TypeRef,
 };
+use crate::date_maths::{has_date_field, is_date_field, DurationUnit, UTC_NOW};
 use schema::{CollectionVersion, FieldDescription, FieldKind, ScalarArrayKind};
 
 /// Build aggregate selector input types and register them for a collection.
@@ -9,6 +12,7 @@ use schema::{CollectionVersion, FieldDescription, FieldKind, ScalarArrayKind};
 pub(super) fn build_aggregate_types_for_collection(
     collection: &CollectionVersion,
     similarity_targets: &[&FieldDescription],
+    unit_type: &str,
 ) -> Vec<Type> {
     let coll_name = &collection.name;
     let mut types = Vec::new();
@@ -54,10 +58,23 @@ pub(super) fn build_aggregate_types_for_collection(
     let numeric_enum_name = format!("{}NumericFieldsArg", coll_name);
     // (Enum is registered separately)
 
-    let numeric_selector = InputObject::new(format!("{}__NumericSelector", coll_name))
+    // A collection with a DateTime field may aggregate a duration instead of a field.
+    let dated = has_date_field(collection);
+    let mut numeric_selector = InputObject::new(format!("{}__NumericSelector", coll_name));
+    if dated {
+        numeric_selector = numeric_selector.field(InputValue::new(
+            "duration",
+            TypeRef::named(format!("{}__DurationSelector", coll_name)),
+        ));
+    }
+    let numeric_selector = numeric_selector
         .field(InputValue::new(
             "field",
-            TypeRef::named_nn(&numeric_enum_name),
+            if dated {
+                TypeRef::named(&numeric_enum_name)
+            } else {
+                TypeRef::named_nn(&numeric_enum_name)
+            },
         ))
         .field(
             InputValue::new("filter", TypeRef::named(format!("{}FilterArg", coll_name)))
@@ -79,6 +96,10 @@ pub(super) fn build_aggregate_types_for_collection(
             .description(super::descriptions::ORDER_ARG),
         );
     types.push(numeric_selector.into());
+
+    if dated {
+        types.extend(date_types(collection, unit_type));
+    }
 
     // Per-field selectors for inline arrays
     for field in &collection.fields {
@@ -227,4 +248,83 @@ pub(super) fn build_numeric_fields_enum(collection: &CollectionVersion) -> Enum 
     }
 
     enum_type
+}
+
+/// The types a collection's date calculations are made of: the enums of the
+/// fields they read, the selector of a duration, and the selector of `EARLIEST`
+/// and `LATEST`.
+fn date_types(collection: &CollectionVersion, unit_type: &str) -> Vec<Type> {
+    let coll_name = &collection.name;
+    let mut date_fields = Enum::new(format!("{coll_name}DateFieldsArg"));
+    let mut duration_ends = Enum::new(format!("{coll_name}DurationArg"));
+    for field in collection
+        .fields
+        .iter()
+        .filter(|field| is_date_field(field))
+    {
+        date_fields = date_fields.item(EnumItem::new(&field.name));
+        duration_ends = duration_ends.item(EnumItem::new(&field.name));
+    }
+    duration_ends = duration_ends.item(EnumItem::new(UTC_NOW));
+
+    let duration_selector = InputObject::new(format!("{coll_name}__DurationSelector"))
+        .field(InputValue::new(
+            "from",
+            TypeRef::named_nn(format!("{coll_name}DurationArg")),
+        ))
+        .field(InputValue::new(
+            "to",
+            TypeRef::named_nn(format!("{coll_name}DurationArg")),
+        ))
+        .field(InputValue::new("unit", TypeRef::named_nn(unit_type)));
+
+    let date_selector = InputObject::new(format!("{coll_name}__DateSelector"))
+        .field(InputValue::new(
+            "field",
+            TypeRef::named_nn(format!("{coll_name}DateFieldsArg")),
+        ))
+        .field(
+            InputValue::new("filter", TypeRef::named(format!("{coll_name}FilterArg")))
+                .description(super::descriptions::AGGREGATE_FILTER_ARG),
+        )
+        .field(
+            InputValue::new("limit", TypeRef::named("Int"))
+                .description(super::descriptions::LIMIT_ARG),
+        )
+        .field(
+            InputValue::new("offset", TypeRef::named("Int"))
+                .description(super::descriptions::OFFSET_ARG),
+        )
+        .field(
+            InputValue::new("order", TypeRef::named_list(format!("{coll_name}OrderArg")))
+                .description(super::descriptions::ORDER_ARG),
+        );
+
+    vec![
+        date_fields.into(),
+        duration_ends.into(),
+        duration_selector.into(),
+        date_selector.into(),
+    ]
+}
+
+/// The name of the enum of duration units: `DurationUnit`, or the first of
+/// `DurationUnit_`, `DurationUnit__`, ... when collections have the names before
+/// it, since a type of the same name would replace the enum.
+pub(super) fn duration_unit_name(collections: &[Arc<CollectionVersion>]) -> String {
+    let mut name = "DurationUnit".to_string();
+    while collections.iter().any(|collection| collection.name == name) {
+        name.push('_');
+    }
+    name
+}
+
+/// The enum of duration units, registered once for every collection with a
+/// DateTime field.
+pub(super) fn duration_unit_enum(name: &str) -> Enum {
+    DurationUnit::ALL
+        .into_iter()
+        .fold(Enum::new(name), |unit, value| {
+            unit.item(EnumItem::new(value.as_str()))
+        })
 }

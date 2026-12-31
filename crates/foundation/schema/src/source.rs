@@ -223,7 +223,9 @@ impl Serialize for GoField<'_> {
             .0
             .as_object()
             .ok_or_else(|| S::Error::custom("query field must be an object"))?;
-        let mut map = serializer.serialize_map(Some(2))?;
+        // `Duration` is a Rust extension: Go's field has no such key.
+        let duration = object.get("Duration").filter(|value| !value.is_null());
+        let mut map = serializer.serialize_map(Some(2 + usize::from(duration.is_some())))?;
         map.serialize_entry(
             "Name",
             object
@@ -232,6 +234,9 @@ impl Serialize for GoField<'_> {
                 .unwrap_or(""),
         )?;
         map.serialize_entry("Alias", &Nullable(object.get("Alias")))?;
+        if let Some(duration) = duration {
+            map.serialize_entry("Duration", duration)?;
+        }
         map.end()
     }
 }
@@ -293,7 +298,8 @@ impl Serialize for GoAggregateTarget<'_> {
             .0
             .as_object()
             .ok_or_else(|| S::Error::custom("aggregate target must be an object"))?;
-        let mut map = serializer.serialize_map(Some(7))?;
+        let duration = object.get("Duration").filter(|value| !value.is_null());
+        let mut map = serializer.serialize_map(Some(7 + usize::from(duration.is_some())))?;
         map.serialize_entry("Limit", &Nullable(object.get("Limit")))?;
         map.serialize_entry("Offset", &Nullable(object.get("Offset")))?;
         map.serialize_entry("OrderBy", &GoOptionalOrderBy(object.get("OrderBy")))?;
@@ -307,6 +313,10 @@ impl Serialize for GoAggregateTarget<'_> {
                 .unwrap_or(""),
         )?;
         map.serialize_entry("ChildName", &Nullable(object.get("ChildName")))?;
+        // A Rust extension: Go's target has no `Duration`.
+        if let Some(duration) = duration {
+            map.serialize_entry("Duration", duration)?;
+        }
         map.end()
     }
 }

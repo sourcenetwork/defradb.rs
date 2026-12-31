@@ -124,7 +124,9 @@ impl ExportOperation {
                         } else {
                             out.push((None, acp::nac::NodePermission::DocumentUpdate));
                         }
-                    } else if crate::mapper::AggregateType::parse(&field.name).is_some() {
+                    } else if crate::mapper::AggregateType::parse(&field.name).is_some_and(|kind| {
+                        !(kind.is_date_extreme() && !field.selection_set.items.is_empty())
+                    }) {
                         if field.arguments.is_empty() {
                             out.push((None, acp::nac::NodePermission::CollectionGet));
                         } else {

@@ -341,3 +341,6 @@ testo collection_version::updates::copy::field::existing::a_copy_with_the_origin
 # Go also lists a parent as an orphan when its child's foreign key is indexed only
 # as the first field of a composite index, so John comes back twice; Rust once.
 testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans
+# Rust adds `DURATION`, `EARLIEST` and `LATEST` to a type with a DateTime field
+# (`defra.query.date`); Go has no date calculations.
+testo collection_version::simple::collection_version_simple_with_all_types_adds_collection_given_types

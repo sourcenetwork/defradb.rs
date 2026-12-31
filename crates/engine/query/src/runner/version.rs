@@ -52,6 +52,45 @@ impl QueryRunner {
         let cids = select.cid.as_ref().ok_or_else(|| {
             QueryError::internal("execute_cid_query called without CID - this is a bug")
         })?;
+        if select.has_date_aggregates() {
+            return Err(QueryError::invalid_argument(
+                crate::date_maths::DATE_AGGREGATES_AT_A_COMMIT,
+            ));
+        }
+        if select.fields.iter().any(
+            |field| matches!(field, Requestable::Select(nested) if nested.has_date_maths_deep()),
+        ) {
+            return Err(QueryError::invalid_argument(
+                "a date calculation of a relation is not available in a query at a commit",
+            ));
+        }
+        if select
+            .filter
+            .as_ref()
+            .is_some_and(|filter| filter.waits_for_scores())
+            && select
+                .fields
+                .iter()
+                .any(|field| matches!(field, Requestable::Duration(_)))
+        {
+            return Err(QueryError::invalid_argument(
+                "a filter on a duration is not available in a query at a commit",
+            ));
+        }
+        let orders_by_duration = select.order_by.as_ref().is_some_and(|order| {
+            order.conditions.iter().any(|condition| {
+                condition.fields.first().is_some_and(|name| {
+                    select.fields.iter().any(|field| {
+                        matches!(field, Requestable::Duration(duration) if duration.output_name() == name.as_str())
+                    })
+                })
+            })
+        });
+        if orders_by_duration {
+            return Err(QueryError::invalid_argument(
+                "an order by a duration is not available in a query at a commit",
+            ));
+        }
         if cids.is_empty() {
             return Err(QueryError::internal(
                 "execute_cid_query called with empty CID array - this is a bug",
@@ -239,7 +278,8 @@ impl QueryRunner {
                     nested_selects.push(s);
                     return false;
                 }
-                true
+                // Measured on each document below.
+                !matches!(f, Requestable::Duration(_))
             })
             .cloned()
             .collect();
@@ -281,6 +321,7 @@ impl QueryRunner {
 
                 obj.insert(render_key.key.clone(), value);
             }
+            self.render_durations(document, select, &mut obj)?;
 
             if let Some(id) = document.id().filter(|_| !nested_selects.is_empty()) {
                 let doc_id = id.to_string();
@@ -401,6 +442,7 @@ impl QueryRunner {
 
         // Execute the query for document data (without _version)
         let result = if is_view
+            || select_without_version.has_date_maths()
             || has_nested
             || filter_has_relations
             || order_has_relations

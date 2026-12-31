@@ -74,6 +74,7 @@ impl QueryRunner {
 
         let plan_build_start = Instant::now();
         let mut planner = Planner::new(collections)
+            .with_request_time(self.request_time)
             .with_query_limits(self.query_limits)
             .with_fetcher(Arc::new(fetcher_arc))
             .with_acp(self.acp.clone(), identity)
@@ -306,6 +307,9 @@ impl QueryRunner {
                         }
                         Requestable::FullTextSearch(fts) => {
                             allowed.insert(fts.output_name().to_string());
+                        }
+                        Requestable::Duration(duration) => {
+                            allowed.insert(duration.output_name().to_string());
                         }
                     }
                 }

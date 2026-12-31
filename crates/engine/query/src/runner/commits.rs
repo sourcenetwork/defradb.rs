@@ -564,6 +564,9 @@ impl QueryRunner {
                     Requestable::FullTextSearch(_) => {
                         // Full-text search is not applicable in commit context
                     }
+                    Requestable::Duration(_) => {
+                        // Durations are not applicable in commit context
+                    }
                 }
             }
 

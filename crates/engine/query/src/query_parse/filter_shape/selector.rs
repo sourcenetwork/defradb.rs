@@ -4,6 +4,7 @@
 
 use schema::{CollectionVersion, FieldKind, ScalarKind};
 
+use crate::date_maths::{has_date_field, WrittenDuration, UTC_NOW};
 use crate::mapper::{AggregateTarget, AggregateType, Requestable, Select};
 
 use super::shape::Collections;
@@ -38,6 +39,7 @@ pub(super) fn needs_check(aggregate: AggregateType, target: &AggregateTarget) ->
     aggregate != AggregateType::Count
         || !matches!(target.host_name.as_str(), "" | "GROUP" | "_version")
         || target.field_name.is_some()
+        || target.duration.is_some()
         || has_own_keys(target)
 }
 
@@ -67,7 +69,15 @@ pub(super) fn check<'a>(
 ) -> Refusal {
     let counts = aggregate == AggregateType::Count;
     if target.host_name.is_empty() {
-        return bare_field(collection, counts, target, siblings);
+        return bare_field(collection, aggregate, target, siblings);
+    }
+    // A field of the collection named like the calculation leaves it no
+    // `EARLIEST` or `LATEST` of its own to take arguments.
+    if aggregate.is_date_extreme()
+        && !whole
+        && collection.field_by_name(aggregate.as_str()).is_some()
+    {
+        return not_aggregated(aggregate, &target.host_name, collection);
     }
     // What a related collection could refuse is in the keys, so a plain count
     // of a list does not load it.
@@ -80,17 +90,19 @@ pub(super) fn check<'a>(
     {
         return Refusal::NONE;
     }
+    let dates = aggregate.is_date_extreme();
     let host = match host(collections, collection, counts, &target.host_name, whole) {
-        Ok(Some(host)) => host,
+        Ok(Some(host)) if dates && !matches!(host, Host::Documents(_)) => Err(NotAggregated),
+        Ok(Some(host)) => Ok(host),
         Ok(None) => return Refusal::NONE,
-        Err(NotAggregated) => {
-            return Refusal::Argument(format!(
-                "Unknown argument \"{}\" on field \"{}\" of type \"{}\".",
-                target.host_name,
-                aggregate.as_str(),
-                collection.name
-            ))
+        Err(error) => Err(error),
+    };
+    let host = match host {
+        Ok(Host::Documents(documents)) if dates && !has_date_field(documents) => {
+            return not_aggregated(aggregate, &target.host_name, collection)
         }
+        Ok(host) => host,
+        Err(NotAggregated) => return not_aggregated(aggregate, &target.host_name, collection),
     };
     let Some(written) = &target.written else {
         return Refusal::NONE;
@@ -98,6 +110,8 @@ pub(super) fn check<'a>(
     if written.not_object {
         let suffix = if counts {
             "CountSelector"
+        } else if dates {
+            "DateSelector"
         } else {
             "NumericSelector"
         };
@@ -112,10 +126,48 @@ pub(super) fn check<'a>(
     let mut messages: Vec<String> = written
         .keys
         .iter()
-        .filter(|key| !host.defines(counts, key))
+        .filter(|key| !host.defines(aggregate, key))
         .map(|key| format!("In field \"{key}\": Unknown field."))
         .collect();
-    if let (Host::Documents(documents), false) = (&host, counts) {
+    if let (Host::Documents(documents), true) = (&host, dates) {
+        let expected = format!("{}DateFieldsArg", documents.name);
+        let required = || format!("In field \"field\": Expected \"{expected}!\", found null.");
+        match (&target.field_name, &written.printed_field) {
+            (Some(name), printed) => {
+                if !is_date(documents, name) {
+                    messages.push(format!(
+                        "In field \"field\": Expected type \"{expected}\", found {}.",
+                        printed.as_deref().unwrap_or(name)
+                    ));
+                }
+            }
+            (None, None) => messages.push(required()),
+            (None, Some(printed)) => messages.push(if printed == "null" {
+                required()
+            } else {
+                format!("In field \"field\": Expected type \"{expected}\", found {printed}.")
+            }),
+        }
+    } else if let (Host::Documents(documents), false) = (&host, counts) {
+        let has_duration = has_date_field(documents);
+        let keys_both = has_duration
+            && ["field", "duration"]
+                .iter()
+                .all(|name| written.keys.iter().any(|key| key == name));
+        if keys_both {
+            return Refusal::Argument(format!(
+                "aggregate takes either field or duration, not both. Target: {}",
+                target.host_name
+            ));
+        }
+        if has_duration && written.keys.iter().any(|key| key == "duration") {
+            let parts = written.duration.clone().unwrap_or_default();
+            messages.extend(
+                duration_messages(documents, &parts)
+                    .map(|message| format!("In field \"duration\": {message}")),
+            );
+            return Refusal::Selector(messages);
+        }
         let expected = format!("{}NumericFieldsArg", documents.name);
         let required = || format!("In field \"field\": Expected \"{expected}!\", found null.");
         match (&target.field_name, &written.printed_field) {
@@ -142,6 +194,18 @@ pub(super) fn check<'a>(
 
 /// The argument names a field a numeric aggregate takes no argument for.
 struct NotAggregated;
+
+fn not_aggregated(
+    aggregate: AggregateType,
+    argument: &str,
+    collection: &CollectionVersion,
+) -> Refusal {
+    Refusal::Argument(format!(
+        "Unknown argument \"{argument}\" on field \"{}\" of type \"{}\".",
+        aggregate.as_str(),
+        collection.name
+    ))
+}
 
 fn host<'a>(
     collections: &Collections<'a>,
@@ -178,8 +242,19 @@ fn host<'a>(
 
 impl Host<'_> {
     /// Whether the selector's input type has `key`.
-    fn defines(&self, counts: bool, key: &str) -> bool {
+    fn defines(&self, aggregate: AggregateType, key: &str) -> bool {
+        let counts = aggregate == AggregateType::Count;
         match (self, key) {
+            (Self::Documents(documents), "duration") => {
+                has_date_field(documents)
+                    && matches!(
+                        aggregate,
+                        AggregateType::Sum
+                            | AggregateType::Average
+                            | AggregateType::Min
+                            | AggregateType::Max
+                    )
+            }
             (Self::Number, _) => false,
             (_, "limit" | "offset") => true,
             (Self::Version, _) => false,
@@ -192,13 +267,147 @@ impl Host<'_> {
     }
 }
 
+/// Whether `<Collection>DateFieldsArg` lists `name`: a DateTime field.
+pub(super) fn is_date(collection: &CollectionVersion, name: &str) -> bool {
+    collection
+        .field_by_name(name)
+        .is_some_and(crate::date_maths::is_date_field)
+}
+
+/// Whether `<Collection>DurationArg` lists `name`: a DateTime field, or the
+/// request's own time.
+fn is_duration_end(collection: &CollectionVersion, name: &str) -> bool {
+    name == UTC_NOW || is_date(collection, name)
+}
+
+/// What is wrong with the parts of a duration written as an aggregate's
+/// `duration`, one message per part, in the order the input type lists them.
+pub(super) fn duration_messages<'a>(
+    collection: &'a CollectionVersion,
+    written: &'a WrittenDuration,
+) -> impl Iterator<Item = String> + 'a {
+    let end = move |name: &'static str, part: &'a Option<String>| {
+        let expected = format!("{}DurationArg", collection.name);
+        match part {
+            None => Some(format!(
+                "In field \"{name}\": Expected \"{expected}!\", found null."
+            )),
+            Some(value) if !is_duration_end(collection, value) => Some(format!(
+                "In field \"{name}\": Expected type \"{expected}\", found {value}."
+            )),
+            Some(_) => None,
+        }
+    };
+    let unit = match &written.unit {
+        None => Some("In field \"unit\": Expected \"DurationUnit!\", found null.".to_string()),
+        Some(value) if crate::date_maths::DurationUnit::parse(value).is_none() => Some(format!(
+            "In field \"unit\": Expected type \"DurationUnit\", found {value}."
+        )),
+        Some(_) => None,
+    };
+    let unknown = written
+        .extra
+        .iter()
+        .map(|key| format!("In field \"{key}\": Unknown field."));
+    unknown.chain(
+        [end("from", &written.from), end("to", &written.to), unit]
+            .into_iter()
+            .flatten(),
+    )
+}
+
+/// What is wrong with the arguments of a `DURATION` field, the first only: an
+/// argument left out, or one whose value its type does not list.
+pub(super) fn duration_field_error(
+    collection: &CollectionVersion,
+    written: &WrittenDuration,
+) -> Option<String> {
+    if !has_date_field(collection) {
+        return Some(format!(
+            "Cannot query field \"DURATION\" on type \"{}\".",
+            collection.name
+        ));
+    }
+    // A field of that name leaves the collection no calculation to take arguments.
+    if collection.field_by_name("DURATION").is_some() {
+        let first = [
+            ("from", written.from.is_some()),
+            ("to", written.to.is_some()),
+            ("unit", written.unit.is_some()),
+        ]
+        .into_iter()
+        .find_map(|(name, written)| written.then(|| name.to_string()))
+        .or_else(|| written.extra.first().cloned())?;
+        return Some(format!(
+            "Unknown argument \"{first}\" on field \"DURATION\" of type \"{}\".",
+            collection.name
+        ));
+    }
+    if let Some(name) = written.extra.first() {
+        return Some(format!(
+            "Unknown argument \"{name}\" on field \"DURATION\" of type \"{}\".",
+            collection.name
+        ));
+    }
+    let expected = format!("{}DurationArg", collection.name);
+    for (name, part) in [("from", &written.from), ("to", &written.to)] {
+        match part {
+            None => {
+                return Some(format!(
+                    "Field \"DURATION\" argument \"{name}\" of type \"{expected}!\" is required but not provided."
+                ))
+            }
+            Some(value) if !is_duration_end(collection, value) => {
+                return Some(format!(
+                    "Argument \"{name}\" has invalid value {value}.\nExpected type \"{expected}\", found {value}."
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+    match &written.unit {
+        None => Some(
+            "Field \"DURATION\" argument \"unit\" of type \"DurationUnit!\" is required but not provided."
+                .to_string(),
+        ),
+        Some(value) if crate::date_maths::DurationUnit::parse(value).is_none() => Some(format!(
+            "Argument \"unit\" has invalid value {value}.\nExpected type \"DurationUnit\", found {value}."
+        )),
+        Some(_) => None,
+    }
+}
+
+/// What is wrong with asking for `DURATION` without arguments: the first of
+/// them, left out, as graphql-go words it. A collection with no such
+/// calculation has no such field to ask for.
+pub(super) fn bare_duration_error(collection: &CollectionVersion) -> Option<String> {
+    (has_date_field(collection) && collection.field_by_name("DURATION").is_none()).then(|| {
+        format!(
+            "Field \"DURATION\" argument \"from\" of type \"{}DurationArg!\" is required but not provided.",
+            collection.name
+        )
+    })
+}
+
 /// `SUM(field: score)`, a Rust shorthand for the grouped documents' field.
 fn bare_field(
     collection: &CollectionVersion,
-    counts: bool,
+    aggregate: AggregateType,
     target: &AggregateTarget,
     siblings: &[Requestable],
 ) -> Refusal {
+    let counts = aggregate == AggregateType::Count;
+    if aggregate.is_date_extreme() {
+        if !has_date_field(collection) {
+            return not_aggregated(aggregate, "field", collection);
+        }
+        return match &target.field_name {
+            Some(name) if !is_date(collection, name) => {
+                refused_field(name, &format!("{}DateFieldsArg", collection.name))
+            }
+            _ => Refusal::NONE,
+        };
+    }
     match &target.field_name {
         Some(name)
             if !counts
@@ -305,7 +514,9 @@ fn names_inner_number(
 ) -> bool {
     let inner = |select: &Select| {
         select.fields.iter().any(|field| match field {
-            Requestable::Aggregate(aggregate) => aggregate.output_name() == name,
+            Requestable::Aggregate(aggregate) => {
+                aggregate.output_name() == name && !aggregate.aggregate_type.is_date_extreme()
+            }
             Requestable::Field(field) => {
                 field.output_name() == name && is_number(collection, &field.name)
             }

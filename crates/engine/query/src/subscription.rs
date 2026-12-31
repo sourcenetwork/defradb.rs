@@ -174,7 +174,9 @@ pub fn subscription_collection_name_with_limits(
     else {
         return None;
     };
-    if root_shape_name(&select.field.name).ok()? != SubscriptionRootShape::Collection {
+    if select.is_root_aggregate()
+        || root_shape_name(&select.field.name).ok()? != SubscriptionRootShape::Collection
+    {
         return None;
     }
     // A `_cursor` wrapper is resolved to the collection it wraps, but its
@@ -443,6 +445,12 @@ enum SubscriptionRootShape {
 /// update. Both paths use this so a subscription cannot open for a shape that
 /// would fail every time an update runs it.
 fn root_shape(field: &Field<'_, String>) -> Result<SubscriptionRootShape> {
+    // `EARLIEST { title }` selects from a collection of that name.
+    if field.selection_set.items.is_empty()
+        && AggregateType::parse(&field.name).is_some_and(|kind| kind.is_date_extreme())
+    {
+        return Err(QueryError::undefined_field(&field.name, "Subscription"));
+    }
     root_shape_name(&field.name)
 }
 
@@ -461,7 +469,7 @@ fn root_shape_name(name: &str) -> Result<SubscriptionRootShape> {
             | "_explainType"
     ) || name.starts_with("__")
         || name.starts_with("encrypted_")
-        || AggregateType::parse(name).is_some()
+        || AggregateType::parse(name).is_some_and(|kind| !kind.is_date_extreme())
     {
         return Err(QueryError::undefined_field(name, "Subscription"));
     }
@@ -860,6 +868,8 @@ mod tests {
             ("AVG", "subscription { AVG(User: {field: age}) }"),
             ("MIN", "subscription { MIN(User: {field: age}) }"),
             ("MAX", "subscription { MAX(User: {field: age}) }"),
+            ("EARLIEST", "subscription { EARLIEST(User: {field: at}) }"),
+            ("LATEST", "subscription { LATEST(User: {field: at}) }"),
         ] {
             let error = validate_subscription(query, None).unwrap_err().to_string();
             assert_eq!(

@@ -2968,3 +2968,31 @@ fn bm25_over_a_dotted_relation_path_is_refused_without_the_reached_collection() 
     })
     .unwrap();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.isolation")]
+fn a_collection_named_earliest_is_authorized_as_itself() {
+    workers::block_on(async {
+        let h = harness().await;
+        h.grant_node(ALICE, NodePermission::CollectionCreate).await;
+        h.grant_node(BOB, NodePermission::CollectionCreate).await;
+        h.db.add_collection(
+            &acting(ALICE),
+            "type EARLIEST { title: String items: [Item] } type Item { at: DateTime owner: EARLIEST }",
+        )
+        .await
+        .unwrap();
+        // Bob's collection has the name of a relation of Alice's.
+        h.db.add_collection(&acting(BOB), "type items { at: DateTime }")
+            .await
+            .unwrap();
+
+        // The selection is of the collection, not the calculation over a
+        // collection named `items`.
+        let query = "{ EARLIEST { EARLIEST(items: {field: at}) } }";
+        let own = h.gql(ALICE, query).await;
+        assert!(!own.has_errors(), "{:?}", own.errors);
+        assert_gql_refused(&h.gql(BOB, query).await, "get-collection");
+    })
+    .unwrap();
+}

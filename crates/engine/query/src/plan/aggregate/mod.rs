@@ -5,6 +5,7 @@
 
 mod average;
 mod count;
+mod date;
 mod extremum;
 mod max;
 mod min;
@@ -14,6 +15,7 @@ mod target_items;
 
 pub use average::{AverageNode, AvgOp, AvgSourceMeta};
 pub use count::{CountOp, CountSourceMeta};
+pub use date::{DateSourceMeta, EarliestOp, LatestOp};
 pub use extremum::{compare_numbers, Extreme, Extremum};
 pub use max::{MaxOp, MaxSourceMeta};
 pub use min::{MinOp, MinSourceMeta};
@@ -32,8 +34,34 @@ pub type CountNode = AggregateNode<CountOp>;
 pub type SumNode = AggregateNode<SumOp>;
 pub type MaxNode = AggregateNode<MaxOp>;
 pub type MinNode = AggregateNode<MinOp>;
+pub type EarliestNode = AggregateNode<EarliestOp>;
+pub type LatestNode = AggregateNode<LatestOp>;
 
 // Type-specific constructors to match original API
+
+impl EarliestNode {
+    /// Create a new EarliestNode with field_index and aggregate_index
+    pub fn new(
+        source: Box<dyn PlanNode>,
+        document_mapping: DocumentMapping,
+        field_index: usize,
+        aggregate_index: usize,
+    ) -> Self {
+        AggregateNode::new_with_field(source, document_mapping, field_index, aggregate_index)
+    }
+}
+
+impl LatestNode {
+    /// Create a new LatestNode with field_index and aggregate_index
+    pub fn new(
+        source: Box<dyn PlanNode>,
+        document_mapping: DocumentMapping,
+        field_index: usize,
+        aggregate_index: usize,
+    ) -> Self {
+        AggregateNode::new_with_field(source, document_mapping, field_index, aggregate_index)
+    }
+}
 
 impl CountNode {
     /// Create a new CountNode (aggregate_index only, no field_index)

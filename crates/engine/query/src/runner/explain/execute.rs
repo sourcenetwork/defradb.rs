@@ -296,6 +296,7 @@ impl QueryRunner {
             || filter_has_relations
             || order_has_relations
             || has_similarity
+            || select.has_date_maths()
             || has_fulltext_search
             || collection.chunk_of.is_some()
         {
@@ -322,6 +323,7 @@ impl QueryRunner {
                 .await?;
 
             let mut planner = Planner::new(collections)
+                .with_request_time(self.request_time)
                 .with_query_limits(self.query_limits)
                 .with_fetcher(Arc::new(fetcher_arc))
                 .with_acp(self.acp.clone(), caller_identity.clone())

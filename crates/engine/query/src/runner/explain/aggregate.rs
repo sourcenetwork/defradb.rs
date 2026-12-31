@@ -14,14 +14,19 @@ impl QueryRunner {
     /// This does NOT include queries like `Author { _count(books) }` - those are regular
     /// queries with aggregate sub-fields, not top-level aggregates.
     pub(crate) fn is_top_level_aggregate(select: &Select) -> bool {
-        // Only true when the query field name itself is an aggregate function
-        let field_name = select.field.name.as_str();
-        ["COUNT", "SUM", "AVG", "MIN", "MAX"].contains(&field_name)
+        select.is_root_aggregate()
     }
 
     /// Aggregate node kind names that can wrap a selectNode in the plan explain.
-    pub(crate) const AGGREGATE_NODE_KINDS: &'static [&'static str] =
-        &["countNode", "sumNode", "averageNode", "minNode", "maxNode"];
+    pub(crate) const AGGREGATE_NODE_KINDS: &'static [&'static str] = &[
+        "countNode",
+        "sumNode",
+        "averageNode",
+        "minNode",
+        "maxNode",
+        "earliestNode",
+        "latestNode",
+    ];
 
     /// Aggregate-specific explain fields that should be stripped when unwrapping aggregate nodes.
     /// "sources" appears in default explain, "iterations" in execute explain.
@@ -100,6 +105,8 @@ impl QueryRunner {
                     AggregateType::Average => "averageNode",
                     AggregateType::Min => "minNode",
                     AggregateType::Max => "maxNode",
+                    AggregateType::Earliest => "earliestNode",
+                    AggregateType::Latest => "latestNode",
                 };
 
                 // For execute explain, aggregate nodes show iterations instead of sources

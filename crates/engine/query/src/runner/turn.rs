@@ -608,6 +608,8 @@ impl QueryRunner {
                 Err(error) => return Ok(Turned::Done(QueryResponse::error(error.to_string()))),
             };
         let mut scoped_runner = this.scoped_runner(scoped_acp);
+        scoped_runner.request_time =
+            Some(request_time.unwrap_or_else(|| Utc::now().fixed_offset()));
         scoped_runner.collection_provider = txn_provider.clone();
         if prepared.is_some() {
             scoped_runner.retry_inputs = Some(inputs.clone());

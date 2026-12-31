@@ -6,7 +6,8 @@ use std::marker::PhantomData;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::mapper::{AggregateTarget, Filter, GroupBy, Limit};
+use crate::mapper::{AggregateTarget, Filter, GroupBy, Limit, OrderBy};
+use crate::plan::OrderByNode;
 use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
 
 use super::select_target_items;
@@ -108,6 +109,8 @@ where
     aggregate_filter: Option<Filter>,
     /// Optional limit/offset to apply to group documents
     aggregate_limit: Option<Limit>,
+    /// Optional order of the group documents, before the limit
+    aggregate_order: Option<OrderBy>,
     /// If set, operate in "child aggregate" mode: read values from _group JSON array
     child_aggregate_source: Option<(usize, String)>,
     /// Relation target arguments applied to a child JSON array before aggregation.
@@ -144,6 +147,7 @@ where
             grouped_mode: false,
             aggregate_filter: None,
             aggregate_limit: None,
+            aggregate_order: None,
             child_aggregate_source: None,
             child_target: None,
             exec_info: ExecInfo::default(),
@@ -188,6 +192,11 @@ where
         self
     }
 
+    pub fn with_order(mut self, order: OrderBy) -> Self {
+        self.aggregate_order = Some(order);
+        self
+    }
+
     pub fn with_sources(mut self, sources: Vec<Op::SourceMeta>) -> Self {
         self.sources = sources;
         self
@@ -195,7 +204,7 @@ where
 
     /// Filter and limit a slice of documents for grouped aggregation
     fn filter_and_limit_docs<'a>(&self, docs: &'a [Doc]) -> Vec<&'a Doc> {
-        let filtered: Vec<&Doc> = docs
+        let mut filtered: Vec<&Doc> = docs
             .iter()
             .filter(|d| !d.hidden)
             .filter(|d| {
@@ -208,6 +217,12 @@ where
                 }
             })
             .collect();
+
+        if let Some(ref order) = self.aggregate_order {
+            filtered.sort_by(|a, b| {
+                OrderByNode::compare_docs_by_field(a, b, order, &self.document_mapping)
+            });
+        }
 
         if let Some(ref limit) = self.aggregate_limit {
             let offset = limit.offset as usize;

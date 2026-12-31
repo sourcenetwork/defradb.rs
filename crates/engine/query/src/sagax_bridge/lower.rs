@@ -621,8 +621,20 @@ pub(crate) fn lower_select(
     if select.fields.iter().any(|r| {
         matches!(
             r,
-            Requestable::Select(_) | Requestable::Similarity(_) | Requestable::FullTextSearch(_)
+            Requestable::Select(_)
+                | Requestable::Similarity(_)
+                | Requestable::FullTextSearch(_)
+                | Requestable::Duration(_)
         )
+    }) {
+        return Ok(None);
+    }
+
+    // Date calculations are the ordinary executor's.
+    if select.fields.iter().any(|r| {
+        matches!(r, Requestable::Aggregate(agg)
+            if agg.aggregate_type.is_date_extreme()
+                || agg.targets.iter().any(|target| target.duration.is_some()))
     }) {
         return Ok(None);
     }
@@ -713,6 +725,7 @@ fn lower_top_level_aggregate(
         AggregateType::Average => AggregateKind::Avg,
         AggregateType::Min => AggregateKind::Min,
         AggregateType::Max => AggregateKind::Max,
+        AggregateType::Earliest | AggregateType::Latest => return Ok(None),
     };
 
     let mut agg_expr = match (agg.aggregate_type, target.field_name.as_deref()) {
@@ -947,6 +960,7 @@ fn lower_group_by(
                     AggregateType::Average => AggregateKind::Avg,
                     AggregateType::Min => AggregateKind::Min,
                     AggregateType::Max => AggregateKind::Max,
+                    AggregateType::Earliest | AggregateType::Latest => return Ok(None),
                 };
                 let expr = match (agg.aggregate_type, target.field_name.as_deref()) {
                     (AggregateType::Count, _) => None,

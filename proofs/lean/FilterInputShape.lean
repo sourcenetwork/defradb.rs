@@ -337,9 +337,16 @@ Inside a document an aggregate can also read the document's own values:
 is nothing to name there, so such a selector has no `field`. What has to be
 right instead is `scores` or `age` itself.
 
+A selector may instead give the time between two dates, `{duration: {from:
+createdAt, to: closedAt, unit: DAYS}}`, which `SUM`, `AVG`, `MIN` and `MAX`
+take in place of a `field`. Giving both is refused with one error that says
+which two keys clash, and nothing else. `EARLIEST` and `LATEST` take a `field`
+that names a date, and no duration.
+
 What must never happen: a selector that is no object, has an unknown key, or
-reads something that is not a number, is accepted. `COUNT` takes no `field`, so
-over documents only the first two apply to it.
+reads something that is not a number (a date, for `EARLIEST` and `LATEST`), is
+accepted; or one that gives both a field and a duration. `COUNT` takes no
+`field`, so over documents only the first two apply to it.
 
 This models `check` in
 `crates/engine/query/src/query_parse/filter_shape/selector.rs`.
@@ -353,8 +360,13 @@ inductive Fault where
   | unknownKey : String → Fault
   -- `field` names something that is not a number.
   | notANumber : String → Fault
-  -- `field` was left out.
+  -- `field` was left out, and no duration was given.
   | noField
+  -- Both `field` and `duration` were given.
+  | bothGiven
+  -- The duration has a part that is wrong: an unknown key, a missing or invalid
+  -- `from`, `to` or `unit`.
+  | badDuration
   -- The aggregate can't read the field it was given, such as `SUM(name: {})`.
   | notTaken
 
@@ -369,8 +381,10 @@ inductive Host where
 inductive Selector where
   -- Something else than an object, which only a variable can give.
   | other
-  -- An object with these keys, and what its `field` names, if it has one.
-  | object : List String → Option String → Selector
+  -- An object with these keys, what its `field` names if it has one, and
+  -- whether it gives a `duration` the aggregate takes. For `COUNT`, `EARLIEST`
+  -- and `LATEST` the flag is false, and a `duration` key is just an unknown key.
+  | object : List String → Option String → Bool → Selector
 
 -- One fault for each key the input type lacks, in order.
 def unknownKeys (defined : String → Bool) (keys : List String) : List Fault :=
@@ -378,9 +392,10 @@ def unknownKeys (defined : String → Bool) (keys : List String) : List Fault :=
   (keys.filter (fun k => !defined k)).map .unknownKey
 
 -- Every fault of a selector. `counts` says the aggregate is `COUNT`. `number`
--- says a name may be calculated: a numeric field, or over `GROUP` also a number
--- the inner `GROUP` selects.
-def faults (counts : Bool) (defined number : String → Bool) :
+-- says a name may be calculated: a numeric field (a date field for `EARLIEST`
+-- and `LATEST`), or over `GROUP` also a number the inner `GROUP` selects.
+-- `durationOk` says the duration, when one is given, is well formed.
+def faults (counts : Bool) (defined number : String → Bool) (durationOk : Bool) :
     Host → Selector → List Fault
   -- A field the aggregate can't read: refused whatever the selector is.
   | .values false, _ => [.notTaken]
@@ -389,15 +404,21 @@ def faults (counts : Bool) (defined number : String → Bool) :
   -- The same over documents.
   | .documents, .other => [.notAnObject]
   -- The document's own values: only the keys can be wrong.
-  | .values true, .object keys _ => unknownKeys defined keys
-  -- Documents: first each key the type lacks.
-  | .documents, .object keys named => unknownKeys defined keys
-    -- Then what is wrong with `field`, if anything. `COUNT` has none.
-    ++ if counts then [] else match named with
-      -- Left out: it is required.
-      | none => [.noField]
-      -- Named: fine only when it may be calculated.
-      | some f => if number f then [] else [.notANumber f]
+  | .values true, .object keys _ _ => unknownKeys defined keys
+  -- Documents. `COUNT` has no `field` or `duration`: only the keys can be wrong.
+  | .documents, .object keys named hasDuration =>
+    if counts then unknownKeys defined keys
+    -- A `field` and a `duration` together: that one error, nothing else. The key
+    -- alone counts, so `field: null` clashes too.
+    else if hasDuration = true ∧ (named.isSome = true ∨ "field" ∈ keys) then [.bothGiven]
+    else
+      match named, hasDuration with
+      -- A duration alone: each key the type lacks, then what is wrong with it.
+      | _, true => unknownKeys defined keys ++ (if durationOk then [] else [.badDuration])
+      -- Neither: each key the type lacks, then `field` is required.
+      | none, false => unknownKeys defined keys ++ [.noField]
+      -- A field alone: each key the type lacks, then fine only when it may be calculated.
+      | some f, false => unknownKeys defined keys ++ (if number f then [] else [.notANumber f])
 
 -- No fault about keys means every key is known.
 theorem no_unknown_key (defined : String → Bool) (keys : List String)
@@ -407,15 +428,15 @@ theorem no_unknown_key (defined : String → Bool) (keys : List String)
 
 -- An accepted `COUNT` selector is an object that holds only known keys.
 theorem accepted_count_ignores_nothing
-    (defined number : String → Bool) (host : Host) (given : Selector)
-    (h : faults true defined number host given = []) :
-    ∃ keys named, given = .object keys named ∧ ∀ k ∈ keys, defined k = true := by
+    (defined number : String → Bool) (durationOk : Bool) (host : Host) (given : Selector)
+    (h : faults true defined number durationOk host given = []) :
+    ∃ keys named dur, given = .object keys named dur ∧ ∀ k ∈ keys, defined k = true := by
   -- Look at what is read, and at what was given.
-  rcases host with _ | taken <;> rcases given with _ | ⟨keys, named⟩
+  rcases host with _ | taken <;> rcases given with _ | ⟨keys, named, dur⟩
   -- Documents, not an object: there is a fault, so the premise is false.
   · simp [faults] at h
   -- Documents, an object: having no fault says no key is unknown.
-  · exact ⟨keys, named, rfl, no_unknown_key defined keys (by simpa [faults] using h)⟩
+  · exact ⟨keys, named, dur, rfl, no_unknown_key defined keys (by simpa [faults] using h)⟩
   -- The document's own values, not an object: there is always a fault.
   · cases taken <;> simp [faults] at h
   -- The document's own values, an object.
@@ -423,39 +444,76 @@ theorem accepted_count_ignores_nothing
     -- A field it can't read: there is a fault, so the premise is false.
     | false => simp [faults] at h
     -- A field it takes: having no fault says no key is unknown.
-    | true => exact ⟨keys, named, rfl, no_unknown_key defined keys (by simpa [faults] using h)⟩
+    | true => exact ⟨keys, named, dur, rfl, no_unknown_key defined keys (by simpa [faults] using h)⟩
 
--- An accepted selector of the other four, over documents, is an object that
--- names a number and holds only known keys.
+-- An accepted selector of the other aggregates, over documents, is an object
+-- with only known keys that gives either a field that may be calculated or a
+-- well-formed duration, never both and never neither.
 theorem accepted_selector_reads_a_number
-    (defined number : String → Bool) (given : Selector)
-    (h : faults false defined number .documents given = []) :
-    ∃ keys f, given = .object keys (some f) ∧ number f = true ∧
-      ∀ k ∈ keys, defined k = true := by
+    (defined number : String → Bool) (durationOk : Bool) (given : Selector)
+    (h : faults false defined number durationOk .documents given = []) :
+    ∃ keys named dur, given = .object keys named dur ∧ (∀ k ∈ keys, defined k = true) ∧
+      ((dur = false ∧ ∃ f, named = some f ∧ number f = true) ∨
+        (dur = true ∧ named = none ∧ "field" ∉ keys ∧ durationOk = true)) := by
   -- Look at what was given.
-  rcases given with _ | ⟨keys, named⟩
+  rcases given with _ | ⟨keys, named, dur⟩
   -- Not an object: there is a fault, so the premise is false.
   · simp [faults] at h
-  -- An object. Look at whether `field` was given.
-  · cases named with
-    -- Left out: there is a fault, so the premise is false.
-    | none => simp [faults] at h
-    -- Given: look at whether it names a number.
-    | some f =>
-        cases hn : number f with
-        -- Not a number: there is a fault, so the premise is false.
-        | false => simp [faults, hn] at h
-        -- A number: what is left says no key is unknown.
-        | true =>
-            exact ⟨keys, f, rfl, hn, no_unknown_key defined keys (by simpa [faults, hn] using h)⟩
+  -- An object. Look at whether a duration was given.
+  · cases dur with
+    -- No duration. Look at whether `field` was given.
+    | false =>
+        cases named with
+        -- Left out: there is a fault, so the premise is false.
+        | none => simp [faults] at h
+        -- Given: look at whether it names a number.
+        | some f =>
+            cases hn : number f with
+            -- Not a number: there is a fault, so the premise is false.
+            | false => simp [faults, hn] at h
+            -- A number: what is left says no key is unknown.
+            | true =>
+                exact ⟨keys, _, _, rfl, no_unknown_key defined keys (by simpa [faults, hn] using h),
+                  Or.inl ⟨rfl, f, rfl, hn⟩⟩
+    -- A duration. Look at whether `field` was given too.
+    | true =>
+        cases named with
+        -- Alone: the duration is well formed and no key is unknown.
+        | none =>
+            -- Look at whether the `field` key is there with no name, as `null`.
+            by_cases hk : "field" ∈ keys
+            -- It is: refused, so the premise is false.
+            · simp [faults, hk] at h
+            -- It is not: look at whether the duration is well formed.
+            · cases hd : durationOk with
+              -- A bad duration is a fault, so the premise is false.
+              | false => simp [faults, hk, hd] at h
+              -- Well formed: what is left says no key is unknown.
+              | true =>
+                  exact ⟨keys, _, _, rfl,
+                    no_unknown_key defined keys (by simpa [faults, hk, hd] using h),
+                    Or.inr ⟨rfl, rfl, hk, rfl⟩⟩
+        -- With a field: refused, so the premise is false.
+        | some f => simp [faults] at h
+
+-- A field and a duration together are refused with that one error, also when
+-- the field is `null` and so names nothing.
+theorem both_given_is_one_error
+    (defined number : String → Bool) (durationOk : Bool) (keys : List String)
+    (named : Option String) (hf : named.isSome = true ∨ "field" ∈ keys) :
+    faults false defined number durationOk .documents (.object keys named true) =
+      [.bothGiven] := by
+  -- The clash is looked at before anything else.
+  simp [faults, hf]
 
 -- An accepted selector over the document's own values reads a field the
 -- aggregate takes, and is an object that holds only known keys. It needs no
 -- `field`.
 theorem accepted_values_are_taken
-    (counts : Bool) (defined number : String → Bool) (taken : Bool) (given : Selector)
-    (h : faults counts defined number (.values taken) given = []) :
-    taken = true ∧ ∃ keys named, given = .object keys named ∧
+    (counts : Bool) (defined number : String → Bool) (durationOk : Bool) (taken : Bool)
+    (given : Selector)
+    (h : faults counts defined number durationOk (.values taken) given = []) :
+    taken = true ∧ ∃ keys named dur, given = .object keys named dur ∧
       ∀ k ∈ keys, defined k = true := by
   -- Look at whether the aggregate takes the field.
   cases taken with
@@ -463,11 +521,11 @@ theorem accepted_values_are_taken
   | false => simp [faults] at h
   -- It does. Look at what was given.
   | true =>
-      rcases given with _ | ⟨keys, named⟩
+      rcases given with _ | ⟨keys, named, dur⟩
       -- Not an object: there is a fault, so the premise is false.
       · simp [faults] at h
       -- An object: having no fault says no key is unknown.
-      · exact ⟨rfl, keys, named, rfl, no_unknown_key defined keys (by simpa [faults] using h)⟩
+      · exact ⟨rfl, keys, named, dur, rfl, no_unknown_key defined keys (by simpa [faults] using h)⟩
 
 /-!
 ## Loading only the related collections gives the same answer

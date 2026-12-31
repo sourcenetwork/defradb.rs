@@ -18,7 +18,9 @@ use crate::mapper::{
     Requestable, Select,
 };
 
-use super::aggregates::{parse_aggregate_field, parse_group_by_value, parse_top_level_aggregate};
+use super::aggregates::{
+    parse_aggregate_field, parse_duration_field, parse_group_by_value, parse_top_level_aggregate,
+};
 use super::explain::{
     check_field_explain_directive, parse_exhaustive_directive, parse_explain_directive,
 };
@@ -158,7 +160,10 @@ fn parse_selection_to_selects<'source>(
                 return Ok(());
             }
             // Check if this is a top-level aggregate (e.g., _avg(Users: {field: Age}))
-            if let Some(agg_type) = AggregateType::parse(&field.name) {
+            // `EARLIEST { title }` selects from a collection of that name.
+            let aggregate_type = AggregateType::parse(&field.name)
+                .filter(|kind| !(kind.is_date_extreme() && !field.selection_set.items.is_empty()));
+            if let Some(agg_type) = aggregate_type {
                 let select = parse_top_level_aggregate(field, agg_type, variables)?;
                 selects.push(select);
             } else {
@@ -901,7 +906,10 @@ fn apply_limits_to_requestable(requestable: &mut Requestable, limits: QueryLimit
                 }
             }
         }
-        Requestable::Field(_) | Requestable::Similarity(_) | Requestable::FullTextSearch(_) => {}
+        Requestable::Field(_)
+        | Requestable::Similarity(_)
+        | Requestable::FullTextSearch(_)
+        | Requestable::Duration(_) => {}
     }
 
     Ok(())
@@ -1276,6 +1284,10 @@ fn push_unique(
             mapping.add(index, "BM25");
             mapping.add_render_key(index, fts.output_name());
         }
+        Requestable::Duration(duration) => {
+            mapping.add(index, crate::date_maths::DURATION_SLOT);
+            mapping.add_render_key(index, duration.output_name());
+        }
     }
     fields.push(requestable);
 }
@@ -1323,8 +1335,29 @@ pub(super) fn parse_selection_set<'source>(
                     continue;
                 }
 
+                // A date calculation takes arguments and has no fields of its own:
+                // without the first, or with the second, the name is that of the
+                // collection's own field or relation.
+                let calculates =
+                    !field.arguments.is_empty() && field.selection_set.items.is_empty();
+
+                // Check if this is a duration between two dates of the document
+                if field_name == "DURATION" && calculates {
+                    let duration = parse_duration_field(field, variables);
+                    let duration = if let Some(ref a) = alias {
+                        duration.with_alias(a.clone())
+                    } else {
+                        duration
+                    };
+
+                    push_unique(&mut fields, &mut mapping, Requestable::Duration(duration));
+                    continue;
+                }
+
                 // Check if this is an aggregate field (_count, _sum, _avg, _min, _max)
-                if let Some(agg_type) = AggregateType::parse(&field_name) {
+                let aggregate_type = AggregateType::parse(&field_name)
+                    .filter(|kind| calculates || !kind.is_date_extreme());
+                if let Some(agg_type) = aggregate_type {
                     let mut aggregate = parse_aggregate_field(field, agg_type, variables)?;
 
                     // Set alias if provided

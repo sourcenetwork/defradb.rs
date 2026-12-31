@@ -32,6 +32,9 @@ const PLAN_NODES: &[&str] = &[
     "operationNode",
     "bm25Node",
     "permissionFilterNode",
+    "durationNode",
+    "earliestNode",
+    "latestNode",
 ];
 
 const SCAN_METRICS: &[&str] = &[

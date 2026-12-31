@@ -11,11 +11,12 @@ use graphql_parser::query::{Field, Value};
 use rapidhash::RapidHashMap;
 use serde_json::Value as JsonValue;
 
+use crate::date_maths::WrittenDuration;
 use crate::error::{QueryError, Result};
 use crate::mapper::{
-    Aggregate, AggregateTarget, AggregateType, EnclosingArgument, Field as SelectField, Filter,
-    FilterSource, GroupBy, Limit, OrderBy, OrderCondition, OrderDirection, Requestable, Select,
-    WrittenSelector,
+    Aggregate, AggregateTarget, AggregateType, DurationField, EnclosingArgument,
+    Field as SelectField, Filter, FilterSource, GroupBy, Limit, OrderBy, OrderCondition,
+    OrderDirection, Requestable, Select, WrittenSelector,
 };
 
 use super::filters::{parse_filter_value, print_object_value, print_value};
@@ -95,8 +96,21 @@ pub(super) fn parse_aggregate_target_obj(
 ) -> Result<AggregateTarget> {
     let mut target = AggregateTarget::new(arg_name.to_string());
     let printed = print_object_value(obj);
+    let mut written_duration = None;
     for (key, val) in obj {
         match key.as_str() {
+            "duration" => {
+                let written = match val {
+                    Value::Object(parts) => written_duration_of(parts, variables),
+                    Value::Variable(name) => match variables.and_then(|vars| vars.get(name)) {
+                        Some(JsonValue::Object(parts)) => written_duration_of_json(parts),
+                        _ => WrittenDuration::default(),
+                    },
+                    _ => WrittenDuration::default(),
+                };
+                target.duration = written.spec();
+                written_duration = Some(written);
+            }
             "field" => {
                 target.field_name = match val {
                     Value::String(s) | Value::Enum(s) => Some(s.clone()),
@@ -151,6 +165,7 @@ pub(super) fn parse_aggregate_target_obj(
             _ => {}
         }
     }
+    use_duration_column(&mut target);
     target.written = Some(Box::new(WrittenSelector {
         keys: obj.keys().cloned().collect(),
         printed,
@@ -159,6 +174,7 @@ pub(super) fn parse_aggregate_target_obj(
             print_value(field, &mut out);
             out
         }),
+        duration: written_duration,
         variable: None,
         not_object: false,
     }));
@@ -175,8 +191,17 @@ pub(super) fn parse_aggregate_target_from_json(
     let mut target = AggregateTarget::new(arg_name.to_string());
     if let JsonValue::Object(obj) = json {
         let printed = super::filter_shape::go_json(json);
+        let mut written_duration = None;
         for (key, val) in obj {
             match key.as_str() {
+                "duration" => {
+                    let written = match val {
+                        JsonValue::Object(parts) => written_duration_of_json(parts),
+                        _ => WrittenDuration::default(),
+                    };
+                    target.duration = written.spec();
+                    written_duration = Some(written);
+                }
                 "field" => {
                     if let Some(s) = val.as_str() {
                         target.field_name = Some(s.to_string());
@@ -225,12 +250,14 @@ pub(super) fn parse_aggregate_target_from_json(
                 _ => {}
             }
         }
+        use_duration_column(&mut target);
         let mut keys: Vec<String> = obj.keys().cloned().collect();
         keys.sort_unstable();
         target.written = Some(Box::new(WrittenSelector {
             keys,
             printed,
             printed_field: obj.get("field").map(super::filter_shape::go_json),
+            duration: written_duration,
             variable: Some(variable.to_string()),
             not_object: false,
         }));
@@ -239,11 +266,109 @@ pub(super) fn parse_aggregate_target_from_json(
             keys: Vec::new(),
             printed: super::filter_shape::go_json(json),
             printed_field: None,
+            duration: None,
             variable: Some(variable.to_string()),
             not_object: true,
         }));
     }
     Ok(target)
+}
+
+/// A target that gives a duration and no `field` reads the duration.
+fn use_duration_column(target: &mut AggregateTarget) {
+    if target.field_name.is_none() {
+        if let Some(spec) = &target.duration {
+            target.field_name = Some(spec.column_name());
+        }
+    }
+}
+
+/// A part of a duration written as a name, or as whatever else it was.
+fn written_part(
+    value: &Value<'_, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) | Value::Enum(text) => Some(text.clone()),
+        Value::Variable(name) => variables
+            .and_then(|variables| variables.get(name))
+            .and_then(|value| json_part(Some(value))),
+        other => {
+            let mut printed = String::new();
+            print_value(other, &mut printed);
+            Some(printed)
+        }
+    }
+}
+
+fn json_part(value: Option<&JsonValue>) -> Option<String> {
+    match value? {
+        JsonValue::Null => None,
+        JsonValue::String(text) => Some(text.clone()),
+        other => Some(super::filter_shape::go_json(other)),
+    }
+}
+
+fn written_duration_of_json(parts: &serde_json::Map<String, JsonValue>) -> WrittenDuration {
+    WrittenDuration {
+        from: json_part(parts.get("from")),
+        to: json_part(parts.get("to")),
+        unit: json_part(parts.get("unit")),
+        extra: parts
+            .keys()
+            .filter(|key| !matches!(key.as_str(), "from" | "to" | "unit"))
+            .cloned()
+            .collect(),
+    }
+}
+
+fn written_duration_of(
+    parts: &std::collections::BTreeMap<String, Value<'_, String>>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+) -> WrittenDuration {
+    let part = |name: &str| {
+        parts
+            .get(name)
+            .and_then(|value| written_part(value, variables))
+    };
+    WrittenDuration {
+        from: part("from"),
+        to: part("to"),
+        unit: part("unit"),
+        extra: parts
+            .keys()
+            .filter(|key| !matches!(key.as_str(), "from" | "to" | "unit"))
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Parse `DURATION(from: createdAt, to: closedAt, unit: DAYS)`. What a part
+/// leaves out or gets wrong is refused by `filter_shape`, not here.
+pub(super) fn parse_duration_field(
+    field: &Field<'_, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+) -> DurationField {
+    let part = |name: &str| {
+        field
+            .arguments
+            .iter()
+            .find(|(argument, _)| argument == name)
+            .and_then(|(_, value)| written_part(value, variables))
+    };
+    DurationField::new(WrittenDuration {
+        from: part("from"),
+        to: part("to"),
+        unit: part("unit"),
+        extra: field
+            .arguments
+            .iter()
+            .map(|(argument, _)| argument)
+            .filter(|argument| !matches!(argument.as_str(), "from" | "to" | "unit"))
+            .cloned()
+            .collect(),
+    })
 }
 
 /// Parse an aggregate field into an Aggregate.
@@ -369,6 +494,12 @@ pub(super) fn parse_aggregate_field(
                     QueryError::parse("aggregate must be provided with a property to aggregate")
                 })?;
                 Aggregate::max(AggregateTarget::with_field("", field_name))
+            }
+            AggregateType::Earliest | AggregateType::Latest => {
+                let field_name = target_field.ok_or_else(|| {
+                    QueryError::parse("aggregate must be provided with a property to aggregate")
+                })?;
+                Aggregate::of(agg_type, AggregateTarget::with_field("", field_name))
             }
         }
     };

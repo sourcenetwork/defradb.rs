@@ -4,7 +4,7 @@ use schema::CollectionVersion;
 use tracing::debug;
 
 use crate::document::DocumentMapping;
-use crate::error::Result;
+use crate::error::{QueryError, Result};
 use crate::mapper::{Requestable, Select};
 use crate::plan::{JoinSide, RelationFilter, TypeJoinMany};
 use crate::planner::PlanNode;
@@ -217,6 +217,12 @@ impl Planner {
 
         // Apply nested groupBy if present
         if let Some(ref group_by) = nested_select.group_by {
+            if nested_select.has_date_maths() {
+                return Err(QueryError::invalid_argument(
+                    "a date calculation is not available in the groups of a relation's selection: \
+                     group the related collection itself",
+                ));
+            }
             join_many = join_many.with_group_by(group_by.clone());
 
             // Find the _group nested select and build its mapping

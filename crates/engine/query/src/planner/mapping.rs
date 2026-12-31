@@ -103,6 +103,11 @@ impl Planner {
                     mapping.add(index, "BM25");
                     mapping.add_render_key(index, fts.output_name());
                 }
+                Requestable::Duration(duration) => {
+                    let index = mapping.next_index();
+                    mapping.add(index, crate::date_maths::DURATION_SLOT);
+                    mapping.add_render_key(index, duration.output_name());
+                }
             }
         }
 
@@ -208,6 +213,11 @@ impl Planner {
                 Requestable::Aggregate(_) => {}
                 Requestable::Similarity(_) => {}
                 Requestable::FullTextSearch(_) => {}
+                Requestable::Duration(_) => {
+                    return Err(QueryError::invalid_argument(
+                        "DURATION is not available inside GROUP: aggregate it",
+                    ));
+                }
             }
         }
 
