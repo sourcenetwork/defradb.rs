@@ -273,6 +273,11 @@ Convergence:
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
+Collection aggregate input windows (`AggregateWindow`):
+
+- `AggregateWindow.route_exact`, `page_not_full`, `skip_before_cap`, `filter_inversion`, `stale_order`: *(no axioms)*
+- `AggregateWindow.input_count`: `[propext]`
+
 Generic `CrdtField` core:
 
 - `CrdtField.swap`: *(no axioms)*

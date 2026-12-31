@@ -8,12 +8,12 @@ use crate::mapper::Select;
 use crate::planner::PlanNode;
 
 /// Result of applying joins: the updated plan node, document mapping, aggregate internal keys,
-/// and whether a child index scan provides the parent's ORDER BY.
+/// and whether the stream driving the result still provides the parent's ORDER BY.
 pub(in crate::planner) type JoinResult = Result<(
     Box<dyn PlanNode>,
     DocumentMapping,
     RapidHashMap<String, (String, String)>,
-    bool, // join_provides_ordering
+    bool, // source_ordered
 )>;
 
 /// Info about a selection join, used for aggregate join sharing decisions.

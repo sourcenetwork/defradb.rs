@@ -254,6 +254,17 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 
 `COUNT(Users: {})` returns the number of documents (0 on an empty collection, also under an alias such as `number:`), and `COUNT(Users: {filter: {...}})` counts only documents matching the filter, DateTime comparisons included.
 
+# `defra.query.simple.aggregate.window`: Top-level aggregates reduce a page of matching documents
+
+- **Parents:** ["go.query.simple.aggregate"]
+- **Scenarios:** ["query::aggregate_window::collection_windows", "query::aggregate_window::relation_filtered_windows", "query::aggregate_window::window_boundaries", "query::aggregate_window::invalid_windows", "query::aggregate_window::non_integer_page"]
+
+Each top-level collection aggregate first selects readable documents matching its filter, including relation filters. Numeric selectors apply `order` as on a collection query, including keys other than the aggregated field. Then `offset` skips documents (default 0) and `limit` caps the remainder (omitted or 0 means uncapped). Only those documents contribute to `COUNT` (including distinct `groupBy` keys), `SUM`, `AVG`, `MIN` or `MAX`. Separate root fields have independent pages. For prices 2, 5 and 9, `COUNT(Book: {offset: 1, limit: 1})` is 1 and `SUM(Book: {field: price, order: [{price: DESC}], limit: 1})` is 9 (2 ascending). An offset at or beyond the end gives 0 for `COUNT`, `SUM` and `AVG`, and `null` for `MIN` and `MAX`, without error.
+
+A relation filter must not change a requested order, even with indexes on the filter, relation and sort keys. With books priced 2 and 5 by a 30-year-old author and 9 by a 40-year-old, filtering on author age at least 30 and taking the highest price gives 9, both as a one-book page and as its `SUM`, whether or not the author is selected.
+
+A string literal for `offset` or `limit` fails with `expected integer value`. An order object naming two fields fails with `each order argument can only define one field`. Ordering `Author` through its list of `books` with `order: {books: {price: ASC}}` fails with `Argument "order" has invalid value {books: {price: ASC}}.\nIn field "books": Unknown field.`.
+
 # `go.query.simple.aggregate.count-group-by`: `COUNT` with `groupBy` counts groups
 
 - **Parents:** ["go.query.simple.aggregate"]

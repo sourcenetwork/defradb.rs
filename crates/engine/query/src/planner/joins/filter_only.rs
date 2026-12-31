@@ -27,6 +27,7 @@ impl Planner {
         parent_collection: &CollectionVersion,
         parent_filter: Option<&crate::mapper::Filter>,
         joined_relations: &[&str],
+        source_ordered: &mut bool,
     ) -> Result<Box<dyn PlanNode>> {
         let filter = match parent_filter {
             Some(f) => f,
@@ -209,7 +210,9 @@ impl Planner {
                 };
 
                 if let Some(fk_index) = parent_fk_index {
-                    // Inverted index join: child scanned with index, parent looked up per-child
+                    // The child filter index now drives parent lookups, displacing
+                    // any ordering the parent scan or an earlier join provided.
+                    *source_ordered = false;
                     let fk_index_name = fk_index.name.clone();
                     let parent_scan_mapping = plan.document_map().clone();
                     let parent_col = parent_collection.clone();

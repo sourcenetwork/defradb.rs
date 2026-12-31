@@ -644,12 +644,13 @@ impl Planner {
             0,
             select.exhaustive,
             filter_for_joins,
+            index_provides_ordering,
             &[select.field.output_name().to_string()],
         )?;
         plan = joins_result.0;
         scan_mapping = joins_result.1;
         let aggregate_internal_keys = joins_result.2;
-        let join_provides_ordering = joins_result.3;
+        let source_ordered = joins_result.3;
 
         // 3b. Apply joins for multi-level relation filter paths where the first relation
         // is NOT in the selection set. If the first relation IS selected, then apply_joins
@@ -868,8 +869,7 @@ impl Planner {
             plan,
             select,
             &scan_mapping,
-            index_provides_ordering,
-            join_provides_ordering,
+            source_ordered,
             ordered_prefix,
             &aggregate_internal_keys,
         )?;

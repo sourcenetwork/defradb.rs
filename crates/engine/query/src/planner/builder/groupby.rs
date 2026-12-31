@@ -19,14 +19,12 @@ impl super::Planner {
     /// Handles two paths:
     /// - With GROUP BY: GroupByNode → Aggregates → alias filter → OrderBy → Limit
     /// - Without GROUP BY: OrderBy → [AllDocsNode] → Aggregates → Limit
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::planner) fn apply_groupby_ordering_limit(
         &self,
         mut plan: Box<dyn PlanNode>,
         select: &Select,
         scan_mapping: &DocumentMapping,
-        index_provides_ordering: bool,
-        join_provides_ordering: bool,
+        source_ordered: bool,
         ordered_prefix: usize,
         aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
     ) -> Result<Box<dyn PlanNode>> {
@@ -335,7 +333,6 @@ impl super::Planner {
             // Skip if index (own or via join) already provides the ordering
             // and grouping kept it.
             if let Some(ref order_by) = select.order_by {
-                let source_ordered = index_provides_ordering || join_provides_ordering;
                 if !(source_ordered && groups_keep_source_order) {
                     plan = Box::new(OrderByNode::new(
                         plan,
@@ -368,7 +365,7 @@ impl super::Planner {
             // 5. Apply order by (before aggregates)
             // Skip if index (own or via join) already provides the ordering
             if let Some(ref order_by) = select.order_by {
-                if !index_provides_ordering && !join_provides_ordering {
+                if !source_ordered {
                     plan = Box::new(
                         OrderByNode::new(plan, order_by.clone(), scan_mapping.clone())
                             .with_ordered_prefix(ordered_prefix),
