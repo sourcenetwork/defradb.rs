@@ -3,16 +3,20 @@ use pgwire::error::{PgWireError, PgWireResult};
 
 use crate::bridge::{CatalogQuery, Cell};
 use crate::encode;
-use crate::metadata::{ForeignKeyInfo, PrimaryKeyInfo};
+use crate::metadata::{DdlChange, ForeignKeyInfo, PrimaryKeyInfo};
 
 use super::DefraQueryHandler;
 
 impl DefraQueryHandler {
     /// Execute the plan the caller already lowered, so the statement is
     /// classified once and the answer cannot come from a reparse.
+    ///
+    /// `staged` is what the session's open transaction has registered, which
+    /// no other session sees.
     pub(super) async fn handle_catalog_plan(
         &self,
         plan: crate::bridge::CatalogPlan,
+        staged: &[DdlChange],
     ) -> PgWireResult<Response> {
         let rows = match plan.kind {
             // The scalar has one row; the plan's own schema and window decide
@@ -23,15 +27,15 @@ impl DefraQueryHandler {
             )]],
             CatalogQuery::InfoSchemaTables => self.info_schema_table_rows().await?,
             CatalogQuery::InfoSchemaColumns => self.info_schema_column_rows().await?,
-            CatalogQuery::PgIndexes => self.pg_index_rows().await,
+            CatalogQuery::PgIndexes => self.pg_index_rows(staged),
             CatalogQuery::Relations => self.relation_rows().await?,
             CatalogQuery::Namespaces => vec![vec![(
                 "pg_namespace.nspname".into(),
                 Cell::Text("public".into()),
             )]],
             CatalogQuery::EmptyRegistry => Vec::new(),
-            CatalogQuery::ForeignKeys => self.ddl_metadata.peek(|meta| fk_rows(&meta.foreign_keys)),
-            CatalogQuery::PkColumns => self.pk_column_rows(plan.table()).await,
+            CatalogQuery::ForeignKeys => self.ddl_view(staged, |meta| fk_rows(&meta.foreign_keys)),
+            CatalogQuery::PkColumns => self.pk_column_rows(plan.table(), staged),
             CatalogQuery::PgTypes => encode::pg_type_rows(),
             CatalogQuery::PgTypeArrayTypes => encode::pg_type_array_rows(),
         };
@@ -138,8 +142,8 @@ impl DefraQueryHandler {
         Ok(rows)
     }
 
-    async fn pg_index_rows(&self) -> Vec<Vec<(String, Cell)>> {
-        self.ddl_metadata.peek(|meta| {
+    fn pg_index_rows(&self, staged: &[DdlChange]) -> Vec<Vec<(String, Cell)>> {
+        self.ddl_view(staged, |meta| {
             meta.indexes
                 .iter()
                 .map(|idx| {
@@ -162,12 +166,15 @@ impl DefraQueryHandler {
         })
     }
 
-    async fn pk_column_rows(&self, table: Option<&str>) -> Vec<Vec<(String, Cell)>> {
+    fn pk_column_rows(
+        &self,
+        table: Option<&str>,
+        staged: &[DdlChange],
+    ) -> Vec<Vec<(String, Cell)>> {
         let Some(table_name) = table else {
             return Vec::new();
         };
-        self.ddl_metadata
-            .peek(|meta| pk_rows(meta.primary_key_for(table_name)))
+        self.ddl_view(staged, |meta| pk_rows(meta.primary_key_for(table_name)))
     }
 }
 

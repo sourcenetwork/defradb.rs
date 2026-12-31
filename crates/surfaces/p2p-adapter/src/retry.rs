@@ -1428,7 +1428,7 @@ pub(crate) mod tests {
         use std::future::Future;
         use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-        use defra_pinc::{generate_seed, spawn_endpoint, PincEndpointConfig, PincTransport};
+        use defra_pinc::{spawn_endpoint, PeerSeeds, PincEndpointConfig, PincTransport};
 
         use super::*;
 
@@ -1446,7 +1446,7 @@ pub(crate) mod tests {
         /// A pinc endpoint on loopback and its task.
         async fn endpoint() -> (PincTransport, edge::Task<()>) {
             let config = PincEndpointConfig::new(
-                generate_seed().unwrap(),
+                PeerSeeds::generate().unwrap(),
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
             );
             let (transport, _events, _replicators, task) =
