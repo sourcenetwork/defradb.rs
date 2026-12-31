@@ -390,6 +390,10 @@ fn project_members(
         }
     }
     let refuse = |error: BlobRefusal| (JsonValue::Object(obj.clone()), Some(error));
+    // The view's source refused these bytes and has reported it.
+    if source.get("bytes").is_some_and(JsonValue::is_null) {
+        return (JsonValue::Object(obj), None);
+    }
     // A view may hold neither the bytes nor the size. That is no empty value.
     if read.bytes.is_some() && length.is_none() && !source.contains_key("bytes") {
         return refuse(BlobRefusal::BytesInPieces {
@@ -1082,6 +1086,15 @@ mod tests {
             error.to_string(),
             "bytes offset is past the end. Field: Recording.audio, Offset: 2, Size: 2"
         );
+    }
+
+    #[test]
+    fn bytes_the_source_of_a_view_refused_are_left_out() {
+        let mut read = blob_read(Some(BlobBytes::Whole), 1_048_576);
+        read.size = true;
+        let refused = serde_json::json!({ "size": 5, "bytes": null });
+        let projected = project_blob(&refused, &read).unwrap();
+        assert_eq!(projected, serde_json::json!({ "size": 5 }));
     }
 
     #[test]
