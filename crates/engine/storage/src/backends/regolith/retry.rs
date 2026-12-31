@@ -33,7 +33,9 @@ struct Baton {
     attempt: RetryAttempt,
     /// regolith runs exactly one outcome per attempt: an attempt that lost
     /// already let go of its place in the stream through its own
-    /// `on_abort`, and its abort callbacks run when the next one starts.
+    /// `on_abort`, and its abort callbacks run when the next one starts. A
+    /// retry dropped here drops it, which runs the callbacks its outcome,
+    /// known or still to come, calls for.
     latest: Option<PostCommit>,
     /// Held once an attempt's work is done and regolith commits it, until
     /// its post-commit work ended, so a stop of the job never cuts that
