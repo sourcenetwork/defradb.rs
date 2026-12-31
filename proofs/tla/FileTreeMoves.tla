@@ -44,6 +44,8 @@ CONSTANT PinShown
 \* The folders.
 Folders == 1..Count
 \* The top of the tree. It is no document, and it can not be moved or deleted.
+\* Here it stands for two lists a caller sees: what was put at the top, and the
+\* strays, which are shown beside it.
 Top == 0
 \* Every place a folder can be in.
 Places == Folders \cup {Top}
