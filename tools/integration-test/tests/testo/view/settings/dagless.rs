@@ -153,10 +153,12 @@ fn changing_the_storage_rebuilds_the_view() {
     );
 }
 
+/// A `Dagless` view reads what an ordinary query reads on the node, which holds
+/// the keys of what it encrypted; only a view that can sync leaves it out.
 #[test]
 #[mantra_macros::req_test("defra.view.settings.storage.dagless")]
 #[mantra_macros::req_test("defra.view.encrypted_skip")]
-fn it_skips_encrypted_documents() {
+fn it_reads_encrypted_documents_until_it_is_materialized() {
     let mut secret = user("Bea");
     secret.is_doc_encrypted = Some(true);
     let mut secret_field = user("Cid");
@@ -168,11 +170,17 @@ fn it_skips_encrypted_documents() {
             user("Ada").into(),
             secret.into(),
             user_view(VIEW).into(),
-            read(&["Ada"]).into(),
+            read(&["Ada", "Bea"]).into(),
             secret_field.into(),
             user("Dee").into(),
             refresh(),
-            read(&["Ada", "Dee"]).into(),
+            read(&["Ada", "Bea", "Cid", "Dee"]).into(),
+            patch_storage("Materialized"),
+            comes_to_read(&["Ada", "Dee"]),
+            patch_storage("OnDemand"),
+            read(&["Ada", "Bea", "Cid", "Dee"]).into(),
+            patch_storage("Dagless"),
+            comes_to_read(&["Ada", "Bea", "Cid", "Dee"]),
         ],
     );
 }

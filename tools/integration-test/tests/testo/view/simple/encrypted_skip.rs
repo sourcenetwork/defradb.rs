@@ -1,6 +1,6 @@
-//! A stored Single view skips a source document whose composite block, or a
-//! block of a field the view reads, is encrypted: it has no output and is no
-//! group's member, whether or not this node holds the key.
+//! A `Materialized` Single view skips a source document whose composite block,
+//! or a block of a field the view reads, is encrypted: it has no output and is
+//! no group's member, whether or not this node holds the key.
 
 use integration_test::actions::{Actions, AddCollection, AddDoc, AddView, Request};
 use integration_test::test_case::TestCase;

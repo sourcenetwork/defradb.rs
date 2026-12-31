@@ -60,14 +60,18 @@ pub trait ViewSetting: Copy + Eq + Default + 'static {
 /// [`CollectionVersion::view_storage`](crate::CollectionVersion::view_storage).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ViewStorage {
-    /// The output is stored as plain rows. The view does not sync with peers.
+    /// The output is stored as plain rows. The view does not sync with peers,
+    /// so it includes the encrypted source documents this node can decrypt.
     Dagless,
     /// Nothing is stored: each query runs the view live, and the view does not
-    /// sync with peers.
+    /// sync with peers, so it includes the encrypted source documents this
+    /// node can decrypt.
     OnDemand,
     /// The output is stored as blocks with a tree over them, which is what
-    /// syncs with peers and takes many times the space of plain rows. Also
-    /// what a collection that is not a view reports.
+    /// syncs with peers and takes many times the space of plain rows. A view
+    /// that can sync leaves encrypted source documents out, whatever keys this
+    /// node holds, as its output reaches peers unencrypted. Also what a
+    /// collection that is not a view reports.
     #[default]
     Materialized,
 }

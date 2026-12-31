@@ -15,7 +15,7 @@
 \* an activated Single one sends and takes nothing of the served output, and
 \* the build syncs; once the build completes, its output is served.
 \* Encrypted source documents do not decide
-\* anything here: every view skips them on every node. Policies are local:
+\* anything here: a view that syncs skips them on every node. Policies are local:
 \* they are never carried in a synced definition block, so each node decides
 \* a view's eligibility from its own definitions, and two nodes can disagree
 \* about the same view.

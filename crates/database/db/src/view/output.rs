@@ -16,7 +16,7 @@ use crate::txn::LentTxn;
 /// A view's output, computed on one snapshot.
 pub(super) enum BuildOutput {
     /// A view stored `Dagless`, of any scope but Single, or over another view
-    /// or a `@dagless` collection: its rows, in order.
+    /// or a `@dagless` collection: its rows, in order, of every source document.
     Rows(Vec<Vec<u8>>),
     /// Any other: its groups, encrypted source documents left out.
     Groups(Vec<SourceGroup>),
@@ -25,9 +25,9 @@ pub(super) enum BuildOutput {
 impl crate::database::DB {
     /// Runs `view`'s query on `txn`'s snapshot and reads what its build
     /// writes, with the lenses `lenses` holds: as view blocks when `blocks`,
-    /// else as plain rows. A Single view over a collection skips encrypted
-    /// source documents either way (`defra.view.encrypted_skip`); its members'
-    /// read heads come from the same snapshot as its outputs.
+    /// else as plain rows. Only view blocks sync, so only they leave encrypted
+    /// source documents out (`defra.view.encrypted_skip`); a member's read heads
+    /// come from the same snapshot as its outputs.
     pub(super) async fn build_output(
         &self,
         txn: &LentTxn,
@@ -51,7 +51,8 @@ impl crate::database::DB {
         {
             return Err(views::Error::SourcesNotHeld(view.name.clone()).into());
         }
-        let grouped = views::grouping::ungrouped_source(view, &held).is_none()
+        let grouped = blocks
+            && views::grouping::ungrouped_source(view, &held).is_none()
             && views::grouping::view_scope(view, lenses.as_ref())
                 .await?
                 .is_single();
@@ -67,15 +68,8 @@ impl crate::database::DB {
                 .await?,
             ));
         }
-        let outputs = views::run_view_query_by_source(
-            fetcher,
-            view,
-            collections,
-            registered,
-            lenses,
-            !blocks,
-        )
-        .await?;
+        let outputs =
+            views::run_view_query_by_source(fetcher, view, collections, registered, lenses).await?;
         let fields = views::single::read_fields(&source.query)?;
         let heads = StoreHeads {
             systemstore: txn.systemstore()?,
@@ -83,10 +77,6 @@ impl crate::database::DB {
             blockstore: txn.blockstore()?,
         };
         let groups = Box::pin(views::single::source_groups(&heads, &fields, outputs)).await?;
-        Ok(if blocks {
-            BuildOutput::Groups(groups)
-        } else {
-            BuildOutput::Rows(groups.into_iter().flat_map(|group| group.rows).collect())
-        })
+        Ok(BuildOutput::Groups(groups))
     }
 }

@@ -50,9 +50,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "View sync laws (#3647 stage 2)",
-        name: "members_same_docs / member_reads_plain / output_key_free",
+        name: "members_same_docs / member_reads_plain / output_key_free / materialized_key_free / local_reads_all",
         axis: Lean,
-        anchor: "crates/foundation/defra-core/src/block.rs Block::is_encrypted; crates/database/db/src/view/member_heads.rs StoreHeads::read; crates/database/views/src/single/sources.rs source_groups",
+        anchor: "crates/foundation/defra-core/src/block.rs Block::is_encrypted; crates/database/db/src/view/member_heads.rs StoreHeads::read; crates/database/views/src/single/sources.rs source_groups; crates/database/db/src/view/output.rs DB::build_output",
         model_ref: "ViewEncryptedSkip (lake build)",
         tiers: &[Boundary],
         bound_by: "",

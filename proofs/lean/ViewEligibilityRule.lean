@@ -29,7 +29,7 @@ and what was read of a document is recorded by its commits, so its node stores t
 without groups too (`ViewDaglessSource.lean`) and has nothing to send.
 
 Two things the rule does not look at:
-- encryption: every view skips any source document whose composite block, or a block of a
+- encryption: a view that syncs skips any source document whose composite block, or a block of a
   field the view reads, is encrypted (`ViewEncryptedSkip.lean`), so an encrypted field never
   reaches an output and does not decide eligibility. The rule that refused such views is kept
   below as a RED witness (`red_old_rule_refuses_encrypted_reads`);

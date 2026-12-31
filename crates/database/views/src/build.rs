@@ -27,7 +27,7 @@ pub async fn run_view_query<F>(
 where
     F: DocFetcher + 'static,
 {
-    let rows = run(fetcher, view, collections, registered, lenses, false, true).await?;
+    let rows = run(fetcher, view, collections, registered, lenses, false).await?;
     rows.iter().map(output_bytes).collect()
 }
 
@@ -43,30 +43,19 @@ fn output_bytes(output: &Value) -> Result<Vec<u8>> {
 
 /// Runs `view`'s query as [`run_view_query`] does, and returns each output
 /// with the docID of the source document it came from. Only a Single view's
-/// outputs each come from one source document. With `ordered` they come in the
-/// view's order, for a build that stores them as they come
-/// (`defra.view.order`); view blocks have an order of their own.
+/// outputs each come from one source document. They come in no set order, as
+/// view blocks have an order of their own (`defra.view.order`).
 pub async fn run_view_query_by_source<F>(
     fetcher: F,
     view: &CollectionVersion,
     collections: &[CollectionVersion],
     registered: &RapidHashSet<String>,
     lenses: Arc<dyn lens::TransformStore>,
-    ordered: bool,
 ) -> Result<Vec<(String, Vec<u8>)>>
 where
     F: DocFetcher + 'static,
 {
-    let rows = run(
-        fetcher,
-        view,
-        collections,
-        registered,
-        lenses,
-        true,
-        ordered,
-    )
-    .await?;
+    let rows = run(fetcher, view, collections, registered, lenses, true).await?;
     rows.into_iter()
         .map(|row| {
             let Value::Object(fields) = row else {
@@ -94,6 +83,8 @@ where
 /// The key a source document's docID is returned under.
 const SOURCE: &str = "_docID";
 
+/// Runs the query for its rows in the view's order, or with `sources` for
+/// each row's source docID, in no set order.
 async fn run<F>(
     fetcher: F,
     view: &CollectionVersion,
@@ -101,7 +92,6 @@ async fn run<F>(
     registered: &RapidHashSet<String>,
     lenses: Arc<dyn lens::TransformStore>,
     sources: bool,
-    ordered: bool,
 ) -> Result<Vec<Value>>
 where
     F: DocFetcher + 'static,
@@ -132,8 +122,7 @@ where
     let mut runner = QueryRunner::new(fetcher, live_collections).with_lens_store(lenses);
     if sources {
         runner = runner.with_view_sources();
-    }
-    if ordered {
+    } else {
         runner = runner.with_ordered_view();
     }
     let results = runner

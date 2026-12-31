@@ -143,6 +143,21 @@ pub struct CollectionVersion {
     /// `IsMaterialized` reads its flag: true is `Materialized`, false
     /// `OnDemand`.
     ///
+    /// # Encrypted source documents
+    ///
+    /// Selecting `Materialized` leaves encrypted source documents out of a
+    /// view that can sync: every document encrypted as a whole, or in a field
+    /// the view reads, even when this node holds the keys. There are two
+    /// reasons. The view's output is sent to peers unencrypted, so a value
+    /// decrypted into it would reach peers that do not hold the key. And nodes
+    /// that hold different keys would compute different output from the same
+    /// documents, where syncing needs them to agree.
+    ///
+    /// `Dagless` and `OnDemand` views include every document this node can
+    /// decrypt, as an ordinary query does: their output never leaves the node.
+    /// So a view can lose documents when it is patched to `Materialized`, and
+    /// gets them back when it is patched to either of the others.
+    ///
     /// # Changing it
     ///
     /// Patching a view between `Dagless` and `Materialized` builds its output
