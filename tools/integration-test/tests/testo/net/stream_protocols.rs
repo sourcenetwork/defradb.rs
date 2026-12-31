@@ -269,6 +269,53 @@ fn a_handler_answers_from_its_nodes_database() {
     .execute();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.handler_context")]
+fn a_handler_gets_its_node_and_local_peer_id() {
+    let local = protocol("/test/local/1", Handler::Local);
+    TestCase::from_actions(vec![
+        serving("db0", vec![local.clone()]),
+        serving("db1", Vec::new()),
+        AddCollection {
+            sdl: "type Book { title: String }".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({ "title": "Served over a stream" })),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        OpenStream {
+            request: "query { Book { title } }".into(),
+            expected_data: json!({
+                "reply": {
+                    "context": "target",
+                    "stream": "target",
+                    "data": { "Book": [{ "title": "Served over a stream" }] },
+                },
+            }),
+            ..open("db1", "db0", local)
+        }
+        .into(),
+        Close {
+            common: on("db0"),
+            expected_data: json!({
+                "contextUpgrades": false,
+                "heldShutdown": true,
+                "heldData": null,
+                "heldError": "the node is shutting down",
+            }),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
 /// The ping is served while the blocking handler still holds its thread, and
 /// only then is that handler released: it reads `released`. Were handlers on
 /// the endpoint's thread, the ping would wait out the handler's escape, and
@@ -450,6 +497,27 @@ fn a_handler_past_its_deadline_is_cut_with_code_7() {
             ..Default::default()
         }
         .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.stream_protocols.application_code")]
+fn a_handler_ends_a_stream_with_an_application_code() {
+    let reject = protocol("/test/reject/1", Handler::Reject);
+    TestCase::from_actions(vec![
+        serving("db0", vec![reject.clone()]),
+        serving("db1", Vec::new()),
+        fails(
+            OpenStream {
+                read: ReadMode::All,
+                ..open("db1", "db0", reject)
+            },
+            &format!(
+                "stream reset by the peer with code {}",
+                defra_pinc::APP_CODE_MIN + 1
+            ),
+        ),
     ])
     .execute();
 }

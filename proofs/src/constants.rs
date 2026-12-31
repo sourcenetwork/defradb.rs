@@ -55,6 +55,12 @@ const DEPTH_CUT_CONFIGS: [&str; 3] = [
 
 pub const CONSTANTS: &[Constant] = &[
     Constant {
+        file: "crates/database/pinc/src/protocol_stream.rs",
+        name: "APP_CODE_MIN",
+        value: Count(16),
+        models: &[Exact("proofs/tla/StreamApplicationCode.tla", "AppCodeMin")],
+    },
+    Constant {
         file: "crates/database/pinc/src/services.rs",
         name: "MAX_TOPIC_NAME",
         value: Count(255),
@@ -174,6 +180,18 @@ pub const CONSTANTS: &[Constant] = &[
         name: "PERSISTED_RETRY_SWEEP_INTERVAL",
         value: Secs(2),
         models: &[],
+    },
+    Constant {
+        file: "crates/foundation/keyring/src/yubikey.rs",
+        name: "DEVICE_LOCK_WAIT",
+        value: Secs(30),
+        models: &[Scaled("proofs/tla/YubiKeyIdentity.tla", "Deadline")],
+    },
+    Constant {
+        file: "crates/foundation/keyring/src/yubikey.rs",
+        name: "PIN_RETRY_FLOOR",
+        value: Count(2),
+        models: &[Scaled("proofs/tla/YubiKeyIdentity.tla", "Floor")],
     },
     Constant {
         file: "crates/engine/storage/src/stores/retry_info.rs",

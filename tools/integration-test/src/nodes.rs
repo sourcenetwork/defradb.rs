@@ -106,9 +106,9 @@ pub struct NodeSpec {
     /// The certificate the node trusts besides the system's roots for a
     /// `wss://` hub carrier, as a PEM path.
     pub pinc_hub_ca: Option<std::path::PathBuf>,
-    /// The node's pinc key seed for every start, so its peer id is known
+    /// The node's two pinc seeds for every start, so its peer id is known
     /// before it starts: a Rust node under every client.
-    pub peer_key: Option<[u8; 32]>,
+    pub peer_key: Option<([u8; 32], [u8; 32])>,
     /// The node names no hub and carries topic messages over direct sessions.
     pub without_hub: bool,
     /// The pinc addresses the node dials at start, its `bootstrap_peers`
@@ -369,6 +369,7 @@ impl NodeSpec {
 /// A running node: the node itself for the in-process client, or the URL the
 /// HTTP and CLI clients reach it at, and what must outlive it.
 pub struct TestNode {
+    pub(crate) stream_context: Option<defra_node::StreamContext>,
     pub node: Option<Arc<Node>>,
     pub url: Option<String>,
     pub spec: NodeSpec,
@@ -389,14 +390,10 @@ impl TestNode {
     /// Start the in-process stream node `spec.stream` describes.
     pub fn start_stream(spec: NodeSpec) -> crate::Result<Self> {
         let stream = spec.stream.clone().unwrap_or_default();
-        let node = crate::actions::stream::build(&stream)?;
-        Ok(Self::new(
-            Some(node.clone()),
-            None,
-            spec,
-            Some(node),
-            Vec::new(),
-        ))
+        let (node, stream_context) = crate::actions::stream::build(&stream)?;
+        let mut serving = Self::new(Some(node.clone()), None, spec, Some(node), Vec::new());
+        serving.stream_context = stream_context;
+        Ok(serving)
     }
 
     pub fn start(client_type: ClientType, spec: NodeSpec) -> Self {
@@ -546,6 +543,7 @@ impl TestNode {
             process: None,
             started: None,
             _held: held,
+            stream_context: None,
             events: Atom::new(None),
             actions: Atom::new(None),
         }
@@ -940,13 +938,8 @@ fn pinc_transport(
         (false, true, false) => vec![PINC_HUB.clone()],
     };
     let builder = match spec.peer_key {
-        Some(seed) => {
-            let pair = crypto::keys::ed25519::ed25519_key_from_seed(&seed)
-                .expect("a 32-byte seed is an Ed25519 seed");
-            builder.with_start_peer_key(
-                defra_node::StartPeerKey::from_ed25519_private_key(&pair)
-                    .expect("a seed and its public key are an Ed25519 key"),
-            )
+        Some((ed25519, ml_dsa)) => {
+            builder.with_start_peer_key(defra_node::StartPeerKey::from_seed_pair(ed25519, ml_dsa))
         }
         None => builder,
     };
@@ -1024,7 +1017,8 @@ static RELAY_HUB: regolith::sync::Lazy<String> =
 fn spawn_hub(seed: u8, relay: bool) -> String {
     let edge = edge::testing::edge();
     let bind = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    let mut config = defra_node::PincHubConfig::new(defra_node::Zeroizing::new([seed; 32]), bind);
+    let seeds = defra_pinc::PeerSeeds::from_arrays([seed; 32], [seed.wrapping_add(1); 32]);
+    let mut config = defra_node::PincHubConfig::new(seeds, bind);
     config.relay = relay;
     config.members = defra_node::defra_pinc::PincAllowlistConfig::AcceptAll;
     let (ticket, _, task) = workers::block_on(

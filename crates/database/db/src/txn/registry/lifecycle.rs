@@ -698,6 +698,21 @@ impl TransactionRegistry for DbTransactionRegistry {
             .map_err(operation_error)
     }
 
+    async fn all_indexes_in_txn_as(
+        &self,
+        context: &RequestContext,
+    ) -> query::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let id = context_txn(context)?;
+        self.all_indexes_in_txn(context, &id)
+            .await
+            .map_err(operation_error)
+    }
+
     async fn truncate_collection_as(
         &self,
         context: &RequestContext,
@@ -1155,9 +1170,21 @@ fn nac_txn_error(error: crate::Error) -> query::QueryError {
 }
 
 /// A refused operation inside a transaction, in the words the core gave it;
-/// a missing or foreign transaction keeps its own variant.
+/// a missing or foreign transaction keeps its own variant, and an invalid
+/// operation its own, so its status never depends on the words of a name in it.
+/// The other refusals are told apart by their words.
 fn operation_error(error: crate::error::Error) -> query::QueryError {
     match error {
+        invalid @ (crate::error::Error::InvalidPatch(_)
+        | crate::error::Error::InvalidSchemaPatch(_)
+        | crate::error::Error::InvalidDocument(_)
+        | crate::error::Error::VectorDimensionMismatch(_)
+        | crate::error::Error::InvalidCollectionName(_)
+        | crate::error::Error::CollectionVersionIDEmpty
+        | crate::error::Error::ExplicitTxnMustUseForce
+        | crate::error::Error::UnsafePolicyTransition(_)) => {
+            TransactionError::invalid(invalid.to_string())
+        }
         crate::Error::QueryBoundary(source) | crate::Error::Transaction(source) => return source,
         crate::error::Error::TransactionNotFound(message) => TransactionError::not_found(message),
         crate::error::Error::AddCollection(crate::AddCollectionError::UnsupportedFieldType(
@@ -1166,6 +1193,38 @@ fn operation_error(error: crate::error::Error) -> query::QueryError {
         other => TransactionError::operation(other.to_string()),
     }
     .into()
+}
+
+#[cfg(test)]
+mod operation_error_tests {
+    use query::{QueryError, TransactionError};
+
+    use super::operation_error;
+
+    /// An invalid operation is not told apart by the words of the name it
+    /// holds: a name that reads as a missing thing is still an invalid one.
+    #[test]
+    #[mantra_macros::req_test("go.collection_version.patch.add_field.validation")]
+    fn an_invalid_operation_keeps_its_kind_whatever_a_name_in_it_says() {
+        for name in ["not found", "already exists", "permission denied"] {
+            let message =
+                format!("Names must match /^[_a-zA-Z][_a-zA-Z0-9]*$/ but \"{name}\" does not.");
+            for error in [
+                crate::Error::InvalidPatch(message.clone()),
+                crate::Error::InvalidDocument(message.clone()),
+                crate::Error::InvalidCollectionName(message.clone()),
+                crate::Error::UnsafePolicyTransition(message.clone()),
+            ] {
+                let text = error.to_string();
+                match operation_error(error) {
+                    QueryError::Transaction(TransactionError::Invalid(answered)) => {
+                        assert_eq!(answered, text, "{name}");
+                    }
+                    other => panic!("{name}: answered as {other:?}"),
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

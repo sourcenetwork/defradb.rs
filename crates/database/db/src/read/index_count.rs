@@ -39,7 +39,7 @@ async fn count_scan(
     let count = match scan {
         IndexScanType::ExactMatch { values } => {
             index
-                .get(reader, values)
+                .get_matching(reader, values)
                 .await?
                 .count_up_to(*remaining)
                 .await?

@@ -248,6 +248,24 @@ impl QueryExecutor for PooledExecutor {
         self.inner.discard_txn_as(context, handle).await
     }
 
+    async fn on_commit_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnCommit,
+    ) -> crate::Result<()> {
+        self.inner.on_commit_in_txn(context, handle, callback).await
+    }
+
+    async fn on_abort_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnAbort,
+    ) -> crate::Result<()> {
+        self.inner.on_abort_in_txn(context, handle, callback).await
+    }
+
     async fn txn_outcome_as(
         &self,
         context: &RequestContext,
@@ -317,6 +335,18 @@ impl QueryExecutor for PooledExecutor {
         rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
     )> {
         self.inner.indexes_in_txn_as(context, collection).await
+    }
+
+    async fn all_indexes_in_txn_as(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        self.inner.all_indexes_in_txn_as(context).await
     }
 
     async fn set_active_collection_version_as(

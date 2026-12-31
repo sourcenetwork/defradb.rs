@@ -532,6 +532,7 @@ impl DocumentACP for ZanzibarDocumentACP {
             .get_policy(policy_id)
             .await?
             .ok_or_else(|| Error::InvalidPolicy(format!("policy '{}' not found", policy_id)))?;
+        self.check_link(requestor, &policy, &rel).await?;
         if policy.get_relation(collection_id, relation).is_some() {
             rel.validate(&policy)?;
         }

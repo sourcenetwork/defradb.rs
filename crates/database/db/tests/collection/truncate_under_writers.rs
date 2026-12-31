@@ -220,6 +220,65 @@ fn an_unfiltered_truncate_finishes_while_every_attempt_meets_a_writer() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.events.arrivals.retention")]
+fn a_failed_marker_preserves_the_survivors_arrival() {
+    workers::block_on(async {
+        let fail_marker = Arc::new(AtomicBool::new(false));
+        let armed = Arc::clone(&fail_marker);
+        let store = FailingWriteStore::in_memory(Arc::new(move |key, value| {
+            if key.first() == Some(&b'd') && value.is_some() && armed.swap(false, Ordering::SeqCst)
+            {
+                return Err(storage::Error::Other("injected marker failure".into()));
+            }
+            Ok(())
+        }));
+        let db = Arc::new(DB::open(store).await.unwrap());
+        let context = RequestContext::ambient();
+        db.add_collection(&context, SDL).await.unwrap();
+        let mut doc = Document::new(parsed(SDL));
+        doc.set("n", NormalValue::Int(0)).unwrap();
+        let id = AutoCommitMutator::new(Arc::clone(&db))
+            .create("U", doc)
+            .await
+            .unwrap()
+            .doc_id
+            .to_string();
+        fail_marker.store(true, Ordering::SeqCst);
+        let error = db
+            .truncate_collection_as(&context, "U", None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("injected marker failure"),
+            "{error}"
+        );
+        let fetcher = AutoCommitFetcher::new(db);
+        assert_eq!(fetcher.get_all("U").await.unwrap().len(), 1);
+        for doc_ids in [None, Some(vec![id.clone()])] {
+            let page = crate::common::arrivals::arrivals_page(
+                &fetcher,
+                &query::fetcher::DocumentArrivalOptions {
+                    collection: "U".into(),
+                    after: 0,
+                    limit: 1,
+                    doc_ids,
+                },
+            )
+            .await;
+            assert_eq!((page.head, page.next), (1, 1));
+            assert_eq!(
+                page.entries,
+                [query::fetcher::DocumentArrival {
+                    cursor: 1,
+                    doc_id: id.clone()
+                }]
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.collection.truncate_under_writers")]
 fn a_failed_purge_leaves_marked_documents_and_a_rerun_finishes() {
     workers::block_on(async {
@@ -294,4 +353,80 @@ fn a_failed_purge_leaves_marked_documents_and_a_rerun_finishes() {
         );
     })
     .unwrap();
+}
+
+/// A dagless delete that commits after the truncate listed its document takes
+/// the document's identity with it; the truncate removes the rest.
+#[test]
+#[mantra_macros::req_test("defra.dagless.delete")]
+fn a_truncate_finishes_when_a_dagless_document_is_deleted_under_it() {
+    const READINGS: &str = "type U @dagless { n: Int }";
+    workers::block_on(async {
+        let inner = Arc::new(RegolithStore::in_memory().unwrap());
+        let writer_db = Arc::new(DB::open((*inner).clone()).await.unwrap());
+        writer_db
+            .add_collection(&RequestContext::ambient(), READINGS)
+            .await
+            .unwrap();
+        let mut docs = Vec::new();
+        for n in 0..8 {
+            let mut doc = Document::new(parsed(READINGS));
+            doc.set("n", NormalValue::Int(n)).unwrap();
+            let created = AutoCommitMutator::new(Arc::clone(&writer_db))
+                .create("U", doc)
+                .await
+                .unwrap();
+            docs.push(created.doc_id);
+        }
+        let deleted = Arc::new(AtomicUsize::new(0));
+        // Every attempt of the truncate meets the delete of one more document,
+        // so one lands between its listing and its marks. Opening the database
+        // runs attempts too; those meet none.
+        let next = Arc::new(AtomicUsize::new(0));
+        let truncating = Arc::new(AtomicBool::new(false));
+        let write: Writer = {
+            let (writer_db, deleted) = (Arc::clone(&writer_db), Arc::clone(&deleted));
+            let truncating = Arc::clone(&truncating);
+            Arc::new(move || {
+                if !truncating.load(Ordering::SeqCst) {
+                    return Box::pin(async {});
+                }
+                let (writer_db, deleted) = (Arc::clone(&writer_db), Arc::clone(&deleted));
+                let doc_id = docs.get(next.fetch_add(1, Ordering::SeqCst)).cloned();
+                Box::pin(async move {
+                    let Some(doc_id) = doc_id else { return };
+                    let mutator = AutoCommitMutator::new(writer_db);
+                    if mutator
+                        .delete("U", &doc_id)
+                        .await
+                        .is_ok_and(|gone| gone.existed)
+                    {
+                        deleted.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+        };
+        let store = RacedStore {
+            inner,
+            write,
+            attempts: Arc::new(AtomicUsize::new(0)),
+        };
+        let db = Arc::new(DB::open(store).await.unwrap());
+        truncating.store(true, Ordering::SeqCst);
+
+        db.truncate_collection_as(&RequestContext::ambient(), "U", None)
+            .await
+            .expect("a truncate finishes though a document was deleted under it");
+
+        assert!(
+            deleted.load(Ordering::SeqCst) >= 2,
+            "a delete landed after the first attempt"
+        );
+        let remaining = AutoCommitFetcher::new(writer_db)
+            .get_all_with_deleted("U", true)
+            .await
+            .unwrap();
+        assert!(remaining.is_empty(), "{remaining:?}");
+    })
+    .unwrap()
 }

@@ -448,6 +448,52 @@ fn a_session_that_does_not_open_with_its_start_sends_nothing() {
     assert!(futures_lite::future::block_on(from_server.next()).is_none());
 }
 
+const INVALID_KEY: &str = "response error: the public key is not valid: \
+                            client signing takes an Ed25519 public key in hex";
+
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.key_spelling")]
+fn a_key_in_capitals_is_refused_as_an_invalid_key_before_any_wave() {
+    let mut client = client();
+    client.public_key_hex = client.public_key_hex.to_uppercase();
+    assert_eq!(session(&client, Vec::new()), [INVALID_KEY]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.key_spelling")]
+fn a_key_that_is_not_hex_is_refused_as_an_invalid_key_before_any_wave() {
+    let mut client = client();
+    client.public_key_hex = "not hex".to_owned();
+    assert_eq!(session(&client, Vec::new()), [INVALID_KEY]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.key_spelling")]
+fn a_refused_key_ends_the_session_for_good() {
+    let mut client = client();
+    client.public_key_hex = client.public_key_hex.to_uppercase();
+    let (mut server, mut to_server, mut from_server) = socket();
+    let end = futures_lite::future::block_on(async {
+        to_server.send(client.start()).await.unwrap();
+        serve(
+            &mut server,
+            &client.caller,
+            expiration(),
+            query::QueryLimits::default(),
+            sign_two_waves,
+            admit_all(),
+        )
+        .await
+    });
+    assert_eq!(end, crate::stream::signing::SessionEnd::Closed);
+    drop(server);
+    assert_eq!(
+        kind(&futures_lite::future::block_on(from_server.next()).unwrap()),
+        INVALID_KEY
+    );
+    assert!(futures_lite::future::block_on(from_server.next()).is_none());
+}
+
 /// A transport whose frame limit every wave exceeds: it refuses a wave, as
 /// the WebSocket adapter refuses an oversized message, before sending it.
 struct Bounded(mpsc::UnboundedSender<ServerFrame>);

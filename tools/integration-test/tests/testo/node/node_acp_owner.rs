@@ -1,4 +1,6 @@
-use integration_test::actions::{AddNACActorRelationship, Close, GetNACStatus, NewNode, Start};
+use integration_test::actions::{
+    AddCollection, AddDoc, AddNACActorRelationship, Close, GetNACStatus, NewNode, Start,
+};
 use integration_test::scenario::identity::did;
 use integration_test::scenario::{Common, Text};
 use integration_test::test_case::TestCase;
@@ -44,9 +46,24 @@ fn a_node_started_with_a_node_acp_owner_is_owned_by_that_did() {
         id: integration_test::scenario_id!(),
         actions: vec![
             started_owned_by(1).into(),
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                common: as_identity(1),
+                ..Default::default()
+            }
+            .into(),
             GetNACStatus {
                 expected_data: json!({ "status": "enabled" }),
                 common: as_identity(1),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "Anonymous" })),
+                expected_error: Some(
+                    "not authorized to perform operation. Permission: get-collection".into(),
+                ),
                 ..Default::default()
             }
             .into(),

@@ -18,6 +18,7 @@ pub mod index_gate;
 pub mod introspection_sdl;
 pub mod launcher;
 pub mod merge_hold;
+pub mod merge_validator;
 pub mod multiplier;
 pub mod node_scope;
 pub mod nodes;

@@ -452,6 +452,8 @@ mod tests {
     struct MockScanNode {
         mapping: DocumentMapping,
         current: Doc,
+        available: bool,
+        forbid_take: bool,
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -466,11 +468,16 @@ mod tests {
         }
 
         async fn next(&mut self) -> Result<bool> {
-            Ok(false)
+            Ok(std::mem::take(&mut self.available))
         }
 
         fn value(&self) -> &Doc {
             &self.current
+        }
+
+        fn take_value(&mut self) -> Doc {
+            assert!(!self.forbid_take, "a rejected row must not be consumed");
+            std::mem::take(&mut self.current)
         }
 
         async fn close(&mut self) -> Result<()> {
@@ -498,6 +505,27 @@ mod tests {
     }
 
     #[test]
+    fn rejected_rows_are_filtered_before_ownership_is_requested() {
+        workers::block_on(async {
+            let mut current = Doc::new(2);
+            current.set(1, json!("Bob"));
+            let source = Box::new(MockScanNode {
+                mapping: make_mapping(),
+                current,
+                available: true,
+                forbid_take: true,
+            });
+            let filter = Filter::from_conditions(serde_json::Map::from_iter([(
+                "name".to_string(),
+                json!({"_eq": "Alice"}),
+            )]));
+            let mut select = SelectNode::new(source, make_mapping()).with_filter(filter);
+            assert!(!select.next().await.unwrap());
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn explain_preserves_select_node_shape_while_stripping_docid_filter() {
         let filter = Filter::from_conditions(serde_json::Map::from_iter([
             ("_docID".to_string(), json!({"_eq": "doc-1"})),
@@ -507,6 +535,8 @@ mod tests {
         let source: Box<dyn PlanNode> = Box::new(MockScanNode {
             mapping: make_mapping(),
             current: Doc::default(),
+            available: false,
+            forbid_take: false,
         });
 
         let explain = SelectNode::new(source, make_mapping())
