@@ -3,7 +3,7 @@
 //! Model: `proofs/tla/FileTreeMoves.tla`.
 
 use defra_node::TxnNode;
-use rapidhash::RapidHashSet;
+use rapidhash::{HashSetExt, RapidHashSet};
 use serde_json::{json, Map};
 
 use crate::error::{Error, Result};

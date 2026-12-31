@@ -1,6 +1,6 @@
 //! The only part that knows GraphQL: queries in with variables, entries out.
 
-use crypto::encryption::generate_nonce;
+use crypto::generate_nonce;
 use defra_node::{QueryRequest, QueryResponse, ScopedNode, TxnNode};
 use serde_json::{json, Map, Value};
 
