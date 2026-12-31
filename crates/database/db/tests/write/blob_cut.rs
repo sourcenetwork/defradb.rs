@@ -24,6 +24,12 @@ const SDL: &str = "type Recording { title: String audio: Blob }";
 const SMALL_PIECES_SDL: &str =
     "type Recording { title: String audio: Blob @pieces(min: 4, avg: 4, max: 4) }";
 
+/// Pieces long enough to be stored in parts.
+const LARGE_PIECES_SDL: &str =
+    "type Recording { title: String audio: Blob @pieces(min: 512, avg: 512, max: 512) }";
+/// A value cut into at least one piece that is stored in parts.
+const IN_PARTS: usize = 600 * 1024;
+
 /// The longest value stored inline: at or below it, a value is never cut.
 const INLINE_LIMIT: usize = 64 * 1024;
 /// A value well over the limit, cut into at least one piece.
@@ -55,14 +61,7 @@ async fn create_recording(db: &Arc<DB>, sdl: &str, title: &str, audio: &[u8]) ->
 }
 
 async fn create_with(mutator: &dyn DocMutator, sdl: &str, title: &str, audio: &[u8]) -> DocID {
-    let mut doc = Document::new(parsed(sdl));
-    doc.set("title", NormalValue::String(title.to_owned()))
-        .unwrap();
-    doc.set(
-        "audio",
-        NormalValue::Blob(BlobValue::inline(audio.to_vec())),
-    )
-    .unwrap();
+    let doc = recording(sdl, title, audio);
     mutator.create("Recording", doc).await.unwrap().doc_id
 }
 
@@ -164,16 +163,7 @@ fn a_blob_over_the_inline_limit_stores_pieces_and_a_list() {
 fn blocks_signed_before_the_write_name_the_pieces() {
     workers::block_on(async {
         let db = node(SDL).await;
-        let key = crypto::generate_ed25519().unwrap();
-        let public_key = key.public_key();
-        let context = RequestContext::default().with_signing(Some(SigningConfig {
-            key_type: SigningKeyType::Ed25519,
-            private_key_bytes: key.raw_owned(),
-            public_key_bytes: public_key.raw_owned(),
-            public_key_hex: hex::encode(public_key.raw()),
-            remote_signer: None,
-            signing_authorization: None,
-        }));
+        let context = signing();
         let mut doc = Document::new(parsed(SDL));
         doc.set("audio", NormalValue::Blob(BlobValue::inline(bytes(LARGE))))
             .unwrap();
@@ -311,10 +301,74 @@ fn two_documents_with_one_value_store_its_pieces_once() {
     .unwrap();
 }
 
-/// A piece taken away between two writes of one request stays away, so the second
-/// write did not cut the value again. Another request does.
+async fn delete_key(db: &Arc<DB>, key: &[u8]) {
+    let mut txn = db.store().new_txn(false).await.unwrap();
+    txn.delete(key).await.unwrap();
+    txn.commit().await.unwrap();
+}
+
+fn signing() -> RequestContext {
+    let key = crypto::generate_ed25519().unwrap();
+    let public_key = key.public_key();
+    RequestContext::default().with_signing(Some(SigningConfig {
+        key_type: SigningKeyType::Ed25519,
+        private_key_bytes: key.raw_owned(),
+        public_key_bytes: public_key.raw_owned(),
+        public_key_hex: hex::encode(public_key.raw()),
+        remote_signer: None,
+        signing_authorization: None,
+    }))
+}
+
+fn recording(sdl: &str, title: &str, audio: &[u8]) -> Document {
+    let mut doc = Document::new(parsed(sdl));
+    doc.set("title", NormalValue::String(title.to_owned()))
+        .unwrap();
+    doc.set(
+        "audio",
+        NormalValue::Blob(BlobValue::inline(audio.to_vec())),
+    )
+    .unwrap();
+    doc
+}
+
+/// Only a cut looks at the parts of a piece. One taken away between two writes of
+/// a request stays away, so the second write did not cut the value again.
 #[test]
 fn a_request_cuts_a_value_once() {
+    workers::block_on(async {
+        let db = node(LARGE_PIECES_SDL).await;
+        let data = bytes(IN_PARTS);
+        let request = AutoCommitMutator::new(Arc::clone(&db))
+            .with_prepared_inputs(PreparedInputMemo::default())
+            .expect("the mutator takes a request's memo");
+        create_with(request.as_ref(), LARGE_PIECES_SDL, "one", &data).await;
+        let parts = keys_with_prefix(&db, b"fp").await;
+        delete_key(&db, &parts[0]).await;
+
+        create_with(request.as_ref(), LARGE_PIECES_SDL, "two", &data).await;
+        assert_eq!(keys_with_prefix(&db, b"fp").await, parts[1..]);
+
+        let signed = request
+            .prepare_write_as(
+                &signing(),
+                "Recording",
+                recording(LARGE_PIECES_SDL, "signed", &data),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!signed.cut_roots().is_empty());
+        assert_eq!(keys_with_prefix(&db, b"fp").await, parts[1..]);
+
+        create_recording(&db, LARGE_PIECES_SDL, "three", &data).await;
+        assert_eq!(keys_with_prefix(&db, b"fp").await, parts);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_request_cuts_a_value_again_when_a_piece_is_gone() {
     workers::block_on(async {
         let db = node(SDL).await;
         let data = bytes(LARGE);
@@ -323,17 +377,9 @@ fn a_request_cuts_a_value_once() {
             .expect("the mutator takes a request's memo");
         create_with(request.as_ref(), SDL, "one", &data).await;
         let stored = keys_with_prefix(&db, b"f").await;
+        delete_key(&db, &stored[0]).await;
 
-        let mut txn = db.store().new_txn(false).await.unwrap();
-        txn.delete(&stored[0]).await.unwrap();
-        txn.commit().await.unwrap();
-
-        let second = create_with(request.as_ref(), SDL, "two", &data).await;
-        assert_eq!(keys_with_prefix(&db, b"f").await, stored[1..]);
-        let (blob, _) = audio_field(&db, &second).await;
-        assert!(blob.pieces_root().is_some());
-
-        create_recording(&db, SDL, "three", &data).await;
+        create_with(request.as_ref(), SDL, "two", &data).await;
         assert_eq!(keys_with_prefix(&db, b"f").await, stored);
     })
     .unwrap();

@@ -791,7 +791,7 @@ impl crate::AutoCommitMutator {
             )
             .await?;
             let sealed = crate::write::blob_cut::sealed_on_create(collection, &doc, context);
-            let seals = crate::write::blob_cut::Seals::of(None, 0);
+            let seals = crate::write::blob_cut::Seals::clear_only(self.prepared_inputs.as_ref());
             crate::write::blob_cut::cut_blobs(&self.db, collection, &mut doc, &sealed, seals, None)
                 .await?;
         }
