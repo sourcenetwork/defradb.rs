@@ -25,6 +25,12 @@ pub enum Error {
     /// An entry of that name is already in the folder.
     #[error("already exists: {0}")]
     Exists(String),
+    /// A folder can not go into itself or below itself.
+    #[error("a folder can not be moved into itself: {0}")]
+    IntoItself(String),
+    /// A folder is removed with what is in it only when asked.
+    #[error("folder is not empty: {0}")]
+    NotEmpty(String),
     /// The node answered with an error.
     #[error("{0}")]
     Node(String),

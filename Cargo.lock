@@ -4193,6 +4193,7 @@ dependencies = [
  "crypto",
  "db",
  "defra-node",
+ "hex",
  "identity",
  "mantra-macros",
  "rapidhash",

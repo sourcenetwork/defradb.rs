@@ -15,12 +15,13 @@ bench = false
 rapidhash.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+crypto = { path = "../../foundation/crypto" }
+hex.workspace = true
 db = { path = "../../database/db", default-features = false }
 defra-node = { path = "../defra-node", default-features = false }
 schema = { path = "../../foundation/schema" }
 
 [dev-dependencies]
-crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity" }
 mantra-macros = "0.9"
 workers = { path = "../../foundation/workers" }

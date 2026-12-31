@@ -1,7 +1,7 @@
 //! Files and folders made and changed.
 
 use defra_node::{BlobEdit, BlobSeekReader, BlobStream, TxnNode};
-use serde_json::json;
+use serde_json::{json, Map};
 
 use crate::error::{Error, Result};
 use crate::name;
@@ -44,7 +44,11 @@ impl<'n> FileTree<'n> {
             let _ = txn.discard().await;
             return Err(Error::Exists(path.to_string()));
         }
-        let input = json!({ "name": name, "parent": parent, "folder": true });
+        let input = Map::from_iter([
+            ("name".to_string(), json!(name)),
+            ("parent".to_string(), json!(parent)),
+            ("folder".to_string(), json!(true)),
+        ]);
         let added = rows::add(&txn, &self.collection, input).await;
         let (txn, entry) = keep(txn, added).await?;
         txn.commit().await?;
@@ -167,12 +171,12 @@ impl FileWriter<'_> {
                         Ok(entry)
                     }
                     None => {
-                        let input = json!({
-                            "name": name,
-                            "parent": parent,
-                            "folder": false,
-                            "content": content,
-                        });
+                        let input = Map::from_iter([
+                            ("name".to_string(), json!(name)),
+                            ("parent".to_string(), json!(parent)),
+                            ("folder".to_string(), json!(false)),
+                            ("content".to_string(), content),
+                        ]);
                         let added = rows::add(&txn, &tree.collection, input).await;
                         let (txn, entry) = keep(txn, added).await?;
                         txn.commit().await?;

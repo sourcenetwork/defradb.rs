@@ -1,9 +1,11 @@
 //! The only part that knows GraphQL: queries in with variables, entries out.
 
+use crypto::encryption::generate_nonce;
 use defra_node::{QueryRequest, QueryResponse, ScopedNode, TxnNode};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::error::{Error, Result};
+use crate::strays::Place;
 use crate::tree::{Content, Entry};
 
 const SELECTION: &str = "_docID name parent folder content { hash size }";
@@ -73,10 +75,17 @@ where
 }
 
 /// Makes an entry and answers it.
-pub(crate) async fn add<N>(node: &N, collection: &str, input: Value) -> Result<Entry>
+pub(crate) async fn add<N>(
+    node: &N,
+    collection: &str,
+    mut input: Map<String, Value>,
+) -> Result<Entry>
 where
     N: Runs,
 {
+    // The ID comes from the first content, and a name moved or removed must be free again.
+    let nonce = generate_nonce().map_err(|error| Error::Node(error.to_string()))?;
+    input.insert("nonce".to_string(), json!(hex::encode(nonce)));
     let query = format!(
         "mutation($input: {collection}MutationInputArg!) {{ add_{collection}(input: $input) {{ {SELECTION} }} }}"
     );
@@ -103,6 +112,64 @@ where
         .into_iter()
         .next()
         .ok_or_else(|| Error::Node("the write answered no document".into()))
+}
+
+/// The entry with this ID.
+pub(crate) async fn by_id<N>(node: &N, collection: &str, id: &str) -> Result<Option<Entry>>
+where
+    N: Runs,
+{
+    let query = format!("query($id: ID!) {{ {collection}(docID: $id) {{ {SELECTION} }} }}");
+    let variables = json!({ "id": id });
+    let request = QueryRequest::new(query).with_variables(variables);
+    Ok(rows(node.run(request).await, collection)?
+        .into_iter()
+        .next())
+}
+
+/// The entries in any of the folders `parents`.
+pub(crate) async fn below<N>(node: &N, collection: &str, parents: &[String]) -> Result<Vec<Entry>>
+where
+    N: Runs,
+{
+    let query = format!(
+        "query($parents: [String!]!) {{ {collection}(filter: {{parent: {{_in: $parents}}}}) {{ {SELECTION} }} }}"
+    );
+    let variables = json!({ "parents": parents });
+    let request = QueryRequest::new(query).with_variables(variables);
+    rows(node.run(request).await, collection)
+}
+
+/// Where every entry the caller may read says it is.
+pub(crate) async fn places<N>(node: &N, collection: &str) -> Result<Vec<Place>>
+where
+    N: Runs,
+{
+    let query = format!("query {{ {collection} {{ _docID name parent folder }} }}");
+    let request = QueryRequest::new(query);
+    Ok(rows(node.run(request).await, collection)?
+        .into_iter()
+        .map(|entry| Place {
+            id: entry.id,
+            parent: entry.parent,
+            folder: entry.folder,
+        })
+        .collect())
+}
+
+/// Deletes the entry with this ID.
+pub(crate) async fn delete<N>(node: &N, collection: &str, id: &str) -> Result<()>
+where
+    N: Runs,
+{
+    let query = format!("mutation($id: ID!) {{ delete_{collection}(docID: $id) {{ _docID }} }}");
+    let variables = json!({ "id": id });
+    let request = QueryRequest::new(query).with_variables(variables);
+    let response = node.run(request).await;
+    match response.errors.first() {
+        Some(error) => Err(Error::Node(error.message.clone())),
+        None => Ok(()),
+    }
 }
 
 fn rows(response: QueryResponse, field: &str) -> Result<Vec<Entry>> {

@@ -36,18 +36,19 @@ pub struct FileTree<'n> {
     pub(crate) collection: String,
 }
 
-const FIELDS: [(&str, ScalarKind); 4] = [
+const FIELDS: [(&str, ScalarKind); 5] = [
     ("name", ScalarKind::NillableString),
     ("parent", ScalarKind::NillableString),
     ("folder", ScalarKind::NillableBool),
     ("content", ScalarKind::NillableBlob),
+    ("nonce", ScalarKind::NillableString),
 ];
 
 impl<'n> FileTree<'n> {
     /// The SDL of a collection that can hold a tree.
     pub fn sdl(collection: &str) -> String {
         format!(
-            "type {collection} @index(fields: [\"parent\", \"name\"]) {{ name: String parent: String folder: Boolean content: Blob }}"
+            "type {collection} @index(fields: [\"parent\", \"name\"]) {{ name: String parent: String folder: Boolean content: Blob nonce: String }}"
         )
     }
 
