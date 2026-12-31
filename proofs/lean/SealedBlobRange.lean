@@ -1,319 +1,598 @@
 /-!
-# SealedBlobRange — a range of an encrypted large value is the range of its
-# plain bytes
+# SealedBlobRange — a range of an encrypted large value is a range of its blocks
 
-The story, in plain words. A large value in an encrypted field is sealed before
-it is cut into pieces. What the node stores is three parts in a row: a nonce of
-12 bytes, the value's bytes each hidden under one byte of a keystream, and a tag
-of 16 bytes. The keystream comes in blocks of 16 bytes, and a counter numbers
-the blocks. AES-GCM spends counter 1 on the tag, so the value's first block uses
-counter 2.
+The story, in plain words. An encrypted value too large to sit in its document is cut into
+blocks of at most 65508 plain bytes: every block but the last is full. Each block
+is sealed on its own, so what the node stores for it is 28 bytes more than the
+plain bytes: a 12-byte nonce in front, the block's bytes hidden under a keystream,
+and a 16-byte tag behind. The block's number is sealed in with it, so a block
+moved to another place does not open. Blocks follow each other with nothing
+between, so a full stored block is 64 KiB, and the stored value is one byte string
+a reader can address by position.
 
-A reader may ask for a few bytes from the middle. The node does not open the
-whole value for that. It finds the stored bytes by a shift of 12, computes the
-keystream from that position, and takes it off again.
-
-Who acts: the writer, which seals a value (`encrypt_aes`, through
-`seal_and_cut`); the reader, which asks for `len` plain bytes from plain
-`offset` (`read_sealed`), and has the keystream taken off by `decrypt_aes_range`.
+Who acts: the writer, which seals each block under its number (`seal_blocks` in
+`crates/engine/storage/src/stores/sealed_range.rs`, called by `seal_and_cut`), and the
+reader, which asks for `len` plain bytes from plain `offset` (`read_sealed` in
+`crates/engine/storage/src/stores/sealed_range.rs`). The reader opens every block
+the range touches, checking each against its number and its tag, joins them, and
+answers the asked bytes.
 
 What must never happen:
 
 * a range answering bytes other than the value's own bytes at that place;
-* a range answering a byte of the nonce or of the tag as if it were the value's;
-* two blocks of one value hidden under one counter, or a block of the value
-  under the counter the tag uses;
-* stored bytes too short to hold a nonce and a tag being read as a value.
+* a byte of a block's nonce or tag answered as if it were the value's;
+* the stored length telling anything of the value but its plain length;
+* a stored value too short to hold a block's nonce and a tag being read as a value;
+* a range that starts at the value's end or later being answered, an empty value
+  asked for bytes among them;
+* a changed block changing a block of the value it did not touch.
 
 Rust anchors: `crates/engine/storage/src/stores/sealed_range.rs` `read_sealed`,
-`OVERHEAD`; `crates/foundation/crypto/src/encryption/aes.rs` `encrypt_aes`,
-`decrypt_aes_range`; `crates/database/db/src/write/blob_cut.rs` `seal_and_cut`.
+`seal_blocks`, `BLOCK`, `OVERHEAD`;
+`crates/database/db/src/write/blob_cut.rs` `seal_and_cut`.
 
-Correspondence note: AES itself is not modeled. The keystream is any function
-from a counter and a place in the block to a byte, so every theorem holds
-whatever AES answers. That the crate's keystream is the one AES-GCM uses is
-pinned by the Rust test that seals with one call and opens ranges with the other.
+Correspondence note: AES itself is not modeled. Sealing and opening are any pair of
+functions that grow a block by 28 bytes and undo each other. Here a block's seal
+depends only on its number and its bytes, as if the nonce for each block were fixed.
+The crate draws a new random nonce for every block it seals, so sealing a value again
+changes every stored block. What a reader gets back is the same for any nonces, so
+the theorems about ranges and lengths hold for the crate too. The one about a changed
+block leaving the others alone holds only while the nonces stay the same. That the
+crate's cipher is AES-GCM is pinned by the Rust tests that seal with it and open
+whole values and ranges with it.
 
-Correspondence note: the tag is any 16 bytes here. The code checks it on a whole
-read and cannot check it on a range; a range trusts the pieces, which were
-checked against their hashes when they were stored. So the model says what a
-range answers for the bytes that were stored, not what happens to forged ones.
-
-Correspondence note: the code opens a read of the whole value with one call that
-also checks the tag. The model reads it as the range from 0, which answers the
-same bytes when the tag is right.
+Correspondence note: the number of a block is the cipher's own business here; that a
+moved block does not open is the last theorem's plain case. That the crate seals the
+number in is pinned by the Rust test that moves a stored block and sees the read fail.
 -/
 
 namespace SealedBlobRange
 
-/-! ## 1. What is stored -/
+/-! ## 1. Blocks and what is stored -/
 
 /-- One byte. -/
 abbrev Byte := BitVec 8
 
-/-- The nonce's length. The crate's `crates/foundation/crypto/src/types.rs` `AES_NONCE_SIZE`. -/
-def NONCE : Nat := 12
-
-/-- The tag's length in bytes. -/
-def TAG : Nat := 16
-
-/-- What a sealed value grows by. The crate's
-    `crates/engine/storage/src/stores/sealed_range.rs` `OVERHEAD`. -/
+/-- What sealing one block adds to its plain bytes: the nonce and the tag. -/
 def OVERHEAD : Nat := 28
 
-/-- The bytes one counter hides. -/
-def BLOCK : Nat := 16
+/-- The plain bytes one block holds: the crate's block size. -/
+def PLAIN : Nat := 65508
 
-/-- The counter is 32 bits wide, so it has this many values. -/
-def COUNTERS : Nat := 2 ^ 32
+/-- How many blocks a value of `size` plain bytes is cut into, one for an empty
+    value too, so `count B 0 = 1`. -/
+def count (B size : Nat) : Nat := max 1 ((size + B - 1) / B)
 
-/-- The counter the tag is hidden under. -/
-def TAG_COUNTER : Nat := 1
+/-- Block `i` of the value: `B` plain bytes from plain byte `i * B`, the last
+    block shorter or empty. -/
+def block (B : Nat) (v : List Byte) (i : Nat) : List Byte := (v.drop (i * B)).take B
 
-/-- The counter of the value's first block: `start[15] = 2` in `decrypt_aes_range`. -/
-def FIRST_COUNTER : Nat := 2
+/-- A cipher: seals one block under its number, opens it back when the number
+    matches the one sealed in, and never changes its length but by the overhead.
+    It has no law that a block sealed under one number stays shut under another;
+    that rests on the crate's tests. -/
+structure Cipher where
+  /-- Seal one block of plain bytes under its block number. -/
+  «seal» : Nat → List Byte → List Byte
+  /-- Open one stored block if its number is the one sealed in; none if not. -/
+  opens : Nat → List Byte → Option (List Byte)
+  /-- A sealed block is 28 bytes longer than its plain bytes. -/
+  grows : ∀ i b, («seal» i b).length = b.length + OVERHEAD
+  /-- A block sealed under its number opens back to the same bytes. -/
+  back : ∀ i b, opens i («seal» i b) = some b
 
-/-- A keystream: the byte for a counter and a place in its block. -/
-abbrev Keystream := Nat → Nat → Byte
+/-- The stored bytes of a value: every block sealed under its number, in order,
+    with nothing between. The crate's `seal_and_cut`. -/
+def stored (C : Cipher) (B : Nat) (v : List Byte) : List Byte :=
+  (List.range (count B v.length)).flatMap fun i => C.«seal» i (block B v i)
 
-/-- The counter that hides plain byte `p`. It wraps as a 32-bit number does. -/
-def counterOf (p : Nat) : Nat := (FIRST_COUNTER + p / BLOCK) % COUNTERS
+/-- The stored bytes of block `i`: a full stored block is `B + 28` bytes, and a
+    block starts at `i * (B + 28)` stored bytes. -/
+def storedBlock (B : Nat) (s : List Byte) (i : Nat) : List Byte :=
+  (s.drop (i * (B + OVERHEAD))).take (B + OVERHEAD)
 
-/-- The keystream byte that hides plain byte `p`. -/
-def pad (ks : Keystream) (p : Nat) : Byte := ks (counterOf p) (p % BLOCK)
+/-! ## 2. What a stored length says and what a range answers -/
 
-/-- Puts the keystream on `bytes`, the first of which is plain byte `p`. Doing
-    it a second time takes it off again, so sealing and opening share it. -/
-def mask (ks : Keystream) : Nat → List Byte → List Byte
-  -- Nothing left to hide.
-  | _, [] => []
-  -- Hide this byte, and go on with the next place.
-  | p, b :: rest => (b ^^^ pad ks p) :: mask ks (p + 1) rest
+/-- The plain length a stored length tells: none when the stored bytes cannot hold
+    a block's nonce and tag, or when an empty last block follows another, else the
+    plain length. -/
+def plainLen (B storedLen : Nat) : Option Nat :=
+  -- Shorter than a block's overhead is no sealed value.
+  if storedLen < OVERHEAD then none
+  else
+    -- Each stored block is at most `B + 28` bytes, so this many blocks were sealed.
+    let blocks := (storedLen + (B + OVERHEAD) - 1) / (B + OVERHEAD)
+    -- Every block gave back 28 bytes of overhead.
+    let size := storedLen - blocks * OVERHEAD
+    -- The blocks must be exactly as many as a value of that length is cut into:
+    -- an empty last block after another is not a value anyone stored.
+    if count B size = blocks then some size else none
 
-/-- The stored bytes: nonce, hidden value, tag. The crate's `encrypt_aes`. -/
-def sealValue (ks : Keystream) (nonce tag plain : List Byte) : List Byte :=
-  nonce ++ (mask ks 0 plain ++ tag)
+/-- Open stored blocks `i`, `i + 1`, ... for `n` blocks in a row; none as soon as
+    one does not open under its own number. -/
+def openBlocks (C : Cipher) (B : Nat) (s : List Byte) : Nat → Nat → Option (List (List Byte))
+  -- No blocks left to open.
+  | 0, _ => some []
+  -- Open this block, then the ones after it.
+  | n + 1, i =>
+    match C.opens i (storedBlock B s i) with
+    | none => none
+    | some b =>
+      match openBlocks C B s n (i + 1) with
+      | none => none
+      | some bs => some (b :: bs)
 
-/-! ## 2. What a read answers -/
+/-- `len` plain bytes from plain `offset` of a stored value: none when the stored
+    bytes are not a sealed value or the range is past its end, else the bytes the
+    blocks the range touches hold there. The crate's `read_sealed`. -/
+def readRange (C : Cipher) (B : Nat) (s : List Byte) (offset len : Nat) : Option (List Byte) :=
+  match plainLen B s.length with
+  -- Not a sealed value at all.
+  | none => none
+  | some size =>
+    -- An empty value asked for nothing answers the empty range.
+    if offset = 0 ∧ size = 0 ∧ len = 0 then some []
+    -- No byte of the value is there.
+    else if size ≤ offset then none
+    -- Nothing asked for answers nothing.
+    else if len = 0 then some []
+    else
+      -- Open the blocks from the one holding `offset` to the one holding the last
+      -- asked byte, join them, and answer the asked part.
+      let first := offset / B
+      let last := (min (offset + len) size - 1) / B
+      match openBlocks C B s (last + 1 - first) first with
+      | none => none
+      | some bs => some (((bs.flatten).drop (offset % B)).take len)
 
-/-- What `read_sealed` answers. -/
-inductive Answer where
-  /-- The plain bytes asked for. -/
-  | bytes (value : List Byte)
-  /-- The range starts at or past the value's end: `RangeError::PastEnd`. -/
-  | pastEnd
-  /-- The stored bytes cannot hold a nonce and a tag: `PieceError::SealedLength`. -/
-  | tooShort
-  deriving DecidableEq
+/-! ## 3. Blocks lie where the reader looks for them -/
 
-/-- `len` plain bytes from plain `offset`: `read_sealed`, step by step. -/
-def readSealed (ks : Keystream) (stored : List Byte) (offset len : Nat) : Answer :=
-  -- Shorter than a nonce and a tag is no sealed value.
-  if stored.length < OVERHEAD then .tooShort
-  -- An empty value answers the empty range at its start.
-  else if stored.length - OVERHEAD = 0 ∧ offset = 0 ∧ len = 0 then .bytes []
-  -- No byte of the value is there.
-  else if stored.length - OVERHEAD ≤ offset then .pastEnd
-  -- Shift past the nonce, stop at the value's end, take the keystream off.
-  else .bytes (mask ks offset
-    ((stored.drop (offset + NONCE)).take (min len (stored.length - OVERHEAD - offset))))
-
-/-! ## 3. The keystream -/
-
-/-- Hiding bytes never changes how many there are. -/
-theorem mask_length (ks : Keystream) (p : Nat) (bytes : List Byte) :
-    (mask ks p bytes).length = bytes.length := by
-  -- One byte out for each byte in, whatever the place.
-  induction bytes generalizing p with
-  | nil => rfl
-  | cons b rest ih => simp [mask, ih]
-
-/-- Hiding twice at one place gives the bytes back. -/
-theorem mask_mask (ks : Keystream) (p : Nat) (bytes : List Byte) :
-    mask ks p (mask ks p bytes) = bytes := by
-  -- Each byte meets the same keystream byte twice, and the two cancel.
-  induction bytes generalizing p with
-  | nil => rfl
-  | cons b rest ih => simp [mask, ih, BitVec.xor_assoc]
-
-/-- Skipping `n` hidden bytes is hiding what is left, `n` places further on. -/
-theorem mask_drop (ks : Keystream) (p n : Nat) (bytes : List Byte) :
-    (mask ks p bytes).drop n = mask ks (p + n) (bytes.drop n) := by
-  -- Skip one byte at a time; each moves the place by one.
-  induction n generalizing p bytes with
+/-- Blocks of `c` bytes each add up: when every one is `c` bytes long, the
+    joined list is `n * c` bytes long. -/
+theorem flatMap_range_length (n c : Nat) (f : Nat → List Byte)
+    (full : ∀ i, i < n → (f i).length = c) :
+    ((List.range n).flatMap f).length = n * c := by
+  -- One block at a time: adding the last block adds `c` bytes.
+  induction n with
   | zero => simp
   | succ n ih =>
-    cases bytes with
-    | nil => simp [mask]
-    | cons b rest =>
-      simp only [mask, List.drop_succ_cons, ih]
-      -- `p + 1 + n` and `p + (n + 1)` are one place.
-      rw [Nat.add_right_comm, Nat.add_assoc]
+    rw [List.range_succ, List.flatMap_append, List.length_append,
+      ih (fun i hi => full i (by omega))]
+    rw [List.flatMap_singleton, full n (Nat.lt_succ_self n), Nat.succ_mul]
 
-/-- Keeping the first `n` hidden bytes is hiding the first `n` bytes. -/
-theorem mask_take (ks : Keystream) (p n : Nat) (bytes : List Byte) :
-    (mask ks p bytes).take n = mask ks p (bytes.take n) := by
-  -- Keep one byte at a time.
-  induction n generalizing p bytes with
-  | zero => simp [mask]
+/-- Filling blocks of `c` bytes: when every block but the last is `c` bytes long,
+    dropping the blocks before `i` and taking `c` bytes gives block `i`. -/
+theorem flatMap_range_get (n c : Nat) (f : Nat → List Byte)
+    (full : ∀ i, i + 1 < n → (f i).length = c)
+    (last : ∀ i, i < n → (f i).length ≤ c)
+    (i : Nat) (hi : i < n) :
+    (((List.range n).flatMap f).drop (i * c)).take c = f i := by
+  -- Look at the last block in turn: either `i` is before it or it is it.
+  induction n with
+  | zero => exact absurd hi (Nat.not_lt_zero i)
   | succ n ih =>
-    cases bytes with
-    | nil => simp [mask]
-    | cons b rest => simp [mask, ih]
+    rw [List.range_succ, List.flatMap_append, List.flatMap_cons, List.flatMap_nil,
+      List.append_nil]
+    by_cases hlt : i < n
+    · -- `i` is among the blocks before the last.
+      have hfull : ∀ j, j + 1 < n → (f j).length = c := fun j hj => full j (by omega)
+      have hlast : ∀ j, j < n → (f j).length ≤ c := fun j hj => last j (by omega)
+      have hlen : ((List.range n).flatMap f).length = n * c :=
+        flatMap_range_length n c f (fun j hj => full j (by omega))
+      -- `i`'s block is untouched by what follows it.
+      have hfit : i * c ≤ ((List.range n).flatMap f).length := by
+        rw [hlen]
+        exact Nat.mul_le_mul_right c (Nat.le_of_lt hlt)
+      rw [List.drop_append_of_le_length hfit]
+      have hshort : (f i).length = c := full i (by omega)
+      have hside : (((List.range n).flatMap f).drop (i * c)).take c = f i :=
+        ih hfull hlast hlt
+      have hlong : c ≤ (((List.range n).flatMap f).drop (i * c)).length := by
+        have := List.length_take c (((List.range n).flatMap f).drop (i * c))
+        rw [hside, hshort] at this
+        omega
+      rw [List.take_append_of_le_length hlong, hside]
+    · -- `i` is the last block.
+      have heq : i = n := by omega
+      rw [heq]
+      have hlen : ((List.range n).flatMap f).length = n * c :=
+        flatMap_range_length n c f (fun j hj => full j (by omega))
+      rw [← hlen]
+      have hdrop := List.drop_left (List.flatMap f (List.range n)) (f n)
+      rw [hdrop]
+      exact List.take_of_length_le (last n (Nat.lt_succ_self n))
 
-/-! ## 4. The layout -/
+/-! ## 4. The stored length tells the plain length and nothing else -/
 
-/-- The overhead is exactly the nonce and the tag. -/
-theorem overhead_is_nonce_and_tag : OVERHEAD = NONCE + TAG := rfl
+/-- A full block is exactly 64 KiB. -/
+theorem full_block_is_64_kib : PLAIN + OVERHEAD = 65536 := by decide
 
-/-- A sealed value is 28 bytes longer than the value, so its stored length tells
-    the plain size and nothing else. -/
-theorem sealed_length (ks : Keystream) (nonce tag plain : List Byte)
-    (hn : nonce.length = NONCE) (ht : tag.length = TAG) :
-    (sealValue ks nonce tag plain).length = plain.length + OVERHEAD := by
-  -- Add up the three parts.
-  simp [sealValue, mask_length, hn, ht, NONCE, TAG, OVERHEAD]
-  omega
+/-- Sums of joined lists add up. -/
+theorem sum_append (a b : List Nat) : (a ++ b).sum = a.sum + b.sum := by
+  -- One number at a time.
+  induction a with
+  | nil => simp
+  | cons x xs ih => simp only [List.cons_append, List.sum_cons, ih]; omega
 
-/-- Past the nonce, the stored bytes are the hidden value and then the tag. -/
-theorem drop_nonce (ks : Keystream) (nonce tag plain : List Byte) (offset : Nat)
-    (hn : nonce.length = NONCE) :
-    (sealValue ks nonce tag plain).drop (offset + NONCE) =
-      (mask ks 0 plain ++ tag).drop offset := by
-  -- The first 12 bytes skipped are the whole nonce.
-  unfold sealValue
-  rw [Nat.add_comm, ← hn, ← List.drop_drop, List.drop_left]
-
-/-! ## 5. A range is the value's own range -/
-
-/-- The promise: a range that starts inside the value answers exactly the
-    value's bytes from there, cut off at the value's end. No byte of the nonce
-    or the tag is among them. -/
-theorem range_is_the_plain_range (ks : Keystream) (nonce tag plain : List Byte)
-    (offset len : Nat) (hn : nonce.length = NONCE) (ht : tag.length = TAG)
-    (inside : offset < plain.length) :
-    readSealed ks (sealValue ks nonce tag plain) offset len =
-      .bytes ((plain.drop offset).take len) := by
-  -- The stored length is the plain length and 28.
-  have hlen := sealed_length ks nonce tag plain hn ht
-  -- So none of the three early answers applies.
-  have h1 : ¬ (plain.length + OVERHEAD < OVERHEAD) := by omega
-  have h2 : ¬ (plain.length = 0 ∧ offset = 0 ∧ len = 0) := by omega
-  have h3 : ¬ (plain.length ≤ offset) := by omega
-  unfold readSealed
-  rw [hlen, Nat.add_sub_cancel, if_neg h1, if_neg h2, if_neg h3]
-  -- What is taken ends before the tag begins.
-  have hfit : min len (plain.length - offset) ≤ ((mask ks 0 plain).drop offset).length := by
-    simp only [List.length_drop, mask_length]
+/-- Adding `c` to every one of `n` numbers adds `n * c`. -/
+theorem sum_range_add (n c : Nat) (g : Nat → Nat) :
+    ((List.range n).map fun i => g i + c).sum = ((List.range n).map g).sum + n * c := by
+  -- One number at a time.
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [List.range_succ, List.map_append, List.map_append, sum_append, sum_append, ih]
+    simp only [List.map_singleton, List.map_cons, List.map_nil, List.sum_cons,
+      List.sum_nil, Nat.add_zero, Nat.succ_mul]
     omega
-  have hin : offset ≤ (mask ks 0 plain).length := by
-    rw [mask_length]
+
+/-- The blocks of `n` add up to the bytes the value has in its first `n` blocks:
+    `n * B` of them, or all it has if it is shorter. -/
+theorem block_len_sum (B n : Nat) (v : List Byte) :
+    ((List.range n).map fun i => (block B v i).length).sum = min (n * B) v.length := by
+  -- One block at a time.
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [List.range_succ, List.map_append, sum_append, ih, List.map_singleton]
+    simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero]
+    -- Block `n` holds the bytes from `n * B` on, `B` of them at most.
+    have hblen : (block B v n).length = min B (v.length - n * B) := by
+      simp only [block, List.length_take, List.length_drop]
+    rw [hblen, Nat.succ_mul]
     omega
-  rw [drop_nonce ks nonce tag plain offset hn, List.drop_append_of_le_length hin,
-    List.take_append_of_le_length hfit, mask_drop, mask_take, Nat.zero_add, mask_mask]
-  -- Stopping at the value's end is what `take` does by itself.
-  congr 1
-  rw [← List.length_drop, List.take_eq_take_iff]
+
+/-- The blocks a value is cut into cover it: `size ≤ count B size * B` whenever
+    `B > 0`. -/
+theorem count_times_block (B size : Nat) (Bpos : 0 < B) :
+    size ≤ count B size * B := by
+  -- The whole blocks and the remainder reach the size.
+  have hq := Nat.div_add_mod (size + B - 1) B
+  have hr := Nat.mod_lt (size + B - 1) Bpos
+  have h1 : size ≤ ((size + B - 1) / B) * B := by
+    rw [Nat.mul_comm] at hq
+    omega
+  -- `count` is at least that many blocks.
+  exact Nat.le_trans h1 (Nat.mul_le_mul_right B (Nat.le_max_right 1 _))
+
+/-- A value is stored as its plain bytes plus 28 bytes for every block. -/
+theorem stored_length (C : Cipher) (B : Nat) (Bpos : 0 < B) (v : List Byte) :
+    (stored C B v).length = v.length + OVERHEAD * count B v.length := by
+  unfold stored
+  rw [List.length_flatMap]
+  -- Every sealed block is 28 bytes longer than its plain bytes.
+  have hseal : (List.map (fun i => (C.«seal» i (block B v i)).length)
+      (List.range (count B v.length))) =
+      List.map (fun i => (block B v i).length + OVERHEAD) (List.range (count B v.length)) := by
+    apply List.map_congr_left
+    intro i _
+    exact C.grows i (block B v i)
+  rw [hseal]
+  simp only [List.map_map, Function.comp_def]
+  rw [sum_range_add, block_len_sum]
+  -- The blocks cover the whole value.
+  have hcov := count_times_block B v.length Bpos
+  rw [Nat.min_eq_right hcov, Nat.mul_comm (count B v.length) OVERHEAD]
+
+/-- The blocks a value is cut into take no more plain bytes than it has, plus a
+    block's rounding. -/
+theorem count_block_le (B size : Nat) (Bpos : 0 < B) :
+    count B size * B ≤ size + B + 27 := by
+  -- `count` is the rounded-up quotient, and never less than one.
+  unfold count
+  by_cases h : 1 ≤ (size + B - 1) / B
+  · rw [Nat.max_eq_right h]
+    have hq := Nat.div_add_mod (size + B - 1) B
+    rw [Nat.mul_comm] at hq
+    omega
+  · rw [Nat.max_eq_left (by omega)]
+    omega
+
+/-- A stored value's length counts the blocks it was sealed in. -/
+theorem count_stored_blocks (B size : Nat) (Bpos : 0 < B) :
+    (size + OVERHEAD * count B size + (B + OVERHEAD) - 1) / (B + OVERHEAD)
+      = count B size := by
+  -- The whole blocks cover the size, and one more would overshoot.
+  have hcov := count_times_block B size Bpos
+  have hnb := count_block_le B size Bpos
+  have h1 : count B size * (B + OVERHEAD) = count B size * B + OVERHEAD * count B size := by
+    rw [Nat.mul_add, Nat.mul_comm (count B size) OVERHEAD]
+  have h2 : (count B size + 1) * (B + OVERHEAD)
+      = count B size * B + OVERHEAD * count B size + (B + OVERHEAD) := by
+    rw [Nat.succ_mul, h1]
+  simp only [OVERHEAD] at hcov hnb h1 h2 ⊢
+  apply Nat.div_eq_of_lt_le
+  · rw [h1]; omega
+  · rw [h2]; omega
+
+/-- The stored length reads back as the plain length. -/
+theorem size_from_stored (C : Cipher) (B : Nat) (Bpos : 0 < B) (v : List Byte) :
+    plainLen B (stored C B v).length = some v.length := by
+  rw [stored_length C B Bpos v]
+  obtain ⟨Bpos', hcount⟩ : 0 < B ∧ 1 ≤ count B v.length := ⟨Bpos, Nat.le_max_left 1 _⟩
+  -- Every block adds its overhead, so the length is at least one block's.
+  have hover : OVERHEAD ≤ OVERHEAD * count B v.length :=
+    Nat.mul_le_mul_left OVERHEAD hcount
+  have hbig : ¬ (v.length + OVERHEAD * count B v.length < OVERHEAD) := by omega
+  have hb := count_stored_blocks B v.length Bpos
+  unfold plainLen
+  rw [if_neg hbig]
+  dsimp only
+  rw [hb]
+  have hsz : v.length + OVERHEAD * count B v.length - count B v.length * OVERHEAD
+      = v.length := by
+    rw [Nat.mul_comm (count B v.length) OVERHEAD, Nat.add_sub_cancel]
+  rw [hsz, if_pos rfl]
+
+/-- Stored bytes too short to hold a block's nonce and tag are never read as a
+    value. -/
+theorem too_short_is_refused (C : Cipher) (B : Nat) (s : List Byte) (offset len : Nat)
+    (short : s.length < OVERHEAD) :
+    readRange C B s offset len = none := by
+  -- The stored length tells nothing, so no range is answered.
+  simp [readRange, plainLen, short]
+
+/-! ## 5. Reading a range of a stored value -/
+
+/-- A block holds at most its `B` plain bytes. -/
+theorem block_length_le (B : Nat) (v : List Byte) (i : Nat) :
+    (block B v i).length ≤ B := by
+  simp only [block, List.length_take]
+  exact Nat.min_le_left _ _
+
+/-- A block before the last is full: `B` plain bytes. -/
+theorem block_length_full (B : Nat) (v : List Byte) (i : Nat)
+    (h : (i + 1) * B ≤ v.length) :
+    (block B v i).length = B := by
+  simp only [block, List.length_take, List.length_drop]
+  rw [Nat.min_eq_left]
+  rw [Nat.succ_mul] at h
   omega
 
-/-- The whole value read as one range is the whole value. -/
-theorem whole_range_is_the_value (ks : Keystream) (nonce tag plain : List Byte)
-    (hn : nonce.length = NONCE) (ht : tag.length = TAG) (some_bytes : 0 < plain.length) :
-    readSealed ks (sealValue ks nonce tag plain) 0 plain.length = .bytes plain := by
-  -- It is the range from 0 of the value's own length.
-  rw [range_is_the_plain_range ks nonce tag plain 0 plain.length hn ht some_bytes]
-  simp
+/-- Every block but the last holds `B` plain bytes: block `i` is full whenever
+    there is a block after it. -/
+theorem block_length_of_lt_count (B : Nat) (v : List Byte) (Bpos : 0 < B)
+    (i : Nat) (hi : i + 1 < count B v.length) :
+    (block B v i).length = B := by
+  apply block_length_full
+  -- The block before the last ends before the value does.
+  unfold count at hi
+  by_cases h1 : (v.length + B - 1) / B ≤ 1
+  · rw [Nat.max_eq_left h1] at hi
+    omega
+  · rw [Nat.max_eq_right (by omega)] at hi
+    have hq := Nat.div_add_mod (v.length + B - 1) B
+    have hr := Nat.mod_lt (v.length + B - 1) Bpos
+    rw [Nat.mul_comm] at hq
+    -- `i + 1` is at most one block before the quotient, whose end is before the value's.
+    -- Two blocks later is still within the quotient, so this block ends a
+    -- block's worth before the quotient's end.
+    have hdiv : i + 1 + 1 ≤ (v.length + B - 1) / B := by omega
+    have hmul : (i + 1 + 1) * B ≤ v.length + B - 1 := (Nat.le_div_iff_mul_le Bpos).mp hdiv
+    rw [Nat.add_mul] at hmul
+    omega
 
-/-- A range that starts at the value's end or later is refused, so the tag is
-    never answered as bytes of the value. -/
-theorem past_the_end_is_refused (ks : Keystream) (nonce tag plain : List Byte)
-    (offset len : Nat) (hn : nonce.length = NONCE) (ht : tag.length = TAG)
-    (outside : plain.length ≤ offset) (asks : 0 < offset ∨ 0 < len) :
-    readSealed ks (sealValue ks nonce tag plain) offset len = .pastEnd := by
-  have hlen := sealed_length ks nonce tag plain hn ht
-  -- It is long enough, and it is not the empty range of an empty value.
-  have h1 : ¬ (plain.length + OVERHEAD < OVERHEAD) := by omega
-  have h2 : ¬ (plain.length = 0 ∧ offset = 0 ∧ len = 0) := by omega
-  unfold readSealed
-  rw [hlen, Nat.add_sub_cancel, if_neg h1, if_neg h2, if_pos outside]
+/-- The stored block `i` is where the reader looks for it: the seal of plain block
+    `i` under its number. -/
+theorem block_is_where_it_is_looked_for (C : Cipher) (B : Nat) (Bpos : 0 < B)
+    (v : List Byte) (i : Nat) (hi : i < count B v.length) :
+    storedBlock B (stored C B v) i = C.«seal» i (block B v i) := by
+  unfold storedBlock stored
+  -- Every block but the last is `B + 28` bytes long, the last no longer.
+  refine flatMap_range_get (count B v.length) (B + OVERHEAD)
+    (fun j => C.«seal» j (block B v j)) ?_ ?_ i hi
+  · intro j hj
+    rw [C.grows, block_length_of_lt_count B v Bpos j hj]
+  · intro j _
+    rw [C.grows]
+    have := block_length_le B v j
+    omega
 
-/-- An empty value answers its empty range, as a value in the clear does. -/
-theorem an_empty_value_answers_nothing (ks : Keystream) (nonce tag : List Byte)
-    (hn : nonce.length = NONCE) (ht : tag.length = TAG) :
-    readSealed ks (sealValue ks nonce tag []) 0 0 = .bytes [] := by
-  have hlen := sealed_length ks nonce tag [] hn ht
-  unfold readSealed
-  rw [hlen]
-  simp
+/-- Opening `n` blocks from `i` gives the value's own plain blocks, when they are
+    all there and sealed under their own numbers. -/
+theorem openBlocks_stored (C : Cipher) (B : Nat) (Bpos : 0 < B) (v : List Byte) :
+    ∀ (n i : Nat), i + n ≤ count B v.length →
+      openBlocks C B (stored C B v) n i =
+        some ((List.range n).map fun k => block B v (i + k)) := by
+  -- One block at a time: the first opens under its number, then the rest.
+  intro n
+  induction n with
+  | zero => intro i _; simp [openBlocks]
+  | succ n ih =>
+    intro i hle
+    have hlt : i < count B v.length := by omega
+    have hstep : openBlocks C B (stored C B v) (n + 1) i =
+        match C.opens i (storedBlock B (stored C B v) i) with
+        | none => none
+        | some b =>
+          match openBlocks C B (stored C B v) n (i + 1) with
+          | none => none
+          | some bs => some (b :: bs) := rfl
+    rw [hstep, block_is_where_it_is_looked_for C B Bpos v i hlt, C.back]
+    rw [ih (i + 1) (by omega)]
+    simp only []
+    -- The first block is `i`, and the rest count from `i + 1`.
+    rw [List.range_succ_eq_map, List.map_cons, List.map_map]
+    congr 2
+    apply List.map_congr_left
+    intro k _
+    simp only [Function.comp_def, Nat.succ_eq_add_one]
+    congr 1
+    omega
 
-/-- Stored bytes too short for a nonce and a tag are never read as a value. -/
-theorem too_short_is_refused (ks : Keystream) (stored : List Byte) (offset len : Nat)
-    (short : stored.length < OVERHEAD) :
-    readSealed ks stored offset len = .tooShort := by
-  -- The first check catches them.
-  simp [readSealed, short]
+/-- Joined blocks from `i` on are the value dropped to block `i`. -/
+theorem flatten_blocks (B : Nat) (v : List Byte) (i : Nat) :
+    ∀ n : Nat, ((List.range n).map fun k => block B v (i + k)).flatten =
+      (v.drop (i * B)).take (n * B) := by
+  -- One block at a time: each one is the next `B` bytes.
+  intro n
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [List.range_succ, List.map_append, List.map_singleton, List.flatten_append, ih]
+    simp only [List.flatten_singleton, block]
+    have hadd : (i + n) * B = i * B + n * B := Nat.add_mul i n B
+    rw [hadd, Nat.succ_mul, List.take_add, List.drop_drop, Nat.add_comm (i * B) (n * B)]
 
-/-! ## 6. No counter is used twice -/
+/-- A place no later lies in a block no later. -/
+theorem same_or_earlier_block (B a b : Nat) (Bpos : 0 < B) (le : a ≤ b) : a / B ≤ b / B :=
+  (Nat.le_div_iff_mul_le Bpos).mpr (Nat.le_trans (Nat.div_mul_le_self a B) le)
 
-/-- The most plain bytes one nonce may hide: AES-GCM's own limit, 2^32 - 2
-    blocks. -/
-def MAX_PLAIN : Nat := (COUNTERS - 2) * BLOCK
+/-- The promise: a range that starts inside the value answers exactly the value's
+    own bytes from there, cut off at the value's end. No byte of a nonce or of a
+    tag is among them. -/
+theorem range_is_the_plain_range (C : Cipher) (B : Nat) (Bpos : 0 < B)
+    (v : List Byte) (offset len : Nat) (inside : offset < v.length) :
+    readRange C B (stored C B v) offset len = some ((v.drop offset).take len) := by
+  -- The stored length tells the plain length, which `offset` is inside.
+  have hplain := size_from_stored C B Bpos v
+  have hsize : (stored C B v).length = v.length + OVERHEAD * count B v.length :=
+    stored_length C B Bpos v
+  unfold readRange
+  rw [hplain]
+  dsimp only
+  have h1 : ¬ (offset = 0 ∧ v.length = 0 ∧ len = 0) := by omega
+  have h2 : ¬ (v.length ≤ offset) := by omega
+  rw [if_neg h1, if_neg h2]
+  by_cases hlen0 : len = 0
+  · -- Nothing asked for answers nothing.
+    rw [if_pos hlen0]
+    simp [hlen0]
+  · rw [if_neg hlen0]
+    -- The blocks the range touches: from `offset`'s block to the last asked byte's.
+    have hmpos : 0 < min (offset + len) v.length := by omega
+    have hfirstle : offset / B ≤ (min (offset + len) v.length - 1) / B :=
+      same_or_earlier_block B _ _ Bpos (by omega)
+    have hcount : (min (offset + len) v.length - 1) / B + 1 ≤ count B v.length := by
+      -- The last asked byte is no later than the value's last byte.
+      have hstep : (min (offset + len) v.length - 1) / B ≤ (v.length - 1) / B :=
+        same_or_earlier_block B _ _ Bpos (by omega)
+      -- The value's last byte lies in its last block.
+      have hlast : (v.length + B - 1) / B = (v.length - 1) / B + 1 := by
+        have hsum : v.length + B - 1 = (v.length - 1) + B := by omega
+        rw [hsum, Nat.add_div_right _ Bpos]
+      have hmax : (v.length + B - 1) / B ≤ count B v.length := Nat.le_max_right 1 _
+      omega
+    -- Open exactly those blocks, which are the value's own plain blocks.
+    rw [openBlocks_stored C B Bpos v
+      ((min (offset + len) v.length - 1) / B + 1 - offset / B) (offset / B) (by omega)]
+    simp only []
+    -- Joined, they are the value from the first block's start.
+    rw [flatten_blocks]
+    congr 1
+    -- `offset` lies `offset % B` bytes into its block.
+    have hoff : offset / B * B + offset % B = offset := by
+      rw [Nat.mul_comm]; exact Nat.div_add_mod offset B
+    -- The last block opened ends after the last asked byte.
+    have hend : min (offset + len) v.length
+        ≤ ((min (offset + len) v.length - 1) / B + 1) * B := by
+      have hq := Nat.div_add_mod (min (offset + len) v.length - 1) B
+      have hr := Nat.mod_lt (min (offset + len) v.length - 1) Bpos
+      rw [Nat.mul_comm] at hq
+      rw [Nat.add_mul, Nat.one_mul]
+      omega
+    rw [Nat.mul_sub_right_distrib, List.drop_take, List.drop_drop, List.take_take, hoff,
+      List.take_eq_take_iff, List.length_drop]
+    omega
 
-/-- No block of the value is hidden under the tag's counter. -/
-theorem never_the_tag_counter (p : Nat) (fits : p < MAX_PLAIN) :
-    counterOf p ≠ TAG_COUNTER := by
-  -- Below the limit the counter has not wrapped, so it is at least 2.
-  simp only [counterOf, MAX_PLAIN, COUNTERS, BLOCK, FIRST_COUNTER, TAG_COUNTER] at *
-  omega
+/-- A range that starts at the value's end or later is refused, and so is a range of
+    an empty value that asks for bytes, so a block's tag is never answered as bytes
+    of the value. -/
+theorem past_the_end_is_refused (C : Cipher) (B : Nat) (Bpos : 0 < B)
+    (v : List Byte) (offset len : Nat)
+    (outside : v.length ≤ offset) (asks : 0 < offset ∨ 0 < len) :
+    readRange C B (stored C B v) offset len = none := by
+  -- The stored length tells the plain length, and `offset` is not inside it.
+  unfold readRange
+  rw [size_from_stored C B Bpos v]
+  dsimp only
+  rw [if_neg (by omega), if_pos outside]
 
-/-- Two bytes of one value share a counter only when they share a block, so no
-    keystream byte hides two of them. -/
-theorem one_counter_one_block (p q : Nat) (hp : p < MAX_PLAIN) (hq : q < MAX_PLAIN)
-    (same : counterOf p = counterOf q) : p / BLOCK = q / BLOCK := by
-  -- Without a wrap, equal counters are equal block numbers.
-  simp only [counterOf, MAX_PLAIN, COUNTERS, BLOCK, FIRST_COUNTER] at *
-  omega
+/-- An empty value asked for nothing answers the empty range, as a value in the
+    clear does. -/
+theorem an_empty_value_answers_nothing (C : Cipher) (B : Nat) (Bpos : 0 < B) :
+    readRange C B (stored C B []) 0 0 = some [] := by
+  -- Its one block holds no bytes, so its plain length is 0.
+  simp [readRange, size_from_stored C B Bpos []]
 
-/-! ## 7. What breaks without the rules -/
+/-- Two values of one length that agree on block `j` store the same bytes there:
+    changing another block leaves block `j` alone. The nonces are fixed here: the
+    crate draws a new one for every block it seals, so sealing a value again changes
+    them all. -/
+theorem a_changed_block_leaves_the_others (C : Cipher) (B : Nat) (Bpos : 0 < B)
+    (u w : List Byte) (j : Nat)
+    (sameLen : u.length = w.length) (agrees : block B u j = block B w j)
+    (hj : j < count B u.length) :
+    storedBlock B (stored C B u) j = storedBlock B (stored C B w) j := by
+  -- Both are the seal of the same plain block under the same number.
+  rw [block_is_where_it_is_looked_for C B Bpos u j hj,
+    block_is_where_it_is_looked_for C B Bpos w j (sameLen ▸ hj), agrees]
 
-/-- A keystream that answers its counter, to run the examples on. -/
-def counting : Keystream := fun counter place => BitVec.ofNat 8 (counter * 16 + place)
+/-! ## 6. What breaks without the block's number -/
 
-/-- A read that forgets the 12-byte shift, as a buggy node would. -/
-def readWithoutShift (ks : Keystream) (stored : List Byte) (offset len : Nat) : List Byte :=
-  mask ks offset ((stored.drop offset).take len)
+/-- A toy cipher that hides nothing: a nonce of zeros in front, the block's bytes
+    in the clear, a tag of zeros behind. -/
+def toySeal (_i : Nat) (b : List Byte) : List Byte :=
+  List.replicate 12 0 ++ b ++ List.replicate 16 0
 
-/-- Without the shift a reader gets the nonce back as if it were the value. -/
-theorem neg_without_the_shift :
-    readWithoutShift counting
-      (sealValue counting (List.replicate 12 0) (List.replicate 16 0) [1, 2, 3]) 0 3 ≠ [1, 2, 3] := by
-  decide
+/-- The toy cipher's `opens`: it never looks at the block number. -/
+def toyOpens (_i : Nat) (s : List Byte) : Option (List Byte) :=
+  if s.length < OVERHEAD then none else some ((s.drop 12).take (s.length - OVERHEAD))
 
-/-- The keystream started one counter early, at the tag's, as a buggy node would. -/
-def maskFromTagCounter (ks : Keystream) (bytes : List Byte) : List Byte :=
-  mask (fun counter place => ks (counter - 1) place) 0 bytes
+/-- The toy cipher: grows by 28 bytes and opens what it sealed, but ignores the
+    number it is given. -/
+def toy : Cipher where
+  «seal» := toySeal
+  opens := toyOpens
+  grows := by
+    intro i b
+    simp only [toySeal, List.length_append, List.length_replicate, OVERHEAD]
+    omega
+  back := by
+    intro i b
+    have hlen : (toySeal i b).length = b.length + OVERHEAD := by
+      simp only [toySeal, List.length_append, List.length_replicate, OVERHEAD]
+      omega
+    have hnot : ¬ ((toySeal i b).length < OVERHEAD) := by omega
+    show toyOpens i (toySeal i b) = some b
+    unfold toyOpens
+    rw [if_neg hnot, hlen, Nat.add_sub_cancel]
+    -- The 12 zeros in front are skipped, and the 16 behind are past the take.
+    unfold toySeal
+    rw [List.append_assoc]
+    have hdrop := List.drop_left (List.replicate 12 (0 : Byte)) (b ++ List.replicate 16 0)
+    have h12 : (List.replicate 12 (0 : Byte)).length = 12 := by simp
+    rw [h12] at hdrop
+    rw [hdrop, List.take_left]
 
-/-- Starting the counter at 1 instead of 2 does not give the value back. -/
-theorem neg_from_the_tag_counter :
-    maskFromTagCounter counting (mask counting 0 [1, 2, 3]) ≠ [1, 2, 3] := by
+/-- A value of two blocks of four plain bytes. -/
+def toyValue : List Byte := [1, 2, 3, 4, 5, 6, 7, 8]
+
+/-- The same stored value with its two stored blocks swapped. -/
+def toySwapped : List Byte :=
+  storedBlock 4 (stored toy 4 toyValue) 1 ++ storedBlock 4 (stored toy 4 toyValue) 0
+
+/-- Without the number sealed in, a reader answers a block moved to another place
+    as if it were in place: the swapped value reads as the moved block's bytes. -/
+theorem neg_without_the_number :
+    readRange toy 4 toySwapped 0 4 = some ((toyValue.drop 4).take 4) ∧
+    readRange toy 4 (stored toy 4 toyValue) 0 4 = some ((toyValue.drop 0).take 4) := by
   decide
 
 end SealedBlobRange
 
-#print axioms SealedBlobRange.overhead_is_nonce_and_tag
-#print axioms SealedBlobRange.sealed_length
+#print axioms SealedBlobRange.full_block_is_64_kib
+#print axioms SealedBlobRange.stored_length
+#print axioms SealedBlobRange.size_from_stored
+#print axioms SealedBlobRange.too_short_is_refused
+#print axioms SealedBlobRange.block_is_where_it_is_looked_for
 #print axioms SealedBlobRange.range_is_the_plain_range
-#print axioms SealedBlobRange.whole_range_is_the_value
 #print axioms SealedBlobRange.past_the_end_is_refused
 #print axioms SealedBlobRange.an_empty_value_answers_nothing
-#print axioms SealedBlobRange.too_short_is_refused
-#print axioms SealedBlobRange.never_the_tag_counter
-#print axioms SealedBlobRange.one_counter_one_block
-#print axioms SealedBlobRange.neg_without_the_shift
-#print axioms SealedBlobRange.neg_from_the_tag_counter
+#print axioms SealedBlobRange.a_changed_block_leaves_the_others
+#print axioms SealedBlobRange.neg_without_the_number
 
--- A range across the end of the first block reads the value's own bytes.
-#eval SealedBlobRange.readSealed SealedBlobRange.counting
-  (SealedBlobRange.sealValue SealedBlobRange.counting (List.replicate 12 0) (List.replicate 16 0)
-    ((List.range 40).map (BitVec.ofNat 8))) 14 4 =
-  SealedBlobRange.Answer.bytes [14, 15, 16, 17]
+-- A range across two blocks of the toy cipher reads the value's own bytes.
+#eval SealedBlobRange.readRange SealedBlobRange.toy 4
+  (SealedBlobRange.stored SealedBlobRange.toy 4 SealedBlobRange.toyValue) 3 3 =
+  some [4, 5, 6]
