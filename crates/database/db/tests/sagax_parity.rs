@@ -70,8 +70,18 @@ fn canonicalize_unordered(val: &JsonValue) -> JsonValue {
     }
 }
 
-async fn run_json(runner: &(impl QueryExecutor + ?Sized), gql: &str) -> JsonValue {
+/// A query the compiled engine fails on is answered by the usual path, so a
+/// parity test proves nothing about the compiled engine unless none failed.
+fn assert_no_compiled_failure(runner: &QueryRunner) {
+    let failed = runner
+        .sagax_runtime()
+        .map_or(0, |runtime| runtime.stats().failed);
+    assert_eq!(failed, 0, "compiled runs failed and fell back");
+}
+
+async fn run_json(runner: &QueryRunner, gql: &str) -> JsonValue {
     let resp = runner.execute(QueryRequest::new(gql)).await;
+    assert_no_compiled_failure(runner);
     assert!(
         !resp.has_errors(),
         "query `{gql}` errored: {:?}",
@@ -252,7 +262,7 @@ fn top_level_sum_keeps_the_signed_boundary_in_both_executors() {
         let sagax = QueryRunner::new(db::AutoCommitFetcher::new(db.clone()), vec![version])
             .with_default_sagax()
             .unwrap();
-        for runner in [&volcano as &dyn QueryExecutor, &sagax as &dyn QueryExecutor] {
+        for runner in [&volcano, &sagax] {
             let float = run_json(
                 runner,
                 "query { SUM(Value: {field: amount, filter: {integer: {_gt: 2}}}) }",
@@ -626,6 +636,7 @@ fn sagax_multi_operation_graphql_cache_respects_operation_name() {
 
         assert_eq!(young_rows.len() + old_rows.len(), 10);
         assert_ne!(young_rows, old_rows);
+        assert_no_compiled_failure(&sagax);
     })
     .unwrap();
 }
@@ -966,6 +977,7 @@ async fn assert_same_answers(scores: &[f64], queries: &[String]) {
         assert_eq!(messages(&got), messages(&want), "{q} over {scores:?}");
         assert_eq!(got.data, want.data, "{q} over {scores:?}");
     }
+    assert_no_compiled_failure(&compiled);
 }
 
 fn top_level(field: &str) -> Vec<String> {
@@ -1361,6 +1373,7 @@ async fn same_answer_and_path(
         }
         answered.push(rt.stats().answered > before);
     }
+    assert_no_compiled_failure(&compiled);
     answered
 }
 

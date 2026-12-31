@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use sagax::{
     ColumnData, DataChunk, KeptPlan, ParamValue, Result as SagaxResult, ResumeInput, RowEntry,
-    RowPage, RowSink, ScalarValue, SinkStatus, Step,
+    RowPage, RowSink, SagaxError, ScalarValue, SinkStatus, Step,
 };
 use schema::CollectionVersion;
 use serde_json::{Map, Value as JsonValue};
@@ -449,13 +449,70 @@ enum StreamDriveStep {
     Done,
 }
 
+/// Why a compiled run stopped before its end.
+#[derive(Debug)]
+enum RunError {
+    /// The caller's to hear about: storage, an access refusal, a limit.
+    Returned(QueryError),
+    /// The compiled engine's own failure: the usual path answers instead.
+    Engine(SagaxError),
+}
+
+/// Whether `error`, raised at a start, on a page or on a resume, is the
+/// compiled engine's own failure. Every variant but the memory budget is,
+/// including any a newer engine adds.
+fn failure_of(error: SagaxError) -> RunError {
+    match error {
+        // Running the query again would use the memory the budget refused.
+        SagaxError::MemoryBudgetExceeded { .. } => RunError::Returned(QueryError::execution(
+            format!("sagax execution error: {error}"),
+        )),
+        _ => RunError::Engine(error),
+    }
+}
+
+/// `error`'s variant name, and its text unless that can carry a value from a
+/// document or the request: evaluation and row decoding errors format the
+/// values they were given. A variant not named here, such as one a newer
+/// engine adds, may too.
+pub(super) fn describe_failure(error: &SagaxError) -> (&'static str, Option<String>) {
+    let kind = match error {
+        SagaxError::Execution(_) => return ("Execution", None),
+        SagaxError::Layout(_) => return ("Layout", None),
+        SagaxError::InvalidPlan(_) => "InvalidPlan",
+        SagaxError::TypeCheck(_) => "TypeCheck",
+        SagaxError::ParamMismatch { .. } => "ParamMismatch",
+        SagaxError::BytecodeVerify(_) => "BytecodeVerify",
+        SagaxError::ColumnBatch(_) => "ColumnBatch",
+        SagaxError::Spill(_) => "Spill",
+        SagaxError::Protocol(_) => "Protocol",
+        SagaxError::JitRejected(_) => "JitRejected",
+        SagaxError::JitLoad(_) => "JitLoad",
+        SagaxError::Unsupported(_) => "Unsupported",
+        _ => return ("Other", None),
+    };
+    (kind, Some(error.to_string()))
+}
+
+/// What a step of a flat collection scan asks for next.
+fn next_drive_step(step: SagaxResult<Step>) -> std::result::Result<StreamDriveStep, RunError> {
+    match step.map_err(failure_of)? {
+        Step::NeedPage(_) => Ok(StreamDriveStep::NeedPage),
+        Step::Yield => Ok(StreamDriveStep::Yield),
+        Step::Done => Ok(StreamDriveStep::Done),
+        Step::NeedKeys(_) | Step::Host(_) => Err(failure_of(SagaxError::Protocol(
+            "unexpected NeedKeys/Host step in flat collection scan".to_owned(),
+        ))),
+    }
+}
+
 fn step_run_with_page(
     run: &mut sagax::QueryRun,
     page: &[RawDocEntry],
     page_id: u64,
     doc_id_mode: DocIdMode,
     sink: &mut JsonRowSink<'_>,
-) -> Result<StreamDriveStep> {
+) -> std::result::Result<StreamDriveStep, RunError> {
     let entries: Vec<RowEntry<'_>> = page
         .iter()
         .map(|raw| RowEntry {
@@ -469,45 +526,21 @@ fn step_run_with_page(
             version: raw.short_id,
         })
         .collect();
-    let step = run
-        .resume(
-            Some(ResumeInput::Page(RowPage {
-                page_id,
-                entries: &entries,
-            })),
-            WORK_BUDGET,
-            sink,
-        )
-        .map_err(|e| QueryError::execution(format!("sagax execution error: {e}")))?;
-    Ok(match step {
-        Step::NeedPage(_) => StreamDriveStep::NeedPage,
-        Step::Yield => StreamDriveStep::Yield,
-        Step::Done => StreamDriveStep::Done,
-        Step::NeedKeys(_) | Step::Host(_) => {
-            return Err(QueryError::execution(
-                "unexpected NeedKeys/Host step in flat collection scan",
-            ));
-        }
-    })
+    next_drive_step(run.resume(
+        Some(ResumeInput::Page(RowPage {
+            page_id,
+            entries: &entries,
+        })),
+        WORK_BUDGET,
+        sink,
+    ))
 }
 
 fn step_run_continue(
     run: &mut sagax::QueryRun,
     sink: &mut JsonRowSink<'_>,
-) -> Result<StreamDriveStep> {
-    let step = run
-        .resume(None, WORK_BUDGET, sink)
-        .map_err(|e| QueryError::execution(format!("sagax execution error: {e}")))?;
-    Ok(match step {
-        Step::NeedPage(_) => StreamDriveStep::NeedPage,
-        Step::Yield => StreamDriveStep::Yield,
-        Step::Done => StreamDriveStep::Done,
-        Step::NeedKeys(_) | Step::Host(_) => {
-            return Err(QueryError::execution(
-                "unexpected NeedKeys/Host step in flat collection scan",
-            ));
-        }
-    })
+) -> std::result::Result<StreamDriveStep, RunError> {
+    next_drive_step(run.resume(None, WORK_BUDGET, sink))
 }
 
 /// Execute `prep` over bounded pages pulled from `stream`, yielding between
@@ -518,7 +551,7 @@ async fn run_prepared_stream(
     stream: &mut dyn RawDocStream,
     doc_id_mode: DocIdMode,
     sink: &mut JsonRowSink<'_>,
-) -> Result<()> {
+) -> std::result::Result<(), RunError> {
     let mut inline = [ParamValue::Null; INLINE_PARAMS];
     let spilled: Vec<ParamValue<'_>>;
     let param_refs: &[ParamValue<'_>] = if params.len() <= INLINE_PARAMS {
@@ -530,8 +563,8 @@ async fn run_prepared_stream(
         spilled = params.iter().map(scalar_to_param).collect();
         &spilled
     };
-    let mut run = with_thread_workspace(|ws| prep.start_in_workspace(ws, param_refs))
-        .map_err(|e| QueryError::execution(format!("sagax start error: {e}")))?;
+    let mut run =
+        with_thread_workspace(|ws| prep.start_in_workspace(ws, param_refs)).map_err(failure_of)?;
 
     let mut page_id: u64 = 1;
     let mut eof = false;
@@ -560,7 +593,7 @@ async fn run_prepared_stream(
                             p
                         }
                         Err(err) => {
-                            next_step = Err(err);
+                            next_step = Err(RunError::Returned(err));
                             break;
                         }
                     }
@@ -576,9 +609,12 @@ async fn run_prepared_stream(
         }
     }
 
-    with_thread_workspace(|ws| {
-        run.recycle_into(ws);
-    });
+    // A run the engine failed in is dropped whole, its scratch never reused.
+    if !matches!(next_step, Err(RunError::Engine(_))) {
+        with_thread_workspace(|ws| {
+            run.recycle_into(ws);
+        });
+    }
     next_step.map(|_| ())
 }
 
@@ -662,13 +698,24 @@ pub fn compile_collection_filter(
     Ok(buf)
 }
 
+/// What a compiled run of a query came to.
+pub(crate) enum Compiled {
+    Answered(JsonValue),
+    /// The fetcher or the plan does not serve this read (a lens-migrated
+    /// collection, an owed index, a non-finite aggregate): the usual path
+    /// answers.
+    Declined,
+    /// The engine failed, which is recorded: the usual path answers and the
+    /// request makes no other compiled run.
+    Failed,
+}
+
 /// Execute `lowered` against `fetcher` using bounded streaming pages.
-/// Returns `Ok(None)` when `fetcher` does not support raw zero-copy scanning
-/// (e.g., lens-migrated collection, owed index, or mock test fetcher).
 pub(crate) async fn execute_lowered(
+    runtime: &SagaxRuntime,
     lowered: &LoweredQuery,
     fetcher: &dyn DocFetcher,
-) -> Result<Option<JsonValue>> {
+) -> Result<Compiled> {
     let need_eager_doc_id = matches!(lowered.doc_id_mode, DocIdMode::Eager);
 
     let mut stream = if let Some(ref ip) = lowered.index_scan {
@@ -683,7 +730,7 @@ pub(crate) async fn execute_lowered(
             )
             .await?
         else {
-            return Ok(None);
+            return Ok(Compiled::Declined);
         };
         s
     } else {
@@ -697,7 +744,7 @@ pub(crate) async fn execute_lowered(
             )
             .await?
         else {
-            return Ok(None);
+            return Ok(Compiled::Declined);
         };
         s
     };
@@ -712,11 +759,21 @@ pub(crate) async fn execute_lowered(
     )
     .await
     {
-        let _ = stream.close().await;
-        if matches!(err, QueryError::IndexScanOutgrown) {
-            return Ok(None);
-        }
-        return Err(err);
+        return match err {
+            RunError::Engine(error) => {
+                runtime.record_failure(lowered, &error);
+                stream.close().await?;
+                Ok(Compiled::Failed)
+            }
+            RunError::Returned(error) => {
+                let _ = stream.close().await;
+                if matches!(error, QueryError::IndexScanOutgrown) {
+                    Ok(Compiled::Declined)
+                } else {
+                    Err(error)
+                }
+            }
+        };
     }
 
     if let Some(value) = sink.non_finite {
@@ -725,7 +782,7 @@ pub(crate) async fn execute_lowered(
             OutputKind::TopLevelAggregate { .. }
             | OutputKind::Rows {
                 aggregated: true, ..
-            } => Ok(None),
+            } => Ok(Compiled::Declined),
             OutputKind::Rows { .. } => Err(crate::json_convert::non_finite(value)),
         };
     }
@@ -733,11 +790,11 @@ pub(crate) async fn execute_lowered(
     let result = match &lowered.output {
         OutputKind::TopLevelAggregate { empty_zero, .. } => {
             if let Some(val) = sink.top_agg_value {
-                Ok(Some(val))
+                val
             } else if *empty_zero {
-                Ok(Some(JsonValue::Number(0.into())))
+                JsonValue::Number(0.into())
             } else {
-                Ok(Some(JsonValue::Null))
+                JsonValue::Null
             }
         }
         OutputKind::Rows { fields, .. } => {
@@ -771,14 +828,12 @@ pub(crate) async fn execute_lowered(
                     }
                 }
             }
-            Ok(Some(JsonValue::Array(
-                sink.rows.into_iter().map(JsonValue::Object).collect(),
-            )))
+            JsonValue::Array(sink.rows.into_iter().map(JsonValue::Object).collect())
         }
     };
 
     stream.close().await?;
-    result
+    Ok(Compiled::Answered(result))
 }
 
 #[cfg(test)]
@@ -794,5 +849,47 @@ mod float_json_tests {
             &mut None,
         );
         assert_eq!(json.as_u64(), Some(boundary));
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::{describe_failure, failure_of, RunError, SagaxError};
+
+    #[test]
+    fn a_failure_that_can_quote_a_value_is_logged_by_its_name_alone() {
+        for error in [
+            SagaxError::Execution("NOT on Utf8(\"secret\")".to_owned()),
+            SagaxError::Layout("unsupported value: String(\"secret\")".to_owned()),
+        ] {
+            assert_eq!(describe_failure(&error).1, None);
+        }
+        let (kind, detail) = describe_failure(&SagaxError::Protocol("no such step".to_owned()));
+        assert_eq!(kind, "Protocol");
+        assert_eq!(detail.as_deref(), Some("protocol error: no such step"));
+        // A variant nothing names, as a newer engine's would be.
+        let unnamed = SagaxError::InvalidCacheConfig("secret".to_owned());
+        assert_eq!(describe_failure(&unnamed), ("Other", None));
+    }
+
+    #[test]
+    fn only_the_memory_budget_of_the_engines_errors_is_returned() {
+        let budget = SagaxError::MemoryBudgetExceeded {
+            requested: 8,
+            available: 0,
+        };
+        assert!(matches!(
+            failure_of(budget),
+            RunError::Returned(error) if error.to_string().contains("memory budget exceeded")
+        ));
+        for error in [
+            SagaxError::Layout(String::new()),
+            SagaxError::Execution(String::new()),
+            SagaxError::Spill(String::new()),
+            SagaxError::Protocol(String::new()),
+            SagaxError::CacheClosed,
+        ] {
+            assert!(matches!(failure_of(error), RunError::Engine(_)));
+        }
     }
 }

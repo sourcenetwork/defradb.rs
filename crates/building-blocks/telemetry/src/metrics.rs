@@ -202,6 +202,21 @@ pub fn vector_merge_error_count() -> u64 {
     VECTOR_MERGE_ERRORS.load(Ordering::Relaxed)
 }
 
+static COMPILED_QUERY_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Record a compiled query run the engine failed in, by its collection and the
+/// kind of error. The node answers such a query the usual way, so only this
+/// count and a warning show that the compiled engine has a defect.
+pub fn record_compiled_query_failure(collection: &str, error: &'static str) {
+    COMPILED_QUERY_FAILURES.fetch_add(1, Ordering::Relaxed);
+    emit_compiled_query_failure(collection, error);
+}
+
+/// Compiled query runs that failed, recorded in this process.
+pub fn compiled_query_failure_count() -> u64 {
+    COMPILED_QUERY_FAILURES.load(Ordering::Relaxed)
+}
+
 /// A vector memory budget's current values, for telemetry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VectorMemoryBudgetSnapshot {
@@ -455,11 +470,28 @@ fn emit_import_deferral_forgotten() {
 fn emit_vector_merge_error(_collection: &str, _index: &str, _reason: &'static str) {}
 
 #[cfg(feature = "otlp")]
+fn emit_compiled_query_failure(collection: &str, error: &'static str) {
+    with_instruments(|metrics: &Instruments| {
+        metrics.compiled_query_failures.add(
+            1,
+            &[
+                KeyValue::new("collection", collection.to_owned()),
+                KeyValue::new("error", error),
+            ],
+        );
+    });
+}
+
+#[cfg(not(feature = "otlp"))]
+fn emit_compiled_query_failure(_collection: &str, _error: &'static str) {}
+
+#[cfg(feature = "otlp")]
 struct Instruments {
     storage_conflicts: Counter<u64>,
     storage_background_errors: Counter<u64>,
     import_deferrals_forgotten: Counter<u64>,
     vector_merge_errors: Counter<u64>,
+    compiled_query_failures: Counter<u64>,
     storage_events: Counter<u64>,
     storage_event_bytes: Counter<u64>,
     retry_attempts: Counter<u64>,
@@ -530,6 +562,12 @@ pub(crate) fn install(provider: &opentelemetry_sdk::metrics::SdkMeterProvider) -
         vector_merge_errors: meter
             .u64_counter("defradb.vector.merge.errors")
             .with_description("DiskANN background merges that did not commit, by index and reason")
+            .build(),
+        compiled_query_failures: meter
+            .u64_counter("defradb.query.compiled_failures")
+            .with_description(
+                "Compiled query runs that failed in the engine, by collection and error",
+            )
             .build(),
         storage_events: meter
             .u64_counter("defradb.storage.events")

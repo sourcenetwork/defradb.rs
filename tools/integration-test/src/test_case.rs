@@ -52,6 +52,8 @@ pub struct State {
     /// The radio the test's nodes with local links are devices on, once a
     /// `NewNode { localLinks }` made it.
     pub radio: Option<Arc<defra_node::defra_pinc::MemoryRadio>>,
+    /// [`TestCase::expects_compiled_query_failures`].
+    pub expects_compiled_query_failures: bool,
 }
 
 /// The transactions a test has begun. Shared by every clone of the state, and
@@ -338,7 +340,25 @@ impl State {
     /// Takes running node `name` out of the test without stopping it; its
     /// spec stays, so it can be started again.
     pub fn take_running(&mut self, name: &str) -> Option<Arc<TestNode>> {
-        self.nodes.0.get_mut(name)?.node.take()
+        let node = self.nodes.0.get_mut(name)?.node.take()?;
+        self.check_compiled_queries(name, &node);
+        Some(node)
+    }
+
+    /// Fails the scenario when embedded Rust node `name`'s compiled engine
+    /// failed on a query it did not expect to. The node answers such a query
+    /// the usual way, so the answers alone never show the defect. A node in a
+    /// process of its own is not checked.
+    fn check_compiled_queries(&self, name: &str, node: &TestNode) {
+        let failed = node
+            .core()
+            .and_then(|core| core.compiled_query_stats())
+            .map_or(0, |stats| stats.failed);
+        assert!(
+            failed == 0 || self.expects_compiled_query_failures,
+            "node {name}: {failed} compiled queries failed and were answered the usual way; set \
+             TestCase::expects_compiled_query_failures when the scenario means them to"
+        );
     }
 
     /// Running node `name` is now `node`, as when a process node restarts.
@@ -413,6 +433,7 @@ impl State {
                     spec.reserved = crate::reserved_port::hold_all(&spec.listen);
                 }
             }
+            self.check_compiled_queries(name, &node);
             self.block_on(node.stop());
         }
         if keep {
@@ -643,6 +664,9 @@ pub struct TestCase {
     pub client_types: Option<&'static [ClientType]>,
     /// The `DEFRA_MULTIPLIERS` the test does not run under, Go's `MultiplierExcludes`.
     pub multiplier_excludes: &'static [&'static str],
+    /// A query in this scenario is meant to make the compiled engine fail. In
+    /// any other, such a failure on an embedded Rust node fails the test.
+    pub expects_compiled_query_failures: bool,
 }
 
 /// Why a Go conformance scenario does not apply to defradb.rs. The scenario
@@ -747,9 +771,17 @@ impl TestCase {
             let actions = client_type.apply(&actions);
             let state = State {
                 action_gate_nodes: action_gate_nodes.clone(),
+                expects_compiled_query_failures: self.expects_compiled_query_failures,
                 ..State::default()
             };
-            drop(testo::action::execute(state, &actions));
+            let state = testo::action::execute(state, &actions);
+            assert!(
+                state.pending_patch.wait(),
+                "an async patch is still running"
+            );
+            for (name, node) in state.running() {
+                state.check_compiled_queries(&name, &node);
+            }
         }
     }
 }

@@ -462,4 +462,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/sagax_security_boundaries.rs remembered_query_propagates_execution_and_timeout_errors_without_fallback, registry_remembered_query_propagates_errors_without_fallback",
     },
+    Property {
+        family: "Sagax query bridge",
+        name: "a_compiled_failure_is_answered_once_by_the_usual_path",
+        axis: Tla,
+        anchor: "crates/engine/query/src/sagax_bridge/exec.rs execute_lowered, run_prepared_stream; crates/engine/query/src/runner/remembered.rs QueryRunner::run_remembered; crates/engine/query/src/runner/query/select.rs QueryRunner::execute_select_attempt; crates/engine/query/src/runner/executor.rs within_deadline_on",
+        model_ref: "SagaxFallback_{Green,Red_RetryCompiled,Red_KeepPartialRows,Red_FallBackOnStorageError,Red_FreshTimeLimit,Red_ForgetToCount,Red_KeepRemembered}.cfg",
+        tiers: &[Behavioral],
+        bound_by: "crates/database/db/tests/sagax_fallback.rs a_damaged_row_on_the_first_page_is_answered_by_the_usual_path, a_damaged_row_on_a_later_page_leaves_no_partial_rows, a_failed_remembered_query_is_forgotten_and_tried_once, a_storage_error_or_memory_limit_is_returned_without_a_fallback, a_failure_is_counted_and_logged_without_values, both_runs_share_one_time_limit, a_direct_query_tries_the_compiled_engine_once, a_scoped_runner_gives_each_request_its_own_compiled_run, each_statement_of_an_atomic_operation_gets_its_own_compiled_run; crates/engine/query/src/runner/executor.rs a_run_with_no_time_left_does_not_start",
+    },
+    Property {
+        family: "Sagax query bridge",
+        name: "only_the_memory_budget_is_returned",
+        axis: Lean,
+        anchor: "crates/engine/query/src/sagax_bridge/exec.rs failure_of; crates/engine/query/src/runner/mod.rs QueryRunner::compiled_queries",
+        model_ref: "SagaxBridgeLowering (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/engine/query/src/sagax_bridge/exec.rs only_the_memory_budget_of_the_engines_errors_is_returned",
+    },
 ];

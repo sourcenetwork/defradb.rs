@@ -32,14 +32,17 @@ pub async fn within_deadline<F>(
 where
     F: Future,
 {
-    within_deadline_on(limit, None, future)
+    within_deadline_on(limit, std::time::Duration::ZERO, None, future)
         .await
         .map_err(crate::error::QueryError::Deadline)
 }
 
-/// [`within_deadline`] using an explicit owner for off-worker timers.
+/// [`within_deadline`] using an explicit owner for off-worker timers, for
+/// what is left of `limit` once `spent` of it is used. With none left,
+/// `future` is not polled.
 async fn within_deadline_on<F>(
     limit: Option<std::time::Duration>,
+    spent: std::time::Duration,
     deadline_pool: Option<&workers::Pool>,
     future: F,
 ) -> std::result::Result<F::Output, String>
@@ -48,7 +51,12 @@ where
 {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(limit) = limit {
-        return workers::timeout_on(deadline_pool, limit, future)
+        // The timer is polled after the future, so one that is ready at once
+        // would answer past the limit.
+        if !spent.is_zero() && spent >= limit {
+            return Err(timed_out(limit));
+        }
+        return workers::timeout_on(deadline_pool, limit.saturating_sub(spent), future)
             .await
             .map_err(|error| match error {
                 workers::Error::TimedOut => timed_out(limit),
@@ -56,7 +64,7 @@ where
             });
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (limit, deadline_pool);
+    let _ = (limit, spent, deadline_pool);
     Ok(future.await)
 }
 
@@ -82,7 +90,7 @@ pub(super) async fn await_with_timeout<T, F>(
 where
     F: Future<Output = Result<T>>,
 {
-    within_deadline_on(limit, deadline_pool, future)
+    within_deadline_on(limit, std::time::Duration::ZERO, deadline_pool, future)
         .await
         .map_err(crate::error::QueryError::execution)?
 }
@@ -951,17 +959,13 @@ impl QueryRunner {
         request: QueryRequest,
         prepared: Option<std::sync::Arc<crate::prepared::PreparedMutations>>,
     ) -> QueryResponse {
-        // Convert variables from JSON to RapidHashMap format for the parser
-        let variables = convert_variables(&request.variables);
-
         let remembered = (prepared.is_none()
             && request.operation_name.is_none()
             && request.variables.is_none()
             && request.parsed.is_none()
             && request.context.collection_version().is_none())
         .then(|| {
-            self.sagax
-                .as_ref()
+            self.compiled_queries()
                 .and_then(|sagax| sagax.remembered(&request.query))
         })
         .flatten();
@@ -975,10 +979,41 @@ impl QueryRunner {
             if let Some(response) = read_outcome(outcome) {
                 return response;
             }
+            let began = web_time::Instant::now();
             if let Some(response) = self.answer_remembered_embedded(&request, &remembered).await {
                 return response;
             }
+            // Here no transaction's deadline spans the request, so what a
+            // failed compiled run spent comes out of what follows it.
+            if self.compiled_run_failed() {
+                let rest = Box::pin(self.run_parsed(request, prepared));
+                return within_deadline_on(
+                    self.deadline(),
+                    began.elapsed(),
+                    self.deadline_pool.as_ref(),
+                    rest,
+                )
+                .await
+                .unwrap_or_else(|message| {
+                    QueryResponse::error(QueryResponseError::from_query_error(
+                        crate::error::QueryError::execution(message),
+                    ))
+                });
+            }
         }
+        self.run_parsed(request, prepared).await
+    }
+
+    /// The rest of [`Self::run_prepared`] for a request no remembered query
+    /// answered: parse it and run what it asks for.
+    async fn run_parsed(
+        &self,
+        request: QueryRequest,
+        prepared: Option<std::sync::Arc<crate::prepared::PreparedMutations>>,
+    ) -> QueryResponse {
+        // Convert variables from JSON to RapidHashMap format for the parser
+        let variables = convert_variables(&request.variables);
+
         let parsed = match prepared
             .as_ref()
             .and_then(|prepared| prepared.parsed.as_deref())
@@ -1459,6 +1494,20 @@ mod tests {
                 error.contains("deadline could not be kept: the worker pool is shut down"),
                 "{error}"
             );
+        })
+        .unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_run_with_no_time_left_does_not_start() {
+        workers::block_on(async {
+            let limit = std::time::Duration::from_secs(2);
+            for spent in [limit, limit + std::time::Duration::from_millis(1)] {
+                let ready = std::future::ready(());
+                let outcome = within_deadline_on(Some(limit), spent, None, ready).await;
+                assert_eq!(outcome, Err(timed_out(limit)), "spent {spent:?}");
+            }
         })
         .unwrap();
     }

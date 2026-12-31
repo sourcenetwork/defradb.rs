@@ -44,6 +44,10 @@ impl QueryRunner {
         caller_identity: Option<Did>,
         variables: Option<&RapidHashMap<String, JsonValue>>,
     ) -> Result<JsonValue> {
+        // A call nothing scoped is a request of its own.
+        let own = (self.sagax.is_some() && !self.scopes_compiled_runs())
+            .then(|| self.with_own_compiled_runs());
+        let this = own.as_ref().unwrap_or(self);
         if query.contains("export") {
             if let crate::query_parse::ParsedOperation::Export(plan) =
                 crate::query_parse::parse_request_with_limits(
@@ -58,14 +62,14 @@ impl QueryRunner {
                         "Expected query but got mutation",
                     ));
                 }
-                return self
+                return this
                     .execute_export_text(plan, query, caller_identity, variables)
                     .await;
             }
         }
-        self.execute_query_internal_with_vars(
+        this.execute_query_internal_with_vars(
             query,
-            self.read_fetcher().as_ref(),
+            this.read_fetcher().as_ref(),
             caller_identity,
             variables,
         )

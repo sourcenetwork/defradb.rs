@@ -584,7 +584,9 @@ inductive RememberedOutcome where
   | answered
   -- The fetcher declined raw streaming (or an index owes a reindex), so Volcano should run.
   | declined
-  -- Execution or the query deadline returned an error.
+  -- The compiled engine itself failed: an error of its own at its start, on a page or on a resume.
+  | engineFailed
+  -- A storage error, a memory limit or the query deadline: the caller's to hear about.
   | failed
 
 -- Action the runner takes after attempting a remembered query.
@@ -595,6 +597,8 @@ inductive RememberedAction where
   | fallbackToVolcano
   -- Return the execution or timeout error immediately without re-running the query.
   | propagateError
+  -- Drop the remembered query and answer on the full parse/plan/Volcano path.
+  | forgetAndFallBack
   deriving DecidableEq
 
 -- Decision mapping a remembered execution outcome to the runner's action.
@@ -604,6 +608,8 @@ def handleRemembered (o : RememberedOutcome) : RememberedAction :=
   | RememberedOutcome.answered => RememberedAction.returnAnswer
   -- Declined: fall back to Volcano cleanly.
   | RememberedOutcome.declined => RememberedAction.fallbackToVolcano
+  -- The compiled engine failed: forget the query and let Volcano answer.
+  | RememberedOutcome.engineFailed => RememberedAction.forgetAndFallBack
   -- Failed (including timeout): propagate the error immediately.
   | RememberedOutcome.failed => RememberedAction.propagateError
 
@@ -614,5 +620,68 @@ theorem remembered_error_never_falls_back :
     handleRemembered RememberedOutcome.failed ≠ RememberedAction.fallbackToVolcano := by
   -- Both conjuncts hold directly by definition unfolding and constructor distinctness.
   exact ⟨rfl, by decide⟩
+
+-- Promise: a remembered query whose compiled engine failed is forgotten and answered by Volcano,
+-- never returned to the caller as an error and never kept for the next request.
+theorem remembered_engine_failure_forgets_and_falls_back :
+    handleRemembered RememberedOutcome.engineFailed = RememberedAction.forgetAndFallBack := by
+  -- The match arm for an engine failure is this action.
+  rfl
+
+-- The errors the compiled engine can raise: the variants of `sagax::SagaxError` the code
+-- tells apart, and one for every other, including any a newer engine adds.
+-- Models crates/engine/query/src/sagax_bridge/exec.rs failure_of.
+inductive EngineError where
+  -- The plan is malformed, ill-typed or unsupported.
+  | invalidPlan | typeCheck | unsupported
+  -- The plan and what was bound to it disagree.
+  | paramMismatch | layout | columnBatch
+  -- The engine broke while running or compiling.
+  | execution | protocol | bytecodeVerify | jitRejected | jitLoad
+  -- The engine's own files and caches failed.
+  | spill | invalidCacheConfig | directoryLocked | cacheClosed | cacheIo | cacheCorrupt
+  -- The memory the caller allowed the engine ran out.
+  | memoryBudgetExceeded
+  -- A variant the code does not name.
+  | other
+  deriving DecidableEq
+
+-- Whether an error goes to the caller instead of starting the Volcano run.
+def returnedToCaller : EngineError → Bool
+  -- Running Volcano after a memory limit would use memory the limit refused.
+  | EngineError.memoryBudgetExceeded => true
+  -- Every other error is a defect in the compiled engine.
+  | _ => false
+
+-- Promise: the memory budget is the only compiled-engine error the caller sees.
+theorem only_the_memory_budget_is_returned (e : EngineError) :
+    returnedToCaller e = true ↔ e = EngineError.memoryBudgetExceeded := by
+  -- There are finitely many errors: check each one.
+  cases e <;> simp [returnedToCaller]
+
+-- Whether a request may start the compiled engine, given whether one of its runs failed.
+-- A request here is one attempt at a GraphQL request or at a statement of an atomic
+-- operation: each starts with no failed run behind it.
+-- Models crates/engine/query/src/runner/mod.rs compiled_queries.
+def mayRunCompiled (failedBefore : Bool) : Bool :=
+  -- One failure ends compiled runs for the request.
+  !failedBefore
+
+-- Promise: after a failed run that attempt never starts the compiled engine again.
+theorem no_compiled_run_after_a_failure : mayRunCompiled true = false := by
+  -- Negating true is false.
+  rfl
+
+-- The time the Volcano run gets after a compiled run used `spent` of the request's `limit`.
+-- Models crates/engine/query/src/runner/executor.rs within_deadline_on.
+def timeLeft (limit spent : Nat) : Nat :=
+  -- What is left, and nothing once the limit is used up.
+  limit - spent
+
+-- Promise: the two runs together never get more than the one limit.
+theorem two_runs_share_one_limit (limit spent : Nat) (within : spent ≤ limit) :
+    spent + timeLeft limit spent ≤ limit := by
+  -- Natural subtraction gives back what is left of a number at least as large.
+  unfold timeLeft; omega
 
 end SagaxBridgeLowering

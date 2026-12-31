@@ -213,8 +213,9 @@ impl Attempt {
         let decides = matches!(&parsed, ParsedOperation::Query { .. })
             || matches!(&parsed, ParsedOperation::Export(plan) if !plan.is_mutation());
         self.fetcher.set_scans_validated(decides);
-        match self
-            .runner
+        // Each statement is its own request to the compiled engine.
+        let runner = self.runner.with_own_compiled_runs();
+        match runner
             .lent(
                 self,
                 parsed,

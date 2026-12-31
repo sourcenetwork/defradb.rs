@@ -11,6 +11,7 @@ use crate::mapper::{Filter, Requestable, Select};
 use crate::planner::index_selection::{
     can_be_ordered_by_index, can_or_filter_use_index, filtered_index_order_prefix,
 };
+use crate::sagax_bridge::exec::{execute_lowered, Compiled};
 
 use super::super::plan;
 use super::super::version::AT_COMMIT;
@@ -128,7 +129,7 @@ impl QueryRunner {
 
         plan::validate_root_select(select, &collection)?;
 
-        if let Some(ref sagax) = self.sagax {
+        if let Some(sagax) = self.compiled_queries() {
             if self.read_validator.is_none()
                 && self.context().collection_version().is_none()
                 && crate::sagax_bridge::is_sagax_eligible_collection(&collection)
@@ -147,11 +148,13 @@ impl QueryRunner {
                         sagax,
                         fetcher.supports_index_queries(),
                     )? {
-                        if let Some(val) =
-                            crate::sagax_bridge::exec::execute_lowered(&lowered, fetcher).await?
-                        {
-                            sagax.count_answered();
-                            return Ok(val);
+                        match execute_lowered(sagax, &lowered, fetcher).await? {
+                            Compiled::Answered(value) => {
+                                sagax.count_answered();
+                                return Ok(value);
+                            }
+                            Compiled::Declined => {}
+                            Compiled::Failed => self.end_compiled_runs(),
                         }
                     }
                 }
