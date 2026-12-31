@@ -26,6 +26,7 @@ mod portal_names;
 mod predicate_depth;
 mod prepared;
 mod regclass;
+mod timestamp_precision;
 mod tls;
 
 const LIMIT: Duration = Duration::from_secs(30);

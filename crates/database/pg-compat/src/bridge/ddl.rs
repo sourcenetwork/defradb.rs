@@ -57,6 +57,11 @@ pub(super) fn translate_create_table(
 
     for col in &ct.columns {
         graphql_name(&col.name.value)?;
+        if matches!(col.data_type, DataType::Timestamp(Some(_), _)) {
+            return Err(PgCompatError::UnsupportedSql(
+                "explicit timestamp precision is not supported".into(),
+            ));
+        }
         fields.push(column_to_sdl_field(col)?);
 
         for opt_def in &col.options {

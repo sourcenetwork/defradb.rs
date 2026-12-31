@@ -192,6 +192,11 @@ Retained datastore views (`ViewRefusal`):
 
 - `refusal`, `released`: *(no axioms)*
 
+Timestamp precision (`PgTimestampPrecision`): Reject explicit rounding requests instead of storing an unconstrained timestamp.
+See `crates/database/pg-compat/src/bridge/ddl.rs`.
+
+- `refuse`, `plain`: `[propext]`
+
 Collection cache (`CollectionCacheLayers`):
 
 - `add_view`, `remove_view`, `fold_view`, `populate_view`, `add_recent_bounded`, `add_recent_names_nodup`: `[propext, Quot.sound]`
