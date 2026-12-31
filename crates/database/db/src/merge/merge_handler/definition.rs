@@ -330,6 +330,18 @@ impl DbMergeHandler {
             }
         }
         schema.is_materialized = schema.query.is_none();
+        if let Some(refusal) = schema
+            .query
+            .as_ref()
+            .and_then(|source| schema::query_select_refusal(&source.query))
+        {
+            tracing::warn!(
+                cid = %cid,
+                collection_name = %collection_name,
+                "Synced collection definition rejected: its source query names a name that is not a GraphQL name"
+            );
+            return Ok(MergeOutcome::rejected(refusal));
+        }
 
         if let Some(error) = definition_chunks::chunk_settings_error(previous.as_ref(), &schema) {
             return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
@@ -378,6 +390,18 @@ impl DbMergeHandler {
             return Ok(MergeOutcome::rejected(error.to_string()));
         }
 
+        // The version holds GraphQL names only, as the author's own definition
+        // had to: a peer's block that leaves it holding others, its own or
+        // those it inherits, is quarantined and no version of it is stored.
+        if let Err(schema::SchemaError::DefinitionValidation(refusal)) = schema.validate_names() {
+            tracing::warn!(
+                cid = %cid,
+                collection_name = %collection_name,
+                "Synced collection definition rejected: a name is not a GraphQL name"
+            );
+            return Ok(MergeOutcome::rejected(refusal));
+        }
+
         // Store in systemstore
         let txn = self.db.new_txn(false).await.map_err(MergeError::Database)?;
         {
@@ -417,9 +441,8 @@ impl DbMergeHandler {
 
             // 1. Store full schema at /collection/id/{version_id}
             let collection_key = CollectionKey::new(&version_id);
-            let data = serde_json::to_vec(&schema).map_err(|e| {
-                MergeError::Storage(format!("Failed to serialize collection schema: {}", e))
-            })?;
+            let data =
+                crate::definition::stored_definition(&schema).map_err(MergeError::Database)?;
             systemstore
                 .set(&collection_key.bytes(), &data)
                 .await

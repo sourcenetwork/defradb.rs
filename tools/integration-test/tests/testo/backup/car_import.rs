@@ -8,7 +8,7 @@ use integration_test::actions::shared::{
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddView, BlocksAbsent,
     Close, ConfigureMigration, ConnectPeers, DamageBackup, DeleteDACActorRelationship, DeleteDoc,
-    ExportBackup, GetCollections, GetNodeIdentity, ImportBackup, NewIndex, NewNode,
+    ExportBackup, GetCollections, GetNodeIdentity, ImportBackup, LeaveUnsettled, NewIndex, NewNode,
     PatchCollection, PurgeDocs, Request, Start, SyncDocs, UpdateDoc, WaitForBlocks,
 };
 use integration_test::m;
@@ -1572,6 +1572,183 @@ fn an_import_refuses_a_collection_relationship_on_a_collection_it_did_not_create
     run(actions);
 }
 
+/// `node`, with [`POLICY`], a `Users` collection under it and the document
+/// Ada, all added by identity `seed`, exported to the backup `node`. The
+/// `first` node captures the policy ID, the DocID and the document's commit;
+/// a later one must give the same IDs.
+fn ada_added_by(node: &str, seed: u64, first: bool) -> Vec<Actions> {
+    let (mut policy, mut ada) = (as_seed(node, seed), as_seed(node, seed));
+    if first {
+        policy.capture = captures([("policy", "/policyID")]);
+        ada.capture = captures([("ada", "/docID")]);
+    }
+    let same = |field: &str, capture: &str| match first {
+        true => Value::Null,
+        false => json!({ field: m::r(capture) }),
+    };
+    vec![
+        self::node(node),
+        AddDACPolicy {
+            policy: POLICY.into(),
+            expected_data: same("policyID", "policy"),
+            common: policy,
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from(r#"type Users @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "users") { name: String }"#),
+            ]),
+            common: as_seed(node, seed),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Users".into(),
+            doc_map: Some(json!({ "name": "Ada" })),
+            expected_data: same("docID", "ada"),
+            common: ada,
+            ..Default::default()
+        }
+        .into(),
+        export(node, node),
+    ]
+}
+
+/// Leaves Ada's commit and the blocks under it on `node`, read by identity
+/// `seed`, as an import that stopped before it marked them merged does,
+/// `marks` being how many DocID marks of hers there must have been, when
+/// given.
+fn ada_unsettled(node: &str, seed: u64, marks: Option<usize>) -> [Actions; 2] {
+    let mut commit = as_seed(node, seed);
+    commit.capture = captures([("commit", "/data/_commits/0/cid")]);
+    [
+        Request {
+            request: "query { _commits(filter: {fieldName: {_eq: \"_C\"}}) { cid } }".into(),
+            expected_data: json!({ "_commits": [{ "cid": m::nonempty_string() }] }),
+            common: commit,
+            ..Default::default()
+        }
+        .into(),
+        LeaveUnsettled {
+            cids: vec![Text::reference("commit")],
+            marks,
+            common: on(node),
+        }
+        .into(),
+    ]
+}
+
+/// What identity `seed` reads of `Users` on `node`.
+fn users_read(node: &str, seed: u64, names: Value) -> Actions {
+    Request {
+        request: "query { Users { name } }".into(),
+        expected_data: json!({ "Users": names }),
+        common: as_seed(node, seed),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// The refusal of a relationship on Ada.
+fn ada_not_created() -> Text {
+    Text::concat([
+        Text::from("backup relationship names document "),
+        Text::reference("ada"),
+        Text::from(", which this import did not create"),
+    ])
+}
+
+/// A document a merge committed is one the node holds, whether or not the
+/// import that merged it lived to mark its commit merged: a backup of
+/// another node, naming another owner for the same document, is refused as
+/// it is for any document the node holds, and access to it stays as it was.
+fn another_backups_owner_is_refused(unsettled: bool) {
+    let mut actions = ada_added_by("db0", 1, true);
+    actions.extend(ada_added_by("db2", 2, false));
+    actions.extend([node("db1"), import("db1", "db0")]);
+    if unsettled {
+        actions.extend(ada_unsettled("db1", 1, None));
+    }
+    actions.extend([
+        ImportBackup {
+            file: "db2".into(),
+            expected_error: Some(ada_not_created()),
+            whole_error: true,
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+        users_read("db1", 1, json!([{ "name": "Ada" }])),
+        users_read("db1", 2, json!([])),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn a_backup_naming_another_owner_for_a_held_document_is_refused() {
+    another_backups_owner_is_refused(false);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn a_document_an_import_merged_and_never_marked_is_one_the_node_holds() {
+    another_backups_owner_is_refused(true);
+}
+
+/// The node's own document, which no import created, is held the same way
+/// while its commit is not marked merged.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.populated")]
+fn a_nodes_own_document_not_marked_merged_is_one_the_node_holds() {
+    let mut actions = ada_added_by("db0", 1, true);
+    actions.extend(ada_added_by("db2", 2, false));
+    actions.extend(ada_unsettled("db0", 1, None));
+    actions.extend([
+        ImportBackup {
+            file: "db2".into(),
+            expected_error: Some(ada_not_created()),
+            whole_error: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        users_read("db0", 1, json!([{ "name": "Ada" }])),
+        users_read("db0", 2, json!([])),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
+/// An import cut off once it merged a document and before it marked it
+/// merged still finishes when the same caller sends the whole file: the
+/// document is that import's own, and its owner comes back.
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.resume")]
+fn an_import_cut_off_before_it_marked_a_document_finishes_when_run_again() {
+    let mut actions = ada_added_by("db0", 1, true);
+    actions.extend([
+        DamageBackup {
+            file: "db0".into(),
+            into: "cut.car".into(),
+            cut_before_trailer: true,
+            ..Default::default()
+        }
+        .into(),
+        node("db1"),
+        refused("db1", "cut.car", "backup is truncated: no trailer"),
+    ]);
+    actions.extend(ada_unsettled("db1", 1, Some(1)));
+    actions.extend([
+        import("db1", "db0"),
+        users_read("db1", 1, json!([{ "name": "Ada" }])),
+        users_read("db1", 2, json!([])),
+    ]);
+    run_on(&[ClientType::InProcess], actions);
+}
+
 /// The collection a cut-off import by one caller activated is not one a
 /// second caller's import created: the full backup's relationships on it
 /// are refused for the second caller, while the first caller's own run
@@ -2419,14 +2596,26 @@ fn an_import_from_before_a_purge_restores_the_document_a_later_backup_purged() {
 
 const UNIQUE_USERS: &str = "type User { name: String @index(unique: true) age: Int }";
 
-fn indexed_alice() -> Actions {
+fn indexed_alice(node: &str) -> Actions {
     query(
-        "db1",
+        node,
         r#"query @explain(type: execute) { User(filter: {name: {_eq: "alice"}}) { _docID age } }"#,
         m::explain_scan(json!({ "indexFetches": 1 })),
     )
 }
 
+fn refuses_duplicate(node: &str, name: &str, age: i64) -> Actions {
+    AddDoc {
+        collection: "User".into(),
+        doc_map: Some(json!({ "name": name, "age": age })),
+        expected_error: Some("can not index a doc's field(s) that violates unique index".into()),
+        common: on(node),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// An empty destination restores the unique entry and rejects a local duplicate.
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.faithful")]
 fn a_restored_unique_index_finds_its_document_and_refuses_a_duplicate() {
@@ -2444,18 +2633,9 @@ fn a_restored_unique_index_finds_its_document_and_refuses_a_duplicate() {
         export("db0", ""),
         node("db1"),
         import("db1", ""),
-        indexed_alice(),
+        indexed_alice("db1"),
         alice(),
-        AddDoc {
-            collection: "User".into(),
-            doc_map: Some(json!({ "name": "alice", "age": 2 })),
-            expected_error: Some(
-                "can not index a doc's field(s) that violates unique index".into(),
-            ),
-            common: on("db1"),
-            ..Default::default()
-        }
-        .into(),
+        refuses_duplicate("db1", "alice", 2),
         alice(),
         query(
             "db1",
@@ -2470,14 +2650,7 @@ fn a_restored_unique_index_finds_its_document_and_refuses_a_duplicate() {
 #[test]
 #[mantra_macros::req_test("defra.backup.car.import.populated")]
 fn a_populated_restore_indexes_the_same_winner_as_a_peer_merge() {
-    let lookup = |name: &str, id: &str, age: i64| {
-        query(
-            "db1",
-            format!(r#"query {{ User(filter: {{name: {{_eq: "{name}"}}}}) {{ _docID age }} }}"#),
-            json!({ "User": [{ "_docID": m::r(id), "age": age }] }),
-        )
-    };
-    run(vec![
+    let mut actions = vec![
         node("db0"),
         collection("db0", UNIQUE_USERS),
         add("db0", "User", json!({ "name": "bob", "age": 3 }), "bob"),
@@ -2488,21 +2661,14 @@ fn a_populated_restore_indexes_the_same_winner_as_a_peer_merge() {
             "incoming",
         ),
         add("db0", "User", json!({ "name": "zed", "age": 4 }), "zed"),
-        export("db0", ""),
+        export("db0", "incoming"),
         node("db1"),
         collection("db1", UNIQUE_USERS),
         add("db1", "User", json!({ "name": "alice", "age": 1 }), "local"),
-        import("db1", ""),
-        query(
-            "db1",
-            "query { User(order: {age: ASC}) { _docID name age } }",
-            json!({ "User": [
-                { "_docID": m::r("local"), "name": "alice", "age": 1 },
-                { "_docID": m::r("incoming"), "name": "alice", "age": 2 },
-                { "_docID": m::r("bob"), "name": "bob", "age": 3 },
-                { "_docID": m::r("zed"), "name": "zed", "age": 4 }
-            ] }),
-        ),
+        // Save both originals before either node sees the conflicting holder.
+        export("db1", "local"),
+        import("db1", "incoming"),
+        import("db0", "local"),
         // Derive the winner without consulting the unique name index.
         Request {
             request: "query { User(filter: {age: {_le: 2}}, order: {_docID: ASC}) { _docID age } }"
@@ -2521,15 +2687,39 @@ fn a_populated_restore_indexes_the_same_winner_as_a_peer_merge() {
             ..Default::default()
         }
         .into(),
-        indexed_alice(),
-        query(
-            "db1",
-            r#"query { User(filter: {name: {_eq: "alice"}}) { _docID age } }"#,
-            json!({ "User": [m::r("winner")] }),
-        ),
-        lookup("bob", "bob", 3),
-        lookup("zed", "zed", 4),
-    ]);
+    ];
+    // Each document is the resident holder once and the imported holder once.
+    for db in ["db1", "db0"] {
+        let lookup = |name: &str, row: Value| {
+            query(
+                db,
+                format!(
+                    r#"query {{ User(filter: {{name: {{_eq: "{name}"}}}}) {{ _docID age }} }}"#
+                ),
+                json!({ "User": [row] }),
+            )
+        };
+        actions.extend([
+            indexed_alice(db),
+            lookup("alice", m::r("winner")),
+            refuses_duplicate(db, "alice", 5),
+            refuses_duplicate(db, "bob", 6),
+            lookup("alice", m::r("winner")),
+            lookup("bob", json!({ "_docID": m::r("bob"), "age": 3 })),
+            lookup("zed", json!({ "_docID": m::r("zed"), "age": 4 })),
+            query(
+                db,
+                "query { User(order: {age: ASC}) { _docID name age } }",
+                json!({ "User": [
+                    { "_docID": m::r("local"), "name": "alice", "age": 1 },
+                    { "_docID": m::r("incoming"), "name": "alice", "age": 2 },
+                    { "_docID": m::r("bob"), "name": "bob", "age": 3 },
+                    { "_docID": m::r("zed"), "name": "zed", "age": 4 }
+                ] }),
+            ),
+        ]);
+    }
+    run(actions);
 }
 
 /// A full-text index comes back on an empty node and scores as it did.

@@ -8,10 +8,14 @@
         ],
         annotations: [
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
+            // Only the FFI fixture can drain the one-slot queue before polling.
+            { path: "crates/entry-points/ffi/src/query/exec/", source: "content", pattern: "*/exec/tests.rs" },
             // Only the builder fixtures can hand a write a bad memoized signature,
             // or a remote signer registered without its public key.
             { path: "crates/database/db/src/block/builder/", source: "content", pattern: "**/builder/mod.rs" },
             { path: "crates/database/db/tests/block/", source: "content", pattern: "**/builder_tests.rs" },
+            // Native optional lists can contain numbers no JSON client can send.
+            { path: "crates/building-blocks/document/tests/integration/", source: "content", pattern: "*/encoding_tests.rs" },
             // The signer key's one spelling: the embedded client builders and their
             // evidence verifiers, the session's refusal before any wave, and the FFI
             // registration take a key through one check no testo client reaches
@@ -23,6 +27,8 @@
             // fixture compares the live index with a collection rebuild.
             // Mantra matches the whole path, not just the file name.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "*/index_string_timestamp.rs" },
+            // Only the DB boundary exposes the typed lookup failure and key bytes.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "*/seek.rs" },
             // Reopen the store and check typed values before their GraphQL projection.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "*/float32_reopen.rs" },
             // Deferred index fixtures check pending keys on cleanup and
@@ -43,6 +49,8 @@
             // GraphQL request reaches end to end.
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
+            // Testo can resume a page but cannot inspect its storage seek bytes.
+            { path: "crates/engine/query/src/planner/builder/cursor/", source: "content", pattern: "*/round_trip.rs" },
             // The transaction test pins an inactive writer during definition deletion.
             { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
             // Only the database handle distinguishes the typed error after close.
@@ -88,6 +96,8 @@
             { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
+            // Testo cannot inspect the raw CRDT byte before collection validation.
+            { path: "crates/foundation/schema/src/", source: "content", pattern: "*/ctype.rs" },
             // BLS is refused by three verifiers no integration client speaks:
             // a Postgres cleartext password, a pinc peer-identity challenge,
             // and a P2P management actor token.
