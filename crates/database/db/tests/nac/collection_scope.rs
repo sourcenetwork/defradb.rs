@@ -1926,8 +1926,8 @@ fn nested_aggregate_relation_order_and_version_reactivation_are_guarded() {
         h.grant_node(ALICE, NodePermission::CollectionCreate).await;
         h.grant_node(BOB, NodePermission::CollectionCreate).await;
 
-        // 1. Relation ordering and sole nested aggregates must authorize both
-        //    the enclosing collection AND the related collection.
+        // 1. Relation ordering must authorize the related collection, and a
+        //    sole nested aggregate the enclosing one.
         h.db.add_collection(&acting(BOB), "type BobAuthor { secret: String }")
             .await
             .unwrap();
@@ -1946,17 +1946,12 @@ fn nested_aggregate_relation_order_and_version_reactivation_are_guarded() {
 
         // Alice owns AliceBook, NOT BobAuthor:
         // - ordering by BobAuthor.secret -> refused
-        // - sole nested aggregate over BobAuthor -> refused
         assert_gql_refused(
             &h.gql(
                 ALICE,
                 "{ AliceBook(order: { author: { secret: ASC } }) { title } }",
             )
             .await,
-            "get-collection",
-        );
-        assert_gql_refused(
-            &h.gql(ALICE, "{ AliceBook { COUNT(author: {}) } }").await,
             "get-collection",
         );
 

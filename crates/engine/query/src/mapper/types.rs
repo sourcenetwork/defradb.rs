@@ -446,6 +446,32 @@ pub struct AggregateTarget {
     /// Internal key for looking up relation data when there's a collision
     /// (e.g., when both a relation selection and an aggregate use the same relation)
     pub internal_key: Option<String>,
+    /// The selector as the request wrote it, for a target parsed from GraphQL.
+    pub written: Option<Box<WrittenSelector>>,
+}
+
+/// An aggregate's selector as the request wrote it, which its input type is
+/// checked against and its errors print.
+#[derive(Debug, Clone)]
+pub struct WrittenSelector {
+    /// The keys it gives, sorted.
+    pub keys: Vec<String>,
+    /// The whole value as graphql-go prints it.
+    pub printed: String,
+    /// The value of its `field` key, printed the same way.
+    pub printed_field: Option<String>,
+    /// The variable that supplies the whole selector, if one does.
+    pub variable: Option<String>,
+    /// The variable's value is not an object, so nothing was read from it.
+    pub not_object: bool,
+}
+
+/// Two selectors are equal when they ask for the same thing: how a value was
+/// spelled does not matter, a key the target does not hold does.
+impl PartialEq for WrittenSelector {
+    fn eq(&self, other: &Self) -> bool {
+        self.keys == other.keys && self.not_object == other.not_object
+    }
 }
 
 impl AggregateTarget {
@@ -458,6 +484,7 @@ impl AggregateTarget {
             order: None,
             group_by: None,
             internal_key: None,
+            written: None,
         }
     }
 
@@ -470,6 +497,7 @@ impl AggregateTarget {
             order: None,
             group_by: None,
             internal_key: None,
+            written: None,
         }
     }
 
