@@ -150,6 +150,12 @@ See `crates/engine/storage/src/backends/regolith/retry.rs`.
 
 - `retained`, `foreignHandle`, `returned`: *(no axioms)*
 
+Subscription transport (`HttpSseAccept`): Combining Accept fields preserves the search for an explicit positive range.
+See `crates/surfaces/http/src/handlers/graphql/query.rs`.
+
+- `regroup`: `[propext]`
+- `excluded`, `ordinary`: *(no axioms)*
+
 Relation aggregate predicates (`AggregatePredicate`):
 
 - `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`
