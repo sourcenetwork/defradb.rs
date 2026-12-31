@@ -23,6 +23,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/foundation/crypto/tests/integration/keys_tests.rs public_key_preview_respects_the_byte_budget",
     },
     Property {
+        family: "Block integrity / signatures",
+        name: "Ed25519KeyAdmission.small_order_refused / accept_needs_admission — bytes are taken as an Ed25519 public key only when they name a point that is not of small order, and no signature is accepted for a refused key",
+        axis: Lean,
+        anchor: "crates/foundation/crypto/src/keys/ed25519.rs Ed25519PublicKey::from_bytes, Ed25519PublicKey::verify",
+        model_ref: "Ed25519KeyAdmission (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/signature/public_key.rs small_order_ed25519_public_keys_are_refused; crates/foundation/crypto/src/keys/ed25519.rs a_signature_against_a_small_order_key_is_refused",
+    },
+    Property {
         // Verify-before-merge fires only on the P2P merge path; injecting a
         // forged/unsigned block needs an adversarial peer, not reachable through
         // the public CLI. Rust makes signature verification mandatory (model->code
