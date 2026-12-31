@@ -204,6 +204,12 @@ Composite membership order (`MembershipOrder`):
 - `all_rows`, `page`: `[propext]`
 - `first_page`: *(no axioms)*
 
+Nested aggregate targets (`SubgroupTargets`): Subtotals share visible input without sharing a filter.
+See `crates/engine/query/src/plan/groupby/rendering.rs`.
+
+- `selected`: `[propext]`
+- `partition`: `[propext, Quot.sound]`
+
 DAG fetch arbitration (`Arbitration`, 48 theorems):
 
 - `table_shape`, `table_is_floor` (by `decide +kernel`), `table_decreasing`, `table_wraps`, `weight_le_one`, `weight_first_ms`, `packed_word_fits`, `ppm_fits_value`, `troll_product_fits`, `expected_useful_fits`, `timestamp_lasts`, `tie_bucket_le_backoff_floor`, `useful_floor_is_one_64th`, `occupancy_half_life_ticks`, `lex_keeps_due_order`, `bucket_order_any_score`, `same_score_keeps_due_order`: *(no axioms)*
