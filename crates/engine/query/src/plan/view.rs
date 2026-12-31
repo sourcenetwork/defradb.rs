@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value as JsonValue;
 
-use crate::document::DocumentMapping;
+use crate::document::{project_blob_partial, BlobRead, DocumentMapping};
 use crate::error::Result;
 use crate::mapper::{Limit, Requestable, Select};
 use crate::planner::{Doc, ExecInfo, PlanNode};
@@ -148,6 +148,7 @@ pub struct ViewNode {
     source: Box<dyn PlanNode>,
     source_mapping: DocumentMapping,
     target_mapping: DocumentMapping,
+    is_projected: bool,
     current_doc: Doc,
 }
 
@@ -156,11 +157,13 @@ impl ViewNode {
         source: Box<dyn PlanNode>,
         source_mapping: DocumentMapping,
         target_mapping: DocumentMapping,
+        is_projected: bool,
     ) -> Self {
         Self {
             source,
             source_mapping,
             target_mapping,
+            is_projected,
             current_doc: Doc::default(),
         }
     }
@@ -169,13 +172,20 @@ impl ViewNode {
 /// Convert a document from one mapping to another by matching field names.
 ///
 /// This mirrors Go's `convertBetweenMaps` in internal/planner/view.go.
-fn convert_between_maps(src_map: &DocumentMapping, dst_map: &DocumentMapping, src: &Doc) -> Doc {
+fn convert_between_maps(
+    src_map: &DocumentMapping,
+    dst_map: &DocumentMapping,
+    src: &Doc,
+    is_projected: bool,
+) -> Doc {
     let mut dst = Doc::new(dst_map.next_index());
 
     // Build a lookup from source index to render key name
     let mut src_render_keys_by_index = RapidHashMap::new();
+    let mut src_render_keys = RapidHashMap::new();
     for rk in &src_map.render_keys {
         src_render_keys_by_index.insert(rk.index, rk.key.as_str());
+        src_render_keys.insert(rk.index, rk);
     }
 
     for (underlying_name, src_indexes) in src_map.indexes_by_name_iter() {
@@ -194,15 +204,32 @@ fn convert_between_maps(src_map: &DocumentMapping, dst_map: &DocumentMapping, sr
             if let Some(dst_indexes) = dst_map.indexes_of_name(dst_name) {
                 for &dst_index in dst_indexes {
                     if let Some(value) = &src.fields()[src_index] {
+                        let value = match src_render_keys.get(&src_index) {
+                            Some(rk) if is_projected => match &rk.blob {
+                                Some(read) => {
+                                    let read = BlobRead {
+                                        cap: 0,
+                                        ..read.clone()
+                                    };
+                                    let (projected, refusal) = project_blob_partial(value, &read);
+                                    dst.refuse(refusal);
+                                    projected
+                                }
+                                None => value.clone(),
+                            },
+                            _ => value.clone(),
+                        };
                         // Filter nested JSON values to only include fields
                         // defined in the target child mapping
-                        let filtered = filter_nested_json(value, dst_map, dst_index);
+                        let filtered = filter_nested_json(&value, dst_map, dst_index);
                         dst.set(dst_index, filtered);
                     }
                 }
             }
         }
     }
+
+    dst.refuse(src.refusals().iter().cloned());
 
     dst
 }
@@ -313,6 +340,7 @@ impl PlanNode for ViewNode {
                 &self.source_mapping,
                 &self.target_mapping,
                 self.source.value(),
+                self.is_projected,
             );
         }
         Ok(has_next)
