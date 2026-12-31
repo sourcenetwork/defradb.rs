@@ -23,6 +23,9 @@ pub use catalog::{
     catalog_classification, catalog_shape, is_system_catalog_query, CatalogPlan, CatalogQuery,
     CatalogStatement, Cell,
 };
+#[cfg(test)]
+pub(crate) use ddl::IndexName;
+pub(crate) use ddl::{create_table_sdl, resolve_index_names, AlterStep, IndexSpec};
 pub use params::{count_params, is_abort_transaction, is_transaction_control, substitute_params};
 pub(crate) use params::{extract_table_from_set_expr, statement_table};
 
@@ -156,20 +159,36 @@ pub enum SqlStatement {
     Commit,
     Rollback,
     CreateTable {
-        sdl: String,
+        /// The fields of the table, as the engine's definition language
+        /// writes them.
+        body: String,
         table_name: String,
-        primary_key_columns: Vec<String>,
+        if_not_exists: bool,
+        /// The indexes the keys of the table define.
+        indexes: Vec<IndexSpec>,
         inline_foreign_keys: Vec<ParsedForeignKey>,
     },
-    DropTable,
+    DropTable {
+        names: Vec<String>,
+        if_exists: bool,
+        /// `CASCADE` was given: a table other tables depend on is refused
+        /// rather than dropped with them.
+        cascade: bool,
+    },
+    DropIndex {
+        names: Vec<String>,
+        if_exists: bool,
+    },
     CreateIndex {
-        index_name: Option<String>,
         table_name: String,
-        columns: Vec<String>,
+        index: IndexSpec,
+        if_not_exists: bool,
     },
     AlterTable {
         table_name: String,
+        if_exists: bool,
         foreign_keys: Vec<ParsedForeignKey>,
+        steps: Vec<AlterStep>,
     },
     /// SELECT without FROM — synthetic result from expression evaluation.
     SyntheticQuery {
@@ -288,11 +307,31 @@ pub(crate) fn translate_statement(
         Statement::Commit { .. } => Ok(SqlStatement::Commit),
         Statement::Rollback { .. } => Ok(SqlStatement::Rollback),
         Statement::CreateTable(ct) => ddl::translate_create_table(ct),
-        Statement::Drop { .. } => Ok(SqlStatement::DropTable),
+        Statement::Drop {
+            object_type,
+            if_exists,
+            names,
+            cascade,
+            purge,
+            temporary,
+            ..
+        } => ddl::translate_drop(
+            object_type,
+            *if_exists,
+            names,
+            ddl::DropOptions {
+                cascade: *cascade,
+                purge: *purge,
+                temporary: *temporary,
+            },
+        ),
         Statement::CreateIndex(ci) => ddl::translate_create_index(ci),
         Statement::AlterTable {
-            name, operations, ..
-        } => ddl::translate_alter_table(name, operations),
+            name,
+            if_exists,
+            operations,
+            ..
+        } => ddl::translate_alter_table(name, *if_exists, operations),
         other => Err(PgCompatError::UnsupportedSql(format!(
             "unsupported statement: {}",
             statement_kind(other)

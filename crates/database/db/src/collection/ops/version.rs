@@ -1176,9 +1176,7 @@ impl DeleteVersions {
                 })
             })
         {
-            return Err(Error::InvalidPatch(
-                "cannot remove a collection while another field references it".to_string(),
-            ));
+            return Err(Error::CollectionReferenced);
         }
         Ok(())
     }
@@ -1388,9 +1386,7 @@ pub(super) async fn ensure_collection_empty(
     if has_document_rows(datastore, &version.collection_id).await?
         || has_view_rows(datastore, version.root_id).await?
     {
-        return Err(Error::InvalidPatch(
-            "cannot delete a collection that has documents, first delete the documents and then delete the version".to_string(),
-        ));
+        return Err(Error::CollectionHasDocuments);
     }
     Ok(())
 }

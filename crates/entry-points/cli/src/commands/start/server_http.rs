@@ -191,7 +191,6 @@ impl Node {
 
     #[cfg(feature = "postgres")]
     pub(super) async fn build_pg_server(
-        client: Arc<dyn db::Client>,
         config: &Config,
         query_setup: &QueryRunnerSetup,
         edge: &edge::Edge,
@@ -212,14 +211,10 @@ impl Node {
                     Error::InvalidApiAddress(config.api.pg_address.clone(), e.to_string())
                 })?;
 
-        let pg_schema_manager: Arc<dyn pg_compat::SchemaManager> =
-            Arc::new(crate::pg_schema::PgSchema(client));
-
         let mut server = pg_compat::PgServer::new(
             pg_addr,
             query_setup.runner.clone(),
             query_setup.collection_provider.clone(),
-            Some(pg_schema_manager),
             edge.clone(),
         )
         .with_join_memory_bytes(config.api.pg_join_memory_bytes)

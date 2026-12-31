@@ -260,3 +260,100 @@ fn a_create_that_fails_part_way_leaves_nothing_in_the_transaction() {
     })
     .unwrap();
 }
+
+fn user_name_field() -> Vec<IndexedFieldDescription> {
+    vec![IndexedFieldDescription {
+        name: "name".into(),
+        descending: false,
+    }]
+}
+
+/// A read of the catalog that decides something conflicts with a definition
+/// that commits first; one that only reports conflicts with nothing.
+#[test]
+fn a_catalog_read_conflicts_with_a_definition_only_when_it_is_validated() {
+    workers::block_on(async {
+        for (validated, conflicts) in [(false, false), (true, true)] {
+            let store = FailingWriteStore::in_memory(Arc::new(|_: &[u8], _: Option<&[u8]>| Ok(())));
+            let db = Arc::new(DB::new(store).unwrap());
+            let context = RequestContext::default();
+            db.add_collection(&context, "type User { name: String }")
+                .await
+                .unwrap();
+            let registry = DbTransactionRegistry::new(Arc::clone(&db));
+            let handle = registry.begin_as(&context, false).await.unwrap();
+
+            registry
+                .catalog_in_txn(&context, handle.as_str(), validated)
+                .await
+                .unwrap();
+            db.add_collection(&context, "type Other { name: String }")
+                .await
+                .unwrap();
+            registry
+                .create_index_in_txn(
+                    &context,
+                    handle.as_str(),
+                    "User",
+                    None,
+                    user_name_field(),
+                    IndexKind::Ordered(OrderedIndexDescription { unique: false }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                registry.commit(&handle).await.is_err(),
+                conflicts,
+                "validated: {validated}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// The node drops an index that failed to build, and only that: one that
+/// is built is not its to drop.
+#[test]
+fn only_an_index_that_failed_to_build_is_dropped_by_the_node() {
+    workers::block_on(async {
+        let store = FailingWriteStore::in_memory(Arc::new(|_: &[u8], _: Option<&[u8]>| Ok(())));
+        let db = Arc::new(DB::new(store).unwrap());
+        let context = RequestContext::default();
+        db.add_collection(&context, "type User { name: String }")
+            .await
+            .unwrap();
+        let registry = DbTransactionRegistry::new(Arc::clone(&db));
+        let handle = registry.begin_as(&context, false).await.unwrap();
+        let index = registry
+            .create_index_in_txn(
+                &context,
+                handle.as_str(),
+                "User",
+                None,
+                user_name_field(),
+                IndexKind::Ordered(OrderedIndexDescription { unique: false }),
+            )
+            .await
+            .unwrap();
+        registry.commit(&handle).await.unwrap();
+
+        let handle = registry.begin_as(&context, false).await.unwrap();
+        let dropped = registry
+            .drop_failed_index_in_txn(&context, handle.as_str(), "User", &index.name)
+            .await;
+        assert!(
+            matches!(dropped, Err(db::Error::IndexNotFound { .. })),
+            "{dropped:?}"
+        );
+        registry.commit(&handle).await.unwrap();
+        assert_eq!(
+            db.get_collection("User")
+                .unwrap()
+                .unwrap()
+                .get_indexes()
+                .len(),
+            1
+        );
+    })
+    .unwrap();
+}

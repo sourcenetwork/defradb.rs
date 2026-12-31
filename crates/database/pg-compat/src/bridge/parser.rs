@@ -23,10 +23,74 @@ pub(super) fn parse_tokens(tokens: Vec<TokenWithSpan>) -> crate::Result<Vec<Stat
     // sqlparser can build a left-deep tree without recursing during parsing.
     // Even dropping that tree is recursive, so a visitor would be too late.
     check_depth(&tokens)?;
+    let clause = unsupported_clause(&tokens);
     Parser::new(&PostgreSqlDialect {})
         .with_tokens_with_locations(tokens)
         .parse_statements()
-        .map_err(parse_error)
+        .map_err(|error| match clause {
+            Some(clause) => PgCompatError::NotSupported(format!(
+                "{clause} is not supported over the Postgres wire protocol"
+            )),
+            None => parse_error(error),
+        })
+}
+
+/// What a table definition asks for that the parser has no place for, named
+/// for the refusal: said so, not as a syntax error.
+fn unsupported_clause(tokens: &[TokenWithSpan]) -> Option<&'static str> {
+    let first = tokens.iter().find_map(|token| match &token.token {
+        Token::Whitespace(_) => None,
+        other => Some(other),
+    });
+    if !matches!(first, Some(Token::Word(word)) if word.quote_style.is_none()
+        && (word.value.eq_ignore_ascii_case("create") || word.value.eq_ignore_ascii_case("alter")))
+    {
+        return None;
+    }
+    let words: Vec<String> = tokens
+        .iter()
+        .filter_map(|token| match &token.token {
+            Token::Word(word) if word.quote_style.is_none() => {
+                Some(word.value.to_ascii_uppercase())
+            }
+            _ => None,
+        })
+        .collect();
+    if !words.iter().any(|word| word == "TABLE") {
+        return None;
+    }
+    let has = |sequence: &[&str]| {
+        words
+            .windows(sequence.len())
+            .any(|window| window.iter().zip(sequence).all(|(word, want)| word == want))
+    };
+    // `INHERITS` is a clause after the column list; elsewhere it is a name.
+    // `DEFERRABLE` asks for deferral unless `NOT` precedes it.
+    let significant: Vec<&Token> = tokens
+        .iter()
+        .map(|token| &token.token)
+        .filter(|token| !matches!(token, Token::Whitespace(_)))
+        .collect();
+    let inherits = significant.windows(2).any(|pair| {
+        matches!(pair[0], Token::RParen)
+            && matches!(pair[1], Token::Word(word) if word.quote_style.is_none()
+                && word.value.eq_ignore_ascii_case("inherits"))
+    });
+    let deferrable = words
+        .iter()
+        .enumerate()
+        .any(|(at, word)| word == "DEFERRABLE" && (at == 0 || words[at - 1] != "NOT"));
+    if inherits {
+        Some("INHERITS")
+    } else if has(&["NULLS", "NOT", "DISTINCT"]) {
+        Some("UNIQUE NULLS NOT DISTINCT")
+    } else if deferrable {
+        Some("a deferrable constraint")
+    } else if has(&["PARTITION", "BY"]) {
+        Some("PARTITION BY")
+    } else {
+        None
+    }
 }
 
 /// Heights of the completed left branches at each precedence, plus the

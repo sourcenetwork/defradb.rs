@@ -84,6 +84,9 @@ pub const SUBSCRIPTION_NEEDS_SSE_ERROR_CODE: &str = "SUBSCRIPTION_NEEDS_SSE";
 /// write changed nothing, and writing the value again fails the same way
 /// until it is free.
 pub const UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE: &str = "UNIQUE_CONSTRAINT_VIOLATION";
+/// A write that gave a field that cannot be null a null value, or none at all.
+/// The write changed nothing.
+pub const NOT_NULL_VIOLATION_ERROR_CODE: &str = "NOT_NULL_VIOLATION";
 /// A write a deferred vector index refused because the pending set it saw
 /// holds the index's `pendingLimit`. The write changed nothing, and the same
 /// write can succeed once the drain has applied pending writes.
@@ -1004,6 +1007,20 @@ pub trait QueryExecutor: MaybeSendSync {
         .into())
     }
 
+    /// [`TransactionRegistry::drop_failed_index_in_txn_as`](crate::txn::TransactionRegistry::drop_failed_index_in_txn_as).
+    async fn drop_failed_index_in_txn_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        name: &str,
+    ) -> crate::Result<()> {
+        let _ = (context, collection, name);
+        Err(TransactionError::not_supported(
+            "this index operation is not supported by this executor",
+        )
+        .into())
+    }
+
     /// [`TransactionRegistry::indexes_in_txn_as`](crate::txn::TransactionRegistry::indexes_in_txn_as).
     async fn indexes_in_txn_as(
         &self,
@@ -1016,6 +1033,30 @@ pub trait QueryExecutor: MaybeSendSync {
         let _ = (context, collection);
         Err(TransactionError::not_supported(
             "this index operation is not supported by this executor",
+        )
+        .into())
+    }
+
+    /// The definition of every active collection, with every index it
+    /// declares and the build state of those that have one, as the
+    /// transaction in `context` sees them. No caller's permissions are
+    /// applied, so a statement that decides whether a name is free reads
+    /// what the node holds. A `validated` read conflicts with the
+    /// transaction's commit when a definition changes before it; a read that
+    /// decides nothing is not validated.
+    async fn catalog_in_txn_as(
+        &self,
+        context: &RequestContext,
+        validated: bool,
+    ) -> crate::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let _ = (context, validated);
+        Err(TransactionError::not_supported(
+            "this catalog operation is not supported by this executor",
         )
         .into())
     }

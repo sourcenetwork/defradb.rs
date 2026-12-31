@@ -45,10 +45,9 @@ impl Collection {
                         || (matches!(field_def.kind, FieldKind::ScalarArray(array) if !array.has_nillable_elements())
                             && has_null_element(value)) =>
                 {
-                    return Err(Error::InvalidDocument(format!(
-                        "null value provided for non-nillable field. Name: {}",
-                        field_def.name
-                    )));
+                    return Err(Error::NullForNonNillable {
+                        name: field_def.name.clone(),
+                    });
                 }
                 Some(value) if !is_value_compatible_with_kind(value, &field_def.kind) => {
                     return Err(Error::InvalidDocument(format!(
@@ -72,10 +71,9 @@ impl Collection {
                     )));
                 }
                 None if !field_def.kind.is_nillable() => {
-                    return Err(Error::InvalidDocument(format!(
-                        "value not provided for non-nillable field. Name: {}",
-                        field_def.name
-                    )));
+                    return Err(Error::MissingForNonNillable {
+                        name: field_def.name.clone(),
+                    });
                 }
                 _ => {}
             }

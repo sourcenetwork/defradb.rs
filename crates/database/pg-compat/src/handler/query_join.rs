@@ -38,20 +38,7 @@ impl DefraQueryHandler {
         txn_id: Option<&str>,
         caller: Option<&Caller>,
     ) -> PgWireResult<BoundJoin<'plan>> {
-        let snapshot;
-        let collections = if let Some(id) = txn_id {
-            let handle = id
-                .parse()
-                .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
-            let context = super::session_context(caller);
-            snapshot = self
-                .executor
-                .collections_in_txn(context, &handle)
-                .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-            &snapshot
-        } else {
-            &self.collections
-        };
+        let collections = self.collections_for(txn_id, caller)?;
         let mut schemas = Vec::with_capacity(plan.tables.len());
         for table in &plan.tables {
             let schema = collections
@@ -990,11 +977,8 @@ mod walk_tests {
                 .await;
             assert!(!result.has_errors(), "{:?}", result.errors);
         }
-        let handler = DefraQueryHandler::new(
-            runner,
-            Arc::new(StaticCollectionProvider::new(versions)),
-            None,
-        );
+        let handler =
+            DefraQueryHandler::new(runner, Arc::new(StaticCollectionProvider::new(versions)));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let remote = TcpStream::connect(listener.get_ref().local_addr().unwrap())
             .await

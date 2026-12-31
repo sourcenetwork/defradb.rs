@@ -280,10 +280,9 @@ mod tests {
             startup
                 .parameters
                 .insert("txn_id".to_string(), "bogus".to_string());
-            startup.parameters.insert(
-                "staged_ddl".to_string(),
-                r#"{"PrimaryKey":{"table_name":"Users","columns":["id"]}}"#.to_string(),
-            );
+            startup
+                .parameters
+                .insert("staged_ddl".to_string(), "[]".to_string());
             DIDAuthHandler::new("postgres.example".to_string())
                 .on_startup(&mut client, PgWireFrontendMessage::Startup(startup))
                 .await

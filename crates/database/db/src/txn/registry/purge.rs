@@ -36,13 +36,18 @@ impl DbTransactionRegistry {
                 let collection =
                     collection.ok_or_else(|| Error::CollectionNotFound(name.clone()))?;
                 txn.validate_collection_for_write(&collection).await?;
-                db.purge_documents(
-                    txn,
-                    &collection,
-                    &doc_ids,
-                    crate::collection::ops::purge::AcpObjects::Release,
-                )
-                .await
+                // A failure part way leaves none of the documents purged.
+                owned.begin_operation_statement()?;
+                let txn = owned.alone()?;
+                let purged = db
+                    .purge_documents(
+                        txn,
+                        &collection,
+                        &doc_ids,
+                        crate::collection::ops::purge::AcpObjects::Release,
+                    )
+                    .await;
+                finish_statement(owned, purged)
             })
         })
         .await

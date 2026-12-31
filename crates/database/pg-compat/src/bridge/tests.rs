@@ -1,4 +1,4 @@
-use rapidhash::HashMapExt;
+use rapidhash::{HashMapExt, RapidHashSet};
 use schema::ScalarKind;
 
 use super::catalog::CellKind;
@@ -2434,6 +2434,7 @@ fn catalog_null_ordering() {
 /// which are different columns of different sources: the joined answer carries
 /// both, and the predicates select it.
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.catalog.definition")]
 fn catalog_discovery_returns_source_and_target() {
     let plan = catalog::catalog_plan(
         "SELECT tc.table_name, tc.constraint_name, ccu.table_name AS foreign_table_name \
@@ -2489,12 +2490,13 @@ fn catalog_discovery_returns_source_and_target() {
          ORDER BY a.attname",
     )
     .expect("the PK probe is a plan");
-    let key = crate::metadata::PrimaryKeyInfo {
-        table_name: "todo".to_string(),
-        columns: vec!["session_id".to_string(), "position".to_string()],
-    };
+    let mut key = schema::IndexDescription::new("todo_pkey")
+        .with_field("session_id", false)
+        .with_field("position", false);
+    key.unique = true;
+    let indexes = [key];
     let selected: Vec<String> = pk
-        .apply(crate::handler::catalog::pk_rows(Some(&key)))
+        .apply(crate::handler::catalog::pk_rows("todo", &indexes))
         .iter()
         .map(|row| {
             row.iter()
@@ -3729,7 +3731,12 @@ fn prepared_plus_prefixed_catalog_text_matches_its_literal() {
 #[test]
 fn a_created_table_and_its_columns_are_named_by_graphql_names() {
     let sdl = |sql: &str| match sql_to_graphql(sql)? {
-        SqlStatement::CreateTable { sdl, .. } => Ok(sdl),
+        SqlStatement::CreateTable {
+            table_name,
+            body,
+            indexes,
+            ..
+        } => Ok(create_table_sdl(&table_name, &body, &indexes)),
         other => panic!("{other:?}"),
     };
 
@@ -3754,6 +3761,351 @@ fn a_created_table_and_its_columns_are_named_by_graphql_names() {
             other => panic!("{sql}: {other:?}"),
         }
     }
+}
+
+/// What a `CREATE TABLE` declares is what its collection is defined with:
+/// required columns, literal defaults, and keys as indexes under the names
+/// PostgreSQL gives them.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.table_rules")]
+fn a_created_table_carries_its_rules() {
+    let SqlStatement::CreateTable {
+        table_name,
+        body,
+        indexes,
+        ..
+    } = sql_to_graphql(
+        "CREATE TABLE T (id INTEGER, email TEXT UNIQUE NOT NULL DEFAULT 'a', \
+         n INTEGER DEFAULT -3, ok BOOLEAN DEFAULT TRUE, note TEXT DEFAULT NULL, \
+         CONSTRAINT keyed PRIMARY KEY (id), UNIQUE (n, email), CONSTRAINT mine UNIQUE (note))",
+    )
+    .unwrap()
+    else {
+        panic!("not a CREATE TABLE")
+    };
+    let sdl = create_table_sdl(&table_name, &body, &indexes);
+    let table = query::parse_sdl(&sdl).unwrap().remove(0);
+    let field = |name: &str| table.fields.iter().find(|f| f.name == name).unwrap();
+    for (name, nillable) in [
+        ("id", false),
+        ("email", false),
+        ("n", true),
+        ("ok", true),
+        ("note", true),
+    ] {
+        assert_eq!(field(name).kind.is_nillable(), nillable, "{name}");
+    }
+    assert_eq!(field("email").default_value, Some(serde_json::json!("a")));
+    assert_eq!(field("n").default_value, Some(serde_json::json!(-3)));
+    assert_eq!(field("ok").default_value, Some(serde_json::json!(true)));
+    assert_eq!(field("note").default_value, None);
+
+    let keys: Vec<(String, Vec<String>, bool)> = table
+        .indexes
+        .iter()
+        .map(|index| {
+            (
+                index.name.clone(),
+                index.fields.iter().map(|f| f.name.clone()).collect(),
+                index.unique,
+            )
+        })
+        .collect();
+    let key = |name: &str, columns: &[&str]| {
+        (
+            name.to_owned(),
+            columns.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>(),
+            true,
+        )
+    };
+    for expected in [
+        key("T_pkey", &["id"]),
+        key("T_email_key", &["email"]),
+        key("T_n_email_key", &["n", "email"]),
+        key("mine", &["note"]),
+    ] {
+        assert!(keys.contains(&expected), "{expected:?} is not in {keys:?}");
+    }
+    assert_eq!(keys.len(), 4);
+    assert_eq!(indexes.len(), 4);
+}
+
+/// A default is the value it says: a cast converts the literal as the cast
+/// does, a sign is applied twice when it is written twice, and a number that
+/// ends in a point is the number.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.table_rules")]
+fn a_cast_default_is_the_value_the_cast_gives() {
+    let SqlStatement::CreateTable {
+        table_name,
+        body,
+        indexes,
+        ..
+    } = sql_to_graphql(
+        "CREATE TABLE T (id INTEGER, a INTEGER DEFAULT 1., b TEXT DEFAULT -(-1), \
+         c INTEGER DEFAULT -(-3), d TEXT DEFAULT ' 007 '::INTEGER, e TEXT DEFAULT 't'::BOOLEAN, \
+         f TEXT DEFAULT '2024-01-02'::DATE, g DOUBLE PRECISION DEFAULT -(-1.5), \
+         h TEXT DEFAULT 1.5::TEXT)",
+    )
+    .unwrap()
+    else {
+        panic!("not a CREATE TABLE")
+    };
+    let table = query::parse_sdl(&create_table_sdl(&table_name, &body, &indexes))
+        .unwrap()
+        .remove(0);
+    let default = |name: &str| {
+        table
+            .fields
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .default_value
+            .clone()
+    };
+    for (name, expected) in [
+        ("a", serde_json::json!(1)),
+        ("b", serde_json::json!("1")),
+        ("c", serde_json::json!(3)),
+        ("d", serde_json::json!("7")),
+        ("e", serde_json::json!("true")),
+        ("f", serde_json::json!("2024-01-02T00:00:00Z")),
+        ("g", serde_json::json!(1.5)),
+        ("h", serde_json::json!("1.5")),
+    ] {
+        assert_eq!(default(name), Some(expected), "{name}");
+    }
+}
+
+/// A syntax error stays one when the statement also says what the interface
+/// refuses elsewhere: `NOT DEFERRABLE` is accepted, and `inherits` is a name.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.table_rules")]
+fn a_syntax_error_is_not_taken_for_a_refused_clause() {
+    for sql in [
+        "CREATE TABLE T (a INTEGER UNIQUE NOT DEFERRABLE, )",
+        "CREATE TABLE T (inherits INTEGER, )",
+        "ALTER TABLE T ADD COLUMN inherits INTEGER,",
+    ] {
+        assert!(
+            matches!(sql_to_graphql(sql), Err(PgCompatError::SqlParse(_))),
+            "{sql}"
+        );
+    }
+}
+
+/// A rule the interface cannot apply fails the statement with a refusal that
+/// names it, and a key over a column the table lacks, or a second primary
+/// key, is the error PostgreSQL gives.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.table_rules")]
+fn a_table_rule_that_cannot_be_applied_is_refused() {
+    for (sql, expected) in [
+        ("CREATE TABLE T (a INTEGER CHECK (a > 0))", "CHECK"),
+        ("CREATE TABLE T (a INTEGER, CHECK (a > 0))", "CHECK"),
+        ("CREATE TABLE T (a SERIAL)", "SERIAL columns"),
+        ("CREATE TABLE T (a BIGSERIAL PRIMARY KEY)", "SERIAL columns"),
+        (
+            "CREATE TABLE T (a INTEGER GENERATED ALWAYS AS IDENTITY)",
+            "GENERATED and IDENTITY columns",
+        ),
+        (
+            "CREATE TABLE T (a TEXT DEFAULT now())",
+            "DEFAULT now() is not a literal: only a literal that fits the column is supported over the Postgres wire protocol",
+        ),
+        (
+            "CREATE TABLE T (a INTEGER DEFAULT 'x')",
+            "DEFAULT 'x' does not fit a column of type Int",
+        ),
+        ("CREATE TABLE T (a INTEGER DEFAULT 1 + 1)", "DEFAULT 1 + 1 is not a literal"),
+        (
+            "CREATE TABLE T (a TIMESTAMP DEFAULT 'UTC_NOW')",
+            "does not fit a column of type DateTime",
+        ),
+        ("CREATE TABLE T (a TIMESTAMP DEFAULT 'soon')", "does not fit a column of type DateTime"),
+        ("CREATE TABLE T (a JSON DEFAULT '{bad')", "does not fit a column of type JSON"),
+        (
+            "CREATE TABLE T (a TEXT DEFAULT 2.5::INTEGER)",
+            "does not fit the type INTEGER it is cast to",
+        ),
+        (
+            "CREATE TABLE T (a TEXT DEFAULT 'x'::UUID)",
+            "casts to UUID, which it cannot check",
+        ),
+        ("CREATE TABLE T (a INTEGER DEFAULT 1 DEFAULT 2)", "more than one DEFAULT"),
+        (
+            "CREATE TABLE T (a INTEGER PRIMARY KEY PRIMARY KEY)",
+            "more than one PRIMARY KEY",
+        ),
+        ("CREATE TABLE T (a INTEGER NOT NULL NULL)", "conflicting NULL and NOT NULL"),
+        ("CREATE TABLE T (a TEXT UNIQUE NULLS NOT DISTINCT)", "UNIQUE NULLS NOT DISTINCT"),
+        (
+            "CREATE TABLE T (a INTEGER, UNIQUE (a) DEFERRABLE)",
+            "a deferrable constraint",
+        ),
+        (
+            "CREATE TABLE T (a INTEGER UNIQUE INITIALLY DEFERRED)",
+            "a deferrable constraint",
+        ),
+        ("CREATE TABLE T (a INTEGER) INHERITS (U)", "INHERITS"),
+        ("CREATE TABLE T (a INTEGER) PARTITION BY RANGE (a)", "PARTITION BY"),
+        ("CREATE TABLE T (a TEXT COLLATE \"en_US\")", "the collation \"en_US\""),
+        ("CREATE TABLE T (a INTEGER[])", "array column types"),
+        ("CREATE TABLE T (a INTEGER UNIQUE NOT ENFORCED)", "NOT ENFORCED"),
+        ("CREATE TABLE T (a INTEGER) ON COMMIT DROP", "ON COMMIT"),
+        ("CREATE TABLE T (a TEXT COLLATE other.\"C\")", "the collation other.\"C\""),
+        ("CREATE TABLE T (a INTEGER UNIQUE UNIQUE)", "more than one UNIQUE"),
+        (
+            "CREATE TABLE T (a INTEGER REFERENCES U (id) REFERENCES V (id))",
+            "more than one REFERENCES",
+        ),
+        ("ALTER TABLE T ADD COLUMN a INTEGER UNIQUE UNIQUE", "more than one UNIQUE"),
+        ("ALTER TABLE T ADD COLUMN a TEXT COLLATE other.\"C\"", "the collation other.\"C\""),
+        ("CREATE TABLE other.T (a INTEGER)", "the schema \"other\""),
+        ("CREATE INDEX i ON other.T (a)", "the schema \"other\""),
+        ("ALTER TABLE other.T ADD COLUMN b TEXT", "the schema \"other\""),
+        ("DROP TABLE other.T", "the schema \"other\""),
+    ] {
+        match sql_to_graphql(sql) {
+            Err(PgCompatError::NotSupported(message)) => {
+                assert!(message.contains(expected), "{sql}: {message}");
+            }
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        sql_to_graphql("CREATE TABLE T (a INTEGER PRIMARY KEY, b INTEGER, PRIMARY KEY (b))"),
+        Err(PgCompatError::MultiplePrimaryKeys(table)) if table == "T"
+    ));
+    assert!(matches!(
+        sql_to_graphql("CREATE TABLE T (a INTEGER, UNIQUE (b))"),
+        Err(PgCompatError::UndefinedColumn(column)) if column == "b"
+    ));
+}
+
+/// Index, drop and alter statements are translated into the changes they
+/// make, or refused whole.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.schema_changes")]
+fn a_schema_change_is_translated_or_refused() {
+    let SqlStatement::CreateIndex {
+        table_name,
+        index,
+        if_not_exists,
+    } = sql_to_graphql("CREATE UNIQUE INDEX ON T (a, b DESC)").unwrap()
+    else {
+        panic!("not a CREATE INDEX")
+    };
+    assert_eq!((table_name.as_str(), if_not_exists), ("T", false));
+    assert_eq!(index.name, IndexName::Derived("T_a_b_idx".into()));
+    assert!(index.unique);
+    assert_eq!(
+        index
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), c.descending))
+            .collect::<Vec<_>>(),
+        [("a", false), ("b", true)]
+    );
+
+    let SqlStatement::CreateIndex {
+        index,
+        if_not_exists,
+        ..
+    } = sql_to_graphql("CREATE INDEX IF NOT EXISTS named ON T (a)").unwrap()
+    else {
+        panic!("not a CREATE INDEX")
+    };
+    assert_eq!(
+        (index.name.text(), index.unique, if_not_exists),
+        ("named", false, true)
+    );
+
+    let SqlStatement::DropIndex { names, if_exists } =
+        sql_to_graphql("DROP INDEX IF EXISTS one, two").unwrap()
+    else {
+        panic!("not a DROP INDEX")
+    };
+    assert_eq!((names, if_exists), (vec!["one".into(), "two".into()], true));
+    let SqlStatement::DropTable {
+        names,
+        if_exists,
+        cascade,
+    } = sql_to_graphql("DROP TABLE a, b CASCADE").unwrap()
+    else {
+        panic!("not a DROP TABLE")
+    };
+    assert_eq!(
+        (names, if_exists, cascade),
+        (vec!["a".into(), "b".into()], false, true)
+    );
+
+    let SqlStatement::AlterTable { steps, .. } = sql_to_graphql(
+        "ALTER TABLE T ADD COLUMN IF NOT EXISTS c TEXT UNIQUE, ADD CONSTRAINT u UNIQUE (c)",
+    )
+    .unwrap() else {
+        panic!("not an ALTER TABLE")
+    };
+    assert_eq!(steps.len(), 2);
+    match &steps[0] {
+        AlterStep::AddColumn {
+            name,
+            if_not_exists,
+            unique,
+            ..
+        } => {
+            assert_eq!((name.as_str(), *if_not_exists), ("c", true));
+            assert_eq!(
+                unique.as_ref().unwrap().name,
+                IndexName::Derived("T_c_key".into())
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        matches!(&steps[1], AlterStep::AddUnique(index) if index.name == IndexName::Given("u".into()))
+    );
+
+    // One refused operation refuses the statement.
+    for sql in [
+        "CREATE INDEX ON T (lower(a))",
+        "CREATE INDEX ON T (a) WHERE a > 1",
+        "CREATE INDEX ON T USING gin (a)",
+        "DROP VIEW v",
+        "ALTER TABLE T DROP COLUMN a",
+        "ALTER TABLE T ADD COLUMN c TEXT, DROP COLUMN a",
+        "ALTER TABLE T ADD COLUMN c INTEGER NOT NULL",
+        "ALTER TABLE T ADD COLUMN c INTEGER DEFAULT 1",
+    ] {
+        assert!(
+            matches!(sql_to_graphql(sql), Err(PgCompatError::NotSupported(_))),
+            "{sql}"
+        );
+    }
+}
+
+/// The key of a table is its index named `<table>_pkey`, read in key order,
+/// and a table without one has no key.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.catalog.definition")]
+fn the_primary_key_rows_are_the_key_index_columns() {
+    let columns = |indexes: &[schema::IndexDescription]| -> Vec<String> {
+        crate::handler::catalog::pk_rows("T", indexes)
+            .iter()
+            .map(|row| row[0].1.text())
+            .collect()
+    };
+    assert!(columns(&[]).is_empty());
+    let mut key = schema::IndexDescription::new("T_pkey")
+        .with_field("b", false)
+        .with_field("a", true);
+    let other = schema::IndexDescription::new("T_other_key").with_field("z", false);
+    assert!(
+        columns(&[other.clone(), key.clone()]).is_empty(),
+        "an index of the key's name that is not unique is no key"
+    );
+    key.unique = true;
+    assert_eq!(columns(&[other, key]), ["b", "a"]);
 }
 
 /// A reference's columns and the table it points to are named by GraphQL
@@ -3963,5 +4315,53 @@ fn every_identifier_of_a_statement_is_a_graphql_name() {
             }
             other => panic!("{sql}: {other:?}"),
         }
+    }
+}
+
+/// Index names are decided in the order the statement lists them: a given name
+/// must be free, and a derived one takes the first number after it that is.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.table_rules")]
+fn index_names_are_resolved_in_order_against_the_taken_names() {
+    let spec = |name: IndexName| IndexSpec {
+        name,
+        columns: Vec::new(),
+        unique: true,
+    };
+    let derived = |base: &str| spec(IndexName::Derived(base.to_owned()));
+    let given = |name: &str| spec(IndexName::Given(name.to_owned()));
+    let taken = |names: &[&str]| -> RapidHashSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    };
+    let names = |indexes: &[IndexSpec]| -> Vec<String> {
+        indexes
+            .iter()
+            .map(|index| index.name.text().to_owned())
+            .collect()
+    };
+
+    let mut indexes = [derived("T_a_key"), derived("T_a_key"), given("mine")];
+    let mut held = taken(&["T", "T_a_key"]);
+    resolve_index_names(&mut indexes, &mut held).unwrap();
+    assert_eq!(names(&indexes), ["T_a_key1", "T_a_key2", "mine"]);
+    assert!(held.contains("mine") && held.contains("T_a_key2"));
+
+    // A given name is taken by the table, an earlier given name, an earlier
+    // derived name and a relation that exists; the answer is the name.
+    for (indexes, held, name) in [
+        (vec![given("T")], taken(&["T"]), "T"),
+        (vec![given("k"), given("k")], taken(&["T"]), "k"),
+        (
+            vec![derived("T_a_key"), given("T_a_key")],
+            taken(&["T"]),
+            "T_a_key",
+        ),
+        (vec![given("other")], taken(&["T", "other"]), "other"),
+    ] {
+        let (mut indexes, mut held) = (indexes, held);
+        assert_eq!(
+            resolve_index_names(&mut indexes, &mut held),
+            Err(name.to_owned())
+        );
     }
 }

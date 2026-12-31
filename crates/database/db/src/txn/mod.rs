@@ -1353,6 +1353,17 @@ impl DbTxn {
         self.catalog.remove(name, collection_id);
     }
 
+    /// Whether the transaction deleted the collection named `name` and has not
+    /// made one of that name since.
+    pub(crate) fn collection_deleted(&self, name: &str) -> bool {
+        self.catalog.was_deleted(name)
+    }
+
+    /// The names the transaction deleted and has not made again.
+    pub(crate) fn deleted_collection_names(&self) -> Vec<String> {
+        self.catalog.deleted_names()
+    }
+
     /// Invalidate cached definitions while retaining live staged creations.
     pub(crate) fn invalidate_cached_collections(&self) {
         self.catalog.invalidate();

@@ -84,8 +84,8 @@ impl Action for CreateTableAccess {
         // some other way.
         assert_failure(
             report.outsider_table,
-            "XX000",
-            "Cannot query field \"Notes\" on type \"Query\"",
+            "42P01",
+            "relation \"Notes\" does not exist",
         );
         // A session with it makes a table, owns it, and so may change it,
         // which a session without it may not.
@@ -109,8 +109,8 @@ impl Action for CreateTableAccess {
         // The node's owner makes tables as it always could.
         assert!(report.owner_creates.is_ok(), "{:?}", report.owner_creates);
         assert!(report.owner_rows.is_ok(), "{:?}", report.owner_rows);
-        // A table that cannot be made for another reason is not a refusal.
-        assert_failure(report.owner_repeats, "42000", "");
+        // A table that exists is not made again, and that is not a refusal.
+        assert_failure(report.owner_repeats, "42P07", "");
         // Inside `BEGIN` the table is made as the session too: the one that
         // may not is refused and its block fails, the one that may makes it.
         assert_error(

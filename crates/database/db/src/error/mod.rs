@@ -206,11 +206,28 @@ pub enum Error {
     #[error("invalid patch: {0}")]
     InvalidPatch(String),
 
+    /// A collection to delete still holds documents.
+    #[error("invalid patch: cannot delete a collection that has documents, first delete the documents and then delete the version")]
+    CollectionHasDocuments,
+
+    /// A collection to delete is still the target of another field.
+    #[error("invalid patch: cannot remove a collection while another field references it")]
+    CollectionReferenced,
+
     #[error("document not found: {0}")]
     DocumentNotFound(String),
 
     #[error("invalid document: {0}")]
     InvalidDocument(String),
+
+    /// A write gave a field that cannot be null a null value. Names the field,
+    /// never the value.
+    #[error("invalid document: null value provided for non-nillable field. Name: {name}")]
+    NullForNonNillable { name: String },
+
+    /// A write gave a field that cannot be null no value at all. Names the field.
+    #[error("invalid document: value not provided for non-nillable field. Name: {name}")]
+    MissingForNonNillable { name: String },
 
     /// Names the writer and its values, never the document holding the value,
     /// which the writer may not be allowed to read.
@@ -642,10 +659,20 @@ impl Error {
 pub fn index_write_query_error(operation: &str, error: Error) -> query::error::QueryError {
     let error = match error {
         Error::QueryBoundary(source) => return source,
+        // An index update fails for the reason its source gives, which is a
+        // unique violation only when that is what it is.
+        Error::UpdateIndex { source, .. } if !source.is_unique_constraint_violation() => {
+            return index_write_query_error(operation, *source)
+        }
         error => error,
     };
     let error = query_storage_context(error);
     if matches!(
+        error,
+        Error::NullForNonNillable { .. } | Error::MissingForNonNillable { .. }
+    ) {
+        query::error::QueryError::NotNullViolation(format!("{operation} error: {error}"))
+    } else if matches!(
         error,
         Error::UniqueViolation { .. } | Error::UpdateIndex { .. }
     ) {

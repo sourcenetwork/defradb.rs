@@ -149,6 +149,55 @@ impl DB {
         Ok(listings)
     }
 
+    /// Every active collection's definition, each with every index it declares
+    /// and the build state of those that have one, as `txn` sees them: its own
+    /// uncommitted changes included, and no caller's permissions applied. A
+    /// `validated` read is one validated scan, so a decision made on it (that
+    /// a name is free) conflicts with any change to a definition that commits
+    /// first; a read that decides nothing is not validated and conflicts with
+    /// nothing.
+    pub async fn catalog_in(
+        &self,
+        txn: &DbTxn,
+        validated: bool,
+    ) -> Result<Vec<(CollectionVersion, RapidHashMap<u32, ActionExecution>)>> {
+        use storage::corekv::{IterOptions, Iterator as _};
+
+        let systemstore = txn.systemstore()?;
+        let mut iter = systemstore
+            .iterator(
+                IterOptions::new()
+                    .with_validation(validated)
+                    .with_prefix(storage::keys::systemstore::CollectionKey::collection_prefix()),
+            )
+            .await
+            .map_err(Error::from)?;
+        let pairs = iter.collect_all().await.map_err(Error::Storage)?;
+        iter.close().await.map_err(Error::Storage)?;
+        drop(iter);
+
+        let mut listings = Vec::new();
+        for pair in pairs {
+            let mut definition: CollectionVersion =
+                serde_json::from_slice(&pair.value).map_err(|error| {
+                    Error::collection_schema_json("failed to deserialize collection", error)
+                })?;
+            if !definition.is_active || definition.is_placeholder {
+                continue;
+            }
+            if self.is_collection_forbidden(&definition.collection_id)?
+                && !txn.was_collection_created(&definition.collection_id)
+            {
+                continue;
+            }
+            crate::collection::populate_collection_root_id(&systemstore, &mut definition).await?;
+            let actions = index_listing_executions(&systemstore, &definition.collection_id).await?;
+            listings.push((definition, actions));
+        }
+        listings.sort_by(|(left, _), (right, _)| left.name.cmp(&right.name));
+        Ok(listings)
+    }
+
     /// Remove the named index from the collection.
     pub async fn drop_index_as(
         self: &Arc<Self>,

@@ -223,7 +223,7 @@ impl DbTransactionRegistry {
                         Collection::load_index_actions(schema.clone(), &txn.systemstore()?).await?,
                     );
                 }
-                txn.on_commit(OnCommit::Ordered(Box::new(move || {
+                txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                     for schema in &schemas_for_cache {
                         let _ = db.unforbid_collection_id(&schema.collection_id);
                     }

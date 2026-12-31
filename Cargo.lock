@@ -7244,11 +7244,13 @@ version = "0.5.0"
 dependencies = [
  "acp",
  "async-trait",
+ "blake3",
  "bytes",
  "chrono",
  "crypto",
  "db",
  "defra-core",
+ "document",
  "edge",
  "futures",
  "identity",

@@ -185,12 +185,15 @@ fn a_rolled_back_reference_is_never_followed() {
         ],
         &[&["hello"]],
     );
-    // The table is made at once, so only what it registered follows the block.
+    // The table is part of the block, so it is gone with what it registered:
+    // a table made again under its name has no reference to follow.
     check(
         &[
             Run("BEGIN"),
             Run(LIKES),
             Run("ROLLBACK"),
+            Fails("42P01", "INSERT INTO Likes (post) VALUES ('hello')"),
+            Run("CREATE TABLE Likes (post TEXT)"),
             Run("INSERT INTO Likes (post) VALUES ('hello')"),
             Run("DELETE FROM Posts WHERE title = 'hello'"),
             Rows("SELECT post FROM Likes"),
@@ -334,11 +337,11 @@ fn keys_and_indexes_follow_their_transaction() {
         ],
         &[
             &["code"],
-            &["keyed_code"],
+            &["Keyed_pkey", "keyed_code"],
             &[],
             &[],
             &["code"],
-            &["keyed_code"],
+            &["Keyed_pkey", "keyed_code"],
         ],
     );
     check(
