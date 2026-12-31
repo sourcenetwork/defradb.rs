@@ -88,7 +88,7 @@ impl Planner {
             &mut source_select.fields,
             source_fields_json,
             source_collection.as_deref(),
-        );
+        )?;
 
         // Build the source plan
         let mut source_plan_result = self.plan_with_index_info(&source_select)?;
@@ -177,13 +177,18 @@ impl Planner {
         fields: &mut [Requestable],
         fields_json: &[Value],
         collection: Option<&schema::CollectionVersion>,
-    ) {
+    ) -> Result<()> {
         for (requestable, field_json) in fields.iter_mut().zip(fields_json) {
             let field_name = field_json
                 .get("Name")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             if is_blob_member_source(collection, field_name) {
+                if let Some(alias) = member_alias(field_json) {
+                    let collection = collection.map_or("", |collection| collection.name.as_str());
+                    let field = format!("{collection}.{field_name}");
+                    return Err(QueryError::blob_member_alias(&field, alias));
+                }
                 *requestable = Requestable::Blob(Box::new(stored_blob(field_json, field_name)));
                 continue;
             }
@@ -200,8 +205,9 @@ impl Planner {
             let Some(inner_fields) = field_json.get("Fields").and_then(Value::as_array) else {
                 continue;
             };
-            self.restore_blobs(&mut nested.fields, inner_fields, Some(target.as_ref()));
+            self.restore_blobs(&mut nested.fields, inner_fields, Some(target.as_ref()))?;
         }
+        Ok(())
     }
 }
 
@@ -457,6 +463,15 @@ fn is_blob_member_json(collection: Option<&schema::CollectionVersion>, field_jso
     is_blob_member_source(collection, field_name)
 }
 
+/// The first name a stored Blob selection gives a member that is not the member's own.
+fn member_alias(field_json: &Value) -> Option<&str> {
+    let members = field_json.get("Fields").and_then(Value::as_array)?;
+    members.iter().find_map(|member| {
+        let alias = member.get("Alias").and_then(Value::as_str)?;
+        (member.get("Name").and_then(Value::as_str) != Some(alias)).then_some(alias)
+    })
+}
+
 /// A Blob read as its stored member selection, arguments included.
 fn stored_blob(field_json: &serde_json::Value, field_name: &str) -> crate::mapper::BlobSelection {
     let name = field_json
@@ -600,5 +615,18 @@ mod tests {
             )
         );
         assert_eq!(target.group_by, Some(GroupBy::new(vec!["rating".into()])));
+    }
+
+    #[test]
+    fn a_stored_member_under_another_name_is_found() {
+        let stored = |alias: serde_json::Value| {
+            json!({ "Name": "audio", "Fields": [
+                { "Name": "hash", "Alias": null },
+                { "Name": "size", "Alias": alias },
+            ]})
+        };
+        assert_eq!(super::member_alias(&stored(json!("s"))), Some("s"));
+        assert_eq!(super::member_alias(&stored(json!("size"))), None);
+        assert_eq!(super::member_alias(&stored(json!(null))), None);
     }
 }
