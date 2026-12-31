@@ -214,6 +214,17 @@ Saved in a caller's transaction, the documents are not visible outside it until 
 
 After purging alice from a `User { name: String, age: Int }` collection, a full scan of `User` returns no row for alice and no trace of a document that cannot be resolved. With a unique index on `name`, the purged document's index entries are gone too: adding a new document with `name: "alice"` afterwards succeeds instead of failing with `can not index a doc's field(s) that violates unique index`.
 
+# `defra.purge.fulltext`: Delete and purge remove a document from full-text search once
+
+- **Parents:** ["defra.purge"]
+- **Scenarios:** ["mutation::purge::purging_a_deleted_document_preserves_the_survivors_score", "db::collection::purge::purge_removes_fulltext_postings_and_statistics_once", "db::collection::purge::purge_after_interrupted_truncate_removes_only_outstanding_entries", "db::collection::purge::peer_writes_after_interrupted_truncate_do_not_lose_the_indexed_value"]
+
+With `harvest` and `orchard` in an `@fulltext` field, deleting `orchard` leaves one indexed document, an average field length of one word and no posting for `orchard`. Purging the deleted document succeeds, counts one and removes it even from `showDeleted: true`, without changing those statistics or the remaining document's positive `BM25` score for `harvest`. Purging `orchard` while it is still live gives the same result. Repeating either purge succeeds with count zero and changes nothing. Purging from a missing collection fails with `collection '<name>' not found`.
+
+If full truncate stops after hiding the documents but before removing their values, purging a marked document by ID still removes its outstanding postings and corpus contribution. A document deleted before the truncate is not subtracted again. Retrying the truncate does not change which contributions remain to be removed. If a peer's edit or delete arrives first, it removes the old contribution without making the hidden document searchable again. A later purge leaves the remaining documents' scores unchanged.
+
+These rules hold when the interruption preceded an upgrade, including for a nonempty field made entirely of stop words. Its document counts toward corpus size even though it has no posting. An interrupted truncate of a `@dagless` collection also leaves cleanup due for the retained rows.
+
 # `defra.purge.mappings`: Purge removes every DocID alias of the document
 
 - **Parents:** ["defra.purge"]
@@ -509,11 +520,26 @@ As in Go DefraDB, a one-to-many relation field such as `Author.published` is an 
 
 Over the index suite's ten users (ages 20, 23, 28, 30, 32, 33, 42, 44, 48, 55), `User(filter: {age: {_geq: 28, _leq: 33}}) { name }` on `age: Int @index` returns Fred, John, Islam, Andy with `indexFetches: 4`; `filter: {age: {_gt: 28, _lt: 44}}` on `age: Int @index(direction: DESC)` returns Addo, Andy, Islam, John with `indexFetches: 4`; and the empty range `{_gt: 44, _lt: 30}` returns `[]` with `indexFetches: 0`. Both bounds limit the index scan, not just the lower one.
 
+# `defra.index.range_filter.float32`: Float32 ranges agree with a full scan
+
+- **Parents:** ["defra.index.range_filter"]
+- **Scenarios:** ["index::float32_range::rounded_endpoints_match_the_unindexed_filter"]
+
+A `Float32` score of 1 matches `_gt: 0.99999999` and `_lt: 1.00000001`, but neither strict comparison against 1. The stored binary value of `0.1` is `0.10000000149011612`, so it matches `_gt: 0.1` but not `_gt: 0.10000000149011612`. The same document IDs match without an index, with a score index, or with a descending score after an equality prefix. Go narrows the threshold itself; Rust keeps the precision of the filter.
+
 # `defra.txn`: Transactions
 
 - **Parents:** ["defra"]
 
 Transaction behaviour beyond what Go's integration suite checks.
+
+# `defra.txn.after_close`: A closed database refuses new transactions
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["db::database::close_tests::a_closed_database_refuses_read_and_write_transactions"]
+
+Once `DB::close` succeeds, `DB::new_txn` returns `Error::DatabaseClosed` for
+both read-only and read-write transactions on that database.
 
 # `defra.http.write-outcome`: A refused write says whether it ran
 
@@ -522,6 +548,13 @@ Transaction behaviour beyond what Go's integration suite checks.
 
 A GraphQL write error carries `extensions.outcome`, and a REST write error body carries `outcome`, whenever the server knows the result. It is `aborted` for a refusal the server knows did not commit, such as invalid input, denial, a unique-index refusal, a transaction conflict, or a closed database; it is `indeterminate` when a storage failure may have followed the commit. An error whose commit state the server cannot classify carries no outcome, and no HTTP write path classifies an overload refusal because admission queues the request instead. Go sends no `outcome` and its clients discard the extra field, so this is a Rust-only addition. A client may resend an unchanged write only when the answer says `aborted`, or when its connection was never established; a retryable status alone is not enough. GraphQL reads are POSTs but are still retried on a retryable status, while the decision to resend a GraphQL write comes from its mutation operation.
 
+# `defra.txn.retained_view_abort`: A retained view does not suppress abort cleanup
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["shared_views::retained_view_refusal_awaits_direct_abort_callbacks"]
+- **Scope:** "Native test in crates/engine/datastore/tests/shared_views.rs: Testo cannot hold a namespace view across a direct datastore commit or observe its callback completion."
+
+When a view still holds a transaction, commit awaits its direct abort callbacks exactly once and returns `Cannot commit: transaction still has references`. No commit callback runs and the staged value is absent after the view drops. Releasing the view first allows the write and only the commit callbacks.
 # `defra.txn.http_commit_bound`: A live server bounds its answer on a commit
 
 - **Parents:** ["defra.txn"]
@@ -625,7 +658,7 @@ The HTTP client sends a write (a commit, a REST write, a GraphQL mutation) again
 # `defra.txn.commit_outcome.statement_atomicity`: A failed statement in an explicit transaction leaves nothing of itself
 
 - **Parents:** ["defra.txn.commit_outcome"]
-- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones"]
+- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones", "txn::unique_isolation::a_self_colliding_update_rolls_back_only_its_statement"]
 
 In an explicit transaction, a document created by an earlier statement stays after a later statement fails, and the failed statement leaves nothing: a second create of the same document fails with `a document with the given ID already exists`, the transaction commits, and exactly one document reads back. A statement's failure carries no commit outcome, because the transaction is still open.
 
@@ -642,6 +675,16 @@ What a document is, how it is named (`defra.document.id`, in `document-id.md`), 
 
 A `[String]` field given a string list (`["bafyA", "bafyB", "bafyC"]`) and a `[DateTime]` field given a time list (`2026-07-07T12:00:00Z`, `2026-07-08T12:00:00Z`) are stored with every element present, in order.
 
+# `defra.document.float32_reopen`: Reopening a store preserves Float32 fields
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["db::read::float32_reopen::float32_fields_keep_their_types_and_null_positions_after_reopen"]
+
+After a store reopens, the document keeps its ID. Its `Float32` scalar and
+lists still have their declared types, including the positions of null
+elements. Reading them through GraphQL returns the same numbers and nulls.
+A `Float64` field in the same document retains its greater precision.
+
 # `defra.document.datetime_array_roundtrip`: An unrelated update preserves stored DateTime arrays
 
 - **Parents:** ["defra.document"]
@@ -650,6 +693,14 @@ A `[String]` field given a string list (`["bafyA", "bafyB", "bafyC"]`) and a `[D
 Updating an unrelated field on a document with stored `[DateTime]` and `[DateTime!]` fields succeeds without resending either array. Both arrays read back in their original order, with null elements in their original positions and every non-null element keeping the same numeric timestamp, including fractional seconds.
 
 After building an index from stored `[DateTime!]` values, an element equality lookup matches the exact timestamp, not a neighboring timestamp with a different fraction. A later rebuild preserves the results of that lookup on the live index.
+
+# `defra.document.optional_float_lists`: Optional float lists do not turn invalid numbers into nulls
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["encoding_tests::optional_float_lists_reject_nonfinite_values_like_ordinary_lists", "encoding_tests::optional_float_lists_preserve_null_empty_and_number_tokens"]
+- **Scope:** "document crate tests, not Testo: JSON input cannot express NaN or either infinity, or distinguish an absent Rust list from an absent element"
+
+Rendering a present optional list of Float32 or Float64 values rejects any non-finite element with `NonFiniteFloat`, naming `NaN`, `+Inf` or `-Inf`, just as a required list does. This also holds for a later element and when reading a document as a map. An absent list is `null`, an empty list is `[]`, and genuine null elements stay null. Finite numbers have the same decimal tokens as in a required list.
 
 # `defra.collection.deterministic_id`: Collection IDs are deterministic
 
@@ -841,6 +892,13 @@ A field path can follow a relation in either direction: `fields: ["file.content"
 - **Scenarios:** ["query::bm25::relation_paths::a_nested_one_to_many_selection_scores_each_child", "query::bm25::relation_paths::a_nested_one_to_one_selection_scores_the_parent", "query::bm25::relation_paths::a_nested_selection_filters_and_orders_by_its_score"]
 
 `BM25` can be selected on a nested one-to-many (`File { functions { score: BM25(…) } }`) or one-to-one (`Function { file { score: BM25(…) } }`) selection, and that selection can filter (`filter: {_alias: {score: {_gt: 0}}}`) and order (`order: {_alias: {score: DESC}}`) by its score.
+
+# `defra.bm25.nested_page`: Paging by a nested score
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::relation_paths::nested_pages_rank_the_sum_of_all_fields"]
+
+When a parent orders its children by `score: BM25(query: "rust", fields: ["name", "content"])` descending, each child's score is the sum of its scores on all listed local fields, even if it leads on none of them. `offset` and `limit` return the same children, in the same order and with the same scores, as that slice of the unbounded ranking. An offset past the last child returns an empty list without an error. `fields: []` fails with `parse error: BM25 requires a non-empty 'fields' argument`.
 
 # `defra.bm25.relation_acp`: A relation path scores only from documents the reader can read
 

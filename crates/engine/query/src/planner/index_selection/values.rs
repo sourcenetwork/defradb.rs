@@ -3,6 +3,9 @@
 use document::{JsonLeafValue, JsonPath, JsonScalarValue, NormalValue};
 use schema::{FieldDescription, FieldKind, ScalarKind};
 use serde_json::Value as JsonValue;
+use storage::index::Bound;
+
+use crate::mapper::FilterOp;
 
 /// Convert JSON value to NormalValue.
 ///
@@ -136,6 +139,35 @@ fn indexed_scalar_kind(field_kind: &FieldKind) -> Option<ScalarKind> {
         .as_scalar()
         .or_else(|| field_kind.as_scalar_array().map(|kind| kind.element_kind()))
         .map(ScalarKind::base_kind)
+}
+
+/// Choose inclusivity in value order, before a descending index swaps the bounds.
+/// Compare the stored binary value, not its shortest JSON display decimal.
+pub(super) fn range_bound(
+    value: &NormalValue,
+    op: FilterOp,
+    field_name: &str,
+    collection_fields: &[FieldDescription],
+) -> Bound {
+    let key = normalize_for_index_field(value.clone(), field_name, collection_fields);
+    let comparison = match (&key, value) {
+        (NormalValue::Float32(f), NormalValue::Float64(cut)) => f64::from(*f).partial_cmp(cut),
+        (NormalValue::Float32(f), NormalValue::Int(cut)) => {
+            serde_json::Number::from_f64(f64::from(*f))
+                .map(|row| crate::plan::aggregate::compare_numbers(&row, &(*cut).into()))
+        }
+        _ => None,
+    };
+    let include = match comparison {
+        Some(std::cmp::Ordering::Greater) => matches!(op, FilterOp::Gt | FilterOp::Gte),
+        Some(std::cmp::Ordering::Less) => matches!(op, FilterOp::Lt | FilterOp::Lte),
+        _ => matches!(op, FilterOp::Gte | FilterOp::Lte),
+    };
+    if include {
+        Bound::Inclusive(key)
+    } else {
+        Bound::Exclusive(key)
+    }
 }
 
 /// Normalize a NormalValue for a named index field using collection field metadata.
