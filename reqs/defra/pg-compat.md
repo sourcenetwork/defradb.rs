@@ -155,6 +155,13 @@ Parentheses around a literal or signed parameter preserve its value. Mixed unary
 
 In ordinary single-quoted patterns, `%` is a wildcard and `"` is literal. Explicit `ESCAPE`, any backslash (including `\b`, `\%` and `\_`) and the single-character wildcard `_` fail with `42601`. This includes `_` in numeric operands such as `1_0` and `CAST(1_0 AS TEXT)`. Escape strings (`E'…'`), dollar-quoted strings and Unicode escape strings (`U&'…'`) are outside this pattern contract.
 
+# `defra.pg_compat.simple_query_reset`: A simple Query discards the unnamed statement
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::query_reset::a_simple_query_discards_only_the_unnamed_statement"]
+
+Every accepted simple `Query` discards the unnamed prepared statement, including an empty query or one that returns an error. A subsequent `Bind` of that statement fails with SQLSTATE `26000` until a new unnamed `Parse`. The named statements remain available after `Sync`.
+
 # `defra.pg_compat.where.nulls`: Negation does not turn an unknown predicate into a match
 
 - **Parents:** ["defra"]

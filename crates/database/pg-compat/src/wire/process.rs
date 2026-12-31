@@ -23,6 +23,7 @@ use pgwire::api::query::{send_ready_for_query, ExtendedQueryHandler, SimpleQuery
 use pgwire::api::store::PortalStore;
 use pgwire::api::{
     ClientInfo, ClientPortalStore, ErrorHandler, PgWireConnectionState, PgWireServerHandlers,
+    DEFAULT_NAME,
 };
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
 use pgwire::messages::extendedquery::TARGET_TYPE_BYTE_PORTAL;
@@ -401,7 +402,13 @@ where
             _ => {}
         },
         _ => match message {
-            PgWireFrontendMessage::Query(query) => simple.on_query(connection, query).await?,
+            PgWireFrontendMessage::Query(query) => {
+                // Receipt ends the unnamed statement, even for empty or invalid SQL.
+                if matches!(connection.state(), PgWireConnectionState::ReadyForQuery) {
+                    connection.portal_store().rm_statement(DEFAULT_NAME);
+                }
+                simple.on_query(connection, query).await?;
+            }
             PgWireFrontendMessage::Parse(parse) => extended.on_parse(connection, parse).await?,
             PgWireFrontendMessage::Bind(bind) => {
                 if let Some(name) = &bind.portal_name {

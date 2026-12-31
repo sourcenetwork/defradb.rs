@@ -22,6 +22,7 @@ mod join_width;
 mod jsonb;
 mod predicate_depth;
 mod prepared;
+mod query_reset;
 mod regclass;
 mod tls;
 
