@@ -243,6 +243,11 @@ Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
+First collection selector (`CollectionDeleteSelector`): A later query parameter cannot replace the first value.
+See `crates/surfaces/http/src/handlers/collections.rs`.
+
+- `found`, `unrelated`, `stable`: `[propext]`
+
 Piece list (`PieceList`):
 
 - `Cbor.decodeBytes_canonical`, `Cbor.entryWire_sizes`, `neg_decode_reads_empty_entry`: `[propext]`
