@@ -942,3 +942,75 @@ fn transactional_collection_delete_refreshes_the_selected_schema_head() {
     })
     .unwrap();
 }
+
+#[test]
+fn embedding_switch_txn_seeds_the_new_diskann_counter_before_reindex() {
+    workers::block_on(async {
+        use crate::index::vector::engine::diskann::codec;
+        use crate::index::vector::store::{KvNodeStore, VectorNodeStore};
+        use query::prepared::PreparedInputMemo;
+
+        let context = RequestContext::ambient();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let sdl = r#"
+            type Article {
+                title: String
+                body: String @chunk(maxChars: 64)
+                body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m1", url: "http://127.0.0.1:1") @index(vector: {dimensions: 3, diskann: {metric: COSINE}})
+            }
+        "#;
+        db.add_collection(&context, sdl).await.unwrap();
+        let before = db.require_collection("Article__body_chunk").unwrap();
+        let short_id = before.resolved_root_id();
+        let ops = json!([
+            {"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Provider","value":"ollama"},
+            {"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Model","value":"m2"},
+            {"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/URL","value":"http://127.0.0.1:1"},
+            {"op":"replace","path":"/Article__body_chunk/Indexes/1/KindDescription/Dimensions","value":2}
+        ]);
+        let raw = crate::definition::patch::validate_operations(&ops.to_string()).unwrap();
+        let memo = PreparedInputMemo::default();
+        let mut txn = db.new_txn(false).await.unwrap();
+        db.patch_collection_with_txn(
+            &mut txn,
+            &context,
+            &raw,
+            None,
+            db.lens_store().clone(),
+            Some((&memo, 0..0)),
+        )
+        .await
+        .unwrap();
+        let after = db
+            .get_all_collection_versions_with_txn(&txn)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|version| version.name == "Article__body_chunk" && version.is_active)
+            .max_by_key(|version| version.indexes.iter().map(|index| index.id).max())
+            .unwrap();
+        let new_index_id = after
+            .indexes
+            .iter()
+            .filter(|index| index.is_vector())
+            .map(|index| index.id)
+            .max()
+            .unwrap();
+        {
+            let mut datastore = txn.datastore().unwrap();
+            let kv = KvNodeStore::new(&mut datastore, short_id, new_index_id, 0);
+            let stored = kv
+                .get_aux(codec::UNTRAINED_LIVE, b"")
+                .await
+                .unwrap()
+                .map(|bytes| codec::decode_untrained_live(&bytes).unwrap());
+            assert_eq!(
+                stored,
+                Some(0),
+                "the switch transaction seeds the new DiskANN index before any reindex runs"
+            );
+        }
+        txn.discard().unwrap();
+    })
+    .unwrap();
+}

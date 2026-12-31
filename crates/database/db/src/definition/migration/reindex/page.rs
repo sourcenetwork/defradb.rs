@@ -400,6 +400,26 @@ async fn clear(
             done = removed < left;
             last = at.or(last);
         }
+        if done
+            && index
+                .vector()
+                .is_some_and(|vector| vector.algorithm == schema::VectorAlgorithm::DiskAnn)
+        {
+            // Seed as soon as this index is clear, not after every index is:
+            // a writer that reaches it meanwhile would otherwise take the
+            // legacy tracked initialization path and conflict over the counter.
+            // A writer can also restore a node behind the clear cursor, so the
+            // count is reconciled from the surviving nodes rather than seeded
+            // as zero.
+            let mut datastore = datastore.clone();
+            crate::index::vector::index::seed_untrained_live_from_nodes(
+                &mut datastore,
+                short_id,
+                index.id,
+            )
+            .await
+            .map_err(Error::Storage)?;
+        }
         *budget -= used;
         *stage = if done {
             Stage::Clear {
@@ -414,4 +434,247 @@ async fn clear(
         };
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collection::Collection;
+    use crate::index::vector::engine::diskann::codec;
+    use crate::index::vector::store::{KvNodeStore, Node, NodeId, VectorNodeStore};
+    use datastore::BasicTxn;
+    use storage::RegolithStore;
+
+    const SHORT_ID: u32 = 7;
+    const SDL: &str = r#"type Notes {
+        embedding: [Float32!] @index(name: "by_embedding", vector: {dimensions: 4, diskann: {m: 2}})
+    }"#;
+
+    fn manager_and_index() -> (IndexManager, u32) {
+        let mut schema = query::parse_sdl(SDL).unwrap().remove(0);
+        schema.root_id = SHORT_ID;
+        let index_id = schema.indexes[0].id;
+        let collection = Collection::new(schema.clone(), crdt::Crdts::default());
+        let manager =
+            IndexManager::from_indexes(SHORT_ID, &schema, &schema.indexes, collection.crdts())
+                .unwrap()
+                .over_collection(&collection);
+        (manager, index_id)
+    }
+
+    async fn seed_nodes(
+        store: &RegolithStore,
+        index_id: u32,
+        ids: impl IntoIterator<Item = NodeId>,
+    ) {
+        let txn = BasicTxn::new(store, 0, false).await.unwrap();
+        {
+            let mut datastore = txn.datastore();
+            let mut kv = KvNodeStore::new(&mut datastore, SHORT_ID, index_id, 0);
+            for id in ids {
+                kv.put_node(Node::new(id, vec![1.0; 4], 0)).await.unwrap();
+            }
+        }
+        txn.commit().await.unwrap();
+    }
+
+    async fn read_counter(store: &RegolithStore, index_id: u32) -> Option<i64> {
+        let txn = BasicTxn::new(store, 0, true).await.unwrap();
+        let mut datastore = txn.datastore();
+        let kv = KvNodeStore::new(&mut datastore, SHORT_ID, index_id, 0);
+        let stored = kv
+            .get_aux(codec::UNTRAINED_LIVE, b"")
+            .await
+            .unwrap()
+            .map(|bytes| codec::decode_untrained_live(&bytes).unwrap());
+        drop(kv);
+        drop(datastore);
+        txn.discard().unwrap();
+        stored
+    }
+
+    #[test]
+    fn reindex_clear_seeds_the_surviving_node_count() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let (manager, index_id) = manager_and_index();
+            seed_nodes(&store, index_id, [NodeId(1), NodeId(2)]).await;
+
+            let mut stage = Stage::Clear {
+                next_index: 0,
+                after: None,
+            };
+            let mut budget = 1;
+            let txn = BasicTxn::new(&store, 0, false).await.unwrap();
+            {
+                let datastore = txn.datastore();
+                clear(&manager, SHORT_ID, &[], &datastore, &mut stage, &mut budget)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(budget, 0);
+            assert!(
+                matches!(stage, Stage::Clear { .. }),
+                "one key page leaves the clear unfinished"
+            );
+            txn.commit().await.unwrap();
+            assert_eq!(
+                read_counter(&store, index_id).await,
+                None,
+                "no counter is seeded before the final page"
+            );
+
+            // A writer restores the node the first page removed behind its cursor.
+            seed_nodes(&store, index_id, [NodeId(1)]).await;
+
+            let mut budget = 16;
+            let txn = BasicTxn::new(&store, 0, false).await.unwrap();
+            {
+                let datastore = txn.datastore();
+                clear(&manager, SHORT_ID, &[], &datastore, &mut stage, &mut budget)
+                    .await
+                    .unwrap();
+            }
+            assert!(matches!(stage, Stage::Walk { .. }));
+            txn.commit().await.unwrap();
+            assert_eq!(
+                read_counter(&store, index_id).await,
+                Some(1),
+                "the clear seed must count the node restored behind the cursor"
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn reindex_clear_seed_conflicts_with_a_node_restored_after_its_scan() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let (manager, index_id) = manager_and_index();
+            seed_nodes(&store, index_id, [NodeId(1), NodeId(2)]).await;
+
+            let mut stage = Stage::Clear {
+                next_index: 0,
+                after: None,
+            };
+            let mut budget = 16;
+            let mut txn = BasicTxn::new(&store, 0, false).await.unwrap();
+            {
+                let datastore = txn.datastore();
+                clear(&manager, SHORT_ID, &[], &datastore, &mut stage, &mut budget)
+                    .await
+                    .unwrap();
+            }
+            assert!(matches!(stage, Stage::Walk { .. }));
+
+            let rival = store.clone();
+            txn.before_commit(Box::new(move || {
+                let outcome = std::thread::spawn(move || -> std::result::Result<(), String> {
+                    workers::block_on(async move {
+                        let txn = BasicTxn::new(&rival, 0, false)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        {
+                            let mut datastore = txn.datastore();
+                            let mut kv = KvNodeStore::new(&mut datastore, SHORT_ID, index_id, 0);
+                            kv.put_node(Node::new(NodeId(9), vec![1.0; 4], 0))
+                                .await
+                                .map_err(|error| error.to_string())?;
+                        }
+                        txn.commit().await.map_err(|error| error.to_string())
+                    })
+                    .map_err(|error| error.to_string())?
+                })
+                .join()
+                .map_err(|_| storage::corekv::Error::Other("rival writer panicked".into()))?;
+                outcome.map_err(storage::corekv::Error::Other)
+            }));
+
+            let error = txn.commit().await.unwrap_err();
+            match error {
+                datastore::Error::Storage(storage::corekv::Error::TxnConflictDetails(conflict)) => {
+                    assert_eq!(
+                        conflict.access,
+                        regolith::Access::ScannedRange,
+                        "the validated node scan must conflict with the rival put"
+                    );
+                }
+                other => panic!("expected the validated seed scan to conflict, got {other:?}"),
+            }
+            assert_eq!(
+                read_counter(&store, index_id).await,
+                None,
+                "the conflicting clear page must not have written its stale seed"
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn reindex_clear_exact_page_budget_seeds_zero_on_the_next_page() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let (manager, index_id) = manager_and_index();
+
+            let txn = BasicTxn::new(&store, 0, false).await.unwrap();
+            {
+                let mut datastore = txn.datastore();
+                let mut kv = KvNodeStore::new(&mut datastore, SHORT_ID, index_id, 0);
+                for id in 1..=255 {
+                    kv.put_node(Node::new(NodeId(id), vec![1.0; 4], 0))
+                        .await
+                        .unwrap();
+                }
+                kv.put_aux(
+                    codec::UNTRAINED_LIVE,
+                    b"",
+                    &codec::encode_untrained_live(255),
+                )
+                .await
+                .unwrap();
+            }
+            txn.commit().await.unwrap();
+
+            let mut stage = Stage::Clear {
+                next_index: 0,
+                after: None,
+            };
+            let mut budget = 256;
+            let txn = BasicTxn::new(&store, 0, false).await.unwrap();
+            {
+                let datastore = txn.datastore();
+                clear(&manager, SHORT_ID, &[], &datastore, &mut stage, &mut budget)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(budget, 0);
+            assert!(
+                matches!(&stage, Stage::Clear { next_index, after: Some(_) } if *next_index == u64::from(index_id)),
+                "an exact-budget page leaves the cursor after the removed counter, got {stage:?}"
+            );
+            txn.commit().await.unwrap();
+            assert_eq!(
+                read_counter(&store, index_id).await,
+                None,
+                "an exact-budget page removes the counter and does not seed yet"
+            );
+
+            let mut budget = 256;
+            let txn = BasicTxn::new(&store, 0, false).await.unwrap();
+            {
+                let datastore = txn.datastore();
+                clear(&manager, SHORT_ID, &[], &datastore, &mut stage, &mut budget)
+                    .await
+                    .unwrap();
+            }
+            assert!(matches!(stage, Stage::Walk { .. }));
+            txn.commit().await.unwrap();
+            assert_eq!(
+                read_counter(&store, index_id).await,
+                Some(0),
+                "the next page finishes the clear and seeds zero"
+            );
+        })
+        .unwrap();
+    }
 }

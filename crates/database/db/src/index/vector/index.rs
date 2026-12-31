@@ -7,7 +7,7 @@
 use async_trait::async_trait;
 use document::NormalValue;
 use schema::{IndexDescription, VectorAlgorithm, VectorIndexDescription};
-use storage::corekv::ReaderWriter;
+use storage::corekv::{Key, ReaderWriter};
 use storage::index::CollectionIndex;
 
 use super::documents::VectorField;
@@ -85,6 +85,52 @@ pub(crate) async fn clear_index_epoch(
         .clear()
         .await
         .map_err(into_storage)
+}
+
+/// Seeds a fresh DiskANN epoch's live counter with zero through the store's
+/// blind counter merge, without constructing an engine whose parameters a
+/// legacy definition may not satisfy.
+pub(crate) async fn seed_untrained_live(
+    txn: &mut dyn ReaderWriter,
+    collection_short_id: u32,
+    index_id: u32,
+) -> storage::corekv::Result<()> {
+    let key = storage::keys::datastore::VectorAuxKey::new(
+        collection_short_id,
+        index_id,
+        LIVE_EPOCH,
+        super::engine::diskann::codec::UNTRAINED_LIVE,
+        b"",
+    )
+    .bytes();
+    txn.merge(&key, &storage::merge::counter_i64(0)).await
+}
+
+/// Reconciles a DiskANN epoch's untrained live count with the nodes that
+/// survived a paged clear. The clear removes node keys before the counter, and
+/// a concurrent writer can restore a node behind the clear cursor; seeding
+/// zero would then undercount and delay training. The count scan is a
+/// validated range, so a writer that changes a node before this transaction
+/// commits makes the clear page retry with the surviving node visible.
+pub(crate) async fn seed_untrained_live_from_nodes(
+    txn: &mut dyn ReaderWriter,
+    collection_short_id: u32,
+    index_id: u32,
+) -> storage::corekv::Result<i64> {
+    let mut store = KvNodeStore::new(txn, collection_short_id, index_id, LIVE_EPOCH);
+    let live = store
+        .count_live_nodes_validated()
+        .await
+        .map_err(into_storage)?;
+    store
+        .put_aux(
+            super::engine::diskann::codec::UNTRAINED_LIVE,
+            b"",
+            &super::engine::diskann::codec::encode_untrained_live(live),
+        )
+        .await
+        .map_err(into_storage)?;
+    Ok(live)
 }
 
 impl VectorIndex {

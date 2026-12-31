@@ -198,6 +198,80 @@ where
         }
     }
 
+    /// The live count an untrained index has recorded, or `None` on a store
+    /// written before the count existed.
+    pub(super) async fn untrained_live_count(&self) -> Result<Option<i64>> {
+        self.store()
+            .get_aux_advisory(codec::UNTRAINED_LIVE, b"")
+            .await?
+            .map(|bytes| codec::decode_untrained_live(&bytes))
+            .transpose()
+    }
+
+    /// Counts the live nodes by scanning: what initializes the untrained
+    /// count on a store that does not have one yet.
+    pub(super) async fn scanned_live_count(&self) -> Result<i64> {
+        let mut live = 0i64;
+        self.store()
+            .iterate_nodes(&mut |_| {
+                live = live.saturating_add(1);
+                Ok(())
+            })
+            .await?;
+        Ok(live)
+    }
+
+    async fn put_untrained_live(&mut self, live: i64) -> Result<()> {
+        self.store_mut()
+            .put_aux(
+                codec::UNTRAINED_LIVE,
+                b"",
+                &codec::encode_untrained_live(live),
+            )
+            .await
+    }
+
+    /// Changes the untrained live count by `delta`. Once initialized, the
+    /// update is a blind merge so concurrent writes commute; a store written
+    /// before the count existed is initialized with a tracked absence read
+    /// and a whole-value put, and concurrent initializers conflict.
+    async fn change_untrained_live(&mut self, delta: i64) -> Result<()> {
+        if self
+            .store()
+            .get_aux_advisory(codec::UNTRAINED_LIVE, b"")
+            .await?
+            .is_some()
+        {
+            return self
+                .store_mut()
+                .add_aux_counter(codec::UNTRAINED_LIVE, b"", delta)
+                .await;
+        }
+        // The tracked read records the absent counter so a concurrent
+        // initializer conflicts rather than overwriting this scan.
+        let _ = self.store().get_aux(codec::UNTRAINED_LIVE, b"").await?;
+        // The scan sees this transaction's own node write or tombstone already,
+        // so it is the count itself, not a base to adjust by `delta`.
+        let live = self.scanned_live_count().await?;
+        self.put_untrained_live(live).await
+    }
+
+    /// Initializes an absent untrained live count after a replacement, which
+    /// does not change the count. An existing counter is left untouched.
+    async fn initialize_untrained_live(&mut self) -> Result<()> {
+        if self
+            .store()
+            .get_aux_advisory(codec::UNTRAINED_LIVE, b"")
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let _ = self.store().get_aux(codec::UNTRAINED_LIVE, b"").await?;
+        let live = self.scanned_live_count().await?;
+        self.put_untrained_live(live).await
+    }
+
     pub(super) async fn graph_state(&self) -> Result<GraphState> {
         match self.store().get_aux(codec::GRAPH_STATE, b"").await? {
             Some(bytes) => codec::decode_graph_state(&bytes),
@@ -286,7 +360,20 @@ where
     async fn insert_prepared(&mut self, id: NodeId, vector: Vec<f32>) -> Result<()> {
         self.params.validate_dimensions(vector.len())?;
         let Some(trained) = self.trained().await? else {
-            return self.staging.insert_prepared(id, vector).await;
+            // A tracked read: two writers inserting the same id, or one
+            // inserting while another deletes it, conflict rather than leave
+            // the live count off by one.
+            let was_live = self
+                .store()
+                .get_node_stored(id)
+                .await?
+                .is_some_and(|node| !node.deleted);
+            if was_live {
+                self.staging.insert_prepared(id, vector).await?;
+                return self.initialize_untrained_live().await;
+            }
+            self.staging.insert_prepared(id, vector).await?;
+            return self.change_untrained_live(1).await;
         };
         if vector.len() != trained.dimensions as usize {
             return Err(crate::index::error::VectorDimensionMismatch {
@@ -330,7 +417,9 @@ where
             self.store_mut()
                 .put_aux(codec::DELETED, &codec::record_key(id), b"")
                 .await?;
+            return Ok(true);
         }
+        self.change_untrained_live(-1).await?;
         Ok(true)
     }
 
