@@ -1375,6 +1375,37 @@ async fn statement(client: &mut TcpStream, sql: &str) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[test]
+fn an_execute_error_skips_a_pipelined_query_until_sync() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let executor = Arc::new(GatedExecutor::released());
+        let (mut client, scope, server) = anonymous_session(&edge, executor.clone()).await;
+        let query = message(b'Q', b"SELECT name FROM Users\0");
+        let mut pipeline = message(b'E', b"missing\0\0\0\0\0");
+        pipeline.extend_from_slice(&query);
+        pipeline.extend(sync_message());
+
+        timeout(LIMIT, async {
+            send(&mut client, &pipeline).await;
+            assert_eq!(receive(&mut client).await.0, b'E');
+            assert_eq!(receive(&mut client).await, (b'Z', vec![b'I']));
+            assert!(executor.dispatched.pop().is_none());
+
+            send(&mut client, &query).await;
+            assert_eq!(receive(&mut client).await.0, b'T');
+            assert_eq!(receive(&mut client).await.0, b'C');
+            assert_eq!(receive(&mut client).await, (b'Z', vec![b'I']));
+            assert!(executor.dispatched.pop().is_some());
+            assert!(executor.dispatched.pop().is_none());
+        })
+        .await
+        .expect("Sync restores the session after an Execute error");
+        shut_down(scope, client, server).await;
+    })
+    .unwrap();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.pg_compat.upsert.values_batch")]
 fn resumed_upsert_counts_all_returned_rows_in_each_portal() {
     struct Users {

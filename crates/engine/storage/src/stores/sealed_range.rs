@@ -38,16 +38,74 @@ pub fn seal_blocks(plain: &[u8], key: &PieceKey) -> crate::Result<Vec<u8>> {
     for (number, block) in stored.chunks_mut(BLOCK as usize).enumerate() {
         // An empty value has one block with no text.
         let text = texts.next().unwrap_or_default();
-        block[NONCE..NONCE + text.len()].copy_from_slice(text);
-        // The number keeps a block from opening in another block's place.
-        crypto::encryption::aes::encrypt_aes_in_place(
-            block,
-            key.as_bytes(),
-            &(number as u64).to_be_bytes(),
-        )
-        .map_err(PieceError::Seal)?;
+        seal_block(block, text, number as u64, key)?;
     }
     Ok(stored)
+}
+
+/// Seals `text` into `block`, which is longer by the overhead.
+fn seal_block(block: &mut [u8], text: &[u8], number: u64, key: &PieceKey) -> crate::Result<()> {
+    block[NONCE..NONCE + text.len()].copy_from_slice(text);
+    // The number keeps a block from opening in another block's place.
+    crypto::encryption::aes::encrypt_aes_in_place(block, key.as_bytes(), &number.to_be_bytes())
+        .map_err(PieceError::Seal)?;
+    Ok(())
+}
+
+/// Seals a value whose bytes arrive in parts into the blocks [`seal_blocks`] makes.
+pub struct BlockSealer {
+    key: PieceKey,
+    number: u64,
+    text: Vec<u8>,
+}
+
+impl BlockSealer {
+    pub fn new(key: PieceKey) -> Self {
+        Self {
+            key,
+            number: 0,
+            text: Vec::new(),
+        }
+    }
+
+    pub fn key(&self) -> &PieceKey {
+        &self.key
+    }
+
+    /// Adds `bytes` and answers the blocks they fill.
+    pub fn push(&mut self, bytes: &[u8]) -> crate::Result<Vec<u8>> {
+        let mut stored = Vec::new();
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let room = PLAIN as usize - self.text.len();
+            let (now, later) = rest.split_at(room.min(rest.len()));
+            self.text.extend_from_slice(now);
+            rest = later;
+            if self.text.len() == PLAIN as usize {
+                self.seal_text(&mut stored)?;
+            }
+        }
+        Ok(stored)
+    }
+
+    /// Answers the last block, or nothing when the value ended with a full one.
+    pub fn finish(&mut self) -> crate::Result<Vec<u8>> {
+        let mut stored = Vec::new();
+        // An empty value has one block with no text.
+        if self.number == 0 || !self.text.is_empty() {
+            self.seal_text(&mut stored)?;
+        }
+        Ok(stored)
+    }
+
+    fn seal_text(&mut self, stored: &mut Vec<u8>) -> crate::Result<()> {
+        let start = stored.len();
+        stored.resize(start + self.text.len() + OVERHEAD as usize, 0);
+        seal_block(&mut stored[start..], &self.text, self.number, &self.key)?;
+        self.number += 1;
+        self.text.clear();
+        Ok(())
+    }
 }
 
 /// The stored bytes [`read_sealed`] reads for `len` plain bytes from `offset`, of a

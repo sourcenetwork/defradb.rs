@@ -308,17 +308,18 @@ fn window_operand(expr: &Expr) -> Option<&Value> {
     Some(&value.value)
 }
 
-/// PostgreSQL row counts are nonnegative bigint values. A text binding
-/// such as `+1` retains its sign until interpreted in this numeric context.
-pub(in crate::bridge) fn window_value(expr: &Expr) -> Option<usize> {
-    row_count(window_operand(expr)?)
-}
-
-fn row_count(value: &Value) -> Option<usize> {
-    let (Value::Number(text, _) | Value::SingleQuotedString(text)) = value else {
-        return None;
-    };
-    usize::try_from(text.parse::<i64>().ok()?).ok()
+/// An outer None rejects an invalid bound; an inner None omits SQL NULL
+/// or an unbound parameter when describing a catalog query.
+pub(in crate::bridge) fn window_value(expr: &Expr, shape_only: bool) -> Option<Option<usize>> {
+    match window_operand(expr)? {
+        Value::Null => Some(None),
+        Value::Placeholder(_) if shape_only => Some(None),
+        // PostgreSQL accepts nonnegative bigint counts, including signed text such as `+1`.
+        Value::Number(text, _) | Value::SingleQuotedString(text) => {
+            usize::try_from(text.parse::<i64>().ok()?).ok().map(Some)
+        }
+        _ => None,
+    }
 }
 
 /// The outermost `LIMIT`/`OFFSET`: an integer, `NULL`, or — for a prepared
@@ -328,20 +329,13 @@ pub(super) fn row_window(
     query: &sqlparser::ast::Query,
     shape_only: bool,
 ) -> Option<(Option<usize>, Option<usize>)> {
-    let bound = |expr: &Expr| -> Option<Option<usize>> {
-        match window_operand(expr)? {
-            Value::Null => Some(None),
-            Value::Placeholder(_) if shape_only => Some(None),
-            value => row_count(value).map(Some),
-        }
-    };
     let limit = match query.limit.as_ref() {
         None => None,
-        Some(expr) => bound(expr)?,
+        Some(expr) => window_value(expr, shape_only)?,
     };
     let offset = match query.offset.as_ref() {
         None => None,
-        Some(offset) => bound(&offset.value)?,
+        Some(offset) => window_value(&offset.value, shape_only)?,
     };
     Some((limit, offset))
 }

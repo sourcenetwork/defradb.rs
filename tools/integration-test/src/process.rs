@@ -94,6 +94,10 @@ pub struct StartOptions {
     pub start_args: Vec<String>,
     /// What the harness adds to them, and the config the child reads.
     pub start: ProcessStart,
+    /// Leave a Rust child its own worker placement, without the caller's
+    /// `DEFRA_WORKER_PLACEMENT`; unset, it runs unpinned unless its flags or
+    /// config name a placement.
+    pub product_placement: bool,
     /// The private directory used by the action-listing fixture.
     pub action_gate_dir: Option<PathBuf>,
     /// The hub a Rust child names when neither its flags nor its config
@@ -120,6 +124,7 @@ impl Default for StartOptions {
             start: crate::nodes::ProcessStart::default(),
             action_gate_dir: None,
             hub: None,
+            product_placement: false,
         }
     }
 }
@@ -129,6 +134,7 @@ impl Default for StartOptions {
 pub struct StartProcess {
     child: Child,
     logs: Arc<Logs>,
+    boot_log: String,
     _root: TempDir,
 }
 
@@ -256,6 +262,9 @@ impl StartProcess {
                     "RUST_LOG",
                     format!("{},{READY_TARGET}=info", options.start.log_level),
                 );
+                if options.product_placement {
+                    command.env_remove("DEFRA_WORKER_PLACEMENT");
+                }
                 rust_args(options, &rootdir)
             }
         };
@@ -297,42 +306,44 @@ impl StartProcess {
         drop(sender);
         let deadline = Instant::now() + READY_TIMEOUT;
         let mut text = String::new();
-        let failure = loop {
+        let ready: crate::Result<String> = loop {
             match log.recv_deadline(deadline) {
                 // A queued message comes before the deadline is checked, so
                 // the deadline is checked here too: a node ready late is not
                 // ready.
                 RecvDeadline::Msg(_) if Instant::now() >= deadline => {
-                    break Some(StartError::NotReady { log: text }.into());
+                    break Err(StartError::NotReady { log: text }.into());
                 }
-                RecvDeadline::Msg(Log::Ready) => break None,
+                RecvDeadline::Msg(Log::Ready) => break Ok(std::mem::take(&mut text)),
                 RecvDeadline::Msg(Log::Line(line)) => {
                     text.push_str(&line);
                     text.push('\n');
                 }
                 RecvDeadline::Timeout => {
-                    break Some(StartError::NotReady { log: text }.into());
+                    break Err(StartError::NotReady { log: text }.into());
                 }
                 // Both pipes closed. The child has usually exited, but its
                 // exit may land just after the pipes close: wait for it
                 // rather than reporting a timeout and dropping its status.
                 RecvDeadline::Disconnected => match wait_exit(&mut child, deadline) {
-                    Ok(Some(status)) => {
-                        break Some(StartError::Exited { status, log: text }.into())
-                    }
-                    Ok(None) => break Some(StartError::NotReady { log: text }.into()),
-                    Err(error) => break Some(StartError::Setup(error).into()),
+                    Ok(Some(status)) => break Err(StartError::Exited { status, log: text }.into()),
+                    Ok(None) => break Err(StartError::NotReady { log: text }.into()),
+                    Err(error) => break Err(StartError::Setup(error).into()),
                 },
             }
         };
-        if let Some(failure) = failure {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(failure);
-        }
+        let boot_log = match ready {
+            Ok(boot_log) => boot_log,
+            Err(failure) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failure);
+            }
+        };
         let process = Self {
             child,
             logs,
+            boot_log,
             _root: root,
         };
         // The harness's config check refused the config, and the binary
@@ -341,6 +352,13 @@ impl StartProcess {
             true => Err(StartError::ServedAnyway.into()),
             false => Ok(process),
         }
+    }
+
+    /// The log lines received before the one saying the node first served
+    /// HTTP. Each stream has its own reader, so an earlier line on the other
+    /// stream can arrive later and be missed.
+    pub fn boot_log(&self) -> &str {
+        &self.boot_log
     }
 
     /// The URL the node serves at.
@@ -490,6 +508,12 @@ fn rust_args(options: &StartOptions, rootdir: &Path) -> Vec<String> {
         args.push("--no-p2p".to_owned());
     }
     args.extend(rust_defaults(&options.start, hub));
+    if !options.product_placement
+        && !named(crate::placement::UNPINNED_START[0])
+        && !config_names(options.start.config.as_deref(), "workers", "placement")
+    {
+        args.extend(crate::placement::UNPINNED_START.map(str::to_owned));
+    }
     args.extend(options.start_args.iter().cloned());
     args
 }
@@ -649,7 +673,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{ready_url, signed_docs, StartOptions, StartProcess};
-    use crate::nodes::ProcessBinary;
+    use crate::nodes::{ProcessBinary, ProcessStart};
 
     /// A child that exits at once is reported as `Exited`, with its status,
     /// well under the readiness deadline: the reader threads carry the only
@@ -724,6 +748,37 @@ mod tests {
             .windows(2)
             .any(|pair| pair == ["--log-output", "stdout"]));
         assert!(args.windows(2).any(|pair| pair == ["--log-format", "text"]));
+    }
+
+    /// `defradb start` refuses a flag given twice and a flag wins over the
+    /// config file, so the harness names a placement only where neither does.
+    #[test]
+    fn a_rust_node_keeps_the_worker_placement_it_names() {
+        let flags = |options: &StartOptions| {
+            super::rust_args(options, std::path::Path::new("/tmp/rust-node"))
+                .into_iter()
+                .filter(|arg| arg.starts_with("--worker-placement"))
+                .count()
+        };
+        let named = StartOptions {
+            start_args: vec!["--worker-placement=spread".to_owned()],
+            ..Default::default()
+        };
+        let configured = StartOptions {
+            start: ProcessStart {
+                config: Some("workers:\n  placement: spread\n".to_owned()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let product = StartOptions {
+            product_placement: true,
+            ..Default::default()
+        };
+        assert_eq!(flags(&StartOptions::default()), 1);
+        assert_eq!(flags(&named), 1);
+        assert_eq!(flags(&configured), 0);
+        assert_eq!(flags(&product), 0);
     }
 
     /// A child that closes its pipes and only then exits is still reported

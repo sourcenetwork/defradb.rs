@@ -3,10 +3,13 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use pieces::{ListRoot, Piece, PieceSizes, PieceWriter, ValueId};
+use pieces::{ListRoot, Piece, PieceSizes, PieceWriter, ValueHasher, ValueId};
 use query::error::QueryError;
 use storage::stores::piece_holds::PieceHold;
 use storage::stores::piece_store::{PieceStore, COMMIT_BYTES};
+use storage::stores::sealed_range::BlockSealer;
+
+use crate::write::blob_cut::fresh_key;
 
 /// How much of a chunk is cut at once, so a large chunk is not held as pieces.
 const STEP: usize = 64 * 1024;
@@ -24,6 +27,13 @@ pub struct BlobWriter {
     /// How many bytes of closed pieces wait for others to share a commit.
     hold: usize,
     writer: PieceWriter<VecDeque<Piece>>,
+    sealing: Option<Sealing>,
+}
+
+/// Encrypts a value before it is cut. Its id stays that of the plain bytes.
+struct Sealing {
+    sealer: BlockSealer,
+    plain: ValueHasher,
 }
 
 impl BlobWriter {
@@ -44,7 +54,17 @@ impl BlobWriter {
             store: store.for_writer(),
             hold,
             writer,
+            sealing: None,
         })
+    }
+
+    /// Stores the value encrypted under a key of its own. Only before its first byte.
+    pub(crate) fn sealed(mut self) -> crate::error::Result<Self> {
+        self.sealing = Some(Sealing {
+            sealer: BlockSealer::new(fresh_key()?),
+            plain: ValueHasher::default(),
+        });
+        Ok(self)
     }
 
     /// Keeps what this writer stored from a sweep. Drop it once a version names
@@ -55,7 +75,10 @@ impl BlobWriter {
 
     /// How many bytes of the value this writer took.
     pub fn received(&self) -> u64 {
-        self.writer.fed()
+        match &self.sealing {
+            Some(sealing) => sealing.plain.size(),
+            None => self.writer.fed(),
+        }
     }
 
     /// Adds `bytes` to the value. [`Self::received`] says how many were taken
@@ -63,9 +86,14 @@ impl BlobWriter {
     pub async fn write(&mut self, bytes: &[u8]) -> crate::error::Result<()> {
         self.store_closed().await?;
         for chunk in bytes.chunks(STEP) {
-            self.writer
-                .write(chunk)
-                .map_err(|error| crate::error::Error::Query(QueryError::BlobCut(error)))?;
+            match &mut self.sealing {
+                Some(sealing) => {
+                    sealing.plain.update(chunk);
+                    self.writer.write(&sealing.sealer.push(chunk)?)
+                }
+                None => self.writer.write(chunk),
+            }
+            .map_err(|error| crate::error::Error::Query(QueryError::BlobCut(error)))?;
             self.store_closed().await?;
         }
         Ok(())
@@ -82,19 +110,42 @@ impl BlobWriter {
         self.end(None).await
     }
 
-    async fn end(self, uploader: Option<&str>) -> crate::error::Result<WrittenBlob> {
+    async fn end(mut self, uploader: Option<&str>) -> crate::error::Result<WrittenBlob> {
+        if let Some(sealing) = &mut self.sealing {
+            let last = sealing.sealer.finish()?;
+            self.writer
+                .write(&last)
+                .map_err(|error| crate::error::Error::Query(QueryError::BlobCut(error)))?;
+        }
         let (id, _, list, mut closed) = self
             .writer
             .finish_with_sink()
             .map_err(|error| crate::error::Error::Query(QueryError::BlobCut(error)))?;
         let closed = closed.make_contiguous();
+        let Some(Sealing { sealer, plain }) = self.sealing else {
+            let root = match uploader {
+                Some(uploader) => {
+                    self.store
+                        .put_cut_uploaded(uploader, id, closed, &list)
+                        .await?
+                }
+                None => self.store.put_cut(closed, &list).await?,
+            };
+            return Ok(WrittenBlob { id, root });
+        };
+        let id = plain.finish();
+        let key = sealer.key();
         let root = match uploader {
             Some(uploader) => {
                 self.store
-                    .put_cut_uploaded(uploader, id, closed, &list)
+                    .put_sealed_uploaded(uploader, id, closed, &list, key)
                     .await?
             }
-            None => self.store.put_cut(closed, &list).await?,
+            None => {
+                let root = self.store.put_cut(closed, &list).await?;
+                self.store.put_seal(root, key).await?;
+                root
+            }
         };
         Ok(WrittenBlob { id, root })
     }

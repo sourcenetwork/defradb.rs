@@ -40,6 +40,13 @@ impl DB {
 }
 
 impl BlobStream {
+    /// Stores the value encrypted. Only before its first byte.
+    pub(crate) fn sealed(mut self) -> Result<Self> {
+        let writer = self.writer.take().ok_or(Error::BlobWriterClosed)?;
+        self.writer = Some(writer.sealed()?);
+        Ok(self)
+    }
+
     /// A failed write ends the value: a later call reports the writer as closed.
     pub async fn write(&mut self, chunk: Vec<u8>) -> Result<()> {
         let Some(mut writer) = self.writer.take() else {

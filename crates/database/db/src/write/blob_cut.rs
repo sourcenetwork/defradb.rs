@@ -475,6 +475,46 @@ pub(crate) async fn sealed_on_stored_update(
     Ok(decided)
 }
 
+/// Whether the next write of `field` leaves it encrypted, by the heads the document has.
+pub(crate) async fn stays_sealed(
+    db: &DB,
+    collection: &Collection,
+    doc_id: &document::DocID,
+    field: &str,
+) -> query::error::Result<bool> {
+    let failed = |error: &dyn std::fmt::Display| {
+        query::error::QueryError::execution(format!("failed to read sealed blob fields: {error}"))
+    };
+    let txn = db.new_txn(true).await.map_err(|error| failed(&error))?;
+    let decided: query::error::Result<bool> = async {
+        let systemstore = txn.systemstore().map_err(|error| failed(&error))?;
+        let blockstore = txn.blockstore().map_err(|error| failed(&error))?;
+        let headstore = txn.headstore().map_err(|error| failed(&error))?;
+        let doc_short_id = match collection.require_doc_identity(&systemstore, doc_id).await {
+            Ok((doc_short_id, _)) => doc_short_id,
+            // Sealing is always safe: the write itself reports the missing document.
+            Err(crate::error::Error::DocumentNotFound(_)) => return Ok(true),
+            Err(error) => return Err(failed(&error)),
+        };
+        let (_, written) = Box::pin(crate::block::builder::doc_scope_fields(
+            &blockstore,
+            &headstore,
+            DocRef::new(collection.resolved_root_id(), doc_short_id),
+            &[field.to_owned()],
+            None,
+            &rapidhash::RapidHashMap::default(),
+        ))
+        .await
+        .map_err(query::error::QueryError::execution)?;
+        Ok(written.get(field).copied().unwrap_or(true))
+    }
+    .await;
+    let discarded = txn.discard();
+    let decided = decided?;
+    discarded.map_err(|error| failed(&error))?;
+    Ok(decided)
+}
+
 /// The key of a sealed value read back without it.
 async fn stored_key(db: &DB, seal: SealRef) -> query::error::Result<PieceKey> {
     db.piece_store()
@@ -487,7 +527,7 @@ async fn stored_key(db: &DB, seal: SealRef) -> query::error::Result<PieceKey> {
 }
 
 /// A fresh AES-256 key for one sealed value.
-fn fresh_key() -> query::error::Result<PieceKey> {
+pub(crate) fn fresh_key() -> query::error::Result<PieceKey> {
     let key = crypto::generate_aes256()
         .map_err(|error| query::error::QueryError::execution(format!("seal key: {error}")))?;
     let bytes: [u8; 32] = key.try_into().map_err(|_| {
