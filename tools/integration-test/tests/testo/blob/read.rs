@@ -324,6 +324,18 @@ fn a_view_reads_the_blob_of_a_related_document() {
         }
         .into()
     };
+    let read_slice = |name: &str| {
+        Request {
+            request: format!(
+                "query {{ {name} {{ author {{ avatar {{ size bytes(offset: 1, length: 2) }} }} }} }}"
+            ),
+            expected_data: json!({
+                name: [{ "author": { "avatar": { "size": 5, "bytes": "ZWw=" } } }]
+            }),
+            ..Default::default()
+        }
+        .into()
+    };
     TestCase::from_actions(vec![
         AddCollection {
             sdl: "type Author { name: String avatar: Blob books: [Book] }\n\
@@ -363,6 +375,8 @@ fn a_view_reads_the_blob_of_a_related_document() {
         RefreshViews::default().into(),
         read("BookView"),
         read("LiveBookView"),
+        read_slice("BookView"),
+        read_slice("LiveBookView"),
     ])
     .execute();
 }
