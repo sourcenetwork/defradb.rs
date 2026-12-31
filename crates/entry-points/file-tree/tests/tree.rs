@@ -290,6 +290,14 @@ fn one_name_twice_shows_the_second_apart() {
             larger
         );
 
+        let kept = tree.rename("/talk.wav", "/talk.wav").await.unwrap();
+        assert_eq!(kept.id, smaller);
+        let refused = tree
+            .rename(&format!("/{apart}"), "/talk.wav")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.to_string(), "already exists: /talk.wav");
+
         let next = tree
             .list("/", Some(page[3].name.as_str()), 2)
             .await
