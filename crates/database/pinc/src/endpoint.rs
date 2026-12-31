@@ -47,6 +47,7 @@ use super::stream_protocols::{StreamProtocols, MAX_STREAMS_PER_CONNECTION};
 use super::token::PincResponseToken;
 use super::topics::{OutboundTopicBudget, PublishCounters};
 use super::transport::PincTransport;
+use super::udp_ports::UdpPorts;
 use super::wire::pinc_error;
 use super::{Error as PincError, Result as PincResult};
 
@@ -81,6 +82,16 @@ pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// deliberate and keeps this node quiet (#3510). Distinct from pinc's DENIED
 /// (3) and BUSY (0x42), and from 0, which every other close and a drop carry.
 pub(super) const CLOSE_DISCONNECTED: u64 = 8;
+
+/// Whether a dial ending in `error` heard nothing from the peer: it timed out
+/// or no address could be reached, so the flow itself may be dead. A refusal,
+/// or a connection the peer closed, is the peer answering.
+pub(super) fn dial_ended_without_answer(error: &pinc::Error) -> bool {
+    matches!(
+        error.kind(),
+        pinc::ErrorKind::TimedOut | pinc::ErrorKind::Unreachable
+    )
+}
 
 /// Whether `connection` ended because its peer ran `DisconnectPeers`.
 pub(super) fn hung_up_on<H>(connection: &Connection<H>) -> bool
@@ -254,6 +265,7 @@ async fn run(
                 source,
             })?;
         let local = socket.local_addr().map_err(PincError::LocalAddress)?;
+        let ports = UdpPorts::new(Rc::new(socket));
         let links = match &config.links {
             Some(links) => {
                 links.validate()?;
@@ -297,12 +309,13 @@ async fn run(
         let ep = base
             .carriers(open, read_carrier, write_carrier, close_carrier)
             .build_io(RoutedIo {
-                socket: Rc::new(socket),
+                ports: ports.clone(),
                 links: links.as_ref().map(|(_, io, _)| Rc::clone(io)),
             })
             .map_err(|source| PincError::protocol("pinc endpoint", source))?;
         Ok::<_, PincError>((
             ep,
+            ports,
             allowlist,
             gate,
             directory,
@@ -312,7 +325,7 @@ async fn run(
         ))
     }
     .await;
-    let (ep, allowlist, gate, directory, has_hubs, stream_protocols, links) = match built {
+    let (ep, ports, allowlist, gate, directory, has_hubs, stream_protocols, links) = match built {
         Ok(built) => built,
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -332,6 +345,7 @@ async fn run(
         edge,
         events,
         commands,
+        ports,
         allowlist,
         gate,
         directory,
@@ -390,6 +404,8 @@ where
 {
     pub(super) ep: Ep<H>,
     pub(super) edge: edge::Edge,
+    /// The UDP sockets, the listening one and the spare a dead flow moves to.
+    pub(super) ports: Rc<UdpPorts>,
     pub(super) events: EventSender,
     pub(super) commands: mpsc::Sender<Command>,
     /// The embedder's protocols, served on streams beside Defra's own.
@@ -651,6 +667,8 @@ where
         if let Ok(stats) = connection.stats().await {
             if let Some((_, remote)) = stats.route {
                 self.ep.add_address(peer, remote);
+                self.ports
+                    .remember(&node_to_peer_id(&peer).to_string(), remote);
             }
         }
         let announcer = Rc::clone(self);
@@ -756,6 +774,7 @@ where
                 node_to_peer_id(peer)
             )));
         }
+        let peer_text = node_to_peer_id(peer).to_string();
         if let Some(connection) = self.link(peer) {
             if matches!(check, AdmissionCheck::Serving) {
                 // A failed probe never closes a held link: the peer's refusal
@@ -767,7 +786,9 @@ where
         }
         for addr in &direct {
             self.ep.add_address(*peer, *addr);
+            self.ports.remember(&peer_text, *addr);
         }
+        let dialed = direct.clone();
         let mut to = NodeAddr::new(*peer);
         to.direct = direct;
         // A dial is handed over before the peer answers when its access was
@@ -780,13 +801,28 @@ where
             connection.answered().await?;
             Ok::<_, pinc::Error>(connection)
         };
-        let connection = p2p::rt::time::timeout(CONNECT_TIMEOUT, dial)
-            .await
-            .map_err(|_| Error::ConnectionTimeout(node_to_peer_id(peer).to_string()))?
-            .map_err(|error| match check {
-                AdmissionCheck::Serving => super::admission_probe::dial_error(error),
-                AdmissionCheck::Answered => pinc_error("dial", error),
-            })?;
+        let connection = match p2p::rt::time::timeout(CONNECT_TIMEOUT, dial).await {
+            Ok(Ok(connection)) => {
+                self.dial_answered(&peer_text);
+                connection
+            }
+            Ok(Err(error)) => {
+                // A refusal is the peer answering: the flow works both ways.
+                if dial_ended_without_answer(&error) {
+                    self.dial_missed(&peer_text, &dialed).await;
+                } else {
+                    self.dial_answered(&peer_text);
+                }
+                return Err(match check {
+                    AdmissionCheck::Serving => super::admission_probe::dial_error(error),
+                    AdmissionCheck::Answered => pinc_error("dial", error),
+                });
+            }
+            Err(_) => {
+                self.dial_missed(&peer_text, &dialed).await;
+                return Err(Error::ConnectionTimeout(peer_text));
+            }
+        };
         if matches!(check, AdmissionCheck::Serving) {
             if let Err(error) =
                 confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await
@@ -797,6 +833,24 @@ where
         }
         self.connected(connection.clone()).await;
         Ok(connection)
+    }
+
+    /// One dial to `peer`, tried at `dialed`, ended without any answer: count
+    /// it, and after a run of them move the peer's addresses to the other
+    /// local port before the next dial.
+    pub(super) async fn dial_missed(&self, peer: &str, dialed: &[SocketAddr]) {
+        let mut remotes = self.ports.remotes_of(peer);
+        for addr in dialed {
+            if !remotes.contains(addr) {
+                remotes.push(*addr);
+            }
+        }
+        self.ports.dial_missed(peer, &remotes).await;
+    }
+
+    /// `peer` answered, or refused: the run of unanswered dials ends.
+    pub(super) fn dial_answered(&self, peer: &str) {
+        self.ports.dial_answered(peer);
     }
 
     fn wake_waiters(&self, peer: &NodeId) {
@@ -1200,6 +1254,28 @@ mod route_path_tests {
             route_path(Some((local, direct))),
             ("direct", Some("127.0.0.1:4001".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_refusal_is_an_answer_and_a_timeout_is_not() {
+        let refused = pinc::Error::new(
+            pinc::ErrorKind::Refused,
+            "the access check refused the peer",
+        );
+        assert!(!dial_ended_without_answer(&refused));
+        let timed_out =
+            pinc::Error::new(pinc::ErrorKind::TimedOut, "the peer did not answer in time");
+        assert!(dial_ended_without_answer(&timed_out));
+        let unreachable = pinc::Error::new(pinc::ErrorKind::Unreachable, "the handshake failed");
+        assert!(dial_ended_without_answer(&unreachable));
+        let closed = pinc::Error::new(
+            pinc::ErrorKind::Closed {
+                code: 0,
+                by_peer: true,
+            },
+            "the peer closed during the handshake",
+        );
+        assert!(!dial_ended_without_answer(&closed));
     }
 
     #[test]

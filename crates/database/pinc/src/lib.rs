@@ -102,6 +102,8 @@ mod stream_open;
 mod topics;
 #[cfg(not(target_arch = "wasm32"))]
 mod transport;
+#[cfg(not(target_arch = "wasm32"))]
+mod udp_ports;
 
 // The core's tests are the same tests in a browser, run there by
 // `wasm-bindgen-test`; natively `cargo test` runs them as usual. One test

@@ -1,12 +1,13 @@
-//! The endpoint's I/O: its UDP socket, and its local links beside it.
+//! The endpoint's I/O: its UDP sockets, and its local links beside them.
 //!
 //! pinc sends to and receives from addresses. A link address goes to the
 //! link the table routes it to, framed; any other address goes to the
-//! socket. A datagram for a link that is not ready, or whose host queue is
-//! full, is dropped, as a full UDP buffer drops one; pinc resends.
+//! sockets, the listening one or the spare a dead flow moved to. A datagram
+//! for a link that is not ready, or whose host queue is full, is dropped, as
+//! a full UDP buffer drops one; pinc resends.
 
 use std::cell::RefCell;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,6 +20,7 @@ use super::frame::encode_frame;
 use super::host::LinkHost;
 use super::proof::Message;
 use super::table::LinkTable;
+use crate::udp_ports::UdpPorts;
 
 /// Datagrams received on links and not yet taken by pinc, at most.
 pub(super) const DATAGRAM_QUEUE: usize = 512;
@@ -58,14 +60,14 @@ impl LinkIo {
 
 /// The endpoint's I/O.
 pub(crate) struct RoutedIo {
-    pub(crate) socket: Rc<nuclei::Handle<UdpSocket>>,
+    pub(crate) ports: Rc<UdpPorts>,
     pub(crate) links: Option<Rc<LinkIo>>,
 }
 
 impl pinc::Io for RoutedIo {
     async fn recv(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr, usize)> {
         let Some(links) = &self.links else {
-            let (n, from) = self.socket.recv_from(buf).await?;
+            let (n, from) = self.ports.recv(buf).await?;
             return Ok((n, from, n));
         };
         // A pending socket read loses nothing when dropped, so whichever
@@ -73,10 +75,10 @@ impl pinc::Io for RoutedIo {
         loop {
             let (datagram, from) = {
                 let link = links.next().fuse();
-                let socket = self.socket.recv_from(&mut *buf).fuse();
-                futures::pin_mut!(link, socket);
+                let sockets = self.ports.recv(&mut *buf).fuse();
+                futures::pin_mut!(link, sockets);
                 futures::select_biased! {
-                    received = socket => {
+                    received = sockets => {
                         let (n, from) = received?;
                         return Ok((n, from, n));
                     }
@@ -104,7 +106,7 @@ impl pinc::Io for RoutedIo {
             return Ok(sent);
         }
         for datagram in buf.chunks(segment.max(1)) {
-            self.socket.send_to(datagram, to).await?;
+            self.ports.send(datagram, to).await?;
             sent += 1;
         }
         Ok(sent)
