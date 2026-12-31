@@ -72,6 +72,7 @@ impl PeerLink for FakeLink {
         peer: &PeerId,
         request: &PieceRequest,
         _limit: usize,
+        patience: Duration,
     ) -> Result<PieceReply, Error> {
         self.asked.push((peer.clone(), request.want));
         let behaviour = self
@@ -97,7 +98,8 @@ impl PeerLink for FakeLink {
             }),
             Some(Behaviour::Silent) => {
                 let _asking = Asking::open(&self.silent);
-                std::future::pending().await
+                let _ = timeout(patience, std::future::pending::<()>()).await;
+                Err(Error::Silent)
             }
         }
     }
