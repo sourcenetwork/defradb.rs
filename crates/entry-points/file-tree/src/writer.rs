@@ -102,7 +102,7 @@ impl<'n> FileTree<'n> {
     }
 
     /// The entry at `path`, which must be a file.
-    async fn file(&self, path: &str) -> Result<Entry> {
+    pub(crate) async fn file(&self, path: &str) -> Result<Entry> {
         match self.find(path).await? {
             Some(entry) if !entry.folder => Ok(entry),
             _ => Err(Error::NotAFile(path.to_string())),
@@ -110,7 +110,7 @@ impl<'n> FileTree<'n> {
     }
 
     /// The ID of the folder the last step goes in, and the last step.
-    async fn place(&self, path: &str) -> Result<(String, String)> {
+    pub(crate) async fn place(&self, path: &str) -> Result<(String, String)> {
         let (start, steps) = name::start(path)?;
         let Some((last, above)) = steps.split_last() else {
             return match start {
@@ -196,7 +196,7 @@ impl FileWriter<'_> {
 }
 
 /// Keeps the transaction of a request if it answered, and discards it if not.
-async fn keep<'x, T>(txn: TxnNode<'x>, result: Result<T>) -> Result<(TxnNode<'x>, T)> {
+pub(crate) async fn keep<'x, T>(txn: TxnNode<'x>, result: Result<T>) -> Result<(TxnNode<'x>, T)> {
     match result {
         Ok(value) => Ok((txn, value)),
         Err(error) => {

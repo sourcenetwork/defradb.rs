@@ -1,6 +1,7 @@
 //! A file tree kept in a collection: one document is one file or one folder (`defra.tree`).
 
 mod error;
+mod moves;
 mod name;
 mod rows;
 mod strays;
