@@ -7,6 +7,7 @@ use std::fmt::Write;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 
 use bytes::{Buf, BytesMut};
@@ -14,9 +15,11 @@ use futures::io::{AsyncRead, AsyncWrite};
 use futures::Sink;
 use net::tls::ServerTlsStream;
 use nuclei::net::TcpStream;
-use pgwire::api::portal::PortalExecutionState;
+use pgwire::api::portal::{Portal, PortalExecutionState};
 use pgwire::api::store::PortalStore;
-use pgwire::api::{ClientInfo, ClientPortalStore, DefaultClient, PgWireConnectionState};
+use pgwire::api::{
+    ClientInfo, ClientPortalStore, DefaultClient, PgWireConnectionState, DEFAULT_NAME,
+};
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
 use pgwire::messages::extendedquery::Execute;
 use pgwire::messages::response::TransactionStatus;
@@ -74,9 +77,15 @@ const WRITE_HIGH_WATER: usize = 64 * 1024;
 const MAX_SUSPENDED: usize = 128;
 const MAX_PORTAL_NAME_BYTES: usize = 1024;
 
+enum PageOwner<S> {
+    Named(String),
+    Unnamed(Arc<Portal<S>>),
+}
+
 /// pgwire counts only the rows in the current Execute, even when it
 /// completes a suspended mutation with RETURNING.
-struct Page {
+struct Page<S> {
+    owner: PageOwner<S>,
     rows: usize,
     resumed: bool,
     suspended: bool,
@@ -89,9 +98,10 @@ pub(crate) struct Connection<S> {
     write: BytesMut,
     client: DefaultClient<S>,
     decode: DecodeContext,
-    pub(super) suspended_rows: RapidHashMap<String, usize>,
+    suspended_rows: RapidHashMap<String, usize>,
+    unnamed_rows: usize,
     paging_refusals: u64,
-    page: Option<Page>,
+    page: Option<Page<S>>,
     closed: bool,
 }
 
@@ -158,6 +168,7 @@ impl<S> Connection<S> {
             client: DefaultClient::new(peer, secure),
             decode: DecodeContext::default(),
             suspended_rows: RapidHashMap::new(),
+            unnamed_rows: 0,
             paging_refusals: 0,
             page: None,
             closed: false,
@@ -180,23 +191,63 @@ impl<S> Connection<S> {
         }
     }
 
-    /// Only named portals survive Execute. Reuse the saved key on resume;
-    /// an ordinary unlimited execution needs neither a name copy nor a counter.
-    pub(super) fn begin_execute(&mut self, execute: &Execute) -> PgWireResult<Option<String>>
+    pub(super) fn clear_pages(&mut self) {
+        self.suspended_rows.clear();
+        self.unnamed_rows = 0;
+    }
+
+    pub(super) fn forget_page(&mut self, name: Option<&str>) {
+        if let Some(name) = name {
+            self.suspended_rows.remove(name);
+        } else {
+            self.unnamed_rows = 0;
+        }
+    }
+
+    /// Reuse the saved key on resume. An ordinary unlimited execution needs
+    /// neither a name copy nor a counter.
+    pub(super) fn begin_execute(&mut self, execute: &Execute) -> PgWireResult<()>
     where
         S: Clone + Send + Sync,
     {
-        let Some(name) = execute.name.as_deref() else {
-            return Ok(None);
-        };
-        let (name, rows) = match self.suspended_rows.remove_entry(name) {
-            // pgwire resumes the stream directly, bypassing execute_sql's
-            // transaction check. Fresh executions may still end the block.
-            Some(_) if self.transaction_status() == TransactionStatus::Error => {
-                return Err(crate::DefraQueryHandler::aborted_transaction());
+        let (owner, rows) = if let Some(name) = execute.name.as_deref() {
+            let Some((key, rows)) = self.named_page(name, execute.max_rows)? else {
+                return Ok(());
+            };
+            (PageOwner::Named(key), rows)
+        } else {
+            let rows = std::mem::take(&mut self.unnamed_rows);
+            if rows == 0 && execute.max_rows <= 0 {
+                return Ok(());
             }
+            // pgwire removes the default entry after every Execute, including
+            // PortalSuspended. Keep the same stream, not a new execution.
+            let Some(portal) = self.portal_store().get_portal(DEFAULT_NAME) else {
+                return Ok(());
+            };
+            (PageOwner::Unnamed(portal), rows)
+        };
+        // A resume bypasses execute_sql's transaction check. A fresh execution
+        // may still be the command ending the failed transaction.
+        if rows != 0 && self.transaction_status() == TransactionStatus::Error {
+            return Err(crate::DefraQueryHandler::aborted_transaction());
+        }
+        self.page = Some(Page {
+            owner,
+            rows,
+            resumed: rows != 0,
+            suspended: false,
+        });
+        Ok(())
+    }
+
+    fn named_page(&mut self, name: &str, max_rows: i32) -> PgWireResult<Option<(String, usize)>>
+    where
+        S: Clone + Send + Sync,
+    {
+        let (name, rows) = match self.suspended_rows.remove_entry(name) {
             Some(entry) => entry,
-            None if execute.max_rows <= 0 => return Ok(None),
+            None if max_rows <= 0 => return Ok(None),
             // Refuse before a mutation could commit. Evicting an existing
             // counter would silently corrupt that portal's final command tag.
             None if self.suspended_rows.len() >= MAX_SUSPENDED
@@ -229,18 +280,23 @@ impl<S> Connection<S> {
             }
             None => (name.to_owned(), 0),
         };
-        self.page = Some(Page {
-            rows,
-            resumed: rows != 0,
-            suspended: false,
-        });
-        Ok(Some(name))
+        Ok(Some((name, rows)))
     }
 
-    pub(super) fn end_execute(&mut self, name: Option<String>, success: bool) {
-        if let (Some(name), Some(page)) = (name, self.page.take()) {
-            if success && page.suspended {
+    pub(super) fn end_execute(&mut self, success: bool)
+    where
+        S: Clone + Send + Sync,
+    {
+        let Some(page) = self.page.take().filter(|page| success && page.suspended) else {
+            return;
+        };
+        match page.owner {
+            PageOwner::Named(name) => {
                 self.suspended_rows.insert(name, page.rows);
+            }
+            PageOwner::Unnamed(portal) => {
+                self.portal_store().put_portal(portal);
+                self.unnamed_rows = page.rows;
             }
         }
     }

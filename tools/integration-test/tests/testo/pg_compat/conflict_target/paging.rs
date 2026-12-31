@@ -216,6 +216,7 @@ impl Session for PagingLimits {
         batch.suspend("POSTGRESQL_DEFAULT_NAME");
         // Only a genuinely unnamed execution bypasses the named paging budget.
         batch.suspend("");
+        batch.send(b'E', "\0\0\0\0\0", b"DC");
         batch.bind("overflow", "write");
         batch.send(b'E', "overflow\0\0\0\0\x01", b"E");
         batch.sync(&mut client, b"C54000").await?;
@@ -265,13 +266,14 @@ impl Session for PagingLimits {
         batch.sync(&mut client, b"C25P02").await?;
         sql(&mut client, "ROLLBACK").await?;
 
-        // Unlike the empty wire name, the literal library marker has a saved page.
+        // The literal library marker and the unnamed portal retain independent pages.
         let mut batch = Exchange::default();
         batch.suspend("POSTGRESQL_DEFAULT_NAME");
         batch.suspend("");
         batch.send(b'E', "POSTGRESQL_DEFAULT_NAME\0\0\0\0\0", b"DC");
-        batch.send(b'E', "\0\0\0\0\x01", b"E");
-        batch.sync(&mut client, b"C26000").await?;
+        batch.send(b'E', "\0\0\0\0\x01", b"Ds");
+        batch.send(b'E', "\0\0\0\0\0", b"C");
+        batch.sync(&mut client, b"").await?;
 
         // End the block with a Simple Query, before any Sync can close the
         // suspended DELETE. Neither committed nor discarded rows may resume.
@@ -343,7 +345,10 @@ impl Session for PagingLimits {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.pg_compat.upsert.values_batch")]
+#[mantra_macros::req_test(
+    "defra.pg_compat.upsert.values_batch",
+    "defra.pg_compat.portal.unnamed_pages"
+)]
 fn paging_limits_refuse_before_execution_and_release_slots() {
     testo::action::execute::<State, PagingLimits, PagingLimits>(
         State::default(),
@@ -357,5 +362,119 @@ fn paged_returning_counts_every_affected_row() {
     testo::action::execute::<State, PagedReturning, PagedReturning>(
         State::default(),
         &[ActionInstance::Sync(PagedReturning)],
+    );
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct UnnamedPages;
+
+impl Action for UnnamedPages {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        state
+            .block_on(edge.spawn(run_session(edge.clone(), *self)))
+            .unwrap();
+    }
+}
+
+impl Session for UnnamedPages {
+    type Output = ();
+
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
+        use super::super::{prepared::send_requests, read_output};
+
+        sql(&mut client, "CREATE TABLE Scores (points INTEGER)").await?;
+        sql(&mut client, "INSERT INTO Scores (points) VALUES (20), (10)").await?;
+        let mut batch = Exchange::default();
+        batch.send(
+            b'P',
+            "q\0SELECT points FROM Scores ORDER BY points\0\0\0",
+            b"1",
+        );
+        batch.send(
+            b'P',
+            "add\0INSERT INTO Scores (points) VALUES (30), (40) RETURNING points\0\0\0",
+            b"1",
+        );
+        batch.sync(&mut client, b"").await?;
+
+        let mut body = Vec::new();
+        for replace in [false, true] {
+            send_requests(
+                &mut client,
+                &[
+                    (b'B', b"\0q\0\0\0\0\0\0\0"),
+                    (b'E', b"\0\0\0\0\x01"),
+                    (b'H', b""),
+                ],
+            )
+            .await?;
+            assert_eq!(read_message(&mut client, &mut body).await?, b'2');
+            assert_eq!(read_message(&mut client, &mut body).await?, b'D');
+            assert_eq!(body, b"\0\x01\0\0\0\x0210");
+            assert_eq!(read_message(&mut client, &mut body).await?, b's');
+            if replace {
+                // Fill both pages exactly. The final empty fetch counts this write only.
+                send_requests(
+                    &mut client,
+                    &[
+                        (b'B', b"\0add\0\0\0\0\0\0\0"),
+                        (b'E', b"\0\0\0\0\x01"),
+                        (b'E', b"\0\0\0\0\x01"),
+                    ],
+                )
+                .await?;
+            }
+            send_requests(&mut client, &[(b'E', b"\0\0\0\0\0"), (b'S', b"")]).await?;
+            let (rows, tag) = read_output(&mut client).await?;
+            if replace {
+                assert_eq!(rows.column(), ["30", "40"]);
+                assert_eq!(tag, b"INSERT 0 2\0");
+            } else {
+                assert_eq!(rows.column(), ["20"]);
+            }
+        }
+        assert_eq!(
+            sql(&mut client, "SELECT points FROM Scores ORDER BY points")
+                .await?
+                .column(),
+            ["10", "20", "30", "40"]
+        );
+
+        // Neither an explicit close nor a transaction boundary permits a resume.
+        for close in [true, false] {
+            let mut batch = Exchange::default();
+            batch.suspend("");
+            if close {
+                batch.send(b'C', "P\0", b"3");
+            } else {
+                batch.send(b'S', "", b"Z");
+            }
+            batch.send(b'E', "\0\0\0\0\0", b"E");
+            batch.sync(&mut client, b"C26000").await?;
+        }
+        sql(&mut client, "BEGIN").await?;
+        let mut batch = Exchange::default();
+        batch.suspend("");
+        batch.send(b'Q', "SELECT 1\0", b"TDCZ");
+        batch.send(b'E', "\0\0\0\0\0", b"E");
+        batch.sync(&mut client, b"C26000").await?;
+        sql(&mut client, "ROLLBACK").await?;
+        Ok(())
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.portal.unnamed_pages")]
+fn unnamed_pages_resume_until_replaced_or_closed() {
+    testo::action::execute::<State, UnnamedPages, UnnamedPages>(
+        State::default(),
+        &[ActionInstance::Sync(UnnamedPages)],
     );
 }

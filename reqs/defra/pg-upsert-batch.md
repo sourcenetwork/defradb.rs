@@ -1,3 +1,12 @@
+# `defra.pg_compat.portal.unnamed_pages`: Resume an unnamed result after suspension
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::conflict_target::paging::unnamed_pages_resume_until_replaced_or_closed", "pg_compat::conflict_target::paging::paging_limits_refuse_before_execution_and_release_slots"]
+
+After `PortalSuspended`, `Flush` leaves the unnamed portal ready for another `Execute`. Continue at the next row without repeating the command. A final empty page keeps the total number of affected rows. The unnamed portal can resume even when all 128 named slots are occupied.
+
+A replacement unnamed `Bind` starts from its own first row and count. `Close` of that portal, a Simple Query, or transaction end discards the remaining rows. Executing a discarded portal fails with `26000`.
+
 # `defra.pg_compat.portal.names`: Every nonempty portal name selects a distinct portal
 
 - **Parents:** ["defra"]
@@ -17,7 +26,7 @@ A targeted upsert uses one transaction for the check, mutation and result encodi
 
 A conflict key with any SQL `NULL` component is distinct, even from another key with the same null component. The text `'null'` remains a regular key. A signed number in a text column keeps the sign of its numeric value: `-22` compares and stores as `"-22"`, `+22` as `"22"` (as a numeric predicate, matching `'22'` rather than `'+22'`), and `22` matches `22` in a numeric column. A quoted `'+22'` keeps its sign. Explicit `RETURNING _docID` returns the IDs of the affected documents.
 
-On a named portal, paged `INSERT`, `UPDATE` and `DELETE` with `RETURNING` count every affected row in the final command tag, even when the last page is empty. Resume before `Sync`. Only the empty wire name refers to the unnamed portal: it uses no paging slot and a second `Execute` without rebinding fails with `26000`. A connection can suspend 128 named portals, each with a name of at most 1024 bytes. Starting another paged execution beyond either limit fails before execution with `54000`, `portal paging limit exceeded`. Existing portals can resume at capacity. Finishing, closing or rebinding a portal releases its count; `Sync` releases all counts.
+Paged `INSERT`, `UPDATE` and `DELETE` with `RETURNING` count every affected row in the final command tag, even when the last page is empty. Resume before `Sync`. Only the empty wire name refers to the unnamed portal: it uses no named paging slot. After completion a further unnamed `Execute` without rebinding fails with `26000`. A connection can suspend 128 named portals, each with a name of at most 1024 bytes. Starting another paged execution beyond either limit fails before execution with `54000`, `portal paging limit exceeded`. Existing portals can resume at capacity. Finishing, closing or rebinding a portal releases its count; `Sync` releases all counts.
 
 A finished named portal returns `NoData` even when all suspension slots are occupied. A missing portal returns `26000` even if its name exceeds the paging limit.
 
