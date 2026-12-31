@@ -12,8 +12,19 @@ use serde_json::Value;
 use crate::error::{Error, Result};
 
 /// The field list of the query that fills `view`'s cache, from its stored
-/// source `query` (a Select JSON).
+/// source `query` (a Select JSON). It is query text, so every name it is made
+/// of is checked first: a stored definition that holds a name that is not a
+/// GraphQL name is refused, never run.
 pub(crate) fn cache_selection(view: &CollectionVersion, query: &Value) -> Result<String> {
+    let own_names = std::iter::once(&view.name).chain(view.fields.iter().map(|field| &field.name));
+    if let Some(refusal) = own_names
+        .filter(|name| !schema::is_name(name))
+        .map(|name| schema::name_refusal(name))
+        .next()
+        .or_else(|| schema::query_select_refusal(query))
+    {
+        return Err(Error::Other(refusal));
+    }
     let inner = relation_selections(query)?;
     let fields: Vec<String> = view
         .fields
@@ -65,4 +76,50 @@ fn relation_selections(query: &Value) -> Result<RapidHashMap<&str, String>> {
         selections.insert(returned_as, inner.join(" "));
     }
     Ok(selections)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn view() -> CollectionVersion {
+        query::parse_sdl("type Item { sku: String } type Lines { total: Int items: [Item] }")
+            .unwrap()
+            .into_iter()
+            .find(|collection| collection.name == "Lines")
+            .unwrap()
+    }
+
+    fn source(inner: serde_json::Value) -> serde_json::Value {
+        json!({
+            "Name": "Orders",
+            "Alias": null,
+            "Fields": [
+                {"Name": "total", "Alias": null},
+                {"Name": "items", "Alias": null, "Fields": [inner]},
+            ],
+        })
+    }
+
+    /// The text is made of the names the source query holds, so one that is
+    /// not a name is refused and never becomes part of it.
+    #[test]
+    fn the_selection_is_made_only_of_names() {
+        assert_eq!(
+            cache_selection(&view(), &source(json!({"Name": "sku", "Alias": "code"}))).unwrap(),
+            "items { code: sku } total"
+        );
+        for inner in [
+            json!({"Name": "sku", "Alias": "x } other: Item { sku"}),
+            json!({"Name": "sku } other: Item { sku", "Alias": null}),
+        ] {
+            let error = cache_selection(&view(), &source(inner.clone())).unwrap_err();
+            assert!(
+                error.to_string().contains("Names must match"),
+                "{inner}: {error}"
+            );
+        }
+    }
 }
