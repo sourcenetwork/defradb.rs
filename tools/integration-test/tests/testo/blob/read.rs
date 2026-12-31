@@ -310,7 +310,8 @@ fn a_view_reads_the_blob_of_a_related_document() {
         Request {
             request: format!(
                 "query {{ {name} {{ title author {{ name avatar {{ hash size bytes }} }} }} }}"
-            ),
+            )
+            .into(),
             expected_data: json!({
                 name: [{
                     "title": "Dune",
@@ -328,7 +329,8 @@ fn a_view_reads_the_blob_of_a_related_document() {
         Request {
             request: format!(
                 "query {{ {name} {{ author {{ avatar {{ size bytes(offset: 1, length: 2) }} }} }} }}"
-            ),
+            )
+.into(),
             expected_data: json!({
                 name: [{ "author": { "avatar": { "size": 5, "bytes": "ZWw=" } } }]
             }),
@@ -346,13 +348,13 @@ fn a_view_reads_the_blob_of_a_related_document() {
         .into(),
         AddView {
             query: source.into(),
-            sdl: sdl("BookView", true),
+            sdl: sdl("BookView", true).into(),
             ..Default::default()
         }
         .into(),
         AddView {
             query: source.into(),
-            sdl: sdl("LiveBookView", false),
+            sdl: sdl("LiveBookView", false).into(),
             ..Default::default()
         }
         .into(),
