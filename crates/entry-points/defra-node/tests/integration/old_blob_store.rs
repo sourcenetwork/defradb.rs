@@ -145,3 +145,75 @@ fn an_index_main_built_on_a_blob_finds_it_by_hash_and_size() {
     })
     .unwrap()
 }
+
+#[test]
+#[mantra_macros::req_test("defra.blob.view")]
+fn a_view_main_stored_over_a_blob_answers_its_members() {
+    workers::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = materialize(directory.path());
+        let node = NodeBuilder::default()
+            .data_path(&path)
+            .build()
+            .await
+            .unwrap();
+
+        // First the rows main kept, then rows this version wrote.
+        for _ in 0..2 {
+            for view in ["LiveRecording", "KeptRecording"] {
+                let read = answer(
+                    &node,
+                    &format!(
+                        "query {{ {view} {{ title audio {{ size bytes }} }} }}"
+                    ),
+                )
+                .await;
+                assert_eq!(
+                    read[view],
+                    json!([
+                        { "title": "hello", "audio": { "size": 5, "bytes": "SGVsbG8=" } },
+                        { "title": "world", "audio": { "size": 5, "bytes": "d29ybGQ=" } },
+                        { "title": "not hex", "audio": { "size": 8, "bytes": "bm90IGhleCE=" } },
+                        { "title": "none", "audio": null },
+                    ]),
+                    "{view}"
+                );
+
+                let source = answer(
+                    &node,
+                    r#"query { Recording(filter: {title: {_eq: "hello"}}) { audio { hash size } } }"#,
+                )
+                .await;
+                let audio = &source["Recording"][0]["audio"];
+                let found = answer(
+                    &node,
+                    &format!(
+                        "query {{ {view}(filter: {{audio: {{_eq: {{hash: {}, size: {}}}}}}}) {{ title }} }}",
+                        audio["hash"], audio["size"]
+                    ),
+                )
+                .await;
+                assert_eq!(found[view], json!([{ "title": "hello" }]), "{view}");
+            }
+
+            for view in ["LiveShelf", "KeptShelf"] {
+                let read = answer(
+                    &node,
+                    &format!("query {{ {view} {{ name tomes {{ title cover {{ size bytes }} }} }} }}"),
+                )
+                .await;
+                let cover = json!({ "size": 4, "bytes": "b2Rlcw==" });
+                assert_eq!(
+                    read[view],
+                    json!([{ "name": "poems", "tomes": [{ "title": "odes", "cover": cover }] }]),
+                    "{view}"
+                );
+            }
+            node.refresh_views(db::CollectionSelector::all())
+                .await
+                .unwrap();
+        }
+        node.shutdown().await.unwrap();
+    })
+    .unwrap()
+}

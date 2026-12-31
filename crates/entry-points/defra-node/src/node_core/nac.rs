@@ -40,6 +40,7 @@ impl NodeCore<'_> {
             crate::Error::Transaction(query::TransactionError::operation(error.to_string()))
         })?;
         self.node
+            .state()
             .txn_registry
             .change_host_nac_source_permission(owner, edge.clone())
             .await
