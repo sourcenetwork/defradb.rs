@@ -195,6 +195,41 @@ fn writes_again(value: &[u8], expected_error: Option<&str>) -> Request {
 
 #[test]
 #[mantra_macros::req_test("defra.piece.access.encrypted")]
+fn an_immutable_clear_value_may_be_written_again_encrypted() {
+    let value = bytes_of(LARGE);
+    let encoded = STANDARD.encode(&value);
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(vec![
+            add("type Recording { title: String audio: Blob @immutable }".to_owned()),
+            AddDoc {
+                collection: "Recording".into(),
+                doc_map: Some(json!({ "title": "large", "audio": encoded })),
+                common: Common {
+                    capture: captures([("doc0_0", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            writes_again(&value, None).into(),
+            writes_again(
+                &value[1..],
+                Some("immutable field 'audio' cannot be changed"),
+            )
+            .into(),
+            reads(
+                "query { Recording { audio { bytes } } }",
+                json!({ "Recording": [{ "audio": { "bytes": encoded } }] }),
+            )
+            .into(),
+        ])
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.access.encrypted")]
 fn an_immutable_encrypted_value_may_be_written_again() {
     let value = bytes_of(LARGE_UPDATE);
     let encoded = STANDARD.encode(&value);
@@ -285,6 +320,16 @@ fn an_encrypted_large_value_survives_a_lens() {
             .into(),
             read(),
             Restart::default().into(),
+            read(),
+            // A read finds the key by the seal; only a write needs it in the document.
+            UpdateDoc {
+                collection: "Recording".into(),
+                doc_id: Text::reference("doc0_0"),
+                doc_map: json!({ "title": "renamed" }),
+                expected_data: json!({}),
+                ..Default::default()
+            }
+            .into(),
             read(),
         ])
     }

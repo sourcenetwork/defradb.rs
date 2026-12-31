@@ -221,8 +221,9 @@ fn retain_named_cuts(collection: &Collection, doc: &mut Document) {
     doc.retain_cuts(&named);
 }
 
-/// Keep the stored seal of an `@immutable` value written again with the same
-/// bytes. A new seal would look like a changed value, here and on every peer.
+/// Keep the stored form, sealed or clear, of an `@immutable` value written again
+/// with the same bytes. Another form would look like a changed value, here and on
+/// every peer.
 pub(crate) async fn keep_immutable_seals(
     datastore: &datastore::NamespaceView,
     collection: &Collection,
@@ -256,7 +257,7 @@ pub(crate) async fn keep_immutable_seals(
         else {
             continue;
         };
-        if old.is_sealed() && old.id() == new.id() {
+        if old.id() == new.id() {
             let old = NormalValue::Blob(old.clone());
             doc.set(field.clone(), old)?;
         }
