@@ -15,7 +15,7 @@ use crate::mapper::{
 };
 use crate::plan::{
     lens_node::LensNode,
-    view::{ViewNode, ViewSourceLimitsNode},
+    view::{ViewNode, ViewSourceNode},
     SelectNode,
 };
 use crate::planner::{PlanNode, PlanResult, Planner};
@@ -93,8 +93,13 @@ impl Planner {
         // Build the source plan
         let mut source_plan_result = self.plan_with_index_info(&source_select)?;
         let source_mapping = source_plan_result.plan.document_map().clone();
-        source_plan_result.plan =
-            ViewSourceLimitsNode::wrap(source_plan_result.plan, &source_mapping, &source_select);
+        let has_lens = query_source.transform.is_some() && self.lens_store.is_some();
+        source_plan_result.plan = ViewSourceNode::wrap(
+            source_plan_result.plan,
+            &source_mapping,
+            &source_select,
+            has_lens,
+        );
 
         // Build the target (view) mapping
         let mut target_mapping = self.build_mapping(select, collection)?;
@@ -123,9 +128,6 @@ impl Planner {
         // converts source docs to JSON, applies the transform, and converts back
         // using target_mapping. The ViewNode then does field filtering (identity
         // mapping for scalars, nested JSON filtering for relations).
-        let has_lens = query_source.transform.is_some() && self.lens_store.is_some();
-        let is_projected = !has_lens;
-
         let (effective_source, view_source_mapping): (Box<dyn PlanNode>, DocumentMapping) =
             if let Some(ref transform_cid) = query_source.transform {
                 if let Some(ref lens_store) = self.lens_store {
@@ -151,7 +153,6 @@ impl Planner {
             effective_source,
             view_source_mapping,
             target_mapping.clone(),
-            is_projected,
         ));
 
         // Always wrap viewNode in SelectNode (Go always has selectNode → viewNode).

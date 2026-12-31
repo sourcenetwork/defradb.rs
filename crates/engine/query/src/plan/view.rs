@@ -7,21 +7,23 @@ use async_trait::async_trait;
 use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value as JsonValue;
 
-use crate::document::{project_blob_partial, BlobRead, DocumentMapping};
+use crate::document::{project_blob_partial, BlobBytes, BlobRead, DocumentMapping};
 use crate::error::Result;
 use crate::mapper::{Limit, Requestable, Select};
 use crate::planner::{Doc, ExecInfo, PlanNode};
 
-/// Applies the stored view query's nested relation limits to its source rows.
+/// Reads the rows of a view's source query: applies its nested relation limits and
+/// gives each Blob as the query selects it.
 ///
-/// The normal query runner applies nested relation limits after relation
-/// aggregates run. A view's source query is executed inside the view node, so
-/// those limits must be applied before the source is handed to a lens or
-/// mapped into the view's output.
-pub(crate) struct ViewSourceLimitsNode {
+/// The normal query runner does both after relation aggregates run and when it
+/// renders a row. A view's source runs inside the view node, so both come before the
+/// source is handed to a lens or mapped into the view's output.
+pub(crate) struct ViewSourceNode {
     source: Box<dyn PlanNode>,
     document_mapping: DocumentMapping,
     relations: Vec<RelationLimit>,
+    blobs: Vec<(usize, BlobRead)>,
+    is_lensed: bool,
     current_doc: Doc,
 }
 
@@ -37,11 +39,12 @@ struct JsonRelationLimit {
     children: Vec<JsonRelationLimit>,
 }
 
-impl ViewSourceLimitsNode {
+impl ViewSourceNode {
     pub(crate) fn wrap(
         source: Box<dyn PlanNode>,
         document_mapping: &DocumentMapping,
         select: &Select,
+        is_lensed: bool,
     ) -> Box<dyn PlanNode> {
         let relations = select
             .fields
@@ -69,13 +72,39 @@ impl ViewSourceLimitsNode {
                 })
             })
             .collect::<Vec<_>>();
-        if relations.is_empty() {
+        let mut blobs: Vec<(usize, BlobRead)> = Vec::new();
+        for render_key in &document_mapping.render_keys {
+            let Some(read) = &render_key.blob else {
+                continue;
+            };
+            let read = match (is_lensed, &read.bytes) {
+                (true, Some(BlobBytes::Slice(_))) => BlobRead {
+                    hash: true,
+                    size: true,
+                    ..read.clone()
+                },
+                (true, _) => continue,
+                (false, _) => read.clone(),
+            };
+            // The cap is the reader's: one that asks only for the hash must not meet it.
+            let read = BlobRead { cap: 0, ..read };
+            match blobs
+                .iter_mut()
+                .find(|(index, _)| *index == render_key.index)
+            {
+                Some((_, last)) => *last = read,
+                None => blobs.push((render_key.index, read)),
+            }
+        }
+        if relations.is_empty() && blobs.is_empty() {
             return source;
         }
         Box::new(Self {
             source,
             document_mapping: document_mapping.clone(),
             relations,
+            blobs,
+            is_lensed,
             current_doc: Doc::default(),
         })
     }
@@ -148,7 +177,6 @@ pub struct ViewNode {
     source: Box<dyn PlanNode>,
     source_mapping: DocumentMapping,
     target_mapping: DocumentMapping,
-    is_projected: bool,
     current_doc: Doc,
 }
 
@@ -157,13 +185,11 @@ impl ViewNode {
         source: Box<dyn PlanNode>,
         source_mapping: DocumentMapping,
         target_mapping: DocumentMapping,
-        is_projected: bool,
     ) -> Self {
         Self {
             source,
             source_mapping,
             target_mapping,
-            is_projected,
             current_doc: Doc::default(),
         }
     }
@@ -172,20 +198,13 @@ impl ViewNode {
 /// Convert a document from one mapping to another by matching field names.
 ///
 /// This mirrors Go's `convertBetweenMaps` in internal/planner/view.go.
-fn convert_between_maps(
-    src_map: &DocumentMapping,
-    dst_map: &DocumentMapping,
-    src: &Doc,
-    is_projected: bool,
-) -> Doc {
+fn convert_between_maps(src_map: &DocumentMapping, dst_map: &DocumentMapping, src: &Doc) -> Doc {
     let mut dst = Doc::new(dst_map.next_index());
 
     // Build a lookup from source index to render key name
     let mut src_render_keys_by_index = RapidHashMap::new();
-    let mut src_render_keys = RapidHashMap::new();
     for rk in &src_map.render_keys {
         src_render_keys_by_index.insert(rk.index, rk.key.as_str());
-        src_render_keys.insert(rk.index, rk);
     }
 
     for (underlying_name, src_indexes) in src_map.indexes_by_name_iter() {
@@ -204,24 +223,9 @@ fn convert_between_maps(
             if let Some(dst_indexes) = dst_map.indexes_of_name(dst_name) {
                 for &dst_index in dst_indexes {
                     if let Some(value) = &src.fields()[src_index] {
-                        let value = match src_render_keys.get(&src_index) {
-                            Some(rk) if is_projected => match &rk.blob {
-                                Some(read) => {
-                                    let read = BlobRead {
-                                        cap: 0,
-                                        ..read.clone()
-                                    };
-                                    let (projected, refusal) = project_blob_partial(value, &read);
-                                    dst.refuse(refusal);
-                                    projected
-                                }
-                                None => value.clone(),
-                            },
-                            _ => value.clone(),
-                        };
                         // Filter nested JSON values to only include fields
                         // defined in the target child mapping
-                        let filtered = filter_nested_json(&value, dst_map, dst_index);
+                        let filtered = filter_nested_json(value, dst_map, dst_index);
                         dst.set(dst_index, filtered);
                     }
                 }
@@ -230,7 +234,6 @@ fn convert_between_maps(
     }
 
     dst.refuse(src.refusals().iter().cloned());
-
     dst
 }
 
@@ -340,7 +343,6 @@ impl PlanNode for ViewNode {
                 &self.source_mapping,
                 &self.target_mapping,
                 self.source.value(),
-                self.is_projected,
             );
         }
         Ok(has_next)
@@ -405,7 +407,7 @@ impl PlanNode for ViewNode {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl PlanNode for ViewSourceLimitsNode {
+impl PlanNode for ViewSourceNode {
     async fn init(&mut self) -> Result<()> {
         self.source.init().await
     }
@@ -423,6 +425,20 @@ impl PlanNode for ViewSourceLimitsNode {
             if let Some(mut value) = doc.get(relation.index).cloned() {
                 apply_relation_limit(&mut value, &relation.limit, &relation.children);
                 doc.set(relation.index, value);
+            }
+        }
+        for (index, read) in &self.blobs {
+            let Some(value) = doc.get(*index).cloned() else {
+                continue;
+            };
+            let (projected, refusal) = project_blob_partial(&value, read);
+            doc.set(*index, projected);
+            if self.is_lensed {
+                if let Some(refusal) = refusal {
+                    return Err(refusal.into());
+                }
+            } else {
+                doc.refuse(refusal);
             }
         }
         self.current_doc = doc;
