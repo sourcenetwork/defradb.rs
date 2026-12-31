@@ -269,6 +269,7 @@ async fn collection_id(db: &Arc<DB>) -> String {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.piece.access.check")]
 async fn a_reader_gets_the_list_and_every_range_joins_to_the_value() {
     let h = reader_harness().await;
     let data = bytes(LARGE);
@@ -310,6 +311,7 @@ async fn a_reader_gets_the_list_and_every_range_joins_to_the_value() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.piece.access.refused")]
 async fn a_peer_without_access_is_refused_with_the_same_text() {
     let h = reader_harness().await;
     let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
@@ -353,6 +355,7 @@ async fn a_peer_without_access_is_refused_with_the_same_text() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.piece.access.owner")]
 async fn a_shared_block_asks_the_gate_about_the_named_document_only() {
     let h = reader_harness().await;
     let data = bytes(LARGE);
@@ -385,6 +388,7 @@ async fn a_shared_block_asks_the_gate_about_the_named_document_only() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.piece.access.revoked")]
 async fn access_revoked_between_two_requests_refuses_the_second() {
     let h = reader_harness().await;
     let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
@@ -411,6 +415,7 @@ async fn access_revoked_between_two_requests_refuses_the_second() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.piece.access.possession")]
 async fn an_allowed_document_without_an_ownership_record_is_missing() {
     let h = reader_harness().await;
     let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
