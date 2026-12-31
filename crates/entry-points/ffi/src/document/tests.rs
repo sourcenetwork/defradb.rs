@@ -50,6 +50,56 @@ fn get_answers_with_the_documents_fields_and_id() {
     close(node);
 }
 
+/// A collection that holds a field not named by a GraphQL name is not read
+/// with: its name would be written into the query.
+#[test]
+fn get_refuses_a_collection_that_holds_a_field_not_named_by_a_graphql_name() {
+    use storage::corekv::Key as _;
+
+    let (node, users) = users();
+    let id = add(node, &users, r#"{"name": "A", "age": 1}"#).remove(0);
+    let doc_id = cstr(&id);
+    let get = || unsafe { defra_document_get(node, doc_id.as_ptr(), 0, users.options(), 0) };
+    assert_eq!(ok_json(get())["name"], "A");
+
+    let database = crate::state::NODES
+        .get(node, |state| state.database.clone())
+        .expect("the node");
+    workers::block_on(async {
+        let mut version = database
+            .get_collection("User")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .clone();
+        version.fields.push(schema::FieldDescription::new(
+            "99",
+            "nick } other { _docID",
+            schema::FieldKind::string(),
+            schema::CType::LwwRegister,
+        ));
+        let txn = database.new_txn(false).await.unwrap();
+        txn.systemstore()
+            .unwrap()
+            .set(
+                &storage::keys::systemstore::CollectionKey::new(&version.version_id).bytes(),
+                &serde_json::to_vec(&version).unwrap(),
+            )
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        database.reload_cache().await.unwrap();
+    })
+    .unwrap();
+
+    let error = err(get());
+    assert!(
+        error.contains(&schema::name_refusal("nick } other { _docID")),
+        "{error}"
+    );
+    close(node);
+}
+
 #[test]
 fn update_by_id_and_by_filter() {
     let (node, users) = users();
