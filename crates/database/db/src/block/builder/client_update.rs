@@ -121,8 +121,8 @@ impl ClientUpdateSignatures {
         let doc = Self::normalize_input(crdts, schema, input)
             .ok_or(ClientUpdateError::UnsupportedUpdate)?;
         let public =
-            crypto::public_key_from_string(crypto::KeyType::Ed25519, &signer.public_key_hex)
-                .map_err(|_| ClientUpdateError::InvalidGraph)?;
+            crypto::public_key_from_canonical_hex(crypto::KeyType::Ed25519, &signer.public_key_hex)
+                .ok_or(ClientUpdateError::InvalidGraph)?;
         let sign = |block: &mut Block| -> Result<Option<Vec<u8>>, ClientUpdateError> {
             let bytes = block
                 .to_dag_cbor()
