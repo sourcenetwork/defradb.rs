@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	badger "github.com/dgraph-io/badger/v4"
 	"github.com/ipfs/go-cid"
@@ -53,6 +54,53 @@ func TestChunkedFixtureReassemblesEveryBlock(t *testing.T) {
 		t.Fatalf("block %s read back whole after a chunk was dropped", chunked[0])
 	} else if !strings.Contains(err.Error(), "incomplete") {
 		t.Fatalf("a dropped chunk was refused unhelpfully: %v", err)
+	}
+}
+
+// TestAnEncryptedStoreOlderThanTheKeyRotationConverts requires a store whose
+// newest data key is older than Badger's rotation period to convert, with its
+// key registry untouched.
+//
+// Badger rotates such a key on open and cannot write the new one read-only, so
+// it calls log.Fatalf: a regression does not report this test as failed, it
+// ends the whole test binary with "invalid argument".
+func TestAnEncryptedStoreOlderThanTheKeyRotationConverts(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "encrypted")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+	// The fixture's key ages on its own, but a regenerated fixture's is new.
+	ageDataKeys(t, root, 2*badger.DefaultOptions("").EncryptionKeyRotationDuration)
+	registry := filepath.Join(root, "data", badger.KeyRegistryFileName)
+	aged, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatalf("read the key registry: %v", err)
+	}
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the archived node: %v", err)
+	}
+	defer s.Close()
+	var out bytes.Buffer
+	options := convert.Options{Created: fixtureCreated, IncludeKeys: true}
+	if _, err := convert.Run(s, &out, options); err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+
+	committed, err := os.ReadFile(filepath.Join(dir, "store.car"))
+	if err != nil {
+		t.Fatalf("read the committed backup: %v", err)
+	}
+	if !bytes.Equal(out.Bytes(), committed) {
+		t.Fatalf("the backup differs from the committed one: %d bytes, %d committed",
+			out.Len(), len(committed))
+	}
+	after, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatalf("read the key registry: %v", err)
+	}
+	if !bytes.Equal(after, aged) {
+		t.Fatal("the conversion changed the store's key registry")
 	}
 }
 
@@ -127,6 +175,47 @@ func setSecret(t *testing.T, dir string) {
 		t.Fatalf("read the fixture's secret: %v", err)
 	}
 	t.Setenv("DEFRA_KEYRING_SECRET", string(bytes.TrimSpace(secret)))
+}
+
+// ageDataKeys rewrites the key registry of the node root so that every data
+// key was created age ago.
+func ageDataKeys(t *testing.T, root string, age time.Duration) {
+	t.Helper()
+	keys, err := keyring.OpenFileKeyring(filepath.Join(root, "keys"),
+		[]byte(os.Getenv("DEFRA_KEYRING_SECRET")))
+	if err != nil {
+		t.Fatalf("open the keyring: %v", err)
+	}
+	key, err := keys.Get(store.EncryptionKeyName)
+	if err != nil {
+		t.Fatalf("read the at-rest key: %v", err)
+	}
+	options := badger.KeyRegistryOptions{
+		Dir:           filepath.Join(root, "data"),
+		ReadOnly:      true,
+		EncryptionKey: key,
+	}
+	registry, err := badger.OpenKeyRegistry(options)
+	if err != nil {
+		t.Fatalf("open the key registry: %v", err)
+	}
+	created := time.Now().Add(-age).Unix()
+	// Data key IDs count up from 1 (0 stands for plain text), and DataKey's one
+	// error is an ID the registry does not hold.
+	id := uint64(1)
+	for ; ; id++ {
+		dataKey, err := registry.DataKey(id)
+		if err != nil {
+			break
+		}
+		dataKey.CreatedAt = created
+	}
+	if id == 1 {
+		t.Fatal("the store holds no data key to age")
+	}
+	if err := badger.WriteKeyRegistry(registry, options); err != nil {
+		t.Fatalf("write the key registry: %v", err)
+	}
 }
 
 // chunkedBlocks returns the CIDs of the fixture's blocks the store split into
