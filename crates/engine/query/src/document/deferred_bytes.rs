@@ -65,8 +65,8 @@ pub(crate) fn slice_of(value: &JsonValue, start: u64, end: u64) -> Option<JsonVa
 
 /// How many bytes `value` stands for, when it is a placeholder.
 pub(crate) fn deferred_len(value: &JsonValue) -> Option<u64> {
-    let (_, start, end, _) = parse(value)?;
-    Some(end.saturating_sub(start))
+    let deferred = parse(value)?;
+    Some(deferred.end.saturating_sub(deferred.start))
 }
 
 /// Replace every placeholder left in `row` with the base64 of its bytes.
