@@ -8,6 +8,7 @@ mod allowlist;
 mod bench;
 mod block_sync;
 mod bridge;
+mod dial_port;
 mod direct_push;
 mod exchange;
 mod hub_members;
