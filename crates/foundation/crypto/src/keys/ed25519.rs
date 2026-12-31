@@ -193,6 +193,14 @@ impl Ed25519PublicKey {
             .map_err(|_| crypto_error("failed to convert Ed25519 public key bytes"))?;
         let key = VerifyingKey::from_bytes(&key_bytes)
             .map_err(|e| crypto_error(format!("invalid Ed25519 public key: {}", e)))?;
+        // The decoder reduces a coordinate that is not below the field's prime,
+        // so two encodings can name one point. Only the encoding the point
+        // compresses to is the key, so one key has one `raw`.
+        if key.to_edwards().compress().to_bytes() != key_bytes {
+            return Err(crypto_error(
+                "invalid Ed25519 public key: not the canonical encoding of its point",
+            ));
+        }
 
         Ok(Self {
             key,

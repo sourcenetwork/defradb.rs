@@ -245,8 +245,9 @@ impl Planner {
                     }
 
                     // Add fields referenced by the filter so they appear in the output
-                    // for post-processing filter evaluation
-                    if let Some(ref filter) = target.filter {
+                    // for post-processing filter evaluation.
+                    let mut needs_filter_join = false;
+                    if let Some(filter) = &target.filter {
                         for filter_field in filter.referenced_fields() {
                             // Skip special fields
                             if filter_field.starts_with('_') {
@@ -258,6 +259,10 @@ impl Planner {
                                 .iter()
                                 .position(|f| f.name == filter_field)
                             {
+                                // A logical wrapper can hide every nested field name. The
+                                // relation itself still needs to be joined before matching.
+                                needs_filter_join |=
+                                    target_collection.fields[idx].kind.is_relation();
                                 // Add to child mapping if not already present
                                 if child_mapping.first_index_of_name(&filter_field).is_none() {
                                     child_mapping.add(idx, &filter_field);
@@ -371,10 +376,11 @@ impl Planner {
                         }
                     };
 
-                    let child_index_result = if scan_filter
-                        .as_ref()
-                        .is_some_and(|filter| filter.has_relation_filters())
-                    {
+                    let defer_filter = needs_filter_join
+                        || scan_filter
+                            .as_ref()
+                            .is_some_and(|filter| filter.has_relation_filters());
+                    let child_index_result = if defer_filter {
                         None
                     } else {
                         self.try_select_child_index(
@@ -409,10 +415,8 @@ impl Planner {
                             child_scan = child_scan.with_fetcher(fetcher.clone());
                         }
                         // Go places aggregate target filters on the scanNode in explain output.
-                        if let Some(ref filter) = scan_filter {
-                            if !filter.has_relation_filters() {
-                                child_scan = child_scan.with_filter(filter.clone());
-                            }
+                        if let Some(filter) = scan_filter.as_ref().filter(|_| !defer_filter) {
+                            child_scan = child_scan.with_filter(filter.clone());
                         }
                         Box::new(child_scan)
                     };

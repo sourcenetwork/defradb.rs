@@ -178,9 +178,9 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 # `go.query.simple.doc-id.filter`: `_docID` in `filter`
 
 - **Parents:** ["go.query.simple.doc-id"]
-- **Scenarios:** ["query.simple.with-doc-idfilter-block", "query.simple.with-doc-idfilter-in-block"]
+- **Scenarios:** ["query.simple.with-doc-idfilter-block", "query.simple.with-doc-idfilter-in-block", "query::simple::with_doc_id_exclusions::negated_filters_return_the_complement", "query::simple::with_doc_id_exclusions::negated_filters_return_the_complement_volcano"]
 
-`filter: {_docID: {_eq: "<id>"}}` returns that document and `filter: {_docID: {_in: [...]}}` returns the listed ones.
+`filter: {_docID: {_eq: "<id>"}}` returns that document and `filter: {_docID: {_in: [...]}}` returns the listed ones. `_neq` excludes one ID and `_nin` excludes the listed IDs, just as wrapping the corresponding `_eq` or `_in` filter in `_not` does. Unknown IDs exclude nothing. `_nin: []` returns every document, and `_nin` listing every ID returns none.
 
 # `go.query.simple.order.single-field`: Ordering by one field
 
@@ -276,6 +276,13 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 `SUM` over signed 64-bit Int values returns the exact total when it fits in a signed 64-bit integer, including odd totals above `2^53` and cancellation between large positive and negative values. For nested `SUM(GROUP: {field: SUM})`, this applies when the inner totals and the final total all fit: the `Cancel` group in the tagged scenario has inner totals of `9007199254740993` and `-9007199254740992`, and returns `1`. A `SUM` over a floating-point source still uses floating-point arithmetic, even if a subtotal is rendered as a whole JSON number and read by an outer `SUM` under an alias. Exactness applies to the selected operands; it does not specify filter comparisons, ordering, or what an executor returns for a total outside `i64`.
 
 When one `SUM` names both Int and floating-point sources, it adds in floating point from the first value, in the requested order. A declared floating-point source selects that arithmetic even if it is empty or comes last. For example, with `testScores: [9007199254740992, 1, 1]` and `pageRatings: [0.5]`, both `SUM(testScores: {}, pageRatings: {})` and `SUM(pageRatings: {}, testScores: {})` return `9007199254740992`. An inline Float32 array still adds its own values in Float32 before contributing its subtotal; a Float32 field of a related document is widened before it is added.
+
+# `defra.query.aggregate.filtered-any-size`: Filtered totals work at any number of matches
+
+- **Parents:** ["go.query.simple.aggregate"]
+- **Scenarios:** ["query::filtered_totals::filtered_totals_cover_every_match_of_a_large_collection"]
+
+`COUNT`, `SUM` and `AVG` with a `filter` cover every matching document, however many match, and so does `COUNT(GROUP: {})` in a filtered selection with `groupBy`. With 8,000 documents whose `amount` runs from 0 to 7999, of which the first three in every twenty match, `COUNT` returns `1200`, `SUM` of `amount` returns `4789200`, `AVG` returns `3991`, and grouping the matches by the filtered field returns one group with a count of `1200`.
 
 # `go.query.simple.aggregate.average`: `AVG`
 
