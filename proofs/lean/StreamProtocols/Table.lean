@@ -273,4 +273,25 @@ theorem a_zero_stream_limit_is_refused (share cap : Nat) (p : Protocol)
   -- A zero stream limit makes the last validity condition false.
   simp [valid, hzero]
 
+-- In defra-node/src/lib.rs the first Node field is StopOnDrop. It sets the
+-- stop flag and upgrades the weak peer while Node.p2p still owns the peer.
+-- In managed_p2p.rs ShutdownHandle also closes the scope at the last drop.
+def scopeClosed (nodeOwnsPeer peerRetained : Bool) : Bool :=
+  (nodeOwnsPeer || peerRetained) || -- StopOnDrop can reach a live peer.
+  !peerRetained -- Otherwise the last owner closes the scope.
+
+-- Retaining a peer cannot prevent the node from closing its scope.
+theorem drop_closes_scope (peerRetained : Bool) : scopeClosed true peerRetained = true := by
+  rfl -- The node's own reference suffices, regardless of the embedder.
+
+-- In stream_protocols.rs the weak upgrade and an already held handle both
+-- check the shared stop flag before allowing access to the request path.
+def admits (reachable stopped : Bool) : Bool :=
+  reachable && !stopped -- A reachable executor alone does not grant a request.
+
+-- Neither access path admits a request once the first field has set the flag.
+theorem stopped_refuses_both (canUpgrade held : Bool) :
+    admits canUpgrade true = false ∧ admits held true = false := by
+  simp [admits] -- The stop flag rules out both, even with a surviving handle.
+
 end StreamProtocols

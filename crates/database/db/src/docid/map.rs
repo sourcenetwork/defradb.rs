@@ -160,8 +160,8 @@ pub async fn ensure_doc_short_id_sequence_at_least(
     Ok(())
 }
 
-/// Persist the bidirectional short-ID <-> DocID mapping for a document.
-pub async fn set_doc_id_mapping(
+/// Persist a document's canonical DocID both ways, without an alias entry.
+pub(crate) async fn set_canonical_doc_id(
     systemstore: &NamespaceView,
     collection_short_id: u32,
     doc_short_id: u64,
@@ -185,7 +185,21 @@ pub async fn set_doc_id_mapping(
             &DocRef::new(collection_short_id, doc_short_id).encode(),
         )
         .await
-        .map_err(Error::from)?;
+        .map_err(Error::from)
+}
+
+/// Persist the bidirectional short-ID <-> DocID mapping for a document, its
+/// canonical DocID being its first alias.
+pub async fn set_doc_id_mapping(
+    systemstore: &NamespaceView,
+    collection_short_id: u32,
+    doc_short_id: u64,
+    doc_id: &str,
+) -> Result<()> {
+    set_canonical_doc_id(systemstore, collection_short_id, doc_short_id, doc_id).await?;
+    if collection_short_id == 0 || doc_short_id == 0 || doc_id.is_empty() {
+        return Ok(());
+    }
 
     systemstore
         .set(
@@ -524,8 +538,15 @@ pub async fn delete_doc_id_mappings(systemstore: &NamespaceView, doc_short_id: u
         return Ok(());
     }
 
+    let canonical_key = DocShortIDToDocIDKey::new(doc_short_id).bytes();
+    if let Some(doc_id) = get_doc_id(systemstore, doc_short_id).await? {
+        systemstore
+            .delete(&DocIDToDocRefKey::new(&doc_id).bytes())
+            .await
+            .map_err(Error::from)?;
+    }
     systemstore
-        .delete(&DocShortIDToDocIDKey::new(doc_short_id).bytes())
+        .delete(&canonical_key)
         .await
         .map_err(Error::from)?;
 

@@ -300,18 +300,16 @@ fn subscribe(
     query::subscription::validate_subscription(&query_str, op_name.as_deref())
         .map_err(|error| DefraResult::error(error.to_string()))?;
 
-    let (mut subscription, query_runner, query_limits) = NODES
+    let (subscription, query_runner, query_limits) = NODES
         .get(node_ptr, |state| {
             (
-                state.event_bus.subscribe(&[events::EventName::Update]),
+                subscribe_updates(state.event_bus.as_ref()),
                 state.query_runner.clone(),
                 state.query_limits,
             )
         })
         .ok_or_else(|| DefraResult::error(ERR_INVALID_NODE_HANDLE))?;
-    let sub_id = subscription.id();
 
-    let doc_ids_filter = subscription_doc_ids(&query_str, variables.as_ref(), op_name.as_deref());
     // The stable ID of the collection a plain root selection reads, resolved
     // once from the collection cache. Every other shape, a view and a name the
     // cache does not hold pass `None`, which skips nothing.
@@ -327,6 +325,38 @@ fn subscribe(
             .flatten()
             .and_then(|schema| subscription_collection_filter(&schema))
     });
+    let mut open = query::QueryRequest::new(query_str).with_context(context);
+    open.identity = did;
+    open.operation_name = op_name;
+    open.variables = variables;
+    start_subscription(
+        node_ptr,
+        subscription,
+        query_runner,
+        open,
+        collection_id_filter,
+    )
+}
+
+/// Closing on overflow wakes a reader even if there is no later update.
+fn subscribe_updates(bus: &dyn events::Bus) -> events::Subscription {
+    bus.subscribe_closing_on_overflow(&[events::EventName::Update])
+}
+
+/// Runs a validated subscription against its already registered update queue.
+fn start_subscription(
+    node_ptr: usize,
+    mut subscription: events::Subscription,
+    query_runner: std::sync::Arc<dyn query::QueryExecutor>,
+    open: query::QueryRequest,
+    collection_id_filter: Option<String>,
+) -> Result<DefraResult, DefraResult> {
+    let sub_id = subscription.id();
+    let doc_ids_filter = subscription_doc_ids(
+        &open.query,
+        open.variables.as_ref(),
+        open.operation_name.as_deref(),
+    );
     let (result_tx, result_rx) = kovan_channel::bounded::<String>(256);
 
     let service = get_rt()?.spawn_service(async move {
@@ -334,17 +364,7 @@ fn subscribe(
         // once as a plain request, and an invalid one it refuses (a filter
         // naming an unknown field) is the subscription's only result, as Go's
         // stream's. A check that may pass later keeps the subscription.
-        let mut open = query::QueryRequest::new(query_str.clone()).with_context(context.clone());
-        if did.is_some() {
-            open = open.with_identity(did.clone());
-        }
-        if let Some(ref op_name) = op_name {
-            open = open.with_operation_name(op_name.clone());
-        }
-        if let Some(ref vars) = variables {
-            open = open.with_variables(vars.clone());
-        }
-        let response = query_runner.execute(open).await;
+        let response = query_runner.execute(open.clone()).await;
         match query::subscription::open_failure(&response) {
             Some(query::subscription::OpenFailure::Transient(error)) => {
                 tracing::warn!(%error, "subscription open check failed transiently; keeping it");
@@ -361,7 +381,23 @@ fn subscribe(
             }
             None => {}
         }
-        while let Some(message) = subscription.recv().await {
+        loop {
+            let message = subscription.recv().await;
+            // A drop closes the queue and wakes a reader that already drained
+            // it. Check even on EOF, before filtering or querying another row.
+            if subscription.check_and_reset_dropped() != 0 {
+                let error =
+                    query::QueryResponseError::new("subscription lost updates; resync required")
+                        .with_code("RESYNC_REQUIRED");
+                let response = query::QueryResponse::error(error);
+                if let Ok(json) = serde_json::to_string(&response) {
+                    result_tx.send_async(json).await;
+                }
+                return;
+            }
+            let Some(message) = message else {
+                return;
+            };
             let Some(update) = message.as_update() else {
                 continue;
             };
@@ -376,12 +412,12 @@ fn subscribe(
                 continue;
             }
 
-            let cid_str = update.cid.to_string();
+            let event_cid = update.commit().map(ToString::to_string);
             let query_text = match subscription_to_scoped_query(
-                &query_str,
+                &open.query,
                 &event_doc_id,
-                &cid_str,
-                op_name.as_deref(),
+                event_cid.as_deref(),
+                open.operation_name.as_deref(),
             ) {
                 Ok(query) => query,
                 Err(error) => {
@@ -390,16 +426,11 @@ fn subscribe(
                 }
             };
 
-            let mut request = query::QueryRequest::new(query_text).with_context(context.clone());
-            if did.is_some() {
-                request = request.with_identity(did.clone());
-            }
-            if let Some(ref op_name) = op_name {
-                request = request.with_operation_name(op_name.clone());
-            }
-            if let Some(ref vars) = variables {
-                request = request.with_variables(vars.clone());
-            }
+            let mut request =
+                query::QueryRequest::new(query_text).with_context(open.context.clone());
+            request.identity = open.identity.clone();
+            request.operation_name = open.operation_name.clone();
+            request.variables = open.variables.clone();
 
             // The request carries its context, so it runs on this service's
             // own task.
@@ -429,3 +460,6 @@ fn subscribe(
     });
     Ok(DefraResult::subscription(id.to_string()))
 }
+
+#[cfg(test)]
+mod tests;

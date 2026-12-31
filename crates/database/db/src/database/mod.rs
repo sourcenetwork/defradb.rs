@@ -766,6 +766,7 @@ impl DB {
         // keeping its index is rebuilt whole (`proofs/tla/DeferredIndexMode.tla`).
         self.migrate_index_format().await?;
         self.resume_index_drops().await?;
+        self.resume_vector_epoch_cleanups().await?;
         // Interrupted backfills resume once the database is up
         // (DB::start_resumed_index_backfills): an open that waited for them
         // would wait on a build held at a gate only its caller can open.
@@ -964,8 +965,9 @@ impl DB {
     }
 
     /// Install app merge governance. First call wins; install it before any
-    /// replication starts so no composite of a claimed collection merges
-    /// ungoverned.
+    /// replication starts so no composite of a governed collection (one
+    /// claimed by name, or, with a validator, one that declares a governance
+    /// root and carries no `@policy`) merges ungoverned.
     pub fn set_merge_governance(&self, governance: crate::merge::governance::MergeGovernance) {
         let _ = self.merge_governance.set(governance);
     }
