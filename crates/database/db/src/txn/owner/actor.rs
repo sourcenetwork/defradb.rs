@@ -36,12 +36,16 @@ pub(super) type Work<T> =
 pub(super) type Work<T> =
     Box<dyn for<'slot> FnOnce(T, &'slot ArrayQueue<T>) -> LocalBoxFuture<'slot, ()>>;
 
-/// The work that ends the transaction, given it by value.
+/// The work that ends the transaction, given it by value, and what the
+/// transaction shares with the edge, should it be kept.
 #[cfg(not(target_family = "wasm"))]
-pub(super) type Last<T> = Box<dyn FnOnce(T, CommitToken) -> LocalBoxFuture<'static, ()> + Send>;
-/// The work that ends the transaction, given it by value.
+pub(super) type Last<T> =
+    Box<dyn FnOnce(T, CommitToken, Arc<Activity>) -> LocalBoxFuture<'static, ()> + Send>;
+/// The work that ends the transaction, given it by value, and what the
+/// transaction shares with the edge, should it be kept.
 #[cfg(target_family = "wasm")]
-pub(super) type Last<T> = Box<dyn FnOnce(T, CommitToken) -> LocalBoxFuture<'static, ()>>;
+pub(super) type Last<T> =
+    Box<dyn FnOnce(T, CommitToken, Arc<Activity>) -> LocalBoxFuture<'static, ()>>;
 
 pub(super) enum Message<T> {
     /// A request.
@@ -128,7 +132,7 @@ pub(super) async fn own<T, K>(
                 }
                 let Some(txn) = idle.pop() else { break };
                 leave();
-                last(txn, fence.token()).await;
+                last(txn, fence.token(), activity).await;
                 if let Some(shared) = shared.upgrade() {
                     shared.outcomes[worker].touch(id, Instant::now());
                 }

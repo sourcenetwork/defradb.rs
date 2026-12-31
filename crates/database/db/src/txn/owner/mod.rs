@@ -677,7 +677,7 @@ where
         R: MaybeSend + 'static,
         L: FinishCallback<T, R> + MaybeSend + 'static,
     {
-        let prepared = self.prepare_finish(id, key, last);
+        let prepared = self.prepare_finish(id, key, move |txn, token, _| last(txn, token));
         self.await_finish(id, key, false, prepared)
     }
 
@@ -694,7 +694,7 @@ where
         R: MaybeSend + 'static,
         L: FinishCallback<T, R> + MaybeSend + 'static,
     {
-        let prepared = self.prepare_finish(id, key, last);
+        let prepared = self.prepare_finish(id, key, move |txn, token, _| last(txn, token));
         self.await_finish(id, key, true, prepared)
     }
 
@@ -706,15 +706,15 @@ where
     ) -> Option<(actor::Last<T>, regolith::sync::UnboundedReceiver<R>)>
     where
         R: MaybeSend + 'static,
-        L: FinishCallback<T, R> + MaybeSend + 'static,
+        L: EndCallback<T, R> + MaybeSend + 'static,
     {
         if !self.table(id).admits(id, key) {
             return None;
         }
         let (reply, answer) = unbounded();
-        let last: actor::Last<T> = Box::new(move |txn, token| {
+        let last: actor::Last<T> = Box::new(move |txn, token, activity| {
             Box::pin(async move {
-                let _ = reply.try_send(last(txn, token).await);
+                let _ = reply.try_send(last(txn, token, activity).await);
             })
         });
         Some((last, answer))
@@ -791,10 +791,10 @@ where
     {
         let shared = Arc::downgrade(&self.shared);
         let keeper = key.clone();
-        // Read before the end takes the entry out. An id with none finds no
-        // transaction, so `last` never runs.
-        let activity = self.table(id).activity(id, key).unwrap_or_default();
-        self.finish(id, key, move |txn, token| {
+        // The owner hands over `activity` of the transaction this end took
+        // out: a second look in the table could find none, between another
+        // end taking it and putting it back.
+        let prepared = self.prepare_finish(id, key, move |txn, token, activity| {
             Box::pin(async move {
                 match last(txn, token).await {
                     Ending::Ended(answer) => answer,
@@ -804,7 +804,8 @@ where
                     }
                 }
             })
-        })
+        });
+        self.await_finish(id, key, false, prepared)
     }
 
     /// Lets go of transaction `id` without finishing it, at once and without
@@ -1127,6 +1128,25 @@ where
     T: MaybeSend + 'static,
     R: MaybeSend + 'static,
     CallbackImplementation: FnOnce(T, CommitToken) -> LocalBoxFuture<'static, R> + ?Sized,
+{
+}
+
+/// [`FinishCallback`] as the owner runs it, given what the transaction shares
+/// with the edge as well.
+pub(crate) trait EndCallback<T, R>:
+    FnOnce(T, CommitToken, Arc<Activity>) -> LocalBoxFuture<'static, R>
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T, R> EndCallback<T, R> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+    CallbackImplementation:
+        FnOnce(T, CommitToken, Arc<Activity>) -> LocalBoxFuture<'static, R> + ?Sized,
 {
 }
 
