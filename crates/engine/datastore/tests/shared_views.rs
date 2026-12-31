@@ -120,6 +120,53 @@ fn a_read_only_transaction_refuses_ordered_work_from_any_handle() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.txn.retained_view_abort")]
+fn retained_view_refusal_awaits_direct_abort_callbacks() {
+    workers::block_on(async {
+        for retained in [true, false] {
+            let store = RegolithStore::in_memory().unwrap();
+            let mut txn = BasicTxn::new(&store, 1, false).await.unwrap();
+            let view = txn.datastore();
+            view.set(b"key", b"value").await.unwrap();
+
+            let seen = Seen::default();
+            txn.on_commit(seen.commit("commit")).unwrap();
+            txn.on_abort(seen.abort("sync abort"));
+            let cleanup = seen.clone();
+            txn.on_abort(OnAbort::Async(Box::new(move || {
+                Box::pin(async move {
+                    workers::yield_now().await;
+                    cleanup.0.push("async abort");
+                })
+            })));
+
+            let expected = if retained {
+                let mut commit = std::pin::pin!(txn.commit());
+                assert!(futures::poll!(commit.as_mut()).is_pending());
+                assert!(matches!(
+                    commit.await,
+                    Err(Error::Storage(storage::corekv::Error::Other(message)))
+                        if message == "Cannot commit: transaction still has references"
+                ));
+                assert_eq!(seen.take(), ["async abort", "sync abort"]);
+                drop(view);
+                assert!(seen.take().is_empty());
+                None
+            } else {
+                drop(view);
+                txn.commit().await.unwrap();
+                assert_eq!(seen.take(), ["commit"]);
+                Some(Bytes::from_static(b"value"))
+            };
+
+            let reader = store.new_txn(true).await.unwrap();
+            assert_eq!(reader.get(b"dkey").await.unwrap(), expected);
+        }
+    })
+    .unwrap()
+}
+
+#[test]
 fn a_discard_runs_every_abort_callback_even_with_a_view_still_open() {
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();
