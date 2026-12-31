@@ -40,6 +40,32 @@ async fn stored_pieces(node: &Node) -> usize {
     count
 }
 
+/// Whether a stored piece holds `plain` as it is.
+async fn a_piece_holds(node: &Node, plain: &[u8]) -> bool {
+    let txn = node.database().store().new_txn(true).await.unwrap();
+    let options = IterOptions::new().with_prefix(storage::stores::piece_keys::piece_key(&[]));
+    let mut pieces = txn.iterator(options).await.unwrap();
+    let mut held = false;
+    while let Some(piece) = pieces.next().await.unwrap() {
+        held |= piece.value.windows(plain.len()).any(|bytes| bytes == plain);
+    }
+    pieces.close().await.unwrap();
+    held
+}
+
+async fn create_encrypted(node: &Node, who: &identity::Did, value: &[u8]) -> String {
+    let gql = format!(
+        r#"mutation {{ add_Recording(input: {{audio: "{}"}}, encrypt: true) {{ _docID }} }}"#,
+        STANDARD.encode(value)
+    );
+    let response = node.with_identity(who.clone()).execute(&gql).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    response.data.unwrap()["add_Recording"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
 async fn edited(
     node: &Node,
     who: &identity::Did,
@@ -244,6 +270,77 @@ fn an_edit_of_a_named_version_starts_from_its_value() {
 
 #[test]
 #[mantra_macros::req_test("defra.blob.writer.edit")]
+fn an_edit_of_an_encrypted_value_stores_no_plain_bytes() {
+    workers::block_on(async {
+        let node = Node::builder().build().await.unwrap();
+        node.add_collection("type Recording { title: String audio: Blob }")
+            .await
+            .unwrap();
+        let who = caller();
+        // The second value is small enough to sit in its document.
+        for (size, at, resume) in [(200000, 100000, 101000), (1000, 600, 700)] {
+            let value = xorshift(20 + size as u64, size);
+            let doc_id = create_encrypted(&node, &who, &value).await;
+            let new = xorshift(21 + size as u64, 100000);
+
+            let written = edited(&node, &who, &doc_id, at, resume, &new).await;
+
+            let expected = [&value[..at as usize], &new, &value[resume as usize..]].concat();
+            assert_eq!(written.id, ValueId::of(&expected));
+            let plain = [
+                &value[..64],
+                &new[..64],
+                &new[70000..70064],
+                &value[size - 64..],
+            ];
+            for bytes in plain {
+                assert!(!a_piece_holds(&node, bytes).await, "size {size}");
+            }
+            let got = updated_value(&node, &who, &doc_id, &written.id).await;
+            assert!(got == expected, "size {size}");
+            for bytes in plain {
+                assert!(!a_piece_holds(&node, bytes).await, "size {size}, named");
+            }
+        }
+
+        // The same search finds the bytes of a value nobody encrypted.
+        let value = xorshift(22, 200000);
+        let doc_id = create(&node, &who, "clear", &value).await;
+        edited(&node, &who, &doc_id, 0, 1000, &[]).await;
+        assert!(a_piece_holds(&node, &value[2000..2064]).await);
+
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn the_value_of_an_encrypted_edit_may_be_named_anywhere() {
+    workers::block_on(async {
+        let node = Node::builder().build().await.unwrap();
+        node.add_collection("type Recording { title: String audio: Blob }")
+            .await
+            .unwrap();
+        let who = caller();
+        let value = xorshift(23, 200000);
+        let doc_id = create_encrypted(&node, &who, &value).await;
+        let clear = create(&node, &who, "clear", b"old").await;
+
+        // Whole, short enough for its document, and of no bytes.
+        for resume in [0, 199000, 200000] {
+            let written = edited(&node, &who, &doc_id, 0, resume, &[]).await;
+            let got = updated_value(&node, &who, &clear, &written.id).await;
+            assert!(got == value[resume as usize..], "from {resume}");
+        }
+
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
 fn an_edit_of_an_encrypted_value_reads_back() {
     workers::block_on(async {
         let node = Node::builder().build().await.unwrap();
@@ -252,16 +349,7 @@ fn an_edit_of_an_encrypted_value_reads_back() {
             .unwrap();
         let who = caller();
         let value = xorshift(9, 200000);
-        let gql = format!(
-            r#"mutation {{ add_Recording(input: {{audio: "{}"}}, encrypt: true) {{ _docID }} }}"#,
-            STANDARD.encode(&value)
-        );
-        let response = node.with_identity(who.clone()).execute(&gql).await;
-        assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let doc_id = response.data.unwrap()["add_Recording"][0]["_docID"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let doc_id = create_encrypted(&node, &who, &value).await;
 
         let at = 100000;
         let new = xorshift(10, 250);

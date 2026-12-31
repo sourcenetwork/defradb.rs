@@ -25,10 +25,12 @@ What must never happen:
 * a stored value too short to hold a block's nonce and a tag being read as a value;
 * a range that starts at the value's end or later being answered, an empty value
   asked for bytes among them;
-* a changed block changing a block of the value it did not touch.
+* a changed block changing a block of the value it did not touch;
+* a value that arrives in parts being stored as other bytes than the same value sealed
+  whole.
 
 Rust anchors: `crates/engine/storage/src/stores/sealed_range.rs` `read_sealed`,
-`seal_blocks`, `BLOCK`, `OVERHEAD`;
+`seal_blocks`, `BlockSealer`, `BLOCK`, `OVERHEAD`;
 `crates/database/db/src/write/blob_cut.rs` `seal_and_cut`.
 
 Correspondence note: AES itself is not modeled. Sealing and opening are any pair of
@@ -579,6 +581,188 @@ theorem neg_without_the_number :
     readRange toy 4 (stored toy 4 toyValue) 0 4 = some ((toyValue.drop 0).take 4) := by
   decide
 
+/-! ## 7. A value that arrives in parts -/
+
+/-- What the writer holds between two parts: how many blocks it sealed, the bytes of
+    the block it has not filled yet, and the stored bytes it gave out. The crate's
+    `BlockSealer`. -/
+structure Sealer where
+  /-- The number the next block is sealed under. -/
+  number : Nat
+  /-- The plain bytes waiting for their block to fill. -/
+  text : List Byte
+  /-- The stored bytes given out so far. -/
+  out : List Byte
+
+/-- A writer that got nothing yet. -/
+def start : Sealer := ⟨0, [], []⟩
+
+/-- One more byte: it joins the waiting ones, and a block that is full is sealed under
+    its number at once. -/
+def pushByte (C : Cipher) (B : Nat) (s : Sealer) (b : Byte) : Sealer :=
+  if (s.text ++ [b]).length = B then
+    -- The block is full: seal it and start the next one empty.
+    ⟨s.number + 1, [], s.out ++ C.«seal» s.number (s.text ++ [b])⟩
+  else
+    -- There is still room: only wait.
+    ⟨s.number, s.text ++ [b], s.out⟩
+
+/-- One more part is its bytes, one after another. The crate's `BlockSealer::push`. -/
+def push (C : Cipher) (B : Nat) (s : Sealer) (part : List Byte) : Sealer :=
+  part.foldl (pushByte C B) s
+
+/-- The end of the value: the waiting bytes are the last block, and a value of no bytes
+    still has one. The crate's `BlockSealer::finish`. -/
+def finish (C : Cipher) (s : Sealer) : List Byte :=
+  if s.number = 0 ∨ s.text ≠ [] then s.out ++ C.«seal» s.number s.text else s.out
+
+/-- What is true after the bytes `v`, however they came: every full block was given out
+    sealed under its number, and what waits is the rest of `v`, less than a block. -/
+structure After (C : Cipher) (B : Nat) (v : List Byte) (s : Sealer) : Prop where
+  /-- The sealed blocks lie inside the value. -/
+  within : s.number * B ≤ v.length
+  /-- What waits is everything after them. -/
+  waits : s.text = v.drop (s.number * B)
+  /-- What waits is less than a block. -/
+  short : s.text.length < B
+  /-- What was given out is those blocks, each sealed under its number. -/
+  gave : s.out = (List.range s.number).flatMap fun i => C.«seal» i (block B v i)
+
+/-- One more byte at the end of a value leaves its full blocks as they were. -/
+theorem full_block_stays (B : Nat) (v : List Byte) (b : Byte) (i : Nat)
+    (full : (i + 1) * B ≤ v.length) : block B (v ++ [b]) i = block B v i := by
+  have hstep : (i + 1) * B = i * B + B := Nat.succ_mul i B
+  unfold block
+  -- The block starts inside `v`, so dropping leaves the new byte at the end.
+  rw [List.drop_append_of_le_length (by omega)]
+  -- And it ends inside `v`, so taking never reaches the new byte.
+  rw [List.take_append_of_le_length (by rw [List.length_drop]; omega)]
+
+/-- One more byte keeps [`After`] true. -/
+theorem push_byte_after (C : Cipher) (B : Nat) (v : List Byte) (s : Sealer) (b : Byte)
+    (h : After C B v s) : After C B (v ++ [b]) (pushByte C B s b) := by
+  obtain ⟨within, waits, short, gave⟩ := h
+  -- The waiting bytes and the new one are the rest of the longer value.
+  have hrest : s.text ++ [b] = (v ++ [b]).drop (s.number * B) := by
+    rw [List.drop_append_of_le_length within, waits]
+  have hlen : s.text.length = v.length - s.number * B := by
+    rw [waits, List.length_drop]
+  -- The blocks given out so far are blocks of the longer value too.
+  have hgave : (List.range s.number).flatMap (fun i => C.«seal» i (block B (v ++ [b]) i)) =
+      s.out := by
+    rw [gave]
+    simp only [List.flatMap]
+    congr 1
+    apply List.map_congr_left
+    intro i hi
+    have hlt : i < s.number := List.mem_range.mp hi
+    have hle : (i + 1) * B ≤ s.number * B := Nat.mul_le_mul_right B hlt
+    rw [full_block_stays B v b i (by omega)]
+  unfold pushByte
+  split
+  · -- The byte filled the block.
+    rename_i hfull
+    have hlast : (s.text ++ [b]).length = s.text.length + 1 := by simp
+    have hstep : (s.number + 1) * B = s.number * B + B := Nat.succ_mul s.number B
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · simp only [List.length_append, List.length_singleton]; omega
+    · -- Nothing is left after the block.
+      symm
+      apply List.drop_eq_nil_of_le
+      simp only [List.length_append, List.length_singleton]; omega
+    · simp only [List.length_nil]; omega
+    · simp only []
+      rw [List.range_succ, List.flatMap_append, hgave]
+      -- The new last block is the whole rest.
+      have hblock : block B (v ++ [b]) s.number = s.text ++ [b] := by
+        unfold block
+        rw [← hrest, ← hfull, List.take_length]
+      simp [List.flatMap, hblock]
+  · -- There is still room in the block.
+    rename_i hroom
+    have hlast : (s.text ++ [b]).length = s.text.length + 1 := by simp
+    refine ⟨?_, hrest, ?_, hgave.symm⟩
+    · simp only [List.length_append, List.length_singleton]; omega
+    · simp only [] at *; omega
+
+/-- [`After`] holds once any bytes went in, one after another. -/
+theorem pushed_after (C : Cipher) (B : Nat) :
+    ∀ (more v : List Byte) (s : Sealer), After C B v s →
+      After C B (v ++ more) (push C B s more) := by
+  intro more
+  induction more with
+  | nil => intro v s h; simpa [push] using h
+  | cons b more ih =>
+    intro v s h
+    have hnext := ih (v ++ [b]) (pushByte C B s b) (push_byte_after C B v s b h)
+    simpa [push, List.append_assoc] using hnext
+
+/-- A value that arrives in parts is stored as the same bytes as one sealed whole, however
+    it is split: `push` for each part and `finish` at the end give `stored`. -/
+theorem parts_are_stored_as_the_whole (C : Cipher) (B : Nat) (Bpos : 0 < B)
+    (parts : List (List Byte)) :
+    finish C (parts.foldl (push C B) start) = stored C B parts.flatten := by
+  -- Going part by part is going byte by byte through all of them.
+  have hflat : ∀ (parts : List (List Byte)) (s : Sealer),
+      parts.foldl (push C B) s = push C B s parts.flatten := by
+    intro parts
+    induction parts with
+    | nil => intro s; rfl
+    | cons part parts ih =>
+      intro s
+      rw [List.foldl_cons, ih, List.flatten_cons]
+      simp only [push, List.foldl_append]
+  rw [hflat]
+  generalize parts.flatten = v
+  -- A writer that got nothing is the empty value's.
+  have hstart : After C B [] start := ⟨by simp [start], by simp [start], by simpa [start] using Bpos, by simp [start]⟩
+  have h := pushed_after C B v [] start hstart
+  rw [List.nil_append] at h
+  generalize push C B start v = s at h
+  obtain ⟨within, waits, short, gave⟩ := h
+  have hlen : s.text.length = v.length - s.number * B := by
+    rw [waits, List.length_drop]
+  -- What waits is the block after the sealed ones.
+  have hrest : block B v s.number = s.text := by
+    unfold block
+    rw [← waits]
+    exact List.take_of_length_le (by omega)
+  unfold finish stored
+  split
+  · -- A last block is sealed, so the value has one block more.
+    rename_i hlast
+    have hcount : count B v.length = s.number + 1 := by
+      unfold count
+      cases hlast with
+      | inl zero =>
+        rw [zero, Nat.zero_mul] at hlen
+        have hle : (v.length + B - 1) / B < 2 := by
+          apply (Nat.div_lt_iff_lt_mul Bpos).mpr
+          omega
+        rw [zero]; omega
+      | inr waiting =>
+        have hpos : 0 < s.text.length := List.length_pos_iff.mpr waiting
+        have hdiv : (v.length + B - 1) / B = s.number + 1 := by
+          have hsum : v.length + B - 1 = (s.text.length - 1) + (s.number + 1) * B := by
+            rw [Nat.succ_mul]; omega
+          rw [hsum, Nat.add_mul_div_right _ _ Bpos, Nat.div_eq_of_lt (by omega), Nat.zero_add]
+        rw [hdiv]; omega
+    rw [hcount, List.range_succ, List.flatMap_append, ← gave]
+    simp [List.flatMap, hrest]
+  · -- The value ended with a full block, which is stored already.
+    rename_i hnone
+    have hnum : s.number ≠ 0 := fun zero => hnone (Or.inl zero)
+    have hempty : s.text = [] := Classical.byContradiction fun some => hnone (Or.inr some)
+    have hexact : v.length = s.number * B := by
+      rw [hempty, List.length_nil] at hlen; omega
+    have hcount : count B v.length = s.number := by
+      unfold count
+      have hdiv : (v.length + B - 1) / B = s.number := by
+        have hsum : v.length + B - 1 = (B - 1) + s.number * B := by omega
+        rw [hsum, Nat.add_mul_div_right _ _ Bpos, Nat.div_eq_of_lt (by omega), Nat.zero_add]
+      rw [hdiv]; omega
+    rw [hcount, ← gave]
+
 end SealedBlobRange
 
 #print axioms SealedBlobRange.full_block_is_64_kib
@@ -591,6 +775,7 @@ end SealedBlobRange
 #print axioms SealedBlobRange.an_empty_value_answers_nothing
 #print axioms SealedBlobRange.a_changed_block_leaves_the_others
 #print axioms SealedBlobRange.neg_without_the_number
+#print axioms SealedBlobRange.parts_are_stored_as_the_whole
 
 -- A range across two blocks of the toy cipher reads the value's own bytes.
 #eval SealedBlobRange.readRange SealedBlobRange.toy 4

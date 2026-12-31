@@ -92,7 +92,7 @@ impl<'a> Misses<'a> {
 
 /// Where a named value comes from.
 enum Found {
-    Upload(ListRoot),
+    Upload(BlobSource),
     Document(blob_source::Source),
 }
 
@@ -128,7 +128,7 @@ async fn claim_named(
     let mut found = Vec::with_capacity(named.len());
     for ((field, id), upload) in named.into_iter().zip(uploads) {
         let from = match upload {
-            Some(root) => Some(Found::Upload(root)),
+            Some(source) => Some(Found::Upload(source)),
             None => misses
                 .keep(blob_source::find(db, id, context, inputs).await)?
                 .map(Found::Document),
@@ -139,7 +139,7 @@ async fn claim_named(
 
     for (field, id, from) in found {
         let body = match from {
-            Found::Upload(root) => take_upload(db, field, doc, id, root, who).await?,
+            Found::Upload(source) => take_upload(db, field, doc, id, source, who).await?,
             Found::Document(source) => take_from(db, field, doc, id, source).await?,
         };
         let value = BlobValue::with_body(id, body)
@@ -150,31 +150,31 @@ async fn claim_named(
     Ok(())
 }
 
-/// The list of each value `who` uploaded and still holds.
-async fn uploads(db: &DB, who: &str, ids: &[ValueId]) -> Result<Vec<Option<ListRoot>>> {
+/// Where the bytes of each value `who` uploaded are.
+async fn uploads(db: &DB, who: &str, ids: &[ValueId]) -> Result<Vec<Option<BlobSource>>> {
     let failed = |error: &dyn std::fmt::Display| {
         QueryError::execution(format!("failed to read blob upload record: {error}"))
     };
     let txn = db.new_txn(true).await.map_err(|error| failed(&error))?;
-    let looked: Result<Vec<Option<ListRoot>>> = async {
+    let looked: Result<Vec<Option<BlobSource>>> = async {
         let systemstore = txn.systemstore().map_err(|error| failed(&error))?;
-        let mut roots = Vec::with_capacity(ids.len());
+        let mut sources = Vec::with_capacity(ids.len());
         for id in ids {
             let hash = id.to_cid().to_string();
             let record = systemstore
                 .get(&BlobUploadKey::bytes_for(&hash, who))
                 .await
                 .map_err(|error| failed(&error))?;
-            let root = record.map(|bytes| {
-                list_root(&bytes).ok_or_else(|| {
+            let source = record.map(|bytes| {
+                upload_source(&bytes).ok_or_else(|| {
                     QueryError::execution(format!(
                         "blob upload record for {hash} names no list root"
                     ))
                 })
             });
-            roots.push(root.transpose()?);
+            sources.push(source.transpose()?);
         }
-        Ok(roots)
+        Ok(sources)
     }
     .await;
     let discarded = txn.discard();
@@ -188,20 +188,28 @@ async fn take_upload(
     field: &FieldDescription,
     doc: &mut Document,
     id: ValueId,
-    root: ListRoot,
+    source: BlobSource,
     who: &str,
 ) -> Result<BlobBody> {
     let hash = id.to_cid().to_string();
+    let root = source.root();
     // From here on the write keeps the value, not the upload it came from.
     let Some(claimed) = blob_cut::Cut::hold(db, root).await? else {
         return Err(QueryError::BlobNotHeld { hash });
     };
     let size = id.size();
     let list = load_list(db, root).await?;
-    if list.total_len() != size {
+    let held = match source {
+        BlobSource::Clear(_) => Some(list.total_len()),
+        BlobSource::Sealed(_) => plain_len(list.total_len()),
+    };
+    if held != Some(size) {
         return Err(QueryError::BlobNotHeld { hash });
     }
-    let body = if pieces::is_inline(size) {
+    let body = if matches!(source, BlobSource::Sealed(_)) {
+        // The cut that follows takes the bytes from memory and encrypts them again.
+        BlobBody::Inline(query::fetcher::read_blob_bytes(db.piece_store(), source, 0, size).await?)
+    } else if pieces::is_inline(size) {
         let bytes = ValueRange::new(db.piece_store().clone(), list)
             .read(0, size)
             .await
@@ -300,10 +308,14 @@ async fn load_list(db: &DB, root: ListRoot) -> Result<PieceList> {
         .map_err(|error| crate::error::storage_query_error(error.into(), "load blob list"))
 }
 
-/// The list root an upload record's value names.
-fn list_root(bytes: &[u8]) -> Option<ListRoot> {
-    let cid = cid::Cid::try_from(bytes).ok()?;
-    ListRoot::from_cid(&cid).ok()
+/// What an upload record names: a list by its CID, or an encrypted value by the
+/// text of its seal.
+fn upload_source(record: &[u8]) -> Option<BlobSource> {
+    if let Ok(cid) = cid::Cid::try_from(record) {
+        return ListRoot::from_cid(&cid).ok().map(BlobSource::Clear);
+    }
+    let seal = std::str::from_utf8(record).ok()?.parse().ok()?;
+    Some(BlobSource::Sealed(seal))
 }
 
 /// Cuts `list`'s bytes again at `sizes`, storing every new piece and list.

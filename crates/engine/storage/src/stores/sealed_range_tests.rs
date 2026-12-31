@@ -7,7 +7,8 @@ use defra_core::{PieceKey, SealRef};
 use pieces::{CutSpec, PieceCutter, PieceList, PieceSizes};
 
 use super::{
-    plain_len, read_sealed, seal_blocks, sealed_len, sealed_range, NONCE, OVERHEAD, PLAIN,
+    plain_len, read_sealed, seal_blocks, sealed_len, sealed_range, BlockSealer, NONCE, OVERHEAD,
+    PLAIN,
 };
 use crate::backends::RegolithStore;
 use crate::corekv::engine_retry_options;
@@ -89,6 +90,44 @@ fn the_whole_value_opens_and_checks_the_tag() {
             .expect("the whole value");
 
         assert_eq!(bytes, plain);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn a_value_sealed_in_parts_opens_as_the_whole() {
+    workers::block_on(async {
+        let (_, pieces) = open_store();
+        let block = PLAIN as usize;
+        for size in [
+            0,
+            1,
+            block - 1,
+            block,
+            block + 1,
+            2 * block,
+            2 * block + 100,
+        ] {
+            for part in [1000, block, 3 * block] {
+                let plain = value(size, 0x3333_4444_5555_6666);
+                let mut sealer = BlockSealer::new(key(3));
+                let mut stored = Vec::new();
+                for bytes in plain.chunks(part) {
+                    stored.extend(sealer.push(bytes).unwrap());
+                }
+                stored.extend(sealer.finish().unwrap());
+                assert_eq!(
+                    stored.len() as u64,
+                    sealed_len(size as u64),
+                    "{size} by {part}"
+                );
+
+                let (seal, _) = stored_sealed_bytes(&pieces, &stored, &key(3)).await;
+                let opened = read_sealed(&pieces, seal, 0, size as u64).await.unwrap();
+                assert!(opened == plain, "{size} by {part}");
+            }
+        }
     })
     .unwrap();
 }

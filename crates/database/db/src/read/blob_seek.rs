@@ -82,6 +82,10 @@ impl BlobSeekReader {
         self
     }
 
+    pub(crate) fn reader(&self) -> &BlobReader {
+        &self.reader
+    }
+
     pub fn size(&self) -> u64 {
         self.reader.size()
     }

@@ -32,7 +32,12 @@ impl Node {
             },
             None => request,
         };
-        Ok(db::hybrid_search_dense(self.runner.as_ref(), self.embedding_config(), request).await?)
+        Ok(db::hybrid_search_dense(
+            self.state().runner.as_ref(),
+            self.embedding_config(),
+            request,
+        )
+        .await?)
     }
 
     /// The `maxTokens` of embedding `field` on `collection`, or on the chunk
