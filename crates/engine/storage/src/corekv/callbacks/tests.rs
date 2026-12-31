@@ -281,3 +281,180 @@ fn a_panicking_publication_releases_its_waiter() {
     })
     .unwrap();
 }
+
+/// A registry nobody took the ends of belongs to a transaction that ended
+/// without a commit: only its abort callbacks run, once.
+#[test]
+fn a_dropped_registry_runs_only_its_abort_callbacks() {
+    let seen = Seen::default();
+    let mut callbacks = TxnCallbacks::default();
+    callbacks
+        .on_commit(OnCommit::Sync(seen.sync("commit")))
+        .unwrap();
+    callbacks.on_abort(OnAbort::Sync(seen.sync("abort-1")));
+    let mut appended = TxnCallbacks::default();
+    appended.on_abort(OnAbort::Sync(seen.sync("abort-2")));
+    callbacks.append(appended);
+    assert!(seen.take().is_empty(), "appending ends nothing");
+    drop(callbacks);
+    assert_eq!(seen.take(), ["abort-1", "abort-2"]);
+}
+
+#[test]
+fn a_commit_forgets_its_abort_callbacks() {
+    let seen = Seen::default();
+    let mut callbacks = TxnCallbacks::default();
+    callbacks.on_abort(OnAbort::Sync(seen.sync("sync")));
+    callbacks.on_abort(OnAbort::Async(seen.future("async")));
+    callbacks.into_ends().1.forget();
+    assert!(seen.take().is_empty());
+}
+
+/// Dropped while it awaits an async callback, a run leaves that callback and
+/// every one after it to run, and none of them twice.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_run_dropped_half_way_still_finishes_every_callback() {
+    crate::backends::test_suite::on_workers(|| async {
+        let seen = Seen::default();
+        let (release, finished) = (Arc::new(Event::new()), Arc::new(Event::new()));
+        let mut callbacks = TxnCallbacks::default();
+        callbacks.on_abort(OnAbort::Async(seen.future("first")));
+        let (held, waits) = (seen.clone(), Arc::clone(&release));
+        callbacks.on_abort(OnAbort::Async(Box::new(move || {
+            Box::pin(async move {
+                held.0.push("held");
+                waits.wait().await;
+                held.0.push("released");
+            })
+        })));
+        let (last, done) = (seen.clone(), Arc::clone(&finished));
+        callbacks.on_abort(OnAbort::Async(Box::new(move || {
+            Box::pin(async move {
+                last.0.push("last");
+                done.set();
+            })
+        })));
+        callbacks.on_abort(OnAbort::Sync(seen.sync("sync")));
+
+        let mut run = Box::pin(callbacks.into_ends().1.run());
+        assert!(futures::poll!(run.as_mut()).is_pending());
+        assert_eq!(seen.take(), ["first", "held"]);
+        drop(run);
+        assert_eq!(
+            seen.take(),
+            ["sync"],
+            "a drop cannot wait for the async ones"
+        );
+        release.set();
+        workers::timeout(std::time::Duration::from_secs(5), finished.wait())
+            .await
+            .unwrap();
+        assert_eq!(seen.take(), ["released", "last"]);
+    });
+}
+
+/// An async abort callback that panics, under way at the drop, when it is
+/// called or while it is polled, stops none behind it: the one behind each of
+/// the three runs, and every callback runs exactly once, the async ones in
+/// registration order and the sync one at the drop.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_panicking_async_abort_callback_does_not_stop_the_ones_behind_it() {
+    crate::backends::test_suite::on_workers(|| async {
+        let seen = Seen::default();
+        let (release, finished) = (Arc::new(Event::new()), Arc::new(Event::new()));
+        let mut callbacks = TxnCallbacks::default();
+        let (resumed, waits) = (seen.clone(), Arc::clone(&release));
+        callbacks.on_abort(OnAbort::Async(Box::new(move || {
+            Box::pin(async move {
+                waits.wait().await;
+                resumed.0.push("resumed");
+                panic!("resumed");
+            })
+        })));
+        callbacks.on_abort(OnAbort::Async(seen.future("behind resumed")));
+        let called = seen.clone();
+        callbacks.on_abort(OnAbort::Async(Box::new(
+            move || -> MaybeBoxFuture<'static, ()> {
+                called.0.push("called");
+                panic!("called");
+            },
+        )));
+        callbacks.on_abort(OnAbort::Async(seen.future("behind called")));
+        let polled = seen.clone();
+        callbacks.on_abort(OnAbort::Async(Box::new(
+            move || -> MaybeBoxFuture<'static, ()> {
+                Box::pin(async move {
+                    polled.0.push("polled");
+                    panic!("polled");
+                })
+            },
+        )));
+        callbacks.on_abort(OnAbort::Async(seen.future("behind polled")));
+        callbacks.on_abort(OnAbort::Sync(seen.sync("sync")));
+        let (last, done) = (seen.clone(), Arc::clone(&finished));
+        callbacks.on_abort(OnAbort::Async(Box::new(move || {
+            Box::pin(async move {
+                last.0.push("last");
+                done.set();
+            })
+        })));
+
+        let mut run = Box::pin(callbacks.into_ends().1.run());
+        assert!(futures::poll!(run.as_mut()).is_pending());
+        drop(run);
+        assert_eq!(seen.take(), ["sync"]);
+        release.set();
+        workers::timeout(std::time::Duration::from_secs(5), finished.wait())
+            .await
+            .expect("the callback behind the panicking ones ran");
+        assert_eq!(
+            seen.take(),
+            [
+                "resumed",
+                "behind resumed",
+                "called",
+                "behind called",
+                "polled",
+                "behind polled",
+                "last",
+            ]
+        );
+    });
+}
+
+/// A panic that ends a transaction still runs its abort callbacks, and one of
+/// them panicking too neither aborts the process nor stops the next.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_panic_that_ends_a_transaction_runs_every_abort_callback() {
+    let seen = Seen::default();
+    let registered = seen.clone();
+    let panic = std::panic::catch_unwind(AssertUnwindSafe(move || {
+        let mut callbacks = TxnCallbacks::default();
+        callbacks.on_abort(OnAbort::Sync(registered.sync("before")));
+        callbacks.on_abort(OnAbort::Sync(Box::new(|| panic!("the callback's own"))));
+        callbacks.on_abort(OnAbort::Sync(registered.sync("after")));
+        panic!("the transaction's work");
+    }))
+    .unwrap_err();
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"the transaction's work")
+    );
+    assert_eq!(seen.take(), ["before", "after"]);
+}
+
+/// With nothing else unwinding, a callback's panic reaches the caller, after
+/// the callbacks that follow it ran.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_abort_callback_that_panics_unwinds_once_the_others_ran() {
+    let seen = Seen::default();
+    let mut callbacks = TxnCallbacks::default();
+    callbacks.on_abort(OnAbort::Sync(Box::new(|| panic!("refused"))));
+    callbacks.on_abort(OnAbort::Sync(seen.sync("after")));
+    assert!(std::panic::catch_unwind(AssertUnwindSafe(move || drop(callbacks))).is_err());
+    assert_eq!(seen.take(), ["after"]);
+}
