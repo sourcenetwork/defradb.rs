@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, FieldKind, ScalarKind};
-use serde_json::Value as JsonValue;
+use serde_json::{Map, Value as JsonValue};
 
 use crate::error::Result;
-use crate::mapper::{AggregateTarget, AggregateType, Requestable, Select};
+use crate::mapper::{AggregateTarget, AggregateType, OrderBy, Requestable, Select};
 use crate::plan::aggregate::{Extreme, Extremum, SumTotal};
 
 use super::super::QueryRunner;
@@ -40,6 +40,43 @@ fn order(value: &JsonValue, expected: &JsonValue) -> std::cmp::Ordering {
     }
 }
 
+fn per_row_target(target: &AggregateTarget) -> bool {
+    !target.host_name.is_empty() && target.host_name != "GROUP"
+}
+
+/// If even one key needs a computed aggregate, replay the *whole* order.
+/// The plan cannot break ties on an aggregate that does not exist yet.
+pub(super) fn aggregate_order(select: &Select) -> Option<&OrderBy> {
+    select.order_by.as_ref().filter(|order| {
+        select.fields.iter().any(|field| {
+            matches!(field, Requestable::Aggregate(agg)
+            if agg.targets.iter().any(per_row_target)
+                && order.conditions.iter().any(|key| {
+                    matches!(key.fields.as_slice(), [name] if name == agg.output_name())
+                }))
+        })
+    })
+}
+
+/// The same predicate that waits for rendered aggregates also determines
+/// whether the plan can safely discard parents outside the requested page.
+pub(super) fn aggregate_alias_filter(select: &Select) -> Option<&Map<String, JsonValue>> {
+    let aliases = select
+        .filter
+        .as_ref()?
+        .conditions()
+        .get("_alias")?
+        .as_object()?;
+    select
+        .fields
+        .iter()
+        .any(|field| {
+            matches!(field, Requestable::Aggregate(agg)
+                if aliases.contains_key(agg.output_name()) && agg.targets.iter().any(per_row_target))
+        })
+        .then_some(aliases)
+}
+
 impl QueryRunner {
     /// Compute aggregate values from joined relation data.
     ///
@@ -53,6 +90,7 @@ impl QueryRunner {
         select: &Select,
         aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
         float32_targets: &RapidHashMap<String, Float32Sum>,
+        alias_filter: Option<&Map<String, JsonValue>>,
     ) -> Result<Vec<JsonValue>> {
         let mut aggregates_info = Vec::new();
         for requestable in &select.fields {
@@ -63,7 +101,7 @@ impl QueryRunner {
             let mut float_sum = false;
             for target in &agg.targets {
                 // GROUP targets are handled by GroupByNode and aggregate nodes.
-                if target.host_name.is_empty() || target.host_name == "GROUP" {
+                if !per_row_target(target) {
                     continue;
                 }
                 let precision = if agg.aggregate_type == AggregateType::Sum {
@@ -377,86 +415,15 @@ impl QueryRunner {
             }
         }
 
-        // Apply post-aggregate filtering if needed
-        // When filter uses _alias to reference computed aggregates, the SelectNode can't
-        // filter during plan execution since aggregate values don't exist yet.
-        // Example: filter: {_alias: {publishedCount: {_gt: 0}}}
-        if let Some(ref filter) = select.filter {
-            let aggregate_output_names: RapidHashSet<&str> = aggregates_info
-                .iter()
-                .map(|aggregate| aggregate.output_name)
-                .collect();
-
-            // Check if filter has _alias conditions referencing aggregate names
-            if let Some(alias_conditions) = filter.conditions().get("_alias") {
-                if let Some(alias_obj) = alias_conditions.as_object() {
-                    let needs_post_filter = alias_obj
-                        .keys()
-                        .any(|k| aggregate_output_names.contains(k.as_str()));
-
-                    if needs_post_filter {
-                        results.retain(|result| {
-                            if let Some(obj) = result.as_object() {
-                                // Evaluate each alias condition
-                                for (alias_name, condition) in alias_obj {
-                                    if let Some(value) = obj.get(alias_name) {
-                                        if !matches_alias_condition(value, condition) {
-                                            return false;
-                                        }
-                                    } else {
-                                        // Alias field not found in result, filter it out
-                                        return false;
-                                    }
-                                }
-                            }
-                            true
-                        });
-                    }
-                }
-            }
-        }
-
-        // Apply post-aggregate ordering if needed
-        // When order references aggregate aliases (e.g., order: {_alias: {total: DESC}}),
-        // the OrderByNode can't sort during plan execution since values don't exist yet.
-        if let Some(ref order_by) = select.order_by {
-            let aggregate_output_names: RapidHashSet<&str> = aggregates_info
-                .iter()
-                .map(|aggregate| aggregate.output_name)
-                .collect();
-
-            let needs_post_sort = order_by.conditions.iter().any(|c| {
-                c.fields.len() == 1 && aggregate_output_names.contains(c.fields[0].as_str())
+        if let Some(aliases) = alias_filter {
+            results.retain(|row| {
+                row.as_object().is_none_or(|obj| {
+                    aliases.iter().all(|(name, condition)| {
+                        obj.get(name)
+                            .is_some_and(|value| matches_alias_condition(value, condition))
+                    })
+                })
             });
-
-            if needs_post_sort {
-                results.sort_by(|a, b| {
-                    for condition in &order_by.conditions {
-                        if condition.fields.len() != 1 {
-                            continue;
-                        }
-                        let field = &condition.fields[0];
-                        let a_val = a.as_object().and_then(|o| o.get(field));
-                        let b_val = b.as_object().and_then(|o| o.get(field));
-                        let ord = match (a_val, b_val) {
-                            (Some(a), Some(b)) => order(a, b),
-                            (Some(_), None) => std::cmp::Ordering::Greater,
-                            (None, Some(_)) => std::cmp::Ordering::Less,
-                            (None, None) => std::cmp::Ordering::Equal,
-                        };
-                        let ord =
-                            if matches!(condition.direction, crate::mapper::OrderDirection::Desc) {
-                                ord.reverse()
-                            } else {
-                                ord
-                            };
-                        if ord != std::cmp::Ordering::Equal {
-                            return ord;
-                        }
-                    }
-                    std::cmp::Ordering::Equal
-                });
-            }
         }
 
         // Clean up internal aggregate keys from output (keys like "__agg_published__count")
