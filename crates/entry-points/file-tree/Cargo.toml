@@ -22,9 +22,11 @@ defra-node = { path = "../defra-node", default-features = false }
 schema = { path = "../../foundation/schema" }
 
 [dev-dependencies]
+edge = { path = "../../foundation/edge", features = ["testing"] }
 identity = { path = "../../building-blocks/identity" }
 mantra-macros = "0.9"
 workers = { path = "../../foundation/workers" }
+defra-node = { path = "../defra-node", default-features = false, features = ["p2p"] }
 
 [lints]
 workspace = true

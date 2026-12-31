@@ -49,7 +49,7 @@ Removing a file deletes its document. Removing a folder that has entries is refu
 # `defra.tree.apart`: What people do apart never loses a file
 
 - **Parents:** ["defra.tree"]
-- **Scenarios:** ["tree::one_name_twice_shows_the_second_apart", "moves::what_was_put_into_a_removed_folder_is_a_stray", "moves::a_ring_shows_its_smallest_folder_apart", "moves::a_folder_of_a_ring_moves_within_what_is_shown", "moves::a_rename_in_place_moves_nothing_else"]
+- **Scenarios:** ["tree::one_name_twice_shows_the_second_apart", "moves::what_was_put_into_a_removed_folder_is_a_stray", "moves::a_ring_shows_its_smallest_folder_apart", "moves::a_folder_of_a_ring_moves_within_what_is_shown", "moves::a_rename_in_place_moves_nothing_else", "apart::two_folders_moved_into_each_other_show_one_tree", "apart::a_file_put_into_a_removed_folder_is_a_stray_on_both", "apart::one_name_taken_twice_stays_two_files_on_both", "apart::a_rename_and_an_edit_of_one_file_both_stay"]
 
 Two people move, rename and remove while they are apart, and after they sync everyone who holds the same documents is shown the same tree. Nothing is repaired in the background: the tree is read from the documents by these rules.
 

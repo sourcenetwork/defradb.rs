@@ -87,9 +87,9 @@ where
     let nonce = generate_nonce().map_err(|error| Error::Node(error.to_string()))?;
     input.insert("nonce".to_string(), json!(hex::encode(nonce)));
     let query = format!(
-        "mutation($input: {collection}MutationInputArg!) {{ add_{collection}(input: $input) {{ {SELECTION} }} }}"
+        "mutation($input: [{collection}MutationInputArg!]!) {{ add_{collection}(input: $input) {{ {SELECTION} }} }}"
     );
-    let request = QueryRequest::new(query).with_variables(json!({ "input": input }));
+    let request = QueryRequest::new(query).with_variables(json!({ "input": [input] }));
     let field = format!("add_{collection}");
     rows(node.run(request).await, &field)?
         .into_iter()

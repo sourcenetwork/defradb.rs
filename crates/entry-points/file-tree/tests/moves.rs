@@ -56,8 +56,7 @@ fn a_move_keeps_what_is_below_and_the_id() {
         let refused = tree
             .find("/music/2026")
             .await
-            .err()
-            .expect("the old path leads nowhere");
+            .expect_err("the old path leads nowhere");
         assert_eq!(refused.to_string(), "no such file or folder: /music/2026");
 
         node.shutdown().await.unwrap();
@@ -80,8 +79,7 @@ fn a_folder_is_not_moved_into_itself() {
             let refused = tree
                 .rename("/a", to)
                 .await
-                .err()
-                .expect("a folder is not moved into itself");
+                .expect_err("a folder is not moved into itself");
             assert_eq!(
                 refused.to_string(),
                 "a folder can not be moved into itself: /a"
@@ -136,8 +134,7 @@ fn a_move_onto_a_taken_name_is_refused() {
         let refused = tree
             .rename("/a", "/b")
             .await
-            .err()
-            .expect("a taken name is refused");
+            .expect_err("a taken name is refused");
         assert_eq!(refused.to_string(), "already exists: /b");
 
         let same = tree.find("/a").await.unwrap().unwrap();
@@ -146,8 +143,7 @@ fn a_move_onto_a_taken_name_is_refused() {
         let refused = tree
             .copy("/a", "/b")
             .await
-            .err()
-            .expect("a taken name is refused");
+            .expect_err("a taken name is refused");
         assert_eq!(refused.to_string(), "already exists: /b");
 
         node.shutdown().await.unwrap();
@@ -178,8 +174,7 @@ fn a_copy_names_the_same_bytes() {
         let refused = tree
             .copy("/music", "/m")
             .await
-            .err()
-            .expect("a folder is not copied");
+            .expect_err("a folder is not copied");
         assert_eq!(refused.to_string(), "not a file: /music");
 
         node.shutdown().await.unwrap();
@@ -202,15 +197,14 @@ fn a_full_folder_goes_only_when_asked() {
         let refused = tree
             .remove("/music")
             .await
-            .err()
-            .expect("a full folder stays");
+            .expect_err("a full folder stays");
         assert_eq!(refused.to_string(), "folder is not empty: /music");
 
         tree.remove_all("/music").await.unwrap();
         assert!(tree.list("/", None, 10).await.unwrap().is_empty());
         assert!(tree.strays().await.unwrap().is_empty());
 
-        let refused = tree.remove("/").await.err().expect("the top is no entry");
+        let refused = tree.remove("/").await.expect_err("the top is no entry");
         assert_eq!(refused.to_string(), "folder is not empty: /");
 
         node.shutdown().await.unwrap();
@@ -235,7 +229,7 @@ fn what_was_put_into_a_removed_folder_is_a_stray() {
             .content
             .expect("a file holds content");
         let query =
-            "mutation($input: FilesMutationInputArg!) { add_Files(input: $input) { _docID } }";
+            "mutation($input: [FilesMutationInputArg!]!) { add_Files(input: $input) { _docID } }";
         let input = json!({
             "name": "lost.txt",
             "parent": gone.id,
@@ -243,7 +237,7 @@ fn what_was_put_into_a_removed_folder_is_a_stray() {
             "content": { "hash": held.hash, "size": held.size },
             "nonce": "1",
         });
-        let request = QueryRequest::new(query).with_variables(json!({ "input": input }));
+        let request = QueryRequest::new(query).with_variables(json!({ "input": [input] }));
         let response = node
             .with_identity(who.clone())
             .execute_request(request)
@@ -332,8 +326,7 @@ fn a_folder_of_a_ring_moves_within_what_is_shown() {
         let refused = tree
             .rename(&a, &format!("{b}/x"))
             .await
-            .err()
-            .expect("the stray is shown above the other");
+            .expect_err("the stray is shown above the other");
         assert_eq!(
             refused.to_string(),
             format!("a folder can not be moved into itself: {a}")

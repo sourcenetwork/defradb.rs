@@ -78,22 +78,19 @@ fn a_path_that_leads_nowhere_or_through_a_file_is_refused() {
         let refused = tree
             .find("/none")
             .await
-            .err()
-            .expect("a path that leads nowhere is refused");
+            .expect_err("a path that leads nowhere is refused");
         assert_eq!(refused.to_string(), "no such file or folder: /none");
 
         let refused = tree
             .find("/a.txt/b")
             .await
-            .err()
-            .expect("a path through a file is refused");
+            .expect_err("a path through a file is refused");
         assert_eq!(refused.to_string(), "not a folder: /a.txt");
 
         let refused = tree
             .find("a")
             .await
-            .err()
-            .expect("a path without `/` is refused");
+            .expect_err("a path without `/` is refused");
         assert_eq!(refused.to_string(), "not a path: a");
 
         let refused = tree
@@ -106,8 +103,7 @@ fn a_path_that_leads_nowhere_or_through_a_file_is_refused() {
         let refused = tree
             .list("/a.txt", None, 10)
             .await
-            .err()
-            .expect("a file is not listed");
+            .expect_err("a file is not listed");
         assert_eq!(refused.to_string(), "not a folder: /a.txt");
 
         assert!(tree.find("/").await.unwrap().is_none());
@@ -123,8 +119,7 @@ fn a_path_that_leads_nowhere_or_through_a_file_is_refused() {
         let refused = tree
             .find("bae-none/x")
             .await
-            .err()
-            .expect("a path from an ID that is no entry leads nowhere");
+            .expect_err("a path from an ID that is no entry leads nowhere");
         assert_eq!(refused.to_string(), "no such file or folder: bae-none/x");
 
         node.shutdown().await.unwrap();
@@ -185,7 +180,7 @@ fn one_name_twice_shows_the_second_apart() {
 
         let mut ids = Vec::new();
         let query =
-            "mutation($input: FilesMutationInputArg!) { add_Files(input: $input) { _docID } }";
+            "mutation($input: [FilesMutationInputArg!]!) { add_Files(input: $input) { _docID } }";
         let held = put(&tree, "/seed/held", &xorshift(4, 100))
             .await
             .content
@@ -199,7 +194,7 @@ fn one_name_twice_shows_the_second_apart() {
                 "nonce": nonce,
             });
             let request =
-                QueryRequest::new(query).with_variables(serde_json::json!({ "input": input }));
+                QueryRequest::new(query).with_variables(serde_json::json!({ "input": [input] }));
             let response = node
                 .with_identity(who.clone())
                 .execute_request(request)
@@ -260,8 +255,7 @@ fn a_name_that_is_taken_is_refused() {
         let refused = tree
             .create_folder("/music")
             .await
-            .err()
-            .expect("a taken name is refused");
+            .expect_err("a taken name is refused");
         assert_eq!(refused.to_string(), "already exists: /music");
 
         let refused = tree
@@ -274,8 +268,7 @@ fn a_name_that_is_taken_is_refused() {
         let refused = tree
             .create_folder("/")
             .await
-            .err()
-            .expect("the top is no folder to make");
+            .expect_err("the top is no folder to make");
         assert_eq!(refused.to_string(), "already exists: /");
 
         node.shutdown().await.unwrap();
