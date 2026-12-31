@@ -67,7 +67,9 @@ impl BlobSource {
                 std::iter::once(offset..offset.saturating_add(len).min(stored)).collect()
             }
             BlobSource::Sealed(_) => {
-                storage::stores::sealed_range::sealed_ranges(offset, len, stored)
+                storage::stores::sealed_range::sealed_range(offset, len, stored)
+                    .into_iter()
+                    .collect()
             }
         }
     }
