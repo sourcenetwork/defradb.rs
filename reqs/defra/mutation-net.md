@@ -994,6 +994,13 @@ Two nodes that each list the other as a replicator for a collection continue to 
 
 `create_Users(input: {name: "John"}) { name }` returns `{"create_Users": [{"name": "John"}]}`, while the same mutation written `add_Users` answers under `add_Users`, and an alias answers under the alias.
 
+# `defra.mutation.field_kinds.float32_range`: Float32 inputs must stay finite
+
+- **Parents:** ["go.mutation.field_kinds.numeric"]
+- **Scenarios:** ["mutation::float32_overflow::overflowing_float32_inputs_leave_no_writes"]
+
+Adding or updating a `Float32`, `[Float32!]` or `[Float32]` with `1e39` or `-1e39` fails before writing any field. For `score: 1e39` the error is `In field "score": Expected type "Float32", found 1e39.` A list also names the zero-based element: `required: [1, 1e39]` gives `In field "required": In element #1: Expected type "Float32", found 1e39.` and `optional: [null, -1e39]` gives `In field "optional": In element #1: Expected type "Float32", found -1e39.` A real null in a nullable list remains null. Both finite `Float32` extrema and either sign of `1e39` in `Float64` are accepted.
+
 # `defra.mutation.field_kinds.float32_stored_narrow`: A generated embedding is stored as float32
 
 - **Parents:** ["go.mutation.field_kinds.numeric"]
