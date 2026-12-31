@@ -7,35 +7,35 @@ An app that embeds the node keeps files and folders in the database and works on
 # `defra.tree.shape`: One document is one file or one folder
 
 - **Parents:** ["defra.tree"]
-- **Scenarios:** []
+- **Scenarios:** ["tree::a_collection_without_the_fields_is_no_tree"]
 
 A tree lives in a collection with the fields `name: String`, `parent: String`, `folder: Boolean` and `content: Blob`, and an index on `parent` and `name`. `parent` is the `_docID` of the folder the entry is in, and the empty string at the top. A collection may have more fields, and a policy, and the library leaves them alone. A collection that lacks one of the four, or has it with another kind, is refused when the tree is opened: `not a file tree. Collection: Notes, Field: content`. A name is not empty, is not `.` or `..`, and has no `/` and no zero byte; any other is refused before anything is stored: `not a file name: a/b`. A path that does not begin with `/` or has an empty step is refused as `not a path: music//a`.
 
 # `defra.tree.path`: A path names an entry from the top
 
 - **Parents:** ["defra.tree"]
-- **Scenarios:** []
+- **Scenarios:** ["tree::a_path_that_leads_nowhere_or_through_a_file_is_refused"]
 
 `/music/2026/talk.wav` is the entry `talk.wav` in the folder `2026` in the folder `music` at the top, and each step is one lookup in the index. A path that leads nowhere is refused with the path as it was asked: `no such file or folder: /music/2027`. A path through a file is refused as `not a folder: /music/2026/talk.wav`. A folder the caller may not read leads nowhere for that caller, as any document it may not read is absent.
 
 # `defra.tree.list`: Listing a folder reads that folder only
 
 - **Parents:** ["defra.tree"]
-- **Scenarios:** []
+- **Scenarios:** ["tree::listing_reads_one_folder_in_pages"]
 
 Listing answers the entries of one folder ordered by name, in pages that never split the entries of one name, each with its ID, its name, whether it is a folder, and for a file its hash and size. It reads the index of the parent and no piece of any file, so a folder of 10 files in a tree of 100000 is listed by reading 10 documents.
 
 # `defra.tree.file`: A file is written, read and changed as a stream
 
 - **Parents:** ["defra.tree"]
-- **Scenarios:** []
+- **Scenarios:** ["tree::a_file_is_written_read_and_found_by_its_path", "tree::an_edit_changes_a_part_of_a_file"]
 
 Writing a file takes its bytes in chunks and ends with one write of the document, so a reader sees the old file or the new one and never a part. Reading gives the reader of `defra.blob.range.reader`, and changing a part gives the edit of `defra.blob.writer.edit`. Two people who change one file while they are apart both succeed; after they sync the later write is the file, and the other is in the document's history.
 
 # `defra.tree.move`: A move or a rename writes one document and no bytes
 
 - **Parents:** ["defra.tree"]
-- **Scenarios:** []
+- **Scenarios:** ["tree::a_name_that_is_taken_is_refused"]
 
 Renaming a file and moving it to another folder change the `name` and the `parent` of its document and nothing else, and everything below a moved folder comes along unwritten. A copy of a file names the same `{hash, size}` and stores no piece. A move of a folder into itself or below itself is refused: `a folder can not be moved into itself: /music`. Creating, moving or renaming onto a name the folder has already is refused as `already exists: /music/talk.wav`, and the check and the write are one transaction. Two writers who take one name in the same moment may both succeed; then both entries stay, as when they were made apart (`defra.tree.apart`).
 
@@ -49,7 +49,7 @@ Removing a file deletes its document. Removing a folder that has entries is refu
 # `defra.tree.apart`: What people do apart never loses a file
 
 - **Parents:** ["defra.tree"]
-- **Scenarios:** []
+- **Scenarios:** ["tree::one_name_twice_shows_the_second_apart"]
 
 Two people move, rename and remove while they are apart, and after they sync everyone who holds the same documents is shown the same tree. Nothing is repaired in the background: the tree is read from the documents by these rules.
 
