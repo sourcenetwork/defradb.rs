@@ -205,7 +205,16 @@ fn a_full_folder_goes_only_when_asked() {
         assert!(tree.strays().await.unwrap().is_empty());
 
         let refused = tree.remove("/").await.expect_err("the top is no entry");
-        assert_eq!(refused.to_string(), "folder is not empty: /");
+        assert_eq!(refused.to_string(), "the top of the tree stays: /");
+
+        let refused = tree
+            .rename("/", "/x")
+            .await
+            .expect_err("the top is no entry");
+        assert_eq!(refused.to_string(), "the top of the tree stays: /");
+
+        let refused = tree.remove_all("/").await.expect_err("the top is no entry");
+        assert_eq!(refused.to_string(), "the top of the tree stays: /");
 
         node.shutdown().await.unwrap();
     })
@@ -331,6 +340,46 @@ fn a_folder_of_a_ring_moves_within_what_is_shown() {
             refused.to_string(),
             format!("a folder can not be moved into itself: {a}")
         );
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.tree.apart")]
+fn a_stray_moves_into_a_folder_and_is_removed() {
+    workers::block_on(async {
+        let node = Node::builder().build().await.unwrap();
+        let who = caller();
+        {
+            let tree = tree(&node, &who).await;
+            let (smaller, larger) = ring(&node, &who, &tree).await;
+            tree.create_folder("/box").await.unwrap();
+
+            let refused = tree
+                .remove(&smaller)
+                .await
+                .expect_err("the stray is not empty");
+            assert_eq!(
+                refused.to_string(),
+                format!("folder is not empty: {smaller}")
+            );
+
+            tree.rename(&smaller, "/box/in").await.unwrap();
+            assert!(tree.strays().await.unwrap().is_empty());
+            assert_eq!(tree.find("/box/in").await.unwrap().unwrap().id, smaller);
+            let inside = tree.list(&smaller, None, 10).await.unwrap();
+            assert_eq!(inside.len(), 1);
+            assert_eq!(inside[0].id, larger);
+        }
+        node.shutdown().await.unwrap();
+
+        let node = Node::builder().build().await.unwrap();
+        let tree = tree(&node, &who).await;
+        let (smaller, _) = ring(&node, &who, &tree).await;
+        tree.remove_all(&smaller).await.unwrap();
+        assert!(tree.list("/", None, 10).await.unwrap().is_empty());
+        assert!(tree.strays().await.unwrap().is_empty());
         node.shutdown().await.unwrap();
     })
     .unwrap();

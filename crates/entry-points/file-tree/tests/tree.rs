@@ -94,6 +94,12 @@ fn a_path_that_leads_nowhere_or_through_a_file_is_refused() {
         assert_eq!(refused.to_string(), "not a path: a");
 
         let refused = tree
+            .find("/a/..")
+            .await
+            .expect_err("a step that is no name is refused");
+        assert_eq!(refused.to_string(), "not a file name: ..");
+
+        let refused = tree
             .read("/music")
             .await
             .err()
@@ -121,6 +127,58 @@ fn a_path_that_leads_nowhere_or_through_a_file_is_refused() {
             .await
             .expect_err("a path from an ID that is no entry leads nowhere");
         assert_eq!(refused.to_string(), "no such file or folder: bae-none/x");
+
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.tree.file")]
+fn an_empty_file_is_a_file() {
+    workers::block_on(async {
+        let node = Node::builder().build().await.unwrap();
+        let who = caller();
+        let tree = tree(&node, &who).await;
+
+        let empty = put(&tree, "/empty", b"").await;
+        let page = tree.list("/", None, 10).await.unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].shown, "empty");
+        assert!(!page[0].folder);
+        assert!(all(&tree, "/empty").await.is_empty());
+
+        let written = put(&tree, "/empty", b"now").await;
+        assert_eq!(written.id, empty.id);
+        assert_eq!(all(&tree, "/empty").await, b"now".to_vec());
+
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.tree.list")]
+fn a_page_is_never_longer_than_asked_unless_one_name_goes_on() {
+    workers::block_on(async {
+        let node = Node::builder().build().await.unwrap();
+        let who = caller();
+        let tree = tree(&node, &who).await;
+        put(&tree, "/a", b"a").await;
+        put(&tree, "/b", b"b").await;
+        put(&tree, "/c", b"c").await;
+
+        let two = tree.list("/", None, 2).await.unwrap();
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0].shown, "a");
+        assert_eq!(two[1].shown, "b");
+
+        let more = tree.list("/", Some("b"), 2).await.unwrap();
+        assert_eq!(more.len(), 1);
+        assert_eq!(more[0].shown, "c");
+
+        let three = tree.list("/", None, 3).await.unwrap();
+        assert_eq!(three.len(), 3);
 
         node.shutdown().await.unwrap();
     })
@@ -314,6 +372,94 @@ fn a_collection_without_the_fields_is_no_tree() {
             );
             node.shutdown().await.unwrap();
         }
+    })
+    .unwrap();
+}
+
+const POLICY: &str = r#"
+name: Tree
+resources:
+  - name: files
+    relations:
+      - name: reader
+    permissions:
+      - name: read
+        expr: reader
+      - name: update
+      - name: delete
+"#;
+
+#[test]
+#[mantra_macros::req_test("defra.tree.path")]
+fn a_reader_sees_what_is_shared_and_changes_nothing() {
+    workers::block_on(async {
+        let node = Node::builder().build().await.unwrap();
+        let (owner, reader) = (caller(), caller());
+        let policy = node
+            .with_identity(owner.clone())
+            .add_dac_policy(POLICY, None)
+            .await
+            .unwrap();
+        let sdl = FileTree::sdl("Files").replacen(
+            "type Files",
+            &format!("type Files @policy(id: \"{policy}\", resource: \"files\")"),
+            1,
+        );
+        node.with_identity(owner.clone())
+            .add_collection(&sdl)
+            .await
+            .unwrap();
+        let mine = FileTree::open(node.with_identity(owner.clone()), "Files")
+            .await
+            .unwrap();
+        let theirs = FileTree::open(node.with_identity(reader.clone()), "Files")
+            .await
+            .unwrap();
+
+        mine.create_folder("/private").await.unwrap();
+        put(&mine, "/private/a.txt", b"private").await;
+        let shared = put(&mine, "/shared.txt", b"shared").await;
+        put(&mine, "/hidden.txt", b"hidden").await;
+        node.with_identity(owner.clone())
+            .add_dac_actor_relationship("Files", &shared.id, "reader", reader.as_str())
+            .await
+            .unwrap();
+
+        let page = theirs.list("/", None, 10).await.unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].shown, "shared.txt");
+        assert_eq!(all(&theirs, "/shared.txt").await, b"shared".to_vec());
+
+        let refused = theirs
+            .find("/private/a.txt")
+            .await
+            .expect_err("the private file is not seen");
+        assert_eq!(
+            refused.to_string(),
+            "no such file or folder: /private/a.txt"
+        );
+
+        let refused = theirs
+            .remove("/shared.txt")
+            .await
+            .expect_err("a reader removes nothing");
+        assert!(
+            refused.to_string().contains("not authorized to access"),
+            "{refused}"
+        );
+
+        let refused = theirs
+            .rename("/shared.txt", "/x")
+            .await
+            .expect_err("a reader moves nothing");
+        assert!(
+            refused.to_string().contains("not authorized to access"),
+            "{refused}"
+        );
+
+        assert_eq!(all(&mine, "/shared.txt").await, b"shared".to_vec());
+
+        node.shutdown().await.unwrap();
     })
     .unwrap();
 }
