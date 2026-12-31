@@ -3503,6 +3503,7 @@ dependencies = [
  "mantra-macros",
  "query",
  "rapidhash",
+ "regolith",
  "schema",
  "serde",
  "serde-wasm-bindgen",
@@ -7241,6 +7242,7 @@ dependencies = [
 name = "pg-compat"
 version = "0.5.0"
 dependencies = [
+ "acp",
  "async-trait",
  "bytes",
  "chrono",
@@ -7261,6 +7263,7 @@ dependencies = [
  "regolith",
  "rustls",
  "schema",
+ "serde",
  "serde_json",
  "sqlparser",
  "storage",
@@ -8914,8 +8917,8 @@ dependencies = [
 
 [[package]]
 name = "sagax"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=243577a1f17aef01c3940e0e6e9c6dc235d1d2d1#243577a1f17aef01c3940e0e6e9c6dc235d1d2d1"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "kovan",
  "rapidhash",
@@ -8930,8 +8933,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-cache"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=243577a1f17aef01c3940e0e6e9c6dc235d1d2d1#243577a1f17aef01c3940e0e6e9c6dc235d1d2d1"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "kovan",
@@ -8948,8 +8951,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-core"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=243577a1f17aef01c3940e0e6e9c6dc235d1d2d1#243577a1f17aef01c3940e0e6e9c6dc235d1d2d1"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "kovan",
@@ -8959,8 +8962,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-data"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=243577a1f17aef01c3940e0e6e9c6dc235d1d2d1#243577a1f17aef01c3940e0e6e9c6dc235d1d2d1"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "rapidhash",
@@ -8969,8 +8972,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-jit"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=243577a1f17aef01c3940e0e6e9c6dc235d1d2d1#243577a1f17aef01c3940e0e6e9c6dc235d1d2d1"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "cranelift-codegen",
@@ -8984,8 +8987,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-plan"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=243577a1f17aef01c3940e0e6e9c6dc235d1d2d1#243577a1f17aef01c3940e0e6e9c6dc235d1d2d1"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "rapidhash",
@@ -8994,8 +8997,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-simd"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=243577a1f17aef01c3940e0e6e9c6dc235d1d2d1#243577a1f17aef01c3940e0e6e9c6dc235d1d2d1"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "rapidhash",
  "sagax-core",
@@ -9003,8 +9006,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-vm"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=243577a1f17aef01c3940e0e6e9c6dc235d1d2d1#243577a1f17aef01c3940e0e6e9c6dc235d1d2d1"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "rapidhash",
@@ -9048,6 +9051,7 @@ version = "0.5.0"
 dependencies = [
  "cid",
  "defra-core",
+ "mantra-macros",
  "multihash",
  "proptest",
  "rapidhash",
@@ -9833,6 +9837,7 @@ dependencies = [
  "hex",
  "kovan",
  "mantra-macros",
+ "n0-future",
  "pieces",
  "prolly",
  "proptest",

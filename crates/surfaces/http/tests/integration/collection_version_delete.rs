@@ -47,14 +47,20 @@ async fn versions(db: &DB) -> Vec<String> {
 }
 
 async fn assert_versions(db: &DB, router: &Router, expected: &[String]) {
-    let request = Request::get("/api/v0/collections?get_inactive=true")
-        .body(Body::empty())
-        .unwrap();
-    let listed = send(router, request, StatusCode::OK).await;
-    assert_eq!(
-        version_ids(serde_json::from_value(listed).unwrap()),
-        expected
-    );
+    // Both versions in this fixture are active. Check the active cache and
+    // the persisted versions separately after each delete attempt.
+    for path in [
+        "/api/v0/collections",
+        "/api/v0/collections?get_inactive=true",
+    ] {
+        let request = Request::get(path).body(Body::empty()).unwrap();
+        let listed = send(router, request, StatusCode::OK).await;
+        assert_eq!(
+            version_ids(serde_json::from_value(listed).unwrap()),
+            expected,
+            "{path}"
+        );
+    }
     assert_eq!(versions(db).await, expected);
 }
 

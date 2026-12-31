@@ -7,14 +7,21 @@
 //! was registered with [`Txn::on_abort`](super::Txn::on_abort) only after any
 //! other end; each callback runs once, and the other end's are dropped unrun.
 //!
+//! Ending without a commit is the default: a registry, or the abort callbacks
+//! taken out of it ([`Aborted`]), that is dropped runs them. So they run on
+//! every way out, an early return, a dropped future and a panic included,
+//! with no code of its own on that way; only a commit takes them back
+//! ([`Aborted::forget`]).
+//!
 //! After a commit, in this order: the hooks ([`OnCommit::OrderedAsync`]) are
 //! awaited and the events ([`OnCommit::Ordered`]) handed to the stream that
 //! sends every commit's events out in commit-receipt order; then the async
 //! callbacks are awaited and the sync ones run. [`OnCommit::OrderedAndWait`]
-//! adds its publication completion to those awaited callbacks. After any other end the
-//! async callbacks come first too: awaited after a failed commit, spawned
-//! after a discard or a drop, whose caller cannot await. Each kind keeps its
-//! registration order.
+//! adds its publication completion to those awaited callbacks. After any other
+//! end each kind keeps its registration order. A failed commit awaits the async
+//! callbacks and then runs the sync ones. A discard or a drop, whose caller
+//! cannot await, only spawns the async ones first, so a sync one may run before
+//! they finish.
 //!
 //! [`Txn::before_commit`](super::Txn::before_commit) registers work that runs
 //! just before the commit is attempted, in registration order; an error from
@@ -25,8 +32,11 @@
 //! target: `Send` on native targets, not required to be in the
 //! single-threaded browser ([`MaybeSend`]).
 
+use std::collections::VecDeque;
 use std::future::Future;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use regolith::sync::{Event, OnceCell, SegQueue};
@@ -99,7 +109,9 @@ pub enum OnAbort {
     Async(AsyncTxnCallback),
 }
 
-/// The callbacks one transaction registered, in registration order.
+/// The callbacks one transaction registered, in registration order. Dropped
+/// before [`into_ends`](Self::into_ends) took them, it runs its abort
+/// callbacks: its transaction ended without a commit.
 ///
 /// The queue is what makes the registry `Sync` without a lock (an attempt
 /// view holding it is shared by reference across awaits), and it is built on
@@ -217,9 +229,9 @@ impl TxnCallbacks {
     }
 
     /// Register what `other` holds after what this registry holds.
-    pub fn append(&mut self, other: Self) {
+    pub fn append(&mut self, mut other: Self) {
         self.before |= other.before;
-        let Some(other) = other.entries else {
+        let Some(other) = other.entries.take() else {
             return;
         };
         while let Some(entry) = other.pop() {
@@ -228,10 +240,13 @@ impl TxnCallbacks {
     }
 
     /// What runs after a commit, and what runs after any other end.
-    pub fn into_ends(self) -> (Committed, Ended) {
+    ///
+    /// The second half runs when it drops; a caller whose transaction
+    /// committed says so with [`Aborted::forget`].
+    pub fn into_ends(mut self) -> (Committed, Aborted) {
         let mut committed = Committed::default();
-        let mut aborted = Ended::default();
-        let Some(entries) = self.entries else {
+        let mut aborted = Aborted::default();
+        let Some(entries) = self.entries.take() else {
             return (committed, aborted);
         };
         while let Some(entry) = entries.pop() {
@@ -256,11 +271,22 @@ impl TxnCallbacks {
                     }));
                 }
                 Entry::Commit(OnCommit::OrderedAsync(hook)) => committed.hooks.push(hook),
-                Entry::Abort(OnAbort::Sync(callback)) => aborted.sync.push(callback),
-                Entry::Abort(OnAbort::Async(callback)) => aborted.asynchronous.push(callback),
+                Entry::Abort(OnAbort::Sync(callback)) => aborted.sync.push_back(callback),
+                Entry::Abort(OnAbort::Async(callback)) => aborted.asynchronous.push_back(callback),
             }
         }
         (committed, aborted)
+    }
+}
+
+impl Drop for TxnCallbacks {
+    /// Nobody took the ends, so no commit was attempted: the transaction's
+    /// work failed, its future was dropped, or handing it on was refused.
+    fn drop(&mut self) {
+        if self.entries.is_some() {
+            let (_, aborted) = std::mem::take(self).into_ends();
+            aborted.run_now();
+        }
     }
 }
 
@@ -373,8 +399,8 @@ pub struct Committed {
     pub then: Ended,
 }
 
-/// The callbacks of one end that nothing orders: the async ones run before
-/// the sync ones, each kind in registration order.
+/// The commit callbacks that nothing orders: the async ones run before the
+/// sync ones, each kind in registration order.
 #[derive(Default)]
 pub struct Ended {
     asynchronous: Vec<AsyncTxnCallback>,
@@ -392,41 +418,158 @@ impl Ended {
             callback();
         }
     }
+}
+
+/// The abort callbacks of a transaction that has not committed, each kind in
+/// registration order. A [`run`](Self::run) awaited to its end runs the async
+/// ones before the sync ones. A drop or a discard only spawns the async ones
+/// first, so a sync one may run before they finish.
+///
+/// Dropping it runs whatever has not run yet, each callback once; only
+/// [`forget`](Self::forget), for a transaction that committed, does not.
+#[derive(Default)]
+#[must_use = "dropping it runs the abort callbacks; a commit forgets them"]
+pub struct Aborted {
+    /// The async callback [`run`](Self::run) is awaiting. A drop while it is
+    /// pending spawns the rest of it.
+    running: Option<MaybeBoxFuture<'static, ()>>,
+    asynchronous: VecDeque<AsyncTxnCallback>,
+    sync: VecDeque<TxnCallback>,
+}
+
+impl Aborted {
+    pub fn is_empty(&self) -> bool {
+        self.running.is_none() && self.asynchronous.is_empty() && self.sync.is_empty()
+    }
+
+    /// Await the async callbacks, then run the sync ones. Dropped on the
+    /// way, it leaves what is left to run as [`run_now`](Self::run_now) does.
+    /// A panic in one unwinds to the caller once the others ran or were
+    /// spawned.
+    pub async fn run(mut self) {
+        while let Some(callback) = self.asynchronous.pop_front() {
+            self.running = Some(callback());
+            std::future::poll_fn(|context| self.poll_running(context)).await;
+        }
+        self.run_now();
+    }
+
+    /// Polls the async callback being awaited, held outside `self` meanwhile:
+    /// one that panics is gone, never polled again.
+    fn poll_running(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        let Some(mut running) = self.running.take() else {
+            return Poll::Ready(());
+        };
+        let polled = running.as_mut().poll(context);
+        if polled.is_pending() {
+            self.running = Some(running);
+        }
+        polled
+    }
 
     /// For an end whose caller cannot await, a discard or a drop: the async
     /// callbacks are spawned, one task running them in order, then the sync
-    /// ones run.
+    /// ones run, possibly before the spawned ones finish.
     pub fn run_now(self) {
-        if !self.asynchronous.is_empty() {
-            spawn_in_order(self.asynchronous);
+        drop(self);
+    }
+
+    /// The transaction committed: none of them runs.
+    pub fn forget(mut self) {
+        self.running = None;
+        self.asynchronous.clear();
+        self.sync.clear();
+    }
+
+    /// Registers them with `txn` instead, after what it holds: the
+    /// transaction that learns the outcome runs them.
+    pub fn hand_to(mut self, txn: &mut dyn super::Txn) {
+        for callback in std::mem::take(&mut self.asynchronous) {
+            txn.on_abort(OnAbort::Async(callback));
         }
-        for callback in self.sync {
-            callback();
+        for callback in std::mem::take(&mut self.sync) {
+            txn.on_abort(OnAbort::Sync(callback));
         }
     }
 }
 
-/// Runs `callbacks` in order as one detached task: on the worker that ended
-/// the transaction, or, off the pool, on the process's default pool.
-fn spawn_in_order(callbacks: Vec<AsyncTxnCallback>) {
-    let count = callbacks.len();
-    let run = async move {
-        for callback in callbacks {
-            callback().await;
+impl Drop for Aborted {
+    /// A thread may be unwinding here, where a panic that left this would
+    /// abort the process: each callback's panic is caught, so every callback
+    /// runs, and the first sync one goes on to the caller only when nothing
+    /// else is unwinding. An async one's is only logged: its task has no
+    /// caller.
+    fn drop(&mut self) {
+        let running = self.running.take();
+        let waiting = std::mem::take(&mut self.asynchronous);
+        if running.is_some() || !waiting.is_empty() {
+            spawn_detached(async move {
+                if let Some(running) = running {
+                    run_caught(running).await;
+                }
+                for callback in waiting {
+                    run_caught(async move { callback().await }).await;
+                }
+            });
         }
-    };
+        let mut panicked = None;
+        while let Some(callback) = self.sync.pop_front() {
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(callback)) {
+                tracing::error!("an abort callback panicked");
+                panicked.get_or_insert(panic);
+            }
+        }
+        if let Some(panic) = panicked.filter(|_| !std::thread::panicking()) {
+            resume_unwind(panic);
+        }
+    }
+}
+
+/// Awaits one abort callback of the detached task, logging a panic in it so
+/// the callbacks behind it still run.
+async fn run_caught<F>(callback: F)
+where
+    F: Future<Output = ()>,
+{
     #[cfg(not(target_arch = "wasm32"))]
-    let spawned = workers::spawn_detached(None, "storage::abort_callbacks", move || run);
-    // The browser's one worker is the page's thread, where every transaction
-    // ends, and its callbacks are not `Send`.
+    {
+        let caught = futures::FutureExt::catch_unwind(AssertUnwindSafe(callback)).await;
+        if caught.is_err() {
+            tracing::error!("an abort callback panicked");
+        }
+    }
+    // A browser build aborts on a panic, so there is nothing to catch.
     #[cfg(target_arch = "wasm32")]
-    let spawned = workers::spawn_local(run).map(drop);
-    if let Err(error) = spawned {
+    callback.await;
+}
+
+/// Runs `work` as one detached task: on the worker that ended the
+/// transaction, or, off the pool, on the process's default pool.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn_detached<F>(work: F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    if let Err(error) = workers::spawn_detached(None, "storage::abort_callbacks", move || work) {
         tracing::error!(
-            count,
             %error,
             "async abort callbacks did not run: no worker pool could take them"
         );
+    }
+}
+
+/// Runs `work`, which need not be `Send`, as one detached task on the page's
+/// thread: on its worker, or, while no client has started one, on the
+/// browser's event loop.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn spawn_detached<F>(work: F)
+where
+    F: Future<Output = ()> + 'static,
+{
+    if !workers::on_worker() {
+        drop(n0_future::task::spawn(work));
+    } else if let Err(error) = workers::spawn_local(work) {
+        tracing::error!(%error, "async abort callbacks did not run: the worker refused them");
     }
 }
 

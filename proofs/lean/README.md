@@ -50,16 +50,20 @@ The model proves:
 | `word64Add_not_idempotent` | Raw counter merge is not idempotent. Duplicate suppression is not local to `CounterField::merge`. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `OptionalList.present` / `missing` / `reject` | A present optional list uses the required-list number tokens and errors. An absent list, not a failed conversion, renders as null. | `crates/building-blocks/document/src/encoding.rs` |
 | `appliedSet_merge_*` | The durable merged-CID/applied set is the idempotent layer used for duplicate suppression. | `crates/database/db/src/merge/merge_handler/field_ops.rs` |
+| `CTypeByte.keep` / `refuse` / `noAlias` | A JSON CRDT code must fit a byte. An unknown byte stays intact; a wider code cannot alias a field type. | `crates/foundation/schema/src/ctype.rs` |
 | `composite_merge_*` | Composite local state merges componentwise from the LWW and applied-set components. | `crates/building-blocks/crdt/src/stored.rs` |
 | `CrdtField.swap` / `two_converge` / `three_converge` | Generic reusable core (`DefraConvergence/CrdtField.lean`): for ANY commutative-associative merge, the fold is order-independent (replicas applying the same multiset converge). | — (field-agnostic) |
 | `CrdtField.dup_absorb` / `nonidem_has_dup_witness` | Idempotence is the dedup dividing line: idempotent ⇒ re-delivery-safe (no dedup); ¬idempotent ⇒ a duplicate changes the result (must dedup). | — |
 | `CounterReconcile.counterCM` + `counter_not_idempotent`; `PriorityReconcile.lwwCM` + `lww_idempotent` | Both fields fully instantiate the core: the counter (op-based, `Int +`, **not** idempotent ⇒ must apply each delta once — the algebraic root of the #4935 double-apply) and LWW (state-based join, **idempotent** ⇒ re-delivery-safe). | `crates/building-blocks/crdt/src/field/{counter,lww}.rs` |
+| `KeySnapshot.present` / `empty` / `shortened` | The router indexes the same eligible peers it counted, even if the monitor advances. | `crates/foundation/workers/src/pool/routing.rs` |
 | `MixedField.mixedCM` + `mixed_two_converge` / `mixed_three_converge` + `mixed_not_idempotent` | Same-document `Counter × LWW` is a componentwise product of the two #1041 field instances. It converges when both components receive the same operations, but the product is still non-idempotent because the counter component still needs exactly-once dedup. The cross-field stale whole-document materialization hazard is modeled red/green by `MixedFieldMaterialization.tla`. | `crates/building-blocks/crdt/src/stored.rs`; `crates/building-blocks/crdt/src/field/{counter,lww}.rs` |
 | `DiskAnnCodes.get_returns_inserted` / `get_in_bounds` / `insert_refuses_other_length` | Resident DiskANN codes in one flat array: with equal lengths and distinct ids each read returns its own code, every slot's slice is inside the array, and a code of another length is refused. | `crates/database/db/src/index/vector/engine/diskann/cache.rs` |
 | `DiskAnnCodesOnly.reconstructed_equals_kept` / `training_drop_preserves_reads` / `reconstructed_vector_is_prepared` / `updated_document_ranks_by_the_new_vector` / `cleared_document_is_a_tombstone` / `kept_copy_ignores_the_document` / `fill_idempotent` | A trained DiskANN node with no copy of its vector (`codesOnly`) is rebuilt from its document as exactly the vector the index would have kept; stripping the copy at training changes no read; a cleared or deleted document reads as a tombstone; a collection that may not drop vectors reads its kept copy, not the document. | `crates/database/db/src/index/vector/store/kv.rs`, `crates/database/db/src/index/vector/documents.rs` |
 | `VectorMemoryBudget.take_within_limit` / `take_conserves` / `replace_within_limit` / `replace_conserves` | A vector-budget charge and a replacement of one copy's charge by another's never pass the limit, and the counter changes by exactly the room taken or replaced. | `crates/database/db/src/index/vector/budget.rs` |
 | `VectorCacheReclamation.run_accounted` / `run_within` / `read_table_is_counted` / `no_room_while_read` / `readers_drain` / `freed_table_frees_nothing` / `reload_reserves` | Through any order of reclaiming, readers leaving, other caches taking and giving room, and reloads: the budget's counter is exactly what is in memory and never passes the limit, a reclaimed code table stays counted and its room is refused to others while a search reads it, its bytes leave the counter once when the last reader lets go, and a reload afterwards takes room again only if it fits. | `crates/database/db/src/index/vector/engine/diskann/cache.rs`; `crates/database/db/src/index/vector/budget.rs` |
 | `VectorDropPending.page_is_ordered_prefix` / `page_within_cap` / `runs_delete_only_selected_positions` / `sparse_page_work_within_cap` | A vector cleanup page takes the ordinary keys first and gives the pending log only the room left; inclusive truncations cover exactly the picked rows, so holes do not spend any of the page. | `crates/database/db/src/index/vector/store/kv.rs` |
+| `ViewRefusal.refusal` / `released` | A refused commit awaits the direct abort list; a successful commit invokes only the success list. | `crates/engine/datastore/src/txn.rs` |
+| `StoreCompactionSlices.tile_exactly_once` / `merge_neighbours_exactly_once` / `splice_ascending` / `halving_ascending` | The slices a store compacts in cover every key exactly once, with no gap and no overlap: for any ascending cuts, after merging any neighbours, and after cutting a slice in two at a point between its first and last key. | `crates/engine/storage/src/backends/regolith/compaction/slices.rs` |
 | `OrderedUnion.noPrefix` / `keepPrefix` / `swap` | A union of index scans supplies no ordered prefix. A single scan keeps its prefix. For two matching ages, swapping the branches changes neither the ascending nor the descending winner. | `crates/engine/query/src/planner/builder/mod.rs`; `crates/engine/query/src/planner/builder/index_methods.rs` |
 | `DocumentMaterialization.active_age_after_delete_keeps_deleted` / `delete_active_age_converge` | Document status is a component of materialization: active field rematerialization may update retained bytes, but cannot clear a tombstone. | `crates/database/db/src/merge/merge_handler/composite_persist.rs`; `crates/foundation/defra-core/src/block_delta.rs` |
 | `RetrySchedule.new_valid` / `new_accepts_valid` / `cap_mem` / `cap_positive` / `cap_follows_ladder` / `cap_repeats_last` / `default_accepted` | A replicator retry ladder is accepted exactly when it is non-empty and positive, kept as given, and every retry waits one of its rungs: rung `n` for attempt `n`, then the last rung for every attempt past it. | `crates/engine/storage/src/stores/retry_info.rs` |
@@ -106,10 +110,17 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 - `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
 
+- `Ed25519KeyAdmission.first_bytes_are_one_then_zeros`: *(no axioms)*; `first_refused`, `small_order_refused`, `admit_sound`: `[propext, Quot.sound]`; `accept_needs_admission`, `small_order_accepts_nothing`: `[propext]`. Bytes become an Ed25519 public key only when they are a canonical, non-small-order point, and no signature is accepted for a refused key.
+
 Downsample refresh order (`WindowHeightPrefix`):
 
 - `orderedPair`, `reverse`, `sameBucket`: `[propext]`.
 - `closedPrefix`: `[propext, Quot.sound]`.
+
+Node startup after a store rewrite (`MissingStoreRoot`):
+
+- `original` and `untrusted`: no axioms
+- `empty`: `[propext]`
 
 View ACP cleanup and action recovery:
 
@@ -143,11 +154,32 @@ branch order. It does not model deduplication or group flushing. The TLA+
 model and the `branch_order_cannot_choose_the_first_row` scenario cover
 those cases.
 
+Scoped retry handoff (`ScopedReturn`): a rejected return dispatches both aborts and cannot commit its stand-in.
+See `crates/engine/storage/src/backends/regolith/retry.rs`.
+
+- `retained`, `foreignHandle`, `returned`: *(no axioms)*
+
+Subscription transport (`HttpSseAccept`): Combining Accept fields preserves the search for an explicit positive range.
+See `crates/surfaces/http/src/handlers/graphql/query.rs`.
+
+- `regroup`: `[propext]`
+- `excluded`, `ordinary`: *(no axioms)*
+
+Keyed worker fallback (`KeySnapshot`):
+
+- `present`: `[propext]`
+- `empty`, `shortened`: *(no axioms)*
+
 Relation aggregate predicates (`AggregatePredicate`):
 
 - `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`
 - `AggregatePredicate.error_stays_error`: `[propext]`
 - `AggregatePredicate.wrong_dispatch`: *(no axioms)*
+
+GraphQL reply presence (`QueryEnvelope`): A CLI caller receives a real result or errors, never invented data.
+See `crates/entry-points/cli/src/commands/client/http_client/types.rs`.
+
+- `missing`, `explicit`, `errors`: *(no axioms)*
 
 Provider ranking (`ProviderHealth.Ranking`):
 
@@ -161,11 +193,21 @@ DAG fetch arbitration (`Arbitration`, 48 theorems):
 - `keep_mono`, `div_add_le`, `share_le`, `share_ge`, `troll_full`, `sum_shift`, `dither_mean`, `decay_step`, `decay_geometric`, `weight_full_after_silence`, `weight_zero_gap`, `bucket_keeps_order`, `inversion_within_quantum`, `rearmed_root_goes_behind`, `bucket_apart_keeps_order`, `inversion_within_bucket`: `[propext, Quot.sound]`
 - `roll_between_up`, `roll_between_down`, `roll_le_bound`, `troll_between_up`, `troll_between_down`, `troll_le_bound`, `troll_decay_up`, `troll_decay_down`, `iter_stays_below`, `iter_monotone_up`, `decay_step_up`, `decay_step_down`: `[propext, Classical.choice, Quot.sound]`
 
+Retained datastore views (`ViewRefusal`):
+
+- `refusal`, `released`: *(no axioms)*
+
 Collection cache (`CollectionCacheLayers`):
 
 - `add_view`, `remove_view`, `fold_view`, `populate_view`, `add_recent_bounded`, `add_recent_names_nodup`: `[propext, Quot.sound]`
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
+
+Table creation from a query (`PgCreateTableSource`): Reject a source query before column checks or table creation.
+See `crates/database/pg-compat/src/bridge/ddl.rs`.
+
+- `denied`: *(no axioms)*
+- `created`: `[propext]`
 
 Worker auto sizing (`WorkerAutoCount`):
 
@@ -188,6 +230,10 @@ Peer key loading (`PeerKeyLoad`):
 - `start_key_is_used`, `start_key_leaves_store`, `plain_after_start_key`: *(no axioms)*
 - `lost_seed_is_refused`: `[Quot.sound]`
 - `keyring_start_records_the_pair`, `recorded_pair_is_used`, `keyring_restart_keeps_the_pair`: `[propext, Quot.sound]`
+
+Numeric CRDT codes (`CTypeByte`):
+
+- `keep`, `refuse`, `noAlias`: *(no axioms)*
 
 Hybrid pinc identity (`PincHybridIdentity`):
 
@@ -212,6 +258,11 @@ Explain plan shape (`ExplainPlanShape`):
 Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
+
+First collection selector (`CollectionDeleteSelector`): A later query parameter cannot replace the first value.
+See `crates/surfaces/http/src/handlers/collections.rs`.
+
+- `found`, `unrelated`, `stable`: `[propext]`
 
 Piece list (`PieceList`):
 
@@ -293,6 +344,10 @@ Field instantiations:
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_conserves`: *(no axioms)*
 - `VectorDropPending.page_is_ordered_prefix`, `page_within_cap`, `runs_delete_only_selected_positions`, `sparse_page_work_within_cap`: `[propext, Quot.sound]`
+- `JsonCursorBoundary.resume`, `JsonCursorBoundary.backwards`: `[propext]`
+- `StoreCompactionSlices.tile_exactly_once`, `merge_neighbours_exactly_once`, `splice_ascending`: `[propext, Quot.sound]`
+- `StoreCompactionSlices.halving_ascending`: `[propext, Quot.sound]`
+- `StoreCompactionSlices.ascending_of_sublist`: *(no axioms)*
 - `Float32Range.same_rows`: `[propext, Classical.choice, Quot.sound]`; `Float32Range.strict_loses`: `[propext]`
 - `FloatJsonBoundary.signed_range`, `FloatJsonBoundary.outside_range`: `[propext, Quot.sound]`
 - `FloatJsonBoundary.exact_boundary`, `FloatJsonBoundary.saturating_boundary_loses_value`: `[propext]`

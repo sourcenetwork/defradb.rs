@@ -233,6 +233,14 @@ A `defradb start` node whose document ACP is `vera` or `vera-embedded` refuses a
 
 The in-process node and the Rust HTTP client report the same code on the same error. Go reports no code. As before this requirement, the command still exits non-zero and prints `Error: server returned error: <the messages, joined by "; ">` to stderr when the response has errors; Go exits zero.
 
+# `defra.cli.query.envelope`: A successful transport still needs a GraphQL response
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["query_envelope::client_query_requires_data_or_errors"]
+- **Scope:** "The native binary test in `crates/entry-points/cli/tests/integration/query_envelope.rs` controls the exact response bytes from a one-request HTTP endpoint. A Testo database never emits a successful envelope with neither data nor errors."
+
+`client query` rejects an HTTP success with no `data` member and no nonempty `errors` list. It exits nonzero, prints no fabricated result on stdout and reports `GraphQL response must contain data or at least one error`. Explicit `data: null` is valid. Responses with errors still print their data and error extensions and exit nonzero, including when data is absent.
+
 # `defra.cli.version`: `defradb version` names the build in Go DefraDB's shape
 
 - **Parents:** ["go.node"]
