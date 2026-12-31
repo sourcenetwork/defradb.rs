@@ -55,3 +55,22 @@ fn close_stops_the_pool_before_it_closes_the_store() {
     );
     assert!(db.is_closed());
 }
+
+#[test]
+#[mantra_macros::req_test("defra.txn.after_close")]
+fn a_closed_database_refuses_read_and_write_transactions() {
+    workers::block_on(async {
+        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        db.new_txn(false).await.unwrap().commit().await.unwrap();
+        db.close().await.unwrap();
+        assert!(matches!(
+            db.new_txn(true).await,
+            Err(crate::Error::DatabaseClosed)
+        ));
+        assert!(matches!(
+            db.new_txn(false).await,
+            Err(crate::Error::DatabaseClosed)
+        ));
+    })
+    .unwrap();
+}

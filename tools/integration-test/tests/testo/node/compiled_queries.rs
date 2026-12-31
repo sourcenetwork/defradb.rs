@@ -718,3 +718,71 @@ fn a_node_with_sharing_off_tells_its_peers_nothing() {
     }
     .execute();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.compiled_queries.dates")]
+fn a_query_that_returns_a_date_is_compiled_and_one_that_compares_it_is_not() {
+    let request = |request: &str, expected: Value| -> Actions {
+        Request {
+            request: request.into(),
+            expected_data: expected,
+            ..Default::default()
+        }
+        .into()
+    };
+    let answered = |count: u64| -> Actions {
+        CompiledQueryReport {
+            expected_data: m::object(json!({ "enabled": true, "answered": count })),
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut actions: Vec<Actions> = vec![AddCollection {
+        sdl: "type Event { name: String, at: DateTime }".into(),
+        ..Default::default()
+    }
+    .into()];
+    for (name, at) in [
+        ("offset", json!("2026-01-01T00:30:00+01:00")),
+        ("whole", json!("2026-01-01T00:00:00Z")),
+        ("fraction", json!("2026-01-01T00:00:00.5Z")),
+        ("unset", Value::Null),
+    ] {
+        actions.push(
+            AddDoc {
+                collection: "Event".into(),
+                doc_map: Some(json!({ "name": name, "at": at })),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
+        request(
+            "query { Event(order: {name: ASC}) { name at } }",
+            json!({ "Event": [
+                { "name": "fraction", "at": "2026-01-01T00:00:00.5Z" },
+                { "name": "offset", "at": "2026-01-01T00:30:00+01:00" },
+                { "name": "unset", "at": null },
+                { "name": "whole", "at": "2026-01-01T00:00:00Z" },
+            ] }),
+        ),
+        answered(1),
+        request(
+            r#"query { Event(filter: {at: {_lt: "2026-01-01T00:00:00Z"}}) { name at } }"#,
+            json!({ "Event": [{ "name": "offset", "at": "2026-01-01T00:30:00+01:00" }] }),
+        ),
+        request(
+            "query { Event(order: {at: ASC}, limit: 1) { name } }",
+            json!({ "Event": [{ "name": "unset" }] }),
+        ),
+        answered(1),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: actions.into_iter().map(Into::into).collect(),
+        client_types: Some(&[ClientType::InProcess]),
+        ..Default::default()
+    }
+    .execute();
+}

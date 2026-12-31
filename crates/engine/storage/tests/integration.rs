@@ -1,3 +1,5 @@
+#[path = "integration/abort_callbacks.rs"]
+mod abort_callbacks;
 #[path = "integration/blockstore_tests.rs"]
 mod blockstore_tests;
 #[path = "integration/datastore_tests.rs"]

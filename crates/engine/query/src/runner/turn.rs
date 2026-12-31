@@ -142,15 +142,6 @@ pub(super) struct DelegatedAuthority {
     pub acp: Arc<dyn acp::DocumentACP>,
 }
 
-/// A request that did not parse or validate, in the error's own words.
-/// A parse failure always means the request is invalid; a validation failure
-/// only when its error says so, since validation also reads collections.
-fn request_error(error: &QueryError, invalid_request: bool) -> QueryResponse {
-    QueryResponse::error(
-        QueryResponseError::new(error.to_string()).with_invalid_request(invalid_request),
-    )
-}
-
 impl QueryRunner {
     /// The runner's deadline for one run, `None` for none.
     pub(super) fn deadline(&self) -> Option<Duration> {
@@ -180,9 +171,9 @@ impl QueryRunner {
         let acting = self.for_caller(request.identity.as_ref());
         loop {
             if !request.context.authorization_valid_now() {
-                return Ok(QueryResponse::error(QueryResponseError::from_query_error(
+                return Ok(QueryResponse::from_query_error(
                     QueryError::permission_denied("request authorization expired before dispatch"),
-                )));
+                ));
             }
             let runner = self.scoped_runner(self.acp.clone());
             let attempt = request.clone();
@@ -214,9 +205,7 @@ impl QueryRunner {
                 .answer_wave(&input, |wave| resolver.resolve_wave(&inputs, wave))
                 .await
             {
-                return Ok(QueryResponse::error(QueryResponseError::from_query_error(
-                    error,
-                )));
+                return Ok(QueryResponse::from_query_error(error));
             }
         }
     }
@@ -266,7 +255,7 @@ impl QueryRunner {
         {
             let provider = match turn.context() {
                 Ok(context) => context.collection_provider(),
-                Err(error) => return Turned::Done(QueryResponse::error(error.to_string())),
+                Err(error) => return Turned::Done(QueryResponse::from_query_error(error)),
             };
             let mut validation_runner = self.scoped_runner(self.acp.clone());
             if let Some(provider) = provider {
@@ -284,9 +273,7 @@ impl QueryRunner {
         let parsed = match parsed {
             Ok(parsed) => parsed,
             Err(error) => {
-                return Turned::Done(QueryResponse::error(QueryResponseError::from_query_error(
-                    error,
-                )));
+                return Turned::Done(QueryResponse::from_query_error(error));
             }
         };
         let statement = !turn.is_readonly()
@@ -317,7 +304,7 @@ impl QueryRunner {
             },
         )
         .await
-        .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
+        .unwrap_or_else(|error| Turned::Done(QueryResponse::from_query_error(error)));
         if statement {
             let keep = matches!(&turned, Turned::Done(response) if response.errors.is_empty());
             if let Err(error) = turn.end_statement(keep) {
@@ -373,7 +360,7 @@ impl QueryRunner {
                         return Some(refusal);
                     }
                 }
-                Err(error) => return Some(QueryResponse::error(error.to_string())),
+                Err(error) => return Some(QueryResponse::from_query_error(error)),
             }
         }
         None
@@ -447,10 +434,7 @@ impl QueryRunner {
         )
         .await
         {
-            return Ok(Turned::Done(request_error(
-                &error,
-                error.is_invalid_request(),
-            )));
+            return Ok(Turned::Done(QueryResponse::from_query_error(error)));
         }
 
         let require_bound_nac = delegation.is_some();
@@ -465,11 +449,7 @@ impl QueryRunner {
                 Ok(walked) => walked,
                 // A collection the provider could not be asked about fails the
                 // request with the provider's error, never as a refusal.
-                Err(error) => {
-                    return Ok(Turned::Done(QueryResponse::error(
-                        QueryResponseError::from_query_error(error),
-                    )))
-                }
+                Err(error) => return Ok(Turned::Done(QueryResponse::from_query_error(error))),
             };
             if let Some(refusal) = self
                 .refused_by_node_access(
@@ -531,7 +511,7 @@ impl QueryRunner {
                             )))
                         }
                         Err(error) => {
-                            return Ok(Turned::Done(QueryResponse::error(error.to_string())))
+                            return Ok(Turned::Done(QueryResponse::from_query_error(error)))
                         }
                     }
                 }
@@ -556,13 +536,11 @@ impl QueryRunner {
                         )
                         .await
                         {
-                            return Ok(Turned::Done(QueryResponse::error(
-                                QueryResponseError::from_query_error(error),
-                            )));
+                            return Ok(Turned::Done(QueryResponse::from_query_error(error)));
                         }
                         bound_acp
                     }
-                    Err(error) => return Ok(Turned::Done(QueryResponse::error(error.to_string()))),
+                    Err(error) => return Ok(Turned::Done(QueryResponse::from_query_error(error))),
                 }
             } else {
                 bound_acp
@@ -581,7 +559,7 @@ impl QueryRunner {
                 .await
             {
                 Ok(bypassed) => bypassed,
-                Err(error) => return Ok(Turned::Done(QueryResponse::error(error.to_string()))),
+                Err(error) => return Ok(Turned::Done(QueryResponse::from_query_error(error))),
             },
         };
         let this = bypassed.as_ref().unwrap_or(self);
@@ -606,7 +584,7 @@ impl QueryRunner {
         let scoped_acp =
             match turn_acp(txn_ctx.doc_fetcher().as_ref(), self.acp.clone(), bound_acp).await {
                 Ok(provider) => provider,
-                Err(error) => return Ok(Turned::Done(QueryResponse::error(error.to_string()))),
+                Err(error) => return Ok(Turned::Done(QueryResponse::from_query_error(error))),
             };
         let mut scoped_runner = this.scoped_runner(scoped_acp);
         scoped_runner.collection_provider = txn_provider.clone();
@@ -847,9 +825,7 @@ pub(super) fn answered(outcome: crate::Result<QueryResponse>) -> QueryResponse {
         }
         Err(QueryError::Transaction(
             TransactionError::Execution(message) | TransactionError::CommitRefused(message),
-        )) => QueryResponse::error(QueryResponseError::from_query_error(QueryError::execution(
-            message,
-        ))),
+        )) => QueryResponse::from_query_error(QueryError::execution(message)),
         Err(QueryError::Transaction(TransactionError::CommitUncertain(message))) => {
             let error = QueryResponseError::from_query_error(QueryError::execution(message));
             QueryResponse::error(with_commit_outcome(
@@ -862,7 +838,7 @@ pub(super) fn answered(outcome: crate::Result<QueryResponse>) -> QueryResponse {
             let error = QueryResponseError::from_query_error(QueryError::Storage(cause));
             QueryResponse::error(with_commit_outcome(error, commit_outcome))
         }
-        Err(error) => QueryResponse::error(error.to_string()),
+        Err(error) => QueryResponse::from_query_error(error),
     }
 }
 
@@ -909,5 +885,16 @@ mod storage_failure_tests {
             Some(crate::executor::STORAGE_FULL_ERROR_CODE)
         );
         assert!(!response.is_transaction_conflict());
+    }
+
+    /// An error a registry's run fails with that no arm above names is still
+    /// the response of its error: REST answers it as it answers the error.
+    #[test]
+    fn an_error_no_arm_names_keeps_what_rest_answers_for_it() {
+        let response = answered(Err(QueryError::CollectionNotFound("Users".into())));
+        assert!(matches!(
+            response.errors[0].rest_error(),
+            Some(crate::rest::RestError::CollectionNotFound(name)) if name == "Users"
+        ));
     }
 }
