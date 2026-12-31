@@ -15,7 +15,7 @@ pub(super) struct P2PTasks {
 
 /// Servers and background tasks produced by store/server initialization.
 pub(super) struct ServerSetup {
-    /// Closed last: it stops the worker pool, then closes the store.
+    /// Closed last but for the compiled queries: it stops the worker pool, then closes the store.
     pub database: Arc<db::DB>,
     pub p2p_tasks: Option<P2PTasks>,
     /// Stopped once in-flight requests have drained.
@@ -207,7 +207,7 @@ impl Node {
     async fn init_persistent_store_and_server(
         store: Arc<storage::DynStore>,
         config: &Config,
-        peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
+        peer_seed: Option<defra_pinc::PeerSeeds>,
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         node_identity: Option<Arc<identity::RawIdentity>>,
         hardware_owner: Option<&identity::Did>,

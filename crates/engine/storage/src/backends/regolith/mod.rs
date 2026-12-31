@@ -28,6 +28,7 @@
 //! A filter that dropped any of them would change what a reader or a later
 //! merge sees, which compaction must never do, so the store installs none.
 
+mod abort_watch;
 #[cfg(not(target_arch = "wasm32"))]
 mod backups;
 mod classifier;
