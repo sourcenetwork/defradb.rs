@@ -1,13 +1,13 @@
-use sqlparser::ast::SetExpr;
+use sqlparser::ast::{GroupByExpr, Query, Select, SetExpr, SetOperator, SetQuantifier};
 
 use crate::error::PgCompatError;
 
-use super::{SetOp, SqlStatement};
+use super::{aggregate, join, SetOp};
 
-pub(super) fn translate_set_operation(
-    body: &SetExpr,
-    query: &sqlparser::ast::Query,
-) -> Result<SqlStatement, PgCompatError> {
+pub(super) fn split(body: &SetExpr) -> crate::Result<(Box<Query>, Box<Query>, SetOp)> {
+    if join::involves_join(body) {
+        return Err(PgCompatError::UnsupportedSetOperand);
+    }
     match body {
         SetExpr::SetOperation {
             op,
@@ -15,20 +15,17 @@ pub(super) fn translate_set_operation(
             left,
             right,
         } => {
-            let set_op = match op {
-                sqlparser::ast::SetOperator::Union => {
-                    if matches!(
-                        set_quantifier,
-                        sqlparser::ast::SetQuantifier::All
-                            | sqlparser::ast::SetQuantifier::AllByName
-                    ) {
-                        SetOp::UnionAll
-                    } else {
-                        SetOp::Union
-                    }
+            // BY NAME and multiset difference/intersection cannot use positional
+            // distinct-row semantics. Do not quietly run a different operator.
+            let set_op = match (op, set_quantifier) {
+                (SetOperator::Union, SetQuantifier::All) => SetOp::UnionAll,
+                (SetOperator::Union, SetQuantifier::None | SetQuantifier::Distinct) => SetOp::Union,
+                (SetOperator::Intersect, SetQuantifier::None | SetQuantifier::Distinct) => {
+                    SetOp::Intersect
                 }
-                sqlparser::ast::SetOperator::Intersect => SetOp::Intersect,
-                sqlparser::ast::SetOperator::Except => SetOp::Except,
+                (SetOperator::Except, SetQuantifier::None | SetQuantifier::Distinct) => {
+                    SetOp::Except
+                }
                 _ => {
                     return Err(PgCompatError::UnsupportedSql(
                         "unsupported set operator".into(),
@@ -36,14 +33,7 @@ pub(super) fn translate_set_operation(
                 }
             };
 
-            let left_query = wrap_in_query(left, query);
-            let right_query = wrap_in_query(right, query);
-
-            Ok(SqlStatement::SetOperation {
-                left_query: Box::new(left_query),
-                right_query: Box::new(right_query),
-                op: set_op,
-            })
+            Ok((wrap_in_query(left), wrap_in_query(right), set_op))
         }
         _ => Err(PgCompatError::UnsupportedSql(
             "expected set operation".into(),
@@ -51,28 +41,27 @@ pub(super) fn translate_set_operation(
     }
 }
 
-/// Describe and Execute must reject the same unsupported operands before
-/// returning a header or reading either side.
-pub(crate) fn operands(
-    left: &sqlparser::ast::Query,
-    right: &sqlparser::ast::Query,
-) -> crate::Result<(String, String)> {
-    if super::join::involves_join(&left.body) || super::join::involves_join(&right.body) {
+/// Only a plain table SELECT can supply documents for positional projection.
+pub(crate) fn operand(mut query: &Query) -> crate::Result<(&Query, &Select)> {
+    while let SetExpr::Query(inner) = query.body.as_ref() {
+        query = inner;
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Err(PgCompatError::UnsupportedSetOperand);
+    };
+    if select.from.len() != 1
+        || select.distinct.is_some()
+        || aggregate::is_aggregate_query(select)
+        || select.having.is_some()
+        || !matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if keys.is_empty())
+    {
         return Err(PgCompatError::UnsupportedSetOperand);
     }
-    let left = super::dml::translate_query(left, None)?;
-    let right = super::dml::translate_query(right, None)?;
-    match (left, right) {
-        (SqlStatement::Query(left), SqlStatement::Query(right)) => Ok((left, right)),
-        _ => Err(PgCompatError::UnsupportedSetOperand),
-    }
+    Ok((query, select))
 }
 
-pub(super) fn wrap_in_query(
-    set_expr: &SetExpr,
-    _parent: &sqlparser::ast::Query,
-) -> sqlparser::ast::Query {
-    sqlparser::ast::Query {
+fn wrap_in_query(set_expr: &SetExpr) -> Box<Query> {
+    Box::new(Query {
         with: None,
         body: Box::new(set_expr.clone()),
         order_by: None,
@@ -84,5 +73,5 @@ pub(super) fn wrap_in_query(
         for_clause: None,
         settings: None,
         format_clause: None,
-    }
+    })
 }

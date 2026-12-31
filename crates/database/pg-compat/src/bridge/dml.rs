@@ -25,6 +25,11 @@ pub(crate) enum DescribeTarget {
     Synthetic,
     Table(String),
     Join(join::JoinPlan),
+    Set {
+        left: Box<sqlparser::ast::Query>,
+        right: Box<sqlparser::ast::Query>,
+        op: super::SetOp,
+    },
 }
 
 /// Check the parsed FROM shape before the SELECT/RETURNING fallback: a query
@@ -34,6 +39,14 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         return Ok(DescribeTarget::NoData);
     };
     if let Statement::Query(query) = &mut statement {
+        let mut body = query.body.as_ref();
+        while let SetExpr::Query(inner) = body {
+            body = inner.body.as_ref();
+        }
+        if matches!(body, SetExpr::SetOperation { .. }) {
+            let (left, right, op) = set_ops::split(body)?;
+            return Ok(DescribeTarget::Set { left, right, op });
+        }
         if let Some(plan) = join::describe_query(query)? {
             return Ok(DescribeTarget::Join(plan));
         }
@@ -118,7 +131,12 @@ pub(crate) fn translate_query(
         }
         SetExpr::Select(s) => s,
         SetExpr::SetOperation { .. } => {
-            return set_ops::translate_set_operation(query.body.as_ref(), query);
+            let (left_query, right_query, op) = set_ops::split(&query.body)?;
+            return Ok(SqlStatement::SetOperation {
+                left_query,
+                right_query,
+                op,
+            });
         }
         _ => {
             return Err(PgCompatError::UnsupportedSql(
@@ -163,7 +181,28 @@ pub(crate) fn translate_query(
     let table_name = extract_table_name(&select.from[0].relation)?;
 
     let fields = translate_projection(&select.projection)?;
+    let stmt = SqlStatement::Query(select_graphql(
+        query,
+        select,
+        &table_name,
+        &fields,
+        field_types,
+    )?);
+    if is_distinct {
+        return Ok(SqlStatement::Distinct {
+            inner: Box::new(stmt),
+        });
+    }
+    Ok(stmt)
+}
 
+pub(crate) fn select_graphql(
+    query: &sqlparser::ast::Query,
+    select: &sqlparser::ast::Select,
+    table_name: &str,
+    fields: &str,
+    field_types: Option<&FieldTypeMap>,
+) -> crate::Result<String> {
     let mut args = Vec::new();
 
     if let Some(ref selection) = select.selection {
@@ -205,18 +244,7 @@ pub(crate) fn translate_query(
         format!("({})", args.join(", "))
     };
 
-    let stmt = SqlStatement::Query(format!(
-        "query {{ {}{} {{ {} }} }}",
-        table_name, args_str, fields
-    ));
-
-    if is_distinct {
-        return Ok(SqlStatement::Distinct {
-            inner: Box::new(stmt),
-        });
-    }
-
-    Ok(stmt)
+    Ok(format!("query {{ {table_name}{args_str} {{ {fields} }} }}"))
 }
 
 pub(super) fn translate_insert(

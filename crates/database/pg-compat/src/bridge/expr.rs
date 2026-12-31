@@ -613,7 +613,7 @@ pub(crate) fn translate_projection(items: &[SelectItem]) -> Result<String, PgCom
     Ok(fields.join(" "))
 }
 
-fn projection_expr_to_field(expr: &Expr) -> Result<String, PgCompatError> {
+pub(crate) fn projection_expr_to_field(expr: &Expr) -> Result<String, PgCompatError> {
     match expr {
         Expr::Identifier(_) | Expr::CompoundIdentifier(_) => field_name(expr).map(str::to_owned),
         Expr::Cast { expr, .. } => projection_expr_to_field(expr),

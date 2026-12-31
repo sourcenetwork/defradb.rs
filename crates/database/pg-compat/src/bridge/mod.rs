@@ -23,8 +23,8 @@ pub use catalog::{
     catalog_classification, catalog_shape, is_system_catalog_query, CatalogPlan, CatalogQuery,
     CatalogStatement, Cell,
 };
+pub(crate) use params::statement_table;
 pub use params::{count_params, is_abort_transaction, is_transaction_control, substitute_params};
-pub(crate) use params::{extract_table_from_set_expr, statement_table};
 
 /// Map of field name → scalar kind, used for schema-aware type coercion.
 pub type FieldTypeMap = RapidHashMap<String, ScalarKind>;

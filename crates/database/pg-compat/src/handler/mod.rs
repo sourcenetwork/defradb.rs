@@ -132,6 +132,22 @@ impl DefraQueryHandler {
         Self::execute_request_on(self.executor.as_ref(), request, txn_id).await
     }
 
+    fn session_collections(
+        &self,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Arc<dyn CollectionProvider>> {
+        let Some(id) = txn_id else {
+            return Ok(Arc::clone(&self.collections));
+        };
+        let handle = id
+            .parse()
+            .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
+        self.executor
+            .collections_in_txn(session_context(caller), &handle)
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))
+    }
+
     fn session_request(mut request: QueryRequest, caller: Option<&Caller>) -> QueryRequest {
         if let Some(caller) = caller {
             // The statement acts as the session's caller, and only before its

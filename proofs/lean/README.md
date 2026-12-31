@@ -161,6 +161,13 @@ DAG fetch arbitration (`Arbitration`, 48 theorems):
 - `keep_mono`, `div_add_le`, `share_le`, `share_ge`, `troll_full`, `sum_shift`, `dither_mean`, `decay_step`, `decay_geometric`, `weight_full_after_silence`, `weight_zero_gap`, `bucket_keeps_order`, `inversion_within_quantum`, `rearmed_root_goes_behind`, `bucket_apart_keeps_order`, `inversion_within_bucket`: `[propext, Quot.sound]`
 - `roll_between_up`, `roll_between_down`, `roll_le_bound`, `troll_between_up`, `troll_between_down`, `troll_le_bound`, `troll_decay_up`, `troll_decay_down`, `iter_stays_below`, `iter_monotone_up`, `decay_step_up`, `decay_step_down`: `[propext, Classical.choice, Quot.sound]`
 
+PostgreSQL set positions (`PgSetPositions`):
+
+- `PgSetPositions.header`, `common_key`, `local_miss`: *(no axioms)*
+- `PgSetPositions.mixed_union`: `[propext]`
+- `PgSetPositions.position`, `width`, `unique_mem`, `no_copies`, `union_mem`, `intersect_mem`: `[propext]`
+- `PgSetPositions.except_mem`: `[propext, Quot.sound]`
+
 Collection cache (`CollectionCacheLayers`):
 
 - `add_view`, `remove_view`, `fold_view`, `populate_view`, `add_recent_bounded`, `add_recent_names_nodup`: `[propext, Quot.sound]`

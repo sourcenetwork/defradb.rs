@@ -162,6 +162,27 @@ In ordinary single-quoted patterns, `%` is a wildcard and `"` is literal. Explic
 
 `WHERE` selects only true predicates. A null field does not match a negated `LIKE`, `ILIKE` or `IN`. With `n IN (1, NULL)` only `1` matches; `n NOT IN (1, NULL)` matches nothing. `BETWEEN` combines the lower and upper comparisons with `AND`. Negating it selects a row if either comparison is false, even when the other comparison is unknown. The same rules apply when selecting rows to update or delete.
 
+# `defra.pg_compat.set_positions`: SQL set operations match columns by position
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::set_positions::set_columns_follow_each_select_list", "pg_compat::set_positions::set_equality_uses_the_whole_projected_row", "pg_compat::set_positions::invalid_set_inputs_fail_before_returning_rows"]
+
+For two simple table queries, statement and portal `Describe` and execution use the first `SELECT`'s column labels, including aliases and repeated names. Each side supplies its own selected values in order. An alias changes only the label. A missing value is SQL `NULL`. `SELECT name FROM Author UNION ALL SELECT title FROM Book` returns both names and titles under `name`, even if one table is empty.
+
+`UNION ALL` keeps every occurrence. `UNION`, `INTERSECT` and `EXCEPT` return each qualifying row once, comparing all projected values by position, not field names or unselected values. Two nulls match in the same position. Corresponding columns have the same PostgreSQL type, with a common floating-point result for mixed numeric types.
+
+When a `Float32` and a `Float64` share a position, both comparison and output use the exact widening of the stored `Float32`. A `Float32` entered as `0.1` matches `0.10000000149011612` in the other column, not `0.1`. `UNION ALL` returns that widened value even when the other side is empty.
+
+`INTERSECT ALL` and `EXCEPT ALL` report `42601`, `unsupported SQL: unsupported set operator`, rather than silently discarding repeated rows.
+
+Describe and execution report `42601`, `each UNION query must have the same number of columns`, for unequal widths and `42804`, `UNION types text and bigint cannot be matched`, for incompatible types (using the actual operator and types). A missing column on either side reports `42703`, `column "absent" does not exist`; a missing table reports `42P01`, `relation "Missing" does not exist`. A join, grouped or aggregate operand reports `0A000`, `set operation requires SELECT`. An error reading either side fails the query instead of returning the other side alone.
+
+No `DataRow` may precede an error. For example, execution with `WHERE nope = 1` on either side reports `XX000` and:
+```
+Argument "filter" has invalid value {nope: {_eq: 1}}.
+In field "nope": Unknown field.
+```
+
 # `defra.pg_compat.joins`: Joined fields belong to distinct inputs
 
 - **Parents:** ["defra"]
