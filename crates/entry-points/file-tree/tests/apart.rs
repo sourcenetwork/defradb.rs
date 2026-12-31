@@ -74,18 +74,13 @@ async fn connect(from: &Node, to: &Node) {
     }
 }
 
+/// `a` leaves `b` and refuses it until `a` connects again.
 async fn keep_apart(a: &Node, b: &Node) {
-    let (addr_a, addr_b) = (addr(a).await, addr(b).await);
+    let addr_b = addr(b).await;
     a.p2p_system()
         .expect("p2p")
         .ops()
         .disconnect_peer(&addr_b)
-        .await
-        .unwrap();
-    b.p2p_system()
-        .expect("p2p")
-        .ops()
-        .disconnect_peer(&addr_a)
         .await
         .unwrap();
 }
@@ -342,6 +337,8 @@ fn a_rename_and_an_edit_of_one_file_both_stay() {
             share(&b, &a).await;
             connect(&a, &b).await;
             settle(&ta, &tb, &["/a.txt"]).await;
+            // The bytes come with the first read, and an edit offline needs them.
+            assert_eq!(all(&tb, "/a.txt").await, value);
             keep_apart(&a, &b).await;
 
             ta.rename("/a.txt", "/b.txt").await.unwrap();

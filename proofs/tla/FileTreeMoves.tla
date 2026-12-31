@@ -19,7 +19,7 @@
 \* who then moves a folder of that loop also writes down where the shown one is.
 \*
 \* Code it models:
-\*   crates/entry-points/file-tree/src/moves.rs `rename`, `untangle`, `walk`
+\*   crates/entry-points/file-tree/src/moves.rs `rename`, `refuse_into_itself`, `untangle`, `walk`
 \*   crates/entry-points/file-tree/src/strays.rs `strays`
 EXTENDS Naturals, FiniteSets
 \* How many folders there are; their IDs are 1 to this number.

@@ -30,10 +30,12 @@ impl<'n> FileTree<'n> {
             let _ = txn.discard().await;
             return Ok(entry);
         }
+        // The shown folder of a ring is not in its stored parent, so this comes first.
+        let txn = self.refuse_into_itself(txn, &entry, &parent, from).await?;
         let txn = if parent == entry.parent {
             txn
         } else {
-            self.untangle(txn, &entry, &parent, from).await?
+            self.untangle(txn, &entry).await?
         };
         let input = json!({ "name": name, "parent": parent });
         let updated = rows::update(&txn, &self.collection, &entry.id, input).await;
@@ -137,9 +139,8 @@ impl<'n> FileTree<'n> {
         Ok(entries)
     }
 
-    /// Writes the shown folder of a ring the entry is in to the top, and refuses a
-    /// move of a folder into itself or below it.
-    async fn untangle<'x>(
+    /// Refuses a move of a folder into itself or below it, as the tree is shown.
+    async fn refuse_into_itself<'x>(
         &self,
         txn: TxnNode<'x>,
         entry: &Entry,
@@ -168,6 +169,14 @@ impl<'n> FileTree<'n> {
         if above.iter().any(|seen| seen == &entry.id) {
             let _ = txn.discard().await;
             return Err(Error::IntoItself(from.to_string()));
+        }
+        Ok(txn)
+    }
+
+    /// Writes the shown folder of a ring the entry is in to the top.
+    async fn untangle<'x>(&self, txn: TxnNode<'x>, entry: &Entry) -> Result<TxnNode<'x>> {
+        if !entry.folder {
+            return Ok(txn);
         }
         let up = self.walk(&txn, &entry.id).await;
         let (txn, (way, closed)) = keep(txn, up).await?;
