@@ -55,6 +55,7 @@ The model proves:
 | `CrdtField.swap` / `two_converge` / `three_converge` | Generic reusable core (`DefraConvergence/CrdtField.lean`): for ANY commutative-associative merge, the fold is order-independent (replicas applying the same multiset converge). | — (field-agnostic) |
 | `CrdtField.dup_absorb` / `nonidem_has_dup_witness` | Idempotence is the dedup dividing line: idempotent ⇒ re-delivery-safe (no dedup); ¬idempotent ⇒ a duplicate changes the result (must dedup). | — |
 | `CounterReconcile.counterCM` + `counter_not_idempotent`; `PriorityReconcile.lwwCM` + `lww_idempotent` | Both fields fully instantiate the core: the counter (op-based, `Int +`, **not** idempotent ⇒ must apply each delta once — the algebraic root of the #4935 double-apply) and LWW (state-based join, **idempotent** ⇒ re-delivery-safe). | `crates/building-blocks/crdt/src/field/{counter,lww}.rs` |
+| `KeySnapshot.present` / `empty` / `shortened` | The router indexes the same eligible peers it counted, even if the monitor advances. | `crates/foundation/workers/src/pool/routing.rs` |
 | `MixedField.mixedCM` + `mixed_two_converge` / `mixed_three_converge` + `mixed_not_idempotent` | Same-document `Counter × LWW` is a componentwise product of the two #1041 field instances. It converges when both components receive the same operations, but the product is still non-idempotent because the counter component still needs exactly-once dedup. The cross-field stale whole-document materialization hazard is modeled red/green by `MixedFieldMaterialization.tla`. | `crates/building-blocks/crdt/src/stored.rs`; `crates/building-blocks/crdt/src/field/{counter,lww}.rs` |
 | `DiskAnnCodes.get_returns_inserted` / `get_in_bounds` / `insert_refuses_other_length` | Resident DiskANN codes in one flat array: with equal lengths and distinct ids each read returns its own code, every slot's slice is inside the array, and a code of another length is refused. | `crates/database/db/src/index/vector/engine/diskann/cache.rs` |
 | `DiskAnnCodesOnly.reconstructed_equals_kept` / `training_drop_preserves_reads` / `reconstructed_vector_is_prepared` / `updated_document_ranks_by_the_new_vector` / `cleared_document_is_a_tombstone` / `kept_copy_ignores_the_document` / `fill_idempotent` | A trained DiskANN node with no copy of its vector (`codesOnly`) is rebuilt from its document as exactly the vector the index would have kept; stripping the copy at training changes no read; a cleared or deleted document reads as a tombstone; a collection that may not drop vectors reads its kept copy, not the document. | `crates/database/db/src/index/vector/store/kv.rs`, `crates/database/db/src/index/vector/documents.rs` |
@@ -163,6 +164,11 @@ See `crates/surfaces/http/src/handlers/graphql/query.rs`.
 
 - `regroup`: `[propext]`
 - `excluded`, `ordinary`: *(no axioms)*
+
+Keyed worker fallback (`KeySnapshot`):
+
+- `present`: `[propext]`
+- `empty`, `shortened`: *(no axioms)*
 
 Relation aggregate predicates (`AggregatePredicate`):
 
@@ -288,11 +294,6 @@ Convergence:
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
-Concurrent index refusal (`ConcurrentIndex`): An unsupported build cannot reserve a catalog name.
-See `crates/database/pg-compat/src/handler/execute.rs`.
-
-- `refused`, `distinct`, `reusable`: *(no axioms)*
-
 Generic `CrdtField` core:
 
 - `CrdtField.swap`: *(no axioms)*
@@ -337,6 +338,7 @@ Field instantiations:
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_conserves`: *(no axioms)*
 - `VectorDropPending.page_is_ordered_prefix`, `page_within_cap`, `runs_delete_only_selected_positions`, `sparse_page_work_within_cap`: `[propext, Quot.sound]`
+- `JsonCursorBoundary.resume`, `JsonCursorBoundary.backwards`: `[propext]`
 - `StoreCompactionSlices.tile_exactly_once`, `merge_neighbours_exactly_once`, `splice_ascending`: `[propext, Quot.sound]`
 - `StoreCompactionSlices.halving_ascending`: `[propext, Quot.sound]`
 - `StoreCompactionSlices.ascending_of_sublist`: *(no axioms)*
