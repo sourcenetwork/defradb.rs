@@ -11,6 +11,7 @@ use storage::RegolithStore;
 
 mod race;
 mod relation;
+mod reserved_name;
 
 fn new_db() -> Arc<DB> {
     Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap())

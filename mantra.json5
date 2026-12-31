@@ -32,6 +32,10 @@
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
+            // Stores from before built-in type names were reserved, which no
+            // client can create.
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/reserved_name.rs" },
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "version.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },

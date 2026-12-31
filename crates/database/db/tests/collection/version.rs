@@ -233,3 +233,94 @@ fn deletion_prefers_the_active_legacy_binding_and_skips_removed_versions() {
     })
     .unwrap();
 }
+
+/// A database in development mode, the only one that exports without node
+/// access control.
+async fn development_node() -> Arc<DB> {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let options = crate::DbOptions::new().with_development(true);
+    Arc::new(
+        DB::open_from_arc_with_options(store, options)
+            .await
+            .unwrap(),
+    )
+}
+
+/// A development database whose `Commit` is active and concrete, stored as a
+/// version from before built-in names were reserved stored it: without the
+/// check of its name.
+async fn node_with_commit_from_before() -> (Arc<DB>, CollectionVersion) {
+    let db = development_node().await;
+    let schema = query::sdl_parse::SdlParser::new("type Commit { name: String }")
+        .parse()
+        .unwrap()
+        .remove(0);
+    let txn = db.new_txn(false).await.unwrap();
+    let stored = db
+        .create_collection_with_txn(&txn, schema, None)
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    (db, stored)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.define.builtin_type_names")]
+fn a_collection_from_before_switches_between_its_own_versions() {
+    workers::block_on(async {
+        let (db, original) = node_with_commit_from_before().await;
+        db.patch_collection(
+            &RequestContext::ambient(),
+            r#"[{"op":"add","path":"/Commit/Fields/-","value":{"Name":"age","Kind":"Int"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+        let patched = db.require_collection("Commit").unwrap().schema().clone();
+        assert_ne!(patched.version_id, original.version_id);
+        for version in [&original, &patched] {
+            db.set_active_collection_version(&version.version_id)
+                .await
+                .unwrap();
+            let served = db.require_collection("Commit").unwrap();
+            assert_eq!(served.version_id(), version.version_id);
+        }
+    })
+    .unwrap();
+}
+
+/// An import activates what it restores, so it meets the activation's check:
+/// a backup of a collection from before is refused by a node that does not
+/// serve that collection, and its version stays inactive.
+#[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+#[test]
+#[mantra_macros::req_test("defra.collection_version.define.builtin_type_names")]
+fn restoring_a_collection_from_before_is_refused() {
+    workers::block_on(async {
+        let (source, stored) = node_with_commit_from_before().await;
+        let mut file = crate::backup::export_backup(&source, Default::default())
+            .await
+            .unwrap();
+        let target = development_node().await;
+        let mut upload = crate::backup::import_backup(&target).await.unwrap();
+        while let Some(chunk) = file.next().await.unwrap() {
+            upload.push(chunk).await.unwrap();
+        }
+        let error = upload.finish().await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .ends_with("schema type already exists. Name: Commit"),
+            "{error}"
+        );
+        let restored: Vec<_> = target
+            .get_all_collection_versions()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|version| (version.version_id, version.is_active))
+            .collect();
+        assert_eq!(restored, [(stored.version_id, false)]);
+    })
+    .unwrap();
+}

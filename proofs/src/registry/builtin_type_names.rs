@@ -5,10 +5,10 @@ pub(super) const CRATES: &str = "schema (#4303)";
 
 pub(super) const PROPERTIES: &[Property] = &[Property {
     family: "Built-in type names",
-    name: "refuses_new_reserved / accepts_unreserved / keeps_already_active — no collection becomes active under a built-in GraphQL type's name, by an add, a placeholder rename or an activation, any other name passes, and one already active under such a name keeps taking patches",
+    name: "refuses_new_reserved / accepts_unreserved / keeps_already_active / add_if_missing_keeps / activation_refuses_any_new_reserved — no collection becomes active under a built-in GraphQL type's name, by an add, a placeholder rename or an activation under either name it serves, any other name passes, and one already active under such a name keeps taking patches and is kept by an add that only adds the missing",
     axis: Lean,
-    anchor: "crates/foundation/schema/src/definition_validation/reserved_names.rs is_reserved_collection_name; crates/foundation/schema/src/definition_validation/mod.rs reserved_name_errors; crates/foundation/schema/src/definition_validation/global_validators.rs validate_collection_name_reserved; crates/database/db/src/collection/ops/version.rs DB::stage_collection_version",
-    model_ref: "BuiltinTypeNames.refuses_new_reserved / accepts_unreserved / keeps_already_active",
+    anchor: "crates/foundation/schema/src/definition_validation/reserved_names.rs is_reserved_collection_name; crates/foundation/schema/src/definition_validation/mod.rs reserved_name_errors; crates/foundation/schema/src/kept.rs KeptCollections::holds_concrete; crates/foundation/schema/src/definition_validation/global_validators.rs validate_collection_name_reserved; crates/database/db/src/collection/ops/version.rs DB::stage_collection_version",
+    model_ref: "BuiltinTypeNames.refuses_new_reserved / accepts_unreserved / keeps_already_active / add_refuses_without_if_missing / add_if_missing_keeps / add_if_missing_refuses_unheld / activation_refuses_any_new_reserved / activation_accepts",
     tiers: &[Contract],
-    bound_by: "tools/integration-test/tests/testo/collection_version/builtin_type_names.rs commit_collection_name_is_refused, scalar_collection_name_is_refused, lowercase_commit_fields_collection_name_is_refused, ordinary_collection_name_is_accepted, renaming_a_placeholder_to_a_built_in_name_is_refused",
+    bound_by: "tools/integration-test/tests/testo/collection_version/builtin_type_names.rs commit_collection_name_is_refused, scalar_collection_name_is_refused, lowercase_commit_fields_collection_name_is_refused, ordinary_collection_name_is_accepted, renaming_a_placeholder_to_a_built_in_name_is_refused, activating_a_version_defining_a_built_in_name_is_refused; crates/database/db/tests/collection/if_missing/reserved_name.rs; crates/database/db/tests/collection/version.rs a_collection_from_before_switches_between_its_own_versions, restoring_a_collection_from_before_is_refused",
 }];
