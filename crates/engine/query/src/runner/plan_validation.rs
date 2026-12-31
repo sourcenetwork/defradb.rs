@@ -152,6 +152,30 @@ fn blob_pattern_named(
     Option::None
 }
 
+/// A Blob is selected by its members.
+fn blob_members_in(select: &Select, collection: &CollectionVersion) -> Result<()> {
+    for requestable in &select.fields {
+        let Some(field) = collection
+            .field_by_name(requestable.field_name())
+            .filter(|field| field.kind.is_blob())
+        else {
+            continue;
+        };
+        match requestable {
+            // A leaf select would answer the value whole and uncapped.
+            Requestable::Field(_) => return Err(QueryError::blob_needs_subfields(&field.name)),
+            Requestable::Select(nested) if nested.general_join.is_none() => {
+                let names = || nested.fields.iter().map(Requestable::field_name);
+                let unknown = names().find(|name| !BLOB_MEMBERS.contains(name));
+                let unknown = unknown.or_else(|| names().next()).unwrap_or_default();
+                return Err(QueryError::undefined_field(unknown, "Blob"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// The Blob refusals a select owes: no pattern operator in its filter, no
 /// order by a Blob, and the same for every aggregate target filter and child
 /// select, which read other collections of their own.
@@ -160,6 +184,7 @@ fn blob_checks_in(
     collection: &CollectionVersion,
     collections: &[CollectionVersion],
 ) -> Result<()> {
+    blob_members_in(select, collection)?;
     if let Some(filter) = select.filter.as_ref() {
         if let Some(error) = blob_pattern_in(filter.conditions(), collection, Some(select)) {
             return Err(error);
@@ -282,13 +307,6 @@ pub(crate) fn validate_select_in(
                     )));
                 }
             }
-            // A Blob reads as an object, so a leaf select would answer it whole and uncapped.
-            if collection
-                .field_by_name(&field.name)
-                .is_some_and(|field| field.kind.is_blob())
-            {
-                return Err(QueryError::blob_needs_subfields(&field.name));
-            }
         }
     }
 
@@ -308,12 +326,6 @@ pub(crate) fn validate_select_in(
                 ));
             }
             if let Some(field) = collection.field_by_name(&nested.field.name) {
-                if field.kind.is_blob() {
-                    let names = || nested.fields.iter().map(Requestable::field_name);
-                    let unknown = names().find(|name| !BLOB_MEMBERS.contains(name));
-                    let unknown = unknown.or_else(|| names().next()).unwrap_or_default();
-                    return Err(QueryError::undefined_field(unknown, "Blob"));
-                }
                 if !field.kind.is_relation() {
                     return Err(QueryError::sub_selection_on_leaf(
                         &field.name,
