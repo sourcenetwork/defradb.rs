@@ -8,6 +8,8 @@ mod derive_subkey_tests;
 mod did_tests;
 #[path = "integration/ecies_tests.rs"]
 mod ecies_tests;
+#[path = "integration/ed25519_stored_signatures.rs"]
+mod ed25519_stored_signatures;
 #[path = "integration/go_compat_encryption.rs"]
 mod go_compat_encryption;
 #[path = "integration/go_compat_keys.rs"]
