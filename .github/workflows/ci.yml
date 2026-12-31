@@ -1161,6 +1161,18 @@ jobs:
             GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 \
               go build -trimpath -o "$RUNNER_TEMP/defradb-convert-${target%/*}-${target#*/}" ./cmd/defradb-convert
           done
+      # What testo runs on a Go store: the converter as released, and the command
+      # that ages the store's data keys, which no release holds.
+      - name: Build the converter testo runs
+        working-directory: tools/go-convert
+        run: >-
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/convert-binaries/"
+          ./cmd/defradb-convert ./cmd/age-data-keys
+      - uses: actions/upload-artifact@v7
+        with:
+          name: go-convert-binaries
+          path: ${{ runner.temp }}/convert-binaries
+          retention-days: 1
       - name: Generate the fixtures from the pinned node
         working-directory: tools/go-convert
         env:
@@ -1789,6 +1801,8 @@ jobs:
     env:
       DEFRA_RUST_BINARY: ${{ github.workspace }}/target/ci/defradb
       DEFRA_VERA_BINARY: ${{ github.workspace }}/target/ci/defradb-vera
+      DEFRA_CONVERT_BINARY: ${{ github.workspace }}/target/convert/defradb-convert
+      DEFRA_CONVERT_AGE_BINARY: ${{ github.workspace }}/target/convert/age-data-keys
       DEFRA_MULTIPLIERS: ${{ matrix.multipliers || '' }}
       DEFRA_E2E_KEEP: '1'
       # A failing scenario shows its in-process nodes' P2P trace.
@@ -1834,6 +1848,10 @@ jobs:
           path: ${{ runner.temp }}/convert-fixtures
       - run: echo "DEFRA_CONVERT_FIXTURES=$RUNNER_TEMP/convert-fixtures" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v8
+        with:
+          name: go-convert-binaries
+          path: target/convert
+      - uses: actions/download-artifact@v8
         if: matrix.client == 'go-http'
         with:
           name: go-action-gate
@@ -1850,7 +1868,7 @@ jobs:
           DEFRA_CLIENT_NAME: ${{ matrix.defra_client }}
           PIN: ${{ needs.go-defradb.outputs.pin }}
         run: |
-          chmod +x target/ci/defradb target/ci/defradb-vera
+          chmod +x target/ci/defradb target/ci/defradb-vera "$DEFRA_CONVERT_BINARY" "$DEFRA_CONVERT_AGE_BINARY"
           DIR="$HOME/.cache/defra-harness/$PIN"
           mkdir -p "$DIR"
           install -m 755 target/go/defradb "$DIR/defradb"
