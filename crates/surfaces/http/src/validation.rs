@@ -15,15 +15,7 @@ pub fn validate_identifier(name: &str) -> crate::Result<()> {
         ));
     }
 
-    let valid = name.chars().enumerate().all(|(i, c)| {
-        if i == 0 {
-            c.is_ascii_alphabetic() || c == '_'
-        } else {
-            c.is_ascii_alphanumeric() || c == '_'
-        }
-    });
-
-    if !valid {
+    if !schema::is_name(name) {
         return Err(HttpError::BadRequest(format!(
             "'{}' is not a valid identifier (must match [A-Za-z_][A-Za-z0-9_]*)",
             name
