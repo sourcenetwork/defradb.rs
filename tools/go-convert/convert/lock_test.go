@@ -166,6 +166,9 @@ func TestBrokenAccessIsRefusedNamingEveryRule(t *testing.T) {
 	if !strings.Contains(err.Error(), "--lock-broken-access") {
 		t.Errorf("the refusal does not say how to convert with the documents locked: %v", err)
 	}
+	if strings.Contains(err.Error(), "locked too") {
+		t.Errorf("no relationship names a locked object, yet the refusal lists further ones: %v", err)
+	}
 }
 
 // openBrokenWithKeptNamingStrange opens the broken fixture with one more
@@ -269,6 +272,27 @@ func TestALockedConversionLocksADocumentThatNamesALockedOne(t *testing.T) {
 	if want := []string{namesStrange(kept, strange, policy)}; len(report.Locked) != 8 ||
 		!slices.Equal(reasons, want) {
 		t.Errorf("%d objects locked, Kept for %q, want 8 and %q", len(report.Locked), reasons, want)
+	}
+}
+
+// TestTheRefusalNamesWhatTheLockFlagWouldAlsoLock requires the default
+// refusal of a store in which a relationship names an object a broken rule is
+// on to name the further object the flag would lock, with its rule, after the
+// broken rules and before the way to convert.
+func TestTheRefusalNamesWhatTheLockFlagWouldAlsoLock(t *testing.T) {
+	s, kept, strange, policy := openBrokenWithKeptNamingStrange(t)
+	defer s.Close()
+
+	var out bytes.Buffer
+	_, err := convert.Run(s, &out, convert.Options{Created: fixtureCreated, IncludeKeys: true})
+	if err == nil || out.Len() != 0 {
+		t.Fatalf("a store with broken document access control: %v, %d bytes written", err, out.Len())
+	}
+	want := "\nwith --lock-broken-access these are locked too, as a relationship on each names a " +
+		"locked object:\n  " + namesStrange(kept, strange, policy) +
+		"; it affects collection Article: document " + kept + "\nconvert a store without them, "
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("the refusal does not name Kept as locked too:\n%v\nwant it to hold:%s", err, want)
 	}
 }
 

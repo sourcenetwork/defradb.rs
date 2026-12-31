@@ -186,12 +186,21 @@ func lockDependents(
 	return dependents
 }
 
-// refusal names every broken rule and the objects each is on.
-func refusal(broken []brokenRule) error {
+// refusal names every broken rule and the objects each is on, and each
+// further object a locking conversion would lock (lockDependents), with its
+// rule.
+func refusal(broken, dependents []brokenRule) error {
 	var text strings.Builder
-	text.WriteString("the node's document access control holds rules the Rust node cannot carry:")
-	for _, rule := range broken {
-		fmt.Fprintf(&text, "\n  %s; %s", rule.rule, affected(rule.objects))
+	list := func(header string, rules []brokenRule) {
+		text.WriteString(header)
+		for _, rule := range rules {
+			fmt.Fprintf(&text, "\n  %s; %s", rule.rule, affected(rule.objects))
+		}
+	}
+	list("the node's document access control holds rules the Rust node cannot carry:", broken)
+	if len(dependents) > 0 {
+		list("\nwith --lock-broken-access these are locked too, as a relationship on each names "+
+			"a locked object:", dependents)
 	}
 	text.WriteString("\nconvert a store without them, or convert with --lock-broken-access to carry " +
 		"every document they affect locked: owned by the node's own identity and shared with no one, " +

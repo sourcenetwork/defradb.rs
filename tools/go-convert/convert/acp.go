@@ -178,10 +178,11 @@ func planAccess(
 		}
 	}
 
+	dependents := lockDependents(broken, kept, byID)
 	if len(broken) > 0 && !lock {
-		return nil, refusal(broken)
+		return nil, refusal(broken, dependents)
 	}
-	broken = append(broken, lockDependents(broken, kept, byID)...)
+	broken = append(broken, dependents...)
 	locked, err := plan.lock(broken, resources)
 	if err != nil {
 		return nil, err

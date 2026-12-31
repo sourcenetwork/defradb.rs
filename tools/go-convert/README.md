@@ -72,7 +72,9 @@ converter collects every one over the whole store and, by default, refuses the
 store once, before writing anything, with a line per rule naming it (policy,
 relation, object, subject), the collection and every DocID it is on (and a
 `@branchable` collection's own history), so the store can be fixed on the Go
-node in one pass.
+node in one pass. It also names, with its rule, every further object
+`--lock-broken-access` would lock because a relationship on it names a locked
+one.
 
 `--lock-broken-access` converts such a store anyway. Everything no broken rule
 is on is carried as above. Every object a broken rule is on (every document
