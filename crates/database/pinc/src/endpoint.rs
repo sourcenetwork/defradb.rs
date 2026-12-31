@@ -42,6 +42,7 @@ use super::local_link::io::RoutedIo;
 use super::local_link::LinkAddr;
 use super::node_carrier;
 use super::reply_table::ReplyTable;
+use super::seen_addr::AddrSource;
 use super::services::ALPN_MUX;
 use super::stream_protocols::{StreamProtocols, MAX_STREAMS_PER_CONNECTION};
 use super::token::PincResponseToken;
@@ -394,6 +395,7 @@ where
 {
     pub(super) serial: u64,
     pub(super) connection: Connection<H>,
+    pub(super) source: AddrSource,
     pub(super) since: Instant,
 }
 
@@ -619,7 +621,7 @@ where
             if self.gate.clear_quiet(&connection.remote()) {
                 self.ep.admission_changed(&connection.remote());
             }
-            self.connected(connection).await;
+            self.connected(connection, AddrSource::Seen).await;
         }
     }
 
@@ -635,7 +637,7 @@ where
 
     /// Track `connection`, serve the streams the peer opens on it, give the
     /// peer this node's record, and announce the peer if it is new.
-    pub(super) async fn connected(self: &Rc<Self>, connection: Connection<H>) {
+    pub(super) async fn connected(self: &Rc<Self>, connection: Connection<H>, source: AddrSource) {
         let peer = connection.remote();
         let serial = self.next_connection.get();
         self.next_connection.set(serial + 1);
@@ -658,18 +660,22 @@ where
             links.push(Link {
                 serial,
                 connection: connection.clone(),
+                source,
                 since: Instant::now(),
             });
             links.len() == 1
         };
-        // The address the peer was seen at is one it can be dialed at again:
-        // a node listens on its spare port too, for as long as it runs.
-        if let Ok(stats) = connection.stats().await {
-            if let Some((_, remote)) = stats.route {
-                self.ep.add_address(peer, remote);
-                self.ports
-                    .remember(&node_to_peer_id(&peer).to_string(), remote);
-            }
+        // A seen address waits for the record the peer sends, which tells its
+        // listening port from its spare one.
+        let stats = if source == AddrSource::Chosen {
+            connection.stats().await.ok()
+        } else {
+            None
+        };
+        if let Some((_, remote)) = stats.and_then(|stats| stats.route) {
+            self.ep.add_address(peer, remote);
+            self.ports
+                .remember(&node_to_peer_id(&peer).to_string(), remote);
         }
         let announcer = Rc::clone(self);
         let conn = connection.clone();
@@ -758,7 +764,18 @@ where
         peer: &NodeId,
         direct: Vec<SocketAddr>,
     ) -> Result<Connection<H>> {
-        self.connection_checked(peer, direct, AdmissionCheck::Answered)
+        self.connection_checked(peer, direct, AddrSource::Chosen, AdmissionCheck::Answered)
+            .await
+    }
+
+    /// Like [`Self::connection`], for addresses another node saw `peer` at: they
+    /// serve this dial and are not kept.
+    pub(super) async fn connection_at_seen(
+        self: &Rc<Self>,
+        peer: &NodeId,
+        seen: Vec<SocketAddr>,
+    ) -> Result<Connection<H>> {
+        self.connection_checked(peer, seen, AddrSource::Seen, AdmissionCheck::Answered)
             .await
     }
 
@@ -766,6 +783,7 @@ where
         self: &Rc<Self>,
         peer: &NodeId,
         direct: Vec<SocketAddr>,
+        source: AddrSource,
         check: AdmissionCheck,
     ) -> Result<Connection<H>> {
         if !self.gate.may_dial(peer) {
@@ -784,9 +802,11 @@ where
             }
             return Ok(connection);
         }
-        for addr in &direct {
-            self.ep.add_address(*peer, *addr);
-            self.ports.remember(&peer_text, *addr);
+        if source == AddrSource::Chosen {
+            for addr in &direct {
+                self.ep.add_address(*peer, *addr);
+                self.ports.remember(&peer_text, *addr);
+            }
         }
         let dialed = direct.clone();
         let mut to = NodeAddr::new(*peer);
@@ -831,7 +851,7 @@ where
                 return Err(error);
             }
         }
-        self.connected(connection.clone()).await;
+        self.connected(connection.clone(), source).await;
         Ok(connection)
     }
 
@@ -908,7 +928,7 @@ where
                         AdmissionCheck::Answered
                     };
                     dialer
-                        .connection_checked(&peer, socket_addrs(&addrs), check)
+                        .connection_checked(&peer, socket_addrs(&addrs), AddrSource::Chosen, check)
                         .await?;
                     Ok(())
                 });
@@ -954,6 +974,31 @@ where
                     Err(error) => Err(error),
                 };
                 let _ = reply.send(record);
+            }
+            #[cfg(test)]
+            Command::ForceSpare {
+                peer_id,
+                addr,
+                reply,
+            } => {
+                let result = match node_id(&peer_id) {
+                    Ok(peer) => {
+                        self.ports
+                            .move_to_spare(&node_to_peer_id(&peer).to_string(), addr)
+                            .await;
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                };
+                let _ = reply.send(result);
+            }
+            #[cfg(test)]
+            Command::Remotes { peer_id, reply } => {
+                let result = match node_id(&peer_id) {
+                    Ok(peer) => Ok(self.ports.remotes_of(&node_to_peer_id(&peer).to_string())),
+                    Err(error) => Err(error),
+                };
+                let _ = reply.send(result);
             }
             Command::WaitConnected { peer_id, reply } => match node_id(&peer_id) {
                 Ok(peer) if self.link(&peer).is_some() => {

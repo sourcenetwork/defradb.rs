@@ -4,6 +4,8 @@
 //! are local, replicators live in the shared registry, and everything that
 //! touches the network is a command to the endpoint's thread.
 
+#[cfg(test)]
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -108,6 +110,28 @@ impl PincTransport {
     pub async fn record(&self, peer_id: &PeerId) -> Result<Option<Vec<u8>>> {
         self.send_command(|reply| Command::Record {
             peer_id: peer_id.clone(),
+            reply,
+        })
+        .await
+    }
+
+    /// The addresses this node kept for `peer_id`, in the order it kept them.
+    #[cfg(test)]
+    pub async fn remotes(&self, peer_id: &PeerId) -> Result<Vec<SocketAddr>> {
+        self.send_command(|reply| Command::Remotes {
+            peer_id: peer_id.clone(),
+            reply,
+        })
+        .await
+    }
+
+    /// Make datagrams to `addr` leave from the spare socket at once, as a
+    /// flip after two unanswered dials does.
+    #[cfg(test)]
+    pub async fn force_spare(&self, peer_id: &PeerId, addr: SocketAddr) -> Result<()> {
+        self.send_command(|reply| Command::ForceSpare {
+            peer_id: peer_id.clone(),
+            addr,
             reply,
         })
         .await

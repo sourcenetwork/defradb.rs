@@ -62,6 +62,7 @@ pub mod identity;
 pub(crate) mod inbound_budget;
 pub mod protocol_stream;
 pub mod reply_table;
+pub(crate) mod seen_addr;
 pub mod services;
 pub mod stream_protocols;
 pub mod token;

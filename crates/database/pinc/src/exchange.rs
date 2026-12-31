@@ -22,6 +22,7 @@ use p2p::transport::TransportEvent;
 use super::addr::node_to_peer_id;
 use super::endpoint::Node;
 use super::local_link::LinkAddr;
+use super::seen_addr::{lasting, named_by, AddrSource};
 use super::services::{self, MAX_SHARED_PEERS};
 use super::wire;
 
@@ -42,24 +43,40 @@ where
     /// Give the peer of `connection` this node's other peers.
     pub(super) async fn share_peers(&self, connection: &Connection<H>) {
         let to = connection.remote();
-        let others: Vec<(NodeId, Connection<H>)> = self
+        let others: Vec<(NodeId, Connection<H>, AddrSource)> = self
             .peers
             .borrow()
             .iter()
             .filter(|(peer, _)| **peer != to)
-            .filter_map(|(peer, links)| Some((*peer, links.first()?.connection.clone())))
+            .filter_map(|(peer, links)| {
+                let link = links.first()?;
+                Some((*peer, link.connection.clone(), link.source))
+            })
             .take(MAX_SHARED_PEERS)
             .collect();
         let mut shared = Vec::with_capacity(others.len());
-        for (peer, link) in others {
-            let addr = link
+        for (peer, link, source) in others {
+            let record = self.directory.get(&peer);
+            let remote = link
                 .stats()
                 .await
                 .ok()
                 .and_then(|stats| stats.route)
                 .map(|(_, remote)| remote)
                 .filter(|remote| !LinkAddr::is_link(remote));
-            let record = self.directory.get(&peer);
+            // Until the record arrives the seen address goes out as it is: it
+            // works now, and the receiver keeps none that comes without a record.
+            let addr = match (remote, record.as_deref()) {
+                (Some(remote), Some(record)) if source == AddrSource::Seen => {
+                    let named = named_by(record, &peer);
+                    if named.is_empty() {
+                        None
+                    } else {
+                        lasting(remote, &named)
+                    }
+                }
+                (remote, _) => remote,
+            };
             if addr.is_some() || record.is_some() {
                 shared.push(SharedPeer {
                     id: pinc::node_to_string(&peer),
@@ -106,6 +123,7 @@ where
             if self.known_or_barred(&node) {
                 continue;
             }
+            let with_record = peer.record.is_some();
             if let Some(record) = peer.record {
                 self.directory.insert(node, record);
             }
@@ -115,7 +133,12 @@ where
             // dial does, and a peer a disconnect keeps away is dialed too:
             // pinc's access hook reads the gate at the dial and refuses it.
             dials.push(async move {
-                if let Err(error) = dialer.connection(&node, direct).await {
+                let dialed = if with_record {
+                    dialer.connection(&node, direct).await
+                } else {
+                    dialer.connection_at_seen(&node, direct).await
+                };
+                if let Err(error) = dialed {
                     debug!(peer_id = %node_to_peer_id(&node), %error, "pinc dial of an exchanged peer failed");
                 }
             });
