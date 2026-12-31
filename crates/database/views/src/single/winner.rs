@@ -136,6 +136,23 @@ pub async fn read_served(
     grouping_id: GroupingId,
     head: Cid,
 ) -> Result<Served> {
+    // Most groups have one output: two point reads show it, for a fraction of
+    // what opening a scan costs. A group's outputs count up from 0
+    // (`Served::entries`).
+    let first = ViewPositionKey::new(view, generation, grouping_id, 0);
+    let Some(item) = datastore.get_parts(&first.bytes(), &[]).await? else {
+        return Ok(Served {
+            head,
+            items: Vec::new(),
+        });
+    };
+    let second = ViewPositionKey::new(view, generation, grouping_id, 1);
+    if datastore.get_parts(&second.bytes(), &[]).await?.is_none() {
+        return Ok(Served {
+            head,
+            items: vec![position_item(&first, &item)?],
+        });
+    }
     let opts = IterOptions::new()
         .with_prefix(ViewPositionKey::group_prefix(
             view,
@@ -145,24 +162,19 @@ pub async fn read_served(
         .with_validation(false);
     let mut iter = datastore.iterator(opts).await?;
     let mut items = Vec::new();
-    let mut empty = false;
     while let Some(pair) = iter.next().await? {
         let key = ViewPositionKey::parse(&pair.key).ok_or_else(|| {
             Error::CorruptPosition(String::from_utf8_lossy(&pair.key).into_owned())
         })?;
-        if key.is_empty_group() {
-            empty = true;
-            continue;
-        }
-        let item = Cid::try_from(pair.value.as_ref())
-            .map_err(|_| Error::CorruptPosition(key.to_string()))?;
-        items.push(item);
+        items.push(position_item(&key, &pair.value)?);
     }
     iter.close().await?;
-    if empty {
-        items.clear();
-    }
     Ok(Served { head, items })
+}
+
+/// The item the position `key` holds, `value` being its bytes.
+fn position_item(key: &ViewPositionKey, value: &[u8]) -> Result<Cid> {
+    Cid::try_from(value).map_err(|_| Error::CorruptPosition(key.to_string()))
 }
 
 /// How many position keys `generation` of the view `view` holds, from a
