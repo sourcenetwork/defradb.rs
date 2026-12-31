@@ -313,6 +313,17 @@ fn one_to_one_unique_index_type_level_composite_unique_index_succeeds() {
                                 ])),
                             })),
                         })),
+                        m::object(json!({
+                            "Description": m::object(json!({
+                                "Name": "User__addressID_ASC_2",
+                                "ID": 2,
+                                "Kind": 0,
+                                "Unique": true,
+                                "Fields": [
+                                    m::object(json!({ "Name": "_addressID", "Descending": false })),
+                                ],
+                            })),
+                        })),
                     ])),
                 }),
                 ..Default::default()

@@ -1318,6 +1318,56 @@ fn test_composite_index_valid_fields() {
 }
 
 #[test]
+fn one_to_one_coverage_uses_the_whole_unique_key() {
+    for name in ["address", "_addressID"] {
+        let composite =
+            format!(r#"@index(unique: true, includes: [{{field: "{name}"}}, {{field: "name"}}])"#);
+        let single = r#"@index(unique: true, includes: [{field: "_addressID", direction: DESC}])"#;
+        for (directives, automatic) in [
+            (format!("{composite} {single}"), false),
+            (format!("{single} {composite}"), false),
+            (composite, true),
+        ] {
+            let sdl = format!(
+                "type User {directives} {{ name: String address: Address @primary }}
+                 type Address {{ street: String user: User }}"
+            );
+            let parsed = parse_sdl_with_warnings(&sdl).unwrap();
+            let user = parsed
+                .collections
+                .iter()
+                .find(|c| c.name == "User")
+                .unwrap();
+            assert_eq!(user.indexes.len(), 2);
+            let single = user.indexes.iter().find(|i| i.fields.len() == 1).unwrap();
+            assert_eq!(single.fields[0].name, "_addressID");
+            assert_eq!(single.auto_generated, automatic);
+            assert_eq!(single.fields[0].descending, !automatic);
+            assert!(single.unique);
+            let pair = user.indexes.iter().find(|i| i.fields.len() == 2).unwrap();
+            assert!(pair.unique);
+            assert_eq!(pair.fields[0].name, "_addressID");
+            assert_eq!(pair.fields[1].name, "name");
+        }
+    }
+}
+
+#[test]
+fn a_leading_non_unique_composite_is_still_refused() {
+    let error = parse_sdl(
+        r#"type User @index(unique: true, includes: [{field: "_addressID"}])
+                     @index(includes: [{field: "address"}, {field: "name"}]) {
+              name: String address: Address @primary
+           }
+           type Address { street: String user: User }"#,
+    )
+    .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("one-to-one relation must have a unique index"));
+}
+
+#[test]
 fn test_warning_display_format() {
     let warning = ParseWarning::UnknownDirective {
         directive_name: "custom".to_string(),

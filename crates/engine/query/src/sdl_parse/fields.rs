@@ -24,7 +24,7 @@ use super::helpers::{
     graphql_schema_value_to_json, normalize_datetime_string, parse_field_policy_directive,
     parse_governed_directive, parse_graphql_type, parse_policy_directive,
 };
-use super::parser::{CompositeIndex, ParsedField, ParsedTypeDirectives, SdlParser};
+use super::parser::{ParsedField, ParsedTypeDirectives, SdlParser};
 use super::pieces::parse_pieces_directive;
 use super::warnings::{DirectiveLocation, ParseWarning};
 
@@ -400,11 +400,7 @@ impl<'a> SdlParser<'a> {
                     };
 
                     if !config.includes.is_empty() {
-                        result.indexes.push(CompositeIndex {
-                            fields: config.includes,
-                            name: config.name,
-                            unique: config.unique,
-                        });
+                        result.indexes.push(config);
                     }
                 }
                 "materialized" => {

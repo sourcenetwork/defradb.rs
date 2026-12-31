@@ -335,6 +335,17 @@ A collection patch that adds or removes a `FullTextIndexes` entry, points it at 
 
 With `type User { name: String @index(unique: true) age: Int }`, an explicit transaction runs `User(filter: {name: {_eq: "alice"}}) { name }` (or `{_in: ["alice"]}`) and gets `[]`, then adds `{name: "bob", age: 3}` or a document with no name, `{age: 3}`. An autocommit `add_User(input: {name: "alice", age: 1})` then succeeds, and committing the transaction succeeds too: a query read decides nothing, so it is not checked at commit, exactly as a filter on a field without an index. `User { name age }` then returns alice and the transaction's document. A transaction that adds `{name: "alice", age: 2}` instead still fails its commit with `transaction conflict. Please retry`, and only the autocommit alice is stored. The same holds for the unique index behind a one-to-one relation: with `Book { publisher: Publisher @primary }` and `Publisher { published: Book }`, two explicit transactions each add a book for a different publisher and run `Publisher { name published { name } }`, and both commit, leaving both books stored. Go checks these reads and fails the second commit in both cases; that is a deliberate divergence.
 
+# `defra.index.definition.sdl-relation`: Ordered SDL indexes use local relation IDs
+
+- **Parents:** ["go.index.definition"]
+- **Scenarios:** ["index::sdl_relation::relation_id_lookups_match_a_scan_across_restart", "index::sdl_relation::self_and_named_relations_list_their_local_keys", "index::sdl_relation::includes_keep_order_directions_and_explicit_keys", "index::sdl_relation::only_local_keys_cover_one_to_one_indexes", "index::sdl_relation::a_composite_key_cannot_share_a_one_to_one_address", "index::sdl_relation::a_composite_key_allows_siblings_on_the_many_side", "index::sdl_relation::a_non_unique_leading_relation_is_refused", "index::sdl_relation::a_later_field_can_be_absent_from_the_document", "index::sdl_relation::unknown_included_fields_are_refused"]
+
+In an ordered `@index` on a type or field, a single relation that stores its ID locally names that ID in the index: `author` becomes `_authorID`, including in `fields` and `includes`, and `boss: Self` works like `boss: Staff` on `Staff`. Explicit ID fields, scalar fields, inverse relations and lists keep their names. A field directive prepends its own key only if neither spelling is listed. Every component keeps its position and direction. The first resolved key determines the generated name (with `_2` for a second index of that name), never replacing a supplied name. Equality on a stored ID returns the same documents as a scan, including after restart.
+
+Only a unique index on the one-to-one ID alone replaces its automatic index. A unique pair such as `(address, name)` remains available, but a second user cannot share that address, even with a different or missing name. A one-to-many link still allows the same author on books with different titles. A non-unique index starting with a one-to-one key fails with `one-to-one relation must have a unique index`. An unknown component fails with `@index on type <type> references unknown field '<field>'`.
+
+A field directive may include a field declared later in the same type. A book can omit its nullable `year` even when `title` includes `year` in its index. A lookup by title and null year still returns that book.
+
 # `defra.index.definition.create-duplicate`: Creating an index the collection already has is refused
 
 - **Parents:** ["go.index.definition"]

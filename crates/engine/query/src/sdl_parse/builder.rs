@@ -429,11 +429,11 @@ impl<'a> SdlParser<'a> {
         let mut existing_index_names: Vec<String> = Vec::new();
         let mut index_id_counter = 0u32;
 
-        // Track primary relation FK fields that may need auto-created indexes.
-        // The bool indicates whether the FK index must be unique (one-to-one) or not
-        // (one-to-many / unidirectional). We defer auto-index creation until after
-        // type-level indexes are processed so user-defined covering indexes win.
-        let mut auto_fk_indexes: Vec<(String, bool)> = Vec::new();
+        // Both spellings of a primary relation point at the same stored field.
+        let mut index_keys = RapidHashMap::with_capacity(type_def.fields.len() + 1);
+
+        // Check one-to-one keys after resolving both field and type directives.
+        let mut one_to_one_keys = Vec::new();
 
         // Add implicit _docID field
         // NOTE: Go uses CType::None (0) for _docID, not LwwRegister (1)
@@ -457,9 +457,7 @@ impl<'a> SdlParser<'a> {
                 known_collection_ids,
             )?;
 
-            // Determine if this relation creates an implicit _id field (FK):
-            // - Single-object relations (not arrays) get an implicit {field}_id field
-            // - But only on the PRIMARY side (the side with @primary OR the default primary)
+            // Both sides get ID metadata, but only the primary side stores an ID.
             let creates_fk_field = kind.is_relation() && !kind.is_array();
 
             // Check if this is a self-reference relation (field type == current type)
@@ -591,7 +589,8 @@ impl<'a> SdlParser<'a> {
                 // - If main field is PRIMARY, FK field is also PRIMARY (non-empty FieldID)
                 // - If main field is SECONDARY, FK field is also SECONDARY (empty FieldID)
                 if creates_fk_field {
-                    let id_field_name = format!("_{}ID", parsed_field.name);
+                    let id_field_name =
+                        CollectionVersion::relation_id_field_name(&parsed_field.name);
                     let id_field_kind = FieldKind::doc_id();
                     let id_field_crdt = CType::LwwRegister;
 
@@ -615,6 +614,7 @@ impl<'a> SdlParser<'a> {
                     id_field.policy_relation = parsed_field.directives.policy_relation.clone();
                     if is_primary {
                         id_field = id_field.as_primary();
+                        index_keys.insert(parsed_field.name.as_str(), fields.len());
 
                         // Match finalize_relations(): find the counterpart relation by
                         // relation name, excluding this field for self-references.
@@ -650,189 +650,121 @@ impl<'a> SdlParser<'a> {
                                 .is_some_and(|counterpart| !counterpart.is_array),
                         };
 
-                        // Track primary one-to-one FK fields for potential auto-index creation.
-                        // Go does not auto-create one-to-many FK indexes; those require
-                        // an explicit @index on the relation field.
-                        // We defer coverage checks until all user-defined indexes exist.
                         if is_one_to_one {
-                            auto_fk_indexes.push((id_field_name.clone(), true));
+                            one_to_one_keys.push(id_field_name);
                         }
                     }
                     fields.push(id_field);
                 }
             }
 
-            // Handle field-level @index directives, of which a field may carry
-            // several.
-            for idx_config in &parsed_field.directives.index {
-                // Build fields list based on includes
-                // For relation fields (non-array), Go DefraDB stores indexes on the FK field
-                // (_fieldID) rather than the relation field name.
-                let target = &parsed_field.field_type.base_type;
-                let is_relation_field = !parsed_field.field_type.is_list
-                    && (self.type_defs.contains_key(target)
-                        || self.known_collections.contains_key(target));
-
-                let primary_field_name = if is_relation_field {
-                    // Use FK field name for relation fields (e.g., "address" -> "_addressID")
-                    format!("_{}ID", parsed_field.name)
-                } else {
-                    parsed_field.name.clone()
-                };
-                let primary_descending = matches!(idx_config.direction, IndexDirection::Desc);
-
-                let index_fields: Vec<IndexedFieldDescription> = if idx_config
-                    .includes
-                    .iter()
-                    .any(|(name, _)| name == &parsed_field.name || name == &primary_field_name)
-                {
-                    // includes explicitly contains the primary field - use includes order
-                    // Transform relation field names to FK field names
-                    idx_config
-                        .includes
-                        .iter()
-                        .map(|(name, descending)| {
-                            let final_name = if *name == parsed_field.name && is_relation_field {
-                                format!("_{}ID", parsed_field.name)
-                            } else {
-                                name.clone()
-                            };
-                            IndexedFieldDescription {
-                                name: final_name,
-                                descending: *descending,
-                            }
-                        })
-                        .collect()
-                } else if idx_config.includes.is_empty() {
-                    // No includes - just the primary field
-                    vec![IndexedFieldDescription {
-                        name: primary_field_name.clone(),
-                        descending: primary_descending,
-                    }]
-                } else {
-                    // includes doesn't contain primary field - prepend it
-                    let mut fields = vec![IndexedFieldDescription {
-                        name: primary_field_name.clone(),
-                        descending: primary_descending,
-                    }];
-                    for (name, descending) in &idx_config.includes {
-                        fields.push(IndexedFieldDescription {
-                            name: name.clone(),
-                            descending: *descending,
-                        });
-                    }
-                    fields
-                };
-
-                // Generate index name based on first field
-                let first_field_name = index_fields
-                    .first()
-                    .map(|f| f.name.as_str())
-                    .unwrap_or(&primary_field_name);
-                let idx_name = idx_config.name.clone().unwrap_or_else(|| {
-                    generate_index_name(&type_def.name, first_field_name, &existing_index_names)
-                });
-                existing_index_names.push(idx_name.clone());
-
-                index_id_counter += 1;
-                indexes.push(IndexDescription {
-                    name: idx_name,
-                    id: index_id_counter,
-                    fields: index_fields,
-                    unique: idx_config.unique,
-                    kind: None,
-                    auto_generated: false,
-                });
-            }
-
             fields.push(field);
         }
 
-        // Handle type-level @index directives (composite indexes)
-        // Build a set of valid field names for validation.
-        // Use the `fields` vector (not type_def.fields) because it includes auto-generated
-        // FK fields like `_addressID` that may be referenced in type-level indexes.
-        let valid_field_names: RapidHashSet<_> = fields.iter().map(|f| f.name.as_str()).collect();
-
-        for composite_idx in &type_def.directives.indexes {
-            // Validate that all referenced fields exist
-            for (field_ref, _) in &composite_idx.fields {
-                if !valid_field_names.contains(field_ref.as_str()) {
-                    return Err(QueryError::parse(format!(
+        // Resolve after all fields exist: an include can name a later field or its ID.
+        for (position, field) in fields.iter().enumerate() {
+            index_keys.entry(field.name.as_str()).or_insert(position);
+        }
+        let key = |name: &str| {
+            index_keys
+                .get(name)
+                .map(|&position| &fields[position].name)
+                .ok_or_else(|| {
+                    QueryError::parse(format!(
                         "@index on type {} references unknown field '{}'",
-                        type_def.name, field_ref
-                    )));
+                        type_def.name, name
+                    ))
+                })
+        };
+        // Field directives precede type directives for index IDs and name suffixes.
+        let field_indexes = type_def.fields.iter().flat_map(|field| {
+            field
+                .directives
+                .index
+                .iter()
+                .map(move |config| (Some(&field.name), config))
+        });
+        let type_indexes = type_def
+            .directives
+            .indexes
+            .iter()
+            .map(|config| (None, config));
+        for (annotation, config) in field_indexes.chain(type_indexes) {
+            let mut indexed_fields =
+                Vec::with_capacity(config.includes.len() + usize::from(annotation.is_some()));
+            if let Some(field) = annotation {
+                let primary = key(field)?;
+                if !config
+                    .includes
+                    .iter()
+                    .any(|(name, _)| name == field || name == primary)
+                {
+                    indexed_fields.push(IndexedFieldDescription {
+                        name: primary.clone(),
+                        descending: matches!(config.direction, IndexDirection::Desc),
+                    });
                 }
             }
-
-            let idx_name = composite_idx.name.clone().unwrap_or_else(|| {
-                let first_field = composite_idx
-                    .fields
-                    .first()
-                    .map(|(n, _)| n.as_str())
-                    .unwrap_or("unknown");
-                generate_index_name(&type_def.name, first_field, &existing_index_names)
-            });
-            existing_index_names.push(idx_name.clone());
-
-            let indexed_fields: Vec<IndexedFieldDescription> = composite_idx
-                .fields
-                .iter()
-                .map(|(name, descending)| IndexedFieldDescription {
-                    name: name.clone(),
+            for (name, descending) in &config.includes {
+                indexed_fields.push(IndexedFieldDescription {
+                    name: key(name)?.clone(),
                     descending: *descending,
-                })
-                .collect();
+                });
+            }
 
+            // A type directive has nonempty includes; a field directive includes its key.
+            let name = config.name.clone().unwrap_or_else(|| {
+                generate_index_name(
+                    &type_def.name,
+                    &indexed_fields[0].name,
+                    &existing_index_names,
+                )
+            });
+            existing_index_names.push(name.clone());
             index_id_counter += 1;
             indexes.push(IndexDescription {
-                name: idx_name,
+                name,
                 id: index_id_counter,
                 fields: indexed_fields,
-                unique: composite_idx.unique,
+                unique: config.unique,
                 kind: None,
                 auto_generated: false,
             });
         }
 
-        // Create auto-indexes for primary FK fields that aren't covered by user indexes.
-        // We deferred this until after type-level indexes so we can check coverage.
-        // Go's behavior: if user defines ANY index with FK field as first field,
-        // that determines uniqueness and suppresses auto-creation.
-        // Sort alphabetically to match Go's deterministic index ID assignment.
-        auto_fk_indexes.sort_by(|a, b| a.0.cmp(&b.0));
-        auto_fk_indexes.dedup_by(|a, b| a.0 == b.0);
-        for (fk_field_name, requires_unique) in &auto_fk_indexes {
-            // Check if any existing index has this FK field as its first field
-            let covering_index = indexes.iter().find(|idx| {
-                idx.fields
-                    .first()
-                    .map(|f| f.name == *fk_field_name)
-                    .unwrap_or(false)
-            });
-
-            if let Some(existing_index) = covering_index {
-                if *requires_unique && !existing_index.unique {
+        // Assign automatic index IDs in field-name order.
+        one_to_one_keys.sort_unstable();
+        one_to_one_keys.dedup();
+        for fk_field_name in one_to_one_keys {
+            let mut covered = false;
+            for index in &indexes {
+                if index.fields.first().is_none_or(|f| f.name != fk_field_name) {
+                    continue;
+                }
+                if !index.unique {
                     return Err(QueryError::parse(
                         "one-to-one relation must have a unique index",
                     ));
                 }
+                // Unique (address, name) still admits two names at one address.
+                covered |= index.fields.len() == 1;
+            }
+            if covered {
                 continue;
             }
 
-            // No user index - create auto FK index with the required uniqueness.
             let idx_name =
-                generate_index_name(&type_def.name, fk_field_name, &existing_index_names);
+                generate_index_name(&type_def.name, &fk_field_name, &existing_index_names);
             existing_index_names.push(idx_name.clone());
             index_id_counter += 1;
             indexes.push(IndexDescription {
                 name: idx_name,
                 id: index_id_counter,
                 fields: vec![IndexedFieldDescription {
-                    name: fk_field_name.clone(),
+                    name: fk_field_name,
                     descending: false,
                 }],
-                unique: *requires_unique,
+                unique: true,
                 kind: None,
                 auto_generated: true,
             });

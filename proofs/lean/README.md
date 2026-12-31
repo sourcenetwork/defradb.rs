@@ -314,6 +314,10 @@ Field instantiations:
 - `DiskAnnCodesOnly.kept_copy_ignores_the_document`: `[propext]`
 - `DiskAnnCodesOnly.fill_idempotent`: `[propext, Quot.sound]`
 - `DiskAnnCodesOnly.rebuilds_from_the_document`: *(no axioms)*
+- `SdlRelationIndex.aliases`, `SdlRelationIndex.no_local_key`: *(no axioms)*
+- `SdlRelationIndex.next_component`, `leading`, `non_unique`, `later`: `[propext]`
+- `SdlRelationIndex.explicit_position`, `implicit_position`: `[propext, Quot.sound]`
+- `SdlRelationIndex.composite`: `[propext, Classical.choice, Quot.sound]`
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_conserves`: *(no axioms)*
 - `VectorDropPending.page_is_ordered_prefix`, `page_within_cap`, `runs_delete_only_selected_positions`, `sparse_page_work_within_cap`: `[propext, Quot.sound]`

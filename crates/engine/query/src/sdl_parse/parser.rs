@@ -8,7 +8,7 @@ use graphql_parser::schema::{Definition, Document, InterfaceType, ObjectType, Ty
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{CollectionVersion, KeptCollections};
 
-use super::directives::ParsedDirectives;
+use super::directives::{IndexConfig, ParsedDirectives};
 use super::prescan::{detect_missing_field_types, preprocess_empty_types};
 use super::warnings::{ParseOutput, ParseWarning};
 
@@ -52,7 +52,7 @@ pub(super) struct ParsedTypeDef {
 /// Type-level directives
 #[derive(Debug)]
 pub(super) struct ParsedTypeDirectives {
-    pub(super) indexes: Vec<CompositeIndex>,
+    pub(super) indexes: Vec<IndexConfig>,
     /// Default true for collections (Go compatibility)
     pub(super) is_materialized: bool,
     pub(super) downsample_interval: Option<String>,
@@ -94,13 +94,6 @@ impl Default for ParsedTypeDirectives {
 pub(super) struct PolicyConfig {
     pub(super) id: String,
     pub(super) resource: String,
-}
-
-#[derive(Debug)]
-pub(super) struct CompositeIndex {
-    pub(super) fields: Vec<(String, bool)>,
-    pub(super) name: Option<String>,
-    pub(super) unique: bool,
 }
 
 #[derive(Debug)]

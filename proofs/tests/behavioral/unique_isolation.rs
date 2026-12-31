@@ -47,6 +47,52 @@ fn ages(node: &DefraClient) -> Vec<Value> {
         .collect()
 }
 
+/// SdlRelationIndex: a unique tuple cannot replace a one-to-one constraint.
+#[nuclei::test]
+async fn one_to_one_composite_keeps_the_standalone_key() {
+    edge::compat(async move {
+        let cluster = TestCluster::builder()
+            .rust_nodes(1)
+            .with_rust_binary(support::release_binary())
+            .build()
+            .await
+            .expect("build single-node cluster");
+        let node = cluster.client(0);
+        node.schema_add(
+            r#"type User @index(name: "by_home", unique: true, includes: [
+                  {field: "address"}, {field: "name", direction: DESC}
+               ]) { name: String address: Address @primary }
+               type Address { street: String user: User }"#,
+        ).expect("install the composite and the one-to-one constraint");
+        let indexes = node.index_list(Some("User")).expect("list User indexes");
+        let descriptions = indexes.as_array().expect("index list");
+        let pair = descriptions.iter().map(|i| &i["Description"]).find(|i| i["Name"] == "by_home").expect("named pair");
+        let key = descriptions.iter().map(|i| &i["Description"]).find(|i| i["Name"] == "User__addressID_ASC").expect("standalone ID");
+        assert_eq!(key["Fields"].as_array().expect("key fields").len(), 1);
+        assert_eq!(key["Fields"][0]["Name"], "_addressID");
+        assert_eq!(key["Unique"], true);
+        assert_eq!(pair["Fields"][0]["Name"], "_addressID");
+        assert_eq!(pair["Fields"][1]["Name"], "name");
+        assert_eq!(pair["Fields"][1]["Descending"], true);
+        assert_eq!(pair["Unique"], true);
+
+        let home = node.query(r#"mutation { add_Address(input: {street: "Main"}) { _docID } }"#).expect("add address");
+        let id = home["add_Address"][0]["_docID"].as_str().expect("address ID");
+        let owner = |name: &str| format!(
+            r#"mutation {{ add_User(input: {{name: "{name}", _addressID: "{id}"}}) {{ name }} }}"#
+        );
+        assert_eq!(node.query(&owner("John")).expect("first owner")["add_User"][0]["name"], "John");
+        let error = refusal(node.query(&owner("Jane"))).expect("a second owner must be refused");
+        assert!(error.contains(VIOLATION), "expected a unique violation: {error}");
+        let remaining = node.query("{ User { name _addressID } }").expect("list owners");
+        assert_eq!(remaining["User"], serde_json::json!([{"name":"John", "_addressID":id}]));
+
+        let error = node.schema_add(r#"type Book { title: String @index(includes: [{field: "missing"}]) }"#)
+            .expect_err("refuse an unknown component");
+        assert!(error.to_string().contains("unknown field 'missing'"), "{error}");
+    }).await
+}
+
 /// Two explicit transactions read alice as absent, both add her, and the
 /// first commit wins; returns the second commit's result.
 async fn explicit_race(sdl: &str) -> (TestCluster, Result<String, String>) {
