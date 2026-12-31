@@ -19,6 +19,16 @@ use crate::plan::{
     SelectNode,
 };
 use crate::planner::{PlanNode, PlanResult, Planner};
+use crate::view_source::{select_blob_members, SourceCollections};
+
+impl SourceCollections for Planner {
+    fn source_collection(&self, name_or_id: &str) -> Option<&schema::CollectionVersion> {
+        self.collections
+            .get(name_or_id)
+            .or_else(|| self.collections_by_id.get(name_or_id))
+            .map(|collection| collection.as_ref())
+    }
+}
 
 impl Planner {
     /// Validate that all nested select fields exist in the target collection's schema.
@@ -71,16 +81,16 @@ impl Planner {
         // e.g. circular view references where an embedded type omits a relation.
         self.validate_nested_select_fields(select, collection)?;
 
-        let source_fields_json = query_source
-            .query
+        let mut source_query = query_source.query.clone();
+        select_blob_members(&mut source_query, self);
+        let source_fields_json = source_query
             .get("Fields")
             .and_then(|v| v.as_array())
             .ok_or_else(|| {
                 QueryError::execution("view QuerySource.Query missing 'Fields' array")
             })?;
-        let mut source_select = select_from_go_json(&query_source.query)?;
-        let source_collection = query_source
-            .query
+        let mut source_select = select_from_go_json(&source_query)?;
+        let source_collection = source_query
             .get("Name")
             .and_then(Value::as_str)
             .and_then(|name| self.get_collection(name));
