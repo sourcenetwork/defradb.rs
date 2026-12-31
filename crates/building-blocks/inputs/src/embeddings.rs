@@ -111,9 +111,16 @@ impl EmbeddingFailure {
     }
 }
 
+#[cfg(feature = "embedding-http")]
 fn status_line(status: u16) -> String {
     http_client::StatusCode::from_u16(status)
         .map_or_else(|_| status.to_string(), |status| status.to_string())
+}
+
+/// The status names come from the HTTP client this build omits.
+#[cfg(not(feature = "embedding-http"))]
+fn status_line(status: u16) -> String {
+    status.to_string()
 }
 
 /// The HTTP client embedding requests go out on.
@@ -462,6 +469,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "embedding-http")]
     #[test]
     fn a_failure_names_its_status_and_nothing_else() {
         assert_eq!(
