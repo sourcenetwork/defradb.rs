@@ -25,11 +25,16 @@ impl NodeCore<'_> {
     ) -> query::error::Result<Vec<query::owners::DocumentAccessDecision>> {
         let context = match &mode {
             query::owners::DocumentAccessMode::DelegatedRead => {
-                let node = self.node.node_query_identity.as_ref().ok_or_else(|| {
-                    query::error::QueryError::execution(
-                        "node identity is required for delegated visibility",
-                    )
-                })?;
+                let node = self
+                    .node
+                    .state()
+                    .node_query_identity
+                    .as_ref()
+                    .ok_or_else(|| {
+                        query::error::QueryError::execution(
+                            "node identity is required for delegated visibility",
+                        )
+                    })?;
                 defra_core::RequestContext::default().with_identity(Some(node.to_string()))
             }
             query::owners::DocumentAccessMode::Named { .. }
@@ -56,7 +61,7 @@ impl NodeCore<'_> {
         identity: Option<identity::Did>,
     ) -> query::error::Result<Vec<query::owners::DocumentOwnerObservation>> {
         let context = self.node.node_context();
-        let identity = identity.or_else(|| self.node.node_query_identity.clone());
+        let identity = identity.or_else(|| self.node.state().node_query_identity.clone());
         self.node
             .runner()
             .observe_document_owners_in_txn(context, &handle(id), collection, doc_ids, identity)
