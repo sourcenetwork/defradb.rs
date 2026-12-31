@@ -4,10 +4,13 @@ use schema::{CType, CollectionVersion, FieldKind};
 
 use super::{
     client_waves::ClientWaves, compute_signature, next_block_priority, ClientUpdateSnapshot,
+    CLIENT_SIGNING,
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientDeleteError {
+    #[error(transparent)]
+    NoHistory(#[from] schema::SchemaError),
     #[error(
         "client signing requires a live unencrypted document of the trusted nonbranchable schema"
     )]
@@ -46,6 +49,7 @@ impl ClientDeleteSignatures {
         snapshot: &ClientUpdateSnapshot,
         signer: &SigningConfig,
     ) -> Result<Self, ClientDeleteError> {
+        schema.require_history(CLIENT_SIGNING)?;
         if snapshot.doc_id != doc_id
             || snapshot.versions.len() != 1
             || !snapshot.versions.contains(&schema.version_id)
@@ -85,14 +89,14 @@ impl ClientDeleteSignatures {
         let bytes = block
             .to_dag_cbor()
             .map_err(|_| ClientDeleteError::InvalidGraph)?;
+        let public =
+            crypto::public_key_from_canonical_hex(crypto::KeyType::Ed25519, &signer.public_key_hex)
+                .ok_or(ClientDeleteError::InvalidGraph)?;
         let (_, encoded) = compute_signature(&block, signer)
             .map_err(|error| ClientDeleteError::Build(error.to_string()))?
             .ok_or(ClientDeleteError::InvalidGraph)?;
         let signature =
             Signature::from_dag_cbor(&encoded).map_err(|_| ClientDeleteError::InvalidGraph)?;
-        let public =
-            crypto::public_key_from_string(crypto::KeyType::Ed25519, &signer.public_key_hex)
-                .map_err(|_| ClientDeleteError::InvalidGraph)?;
         if signature.header.identity != signer.public_key_hex.as_bytes()
             || !public
                 .verify(&bytes, &signature.value)

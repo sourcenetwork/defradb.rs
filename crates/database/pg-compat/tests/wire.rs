@@ -11,18 +11,21 @@ use std::time::Duration;
 use async_trait::async_trait;
 use edge::{Edge, Scope, Task};
 use futures::Sink;
+use net::tls::{ClientConfig, ServerConfig, TlsAcceptor, TlsConnector};
 use nuclei::io::{AsyncReadExt, AsyncWriteExt};
 use nuclei::net::{TcpListener, TcpStream};
 use nuclei::time::{timeout, Instant};
 use pgwire::api::query::SimpleQueryHandler;
 use pgwire::api::results::{Response, Tag};
-use pgwire::api::{ClientInfo, ClientPortalStore, PgWireServerHandlers};
+use pgwire::api::{ClientInfo, ClientPortalStore, ErrorHandler, PgWireServerHandlers};
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::PgWireBackendMessage;
 use query::{
     QueryExecutor, QueryRequest, QueryResponse, StaticCollectionProvider, TransactionHandle,
 };
 use regolith::sync::{Event, SegQueue};
+use rustls::pki_types::{PrivateKeyDer, ServerName};
+use rustls::RootCertStore;
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -67,6 +70,29 @@ impl PgWireServerHandlers for Gated {
     }
 }
 
+/// Records whether the query handler saw the session as secure.
+#[derive(Clone)]
+struct SecureProbe(Arc<AtomicBool>);
+
+#[async_trait]
+impl SimpleQueryHandler for SecureProbe {
+    async fn do_query<C>(&self, client: &mut C, _query: &str) -> PgWireResult<Vec<Response>>
+    where
+        C: ClientInfo + ClientPortalStore + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        C::Error: std::fmt::Debug,
+        PgWireError: From<<C as Sink<PgWireBackendMessage>>::Error>,
+    {
+        self.0.store(client.is_secure(), Ordering::SeqCst);
+        Ok(vec![Response::Execution(Tag::new("SELECT"))])
+    }
+}
+
+impl PgWireServerHandlers for SecureProbe {
+    fn simple_query_handler(&self) -> Arc<impl SimpleQueryHandler> {
+        Arc::new(self.clone())
+    }
+}
+
 /// A client connected to a listener, and the server's task on `edge` for
 /// that one connection.
 async fn connection<H>(edge: &Edge, handlers: H) -> (TcpStream, Task<pg_compat::Result<()>>)
@@ -84,8 +110,18 @@ where
 }
 
 /// Completes the startup of `client`.
-async fn start_up(client: &mut TcpStream) {
-    send(client, &startup()).await;
+async fn start_up<S>(client: &mut S)
+where
+    S: nuclei::io::AsyncRead + nuclei::io::AsyncWrite + Unpin,
+{
+    start_up_with(client, &startup()).await;
+}
+
+async fn start_up_with<S>(client: &mut S, startup: &[u8])
+where
+    S: nuclei::io::AsyncRead + nuclei::io::AsyncWrite + Unpin,
+{
+    send(client, startup).await;
     until_ready(client).await;
 }
 
@@ -104,8 +140,19 @@ fn startup() -> Vec<u8> {
     bytes
 }
 
+fn anonymous_startup_packet() -> Vec<u8> {
+    let mut body = 196_608u32.to_be_bytes().to_vec();
+    body.extend_from_slice(b"user\0anonymous\0database\0test\0\0");
+    let mut bytes = (body.len() as u32 + 4).to_be_bytes().to_vec();
+    bytes.extend_from_slice(&body);
+    bytes
+}
+
 /// The next backend message, with its length checked before its body is read.
-async fn receive(client: &mut TcpStream) -> (u8, Vec<u8>) {
+async fn receive<S>(client: &mut S) -> (u8, Vec<u8>)
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
     let mut header = [0u8; 5];
     client.read_exact(&mut header).await.unwrap();
     let length = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
@@ -116,7 +163,10 @@ async fn receive(client: &mut TcpStream) -> (u8, Vec<u8>) {
 }
 
 /// The backend messages up to and including ReadyForQuery, bodies included.
-async fn messages_until_ready(client: &mut TcpStream) -> Vec<(u8, Vec<u8>)> {
+async fn messages_until_ready<S>(client: &mut S) -> Vec<(u8, Vec<u8>)>
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
     let mut messages = Vec::new();
     loop {
         let (kind, body) = receive(client).await;
@@ -130,7 +180,10 @@ async fn messages_until_ready(client: &mut TcpStream) -> Vec<(u8, Vec<u8>)> {
 
 /// The types of the backend messages up to and including ReadyForQuery,
 /// and the body of the first.
-async fn until_ready(client: &mut TcpStream) -> (Vec<u8>, Vec<u8>) {
+async fn until_ready<S>(client: &mut S) -> (Vec<u8>, Vec<u8>)
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
     let mut messages = messages_until_ready(client).await;
     let first = messages.first_mut().map(|(_, body)| std::mem::take(body));
     (
@@ -241,6 +294,24 @@ impl QueryExecutor for UnusedExecutor {
         unreachable!("the test statements never execute")
     }
 
+    async fn on_abort_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnAbort,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn on_commit_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnCommit,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
         unreachable!("the test statements never begin a transaction")
     }
@@ -294,9 +365,61 @@ async fn shut_down(scope: Scope, mut client: TcpStream, server: Task<Result<(), 
     assert!(matches!(served, Ok(Ok(()))), "{served:?}");
 }
 
-async fn send(client: &mut TcpStream, bytes: &[u8]) {
+async fn send<S>(client: &mut S, bytes: &[u8])
+where
+    S: nuclei::io::AsyncWrite + Unpin,
+{
     client.write_all(bytes).await.unwrap();
     client.flush().await.unwrap();
+}
+
+fn tls_pair() -> (
+    Arc<ServerConfig>,
+    ClientConfig,
+    rustls::pki_types::CertificateDer<'static>,
+) {
+    let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let key = PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+    let server = ServerConfig::builder_with_provider(net::tls::provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certified.cert.der().clone()], key)
+        .unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(certified.cert.der().clone()).unwrap();
+    let client = ClientConfig::builder_with_provider(net::tls::provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    (Arc::new(server), client, certified.cert.der().clone())
+}
+
+async fn connection_with_tls<H>(
+    edge: &Edge,
+    handlers: H,
+    acceptor: Option<TlsAcceptor>,
+    require_tls: bool,
+) -> (TcpStream, Task<pg_compat::Result<()>>)
+where
+    H: PgWireServerHandlers + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.get_ref().local_addr().unwrap();
+    let client = TcpStream::connect(address).await.unwrap();
+    let (socket, peer) = listener.accept().await.unwrap();
+    let server = edge
+        .spawn(pg_compat::wire::serve_with_tls(
+            socket,
+            peer,
+            handlers,
+            edge.clone(),
+            acceptor,
+            require_tls,
+        ))
+        .within(Duration::MAX);
+    (client, server)
 }
 
 #[test]
@@ -343,6 +466,383 @@ fn a_client_that_starts_tls_directly_is_closed() {
         assert!(rest.is_empty());
         let served = timeout(Duration::from_secs(5), server).await;
         assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_tls_session_reports_secure_and_serves_queries() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, client_config, _certificate) = tls_pair();
+        let secure = Arc::new(AtomicBool::new(false));
+        let (mut client, server) = connection_with_tls(
+            &edge,
+            SecureProbe(Arc::clone(&secure)),
+            Some(TlsAcceptor::from(acceptor)),
+            false,
+        )
+        .await;
+
+        send(&mut client, &[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]).await;
+        let mut accepted = [0u8; 1];
+        client.read_exact(&mut accepted).await.unwrap();
+        assert_eq!(accepted, *b"S");
+
+        let mut client = TlsConnector::from(Arc::new(client_config))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                client,
+            )
+            .await
+            .unwrap();
+        start_up(&mut client).await;
+        send(&mut client, &message(b'Q', b"SELECT 1\0")).await;
+        assert_eq!(until_ready(&mut client).await.0, b"CZ");
+        assert!(
+            secure.load(Ordering::SeqCst),
+            "ClientInfo::is_secure is true"
+        );
+
+        drop(client);
+        let served = timeout(Duration::from_secs(5), server).await;
+        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_direct_tls_session_serves_queries() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, client_config, _certificate) = tls_pair();
+        let secure = Arc::new(AtomicBool::new(false));
+        let (client, server) = connection_with_tls(
+            &edge,
+            SecureProbe(Arc::clone(&secure)),
+            Some(TlsAcceptor::from(acceptor)),
+            false,
+        )
+        .await;
+
+        let mut client = TlsConnector::from(Arc::new(client_config))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                client,
+            )
+            .await
+            .unwrap();
+        start_up(&mut client).await;
+        send(&mut client, &message(b'Q', b"SELECT 1\0")).await;
+        assert_eq!(until_ready(&mut client).await.0, b"CZ");
+        assert!(
+            secure.load(Ordering::SeqCst),
+            "ClientInfo::is_secure is true"
+        );
+
+        drop(client);
+        let served = timeout(Duration::from_secs(5), server).await;
+        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+    })
+    .unwrap();
+}
+
+/// A startup is not a typed message. Its first length byte is not a tag, so a
+/// 16 MiB length meets the startup limit, not the typed-frame check, which
+/// would read bytes 1..5 and report `invalid frontend message length`.
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.length")]
+fn a_startup_is_not_checked_as_a_typed_frame() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (mut client, server) = direct_tls_connection(&edge).await;
+
+        send(&mut client, &[0x01, 0, 0, 0, 0, 3, 0, 0]).await;
+        let (code, message) = refusal(&mut client).await;
+        assert_eq!(code, "08P01");
+        assert!(message.starts_with("Invalid message length"), "{message}");
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A startup shorter than its length word and protocol version is refused
+/// when the length word arrives. Without its minimum, pgwire keeps waiting for
+/// eight bytes that never come, until the startup deadline.
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.length")]
+fn a_short_startup_is_refused_before_the_startup_deadline() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (mut client, server) = direct_tls_connection(&edge).await;
+
+        send(&mut client, &7_u32.to_be_bytes()).await;
+        assert_eq!(
+            refusal(&mut client).await,
+            (
+                "08P01".to_string(),
+                "invalid frontend message length".to_string()
+            )
+        );
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A TLS session started directly, before any startup bytes.
+async fn direct_tls_connection(
+    edge: &Edge,
+) -> (
+    net::tls::ClientTlsStream<TcpStream>,
+    Task<pg_compat::Result<()>>,
+) {
+    let (acceptor, client_config, _certificate) = tls_pair();
+    let (client, server) =
+        connection_with_tls(edge, Defaults, Some(TlsAcceptor::from(acceptor)), false).await;
+    let client = TlsConnector::from(Arc::new(client_config))
+        .connect(
+            ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+            client,
+        )
+        .await
+        .unwrap();
+    (client, server)
+}
+
+/// The fatal error that ends the session, then the end of the stream. The
+/// error must arrive within `LIMIT`, far short of the startup deadline.
+async fn refusal<S>(client: &mut S) -> (String, String)
+where
+    S: nuclei::io::AsyncRead + Unpin,
+{
+    let (kind, body) = timeout(LIMIT, receive(client))
+        .await
+        .expect("the server answers at once");
+    assert_eq!(kind, b'E');
+    assert!(body.starts_with(b"SFATAL\0"), "{body:?}");
+    let mut rest = Vec::new();
+    // A TLS peer may end the stream without a close_notify, so only the bytes
+    // and the deadline are checked, not the kind of end.
+    let _ended = timeout(LIMIT, client.read_to_end(&mut rest))
+        .await
+        .expect("the server closes the connection after its error");
+    assert!(rest.is_empty(), "{rest:?}");
+    error_fields(&body)
+}
+
+/// Counts the errors pgwire's error handler is given.
+struct CountedErrors(Arc<AtomicUsize>);
+
+impl ErrorHandler for CountedErrors {
+    fn on_error<C>(&self, _client: &C, _error: &mut PgWireError)
+    where
+        C: ClientInfo,
+    {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct CountingErrors(Arc<AtomicUsize>);
+
+impl PgWireServerHandlers for CountingErrors {
+    fn error_handler(&self) -> Arc<impl ErrorHandler> {
+        Arc::new(CountedErrors(Arc::clone(&self.0)))
+    }
+}
+
+/// A malformed first packet, before any SSL or GSS request has been answered,
+/// ends the session with the framing error and reaches the error handler.
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.length")]
+fn a_malformed_first_packet_is_refused_before_ssl_negotiation() {
+    // A paused clock can advance to the deadline before the OS delivers TCP data.
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        for (packet, message) in [
+            // Shorter than the length word and a protocol version.
+            (7_u32, "invalid frontend message length"),
+            // One byte over the 16 MiB a startup may declare.
+            (
+                16 * 1024 * 1024 + 1,
+                "Invalid message length, expected max 16777216, actual: 16777217",
+            ),
+        ] {
+            let errors = Arc::new(AtomicUsize::new(0));
+            let (mut client, server) = connection(&edge, CountingErrors(Arc::clone(&errors))).await;
+
+            send(&mut client, &packet.to_be_bytes()).await;
+            assert_eq!(
+                refusal(&mut client).await,
+                ("08P01".to_string(), message.to_string())
+            );
+            assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+            assert_eq!(errors.load(Ordering::SeqCst), 1, "{message}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
+fn the_real_pg_server_with_tls_serves_an_upgraded_and_a_direct_session() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (server_config, client_config, _certificate) = tls_pair();
+        let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reservation.local_addr().unwrap();
+        drop(reservation);
+        let server = pg_compat::PgServer::new(
+            address,
+            Arc::new(GatedExecutor::released()),
+            Arc::new(StaticCollectionProvider::new(vec![
+                schema::CollectionVersion::new(
+                    "Users",
+                    "version",
+                    "collection",
+                    vec![schema::FieldDescription::new(
+                        "name",
+                        "name",
+                        schema::FieldKind::Scalar(schema::ScalarKind::String),
+                        schema::CType::LwwRegister,
+                    )],
+                ),
+            ])),
+            None,
+            scope.edge().clone(),
+        )
+        .with_tls_config(server_config);
+        let task = scope
+            .edge()
+            .spawn(async move { server.run().await.map_err(|error| error.to_string()) });
+        timeout(LIMIT, async {
+            while TcpStream::connect(address).await.is_err() {
+                edge.sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the TLS server starts listening");
+
+        let mut plain = TcpStream::connect(address).await.unwrap();
+        send(&mut plain, &[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]).await;
+        let mut accepted = [0u8; 1];
+        plain.read_exact(&mut accepted).await.unwrap();
+        assert_eq!(accepted, *b"S");
+        let mut upgraded = TlsConnector::from(Arc::new(client_config.clone()))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                plain,
+            )
+            .await
+            .unwrap();
+        start_up_with(&mut upgraded, &anonymous_startup_packet()).await;
+        drop(upgraded);
+
+        let plain = TcpStream::connect(address).await.unwrap();
+        let mut direct_config = client_config;
+        direct_config.alpn_protocols = vec![pg_compat::POSTGRES_ALPN.to_vec()];
+        let mut direct = TlsConnector::from(Arc::new(direct_config))
+            .connect(
+                ServerName::from(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                plain,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            direct.get_ref().1.alpn_protocol(),
+            Some(pg_compat::POSTGRES_ALPN),
+            "libpq requires ALPN on direct TLS"
+        );
+        start_up_with(&mut direct, &anonymous_startup_packet()).await;
+        drop(direct);
+
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, task).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
+fn bytes_pipelined_after_an_ssl_request_fail_the_upgrade_at_once() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, _client_config, _certificate) = tls_pair();
+        let (mut client, server) =
+            connection_with_tls(&edge, Defaults, Some(TlsAcceptor::from(acceptor)), false).await;
+
+        let mut pipelined = vec![0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f];
+        pipelined.extend_from_slice(&[0x16, 0x03, 0x01, 0x00, 0x05]);
+        send(&mut client, &pipelined).await;
+        let mut accepted = [0u8; 1];
+        client.read_exact(&mut accepted).await.unwrap();
+        assert_eq!(accepted, *b"S");
+
+        let served = timeout(Duration::from_secs(5), server).await;
+        assert!(
+            matches!(&served, Ok(Ok(Err(error))) if error.to_string().contains("unencrypted data after SSLRequest")),
+            "{served:?}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
+fn require_tls_refuses_a_plaintext_startup() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, _client_config, _certificate) = tls_pair();
+        let (mut client, server) =
+            connection_with_tls(&edge, Defaults, Some(TlsAcceptor::from(acceptor)), true).await;
+
+        send(&mut client, &startup()).await;
+        let (kind, body) = receive(&mut client).await;
+        assert_eq!(kind, b'E');
+        assert_eq!(
+            error_fields(&body),
+            (
+                "28000".to_string(),
+                "TLS is required on this Postgres endpoint".to_string()
+            )
+        );
+        let mut rest = Vec::new();
+        client.read_to_end(&mut rest).await.unwrap();
+        assert!(rest.is_empty());
+        assert!(matches!(
+            timeout(Duration::from_secs(5), server).await,
+            Ok(Ok(Ok(())))
+        ));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.tls")]
+fn require_tls_refuses_a_plaintext_cancel_request() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let (acceptor, _client_config, _certificate) = tls_pair();
+        let (mut client, server) =
+            connection_with_tls(&edge, Defaults, Some(TlsAcceptor::from(acceptor)), true).await;
+
+        let mut cancel = vec![0, 0, 0, 16, 0x04, 0xd2, 0x16, 0x2e];
+        cancel.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 2]);
+        send(&mut client, &cancel).await;
+        let (kind, body) = receive(&mut client).await;
+        assert_eq!(kind, b'E');
+        assert_eq!(
+            error_fields(&body),
+            (
+                "28000".to_string(),
+                "TLS is required on this Postgres endpoint".to_string()
+            )
+        );
+        assert!(matches!(
+            timeout(Duration::from_secs(5), server).await,
+            Ok(Ok(Ok(())))
+        ));
     })
     .unwrap();
 }
@@ -534,6 +1034,24 @@ impl QueryExecutor for GatedExecutor {
         self.execute(request).await
     }
 
+    async fn on_abort_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnAbort,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn on_commit_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnCommit,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
         if let Some((_, step)) = &self.cascade {
             assert_eq!(step.fetch_add(1, Ordering::SeqCst), 0, "cascade retried");
@@ -566,6 +1084,14 @@ impl QueryExecutor for GatedExecutor {
     fn abandon_txn(&self, handle: &TransactionHandle) {
         assert_eq!(handle.as_str(), "txn");
         self.abandoned.store(true, Ordering::SeqCst);
+    }
+
+    fn collections_in_txn(
+        &self,
+        _context: defra_core::RequestContext,
+        _handle: &TransactionHandle,
+    ) -> query::Result<Arc<dyn query::CollectionProvider>> {
+        Ok(Arc::new(users_schema()))
     }
 
     async fn schema(&self) -> query::Result<String> {
@@ -664,6 +1190,11 @@ async fn real_server(
 }
 
 fn users_schema() -> StaticCollectionProvider {
+    tables_with_posts("posts")
+}
+
+/// The collections of `users_schema` that no statement makes: `Users`.
+fn only_users() -> StaticCollectionProvider {
     StaticCollectionProvider::new(vec![schema::CollectionVersion::new(
         "Users",
         "version",
@@ -677,17 +1208,69 @@ fn users_schema() -> StaticCollectionProvider {
     )])
 }
 
+/// `users_schema` with `Posts` the collection `posts_id`.
+fn tables_with_posts(posts_id: &str) -> StaticCollectionProvider {
+    let table = |name: &str, collection_id: &str, columns: &[&str]| {
+        schema::CollectionVersion::new(
+            name,
+            format!("{collection_id}-version"),
+            collection_id,
+            columns
+                .iter()
+                .map(|column| {
+                    schema::FieldDescription::new(
+                        format!("{collection_id}-{column}"),
+                        *column,
+                        schema::FieldKind::Scalar(schema::ScalarKind::String),
+                        schema::CType::LwwRegister,
+                    )
+                })
+                .collect(),
+        )
+    };
+    StaticCollectionProvider::new(vec![
+        schema::CollectionVersion::new(
+            "Users",
+            "version",
+            "collection",
+            vec![schema::FieldDescription::new(
+                "field",
+                "name",
+                schema::FieldKind::Scalar(schema::ScalarKind::String),
+                schema::CType::LwwRegister,
+            )],
+        ),
+        table("Posts", posts_id, &["title", "author"]),
+        table("Comments", "comments", &["post"]),
+    ])
+}
+
 async fn server_with_schema(
     edge: &Edge,
     scope: &edge::Scope,
     executor: Arc<dyn QueryExecutor>,
     collections: Arc<dyn query::CollectionProvider>,
 ) -> (std::net::SocketAddr, Task<Result<(), String>>) {
+    server_with_manager(edge, scope, executor, collections, None).await
+}
+
+async fn server_with_manager(
+    edge: &Edge,
+    scope: &edge::Scope,
+    executor: Arc<dyn QueryExecutor>,
+    collections: Arc<dyn query::CollectionProvider>,
+    manager: Option<Arc<dyn pg_compat::SchemaManager>>,
+) -> (std::net::SocketAddr, Task<Result<(), String>>) {
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
     drop(reservation);
-    let server =
-        pg_compat::PgServer::new(address, executor, collections, None, scope.edge().clone());
+    let server = pg_compat::PgServer::new(
+        address,
+        executor,
+        collections,
+        manager,
+        scope.edge().clone(),
+    );
     let task = scope
         .edge()
         .spawn(async move { server.run().await.map_err(|error| error.to_string()) });
@@ -758,6 +1341,32 @@ async fn anonymous_startup(client: &mut TcpStream) {
         .expect("the server completes startup");
 }
 
+#[test]
+#[mantra_macros::req_test("defra.pgwire.frame.budget")]
+fn a_full_listener_keeps_its_clients_and_refuses_an_extra_socket() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (address, server) = real_server(&edge, &scope, Arc::new(UnusedExecutor)).await;
+        let mut held = Vec::with_capacity(pg_compat::PgServer::MAX_CONNECTIONS);
+        for _ in 0..pg_compat::PgServer::MAX_CONNECTIONS {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            anonymous_startup(&mut client).await;
+            held.push(client);
+        }
+        let mut extra = TcpStream::connect(address).await.unwrap();
+        assert_eq!(
+            timeout(LIMIT, extra.read(&mut [0])).await.unwrap().unwrap(),
+            0
+        );
+        let mut active = held.pop().unwrap();
+        send(&mut active, &sync_message()).await;
+        assert_eq!(timeout(LIMIT, receive(&mut active)).await.unwrap().0, b'Z');
+        shut_down(scope, active, server).await;
+    })
+    .unwrap();
+}
+
 /// Runs `sql` on `client`: the kinds of the messages answering it and the
 /// body of the first.
 async fn statement(client: &mut TcpStream, sql: &str) -> (Vec<u8>, Vec<u8>) {
@@ -802,6 +1411,24 @@ fn resumed_upsert_counts_all_returned_rows_in_each_portal() {
 
         async fn execute_in_txn(&self, _: QueryRequest, _: &TransactionHandle) -> QueryResponse {
             panic!("implicit upsert used an explicit transaction")
+        }
+
+        async fn on_abort_in_txn(
+            &self,
+            _context: &defra_core::RequestContext,
+            _handle: &TransactionHandle,
+            _callback: storage::corekv::OnAbort,
+        ) -> query::Result<()> {
+            Ok(())
+        }
+
+        async fn on_commit_in_txn(
+            &self,
+            _context: &defra_core::RequestContext,
+            _handle: &TransactionHandle,
+            _callback: storage::corekv::OnCommit,
+        ) -> query::Result<()> {
+            Ok(())
         }
 
         async fn begin_txn(&self, _: bool) -> query::Result<TransactionHandle> {
@@ -1117,6 +1744,24 @@ fn failed_upsert_batch_never_commits_its_prefix() {
             self.execute(request).await
         }
 
+        async fn on_abort_in_txn(
+            &self,
+            _context: &defra_core::RequestContext,
+            _handle: &TransactionHandle,
+            _callback: storage::corekv::OnAbort,
+        ) -> query::Result<()> {
+            Ok(())
+        }
+
+        async fn on_commit_in_txn(
+            &self,
+            _context: &defra_core::RequestContext,
+            _handle: &TransactionHandle,
+            _callback: storage::corekv::OnCommit,
+        ) -> query::Result<()> {
+            Ok(())
+        }
+
         async fn begin_txn(&self, _: bool) -> query::Result<TransactionHandle> {
             assert_eq!(
                 defra_core::RequestContext::ambient().identity(),
@@ -1293,6 +1938,351 @@ fn cascade_commit_conflict_is_reported_without_retry() {
     .unwrap();
 }
 
+/// An executor that answers a cascade with one parent row and one child row,
+/// records what it was asked, and refuses `patch-collection` on one
+/// collection to one identity, and to everyone on `withdrawn_on` once
+/// `withdrawn`.
+struct PatchGate {
+    refused: (String, &'static str),
+    withdrawn: AtomicBool,
+    withdrawn_on: &'static str,
+    queries: SegQueue<String>,
+    /// The collections a transaction sees.
+    snapshot: Arc<dyn query::CollectionProvider>,
+}
+
+impl PatchGate {
+    fn new(identity: &str, collection_id: &'static str) -> Self {
+        Self {
+            refused: (identity.to_owned(), collection_id),
+            withdrawn: AtomicBool::new(false),
+            withdrawn_on: "none",
+            queries: SegQueue::new(),
+            snapshot: Arc::new(users_schema()),
+        }
+    }
+
+    /// The collection whose `patch-collection` permission `withdrawn` takes
+    /// from everyone.
+    fn withdrawing(mut self, collection: &'static str) -> Self {
+        self.withdrawn_on = collection;
+        self
+    }
+
+    fn with_snapshot(mut self, snapshot: Arc<dyn query::CollectionProvider>) -> Self {
+        self.snapshot = snapshot;
+        self
+    }
+
+    /// Whether a delete of `Posts` was made since this was last asked.
+    fn deleted_posts(&self) -> bool {
+        std::iter::from_fn(|| self.queries.pop())
+            .collect::<Vec<_>>()
+            .iter()
+            .any(|query| query.contains("delete_Posts"))
+    }
+
+    fn answer(&self, request: QueryRequest) -> QueryResponse {
+        let data = match request.query.as_str() {
+            query if query.contains("delete_Posts") => {
+                serde_json::json!({"delete_Posts": [{"_docID": "child"}]})
+            }
+            query if query.contains("delete_Users") => {
+                serde_json::json!({"delete_Users": [{"name": "Ada"}]})
+            }
+            query if query.contains("Posts(") => serde_json::json!({"Posts": []}),
+            _ => serde_json::json!({"Users": [{"name": "Ada"}]}),
+        };
+        self.queries.push(request.query);
+        QueryResponse::success(data)
+    }
+}
+
+#[async_trait]
+impl QueryExecutor for PatchGate {
+    async fn execute(&self, request: QueryRequest) -> QueryResponse {
+        self.answer(request)
+    }
+
+    async fn execute_in_txn(
+        &self,
+        request: QueryRequest,
+        _handle: &TransactionHandle,
+    ) -> QueryResponse {
+        self.answer(request)
+    }
+
+    async fn on_abort_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnAbort,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn on_commit_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnCommit,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        Ok(TransactionHandle::new("txn".to_owned()))
+    }
+
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Ok(())
+    }
+
+    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+
+    fn collections_in_txn(
+        &self,
+        _context: defra_core::RequestContext,
+        _handle: &TransactionHandle,
+    ) -> query::Result<Arc<dyn query::CollectionProvider>> {
+        Ok(self.snapshot.clone())
+    }
+
+    async fn schema(&self) -> query::Result<String> {
+        Ok(String::new())
+    }
+
+    async fn check_node_access_as(
+        &self,
+        context: &defra_core::RequestContext,
+        permission: acp::nac::NodePermission,
+    ) -> query::Result<()> {
+        let (identity, collection) = &self.refused;
+        let withdrawn = self.withdrawn.load(Ordering::SeqCst);
+        if permission == acp::nac::NodePermission::CollectionPatch
+            && (withdrawn && self.withdrawn_on == "node"
+                || context.identity() == Some(identity.as_str()) && *collection == "node")
+        {
+            return Err(query::TransactionError::Operation(
+                "not authorized to perform operation. Permission: patch-collection".to_owned(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    async fn check_collection_access_as(
+        &self,
+        context: &defra_core::RequestContext,
+        collection_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> query::Result<()> {
+        let (identity, collection) = &self.refused;
+        let withdrawn = self.withdrawn.load(Ordering::SeqCst);
+        if permission == acp::nac::NodePermission::CollectionPatch
+            && (withdrawn && collection_id == self.withdrawn_on
+                || context.identity() == Some(identity.as_str()) && collection_id == *collection)
+        {
+            return Err(query::TransactionError::Operation(
+                "not authorized to perform operation. Permission: patch-collection".to_owned(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
+/// A schema manager whose every `CREATE TABLE` fails as a table that exists
+/// does, and that counts what it was asked.
+struct ExistingTables(AtomicUsize);
+
+#[async_trait]
+impl pg_compat::SchemaManager for ExistingTables {
+    async fn add_collection(
+        &self,
+        _context: &defra_core::RequestContext,
+        _sdl: &str,
+    ) -> pg_compat::Result<()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(pg_compat::PgCompatError::Schema(
+            "collection already exists".to_owned(),
+        ))
+    }
+}
+
+/// A schema manager whose `CREATE TABLE` succeeds: the collection it made is
+/// then in the set `Rebinding` holds after it, and its `patch-collection`
+/// permission is withdrawn.
+struct WithdrawingTables(Arc<PatchGate>, Arc<Rebinding>);
+
+#[async_trait]
+impl pg_compat::SchemaManager for WithdrawingTables {
+    async fn add_collection(
+        &self,
+        _context: &defra_core::RequestContext,
+        _sdl: &str,
+    ) -> pg_compat::Result<()> {
+        self.1.rebound.store(true, Ordering::SeqCst);
+        self.0.withdrawn.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A collection set in which the table `Posts` is one collection until
+/// `rebound`, and another after it.
+struct Rebinding {
+    before: StaticCollectionProvider,
+    after: StaticCollectionProvider,
+    rebound: AtomicBool,
+}
+
+impl Rebinding {
+    fn current(&self) -> &StaticCollectionProvider {
+        match self.rebound.load(Ordering::SeqCst) {
+            true => &self.after,
+            false => &self.before,
+        }
+    }
+}
+
+#[async_trait]
+impl query::CollectionProvider for Rebinding {
+    async fn get_collection(
+        &self,
+        name: &str,
+    ) -> query::Result<Option<Arc<schema::CollectionVersion>>> {
+        query::CollectionProvider::get_collection(self.current(), name).await
+    }
+
+    async fn list_collections(&self) -> query::Result<Vec<String>> {
+        query::CollectionProvider::list_collections(self.current()).await
+    }
+}
+
+/// A reference that makes a delete of one table remove rows of another is a
+/// change to both: whoever may not patch either collection cannot register
+/// one, however it is written, and a statement that registers none leaves
+/// none behind. Another session's `DELETE` follows exactly the references
+/// that were allowed.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.foreign_key_access")]
+fn a_cascading_reference_needs_the_permission_that_changes_both_tables() {
+    const ALTER: &str =
+        "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+    const CREATE: &str =
+        "CREATE TABLE Posts (title TEXT, author TEXT REFERENCES Users(name) ON DELETE CASCADE)";
+    const DELETE: &str = "DELETE FROM Users WHERE name = 'Ada'";
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        for refused_on in ["collection", "posts"] {
+            let scope = edge.scope();
+            let (author_key, author, now) = alice();
+            let (deleter_key, deleter, _) = alice();
+            let executor = Arc::new(PatchGate::new(&author, refused_on));
+            let manager = Arc::new(ExistingTables(AtomicUsize::new(0)));
+            let (address, server) = server_with_manager(
+                &edge,
+                &scope,
+                executor.clone(),
+                Arc::new(users_schema()),
+                Some(manager.clone()),
+            )
+            .await;
+            let audience = address.to_string();
+            let (mut author_client, _, _) = login(
+                address,
+                &author,
+                &token_expiring_at(&author_key, &audience, now + 300),
+            )
+            .await;
+            let (mut deleter_client, _, _) = login(
+                address,
+                &deleter,
+                &token_expiring_at(&deleter_key, &audience, now + 300),
+            )
+            .await;
+
+            // A new table is checked as its creation is, so only a reference to
+            // a table that exists is checked in a `CREATE TABLE`.
+            let attempts: &[&str] = match refused_on {
+                "posts" => &[ALTER],
+                _ => &[ALTER, CREATE],
+            };
+            for sql in attempts.iter().copied() {
+                let (kinds, error) = statement(&mut author_client, sql).await;
+                assert_eq!(kinds, b"EZ", "{refused_on}: {sql}");
+                let (code, message) = error_fields(&error);
+                assert_eq!(code, "42501", "{refused_on}: {message}");
+            }
+            assert_eq!(manager.0.load(Ordering::SeqCst), 0, "{refused_on}");
+
+            // A table that exists is not created again, and its statement
+            // registers no reference.
+            let (kinds, _) = statement(&mut deleter_client, CREATE).await;
+            assert_eq!(kinds, b"EZ", "{refused_on}");
+            assert_eq!(manager.0.load(Ordering::SeqCst), 1, "{refused_on}");
+
+            assert_eq!(statement(&mut deleter_client, DELETE).await.0, b"CZ");
+            assert!(
+                !executor.deleted_posts(),
+                "{refused_on}: a refused reference cascaded"
+            );
+
+            // The reference the permitted identity registers is followed.
+            assert_eq!(statement(&mut deleter_client, ALTER).await.0, b"CZ");
+            assert_eq!(statement(&mut deleter_client, DELETE).await.0, b"CZ");
+            assert!(
+                executor.deleted_posts(),
+                "{refused_on}: an allowed reference is followed"
+            );
+
+            drop((author_client, deleter_client));
+            scope.close();
+            assert!(scope.drain(LIMIT).await.is_complete());
+            assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+        }
+    })
+    .unwrap();
+}
+
+/// A reference to a table that does not exist yet applies to the collection
+/// that takes its name, so it needs the permission node-wide.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.foreign_key_access")]
+fn a_reference_to_a_table_not_yet_created_needs_the_node_permission() {
+    const ALTER: &str =
+        "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Ghosts(name) ON DELETE CASCADE";
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (author_key, author, now) = alice();
+        let (other_key, other, _) = alice();
+        let executor = Arc::new(PatchGate::new(&author, "node"));
+        let (address, server) = real_server(&edge, &scope, executor).await;
+        let audience = address.to_string();
+        let token = |key| token_expiring_at(key, &audience, now + 300);
+        let (mut author_client, _, _) = login(address, &author, &token(&author_key)).await;
+        let (mut other_client, _, _) = login(address, &other, &token(&other_key)).await;
+
+        let (kinds, error) = statement(&mut author_client, ALTER).await;
+        assert_eq!(kinds, b"EZ");
+        assert_eq!(error_fields(&error).0, "42501");
+        assert_eq!(statement(&mut other_client, ALTER).await.0, b"CZ");
+
+        drop((author_client, other_client));
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
 /// The Unix second now.
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -1448,6 +2438,133 @@ fn a_session_its_token_ends_drops_its_open_transaction() {
             "the expired session's transaction stays registered"
         );
 
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// What a block registered is not published when the session's login token
+/// expires with the block open: the expiry ends the session as an abandoned
+/// transaction does, not as a commit.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.ddl_transaction")]
+fn a_session_its_token_ends_publishes_nothing_it_staged() {
+    const REFERENCES: &str = "SELECT tc.table_name FROM information_schema.table_constraints tc \
+        JOIN information_schema.constraint_column_usage ccu \
+        ON (tc.constraint_name = ccu.constraint_name) WHERE (tc.constraint_type = 'FOREIGN KEY')";
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+        let (signer, did, now) = alice();
+        let exp = now + 2;
+        let token = token_expiring_at(&signer, &address.to_string(), exp);
+
+        let (mut client, kinds, _) = login(address, &did, &token).await;
+        assert_eq!(kinds.first(), Some(&b'R'), "the login is accepted");
+        assert_eq!(statement(&mut client, "BEGIN").await.0, b"CZ");
+        let alter =
+            "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+        assert_eq!(statement(&mut client, alter).await.0, b"CZ");
+        while unix_now() < exp {
+            edge.sleep(Duration::from_millis(100)).await;
+        }
+        let (kinds, error) = statement(&mut client, "SELECT 1").await;
+        assert_eq!(kinds.first(), Some(&b'E'), "{kinds:?}");
+        assert!(
+            String::from_utf8_lossy(&error).contains("auth token has expired"),
+            "{}",
+            String::from_utf8_lossy(&error)
+        );
+        assert!(executor.abandoned.load(Ordering::SeqCst));
+
+        let mut reader = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut reader).await;
+        assert_eq!(
+            statement(&mut reader, REFERENCES).await.0,
+            b"TCZ",
+            "a block its session's expiry ended published its reference"
+        );
+
+        drop((client, reader));
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A schema manager whose `CREATE TABLE` succeeds once the clock passes
+/// `exp`, and leaves the node with the collections `Rebinding` holds after
+/// it: a login that ends while the table is made, and a table that is gone.
+struct TablesAfterExpiry {
+    edge: Edge,
+    exp: u64,
+    collections: Arc<Rebinding>,
+}
+
+#[async_trait]
+impl pg_compat::SchemaManager for TablesAfterExpiry {
+    async fn add_collection(
+        &self,
+        _context: &defra_core::RequestContext,
+        _sdl: &str,
+    ) -> pg_compat::Result<()> {
+        while unix_now() < self.exp {
+            self.edge.sleep(Duration::from_millis(100)).await;
+        }
+        self.collections.rebound.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A login that ends while a `CREATE TABLE` makes its table ends the session
+/// before the table's references are checked again: the session is refused as
+/// an expired login, not told that the table it made is gone.
+#[test]
+#[mantra_macros::req_test("defra.auth.pg_session")]
+fn a_login_that_ends_while_a_table_is_made_ends_the_session() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let (signer, did, now) = alice();
+        let exp = now + 2;
+        let collections = Arc::new(Rebinding {
+            before: users_schema(),
+            after: only_users(),
+            rebound: AtomicBool::new(false),
+        });
+        let manager = Arc::new(TablesAfterExpiry {
+            edge: edge.clone(),
+            exp,
+            collections: collections.clone(),
+        });
+        let (address, server) =
+            server_with_manager(&edge, &scope, executor, collections.clone(), Some(manager)).await;
+        let token = token_expiring_at(&signer, &address.to_string(), exp);
+
+        let (mut client, kinds, _) = login(address, &did, &token).await;
+        assert_eq!(kinds.first(), Some(&b'R'), "the login is accepted");
+        let (kinds, error) = statement(
+            &mut client,
+            "CREATE TABLE Posts (title TEXT, author TEXT REFERENCES Users(name) ON DELETE CASCADE)",
+        )
+        .await;
+        assert_eq!(kinds.first(), Some(&b'E'), "{kinds:?}");
+        let error = String::from_utf8_lossy(&error);
+        assert!(error.contains("FATAL"), "{error}");
+        assert!(error.contains("auth token has expired"), "{error}");
+        assert!(
+            collections.rebound.load(Ordering::SeqCst),
+            "the table was made, and is gone, by the time the login is checked"
+        );
+
+        drop(client);
         scope.close();
         assert!(scope.drain(LIMIT).await.is_complete());
         assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
@@ -1654,6 +2771,593 @@ fn bind_requires_exact_prepared_arity() {
         );
 
         shut_down(scope, client, server).await;
+    })
+    .unwrap();
+}
+
+/// `SELECT *` over a join reads every column the stored definitions hold, so a
+/// stored column that is not a GraphQL name is refused before any request is
+/// made, as one a statement names is.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.identifiers")]
+fn a_join_wildcard_refuses_a_stored_column_that_is_not_a_graphql_name() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let column = |id: &str, name: &str| {
+            schema::FieldDescription::new(
+                id,
+                name,
+                schema::FieldKind::Scalar(schema::ScalarKind::String),
+                schema::CType::LwwRegister,
+            )
+        };
+        let hostile = "title } x { y";
+        let collections = StaticCollectionProvider::new(vec![
+            schema::CollectionVersion::new(
+                "Users",
+                "version",
+                "collection",
+                vec![column("name", "name")],
+            ),
+            schema::CollectionVersion::new(
+                "Posts",
+                "posts-version",
+                "posts",
+                vec![column("author", "author"), column("title", hostile)],
+            ),
+        ]);
+        let (address, server) =
+            server_with_schema(&edge, &scope, executor.clone(), Arc::new(collections)).await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut client).await;
+
+        for sql in [
+            "SELECT * FROM Users u JOIN Posts p ON u.name = p.author",
+            "SELECT p.* FROM Users u JOIN Posts p ON u.name = p.author",
+        ] {
+            let (kinds, first) = statement(&mut client, sql).await;
+            assert_eq!(kinds, b"EZ", "{sql}");
+            let (code, message) = error_fields(&first);
+            assert_eq!(code, "42601", "{sql}");
+            assert_eq!(
+                message,
+                format!("unsupported SQL: {}", schema::name_refusal(hostile)),
+                "{sql}"
+            );
+        }
+        assert!(
+            executor.dispatched.pop().is_none(),
+            "no request was made for the join"
+        );
+
+        // A join that names its columns is admitted: it answers, and its
+        // request is made. A refusal ends `EZ` too, so the end is not enough.
+        let (kinds, _) = statement(
+            &mut client,
+            "SELECT u.name FROM Users u JOIN Posts p ON u.name = p.author",
+        )
+        .await;
+        assert!(
+            !kinds.contains(&b'E'),
+            "the join was refused: {}",
+            String::from_utf8_lossy(&kinds)
+        );
+        assert_eq!(kinds.last(), Some(&b'Z'));
+        assert!(
+            kinds.contains(&b'C'),
+            "no CommandComplete: {}",
+            String::from_utf8_lossy(&kinds)
+        );
+        assert!(
+            executor.dispatched.pop().is_some(),
+            "no request was made for the join"
+        );
+        shut_down(scope, client, server).await;
+    })
+    .unwrap();
+}
+
+/// A `GROUP BY` key that is the label of an output column is free text, until
+/// it names a stored column of an input: that column is what the request reads,
+/// so it is a name like any other.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.identifiers")]
+fn a_join_group_key_that_is_a_label_is_not_a_stored_column_that_is_not_a_graphql_name() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let column = |id: &str, name: &str| {
+            schema::FieldDescription::new(
+                id,
+                name,
+                schema::FieldKind::Scalar(schema::ScalarKind::String),
+                schema::CType::LwwRegister,
+            )
+        };
+        let hostile = "title } x { y";
+        let collections = StaticCollectionProvider::new(vec![
+            schema::CollectionVersion::new(
+                "Users",
+                "version",
+                "collection",
+                vec![column("name", "name")],
+            ),
+            schema::CollectionVersion::new(
+                "Posts",
+                "posts-version",
+                "posts",
+                vec![column("author", "author"), column("title", hostile)],
+            ),
+        ]);
+        let (address, server) =
+            server_with_schema(&edge, &scope, executor.clone(), Arc::new(collections)).await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut client).await;
+
+        let from = "FROM Users u JOIN Posts p ON u.name = p.author";
+        let (kinds, first) = statement(
+            &mut client,
+            &format!(
+                r#"SELECT u.name AS "{hostile}", COUNT(*) {from} GROUP BY u.name, "{hostile}""#
+            ),
+        )
+        .await;
+        assert_eq!(kinds, b"EZ");
+        let (code, message) = error_fields(&first);
+        assert_eq!(code, "42601");
+        assert_eq!(
+            message,
+            format!("unsupported SQL: {}", schema::name_refusal(hostile))
+        );
+        assert!(
+            executor.dispatched.pop().is_none(),
+            "no request was made for the join"
+        );
+
+        // A label that is no stored column is free text and never reaches a
+        // request: the statement is admitted.
+        let (kinds, _) = statement(
+            &mut client,
+            &format!(r#"SELECT u.name AS "user name", COUNT(*) {from} GROUP BY "user name""#),
+        )
+        .await;
+        assert!(
+            !kinds.contains(&b'E'),
+            "the join was refused: {}",
+            String::from_utf8_lossy(&kinds)
+        );
+        assert!(
+            executor.dispatched.pop().is_some(),
+            "no request was made for the join"
+        );
+        shut_down(scope, client, server).await;
+    })
+    .unwrap();
+}
+
+/// A reference is a reference between the collections it was registered for.
+/// A name that comes to mean another collection, as a dropped table's does
+/// when another is created under it, is not followed: the reference was
+/// allowed for the collection it meant, not for whichever has the name.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.foreign_key_access")]
+fn a_reference_is_not_followed_into_a_collection_that_took_a_tables_name() {
+    const ALTER: &str =
+        "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+    const DELETE: &str = "DELETE FROM Users WHERE name = 'Ada'";
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (key, did, now) = alice();
+        let collections = Arc::new(Rebinding {
+            before: tables_with_posts("posts"),
+            after: tables_with_posts("posts-again"),
+            rebound: AtomicBool::new(false),
+        });
+        let executor = Arc::new(PatchGate::new(&did, "none").with_snapshot(collections.clone()));
+        let (address, server) =
+            server_with_manager(&edge, &scope, executor.clone(), collections.clone(), None).await;
+        let token = token_expiring_at(&key, &address.to_string(), now + 300);
+        let (mut client, _, _) = login(address, &did, &token).await;
+
+        assert_eq!(statement(&mut client, ALTER).await.0, b"CZ");
+        assert_eq!(statement(&mut client, DELETE).await.0, b"CZ");
+        assert!(executor.deleted_posts(), "the reference is followed");
+
+        collections.rebound.store(true, Ordering::SeqCst);
+        assert_eq!(statement(&mut client, DELETE).await.0, b"CZ");
+        assert!(
+            !executor.deleted_posts(),
+            "the reference was followed into a collection it was not registered for"
+        );
+
+        drop(client);
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A reference is registered on the permission the caller holds when it is
+/// registered, not when the statement began: the permission on either table of
+/// it, withdrawn while the table it belongs to was made, registers nothing.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.foreign_key_access")]
+fn a_reference_is_checked_again_after_the_table_it_belongs_to_is_made() {
+    const CREATE: &str =
+        "CREATE TABLE Posts (title TEXT, author TEXT REFERENCES Users(name) ON DELETE CASCADE)";
+    const DELETE: &str = "DELETE FROM Users WHERE name = 'Ada'";
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        // The table the statement makes, and the one it points to.
+        for withdrawn_on in ["posts-made", "collection"] {
+            let scope = edge.scope();
+            let (key, did, now) = alice();
+            let collections = Arc::new(Rebinding {
+                before: only_users(),
+                after: tables_with_posts("posts-made"),
+                rebound: AtomicBool::new(false),
+            });
+            let executor = Arc::new(
+                PatchGate::new(&did, "none")
+                    .withdrawing(withdrawn_on)
+                    .with_snapshot(collections.clone()),
+            );
+            let manager = Arc::new(WithdrawingTables(executor.clone(), collections.clone()));
+            let (address, server) =
+                server_with_manager(&edge, &scope, executor.clone(), collections, Some(manager))
+                    .await;
+            let token = token_expiring_at(&key, &address.to_string(), now + 300);
+            let (mut client, _, _) = login(address, &did, &token).await;
+
+            let (kinds, error) = statement(&mut client, CREATE).await;
+            assert_eq!(kinds, b"EZ", "{withdrawn_on}");
+            assert_eq!(error_fields(&error).0, "42501", "{withdrawn_on}");
+
+            assert_eq!(statement(&mut client, DELETE).await.0, b"CZ");
+            assert!(
+                !executor.deleted_posts(),
+                "{withdrawn_on}: a reference whose permission was withdrawn was registered"
+            );
+
+            drop(client);
+            scope.close();
+            assert!(scope.drain(LIMIT).await.is_complete());
+            assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+        }
+    })
+    .unwrap();
+}
+
+/// A reference that is not `ON DELETE CASCADE` is checked as any is, and no
+/// delete follows it: it removes nothing, whoever deletes.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.foreign_key_access")]
+fn a_reference_without_cascade_is_checked_and_never_followed() {
+    const ALTER: &str = "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name)";
+    const DELETE: &str = "DELETE FROM Users WHERE name = 'Ada'";
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        for (refused_on, code) in [("collection", Some("42501")), ("none", None)] {
+            let scope = edge.scope();
+            let (key, did, now) = alice();
+            let executor = Arc::new(PatchGate::new(&did, refused_on));
+            let (address, server) =
+                server_with_schema(&edge, &scope, executor.clone(), Arc::new(users_schema())).await;
+            let token = token_expiring_at(&key, &address.to_string(), now + 300);
+            let (mut client, _, _) = login(address, &did, &token).await;
+
+            let (kinds, error) = statement(&mut client, ALTER).await;
+            match code {
+                Some(code) => {
+                    assert_eq!(kinds, b"EZ", "{refused_on}");
+                    assert_eq!(error_fields(&error).0, code);
+                }
+                None => assert_eq!(kinds, b"CZ", "{refused_on}"),
+            }
+            assert_eq!(statement(&mut client, DELETE).await.0, b"CZ");
+            assert!(
+                !executor.deleted_posts(),
+                "{refused_on}: a reference without cascade was followed"
+            );
+
+            drop(client);
+            scope.close();
+            assert!(scope.drain(LIMIT).await.is_complete());
+            assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+        }
+    })
+    .unwrap();
+}
+
+/// A cascade resolves the tables of its references as the transaction it runs
+/// in sees them, not as the node does now: a table that has since come to mean
+/// another collection outside the transaction is not the one it deletes from.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.foreign_key_access")]
+fn a_cascade_resolves_its_tables_in_the_snapshot_of_its_transaction() {
+    const ALTER: &str =
+        "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+    const DELETE: &str = "DELETE FROM Users WHERE name = 'Ada'";
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (key, did, now) = alice();
+        // `Posts` is `posts-again` on the node, as it was registered, and
+        // `posts` in the snapshot the transaction began with.
+        let executor = Arc::new(
+            PatchGate::new(&did, "none").with_snapshot(Arc::new(tables_with_posts("posts"))),
+        );
+        let (address, server) = server_with_manager(
+            &edge,
+            &scope,
+            executor.clone(),
+            Arc::new(tables_with_posts("posts-again")),
+            None,
+        )
+        .await;
+        let token = token_expiring_at(&key, &address.to_string(), now + 300);
+        let (mut client, _, _) = login(address, &did, &token).await;
+
+        assert_eq!(statement(&mut client, ALTER).await.0, b"CZ");
+        assert_eq!(statement(&mut client, DELETE).await.0, b"CZ");
+        assert!(
+            !executor.deleted_posts(),
+            "the reference was followed into the collection the node has now"
+        );
+
+        drop(client);
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A schema manager whose `CREATE TABLE` succeeds, and then leaves the node
+/// with the collections `Rebinding` holds after it.
+struct RebindingTables(Arc<Rebinding>);
+
+#[async_trait]
+impl pg_compat::SchemaManager for RebindingTables {
+    async fn add_collection(
+        &self,
+        _context: &defra_core::RequestContext,
+        _sdl: &str,
+    ) -> pg_compat::Result<()> {
+        self.0.rebound.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// The table a `CREATE TABLE` made is authorized as the collection it binds,
+/// and a reference of a table that is gone is not stored with that side
+/// unbound, which would apply it to whichever collection takes the name. A
+/// table that is gone is none to every caller, one without node-wide
+/// permission included.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.foreign_key_access")]
+fn a_reference_of_the_table_a_create_table_made_binds_the_collection_it_is_now() {
+    const CREATE: &str =
+        "CREATE TABLE Posts (title TEXT, author TEXT REFERENCES Users(name) ON DELETE CASCADE)";
+    const DELETE: &str = "DELETE FROM Users WHERE name = 'Ada'";
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        // The collections after the statement, what the caller may not patch,
+        // the code of the refusal, and whether a collection has the name of
+        // the table again by the time a table is deleted from.
+        for (after, refused_on, code, named_again) in [
+            // The table is gone: no collection has its name.
+            (only_users(), "node", "42P01", true),
+            (only_users(), "none", "42P01", true),
+            // Another collection has taken its name, one the caller may not patch.
+            (
+                tables_with_posts("posts-again"),
+                "posts-again",
+                "42501",
+                false,
+            ),
+        ] {
+            let scope = edge.scope();
+            let (key, did, now) = alice();
+            let collections = Arc::new(Rebinding {
+                before: users_schema(),
+                after,
+                rebound: AtomicBool::new(false),
+            });
+            let executor =
+                Arc::new(PatchGate::new(&did, refused_on).with_snapshot(collections.clone()));
+            let (address, server) = server_with_manager(
+                &edge,
+                &scope,
+                executor.clone(),
+                collections.clone(),
+                Some(Arc::new(RebindingTables(collections.clone()))),
+            )
+            .await;
+            let token = token_expiring_at(&key, &address.to_string(), now + 300);
+            let (mut client, _, _) = login(address, &did, &token).await;
+
+            let (kinds, error) = statement(&mut client, CREATE).await;
+            assert_eq!(kinds, b"EZ", "{refused_on}: {code}");
+            assert_eq!(error_fields(&error).0, code, "{refused_on}");
+
+            if named_again {
+                collections.rebound.store(false, Ordering::SeqCst);
+            }
+            assert_eq!(statement(&mut client, DELETE).await.0, b"CZ");
+            assert!(
+                !executor.deleted_posts(),
+                "{refused_on}: {code}: a reference that was refused was registered"
+            );
+
+            drop(client);
+            scope.close();
+            assert!(scope.drain(LIMIT).await.is_complete());
+            assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+        }
+    })
+    .unwrap();
+}
+
+/// An executor that commits as the database does: once the commit is durable
+/// it runs the commit hooks in the order they were registered, and a statement
+/// run in the transaction registers a hook of its own that waits for
+/// `release`, as one that settles an access-control registration does.
+/// `reached` is set when that hook starts, which is after the commit is
+/// durable and before the hooks after it have run.
+struct HooksInOrder {
+    hooks: SegQueue<storage::corekv::OnCommit>,
+    reached: Arc<Event>,
+    release: Arc<Event>,
+}
+
+#[async_trait]
+impl QueryExecutor for HooksInOrder {
+    async fn execute(&self, _request: QueryRequest) -> QueryResponse {
+        QueryResponse::success(serde_json::json!({"Users": []}))
+    }
+
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        Ok(TransactionHandle::new("txn".to_owned()))
+    }
+
+    async fn on_abort_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        _callback: storage::corekv::OnAbort,
+    ) -> query::Result<()> {
+        Ok(())
+    }
+
+    async fn on_commit_in_txn(
+        &self,
+        _context: &defra_core::RequestContext,
+        _handle: &TransactionHandle,
+        callback: storage::corekv::OnCommit,
+    ) -> query::Result<()> {
+        self.hooks.push(callback);
+        Ok(())
+    }
+
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        while let Some(hook) = self.hooks.pop() {
+            match hook {
+                storage::corekv::OnCommit::OrderedAsync(hook) => hook().await.unwrap(),
+                _ => unreachable!("only asynchronous hooks are registered"),
+            }
+        }
+        Ok(())
+    }
+
+    async fn execute_in_txn(
+        &self,
+        request: QueryRequest,
+        _handle: &TransactionHandle,
+    ) -> QueryResponse {
+        let (reached, release) = (self.reached.clone(), self.release.clone());
+        self.hooks
+            .push(storage::corekv::OnCommit::OrderedAsync(Box::new(
+                move || {
+                    Box::pin(async move {
+                        reached.set();
+                        release.wait().await;
+                        Ok(())
+                    })
+                },
+            )));
+        self.execute(request).await
+    }
+
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Ok(())
+    }
+
+    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+
+    fn collections_in_txn(
+        &self,
+        _context: defra_core::RequestContext,
+        _handle: &TransactionHandle,
+    ) -> query::Result<Arc<dyn query::CollectionProvider>> {
+        Ok(Arc::new(users_schema()))
+    }
+
+    async fn schema(&self) -> query::Result<String> {
+        Ok(String::new())
+    }
+}
+
+/// What a block registered is public as the first thing its commit does once
+/// it is durable, ahead of the hooks its statements registered: a session that
+/// reads while one of those hooks is still running finds the reference the
+/// committed rows came with.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.ddl_transaction")]
+fn a_commit_publishes_what_its_block_registered_when_it_is_durable() {
+    const REFERENCES: &str = "SELECT tc.table_name FROM information_schema.table_constraints tc \
+        JOIN information_schema.constraint_column_usage ccu \
+        ON (tc.constraint_name = ccu.constraint_name) WHERE (tc.constraint_type = 'FOREIGN KEY')";
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let (reached, release) = (Arc::new(Event::new()), Arc::new(Event::new()));
+        let executor = Arc::new(HooksInOrder {
+            hooks: SegQueue::new(),
+            reached: reached.clone(),
+            release: release.clone(),
+        });
+        let (address, server) =
+            server_with_schema(&edge, &scope, executor, Arc::new(users_schema())).await;
+        let mut writer = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut writer).await;
+        let mut reader = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut reader).await;
+
+        assert_eq!(statement(&mut writer, "BEGIN").await.0, b"CZ");
+        assert_eq!(
+            statement(&mut writer, "SELECT name FROM Users").await.0,
+            b"TCZ"
+        );
+        let alter =
+            "ALTER TABLE Posts ADD FOREIGN KEY (author) REFERENCES Users(name) ON DELETE CASCADE";
+        assert_eq!(statement(&mut writer, alter).await.0, b"CZ");
+        assert_eq!(
+            statement(&mut reader, REFERENCES).await.0,
+            b"TCZ",
+            "nothing is public before the commit"
+        );
+
+        send(&mut writer, &message(b'Q', b"COMMIT\0")).await;
+        timeout(LIMIT, reached.wait())
+            .await
+            .expect("the commit is durable and runs the statement's hook");
+        assert_eq!(
+            statement(&mut reader, REFERENCES).await.0,
+            b"TDCZ",
+            "the reference is public before the hooks the statements registered have run"
+        );
+        release.set();
+        assert_eq!(
+            timeout(LIMIT, until_ready(&mut writer)).await.unwrap().0,
+            b"CZ"
+        );
+
+        drop((writer, reader));
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
     })
     .unwrap();
 }

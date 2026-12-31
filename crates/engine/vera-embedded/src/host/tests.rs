@@ -294,7 +294,7 @@ const UNROUTED: &str = "hybrid follower requires a signed RPC endpoint";
 
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_hybrid_route")]
-async fn a_hybrid_follow_goes_through_the_shared_endpoint_only_once_one_is_set() {
+async fn a_hybrid_follow_without_a_signed_route_is_refused_only_for_its_term() {
     let directory = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();
     let host = HostedNode::start(config(directory.path()), &edge)
@@ -318,10 +318,11 @@ async fn a_hybrid_follow_goes_through_the_shared_endpoint_only_once_one_is_set()
         "http://127.0.0.1:1/"
     );
     let Err(Error::Host(routed)) = host.follow(authorization).await else {
-        panic!("a routed follow without a signed route is refused");
+        panic!("a routed follow without a device approval is refused");
     };
     assert!(routed.node_runs(), "{routed}");
-    assert!(routed.to_string().contains(UNROUTED), "{routed}");
+    assert!(!routed.to_string().contains(UNROUTED), "{routed}");
+    assert_eq!(routed.to_string(), direct.to_string());
     host.stop().await.expect("stop");
 }
 

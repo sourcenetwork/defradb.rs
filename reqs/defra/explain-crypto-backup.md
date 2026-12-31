@@ -145,9 +145,20 @@ A collection `filter` (string or integer `_eq`, `_gt`, `_and`, `_or`, `_in`, a J
 # `go.explain.default.index`: Indexed filter and order plans
 
 - **Parents:** ["go.explain.default"]
-- **Scenarios:** ["explain.default.default-explain-with-index-on-filter", "explain.default.default-explain-with-index-on-order", "explain.default.default-explain-with-index-on-subquery-nested-relation-order", "explain.simple.simple-explain-with-index-on-filter", "explain.simple.simple-explain-with-index-on-order", "explain.simple.simple-explain-with-index-on-subquery-nested-relation-order", "explain::default::with_index_shape::indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::go_indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::explain_relation_filter_uses_the_indexed_child_scan", "explain::default::with_index_shape::simple_indexed_scan_reports_no_index_fetches", "explain::default::with_index_shape::go_simple_indexed_scan_reports_no_index_fetches"]
+- **Scenarios:** ["explain.default.default-explain-with-index-on-filter", "explain.default.default-explain-with-index-on-order", "explain.default.default-explain-with-index-on-subquery-nested-relation-order", "explain.simple.simple-explain-with-index-on-filter", "explain.simple.simple-explain-with-index-on-order", "explain.simple.simple-explain-with-index-on-subquery-nested-relation-order", "explain::default::with_index_shape::indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::go_indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::explain_relation_filter_uses_the_indexed_child_scan", "explain::default::with_index_shape::simple_indexed_scan_reports_no_index_fetches", "explain::default::with_index_shape::go_simple_indexed_scan_reports_no_index_fetches", "explain::simple::index_name::an_age_filter_names_the_age_index", "explain::simple::index_name::ordering_by_age_names_the_age_index"]
 
 On a collection with `@index` on `age`, filtering on or ordering by `age` explains as `selectTopNode > selectNode > scanNode` with no `orderNode`. The plan scan names the collection and shows the selecting filter and root prefix. Rust also includes the selected index (`indexName`, `indexLimit`, `indexOffset`); Go omits those fields. Neither reports `indexFetches`, a runtime count only `execute` explain shows. Ordering a child by an indexed field of a related collection with `limit: 2` puts a `limitNode` but no `orderNode` in the child plan. Holds for default and `simple` types.
+
+# `defra.explain.scenario_shape`: Scenario checks follow a cursor or an all-documents group
+
+- **Parents:** ["go.explain.default.index", "go.explain.execute.scan"]
+- **Scenarios:** ["matchers::explain_preserves_cursor_and_all_docs_from_real_plans", "matchers::explain_ignores_attributes_even_if_they_look_like_nodes", "matchers::explain_scan_reads_the_cursor_source"]
+
+A plan with a `cursorNode` or `allDocsNode` must not match an empty plan.
+An explain pattern keeps the node and its children but ignores attributes
+such as `pageSize`. A target check can still find the scan below the node.
+A scan check reads the source counters, not the requested page size. An
+attribute with a name ending in `Node` does not by itself identify a child.
 
 # `go.explain.default.group.selection`: Group node attributes for filters and docIDs
 
@@ -465,6 +476,13 @@ A single unencrypted create accepts a nonempty input array and runs through the 
 
 After a successful response, the client may send another Start frame on the same WebSocket. Every Start requires an unexpired bearer, node permission and an Ed25519 key matching the authenticated DID; node access is asked for again for each operation, so a grant withdrawn between two operations ends the socket. A fresh signer and wave ledger start at wave 1 for each mutation, even when mutations share block bytes. A refused mutation ends the socket. A second Start that arrives while an operation is running ends the socket at once, so its response never follows a frame the client cannot match to the operation it started. The session slot, frame and message bounds, and overall deadline still apply to the connection.
 
+# `defra.signature.client_session.key_spelling`: The session's public key is lowercase hex, so one key gives one document ID
+
+- **Parents:** ["defra.signature.client_session"]
+- **Scenarios:** ["signature::client_session::a_key_in_capital_letters_is_refused_and_writes_nothing", "db::stream::signing::session_tests::a_key_in_capitals_is_refused_as_an_invalid_key_before_any_wave", "db::stream::signing::session_tests::a_key_that_is_not_hex_is_refused_as_an_invalid_key_before_any_wave", "db::stream::signing::session_tests::a_refused_key_ends_the_session_for_good", "db::block::client_create_graph::a_key_in_capitals_signs_no_create_update_or_delete_graph", "db::block::client_create_graph::evidence_that_names_a_key_in_capitals_is_refused_as_invalid_evidence", "crypto::integration::canonical_public_key_tests::only_the_lowercase_hex_of_a_keys_raw_bytes_is_taken", "crypto::integration::canonical_public_key_tests::a_bls_key_has_one_spelling_its_compressed_one", "crypto::integration::canonical_public_key_tests::an_uncompressed_point_is_not_the_spelling_of_a_compressed_key", "crypto::integration::canonical_public_key_tests::an_ed25519_key_is_only_the_encoding_its_point_compresses_to", "crypto::integration::canonical_public_key_tests::text_that_is_not_a_key_in_hex_is_not_taken", "ffi::remote_signer::registration_tests::a_key_is_kept_in_its_canonical_spelling"]
+
+The Start's `public_key_hex` is the Ed25519 public key in lowercase hex, the spelling the Rust client writes. The hex text is what every block the session signs records as its signer, so it is part of a created document's ID: the same key spelled in capitals would give other blocks, and a second ID for the same content. A key that is not exactly the lowercase hex of an Ed25519 public key, one in capitals included, is refused before any wave goes out: the server sends one response whose error is `the public key is not valid: client signing takes an Ed25519 public key in hex`, closes the socket, and writes nothing. The embedded client builders hold the same line: a create, update or delete graph signed under a key in capitals fails with the graph's own error (`client create graph contains an invalid signature or block`, and its update and delete forms), and evidence that names such a key, or is otherwise not signed evidence of the graph, is refused as invalid evidence (`invalid or unsigned create evidence` for a create, `invalid or unsigned mutation evidence` for an update or delete). A key has one `raw` form whichever way it is written: Ed25519 refuses an encoding that is not the one its point compresses to, and a BLS12-381 key given uncompressed (96 bytes) is kept compressed (48 bytes), so its DID is the compressed key's. The FFI's registration of an identity whose key the host keeps takes a key in either form and keeps the canonical one: a secp256k1 or secp256r1 point given uncompressed (`0x04 || X || Y`, as a Secure Enclave emits it) registers as the same DID and document IDs as the compressed point, stored compressed; hex in capitals is refused with `public key hex must be lowercase`, and bytes that are not a valid point of the key type with `invalid public key bytes: <reason>`. Go has no client-signing route, so there is no Go behaviour to match.
+
 # `go.signature.verify.acp`: Verification gated by access control
 
 - **Parents:** ["go.signature.verify"]
@@ -472,6 +490,19 @@ After a successful response, the client may send another Start frame on the same
 - **Scope:** "document tests: go client only; branchable tests: go and C clients only"
 
 On a DAC-protected collection, verifying a doc's block as an identity without access fails with `missing permission`, while the owner verifies it; on a private `@branchable` collection the collection-level block (no docID) is verifiable only by an identity with read access to the collection object.
+
+# `defra.encryption`: Rust encryption behavior
+
+- **Parents:** ["defra"]
+
+Encryption behavior defined by the Rust node.
+
+# `defra.encryption.kms_topic_startup_retry`: A named pinc hub outage does not fail node startup
+
+- **Parents:** ["defra.encryption"]
+- **Scenarios:** ["p2p::kms::pubsub_transport::tests::a_named_hub_outage_does_not_fail_transport_construction", "net::hub_members::a_node_naming_only_a_hub_that_does_not_list_it_serves_local_queries", "encryption::peer_hub_recovery::a_peer_releases_keys_after_its_unavailable_hub_returns"]
+
+Creating the KMS pubsub transport registers its local routing topics synchronously. Joining the legacy encryption topic, the hybrid encryption topic and the node's response topic is best effort: when a named pinc hub does not confirm a join, the node still starts and retries each unconfirmed join in the background until a hub accepts it. An unconfirmed join controls only its own retry and is not a barrier to key release. The node answers an authorized request once it receives that request on an encryption topic it has joined, and publishes the reply on the requester's response topic. Its own requests get their replies once its own response topic is joined. Stopping a node does not wait for hub recovery. This retry contract covers KMS topics only, not document replication topics.
 
 # `defra.encryption.peer.registered_identity`: A peer whose node identity the host registered fetches keys from a node with no identity
 
@@ -598,6 +629,13 @@ share that yields the all-zero secret is refused.
 - **Scenarios:** ["signature::ml_dsa::ml_dsa_signed_genesis_verifies_over_http"]
 
 With Rust-only signing enabled, the same ML-DSA-65 signing seed, schema and document content produce the same signed genesis and document ID. The 7258-byte DAG-CBOR signature block carries `ML-DSA-65`, the hex public key and a 3309-byte signature. HTTP signature verification accepts that public key as `mldsa65`.
+
+# `defra.signature.ml_dsa_verified`: ML-DSA-65 signatures verify before emission
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::ml_dsa_bad_remote_signature::a_remote_ml_dsa_signature_over_other_bytes_refuses_the_create", "block::builder_tests::remote_ml_dsa_signatures_are_verified_before_emission", "block::builder::prepared_signature_tests::memoized_bad_ml_dsa_signature_is_refused_before_emission"]
+
+An ML-DSA-65 signature is verified against the signer's public key before it is returned or emitted as a signature block, including signatures returned by a remote signer and reused from a prepared input. A remote signature is checked under the public key its signature block names. One that does not verify, or whose signer was registered without a public key, is refused with `signature verification failed`, the write fails, and no block of it is stored. FIPS 204 deterministic signing is intentional because the signature block CID feeds the genesis block and document ID, so the same seed, schema and content keep the same document ID when a create is recomputed.
 
 # `defra.signature.ml_dsa_remote_signer`: ML-DSA-65 remote signer
 

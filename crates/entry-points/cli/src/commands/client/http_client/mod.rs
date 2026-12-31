@@ -12,6 +12,55 @@ use query::txn::WriteOutcome;
 
 use crate::error::{Error, Result};
 
+/// Refuse endpoints the HTTP connector cannot safely interpret before credentials exist.
+pub fn validate_endpoint(endpoint: &str) -> Result<()> {
+    client_endpoint(endpoint, false).map(|_| ())
+}
+
+pub(super) fn client_endpoint(endpoint: &str, authenticated: bool) -> Result<Url> {
+    let display = if endpoint.contains('@') {
+        "<redacted>"
+    } else {
+        endpoint
+    };
+    let parsed = Url::parse(endpoint)
+        .map_err(|error| Error::InvalidUrl(display.to_owned(), error.to_string()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(Error::InvalidUrl(
+            display.to_owned(),
+            format!(
+                "unsupported URL scheme '{}': expected http or https",
+                parsed.scheme()
+            ),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error::InvalidUrl(
+            "<redacted>".into(),
+            "endpoint credentials are not allowed".into(),
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(Error::InvalidUrl(
+            display.to_owned(),
+            "query and fragment are not allowed in the endpoint".into(),
+        ));
+    }
+    let loopback = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => return Err(Error::InvalidUrl(display.into(), "missing host".into())),
+    };
+    if authenticated && parsed.scheme() == "http" && !loopback {
+        return Err(Error::InvalidUrl(
+            display.into(),
+            "identity requires HTTPS outside loopback".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
 pub use defra_http::go_paths::{
     ACP_POLICY as GO_ACP_POLICY, VIEW_ADD as GO_VIEW_ADD, VIEW_REFRESH as GO_VIEW_REFRESH,
 };
@@ -199,11 +248,8 @@ impl HttpClient {
     /// Uses a shared connection pool with configured timeouts for efficiency.
     /// Returns an error if the URL is invalid or the HTTP client fails to initialize.
     pub fn new(base_url: &str, edge: &edge::Edge) -> Result<Self> {
-        let normalized_url = base_url.trim_end_matches('/');
-
-        // Validate the URL format
-        Url::parse(normalized_url)
-            .map_err(|e| Error::InvalidUrl(normalized_url.to_string(), e.to_string()))?;
+        let endpoint = client_endpoint(base_url, false)?;
+        let normalized_url = endpoint.as_str().trim_end_matches('/');
 
         Ok(Self {
             client: get_shared_client(edge)?.clone(),

@@ -367,6 +367,18 @@ pub struct StartArgs {
     #[arg(long)]
     pub pg_address: Option<String>,
 
+    /// Refuse plaintext clients on the Postgres wire endpoint (requires TLS)
+    #[cfg(feature = "postgres")]
+    #[arg(
+        long,
+        env = "DEFRA_PG_REQUIRE_TLS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        value_parser = crate::cli::bool_value_parser()
+    )]
+    pub pg_require_tls: Option<bool>,
+
     /// Working memory per Postgres JOIN in bytes (default: 64 MiB). Zero allows no working memory, not unlimited.
     #[cfg(feature = "postgres")]
     #[arg(long, env = "DEFRA_PG_JOIN_MEMORY_BYTES")]
@@ -837,6 +849,10 @@ impl StartArgs {
             config.api.pg_address = addr.clone();
         }
         #[cfg(feature = "postgres")]
+        if let Some(require) = self.pg_require_tls {
+            config.api.pg_require_tls = require;
+        }
+        #[cfg(feature = "postgres")]
         if let Some(bytes) = self.pg_join_memory_bytes {
             config.api.pg_join_memory_bytes = bytes;
         }
@@ -901,7 +917,7 @@ mod tests {
         config.net.pinc_hub_ca = Some(std::path::PathBuf::from("/srv/node/certs/hub.pem"));
         let endpoint = Node::pinc_endpoint_config(
             &config,
-            zeroize::Zeroizing::new([7u8; 32]),
+            defra_pinc::PeerSeeds::from_arrays([7u8; 32], [8u8; 32]),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
             None,
         );
