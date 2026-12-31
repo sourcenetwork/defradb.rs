@@ -79,6 +79,8 @@ pub struct OrderByNode {
     current_doc: Doc,
     /// Execution statistics for explain execute mode
     exec_info: ExecInfo,
+    /// Cooperative yield budget while emitting buffered sorted rows.
+    emit_budget: workers::Budget,
 }
 
 impl OrderByNode {
@@ -100,12 +102,64 @@ impl OrderByNode {
             exhausted: false,
             current_doc: Doc::default(),
             exec_info: ExecInfo::default(),
+            emit_budget: workers::Budget::new(64),
         }
     }
 
     pub(crate) fn with_ordered_prefix(mut self, count: usize) -> Self {
         self.ordered_prefix = count.min(self.order_by.conditions.len());
         self
+    }
+
+    /// Pre-resolve the leading field index for each order condition so the
+    /// comparator avoids repeating hash lookups on every comparison.
+    fn resolve_conditions(&self) -> Vec<(Option<usize>, Vec<String>, OrderDirection)> {
+        self.order_by
+            .conditions
+            .iter()
+            .map(|condition| {
+                let index = condition.fields.first().and_then(|field_name| {
+                    self.document_mapping
+                        .try_find_index_from_render_key(field_name)
+                        .or_else(|| self.document_mapping.first_index_of_name(field_name))
+                });
+                let nested = condition.fields.get(1..).unwrap_or_default().to_vec();
+                (index, nested, condition.direction)
+            })
+            .collect()
+    }
+
+    fn sort_buffer(&mut self) {
+        let resolved = self.resolve_conditions();
+
+        // Sort the buffer using stable sort (preserves order of equal elements)
+        self.buffer
+            .sort_by(|a, b| Self::compare_docs_static(a, b, &resolved));
+    }
+
+    /// Compare two documents along pre-resolved order conditions.
+    fn compare_docs_static(
+        a: &Doc,
+        b: &Doc,
+        resolved: &[(Option<usize>, Vec<String>, OrderDirection)],
+    ) -> Ordering {
+        for (index, nested, direction) in resolved {
+            let a_val = index
+                .and_then(|idx| a.get(idx))
+                .and_then(|val| Self::traverse_nested_value(val, nested));
+            let b_val = index
+                .and_then(|idx| b.get(idx))
+                .and_then(|val| Self::traverse_nested_value(val, nested));
+            let cmp = Self::compare_values(a_val, b_val);
+            let cmp = match direction {
+                OrderDirection::Asc => cmp,
+                OrderDirection::Desc => cmp.reverse(),
+            };
+            if cmp != Ordering::Equal {
+                return cmp;
+            }
+        }
+        Ordering::Equal
     }
 
     /// Keep only the first `limit + offset` rows while the source streams.
@@ -146,9 +200,10 @@ impl OrderByNode {
             }
             self.buffer.push(doc);
         }
-        self.buffer.sort_by(|a, b| {
-            Self::compare_docs_static(a, b, &self.order_by, &self.document_mapping)
-        });
+        if self.buffer.len() >= 64 {
+            workers::yield_now().await;
+        }
+        self.sort_buffer();
         Ok(())
     }
 
@@ -229,22 +284,6 @@ impl OrderByNode {
             JsonValue::Array(_) => 4,
             JsonValue::Object(_) => 5,
         }
-    }
-
-    /// Static version of compare_docs that doesn't require &self
-    fn compare_docs_static(
-        a: &Doc,
-        b: &Doc,
-        order_by: &OrderBy,
-        mapping: &DocumentMapping,
-    ) -> Ordering {
-        for condition in &order_by.conditions {
-            let cmp = Self::compare_by_condition_static(a, b, condition, mapping);
-            if cmp != Ordering::Equal {
-                return cmp;
-            }
-        }
-        Ordering::Equal
     }
 
     /// Static version of compare_by_condition
@@ -360,7 +399,7 @@ impl PlanNode for OrderByNode {
         }
 
         if let Some(fetch_limit) = self.fetch_limit {
-            let order_by = &self.order_by;
+            let resolved = self.resolve_conditions();
             let mapping = &self.document_mapping;
             let mut ranked: BinaryHeap<RankedDoc> =
                 BinaryHeap::with_capacity(fetch_limit.min(1024));
@@ -373,19 +412,15 @@ impl PlanNode for OrderByNode {
                 let admit = ranked.len() < fetch_limit
                     || match ranked.peek() {
                         Some(worst) => {
-                            Self::compare_docs_static(
-                                &worst.doc,
-                                self.source.value(),
-                                order_by,
-                                mapping,
-                            )
-                            .then_with(|| worst.sequence.cmp(&sequence))
+                            Self::compare_docs_static(&worst.doc, self.source.value(), &resolved)
+                                .then_with(|| worst.sequence.cmp(&sequence))
                                 == Ordering::Greater
                         }
                         None => true,
                     };
                 if admit {
-                    let keys = order_by
+                    let keys = self
+                        .order_by
                         .conditions
                         .iter()
                         .map(|condition| {
@@ -422,14 +457,11 @@ impl PlanNode for OrderByNode {
         while self.source.next().await? {
             self.buffer.push(self.source.take_value());
         }
+        if self.buffer.len() >= 64 {
+            workers::yield_now().await;
+        }
 
-        // Extract references for use in closure to avoid borrowing issues
-        let order_by = &self.order_by;
-        let mapping = &self.document_mapping;
-
-        // Sort the buffer using stable sort (preserves order of equal elements)
-        self.buffer
-            .sort_by(|a, b| Self::compare_docs_static(a, b, order_by, mapping));
+        self.sort_buffer();
 
         Ok(())
     }
@@ -444,6 +476,7 @@ impl PlanNode for OrderByNode {
             return Ok(false);
         }
 
+        self.emit_budget.spend(1).await;
         self.current_doc = std::mem::take(&mut self.buffer[self.position]);
         self.position += 1;
         Ok(true)

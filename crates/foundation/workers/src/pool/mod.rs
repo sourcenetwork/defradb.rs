@@ -192,6 +192,7 @@ impl PoolShared {
         Tuning {
             inbox_batch: config.inbox_batch,
             run_batch: config.run_batch,
+            turn_slice: config.turn_slice,
             io_budget: config.io_budget,
             idle_spin: config.idle_spin,
             stuck_after: config.stuck_after,

@@ -9,8 +9,14 @@ use db::index::vector::engine::ann::VectorIndexEngine;
 use db::index::vector::engine::diskann::codec;
 use db::index::vector::engine::diskann::{DiskAnn, DiskAnnParams, TRAIN_THRESHOLD};
 use db::index::vector::engine::flat::Flat;
-use db::index::vector::store::{MemoryNodeStore, NodeId, VectorNodeStore};
+use db::index::vector::store::{KvNodeStore, MemoryNodeStore, Node, NodeId, VectorNodeStore};
+use db::{DbDocMutator, DB};
 use defra_core::vector::Metric;
+use document::{Document, NormalValue};
+use query::mutator::DocMutator;
+use storage::corekv::{Key, Store};
+use storage::keys::datastore::VectorAuxKey;
+use storage::RegolithStore;
 
 pub const SEED: u64 = 0x0D15_CA11;
 pub const DIMENSIONS: usize = 16;
@@ -99,6 +105,593 @@ fn an_untrained_index_is_exact() {
         );
     })
     .unwrap()
+}
+
+#[test]
+fn an_untrained_index_checks_the_threshold_without_rescanning() {
+    workers::block_on(async {
+        let mut corpus = crate::support::Corpus::new(SEED);
+        let vectors = corpus.vectors(TRAIN_THRESHOLD as usize, DIMENSIONS);
+        let store = Counting::new(MemoryNodeStore::new());
+        let mut index = DiskAnn::try_new(store, Metric::Cosine, params(), SEED).unwrap();
+        for (i, vector) in vectors.iter().enumerate() {
+            index.insert(NodeId(i as u64 + 1), vector).await.unwrap();
+            let due = index.should_build_inline().await.unwrap();
+            assert_eq!(
+                due,
+                i as u64 + 1 == TRAIN_THRESHOLD,
+                "training is due at exactly the threshold, after {} inserts",
+                i + 1
+            );
+        }
+        assert!(index.should_build_inline().await.unwrap());
+        index.insert(NodeId(1), &vectors[0]).await.unwrap();
+        assert!(
+            index.should_build_inline().await.unwrap(),
+            "replacing a live vector does not change the live count"
+        );
+        assert!(index.delete(NodeId(1)).await.unwrap());
+        assert!(
+            !index.should_build_inline().await.unwrap(),
+            "deleting one live vector takes the count below the threshold"
+        );
+        index.insert(NodeId(1), &vectors[0]).await.unwrap();
+        assert!(
+            index.should_build_inline().await.unwrap(),
+            "inserting a new live id reaches the threshold again"
+        );
+        let visits = index.store().node_visits();
+        let scans = index.store().node_scans();
+        // One scan initializes the absent count, and each at/above-threshold
+        // check confirms the advisory count with a bounded scan: the insert
+        // loop's threshold check and its direct assertion, the replacement
+        // check, and the reinsert check. Every write below the threshold stays
+        // a point read.
+        assert!(
+            scans <= 5,
+            "untrained writes scanned nodes {scans} times over {TRAIN_THRESHOLD} inserts"
+        );
+        assert!(
+            visits <= 4 * TRAIN_THRESHOLD as usize + 1,
+            "untrained threshold checks visited {visits} nodes over {TRAIN_THRESHOLD} inserts; \
+             writes below the threshold must check it in O(1)"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_store_without_a_live_count_initializes_it_from_its_nodes() {
+    workers::block_on(async {
+        let live = TRAIN_THRESHOLD as usize - 1;
+        let mut corpus = crate::support::Corpus::new(SEED);
+        let vectors = corpus.vectors(live, DIMENSIONS);
+        let mut inner = MemoryNodeStore::new();
+        for (i, vector) in vectors[..live].iter().enumerate() {
+            inner
+                .put_node(db::index::vector::store::Node {
+                    id: NodeId(i as u64 + 1),
+                    vector: vector.clone(),
+                    layers: Vec::new(),
+                    deleted: false,
+                })
+                .await
+                .unwrap();
+        }
+        inner
+            .put_node(db::index::vector::store::Node {
+                id: NodeId(1_000_000),
+                vector: Vec::new(),
+                layers: Vec::new(),
+                deleted: true,
+            })
+            .await
+            .unwrap();
+
+        let mut index = DiskAnn::try_new(inner, Metric::Cosine, params(), SEED).unwrap();
+        assert!(
+            !index.should_build_inline().await.unwrap(),
+            "legacy live nodes below the threshold are counted"
+        );
+        let fresh = crate::support::Corpus::new(0x1E6A).vector(DIMENSIONS);
+        index.insert(NodeId(live as u64 + 1), &fresh).await.unwrap();
+        assert!(
+            index.should_build_inline().await.unwrap(),
+            "the legacy count plus one reaches the threshold"
+        );
+        assert!(index.delete(NodeId(live as u64 + 1)).await.unwrap());
+        assert!(
+            !index.should_build_inline().await.unwrap(),
+            "deleting the new node takes the initialized count back below"
+        );
+    })
+    .unwrap();
+}
+
+/// A paged reindex clear removes node keys before the counter key. A writer
+/// that commits during that window sees a count above the real live set; it
+/// must confirm the positive count by scanning and must not train early.
+#[test]
+fn a_paged_clear_does_not_make_training_due_below_the_threshold() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut corpus = crate::support::Corpus::new(SEED);
+        let live = TRAIN_THRESHOLD as usize - 24;
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let mut kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            for i in 0..live {
+                kv.put_node(Node {
+                    id: NodeId(i as u64 + 1),
+                    vector: corpus.vector(DIMENSIONS),
+                    layers: Vec::new(),
+                    deleted: false,
+                })
+                .await
+                .unwrap();
+            }
+            kv.put_aux(
+                codec::UNTRAINED_LIVE,
+                b"",
+                &codec::encode_untrained_live(live as i64),
+            )
+            .await
+            .unwrap();
+            txn.commit().await.unwrap();
+        }
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let mut kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            let (removed, _) = kv.remove_page(None, 256).await.unwrap();
+            assert_eq!(removed, 256, "one page removes 256 node keys");
+            txn.commit().await.unwrap();
+        }
+        let remaining = live - 256;
+        assert_eq!(
+            counter(&store, KV_COLLECTION, KV_INDEX).await,
+            Some(live as i64),
+            "the counter key sorts after every node key and is still stale"
+        );
+        let mut live_nodes = 0;
+        {
+            let mut txn = store.new_txn(true).await.unwrap();
+            let kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            kv.iterate_nodes(&mut |_| {
+                live_nodes += 1;
+                Ok(())
+            })
+            .await
+            .unwrap();
+            txn.discard();
+        }
+        assert_eq!(live_nodes, remaining);
+
+        let mut txn = store.new_txn(false).await.unwrap();
+        let kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+        let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+        for id in (live as u64 + 1)..=TRAIN_THRESHOLD {
+            index
+                .insert(NodeId(id), &corpus.vector(DIMENSIONS))
+                .await
+                .unwrap();
+            assert!(
+                !index.should_build_inline().await.unwrap(),
+                "training became due at id {id} with only {} live nodes",
+                remaining + (id - live as u64) as usize
+            );
+            assert!(index.state().await.unwrap().is_none());
+        }
+        txn.commit().await.unwrap();
+    })
+    .unwrap();
+}
+
+/// A page boundary between the trained marker (`t`) and the counter (`u`)
+/// leaves no trained state while the counter still names the removed vectors.
+/// The confirmation scan must make the index remain exact, not train from
+/// leftovers on the next write.
+#[test]
+fn a_paged_clear_between_trained_state_and_counter_does_not_retrain_from_leftovers() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut corpus = crate::support::Corpus::new(SEED);
+        let live = TRAIN_THRESHOLD as usize;
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let mut kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            for i in 0..live {
+                kv.put_node(Node {
+                    id: NodeId(i as u64 + 1),
+                    vector: corpus.vector(DIMENSIONS),
+                    layers: Vec::new(),
+                    deleted: false,
+                })
+                .await
+                .unwrap();
+            }
+            kv.put_aux(
+                codec::TRAINED,
+                b"",
+                &codec::encode_trained(&codec::Trained {
+                    dimensions: DIMENSIONS as u32,
+                    m: 8,
+                    training: Some(7),
+                }),
+            )
+            .await
+            .unwrap();
+            kv.put_aux(
+                codec::UNTRAINED_LIVE,
+                b"",
+                &codec::encode_untrained_live(live as i64),
+            )
+            .await
+            .unwrap();
+            txn.commit().await.unwrap();
+        }
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let mut kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            // 1024 nodes + trained marker; the counter sorts after the marker.
+            let (removed, _) = kv.remove_page(None, live + 1).await.unwrap();
+            assert_eq!(removed, live + 1, "the page stops between t and u");
+            txn.commit().await.unwrap();
+        }
+        assert_eq!(
+            counter(&store, KV_COLLECTION, KV_INDEX).await,
+            Some(live as i64)
+        );
+
+        let mut txn = store.new_txn(false).await.unwrap();
+        let kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+        assert!(kv.get_aux(codec::TRAINED, b"").await.unwrap().is_none());
+        assert!(kv.get_aux(codec::GRAPH_STATE, b"").await.unwrap().is_none());
+        let mut nodes = 0;
+        kv.iterate_nodes(&mut |_| {
+            nodes += 1;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            nodes, 0,
+            "the clear page removed every node before the marker"
+        );
+        drop(kv);
+
+        let kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+        let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+        assert!(
+            !index.should_build_inline().await.unwrap(),
+            "a stale count at the threshold must not make training due with no live nodes"
+        );
+        index
+            .insert(
+                NodeId(10_001),
+                &crate::support::Corpus::new(0xBEEF).vector(DIMENSIONS),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !index.should_build_inline().await.unwrap(),
+            "after one insert only one live vector exists"
+        );
+        assert!(index.state().await.unwrap().is_none());
+        drop(index);
+        txn.commit().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+fn seeded_kv_same_id_inserts_conflict_and_keep_one_live_vector() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        seed_counter(&store, KV_COLLECTION, KV_INDEX).await;
+        let mut a = store.new_txn(false).await.unwrap();
+        let mut b = store.new_txn(false).await.unwrap();
+        for txn in [&mut a, &mut b] {
+            let kv = KvNodeStore::new(txn, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            index
+                .insert(
+                    NodeId(1),
+                    &crate::support::Corpus::new(1).vector(DIMENSIONS),
+                )
+                .await
+                .unwrap();
+        }
+        a.commit().await.unwrap();
+        assert!(
+            b.commit().await.is_err(),
+            "two inserts of one id must conflict"
+        );
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
+    })
+    .unwrap();
+}
+
+#[test]
+fn seeded_kv_same_id_insert_and_delete_conflict_and_keep_count_correct() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        seed_counter(&store, KV_COLLECTION, KV_INDEX).await;
+        let vector = crate::support::Corpus::new(1).vector(DIMENSIONS);
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            DiskAnn::try_new(kv, Metric::Cosine, params(), SEED)
+                .unwrap()
+                .insert(NodeId(1), &vector)
+                .await
+                .unwrap();
+            txn.commit().await.unwrap();
+        }
+        let mut insert = store.new_txn(false).await.unwrap();
+        let mut delete = store.new_txn(false).await.unwrap();
+        let replacement = crate::support::Corpus::new(9).vector(DIMENSIONS);
+        {
+            let kv = KvNodeStore::new(&mut insert, KV_COLLECTION, KV_INDEX, 0);
+            DiskAnn::try_new(kv, Metric::Cosine, params(), SEED)
+                .unwrap()
+                .insert(NodeId(1), &replacement)
+                .await
+                .unwrap();
+        }
+        {
+            let kv = KvNodeStore::new(&mut delete, KV_COLLECTION, KV_INDEX, 0);
+            assert!(DiskAnn::try_new(kv, Metric::Cosine, params(), SEED)
+                .unwrap()
+                .delete(NodeId(1))
+                .await
+                .unwrap());
+        }
+        insert.commit().await.unwrap();
+        assert!(
+            delete.commit().await.is_err(),
+            "delete must conflict with replacement"
+        );
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
+    })
+    .unwrap();
+}
+
+async fn seed_counter(store: &RegolithStore, short_id: u32, index_id: u32) {
+    let mut txn = store.new_txn(false).await.unwrap();
+    let key = VectorAuxKey::new(short_id, index_id, 0, codec::UNTRAINED_LIVE, b"").bytes();
+    txn.merge(&key, &storage::merge::counter_i64(0))
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+}
+
+async fn counter(store: &RegolithStore, short_id: u32, index_id: u32) -> Option<i64> {
+    let mut txn = store.new_txn(true).await.unwrap();
+    let kv = KvNodeStore::new(&mut txn, short_id, index_id, 0);
+    kv.get_aux(codec::UNTRAINED_LIVE, b"")
+        .await
+        .unwrap()
+        .map(|bytes| codec::decode_untrained_live(&bytes).unwrap())
+}
+
+const KV_COLLECTION: u32 = 21;
+const KV_INDEX: u32 = 3;
+
+#[test]
+fn a_freshly_created_diskann_index_lets_concurrent_documents_commit() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let db = std::sync::Arc::new(DB::new(store.clone()).unwrap());
+        let sdl = format!(
+            "type Note {{ embedding: [Float32!] @index(vector: {{dimensions: {DIMENSIONS}, diskann: {{m: 2}}}}) }}"
+        );
+        db.add_collection(&defra_core::RequestContext::ambient(), &sdl)
+            .await
+            .unwrap();
+        let collection = db.require_collection("Note").unwrap();
+        let short_id = collection.resolved_root_id();
+        let index_id = collection.get_indexes()[0].id;
+        let one = DbDocMutator::new(db.clone(), db.new_txn(false).await.unwrap());
+        let two = DbDocMutator::new(db.clone(), db.new_txn(false).await.unwrap());
+        for (mutator, seed) in [(&one, 1u64), (&two, 2)] {
+            let mut doc = Document::new(collection.schema_arc());
+            doc.set(
+                "embedding",
+                NormalValue::Float32Array(
+                    crate::support::Corpus::new(seed).vector(DIMENSIONS),
+                ),
+            )
+            .unwrap();
+            mutator.create("Note", doc).await.unwrap();
+        }
+        two.take_txn().await.unwrap().commit().await.unwrap();
+        one.take_txn()
+            .await
+            .unwrap()
+            .commit()
+            .await
+            .expect("a concurrent first document write commits too");
+        let read = db.new_txn(true).await.unwrap();
+        let mut datastore = read.datastore().unwrap();
+        let kv = KvNodeStore::new(&mut datastore, short_id, index_id, 0);
+        let stored = kv
+            .get_aux(codec::UNTRAINED_LIVE, b"")
+            .await
+            .unwrap()
+            .map(|bytes| codec::decode_untrained_live(&bytes).unwrap());
+        drop(kv);
+        drop(datastore);
+        read.discard().unwrap();
+        assert_eq!(stored, Some(2));
+    })
+    .unwrap();
+}
+
+#[test]
+fn seeded_kv_index_lets_concurrent_first_inserts_both_commit() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        seed_counter(&store, KV_COLLECTION, KV_INDEX).await;
+        let mut a = store.new_txn(false).await.unwrap();
+        let mut b = store.new_txn(false).await.unwrap();
+        for (txn, id) in [(&mut a, 1), (&mut b, 2)] {
+            let kv = KvNodeStore::new(txn, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            let vector = crate::support::Corpus::new(id).vector(DIMENSIONS);
+            index.insert(NodeId(id), &vector).await.unwrap();
+        }
+        a.commit().await.unwrap();
+        b.commit()
+            .await
+            .expect("a concurrent seeded insert commits too");
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(2));
+    })
+    .unwrap();
+}
+
+#[test]
+fn seeded_kv_insert_and_delete_commute() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        seed_counter(&store, KV_COLLECTION, KV_INDEX).await;
+        let vector = crate::support::Corpus::new(1).vector(DIMENSIONS);
+        {
+            let mut seed = store.new_txn(false).await.unwrap();
+            let kv = KvNodeStore::new(&mut seed, KV_COLLECTION, KV_INDEX, 0);
+            DiskAnn::try_new(kv, Metric::Cosine, params(), SEED)
+                .unwrap()
+                .insert(NodeId(1), &vector)
+                .await
+                .unwrap();
+            seed.commit().await.unwrap();
+        }
+        let mut insert = store.new_txn(false).await.unwrap();
+        let mut delete = store.new_txn(false).await.unwrap();
+        let other = crate::support::Corpus::new(2).vector(DIMENSIONS);
+        {
+            let kv = KvNodeStore::new(&mut insert, KV_COLLECTION, KV_INDEX, 0);
+            DiskAnn::try_new(kv, Metric::Cosine, params(), SEED)
+                .unwrap()
+                .insert(NodeId(2), &other)
+                .await
+                .unwrap();
+        }
+        {
+            let kv = KvNodeStore::new(&mut delete, KV_COLLECTION, KV_INDEX, 0);
+            assert!(DiskAnn::try_new(kv, Metric::Cosine, params(), SEED)
+                .unwrap()
+                .delete(NodeId(1))
+                .await
+                .unwrap());
+        }
+        insert.commit().await.unwrap();
+        delete.commit().await.unwrap();
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
+    })
+    .unwrap();
+}
+
+#[test]
+fn legacy_kv_initializers_conflict_and_discard_leaves_count() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut a = store.new_txn(false).await.unwrap();
+        let mut b = store.new_txn(false).await.unwrap();
+        for (txn, id) in [(&mut a, 1), (&mut b, 2)] {
+            let kv = KvNodeStore::new(txn, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            index
+                .insert(
+                    NodeId(id),
+                    &crate::support::Corpus::new(id).vector(DIMENSIONS),
+                )
+                .await
+                .unwrap();
+        }
+        a.commit().await.unwrap();
+        assert!(matches!(
+            b.commit().await,
+            Err(storage::Error::TxnConflictDetails(_))
+        ));
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
+        let mut discarded = store.new_txn(false).await.unwrap();
+        {
+            let kv = KvNodeStore::new(&mut discarded, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            index
+                .insert(
+                    NodeId(3),
+                    &crate::support::Corpus::new(3).vector(DIMENSIONS),
+                )
+                .await
+                .unwrap();
+        }
+        discarded.discard();
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
+    })
+    .unwrap();
+}
+
+#[test]
+fn legacy_kv_delete_and_replacement_initialize_the_count() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let vector = crate::support::Corpus::new(1).vector(DIMENSIONS);
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let mut kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            kv.put_node(Node {
+                id: NodeId(1),
+                vector: vector.clone(),
+                layers: Vec::new(),
+                deleted: false,
+            })
+            .await
+            .unwrap();
+            txn.commit().await.unwrap();
+        }
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            assert!(index.delete(NodeId(1)).await.unwrap());
+            txn.commit().await.unwrap();
+        }
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(0));
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            index.insert(NodeId(2), &vector).await.unwrap();
+            txn.commit().await.unwrap();
+        }
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
+
+        // A replacement-only legacy commit initializes the count unchanged.
+        let store = RegolithStore::in_memory().unwrap();
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let mut kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            kv.put_node(Node {
+                id: NodeId(5),
+                vector: vector.clone(),
+                layers: Vec::new(),
+                deleted: false,
+            })
+            .await
+            .unwrap();
+            txn.commit().await.unwrap();
+        }
+        {
+            let mut txn = store.new_txn(false).await.unwrap();
+            let kv = KvNodeStore::new(&mut txn, KV_COLLECTION, KV_INDEX, 0);
+            let mut index = DiskAnn::try_new(kv, Metric::Cosine, params(), SEED).unwrap();
+            index.insert(NodeId(5), &vector).await.unwrap();
+            txn.commit().await.unwrap();
+        }
+        assert_eq!(counter(&store, KV_COLLECTION, KV_INDEX).await, Some(1));
+    })
+    .unwrap();
 }
 
 #[test]
@@ -312,6 +905,8 @@ pub struct Counting {
     pub record_hits: std::sync::atomic::AtomicUsize,
     code_visits: std::sync::atomic::AtomicUsize,
     code_reads: std::sync::atomic::AtomicUsize,
+    node_scans: std::sync::atomic::AtomicUsize,
+    node_visits: std::sync::atomic::AtomicUsize,
 }
 
 impl Counting {
@@ -322,7 +917,18 @@ impl Counting {
             record_hits: Default::default(),
             code_visits: Default::default(),
             code_reads: Default::default(),
+            node_scans: Default::default(),
+            node_visits: Default::default(),
         }
+    }
+
+    /// Node scans and the nodes they visited.
+    pub(super) fn node_scans(&self) -> usize {
+        self.node_scans.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(super) fn node_visits(&self) -> usize {
+        self.node_visits.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Point reads of a node's code.
@@ -363,10 +969,25 @@ impl VectorNodeStore for Counting {
         limit: usize,
         visit: &mut dyn db::index::vector::store::IterateNodesCallback,
     ) -> db::index::error::Result<bool> {
-        self.inner.scan_nodes(limit, visit).await
+        self.node_scans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner
+            .scan_nodes(limit, &mut |node| {
+                self.node_visits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                visit(node)
+            })
+            .await
     }
     async fn clear(&mut self) -> db::index::error::Result<()> {
         self.inner.clear().await
+    }
+    async fn get_aux_advisory(
+        &self,
+        kind: u8,
+        key: &[u8],
+    ) -> db::index::error::Result<Option<bytes::Bytes>> {
+        self.inner.get_aux_advisory(kind, key).await
     }
     async fn get_aux(
         &self,

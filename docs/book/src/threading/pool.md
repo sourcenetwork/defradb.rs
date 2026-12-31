@@ -66,6 +66,14 @@ is batched so a batch crosses to each worker once. A monitor detects stuck worke
 moves movable queued jobs. Blocking work (and pinned off-worker code) goes to separate
 background/blocking pools, never onto a data-path worker.
 
+A worker takes its inbox at the start of each turn, then polls ready tasks until it has
+run `run_batch` polls or a poll starts `turn_slice` (1 ms by default) after the turn's
+first one. A task that yields often keeps every poll short, so the monitor never marks
+its worker. With one such task and no more jobs queued than one turn takes
+(`inbox_batch`, 64), a job sent there leaves the inbox within about one slice and two
+polls (`WorkerTurn.tla`). It then waits behind the tasks already ready; more yielding
+tasks or a longer backlog make that wait longer, and the model claims no bound for them.
+
 ## The I/O queues
 
 Each worker holds one regolith `IoQueue` per database, opened lazily on its own thread

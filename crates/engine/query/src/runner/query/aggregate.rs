@@ -7,7 +7,7 @@ use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
-use crate::document::{documents_to_plan_docs, DocumentMapping};
+use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
 use crate::mapper::{Requestable, Select};
@@ -24,29 +24,33 @@ use super::super::{DocFetcher, QueryRunner};
 ///
 /// A document missing a grouped field is keyed as null, so all such documents
 /// share one group.
-fn distinct_group_count<'a>(
+async fn distinct_group_count<'a>(
     docs: impl Iterator<Item = &'a Doc>,
     mapping: &DocumentMapping,
     group_fields: &[String],
+    budget: &mut workers::Budget,
 ) -> i64 {
     let indexes: Vec<Option<usize>> = group_fields
         .iter()
         .map(|name| mapping.first_index_of_name(name))
         .collect();
-    docs.map(|doc| {
-        indexes
-            .iter()
-            .map(|index| {
-                index
-                    .and_then(|i| doc.get(i))
-                    .unwrap_or(&JsonValue::Null)
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
-            .join("\u{1}")
-    })
-    .collect::<RapidHashSet<_>>()
-    .len() as i64
+    let mut groups = RapidHashSet::default();
+    for doc in docs {
+        groups.insert(
+            indexes
+                .iter()
+                .map(|index| {
+                    index
+                        .and_then(|i| doc.get(i))
+                        .unwrap_or(&JsonValue::Null)
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("\u{1}"),
+        );
+        budget.spend(1).await;
+    }
+    groups.len() as i64
 }
 
 impl QueryRunner {
@@ -69,7 +73,12 @@ impl QueryRunner {
         let mapping = plan::build_mapping(select, collection)?;
 
         // Convert storage documents to values for aggregation
-        let mut plan_docs = documents_to_plan_docs(&docs, &mapping)?;
+        let mut budget = workers::Budget::new(64);
+        let mut plan_docs = Vec::with_capacity(docs.len());
+        for doc in &docs {
+            plan_docs.push(document_to_plan_doc(doc, &mapping)?);
+            budget.spend(1).await;
+        }
 
         let app_identity = identity.clone();
         // Apply ACP filtering when the collection is policy-backed.
@@ -94,6 +103,7 @@ impl QueryRunner {
                         }
                     }
                 }
+                budget.spend(1).await;
             }
             plan_docs = filtered;
         }
@@ -107,6 +117,7 @@ impl QueryRunner {
             if may_read {
                 readable.push(doc);
             }
+            budget.spend(1).await;
         }
         plan_docs = readable;
 
@@ -137,6 +148,7 @@ impl QueryRunner {
                         if filter.matches(&fields, &mapping)? {
                             matching.push(doc);
                         }
+                        budget.spend(1).await;
                     }
                     matching
                 } else {
@@ -149,11 +161,15 @@ impl QueryRunner {
                         // Count documents (optionally filtered), or distinct
                         // groups when the target is grouped.
                         let count = match target.and_then(|t| t.group_by.as_ref()) {
-                            Some(group_by) => distinct_group_count(
-                                filtered_docs.iter().copied(),
-                                &mapping,
-                                &group_by.resolved_fields(collection)?,
-                            ),
+                            Some(group_by) => {
+                                distinct_group_count(
+                                    filtered_docs.iter().copied(),
+                                    &mapping,
+                                    &group_by.resolved_fields(collection)?,
+                                    &mut budget,
+                                )
+                                .await
+                            }
                             None => filtered_docs.len() as i64,
                         };
                         JsonValue::Number(count.into())
@@ -166,12 +182,11 @@ impl QueryRunner {
                                 crate::plan::aggregate::target_stores_floats(collection, target)
                             });
                             let mut total = crate::plan::aggregate::SumTotal::default();
-                            for number in filtered_docs
-                                .iter()
-                                .filter_map(|doc| doc.get(idx))
-                                .filter_map(JsonValue::as_number)
-                            {
-                                total.offer_as(number, float);
+                            for doc in &filtered_docs {
+                                if let Some(number) = doc.get(idx).and_then(JsonValue::as_number) {
+                                    total.offer_as(number, float);
+                                }
+                                budget.spend(1).await;
                             }
                             total.to_integral_json()
                         } else {
@@ -184,13 +199,12 @@ impl QueryRunner {
                             // in `f64`, counting only numbers.
                             let mut sum = 0.0;
                             let mut values = 0usize;
-                            for value in filtered_docs
-                                .iter()
-                                .filter_map(|doc| doc.get(idx))
-                                .filter_map(JsonValue::as_f64)
-                            {
-                                sum += value;
-                                values += 1;
+                            for doc in &filtered_docs {
+                                if let Some(value) = doc.get(idx).and_then(JsonValue::as_f64) {
+                                    sum += value;
+                                    values += 1;
+                                }
+                                budget.spend(1).await;
                             }
                             if values == 0 {
                                 // Go DefraDB returns 0 for AVG of empty set
@@ -208,8 +222,11 @@ impl QueryRunner {
                     crate::mapper::AggregateType::Min => {
                         if let Some(idx) = field_index {
                             let mut min = Extremum::new(Extreme::Min);
-                            for value in filtered_docs.iter().filter_map(|doc| doc.get(idx)) {
-                                min.offer(value);
+                            for doc in &filtered_docs {
+                                if let Some(value) = doc.get(idx) {
+                                    min.offer(value);
+                                }
+                                budget.spend(1).await;
                             }
                             min.to_integral_json()
                         } else {
@@ -219,8 +236,11 @@ impl QueryRunner {
                     crate::mapper::AggregateType::Max => {
                         if let Some(idx) = field_index {
                             let mut max = Extremum::new(Extreme::Max);
-                            for value in filtered_docs.iter().filter_map(|doc| doc.get(idx)) {
-                                max.offer(value);
+                            for doc in &filtered_docs {
+                                if let Some(value) = doc.get(idx) {
+                                    max.offer(value);
+                                }
+                                budget.spend(1).await;
                             }
                             max.to_integral_json()
                         } else {
@@ -383,10 +403,11 @@ impl QueryRunner {
         let docs = plan_drive::close_after(plan.as_mut(), outcome).await?;
 
         // Compute the aggregate based on type
+        let mut budget = workers::Budget::new(64);
         let value = match agg.aggregate_type {
             AggregateType::Count => {
                 let count = if group_by.is_some() {
-                    distinct_group_count(docs.iter(), &mapping, &group_fields)
+                    distinct_group_count(docs.iter(), &mapping, &group_fields, &mut budget).await
                 } else {
                     docs.len() as i64
                 };
@@ -402,12 +423,12 @@ impl QueryRunner {
                                 crate::plan::aggregate::target_stores_floats(collection, target)
                             });
                         let mut total = crate::plan::aggregate::SumTotal::default();
-                        for number in docs
-                            .iter()
-                            .filter_map(|doc| doc.get(field_idx))
-                            .filter_map(JsonValue::as_number)
-                        {
-                            total.offer_as(number, float);
+                        for doc in &docs {
+                            if let Some(number) = doc.get(field_idx).and_then(JsonValue::as_number)
+                            {
+                                total.offer_as(number, float);
+                            }
+                            budget.spend(1).await;
                         }
                         total.to_integral_json()
                     } else {
@@ -422,13 +443,12 @@ impl QueryRunner {
                     if let Some(field_idx) = mapping.first_index_of_name(fname) {
                         let mut sum = 0.0;
                         let mut count = 0usize;
-                        for value in docs
-                            .iter()
-                            .filter_map(|doc| doc.get(field_idx))
-                            .filter_map(JsonValue::as_f64)
-                        {
-                            sum += value;
-                            count += 1;
+                        for doc in &docs {
+                            if let Some(value) = doc.get(field_idx).and_then(JsonValue::as_f64) {
+                                sum += value;
+                                count += 1;
+                            }
+                            budget.spend(1).await;
                         }
                         if count == 0 {
                             JsonValue::Number(0.into())
@@ -449,8 +469,11 @@ impl QueryRunner {
                 if let Some(fname) = field_name {
                     if let Some(field_idx) = mapping.first_index_of_name(fname) {
                         let mut min = Extremum::new(Extreme::Min);
-                        for value in docs.iter().filter_map(|doc| doc.get(field_idx)) {
-                            min.offer(value);
+                        for doc in &docs {
+                            if let Some(value) = doc.get(field_idx) {
+                                min.offer(value);
+                            }
+                            budget.spend(1).await;
                         }
                         min.to_integral_json()
                     } else {
@@ -464,8 +487,11 @@ impl QueryRunner {
                 if let Some(fname) = field_name {
                     if let Some(field_idx) = mapping.first_index_of_name(fname) {
                         let mut max = Extremum::new(Extreme::Max);
-                        for value in docs.iter().filter_map(|doc| doc.get(field_idx)) {
-                            max.offer(value);
+                        for doc in &docs {
+                            if let Some(value) = doc.get(field_idx) {
+                                max.offer(value);
+                            }
+                            budget.spend(1).await;
                         }
                         max.to_integral_json()
                     } else {

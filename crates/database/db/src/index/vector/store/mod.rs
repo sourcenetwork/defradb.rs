@@ -148,7 +148,39 @@ pub trait VectorNodeStore: MaybeSendSync {
     /// these.
     async fn get_aux(&self, kind: u8, key: &[u8]) -> Result<Option<Bytes>>;
 
+    /// Advisory read of an auxiliary entry, for a value that only decides
+    /// maintenance and never a write. Unlike [`get_aux`](Self::get_aux), a
+    /// read-only decision need not conflict with a writer updating the entry.
+    async fn get_aux_advisory(&self, kind: u8, key: &[u8]) -> Result<Option<Bytes>> {
+        self.get_aux(kind, key).await
+    }
+
     async fn put_aux(&mut self, kind: u8, key: &[u8], value: &[u8]) -> Result<()>;
+
+    /// Adds `delta` to the big-endian `i64` counter at `(kind, key)`, with an
+    /// absent entry counting as zero. A store over a database with a merge
+    /// operator overrides this with a blind merge operand, so concurrent
+    /// increments all commit.
+    async fn add_aux_counter(&mut self, kind: u8, key: &[u8], delta: i64) -> Result<()> {
+        let current = self
+            .get_aux_advisory(kind, key)
+            .await?
+            .map(|bytes| {
+                bytes
+                    .as_ref()
+                    .try_into()
+                    .map(i64::from_be_bytes)
+                    .map_err(|_| {
+                        crate::index::error::Error::Other(
+                            "vector aux counter is not eight bytes".into(),
+                        )
+                    })
+            })
+            .transpose()?
+            .unwrap_or(0);
+        self.put_aux(kind, key, &current.wrapping_add(delta).to_be_bytes())
+            .await
+    }
 
     /// Map each live node to one auxiliary entry, writing it before visiting
     /// the next node. Holds one node and one output entry at a time.

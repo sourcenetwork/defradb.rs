@@ -56,7 +56,7 @@ impl Key for &[u8] {
 /// - Keys-only mode: Skip fetching values for performance
 ///
 /// Use the builder methods to construct IterOptions instead of accessing fields directly.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct IterOptions {
     /// Only iterate keys with this prefix.
     ///
@@ -92,12 +92,43 @@ pub struct IterOptions {
     /// Validate a key the transaction later merges into inside the scanned
     /// range over these value parts only.
     parts: Option<Box<[u32]>>,
+    /// Whether the iterator spends its own cooperative yield budget as it
+    /// walks. A caller that budgets the scan itself turns this off, so only
+    /// its own slices end the walk.
+    cooperative_yield: bool,
+}
+
+impl Default for IterOptions {
+    fn default() -> Self {
+        Self {
+            prefix: None,
+            start: None,
+            end: None,
+            reverse: false,
+            keys_only: false,
+            validated: false,
+            parts: None,
+            cooperative_yield: true,
+        }
+    }
 }
 
 impl IterOptions {
     /// Create a new IterOptions with default settings.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether the iterator yields cooperatively as it walks, by default.
+    /// Turn it off for a scan whose caller spends its own yield budget.
+    pub fn with_cooperative_yield(mut self, cooperative_yield: bool) -> Self {
+        self.cooperative_yield = cooperative_yield;
+        self
+    }
+
+    /// Whether the iterator spends its own cooperative yield budget.
+    pub fn cooperative_yield(&self) -> bool {
+        self.cooperative_yield
     }
 
     /// Set the prefix filter for this iterator.

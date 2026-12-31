@@ -241,6 +241,32 @@ impl KvNodeStore<'_> {
         iter.close().await?;
         Ok(keys)
     }
+
+    /// Counts the epoch's live nodes with a validated range scan. A reindex
+    /// clear uses this after its last page: it removes node keys before the
+    /// counter, and writers may restore a node behind the clear cursor, so
+    /// the count written after the clear must include every surviving node
+    /// and conflict if a writer changes one before this transaction commits.
+    pub async fn count_live_nodes_validated(&self) -> Result<i64> {
+        let mut live = 0i64;
+        let mut iter = self
+            .txn
+            .iterator(
+                IterOptions::default()
+                    .with_prefix(self.node_prefix())
+                    .with_validation(true),
+            )
+            .await?;
+        while let Some(pair) = iter.next().await? {
+            self.read();
+            let node = decode_node(&pair.value)?;
+            if !node.deleted {
+                live = live.saturating_add(1);
+            }
+        }
+        iter.close().await?;
+        Ok(live)
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
@@ -388,9 +414,24 @@ impl VectorNodeStore for KvNodeStore<'_> {
         Ok(self.txn.get(&self.aux_key(kind, key)).await?)
     }
 
+    async fn get_aux_advisory(&self, kind: u8, key: &[u8]) -> Result<Option<Bytes>> {
+        self.read();
+        Ok(self.txn.get_parts(&self.aux_key(kind, key), &[]).await?)
+    }
+
     async fn put_aux(&mut self, kind: u8, key: &[u8], value: &[u8]) -> Result<()> {
         let full = self.aux_key(kind, key);
         self.txn.set(&full, value).await?;
+        Ok(())
+    }
+
+    async fn add_aux_counter(&mut self, kind: u8, key: &[u8], delta: i64) -> Result<()> {
+        self.txn
+            .merge(
+                &self.aux_key(kind, key),
+                &storage::merge::counter_i64(delta),
+            )
+            .await?;
         Ok(())
     }
 

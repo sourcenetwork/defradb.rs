@@ -16,8 +16,26 @@ where
     S: VectorNodeStore,
 {
     /// Whether at least `wanted` live vectors are stored, counting no further.
-    /// See `IvfPq::live_count_at_least` for the early-stop signal.
+    /// A count below `wanted` is a point read and needs no scan. A count at or
+    /// above `wanted` is only advisory: a paged clear removes nodes before it
+    /// reaches the counter key, so the stored count can still name vectors the
+    /// epoch no longer has. The existing bounded scan confirms it before any
+    /// training decision, and a store written before the count existed takes
+    /// the same scan until a write initializes it.
     pub(super) async fn live_count_at_least(&self, wanted: u64) -> Result<bool> {
+        if let Some(live) = self.untrained_live_count().await? {
+            return match u64::try_from(live) {
+                Ok(live) if live < wanted => Ok(false),
+                Ok(_) => self.scanned_live_count_at_least(wanted).await,
+                Err(_) => Ok(false),
+            };
+        }
+        self.scanned_live_count_at_least(wanted).await
+    }
+
+    /// Whether the store holds at least `wanted` live vectors, stopping the
+    /// scan as soon as the answer is yes.
+    async fn scanned_live_count_at_least(&self, wanted: u64) -> Result<bool> {
         let mut count = 0u64;
         match self
             .store()
