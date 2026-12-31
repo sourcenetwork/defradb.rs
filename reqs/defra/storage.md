@@ -22,6 +22,13 @@ How operators size the persistent store without selecting engine-specific names.
 
 A sizing the store cannot hold is refused before the store opens. It is checked when a command opens the store, after `defradb start` has applied its own flags, so a valid flag replaces an invalid value in `config.yaml`, and a command that opens no store is not refused for it. A budget below 16 MiB is refused with `invalid config: store memory budget <bytes> bytes is below the minimum of 16777216 bytes`. A zero write buffer is refused with `invalid config: store write buffer size must be greater than 0 bytes`. A budget whose block cache and memtable bound exceed it, as explicit sizes can make it, is refused with `invalid config: store memory budget <budget> bytes cannot hold a <cache>-byte block cache and the <bound> bytes of memtables 2 <write>-byte write buffers with <chunk>-byte arena chunks may take`. A budget whose arena chunks take the whole memtable half, which explicit regolith options with large arena chunks can make, is refused with `store memory budget <budget> bytes leaves no room for a write buffer beside 2 write buffers' <chunk>-byte arena chunks`. A profile other than `server` with `--store memory` is refused with `invalid config: store profile <profile> sizes an on-disk store; a memory store keeps the memory preset, so leave datastore.store_profile (--store-profile) at server`, and an unknown profile with `invalid config: invalid store profile '<name>': expected 'server', 'embedded', or 'wasm'`. A `NodeBuilder` given non-default tuning or a profile other than `server` together with explicit `with_regolith_options` fails to build with `store tuning and a store profile do not apply over explicit regolith options; size the regolith options themselves`, with a data path or without one.
 
+# `defra.storage.counter_upgrade`: Counters survive a document ID upgrade
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["db::definition::counter_migration::a_legacy_counter_follows_its_document_through_both_upgrades", "db::definition::counter_migration::accumulators_move_into_their_documents_once"]
+
+Opening an older store settles each counter on the document that owns it, even when the same open also replaces public document IDs with local numbers. A positive-negative counter with a stored total of 5 and a pending total of −3 reads −3 after upgrade and after another open. An increment-only counter keeps the larger total. Only the matching collection and document version may receive the value. Settled counters leave no separate accumulator, and unrelated field metadata remains intact.
+
 # `defra.index`: Secondary indexes
 
 - **Parents:** ["defra"]

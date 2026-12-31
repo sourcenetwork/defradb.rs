@@ -20,9 +20,11 @@ use crdt::stored::{StoredDocument, StoredField, ValueKind};
 use datastore::NamespaceView;
 use document::NormalValue;
 use storage::corekv::IterOptions;
+use storage::keys::doc_id_index::{decode_doc_short_id, doc_short_id_len};
 
 use crate::collection::Collection;
 use crate::database::DB;
+use crate::docid::map;
 use crate::error::{Error, Result};
 
 const COUNTER_MIGRATION_MARKER: &[u8] = b"/migration/counter-values/v1";
@@ -180,10 +182,24 @@ async fn plan_move(
     let Some(accumulated) = accumulated else {
         return Ok(Some(Move::Drop));
     };
-    let Some(doc_ref) = crate::docid::map::get_doc_ref(systemstore, doc_id).await? else {
-        return Ok(Some(Move::Drop));
+    let root = collection.resolved_root_id();
+    let short_id = match doc_id {
+        Owner::Public(name) => {
+            let Some(id) = map::get_doc_short_id(systemstore, root, name).await? else {
+                return Ok(Some(Move::Drop));
+            };
+            id
+        }
+        Owner::Short(id) => {
+            let Some(name) = map::get_doc_id(systemstore, id).await? else {
+                return Ok(Some(Move::Drop));
+            };
+            if map::get_doc_short_id(systemstore, root, &name).await? != Some(id) {
+                return Ok(Some(Move::Drop));
+            }
+            id
+        }
     };
-    let short_id = doc_ref.doc_short_id;
     // An accumulator of a version the document no longer stores was replaced
     // when the document moved on; the stored value already carries it.
     if collection
@@ -281,12 +297,29 @@ fn decode(kind: ValueKind, bytes: &[u8]) -> Option<NormalValue> {
     .materialize(&crdt::Crdts::default())
 }
 
-/// `(version, doc ID, field)` of `/data/{version}/{doc}/{field}`; `None` for any
-/// other key under `/data/`.
-fn parse(key: &[u8]) -> Option<(&str, &str, &str)> {
-    let rest = std::str::from_utf8(key.strip_prefix(ACCUMULATORS)?).ok()?;
-    let mut parts = rest.split('/');
-    let (version, doc_id, field) = (parts.next()?, parts.next()?, parts.next()?);
-    (parts.next().is_none() && !version.is_empty() && !doc_id.is_empty() && !field.is_empty())
-        .then_some((version, doc_id, field))
+enum Owner<'a> {
+    Public(&'a str),
+    Short(u64),
+}
+
+/// The v0.15 rewrite may already have replaced the middle component with
+/// a binary short ID. Split from the ends: even `/` can be part of that ID.
+fn parse(key: &[u8]) -> Option<(&str, Owner<'_>, &str)> {
+    let mut parts = key.strip_prefix(ACCUMULATORS)?.splitn(2, |b| *b == b'/');
+    let version = std::str::from_utf8(parts.next()?).ok()?;
+    let mut tail = parts.next()?.rsplitn(2, |b| *b == b'/');
+    let field = std::str::from_utf8(tail.next()?).ok()?;
+    let id = tail.next()?;
+    if version.is_empty() || id.is_empty() || field.is_empty() {
+        return None;
+    }
+    let owner = if doc_short_id_len(id) == Some(id.len()) {
+        Owner::Short(decode_doc_short_id(id).ok()?)
+    } else {
+        if id.contains(&b'/') {
+            return None; // A priority or nonce suffix, not a value key.
+        }
+        Owner::Public(std::str::from_utf8(id).ok()?)
+    };
+    Some((version, owner, field))
 }

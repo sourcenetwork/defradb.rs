@@ -286,6 +286,8 @@ Field instantiations:
 - `CounterReconcile.counter_not_idempotent`: `[propext, Quot.sound]`
 - `CounterReconcile.counter_two_converge`: `[propext]`
 - `CounterReconcile.counter_three_converge`: `[propext]`
+- `CounterUpgrade.framing`, `CounterUpgrade.roundtrip`: `[propext]`. The binary document number ends before the field and both identifier maps agree.
+- `CounterUpgrade.reopened`: *(no axioms)*. A settled signed counter survives reopening.
 - `PriorityReconcile.lwwCM`: `[propext, Classical.choice, Quot.sound]`
 - `PriorityReconcile.lww_idempotent`: `[propext, Classical.choice, Quot.sound]`
 - `PriorityReconcile.lww_dup_safe`: `[propext, Classical.choice, Quot.sound]`
