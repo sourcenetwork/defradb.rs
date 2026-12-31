@@ -2,6 +2,7 @@ mod backup;
 mod block;
 mod collection;
 mod compiled_queries;
+mod cutter;
 mod dac;
 mod document;
 mod embedding;
@@ -34,6 +35,7 @@ pub use backup::*;
 pub use block::*;
 pub use collection::*;
 pub use compiled_queries::{CompiledQueryFiles, CompiledQueryReport};
+pub use cutter::AddCutter;
 pub use dac::*;
 pub use document::*;
 pub use embedding::*;
@@ -214,6 +216,7 @@ client_actions! {
         VerifyBlockSignature,
     ],
     shared: [
+        AddCutter,
         StageDocSync,
         ParkedChunkReplay,
         ReceiveCollectionVersion,

@@ -5,6 +5,7 @@
 resolver = "2"
 members = [
     "rust_wasm32_copy",
+    "rust_wasm32_cutter",
     "rust_wasm32_filter",
     "rust_wasm32_increment",
     "rust_wasm32_prepend",

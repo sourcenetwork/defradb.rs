@@ -111,6 +111,81 @@ pub fn wasm_lens_defra() -> WasmLens {
     WasmLens::new(workspace_root().join("tools/integration-test/test-lenses/set_default"))
 }
 
+/// The outcome of the one `tools/lenses` build per process.
+static LENSES_BUILD: OnceCell<Result<(), std::sync::Arc<WasmBuildError>>> = OnceCell::new();
+
+/// A cutter module crate under `tools/lenses`, built for
+/// `wasm32-unknown-unknown` into that workspace's own `target` directory.
+pub struct WasmCutter {
+    krate: String,
+}
+
+impl WasmCutter {
+    /// The module of the crate `krate`, named as the directory under
+    /// `tools/lenses` is (`rust_wasm32_cutter`).
+    pub fn new(krate: &str) -> Self {
+        Self {
+            krate: krate.to_owned(),
+        }
+    }
+
+    /// Build the `tools/lenses` workspace, once per process: the crates share
+    /// one target directory, so one build puts every module there.
+    fn build(&self) -> crate::Result<()> {
+        LENSES_BUILD
+            .get_or_init_racy(|| {
+                let source_dir = workspace_root().join("tools/lenses");
+                let mut cmd = Command::new("cargo");
+                cmd.args([
+                    "build",
+                    "--target",
+                    "wasm32-unknown-unknown",
+                    "--manifest-path",
+                ])
+                .arg(source_dir.join("Cargo.toml"))
+                .arg("--target-dir")
+                .arg(source_dir.join("target"));
+                let status = cmd
+                    .status()
+                    .map_err(|error| std::sync::Arc::new(WasmBuildError::Run(error)))?;
+                if !status.success() {
+                    return Err(std::sync::Arc::new(WasmBuildError::Failed {
+                        directory: source_dir,
+                        status,
+                    }));
+                }
+                Ok(())
+            })
+            .clone()
+            .map_err(crate::Error::WasmBuild)
+    }
+
+    /// The module's bytes, building the workspace first. Each crate is checked
+    /// here, so a missing one never poisons the build for a valid crate.
+    pub fn module_bytes(&self) -> crate::Result<Vec<u8>> {
+        self.build()?;
+        let wasm = self.wasm_file_path();
+        if !wasm.exists() {
+            return Err(crate::Error::WasmBuild(std::sync::Arc::new(
+                WasmBuildError::Missing(wasm),
+            )));
+        }
+        std::fs::read(wasm).map_err(crate::Error::Io)
+    }
+
+    /// `tools/lenses/target/wasm32-unknown-unknown/debug/<krate>.wasm`.
+    fn wasm_file_path(&self) -> PathBuf {
+        workspace_root()
+            .join("tools/lenses/target/wasm32-unknown-unknown/debug")
+            .join(format!("{}.wasm", self.krate.replace('-', "_")))
+    }
+}
+
+/// The cutter module `krate` in `tools/lenses`.
+pub fn wasm_cutter(krate: &str) -> WasmCutter {
+    WasmCutter::new(krate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +213,21 @@ mod tests {
             "no module at {}",
             lens.wasm_file_path().display()
         );
+    }
+
+    #[test]
+    fn a_missing_crate_does_not_poison_the_build_for_a_valid_one() {
+        let error = wasm_cutter("no_such_cutter_crate")
+            .module_bytes()
+            .expect_err("a crate that is not there");
+        assert!(matches!(&error, crate::Error::WasmBuild(_)), "{error}");
+        assert!(
+            error.to_string().contains("no_such_cutter_crate"),
+            "{error}"
+        );
+        let bytes = wasm_cutter("rust_wasm32_cutter")
+            .module_bytes()
+            .expect("the valid crate in the same process");
+        assert!(!bytes.is_empty());
     }
 }

@@ -29,6 +29,14 @@ pub enum Error {
     #[error("lens transform ran out of fuel for one document")]
     FuelLimit,
 
+    /// A `@chunk` cutter module ran past its sandbox's time for one input.
+    #[error("the @chunk cutter module ran past its time limit for one input")]
+    CutTimeLimit,
+
+    /// A `@chunk` cutter module ran out of its sandbox's fuel for one input.
+    #[error("the @chunk cutter module ran out of fuel for one input")]
+    CutFuelLimit,
+
     /// Transform not found.
     #[error("transform not found: {0}")]
     TransformNotFound(String),
@@ -36,6 +44,16 @@ pub enum Error {
     /// Invalid lens configuration.
     #[error("invalid lens configuration: {0}")]
     InvalidConfig(String),
+
+    /// A node holds another module under a name and version of a cutter.
+    #[error(
+        "@chunk cutter {id} is already registered on this node with module {held}, so module {given} cannot take its place. Register this cutter under another name or version, or remove the registered one"
+    )]
+    CutterConflict {
+        id: String,
+        held: String,
+        given: String,
+    },
 
     /// Schema version not found in history.
     #[error("schema version not found: {0}")]

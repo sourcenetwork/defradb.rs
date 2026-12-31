@@ -115,14 +115,14 @@ impl Cutter for Misreporting {
         self.config.version.number()
     }
 
-    fn cut(&self, source: &str) -> Vec<Chunk> {
+    fn cut(&self, source: &str) -> chunk_split::Result<Vec<Chunk>> {
         let mut chunks = chunk_split::split::split(source, &self.config);
         if self.lie.load(Ordering::SeqCst) {
             for chunk in &mut chunks {
                 chunk.hash = "00".repeat(32);
             }
         }
-        chunks
+        Ok(chunks)
     }
 }
 

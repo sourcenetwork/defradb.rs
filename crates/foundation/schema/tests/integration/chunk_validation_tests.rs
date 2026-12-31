@@ -25,6 +25,8 @@ fn article() -> CollectionVersion {
         overlap: 0,
         splitter_version: DEFAULT_SPLITTER_VERSION,
         cutter: DEFAULT_CUTTER.into(),
+        cutter_version: defra_core::DEFAULT_CUTTER_VERSION,
+        cutter_hash: None,
     });
     article
 }
@@ -205,6 +207,8 @@ fn reordered_chunk_fields_pass() {
         overlap: 1,
         splitter_version: DEFAULT_SPLITTER_VERSION,
         cutter: DEFAULT_CUTTER.into(),
+        cutter_version: defra_core::DEFAULT_CUTTER_VERSION,
+        cutter_hash: None,
     };
     let with_summary = || {
         let mut article = article();
@@ -337,6 +341,49 @@ fn changing_the_cutter_is_refused() {
         Some(ChunkSettingsChange::Cutter)
     );
     let err = schema::ensure_chunk_settings_kept(&article(), &on_cutter(OTHER_CUTTER)).unwrap_err();
+    assert!(
+        err.to_string().ends_with("Changed: the @chunk cutter"),
+        "{err}"
+    );
+}
+
+fn on_cutter_version(version: u32) -> CollectionVersion {
+    let mut article = article();
+    article.chunked_fields[0].cutter_version = version;
+    article
+}
+
+#[test]
+fn changing_the_cutter_version_is_refused() {
+    let later = on_cutter_version(defra_core::DEFAULT_CUTTER_VERSION + 1);
+    assert_eq!(
+        schema::chunk_settings_change(&article(), &later),
+        Some(ChunkSettingsChange::Cutter)
+    );
+    let err = schema::ensure_chunk_settings_kept(&article(), &later).unwrap_err();
+    assert!(
+        err.to_string().ends_with("Changed: the @chunk cutter"),
+        "{err}"
+    );
+}
+
+/// A registered module's hash: the bytes the field's chunks were cut with.
+const OTHER_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000001";
+
+fn on_cutter_hash(hash: &str) -> CollectionVersion {
+    let mut article = article();
+    article.chunked_fields[0].cutter_hash = Some(hash.into());
+    article
+}
+
+#[test]
+fn changing_the_cutter_hash_is_refused() {
+    let replaced = on_cutter_hash(OTHER_HASH);
+    assert_eq!(
+        schema::chunk_settings_change(&article(), &replaced),
+        Some(ChunkSettingsChange::Cutter)
+    );
+    let err = schema::ensure_chunk_settings_kept(&article(), &replaced).unwrap_err();
     assert!(
         err.to_string().ends_with("Changed: the @chunk cutter"),
         "{err}"

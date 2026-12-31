@@ -55,8 +55,8 @@ pub(crate) fn parent_hashes(
     text_hashes(parent_text, chunked, cutters)
 }
 
-/// What a parent's cut depends on: its text, by digest, and the cutter and
-/// rules it is cut with. Keyed by the text that was read, an entry holds for
+/// What a parent's cut depends on: the text digest, the rules, and the cutter's
+/// name, version and hash. Keyed by the text that was read, an entry holds for
 /// any snapshot, transaction, head set or collection version that reads it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct CutKey {
@@ -65,6 +65,8 @@ struct CutKey {
     overlap: u32,
     splitter_version: u32,
     cutter: String,
+    cutter_version: u32,
+    cutter_hash: Option<String>,
 }
 
 impl CutKey {
@@ -75,6 +77,8 @@ impl CutKey {
             overlap: chunked.overlap,
             splitter_version: chunked.splitter_version,
             cutter: chunked.cutter.clone(),
+            cutter_version: chunked.cutter_version,
+            cutter_hash: chunked.cutter_hash.clone(),
         }
     }
 }
@@ -133,6 +137,7 @@ impl ChunkCutCache {
         let bytes = size_of::<CutKey>()
             .saturating_add(key.text.len())
             .saturating_add(key.cutter.len())
+            .saturating_add(key.cutter_hash.as_ref().map_or(0, String::len))
             .saturating_add(hashes.iter().map(|hash| hash.len() + 32).sum::<usize>());
         self.cuts
             .insert(key, Arc::clone(&hashes), bytes, 0, self.cuts.generation());
@@ -177,7 +182,7 @@ pub(crate) fn text_hashes(
             return None;
         }
     };
-    Some(cut_hashes(text, &cutter))
+    cut_hashes(text, &cutter)
 }
 
 /// The cutter `chunked` cuts its text with, if this node provides it.
@@ -187,16 +192,30 @@ pub(crate) fn chunk_cutter(chunked: &ChunkedField, cutters: &Cutters) -> chunk_s
         chunked.max_chars as usize,
         chunked.overlap as usize,
     )?;
-    cutters.cutter(&chunked.cutter, config)
+    cutters.resolve(
+        &chunked.cutter,
+        chunked.cutter_version,
+        config,
+        chunked.cutter_hash.as_deref(),
+    )
 }
 
-/// The hashes of the chunks `cutter` cuts `text` into.
-pub(crate) fn cut_hashes(text: &str, cutter: &Cut) -> RapidHashSet<String> {
-    cutter
-        .cut(text)
-        .into_iter()
-        .map(|chunk| chunk.hash)
-        .collect()
+/// The hashes of the chunks `cutter` cuts `text` into, or `None` when the cut
+/// failed so its empty answer is not cached.
+pub(crate) fn cut_hashes(text: &str, cutter: &Cut) -> Option<RapidHashSet<String>> {
+    match cutter.cut(text) {
+        Ok(chunks) => Some(chunks.into_iter().map(|chunk| chunk.hash).collect()),
+        Err(error) => {
+            tracing::warn!(
+                cutter = cutter.name(),
+                version = cutter.version(),
+                hash = cutter.hash(),
+                %error,
+                "chunk cut failed; this field's chunks are hidden until a cut succeeds"
+            );
+            None
+        }
+    }
 }
 
 /// The parent a chunk names.

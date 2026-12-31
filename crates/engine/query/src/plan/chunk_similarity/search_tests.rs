@@ -393,6 +393,8 @@ fn target(lookup: Lookup) -> ChunkTarget {
         overlap: 0,
         splitter_version: defra_core::DEFAULT_SPLITTER_VERSION,
         cutter: defra_core::DEFAULT_CUTTER.into(),
+        cutter_version: defra_core::DEFAULT_CUTTER_VERSION,
+        cutter_hash: None,
     };
     ChunkTarget {
         parent: PARENTS.into(),

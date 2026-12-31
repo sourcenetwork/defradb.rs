@@ -282,6 +282,9 @@ pub(crate) struct NodeState {
     #[cfg(feature = "p2p")]
     _stream_node_stop: stream_protocols::StopOnDrop,
     database: Arc<db::DB>,
+    /// The cutters this node cuts `@chunk` fields with, the ones it registered
+    /// as WASM modules included.
+    cutters: Arc<db::chunk::NodeCutters>,
     txn_registry: Arc<db::DbTransactionRegistry>,
     nac_manager: Arc<dyn db::NacManagerApi>,
     local_zanzibar_store: Option<Arc<dyn acp::ZanzibarStore>>,
@@ -779,6 +782,18 @@ impl Node {
     /// The database the node runs on.
     pub fn database(&self) -> &Arc<db::DB> {
         &self.state().database
+    }
+
+    /// The cutters this node's users registered, and the one a definition's
+    /// `@chunk(cutter:)` resolves against.
+    pub fn cutters(&self) -> &Arc<db::chunk::NodeCutters> {
+        &self.cutters
+    }
+
+    /// Registers a WASM module as the `@chunk` cutter `name` at `version`, and returns
+    /// the hash a definition records: a module outlives the transactions it cuts for.
+    pub fn add_cutter(&self, name: &str, version: u32, bytes: &[u8]) -> crate::Result<String> {
+        Ok(self.cutters.register(name, version, bytes)?)
     }
 
     /// The registry of the node's explicit transactions.
