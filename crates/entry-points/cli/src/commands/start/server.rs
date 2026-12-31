@@ -321,11 +321,12 @@ impl Node {
 
         // Every server the node runs translates to one client API.
         let client = Self::core_client(config, &query_setup, &acp_setup);
-        if let Some(rpc) = &p2p_setup.rpc {
+        if let (Some(rpc), Some(p2p)) = (&p2p_setup.rpc, &p2p_setup.http_adapter) {
             rpc.open(defra_p2p_adapter::rpc::RpcService {
                 database: database.clone(),
                 executor: query_setup.runner.clone(),
                 client: client.clone(),
+                p2p: p2p.clone(),
                 local_peer_id: p2p_setup.local_peer_id.clone(),
                 signed_writes_only: config.acp.document_type.is_vera(),
                 collection_management: true,

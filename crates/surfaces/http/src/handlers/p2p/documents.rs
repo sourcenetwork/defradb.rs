@@ -65,7 +65,7 @@ pub async fn sync_documents(
 ) -> crate::Result<Json<()>> {
     let p2p = bound(state.require_p2p()?, &identity.context());
 
-    let timeout = crate::validation::parse_timeout(body.timeout.as_deref())?;
+    let timeout = defra_p2p_adapter::parse_timeout(body.timeout.as_deref())?;
 
     peer::sync_documents(&*p2p, &body.collection_name, &body.doc_ids, timeout)
         .await

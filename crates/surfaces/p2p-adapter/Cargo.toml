@@ -16,6 +16,7 @@ defra-core = { path = "../../foundation/defra-core" }
 # The network runtime the peer runs on.
 edge = { path = "../../foundation/edge" }
 identity = { path = "../../building-blocks/identity" }
+query = { path = "../../engine/query" }
 workers = { path = "../../foundation/workers" }
 
 async-trait.workspace = true
@@ -36,7 +37,6 @@ events = { path = "../../foundation/events", optional = true }
 kms = { path = "../../database/kms", optional = true }
 lens = { path = "../../foundation/lens", default-features = false, optional = true }
 p2p = { path = "../../database/p2p", default-features = false, optional = true }
-query = { path = "../../engine/query", optional = true }
 replication-filter = { path = "../../database/replication-filter", optional = true }
 schema = { path = "../../foundation/schema", optional = true }
 storage = { path = "../../engine/storage", optional = true }
@@ -93,7 +93,6 @@ pinc = [
     "dep:kovan-map",
     "dep:kovan-queue",
     "dep:lens",
-    "dep:query",
     "dep:rapidhash",
     "dep:regolith",
     "dep:replication-filter",

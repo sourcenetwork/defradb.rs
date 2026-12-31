@@ -209,23 +209,7 @@ impl HttpError {
             HttpError::Io(source) => (StatusCode::INTERNAL_SERVER_ERROR, source.to_string()),
             HttpError::Network(source) => (StatusCode::INTERNAL_SERVER_ERROR, source.to_string()),
             HttpError::P2pInternal(source) => {
-                use defra_p2p_adapter::P2PError;
-
-                match source {
-                    P2PError::Peer(cause) => {
-                        return http_error_from_backend_message(cause.to_string()).wire_parts();
-                    }
-                    P2PError::InvalidInput(message) => (StatusCode::BAD_REQUEST, message.clone()),
-                    P2PError::NotFound(message) => (StatusCode::NOT_FOUND, message.clone()),
-                    P2PError::Unauthorized(message) => (StatusCode::UNAUTHORIZED, message.clone()),
-                    P2PError::Unsupported(message) => {
-                        (StatusCode::NOT_IMPLEMENTED, message.clone())
-                    }
-                    P2PError::Transport(message) | P2PError::Internal(message) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, message.clone())
-                    }
-                    cause => (StatusCode::INTERNAL_SERVER_ERROR, cause.to_string()),
-                }
+                return Self::from(defra_p2p_adapter::answer::of_failure(source)).wire_parts();
             }
             HttpError::Management(source) => {
                 let message = source.to_string();
@@ -237,7 +221,7 @@ impl HttpError {
                 (status, message)
             }
             HttpError::Peer(source) => {
-                return http_error_from_backend_message(source.to_string()).wire_parts();
+                return Self::from(defra_p2p_adapter::answer::of_refusal(source)).wire_parts();
             }
             HttpError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             HttpError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
