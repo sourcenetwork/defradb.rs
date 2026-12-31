@@ -197,8 +197,17 @@ impl DocumentGetArgs {
             .graphql(&query, None, None, ctx.tx_id.clone())
             .await?;
 
-        if response.has_errors() {
+        let is_answered = response
+            .data
+            .as_ref()
+            .and_then(|data| data.get(collection))
+            .is_some_and(|rows| !rows.is_null());
+        if !is_answered && response.has_errors() {
             return Err(Error::Server(response.error_message()));
+        }
+        // A Blob over the read cap answers an error beside the document.
+        for error in &response.errors {
+            eprintln!("Warning: {}", error.message);
         }
 
         let data = response
