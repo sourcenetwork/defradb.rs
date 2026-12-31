@@ -18,6 +18,13 @@ For a collection field returned as `jsonb` (OID 3802, text format), `SELECT` and
 
 A missing field or a top-level null returns SQL `NULL`, not the text `null`. Ordinary `text` stays unquoted and ordinary `boolean` stays `t` or `f`. None of these values causes a SQL error.
 
+# `defra.pg_compat.numeric_spelling`: Equivalent numbers select the same rows
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::numeric_spelling::equivalent_numeric_spellings_select_the_same_rows"]
+
+Leading zeros, an omitted zero beside a decimal point, and unsigned exponents must not make a numeric predicate fail to parse. Padded positive and negative integers compare like their unpadded forms, with all integer digits preserved. Floating predicates such as `2e0` and `1e9` match their decimal forms. Numeric-looking strings such as `'02'` remain text on string columns.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]
