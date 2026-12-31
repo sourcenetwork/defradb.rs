@@ -2478,6 +2478,8 @@ fn catalog_discovery_returns_source_and_target() {
         to_table: "project".to_string(),
         to_column: "id".to_string(),
         on_delete_cascade: false,
+        from_collection: None,
+        to_collection: None,
     }]);
     let selected = plan.apply(rows);
     assert_eq!(selected.len(), 1, "the FK row satisfies both predicates");
@@ -2625,6 +2627,8 @@ fn catalog_discovery_keeps_repeated_constraint_names() {
         to_table: to.to_string(),
         to_column: "id".to_string(),
         on_delete_cascade: false,
+        from_collection: None,
+        to_collection: None,
     };
     let plan = catalog::catalog_plan(
         "SELECT tc.table_name, ccu.table_name AS foreign_table_name \
@@ -3745,4 +3749,246 @@ fn prepared_plus_prefixed_catalog_text_matches_its_literal() {
             crate::bridge::Cell::Text("+7".to_string())
         )]
     );
+}
+
+/// A table and its columns are named by GraphQL names: the definition is
+/// written as SDL, so any other name would be read as more SDL.
+#[test]
+fn a_created_table_and_its_columns_are_named_by_graphql_names() {
+    let sdl = |sql: &str| match sql_to_graphql(sql)? {
+        SqlStatement::CreateTable { sdl, .. } => Ok(sdl),
+        other => panic!("{other:?}"),
+    };
+
+    let created = sdl(r#"CREATE TABLE notes (title TEXT, "body_2" TEXT)"#).unwrap();
+    assert_eq!(query::parse_sdl(&created).unwrap().len(), 1);
+
+    for (sql, name) in [
+        (
+            r#"CREATE TABLE notes ("title: String } type Other { body" TEXT)"#,
+            "title: String } type Other { body",
+        ),
+        (
+            r#"CREATE TABLE "notes { a: Int } type Other" (title TEXT)"#,
+            "notes { a: Int } type Other",
+        ),
+        (r#"CREATE TABLE notes ("1st" TEXT)"#, "1st"),
+    ] {
+        match sdl(sql) {
+            Err(PgCompatError::UnsupportedSql(message)) => {
+                assert_eq!(message, schema::name_refusal(name), "{sql}");
+            }
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+}
+
+/// A reference's columns and the table it points to are named by GraphQL
+/// names, in a `CREATE TABLE` and an `ALTER TABLE`, as is the table an
+/// `ALTER TABLE` changes: they are written into the requests a cascade makes.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.foreign_key_access")]
+fn the_names_of_a_reference_are_graphql_names() {
+    for (sql, name) in [
+        (
+            r#"CREATE TABLE posts (author TEXT REFERENCES "users } x" (name) ON DELETE CASCADE)"#,
+            "users } x",
+        ),
+        (
+            r#"CREATE TABLE posts (author TEXT, FOREIGN KEY (author) REFERENCES users ("na me") ON DELETE CASCADE)"#,
+            "na me",
+        ),
+        (
+            r#"ALTER TABLE posts ADD FOREIGN KEY ("au thor") REFERENCES users (name) ON DELETE CASCADE"#,
+            "au thor",
+        ),
+        (
+            r#"ALTER TABLE "po sts" ADD FOREIGN KEY (author) REFERENCES users (name) ON DELETE CASCADE"#,
+            "po sts",
+        ),
+        (
+            r#"CREATE TABLE posts (a TEXT, b TEXT, FOREIGN KEY (a, "x y") REFERENCES users (id, name))"#,
+            "x y",
+        ),
+        (
+            r#"CREATE TABLE posts (a TEXT, b TEXT, FOREIGN KEY (a, b) REFERENCES users (id, "x y"))"#,
+            "x y",
+        ),
+        (
+            r#"ALTER TABLE posts ADD FOREIGN KEY (a, "x y") REFERENCES users (id, name)"#,
+            "x y",
+        ),
+        (
+            r#"ALTER TABLE posts ADD FOREIGN KEY (a, b) REFERENCES users (id, "x y")"#,
+            "x y",
+        ),
+        (
+            r#"CREATE TABLE posts (author TEXT, "ti tle" TEXT PRIMARY KEY)"#,
+            "ti tle",
+        ),
+        (
+            r#"CREATE TABLE posts (author TEXT, PRIMARY KEY ("ti tle"))"#,
+            "ti tle",
+        ),
+    ] {
+        match sql_to_graphql(sql) {
+            Err(PgCompatError::UnsupportedSql(message)) => {
+                assert_eq!(message, schema::name_refusal(name), "{sql}");
+            }
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+    for sql in [
+        "ALTER TABLE posts ADD FOREIGN KEY (author) REFERENCES users (name) ON DELETE CASCADE",
+        "ALTER TABLE posts ADD FOREIGN KEY (a, b) REFERENCES users (id, name)",
+        "CREATE TABLE posts (a TEXT, b TEXT, FOREIGN KEY (a, b) REFERENCES users (id, name))",
+    ] {
+        assert!(sql_to_graphql(sql).is_ok(), "{sql}");
+    }
+}
+
+/// Every identifier a SELECT, INSERT, UPDATE or DELETE writes into the
+/// GraphQL it becomes is a GraphQL name, wherever the statement puts one.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.identifiers")]
+fn every_identifier_of_a_statement_is_a_graphql_name() {
+    const BAD: &str = "x } other { _docID";
+    let statements = [
+        "SELECT {b} FROM users",
+        "SELECT name AS {b} FROM users",
+        "SELECT name FROM {b}",
+        "SELECT name FROM users WHERE {b} = 1",
+        "SELECT name FROM users WHERE name = 1 AND {b} IN (1, 2)",
+        "SELECT name FROM users WHERE users.{b} = 1",
+        "SELECT name FROM users ORDER BY {b}",
+        "SELECT DISTINCT {b} FROM users",
+        "SELECT name FROM users UNION SELECT {b} FROM users",
+        "SELECT COUNT({b}) FROM users",
+        "SELECT COUNT(*) FROM {b}",
+        "SELECT {b}, COUNT(*) FROM users GROUP BY {b}",
+        "SELECT {b}, COUNT(*) FROM users GROUP BY name",
+        "SELECT COUNT(p.{b}) FROM users u JOIN posts p ON u.name = p.author",
+        "SELECT u.name, SUM(p.{b}) FROM users u JOIN posts p ON u.name = p.author GROUP BY u.name",
+        "SELECT users.{b} AS n, COUNT(*) FROM users GROUP BY name",
+        "SELECT ({b}), COUNT(*) FROM users GROUP BY name",
+        "SELECT CAST(({b}) AS TEXT), COUNT(*) FROM users GROUP BY name",
+        "SELECT {b}::text, COUNT(*) FROM users GROUP BY name",
+        "SELECT {b}, COUNT(*) FROM users GROUP BY name HAVING COUNT(*) > 1",
+        "SELECT name, SUM({b}) FROM users GROUP BY name HAVING SUM({b}) > 1",
+        "SELECT DISTINCT ON ({b}) name FROM users",
+        "SELECT name FROM users GROUP BY {b}",
+        "SELECT name FROM users HAVING {b} > 1",
+        "SELECT COUNT(*) FROM users HAVING COUNT({b}) > 1",
+        "WITH t AS (SELECT {b} FROM users) SELECT name FROM users",
+        "SELECT users.name FROM users JOIN {b} ON users.id = {b}.owner",
+        "SELECT users.name FROM users JOIN posts ON users.id = posts.{b}",
+        "SELECT users.name FROM users JOIN posts ON users.id = {b}",
+        "SELECT users.{b} FROM users JOIN posts ON users.id = posts.owner",
+        "INSERT INTO {b} (name) VALUES ('a')",
+        "INSERT INTO users ({b}) VALUES ('a')",
+        "INSERT INTO users (name) VALUES ('a') RETURNING {b}",
+        "INSERT INTO users (name) VALUES ('a') ON CONFLICT (name) DO UPDATE SET {b} = 'b'",
+        "INSERT INTO users ({b}) VALUES ('a') ON CONFLICT ({b}) DO NOTHING",
+        "UPDATE {b} SET name = 'a'",
+        "UPDATE users SET {b} = 'a'",
+        "UPDATE users SET name = 'a' WHERE {b} = 1",
+        "UPDATE users SET name = 'a' RETURNING {b}",
+        "DELETE FROM {b}",
+        "DELETE FROM users WHERE {b} = 1",
+        "DELETE FROM users RETURNING {b}",
+    ];
+    // The arms of a set operation are translated as the statement runs.
+    let translate = |sql: &str| {
+        sql_to_graphql(sql).and_then(|statement| match statement {
+            SqlStatement::SetOperation {
+                left_query,
+                right_query,
+                ..
+            } => set_ops::operands(&left_query, &right_query).map(|_| ()),
+            _ => Ok(()),
+        })
+    };
+    for template in statements {
+        let sql = template.replace("{b}", &format!("\"{BAD}\""));
+        match translate(&sql) {
+            Err(PgCompatError::UnsupportedSql(message)) => {
+                assert_eq!(message, schema::name_refusal(BAD), "{sql}");
+            }
+            other => panic!("{sql}: {other:?}"),
+        }
+        let sql = template.replace("{b}", "name_2");
+        assert!(translate(&sql).is_ok(), "{sql}");
+    }
+    // A `HAVING` aggregate that is not projected is refused for its name,
+    // whatever it is refused for otherwise.
+    match sql_to_graphql(&format!(
+        "SELECT name, COUNT(*) FROM users GROUP BY name HAVING SUM(\"{BAD}\") > 1"
+    )) {
+        Err(PgCompatError::UnsupportedSql(message)) => {
+            assert_eq!(message, schema::name_refusal(BAD));
+        }
+        other => panic!("{other:?}"),
+    }
+    // A conflict target outside the column list is refused for its name
+    // before it is refused for not being listed.
+    let upsert = |target: &str| {
+        sql_to_graphql(&format!(
+            "INSERT INTO users (name) VALUES ('a') ON CONFLICT ({target}) DO NOTHING"
+        ))
+    };
+    match upsert(&format!("\"{BAD}\"")) {
+        Err(PgCompatError::UnsupportedSql(message)) => {
+            assert_eq!(message, schema::name_refusal(BAD));
+        }
+        other => panic!("{other:?}"),
+    }
+    match upsert("age") {
+        Err(PgCompatError::UnsupportedSql(message)) => {
+            assert!(
+                message.contains("is not in the INSERT column list"),
+                "{message}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // The label of an aggregate is not written into a request, and a
+    // projection that would be dropped from the answer is not accepted.
+    for sql in [
+        r#"SELECT COUNT(*) AS "total rows" FROM users"#,
+        r#"SELECT name AS "user name", COUNT(*) FROM users GROUP BY name"#,
+        r#"SELECT CAST(name AS TEXT) AS "user name", COUNT(*) FROM users GROUP BY name ORDER BY "user name""#,
+        r#"SELECT name, COUNT(*) AS "total rows" FROM users GROUP BY name"#,
+        "SELECT (name), CAST(users.name AS TEXT), COUNT(*) FROM users GROUP BY name",
+    ] {
+        assert!(sql_to_graphql(sql).is_ok(), "{sql}");
+    }
+    for sql in [
+        "SELECT UPPER(name), COUNT(*) FROM users GROUP BY name",
+        "SELECT 1, COUNT(*) FROM users GROUP BY name",
+        "SELECT *, COUNT(*) FROM users GROUP BY name",
+        "SELECT COUNT(*), name || 'x' FROM users GROUP BY name",
+    ] {
+        match sql_to_graphql(sql) {
+            Err(PgCompatError::UnsupportedSql(message)) => {
+                assert!(
+                    message.starts_with("unsupported SELECT"),
+                    "{sql}: {message}"
+                );
+            }
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+    // A RETURNING item that is not a column is not written into a request.
+    for item in ["name AS n", "name || 'x'", "users.name"] {
+        let sql = format!("DELETE FROM users RETURNING {item}");
+        match translate(&sql) {
+            Err(PgCompatError::UnsupportedSql(message)) => {
+                assert!(
+                    message.starts_with("unsupported RETURNING item"),
+                    "{sql}: {message}"
+                );
+            }
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
 }
