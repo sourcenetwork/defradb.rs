@@ -980,6 +980,128 @@ async fn replicate_composite_block(
         .unwrap()
 }
 
+/// A chunk embedding switch is activated as any other version is: under a
+/// GraphQL name, which is checked before a chunk is read or embedded. A store
+/// that holds the versions of a chunk collection under another is not switched,
+/// nor one whose placeholder has no name once it is made active.
+#[test]
+#[mantra_macros::req_test("go.collection_version.patch.add_field.validation")]
+fn a_chunk_embedding_switch_is_not_activated_under_a_name_that_is_not_a_graphql_name() {
+    refuse_chunk_embedding_switch("bad } name", false);
+    refuse_chunk_embedding_switch("", true);
+}
+
+/// Stores the versions of a chunk collection under `bad`, the last of them a
+/// placeholder if `placeholder`, and refuses its activation before any chunk is
+/// embedded.
+fn refuse_chunk_embedding_switch(bad: &str, placeholder: bool) {
+    use storage::corekv::Key as _;
+    workers::block_on(async {
+        use query::mutator::DocMutator as _;
+
+        let (server, requests) = start_counting_embedder();
+        let sdl = embedded_sdl_for(&server.url());
+        let author = node();
+        author
+            .db
+            .add_collection(&RequestContext::ambient(), &sdl)
+            .await
+            .unwrap();
+        let peer = node();
+        let created = peer
+            .db
+            .add_collection(&RequestContext::ambient(), &sdl)
+            .await
+            .unwrap();
+        let find = |name: &str| created.iter().find(|c| c.name == name).cloned().unwrap();
+        let (v0, article) = (find("Article__body_chunk"), Arc::new(find("Article")));
+        // A live chunk the switch would have to embed again.
+        let mut doc = document::Document::new(article);
+        doc.set("title", NormalValue::String("a".into())).unwrap();
+        doc.set("body", NormalValue::String("Some text to chunk.".into()))
+            .unwrap();
+        db::AutoCommitMutator::new(peer.db.clone())
+            .create("Article", doc)
+            .await
+            .unwrap();
+
+        let to_v1 = r#"[
+            {"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Provider","value":"ollama"},
+            {"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Model","value":"m2"},
+            {"op":"replace","path":"/Article__body_chunk/Indexes/1/KindDescription/Dimensions","value":2}
+        ]"#;
+        author
+            .db
+            .patch_collection(&RequestContext::ambient(), to_v1, None)
+            .await
+            .unwrap();
+        let v1 = author.db.get_collection("Article__body_chunk").unwrap().unwrap();
+        let to_v2 = r#"[
+            {"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Provider","value":"openai"},
+            {"op":"replace","path":"/Article__body_chunk/VectorEmbeddings/0/Model","value":"m1"},
+            {"op":"replace","path":"/Article__body_chunk/Indexes/1/KindDescription/Dimensions","value":3}
+        ]"#;
+        author
+            .db
+            .patch_collection(&RequestContext::ambient(), to_v2, None)
+            .await
+            .unwrap();
+        let v2 = author.db.get_collection("Article__body_chunk").unwrap().unwrap();
+        sync_definition(&author, &peer, v1.version_id()).await;
+        sync_definition(&author, &peer, v2.version_id()).await;
+
+        // The peer's versions of the chunk collection, stored under a name
+        // that is not a GraphQL name, the first of them active.
+        let txn = peer.db.new_txn(false).await.unwrap();
+        let systemstore = txn.systemstore().unwrap();
+        for id in [v0.version_id.as_str(), v1.version_id(), v2.version_id()] {
+            let key = storage::keys::systemstore::CollectionKey::new(id);
+            let mut version: CollectionVersion =
+                serde_json::from_slice(&systemstore.get(&key.bytes()).await.unwrap().unwrap())
+                    .unwrap();
+            version.name = bad.to_owned();
+            version.is_placeholder = placeholder && id == v2.version_id();
+            systemstore
+                .set(&key.bytes(), &serde_json::to_vec(&version).unwrap())
+                .await
+                .unwrap();
+        }
+        systemstore
+            .set(
+                &storage::keys::systemstore::CollectionNameKey::new(bad).bytes(),
+                v0.version_id.as_bytes(),
+            )
+            .await
+            .unwrap();
+        drop(systemstore);
+        txn.force_commit().await.unwrap();
+        peer.db.reload_cache().await.unwrap();
+
+        let embedded = requests.load(Ordering::SeqCst);
+        let error = peer
+            .db
+            .set_active_collection_version(v2.version_id())
+            .await
+            .expect_err("a version under a name that is not a GraphQL name is not activated");
+        assert!(
+            error.to_string().contains(&schema::name_refusal(bad)),
+            "{error}"
+        );
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            embedded,
+            "a refused version was embedded for before it was refused"
+        );
+        let held = peer.db.get_all_collection_versions().await.unwrap();
+        let v2_held = held
+            .iter()
+            .find(|version| version.version_id == v2.version_id())
+            .unwrap();
+        assert!(!v2_held.is_active);
+    })
+    .unwrap();
+}
+
 /// Activates an existing stored non-switch version in `systemstore` and reloads
 /// `db`'s collection cache (used to test chunk classification across non-switch
 /// schema patches).

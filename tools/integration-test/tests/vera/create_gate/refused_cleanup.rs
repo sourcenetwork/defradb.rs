@@ -118,7 +118,7 @@ async fn a_final_refusal_releases_the_doc_id_and_unique_value() {
         // same content gets the same ID again.
         let node_key = integration_test::scenario::identity::node_private_key(NODE_SEED);
         let builder = |provider| {
-            Node::builder()
+            integration_test::node_builder()
                 .data_path(root.path().join("documents"))
                 .with_signing_key(SigningKey::Secp256k1(node_key.to_vec()))
                 .with_requests_as_callers()
