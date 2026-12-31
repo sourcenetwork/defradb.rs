@@ -209,6 +209,39 @@ fn a_view_main_stored_over_a_blob_answers_its_members() {
                     "{view}"
                 );
             }
+            for view in ["LivePerson", "KeptPerson"] {
+                let read = answer(
+                    &node,
+                    &format!("query {{ {view} {{ name boss {{ name photo {{ size bytes }} }} }} }}"),
+                )
+                .await;
+                let photo = json!({ "size": 3, "bytes": "YW5u" });
+                assert_eq!(
+                    read[view],
+                    json!([
+                        { "name": "ann", "boss": null },
+                        { "name": "bob", "boss": { "name": "ann", "photo": photo } },
+                    ]),
+                    "{view}"
+                );
+            }
+            for view in ["LiveGroup", "KeptGroup"] {
+                let read = answer(
+                    &node,
+                    &format!("query {{ {view} {{ title recs {{ audio {{ size bytes }} }} }} }}"),
+                )
+                .await;
+                assert_eq!(
+                    read[view],
+                    json!([
+                        { "title": "hello", "recs": [{ "audio": { "size": 5, "bytes": "SGVsbG8=" } }] },
+                        { "title": "world", "recs": [{ "audio": { "size": 5, "bytes": "d29ybGQ=" } }] },
+                        { "title": "not hex", "recs": [{ "audio": { "size": 8, "bytes": "bm90IGhleCE=" } }] },
+                        { "title": "none", "recs": [{ "audio": null }] },
+                    ]),
+                    "{view}"
+                );
+            }
             node.refresh_views(db::CollectionSelector::all())
                 .await
                 .unwrap();

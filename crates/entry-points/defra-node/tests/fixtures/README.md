@@ -110,14 +110,27 @@ type Tome {
   cover: Blob
   shelf: Shelf
 }
+
+type Person {
+  name: String
+  photo: Blob
+  boss: Person @primary @relation(name: "boss")
+  team: [Person] @relation(name: "boss")
+}
 ```
 
 Four recordings: `hello` (`48656c6c6f`), `world` (`776F726C64`, updated once),
 `not hex` (the text `not hex!`, which main accepted) and `none` (no value). One
-clip: `6869`. One shelf, `poems`, with the tome `odes` (`6f646573`).
+clip: `6869`. One shelf, `poems`, with the tome `odes` (`6f646573`). Two persons:
+`ann` (`616e6e`) and `bob` (`626f62`), whose boss is `ann`.
 
-Four views name a Blob without members, as a view had to: `LiveRecording` and the
-materialized `KeptRecording` over `Recording { title audio }`, `LiveShelf` and the
-materialized `KeptShelf` over `Shelf { name tomes { title cover } }`. The
-materialized ones were refreshed, so their rows hold the text.
+Eight views name a Blob without members, as a view had to. Each comes live and
+materialized, its name starting with `Live` or `Kept`:
+
+- `Recording` over `Recording { title audio }`
+- `Shelf` over `Shelf { name tomes { title cover } }`
+- `Person` over `Person { name boss { name photo } }`
+- `Group` over `Recording(groupBy: [title]) { title recs: GROUP { audio } }`
+
+The materialized ones were refreshed, so their rows hold the text.
 `old_blob_store.rs` opens it.
