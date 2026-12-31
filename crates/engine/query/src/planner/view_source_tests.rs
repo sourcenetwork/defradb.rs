@@ -134,3 +134,42 @@ fn lists_of_self_references_are_in_docid_order() {
         assert!(by_doc_id(&count.targets[0].order), "{root}: COUNT");
     }
 }
+
+/// The names a view's rows carry their nested selections under: the top level
+/// keeps every alias, and a deeper level only those that tell two selections
+/// of one relation apart.
+#[test]
+#[mantra_macros::req_test("defra.view.query_arguments")]
+fn a_nested_selection_keeps_the_alias_a_view_reads_it_by() {
+    let list = |name: &str, alias: &str, inner: Value| {
+        let mut fields = vec![json!({ "Name": "title", "Alias": null })];
+        fields.extend(inner.as_array().unwrap().iter().cloned());
+        json!({ "Name": name, "Alias": alias, "Fields": fields })
+    };
+    let planner = planner_of_self_references();
+    let one = json!([list("children", "only", json!([]))]);
+    let two = json!([
+        list("children", "first", json!([])),
+        list("children", "second", json!([])),
+    ]);
+    for (inner, expected) in [(one, vec!["children"]), (two, vec!["first", "second"])] {
+        let query = json!({
+            "Name": "Category",
+            "Fields": [list("children", "outer", inner)],
+        });
+        let select = planner.view_source_select("SomeView", &query).unwrap();
+        let Requestable::Select(outer) = &select.fields[0] else {
+            panic!("the top level selects no list");
+        };
+        assert_eq!(outer.field.output_name(), "outer");
+        let names: Vec<_> = outer
+            .fields
+            .iter()
+            .filter_map(|field| match field {
+                Requestable::Select(nested) => Some(nested.field.output_name()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, expected);
+    }
+}

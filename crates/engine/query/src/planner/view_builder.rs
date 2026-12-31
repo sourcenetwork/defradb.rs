@@ -119,13 +119,14 @@ impl Planner {
         // Build child mappings for nested selects (relations) in the view.
         // We use the stored Select JSON inner fields because they preserve
         // the original source field names (Name) and aliases (Alias), which
-        // are needed for correct field renaming during JSON filtering.
+        // are needed for correct field renaming during JSON filtering. The
+        // view's own field has the selection's alias, if it has one.
         for field_json in source_fields_json {
             if let Some(inner_fields) = field_json.get("Fields").and_then(|v| v.as_array()) {
                 let field_name = field_json
-                    .get("Name")
+                    .get("Alias")
                     .and_then(|v| v.as_str())
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| crate::select_decode::name_of(field_json));
                 if let Some(field_index) = target_mapping.first_index_of_name(field_name) {
                     target_mapping
                         .set_child_at(field_index, child_mapping_from_fields(inner_fields));

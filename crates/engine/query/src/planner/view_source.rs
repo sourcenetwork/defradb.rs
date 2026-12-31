@@ -38,9 +38,11 @@ const DOC_ID: &str = "_docID";
 
 impl Planner {
     /// The select the stored `query` of the view named `view` runs as. Its top
-    /// level keeps its aliases; a nested selection returns its fields under
-    /// their own names, which the view's mapping renames, except an aggregate,
-    /// returned under its output name.
+    /// level keeps its aliases, those of its relations and its `GROUP`
+    /// included, since the view's own fields carry those names. A nested
+    /// selection returns its fields under their own names, which the view's
+    /// mapping renames, except an aggregate, or a relation it selects more
+    /// than once, each returned under its output name.
     ///
     /// An unordered view ([`Planner::with_view_orders`]) gets no docID key at
     /// its top level. One that reads another view gets none either: with no
@@ -129,11 +131,14 @@ impl Planner {
         if select.group_by.is_none() {
             break_ties(&mut select.order_by);
         }
+        let repeated = repeated_selections(select);
         for field in &mut select.fields {
             match field {
                 Requestable::Field(field) if !top => field.alias = None,
                 Requestable::Select(nested) => {
-                    nested.field.alias = None;
+                    if !top && !repeated.contains(&nested.field.name) {
+                        nested.field.alias = None;
+                    }
                     match self.related(collection, &nested.field.name) {
                         Some(target) => {
                             self.order_view_level(nested, Some(&target), false);
@@ -163,11 +168,14 @@ impl Planner {
     /// `groupBy`'s `GROUP`: its own documents keep their order, and relations
     /// under it are ordered as any are.
     fn order_unrelated(&self, select: &mut Select) {
+        let repeated = repeated_selections(select);
         for field in &mut select.fields {
             match field {
                 Requestable::Field(field) => field.alias = None,
                 Requestable::Select(nested) => {
-                    nested.field.alias = None;
+                    if !repeated.contains(&nested.field.name) {
+                        nested.field.alias = None;
+                    }
                     self.order_unrelated(nested);
                 }
                 _ => {}
@@ -187,6 +195,22 @@ impl Planner {
         self.resolve_relation_target_collection(collection, relation, field)
             .ok()
     }
+}
+
+/// The names `select` holds more than one nested selection of, told apart only
+/// by their aliases.
+fn repeated_selections(select: &Select) -> RapidHashSet<String> {
+    let mut seen = RapidHashSet::default();
+    select
+        .fields
+        .iter()
+        .filter_map(|field| match field {
+            Requestable::Select(nested) => Some(&nested.field.name),
+            _ => None,
+        })
+        .filter(|name| !seen.insert(*name))
+        .cloned()
+        .collect()
 }
 
 /// Appends ascending docID to `order`, or orders by it alone when there is no
