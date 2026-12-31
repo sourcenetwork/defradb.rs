@@ -59,8 +59,8 @@ async fn entries(node: &Node) -> Vec<String> {
 
 async fn recover() {
     const SDL: &str = "type Ledger @branchable { entry: String }";
-    let source = Node::builder().build().await.unwrap();
-    let receiver = Node::builder().build().await.unwrap();
+    let source = integration_test::node_builder().build().await.unwrap();
+    let receiver = integration_test::node_builder().build().await.unwrap();
     source.add_collection(SDL).await.unwrap();
     receiver.add_collection(SDL).await.unwrap();
     let schema = query::parse_sdl(SDL).unwrap().remove(0);
