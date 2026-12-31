@@ -265,6 +265,14 @@ impl QueryResponse {
         self.errors.iter().find_map(QueryResponseError::retry_input)
     }
 
+    /// The response a failed request gets, from the error that failed it.
+    /// Every response the runner makes of a [`QueryError`](crate::error::QueryError)
+    /// is made here, so it keeps what the error says of itself: its code, the
+    /// request being invalid, a refusal, and what REST answers for it.
+    pub fn from_query_error(error: crate::error::QueryError) -> Self {
+        Self::error(QueryResponseError::from_query_error(error))
+    }
+
     /// Create an error response.
     pub fn error(err: impl Into<QueryResponseError>) -> Self {
         Self {
@@ -393,6 +401,10 @@ pub struct QueryResponseError {
     /// uncoded error response or conflating it with a validation error.
     #[serde(skip)]
     access_refused: bool,
+
+    /// What REST answers for the error this was made from. Never serialized.
+    #[serde(skip)]
+    rest: Option<Arc<crate::rest::RestError>>,
 }
 
 impl QueryResponseError {
@@ -406,6 +418,7 @@ impl QueryResponseError {
             retry_input: None,
             invalid_request: false,
             access_refused: false,
+            rest: None,
         }
     }
 
@@ -572,11 +585,18 @@ impl QueryResponseError {
         response_error.retry_input = retry_input;
         response_error.invalid_request = invalid_request;
         response_error.access_refused = access_refused;
+        response_error.rest = Some(Arc::new(crate::rest::RestError::from(error)));
         response_error = match commit_outcome.and_then(WriteOutcome::of_commit) {
             Some(outcome) => response_error.with_outcome(outcome),
             None => response_error,
         };
         response_error
+    }
+
+    /// What REST answers for the error this was made from, when it was made
+    /// from one.
+    pub(crate) fn rest_error(&self) -> Option<&crate::rest::RestError> {
+        self.rest.as_deref()
     }
 
     /// Internal retry control, omitted from serialized GraphQL errors.
@@ -863,6 +883,41 @@ pub trait QueryExecutor: MaybeSendSync {
         context.mirror(self.discard_txn(handle)).await
     }
 
+    /// Register `callback` to run if the transaction `handle` names commits,
+    /// as [`TransactionContext::on_commit`](crate::TransactionContext::on_commit)
+    /// does for work the transaction's own statements owe: it runs once the
+    /// commit is durable, and never if the commit fails. An executor without
+    /// commit callbacks refuses.
+    async fn on_commit_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnCommit,
+    ) -> crate::Result<()> {
+        let _ = (context, handle, callback);
+        Err(
+            TransactionError::not_supported("commit callbacks are not supported by this executor")
+                .into(),
+        )
+    }
+
+    /// Register `callback` to run if the transaction `handle` names ends
+    /// without committing: a rollback, an abandoned transaction, or a commit
+    /// that fails. It never runs if the commit succeeds. An executor without
+    /// callbacks refuses.
+    async fn on_abort_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnAbort,
+    ) -> crate::Result<()> {
+        let _ = (context, handle, callback);
+        Err(
+            TransactionError::not_supported("abort callbacks are not supported by this executor")
+                .into(),
+        )
+    }
+
     /// Ask whether an explicit transaction's lost commit landed. Only its
     /// owner gets a state; any other caller gets the same `unknown` answer as
     /// an ID that does not exist.
@@ -959,6 +1014,23 @@ pub trait QueryExecutor: MaybeSendSync {
         rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
     )> {
         let _ = (context, collection);
+        Err(TransactionError::not_supported(
+            "this index operation is not supported by this executor",
+        )
+        .into())
+    }
+
+    /// [`TransactionRegistry::all_indexes_in_txn_as`](crate::txn::TransactionRegistry::all_indexes_in_txn_as).
+    async fn all_indexes_in_txn_as(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let _ = context;
         Err(TransactionError::not_supported(
             "this index operation is not supported by this executor",
         )

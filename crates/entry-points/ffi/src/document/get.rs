@@ -48,6 +48,12 @@ pub unsafe fn defra_document_get(
                         .map(|field| field.name.as_str()),
                 )
                 .collect();
+            if let Some(name) = std::iter::once(collection.name.as_str())
+                .chain(fields.iter().copied())
+                .find(|name| !schema::is_name(name))
+            {
+                return Err(schema::name_refusal(name));
+            }
             let query = format!(
                 "{{ {name}(docID: {doc_id}, showDeleted: {show_deleted}) {{ {fields} }} }}",
                 name = collection.name,

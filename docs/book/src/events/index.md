@@ -107,6 +107,14 @@ wakes nobody (`Red_CounterNoWake`).
 | Gap detection | The stream ends, and the end wakes a reader that already drained what it had. A loss recorded after the last message, just before the queue ended, is checked on the end too, so it ends the stream for a resync instead of reading as a plain complete. | `crates/foundation/events/tests/unit/channel_bus.rs` `overflow_wakes_reader_that_drained_before_loss_was_recorded`; `crates/database/db/tests/stream/delivery.rs` `a_loss_recorded_before_the_queue_ended_is_a_resync_not_a_plain_end`, `a_queue_that_ends_without_a_loss_completes_without_a_resync`; `SseDelivery` `LossEndsStream`, `DeliveryFrames` `INV_LossReported` |
 | Combination | Supported: on every result and on the end of the stream (subscribing again first), read the update journal from the cursor. | `ChangeDelivery.tla` `MC_ChangeDelivery_Green_Closing.cfg` |
 
+### Polling a GraphQL subscription through the C API
+
+If the event queue loses an update, `defra_subscription_poll` returns a final
+GraphQL result (status `0`) with `data: null` and `errors[0].extensions.code`
+set to `RESYNC_REQUIRED`. Close that ID, subscribe again, then read the
+current state. A subscription that ends normally reports the end (status `1`)
+without a resync result.
+
 ### Skipping a client's own writes
 
 A client that both writes and subscribes can tag its requests with an origin of its
@@ -162,13 +170,14 @@ plain `Select`, views included (`#4909`), and fails the subscription when the lo
 | Question | Answer | Evidence |
 |---|---|---|
 | Delivery | Durable, read by cursor. One row per document, however it arrived. In a collection with a `@policy`, a reader is handed only the rows of documents it may read that are neither deleted nor purged, through the update journal's gate (`Gate::admits`); in a `@chunk` collection, only the rows of chunks whose parent it may read and whose parent's current text uses them. | `reqs/defra/change-delivery.md` `defra.events.arrivals.visibility`, `defra.events.arrivals.chunk`; `tools/integration-test/tests/testo/subscription/delivery/arrivals.rs`, `tools/integration-test/tests/testo/chunk/journal_visibility.rs`; `crates/database/db/tests/read/arrival_transactions.rs` `rollback_is_atomic_and_duplicate_arrivals_do_not_advance`; `CommitOrderedAppend.tla` (regolith) |
-| Duplicates | None: the document is the once key, so a create racing a merge of it keeps one row. | `crates/database/db/tests/read/arrival_transactions.rs` `rollback_is_atomic_and_duplicate_arrivals_do_not_advance` |
-| Order within a collection | Commit order, dense cursors from 1. | `crates/database/db/tests/read/arrival_transactions.rs` `reversed_concurrent_commits_receive_cursors_in_commit_order` |
+| Duplicates | A create racing a merge of the same document keeps one row. A full truncate lets the same DocID arrive again at a new cursor. | `crates/database/db/tests/read/arrival_transactions.rs` `rollback_is_atomic_and_duplicate_arrivals_do_not_advance`; `defra.events.arrivals.retention` |
+| Order within a collection | Commit order, consecutive cursors from the oldest retained row. | `crates/database/db/tests/read/arrival_transactions.rs` `reversed_concurrent_commits_receive_cursors_in_commit_order` |
 | Order across collections | None: each collection has its own cursors. | none |
-| Restart | The journal and a saved cursor survive a reopen. Retention across truncate, purge, backup restore and `drop_all`: TBD. | `crates/database/db/tests/read/arrival_transactions.rs` `cursor_survives_database_reopen` |
-| Resubscription | A read is a snapshot: the stored rows it covers are a dense prefix up to `head`. The rows a reader is handed skip those of documents it may not read (see Gap detection). | `CommitOrderedAppend.tla` (regolith) snapshot prefix |
+| Restart | The journal and a saved cursor survive a reopen. Retention across backup restore and `drop_all`: TBD. | `crates/database/db/tests/read/arrival_transactions.rs` `cursor_survives_database_reopen` |
+| Retention | A full truncate removes arrivals through the head it reads, including in the collection's chunk journals. A filtered truncate, a delete or a purge keeps them. | `defra.events.arrivals.retention`; `tools/integration-test/tests/testo/subscription/delivery/arrivals.rs` |
+| Resubscription | A read with or without `docID` skips removed cursors before counting toward `limit`. If a full truncate left no rows, `next` is `head`. Visibility checks still apply to retained rows (see Gap detection). | `defra.events.arrivals.retention` |
 | Gap detection | The stored rows are dense; in a read without `docID`, a row missing from storage in the read range is an error, never skipped. A `docID` read takes each cursor from the document's once key and does not read the row, so it does not detect a missing row. The cursors a reader is handed are not: a row of a document it may not read, or of a deleted or purged document in a collection with a `@policy`, is passed silently and `next` moves past it (`arrivals::read`, `execute_arrivals_query`). A cursor past `head` fails with `arrival cursor is beyond this node's collection head` (a test through a client is TBD). | `crates/database/db/src/event/arrivals.rs` |
-| Combination | Read on wake-up, as the update journal. | `ChangeDelivery.tla` (as for the update journal) |
+| Combination | Read on wake-up. Arrivals announce documents, not removals. A full truncate sends no resync signal here: rebuild derived state from the collection after a truncate. | `defra.events.arrivals.retention` |
 
 ### Update journal (`_documentUpdates`)
 
