@@ -8,6 +8,31 @@ use super::create_conversions::json_to_normal_value_for_field;
 use super::json_to_normal_value_with_kind;
 
 #[test]
+fn float32_keeps_finite_limits_and_real_nulls() {
+    use document::NormalValue;
+    use schema::ScalarKind;
+
+    let scalar = FieldKind::Scalar(ScalarKind::NillableFloat32);
+    let required = FieldKind::ScalarArray(ScalarArrayKind::Float32Array);
+    let optional = FieldKind::ScalarArray(ScalarArrayKind::NillableFloat32Array);
+    for n in [f32::MIN, f32::MAX] {
+        let number = f64::from(n);
+        assert_eq!(
+            json_to_normal_value_with_kind(&json!(number), Some(&scalar)).unwrap(),
+            NormalValue::Float32(n)
+        );
+        assert_eq!(
+            json_to_normal_value_with_kind(&json!([number]), Some(&required)).unwrap(),
+            NormalValue::Float32Array(vec![n])
+        );
+        assert_eq!(
+            json_to_normal_value_with_kind(&json!([null, number]), Some(&optional)).unwrap(),
+            NormalValue::NillableFloat32ElementArray(vec![None, Some(n)])
+        );
+    }
+}
+
+#[test]
 fn stored_json_depth_error_survives_mutation_conversion() {
     let value = document::NormalValue::UnrenderableJson(Default::default());
     let error = super::normal_value_to_json(&value).unwrap_err();

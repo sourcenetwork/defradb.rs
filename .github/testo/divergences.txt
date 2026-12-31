@@ -14,6 +14,9 @@ testo index::float32_range::rounded_endpoints_match_the_unindexed_filter
 # upsert adds after ACP hides its raw match; Go conflicts on the crossing write.
 testo index::update_filter_candidates::acp::a_hidden_index_match_does_not_block_an_upsert_add
 
+# Both reject 257. Go names its uint8 struct field; Rust reports the byte
+# bound in the shared CType decoder, including outside collection patches.
+testo collection_version::crdt_byte::a_patch_cannot_wrap_a_crdt_code
 # Go refuses indexes on accumulated counter fields, so it cannot create the
 # schema for the indexed truncate case. The unindexed case still runs on Go.
 testo collection::truncate::under_writers::truncate_finishes_while_writers_update_the_collection
