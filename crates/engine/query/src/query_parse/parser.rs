@@ -1261,6 +1261,10 @@ fn parse_blob_field<'source>(
     fragments: &FragmentMap<'_, 'source>,
     visiting: &mut FragmentPath,
 ) -> Result<Option<BlobSelection>> {
+    // A Blob takes no arguments, and a related document must not lose its own.
+    if !field.arguments.is_empty() {
+        return Ok(None);
+    }
     let mut blob = BlobSelection::new(blob_member_field(field));
     let mut members = Vec::new();
     super::cursor::collect_fields(
