@@ -149,6 +149,13 @@ A `NULL` bound, including `LIMIT +$1` or `OFFSET +$1` bound to `NULL`, means no 
 
 In a primary-key probe, binding the text `123` to `$1::regclass` describes and executes the same query as `'123'::regclass`. A numeric-looking name still identifies a relation, not an integer. Each binding looks up its own name: a missing relation returns no keys, while binding `NaN` for a table named `"NaN"` returns its primary-key columns.
 
+# `defra.pg_compat.parameter_oid`: Parse distinguishes unknown parameter types from unspecified ones
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::parameter_oid::parse_distinguishes_unknown_and_unspecified_parameter_types"]
+
+A PostgreSQL client may leave a parameter type unspecified with OID zero, or declare a known type. If any nonzero type OID is unknown, `Parse` reports SQLSTATE `42704` and names that OID instead of sending `ParseComplete`. No statement is installed for a failed new name. After `Sync`, the client's earlier statements still work.
+
 # `defra.pg_compat.parameters`: Parameter values follow their destination columns
 
 - **Parents:** ["defra"]
