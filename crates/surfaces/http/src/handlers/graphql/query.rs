@@ -95,13 +95,64 @@ fn might_be_subscription(query: &str) -> bool {
     !(trimmed.starts_with("mutation") || trimmed.starts_with("query") || trimmed.starts_with('{'))
 }
 
-/// Check if a request has an `Accept: text/event-stream` header.
+/// A subscription needs an explicit, acceptable event-stream range. Accept
+/// can be a single list or several field lines (RFC 9110 sections 5.2, 12.5.1).
 fn wants_sse(headers: &HeaderMap) -> bool {
     headers
-        .get("accept")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.contains("text/event-stream"))
-        .unwrap_or(false)
+        .get_all(axum::http::header::ACCEPT)
+        .iter()
+        .filter_map(|field| field.to_str().ok())
+        .flat_map(|field| split_unquoted(field, ','))
+        .any(accepts_event_stream)
+}
+
+// A comma or semicolon in a quoted parameter is data, not a separator.
+fn split_unquoted(value: &str, separator: char) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    let mut escaped = false;
+    value.split(move |c| {
+        if escaped {
+            escaped = false;
+        } else if c == '"' {
+            quoted = !quoted;
+        } else if quoted && c == '\\' {
+            escaped = true;
+        } else if !quoted && c == separator {
+            return true;
+        }
+        false
+    })
+}
+
+fn accepts_event_stream(range: &str) -> bool {
+    let mut parts = split_unquoted(range, ';').map(str::trim);
+    if !parts
+        .next()
+        .is_some_and(|media| media.eq_ignore_ascii_case("text/event-stream"))
+    {
+        return false;
+    }
+    let mut weighted = false;
+    for param in parts {
+        let (name, value) = param.split_once('=').unwrap_or((param, ""));
+        if name.trim().eq_ignore_ascii_case("q") {
+            if weighted || !positive_quality(value.trim()) {
+                return false;
+            }
+            weighted = true;
+        }
+    }
+    true
+}
+
+// RFC 9110 section 12.4.2: at most three fractional digits, no exponent.
+fn positive_quality(value: &str) -> bool {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if fraction.len() > 3 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let nonzero = fraction.bytes().any(|b| b != b'0');
+    matches!((whole, nonzero), ("0", true) | ("1", false))
 }
 
 /// The refusal a GraphQL GET whose operation is a mutation answers.

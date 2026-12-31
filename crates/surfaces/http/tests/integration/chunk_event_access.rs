@@ -19,6 +19,10 @@ use common::{NodePermission, StatusCode, TEST_HOST};
 
 const SENTINEL: &str = "sentinel";
 
+/// A gated collection stored under a name that is not a GraphQL name, which
+/// a read of `Users` would answer if it were written into a query.
+const NOT_A_NAME: &str = "Users { _docID } Owned";
+
 /// Serves the given collections by ID.
 struct Collections(Vec<schema::CollectionVersion>);
 
@@ -100,6 +104,10 @@ fn collections() -> Vec<schema::CollectionVersion> {
             collection.policy = Some(schema::PolicyDescription::new("policy", "owned"));
         }
     }
+    let mut other = all.iter().find(|c| c.name == "Owned").cloned().unwrap();
+    other.name = NOT_A_NAME.to_string();
+    other.collection_id = "collection-other".to_string();
+    all.push(other);
     all
 }
 
@@ -423,6 +431,30 @@ fn a_chunk_event_is_gated_on_a_host_without_the_management_routes() {
                 first_delivered_with(false, false, update("Notes__body_chunk", &hidden())).await,
                 SENTINEL
             );
+        })
+        .unwrap();
+}
+
+#[test]
+fn an_event_of_a_collection_not_named_by_a_graphql_name_is_not_delivered() {
+    edge::testing::edge()
+        .block_on(async {
+            assert_eq!(
+                first_delivered(true, update(NOT_A_NAME, &readable())).await,
+                SENTINEL
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_document_id_of_an_event_is_a_value_of_the_probe_never_part_of_it() {
+    edge::testing::edge()
+        .block_on(async {
+            // Text that would add a selection `Users` answers if it were
+            // written into the probe query unquoted.
+            let id = r#"x") { _docID } other: Users { _docID } o: Owned(docID: "x"#;
+            assert_eq!(first_delivered(true, update("Owned", id)).await, SENTINEL);
         })
         .unwrap();
 }
