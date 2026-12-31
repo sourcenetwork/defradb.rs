@@ -35,7 +35,7 @@ pub use keys::{
     generation::{
         generate_aes256, generate_ed25519, generate_key, generate_secp256k1, generate_secp256r1,
         generate_x25519, private_key_from_bytes, private_key_from_string, public_key_from_bytes,
-        public_key_from_string,
+        public_key_from_canonical_hex, public_key_from_string,
     },
     secp256k1::{secp256k1_private_key_to_xy, Secp256k1PrivateKey, Secp256k1PublicKey},
     secp256r1::{secp256r1_private_key_to_xy, Secp256r1PrivateKey, Secp256r1PublicKey},
