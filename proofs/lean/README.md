@@ -50,6 +50,7 @@ The model proves:
 | `word64Add_not_idempotent` | Raw counter merge is not idempotent. Duplicate suppression is not local to `CounterField::merge`. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `OptionalList.present` / `missing` / `reject` | A present optional list uses the required-list number tokens and errors. An absent list, not a failed conversion, renders as null. | `crates/building-blocks/document/src/encoding.rs` |
 | `appliedSet_merge_*` | The durable merged-CID/applied set is the idempotent layer used for duplicate suppression. | `crates/database/db/src/merge/merge_handler/field_ops.rs` |
+| `CTypeByte.keep` / `refuse` / `noAlias` | A JSON CRDT code must fit a byte. An unknown byte stays intact; a wider code cannot alias a field type. | `crates/foundation/schema/src/ctype.rs` |
 | `composite_merge_*` | Composite local state merges componentwise from the LWW and applied-set components. | `crates/building-blocks/crdt/src/stored.rs` |
 | `CrdtField.swap` / `two_converge` / `three_converge` | Generic reusable core (`DefraConvergence/CrdtField.lean`): for ANY commutative-associative merge, the fold is order-independent (replicas applying the same multiset converge). | — (field-agnostic) |
 | `CrdtField.dup_absorb` / `nonidem_has_dup_witness` | Idempotence is the dedup dividing line: idempotent ⇒ re-delivery-safe (no dedup); ¬idempotent ⇒ a duplicate changes the result (must dedup). | — |
@@ -188,6 +189,10 @@ Peer key loading (`PeerKeyLoad`):
 - `start_key_is_used`, `start_key_leaves_store`, `plain_after_start_key`: *(no axioms)*
 - `lost_seed_is_refused`: `[Quot.sound]`
 - `keyring_start_records_the_pair`, `recorded_pair_is_used`, `keyring_restart_keeps_the_pair`: `[propext, Quot.sound]`
+
+Numeric CRDT codes (`CTypeByte`):
+
+- `keep`, `refuse`, `noAlias`: *(no axioms)*
 
 Hybrid pinc identity (`PincHybridIdentity`):
 
