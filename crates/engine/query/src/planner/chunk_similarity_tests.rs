@@ -1,4 +1,4 @@
-//! An app read validator keeps a chunked similarity off the chunk index, as ACP does.
+//! Why an indexed similarity must read all inputs for an aggregate or a gated chunk ranking.
 
 use std::sync::Arc;
 
@@ -54,6 +54,35 @@ impl DocFetcher for VectorFetcher {
 
     fn supports_vector_search(&self) -> bool {
         true
+    }
+}
+
+#[test]
+fn a_global_sum_only_explains_an_otherwise_usable_vector_page() {
+    let sdl = "type Item { amount: Int embedding: [Float32!] @index(vector: {dimensions: 2}) }";
+    let planner =
+        Planner::new(crate::parse_sdl(sdl).unwrap()).with_fetcher(Arc::new(VectorFetcher));
+    for (options, vector, reason) in [
+        ("", "[1, 0]", "noLimit"),
+        (", limit: 1, showDeleted: true", "[1, 0]", "showDeleted"),
+        (", limit: 1", "[1]", "dimensionMismatch"),
+        (", limit: 1", "[1, 0]", "globalAggregate"),
+    ] {
+        let query = format!(
+            "{{ Item(order: {{_alias: {{s: DESC}}}}{options}) {{
+                s: SIMILARITY(embedding: {{vector: {vector}}}) total: SUM(field: amount)
+            }} }}"
+        );
+        let select = &crate::parse_query(&query).unwrap()[0];
+        let result = planner.plan_with_index_info(select).unwrap();
+        assert_eq!(result.warnings.len(), 1, "{query}");
+        let warning = &result.warnings[0];
+        assert_eq!(warning.code, "VECTOR_INDEX_UNUSED");
+        assert_eq!(
+            warning.detail.as_ref().unwrap()["reason"],
+            reason,
+            "{query}"
+        );
     }
 }
 

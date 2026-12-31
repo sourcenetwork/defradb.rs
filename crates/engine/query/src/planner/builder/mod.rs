@@ -464,8 +464,18 @@ impl Planner {
                 }
                 None
             } else {
-                match vector_routing::route_raw(&sim_query, &route_indexes) {
-                    Ok(route) => Some(route),
+                match vector_routing::route_candidate(&sim_query, &route_indexes) {
+                    // Preserve every existing refusal reason. Only an otherwise usable
+                    // page is vetoed because it would truncate an aggregate's input.
+                    Ok(_) if select.fields.iter().any(groupby::is_global_aggregate) => {
+                        if let Some(field) = warning_field {
+                            warnings.push(
+                                vector_routing::vector_index_unused_warning_for_aggregate(field),
+                            );
+                        }
+                        None
+                    }
+                    Ok(route) => Some(route.into_owned()),
                     Err(reason) => {
                         debug!(
                             collection = %select.collection_name,
