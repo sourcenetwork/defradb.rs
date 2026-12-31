@@ -798,10 +798,11 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   run); it adds no jobs, so it leaves a single PR single. `ci:code-shape` runs
   `Code shape` alone on a single PR, with none of the suite; the queue and a PR
   with `ci:full` run it regardless. `ci:rustc-threads`
-  (a prototype) builds the PR's Linux Rust jobs with rustc's parallel frontend
-  (`-Z threads=8`, on the pinned stable toolchain through `RUSTC_BOOTSTRAP=1`,
-  set on the host target's rustflags only) and ends each of those jobs with a
-  `PEAK_MEM job=<name> bytes=<n>` line in its log and step summary. `ci:peak-mem`
+  (a prototype) builds the PR's Linux jobs that use the compiler cache with
+  rustc's parallel frontend (`-Z threads=8`, on the pinned stable toolchain
+  through `RUSTC_BOOTSTRAP=1`, set on the host target's rustflags only), and ends
+  each of those jobs, and each unit-test group run from the nextest archive, with
+  a `PEAK_MEM job=<name> bytes=<n>` line in its log and step summary. `ci:peak-mem`
   prints that line alone, with the default flags, as the baseline for it. Neither
   adds jobs, and the merge queue never builds this way. `ci:nextest-archive`
   (a prototype) makes the Linux unit tests compile once into a nextest archive

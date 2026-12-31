@@ -235,6 +235,7 @@ jobs:
         with:
           cache: ${{ inputs.compiler-cache }}
           key: unit-archive
+          rustc-threads: ${{ inputs.rustc-threads }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -288,6 +289,10 @@ jobs:
         run: |
           read -r -a package_args <<< "$CORE $DATA $NETWORK $SURFACES"
           cargo test --doc --profile super-dev "${package_args[@]}" --features "$ARCHIVE_FEATURES"
+      - if: ${{ always() && inputs.peak-mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: unit-archive
 
   # The same five groups as `unit-tests`, each running its packages from the archive.
   unit-tests-archived:
@@ -351,3 +356,7 @@ jobs:
       - run: >-
           cargo nextest run --archive-file unit-tests.tar.zst --workspace-remap .
           --extract-to "$RUNNER_TEMP/nextest" --extract-overwrite -E "$FILTER"
+      - if: ${{ always() && inputs.peak-mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: unit-archived-${{ matrix.group }}
