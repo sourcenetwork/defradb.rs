@@ -472,13 +472,16 @@ fn a_merge_run_again_for_an_input_waits_for_room() {
             &bytes,
             BlockMetadata::normal("", &chunk_collection, "peer-did", Some("peer"), false),
         ));
-        // The provider was asked, and its answer had time to be applied.
-        let asked = Box::pin(async {
+        // The provider was asked, and the merge then queued for room.
+        let waiting = Box::pin(async {
             let hold = holds.recv_async().await.unwrap();
-            workers::delay(PATIENCE).unwrap().await.unwrap();
+            while sync.sync_status().await.non_authoritative_broadcast_waiting == 0 {
+                workers::yield_now().await;
+            }
             hold
         });
-        let Either::Right((hold, merge)) = finishes(select(merge, asked), "the provider").await
+        let Either::Right((hold, merge)) =
+            finishes(select(merge, waiting), "the provider or the merge's wait").await
         else {
             panic!("a full budget holds back the merge's next attempt");
         };
