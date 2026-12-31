@@ -374,6 +374,16 @@ pub fn can_be_ordered_by_filtered_index(
         }
         reversed = Some(reverse);
     }
+    // InScan can reverse the lookup keys, but scans each matching prefix
+    // forward. Leave the varying suffix to the per-prefix sort before paging.
+    if reversed == Some(true)
+        && ordered.len() > 1
+        && conditions.iter().any(|condition| {
+            condition.field_name == index.fields[0].name && condition.op == FilterOp::In
+        })
+    {
+        return (false, false);
+    }
     (true, reversed.unwrap_or(false))
 }
 
