@@ -30,6 +30,10 @@ enum TxnState {
 /// - Access to all namespaced stores (datastore, blockstore, etc.)
 /// - Transaction ID for tracking
 /// - Lifecycle callbacks
+///
+/// Dropped without a commit or a discard, it ended without committing: the
+/// engine transaction goes first, unless a view still holds it, and then
+/// `callbacks` runs its abort callbacks.
 pub struct BasicTxn {
     shared_txn: Arc<SharedTxn>,
     id: u64,
@@ -42,6 +46,9 @@ pub struct BasicTxn {
 /// Internal Txn adapter used only to reuse the existing namespace view graph
 /// inside an engine-owned retry. Its lifecycle methods never commit the
 /// transaction; only `RetryTxn::finish_attempt_io` can return it to the engine.
+/// Dropped before [`take`](Self::take) (its work failed, or its future was
+/// dropped), it rolls the attempt back and then, field by field, runs the
+/// abort callbacks registered so far, as a dropped [`TxnCallbacks`] does.
 struct AttemptScopedTxn {
     io: Option<Box<dyn RetryAttemptIO>>,
     callbacks: TxnCallbacks,
@@ -414,7 +421,8 @@ impl BasicTxn {
     /// Commit the transaction.
     ///
     /// On success the commit callbacks run; on error the abort callbacks are
-    /// awaited.
+    /// awaited. Dropped before the commit's outcome is known, the abort
+    /// callbacks still run if it turns out not to have committed.
     ///
     /// # Callback Panic Handling
     ///
@@ -437,15 +445,19 @@ impl BasicTxn {
             return Err(Error::Storage(error));
         }
         let (committed, aborted) = callbacks.into_ends();
-        let shared = Arc::try_unwrap(self.shared_txn).map_err(|_| {
-            Error::Storage(storage::corekv::Error::Other(
+        let Ok(shared) = Arc::try_unwrap(self.shared_txn) else {
+            aborted.run().await;
+            return Err(Error::Storage(storage::corekv::Error::Other(
                 "Cannot commit: transaction still has references".into(),
-            ))
-        })?;
+            )));
+        };
 
         // The work ordered by the commit receipt goes to the transaction that
         // gets the receipt; the rest runs here once the outcome is known.
         let mut txn = shared.into_txn();
+        // The engine alone learns how a commit ends that this call was
+        // dropped in the middle of.
+        aborted.hand_to(&mut *txn);
         for event in committed.events {
             txn.on_commit(OnCommit::Ordered(event))
                 .map_err(Error::Storage)?;
@@ -461,8 +473,6 @@ impl BasicTxn {
         if result.is_ok() {
             self.state = TxnState::Committed;
             committed.then.run().await;
-        } else {
-            aborted.run().await;
         }
         result.map_err(Error::Storage)
     }
@@ -476,7 +486,8 @@ impl BasicTxn {
     /// # Callback Panic Handling
     ///
     /// Callback panics are not recovered here. In dev/test profiles the panic
-    /// unwinds through `discard()`. In release builds this workspace uses
+    /// unwinds through `discard()` once every abort callback ran. In release
+    /// builds this workspace uses
     /// `panic = "abort"`, so a panicking callback aborts the process.
     ///
     /// # Async Callback Warning

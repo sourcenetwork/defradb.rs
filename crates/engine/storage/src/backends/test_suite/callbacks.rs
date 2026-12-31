@@ -193,7 +193,8 @@ where
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
-/// Test that discard callback panic propagates to the caller.
+/// Test that discard callback panic propagates to the caller, once the
+/// callbacks after it ran.
 pub async fn test_discard_callback_panic_propagates<S>(store: &S)
 where
     S: Store,
@@ -222,5 +223,9 @@ where
     }));
 
     assert!(panic.is_err(), "Discard callback panic should propagate");
-    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        2,
+        "the callbacks on both sides of the panic ran"
+    );
 }
