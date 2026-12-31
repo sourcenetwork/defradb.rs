@@ -9,7 +9,6 @@ use cid::Cid;
 use defra_core::{ListRoot, PieceHash, PieceList};
 use futures::FutureExt;
 use p2p::piece_fetch::{End, FetchId, Limits, Outcome, PieceFetches, PieceKey, ReadId, Step};
-use p2p::rt::time::timeout;
 use p2p::rt::{mpsc, oneshot, select};
 use p2p::transport::PeerId;
 use rapidhash::RapidHashMap;
@@ -222,14 +221,13 @@ async fn ask(
     limit: usize,
     patience: Duration,
 ) -> Result<Vec<u8>, Outcome> {
-    let reply = match timeout(patience, link.ask(peer, request, limit)).await {
-        Ok(Ok(reply)) => reply,
-        Ok(Err(error @ Error::Stream(_))) => {
+    let reply = match link.ask(peer, request, limit, patience).await {
+        Ok(reply) => reply,
+        Err(error @ Error::Stream(_)) => {
             tracing::debug!(%peer, %error, "a peer was lost during a piece fetch");
             return Err(Outcome::Lost);
         }
-        Ok(Err(error)) => return Err(failed(peer, &error.to_string())),
-        Err(_) => return Err(failed(peer, "timed out")),
+        Err(error) => return Err(failed(peer, &error.to_string())),
     };
     match reply {
         PieceReply::Bytes(bytes) => Ok(bytes),
@@ -242,6 +240,11 @@ async fn ask(
 fn failed(peer: &PeerId, reason: &str) -> Outcome {
     tracing::debug!(%peer, reason, "a piece fetch from a peer failed");
     Outcome::Failed
+}
+
+fn bad_bytes(peer: &PeerId, name: &Cid) -> Outcome {
+    tracing::debug!(%peer, "piece bytes do not hash to the piece name. Name: {name}");
+    Outcome::BadBytes
 }
 
 async fn bring_list(
@@ -262,7 +265,7 @@ async fn bring_list(
         Err(outcome) => return outcome,
     };
     if ListRoot::of(&bytes) != wanted.root {
-        return Outcome::BadBytes;
+        return bad_bytes(&peer, &wanted.root.to_cid());
     }
     let Some(db) = db.upgrade() else {
         return Outcome::NotStored("the database is closing".into());
@@ -311,13 +314,13 @@ async fn bring_piece(
             Err(outcome) => return outcome,
         };
         if bytes.len() != len {
-            return Outcome::BadBytes;
+            return bad_bytes(&peer, &hash.to_cid());
         }
         joined.extend_from_slice(&bytes);
         start = end;
     }
     if PieceHash::of(&joined) != hash {
-        return Outcome::BadBytes;
+        return bad_bytes(&peer, &hash.to_cid());
     }
     let Some(db) = db.upgrade() else {
         return Outcome::NotStored("the database is closing".into());
