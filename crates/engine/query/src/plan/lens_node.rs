@@ -69,26 +69,19 @@ impl LensNode {
         json_doc
     }
 
-    /// Convert a LensDoc back to a Doc using the source mapping.
-    ///
-    /// After transform, the lens may have added/removed/renamed fields.
-    /// We create a Doc large enough to hold all fields and populate it
-    /// by matching JSON keys to mapping render keys.
-    fn lens_doc_to_doc(lens_doc: &LensDoc, mapping: &DocumentMapping) -> Doc {
+    /// A lens emits view field names. A reader's alias must not substitute a
+    /// different field before `ViewNode` checks the declared scalar type.
+    fn lens_doc_to_doc(lens_doc: LensDoc, mapping: &DocumentMapping) -> Doc {
         let mut doc = Doc::new(mapping.next_index());
-        for rk in &mapping.render_keys {
-            if let Some(value) = lens_doc.get(&rk.key) {
-                doc.set(rk.index, value.clone());
-            }
-        }
-        // Also set fields by underlying name for fields the transform added
         for (key, value) in lens_doc {
-            if let Some(indexes) = mapping.indexes_of_name(key) {
-                for &idx in indexes {
-                    if doc.fields().get(idx).map(|f| f.is_none()).unwrap_or(true) {
-                        doc.set(idx, value.clone());
-                    }
+            if let Some((first, aliases)) = mapping
+                .indexes_of_name(&key)
+                .and_then(<[usize]>::split_first)
+            {
+                for &index in aliases {
+                    doc.set(index, value.clone());
                 }
+                doc.set(*first, value);
             }
         }
         doc
@@ -121,7 +114,7 @@ impl PlanNode for LensNode {
         loop {
             match feed.step().await {
                 FeedStep::Output(Some(Ok(lens_doc))) => {
-                    self.current = Self::lens_doc_to_doc(&lens_doc, &self.output_mapping);
+                    self.current = Self::lens_doc_to_doc(lens_doc, &self.output_mapping);
                     return Ok(true);
                 }
                 FeedStep::Output(Some(Err(e))) => return Err(lens_failure(e)),

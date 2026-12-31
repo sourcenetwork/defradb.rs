@@ -15,6 +15,7 @@ mod one_to_one {
 mod simple {
     mod downsample_background;
     mod materialized;
+    mod projected_scalar;
     mod refresh_atomic;
     mod refresh_selectors;
     mod simple;

@@ -641,6 +641,20 @@ Concurrent refreshes can evaluate different source snapshots. An older
 evaluation can still publish after a newer one, including when its cache write
 retries. Preserving source snapshot order at publication is follow-up work.
 
+# `defra.view.projected_scalar`: View rows match their declared scalar types
+
+- **Parents:** ["go.view", "defra.view.refresh.atomic_cache"]
+- **Scenarios:** ["view::simple::projected_scalar::a_live_view_refuses_a_number_for_a_string", "view::simple::projected_scalar::a_cached_view_refuses_a_number_for_a_string", "view::simple::projected_scalar::the_transformed_value_and_nullable_result_are_checked_in_both_modes", "view::simple::projected_scalar::an_alias_cannot_choose_which_lens_value_is_checked", "view::simple::projected_scalar::a_source_kind_change_cannot_replace_the_last_good_cache"]
+
+A live read and a materialized view check the scalar value after any view
+transform. A number cannot appear as a `String`: the read or cache build
+fails with `view field 'value' expects String` for a field named `value`.
+An alias such as `label: value` still checks and returns `value`, even if
+the transform also produces `label`. Text produced by a transform, a
+matching integer and a nullable null keep their values. After a source
+migration, a text value in an `Int` field fails refresh with
+`view field 'value' expects Int` without replacing the last successful cache.
+
 # `defra.view.query_arguments`: Views retain and apply the arguments of their source query
 
 - **Parents:** ["go.view"]

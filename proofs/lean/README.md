@@ -115,6 +115,10 @@ Downsample refresh order (`WindowHeightPrefix`):
 - `orderedPair`, `reverse`, `sameBucket`: `[propext]`.
 - `closedPrefix`: `[propext, Quot.sound]`.
 
+View scalar results (`ViewScalarResult`):
+
+- `mismatch`, `convert`: *(no axioms)*. A number cannot replace the previous text result. After conversion to text the replacement is valid.
+
 View ACP cleanup and action recovery:
 
 - `ViewAcpAbort.commit_keeps`, `abort_cleans_unused`, `abort_keeps_twin`: *(no axioms)*. Transaction aborts undo only registrations no committed view uses; commits retain their registrations.

@@ -10,6 +10,15 @@
 # the original threshold and returns the same rows with or without an index.
 testo index::float32_range::rounded_endpoints_match_the_unindexed_filter
 
+# Go returns null for label: value even though the lens produced value = "seven".
+testo view::simple::projected_scalar::an_alias_cannot_choose_which_lens_value_is_checked
+# Go returns a number from the live String field.
+testo view::simple::projected_scalar::a_live_view_refuses_a_number_for_a_string
+# Go materializes the number into a String field without reporting an error.
+testo view::simple::projected_scalar::a_cached_view_refuses_a_number_for_a_string
+# Go refuses the field-kind migration even with a conversion lens.
+testo view::simple::projected_scalar::a_source_kind_change_cannot_replace_the_last_good_cache
+
 # Rust does not validate compared fields of other candidates when an indexed
 # upsert adds after ACP hides its raw match; Go conflicts on the crossing write.
 testo index::update_filter_candidates::acp::a_hidden_index_match_does_not_block_an_upsert_add
