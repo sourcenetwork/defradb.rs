@@ -7,6 +7,7 @@ use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::planner::Doc;
 use serde_json::Value as JsonValue;
+use std::borrow::Cow;
 
 /// Serialize a Doc for view cache storage.
 ///
@@ -37,8 +38,15 @@ pub fn unmarshal_view_item(bytes: &[u8], mapping: &DocumentMapping) -> Result<Do
     // only for filtering or ordering and never renders.
     for (name, indexes) in mapping.indexes_by_name_iter() {
         if let Some(value) = obj.get(name) {
+            // A filter compares a Blob by its hash and size, which an older row lacks.
+            let value = match value {
+                JsonValue::String(text) if mapping.is_blob_field(name) => {
+                    Cow::Owned(document::encoding::blob_text_to_json(text))
+                }
+                value => Cow::Borrowed(value),
+            };
             for &index in indexes {
-                doc.set(index, value.clone());
+                doc.set(index, value.as_ref().clone());
             }
         }
     }

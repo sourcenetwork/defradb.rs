@@ -3,7 +3,7 @@ use serde_json::Value as JsonValue;
 use std::fmt::Write;
 
 use crate::document::{project_blob_partial, BlobRead, DocumentMapping, RenderKey};
-use crate::error::BlobRefusal;
+use crate::error::{BlobRefusal, Result};
 use crate::mapper::{AggregateType, OrderDirection};
 use crate::plan::aggregate::{AggregateOp, Extreme, Extremum, SumOp};
 use crate::planner::Doc;
@@ -37,7 +37,7 @@ impl GroupByNode {
         group_index: usize,
         alias: Option<&GroupAlias>,
         refusals: &mut Vec<BlobRefusal>,
-    ) -> JsonValue {
+    ) -> Result<JsonValue> {
         let alias_filter = alias.and_then(|alias| alias.filter.as_ref());
         let alias_order = alias.and_then(|alias| alias.order.as_ref());
         let alias_limit = alias.and_then(|alias| alias.limit.as_ref());
@@ -65,12 +65,12 @@ impl GroupByNode {
             && self.inner_group_by_fields.is_empty()
             && nested_group_index.is_none()
         {
-            return Self::render_docs_with_keys(
+            return Ok(Self::render_docs_with_keys(
                 docs.iter(),
                 render_keys,
                 self.collection_name.as_deref(),
                 refusals,
-            );
+            ));
         }
 
         let mut docs_to_render: Vec<&Doc> = if alias_filter.is_some() || alias_doc_ids.is_some() {
@@ -160,12 +160,12 @@ impl GroupByNode {
         }
 
         // Simple case: no nested _group, just render fields
-        Self::render_docs_with_keys(
+        Ok(Self::render_docs_with_keys(
             docs_to_render.iter().copied(),
             render_keys,
             self.collection_name.as_deref(),
             refusals,
-        )
+        ))
     }
 
     /// Build a sub-grouped _group array using inner_group_by_fields.
@@ -179,7 +179,7 @@ impl GroupByNode {
         docs: &[&Doc],
         child_mapping: Option<&DocumentMapping>,
         refusals: &mut Vec<BlobRefusal>,
-    ) -> JsonValue {
+    ) -> Result<JsonValue> {
         // Sub-group documents by the inner groupBy field values
         let mut sub_groups: Vec<Vec<&Doc>> = Vec::new();
         let mut sub_group_map: RapidHashMap<String, usize> =
@@ -235,7 +235,7 @@ impl GroupByNode {
 
             // Compute inner aggregates for this sub-group
             for agg_def in &self.inner_aggregates {
-                let value = Self::compute_inline_aggregate(agg_def, sub_group_docs);
+                let value = self.compute_inline_aggregate(agg_def, sub_group_docs)?;
                 obj.insert(agg_def.output_key.clone(), value);
             }
 
@@ -300,7 +300,7 @@ impl GroupByNode {
                             &inner_ordered,
                             inner_child_mapping,
                             refusals,
-                        )
+                        )?
                     } else {
                         Self::render_docs_with_keys(
                             inner_ordered.iter().copied(),
@@ -316,7 +316,7 @@ impl GroupByNode {
             array.push(JsonValue::Object(obj));
         }
 
-        JsonValue::Array(array)
+        Ok(JsonValue::Array(array))
     }
 
     /// Build the innermost (3rd-level) _group array with sub-grouping and aggregates.
@@ -328,7 +328,7 @@ impl GroupByNode {
         docs: &[&Doc],
         child_mapping: Option<&DocumentMapping>,
         refusals: &mut Vec<BlobRefusal>,
-    ) -> JsonValue {
+    ) -> Result<JsonValue> {
         // Sub-group documents by the third-level groupBy fields
         let mut sub_groups: Vec<Vec<&Doc>> = Vec::new();
         let mut sub_group_map: RapidHashMap<String, usize> =
@@ -376,14 +376,14 @@ impl GroupByNode {
 
             // Compute 3rd-level aggregates for this sub-group
             for agg_def in &self.third_level_aggregates {
-                let value = Self::compute_inline_aggregate(agg_def, sub_group_docs);
+                let value = self.compute_inline_aggregate(agg_def, sub_group_docs)?;
                 obj.insert(agg_def.output_key.clone(), value);
             }
 
             array.push(JsonValue::Object(obj));
         }
 
-        JsonValue::Array(array)
+        Ok(JsonValue::Array(array))
     }
 
     /// Build a nested _group array by sub-grouping documents.
@@ -397,7 +397,7 @@ impl GroupByNode {
         child_mapping: &DocumentMapping,
         inner_group_index: usize,
         refusals: &mut Vec<BlobRefusal>,
-    ) -> JsonValue {
+    ) -> Result<JsonValue> {
         // Sub-group fields: all render_keys except _group
         let sub_group_fields: Vec<_> = child_mapping
             .render_keys
@@ -454,7 +454,7 @@ impl GroupByNode {
                         inner_mapping,
                         inner_inner_group_index,
                         refusals,
-                    )
+                    )?
                 } else {
                     Self::render_docs_with_keys(
                         sub_group_docs.iter().copied(),
@@ -477,14 +477,14 @@ impl GroupByNode {
 
             // Compute inner aggregates for this sub-group
             for agg_def in &self.inner_aggregates {
-                let value = Self::compute_inline_aggregate(agg_def, sub_group_docs);
+                let value = self.compute_inline_aggregate(agg_def, sub_group_docs)?;
                 obj.insert(agg_def.output_key.clone(), value);
             }
 
             array.push(JsonValue::Object(obj));
         }
 
-        JsonValue::Array(array)
+        Ok(JsonValue::Array(array))
     }
 
     pub(super) fn build_group_key_for_fields(
@@ -517,30 +517,44 @@ impl GroupByNode {
         }
     }
 
-    /// Compute an aggregate value inline for a sub-group of documents.
-    fn compute_inline_aggregate(agg_def: &InnerAggregateDef, docs: &[&Doc]) -> JsonValue {
-        let visible_docs: Vec<&&Doc> = docs.iter().filter(|d| !d.hidden).collect();
-
-        match agg_def.aggregate_type {
-            AggregateType::Count => JsonValue::Number((visible_docs.len() as i64).into()),
+    /// Apply each alias's predicate to the original scan rows. Filtering the
+    /// rendered GROUP would lose unselected fields and affect sibling totals.
+    fn compute_inline_aggregate(
+        &self,
+        agg_def: &InnerAggregateDef,
+        docs: &[&Doc],
+    ) -> Result<JsonValue> {
+        let mut members = docs
+            .iter()
+            .copied()
+            .filter(|doc| !doc.hidden)
+            .filter_map(|doc| {
+                let Some(filter) = &agg_def.filter else {
+                    return Some(Ok(doc));
+                };
+                filter
+                    .matches(doc.fields(), &self.document_mapping)
+                    .map(|matched| matched.then_some(doc))
+                    .transpose()
+            });
+        Ok(match agg_def.aggregate_type {
+            AggregateType::Count => {
+                JsonValue::from(members.try_fold(0_u64, |n, doc| doc.map(|_| n + 1))?)
+            }
             AggregateType::Sum => {
                 let mut sum = SumOp::init_accumulator_as(agg_def.float);
-                for doc in visible_docs {
-                    SumOp::accumulate(&mut sum, doc.get(agg_def.field_index));
+                for doc in members {
+                    SumOp::accumulate(&mut sum, doc?.get(agg_def.field_index));
                 }
                 SumOp::finalize(&sum)
             }
             AggregateType::Average => {
-                // As AVG always accumulated: the rendered values in `f64`.
-                // Only numbers are counted.
                 let mut sum = 0.0;
                 let mut count = 0usize;
-                for doc in &visible_docs {
-                    if let Some(JsonValue::Number(number)) = doc.get(agg_def.field_index) {
-                        if let Some(value) = number.as_f64() {
-                            sum += value;
-                            count += 1;
-                        }
+                for doc in members {
+                    if let Some(value) = doc?.get(agg_def.field_index).and_then(JsonValue::as_f64) {
+                        sum += value;
+                        count += 1;
                     }
                 }
                 let avg = if count == 0 { 0.0 } else { sum / count as f64 };
@@ -548,25 +562,21 @@ impl GroupByNode {
                     .map(JsonValue::Number)
                     .unwrap_or_else(|| JsonValue::Number(serde_json::Number::from(0)))
             }
-            AggregateType::Min => {
-                let mut min = Extremum::new(Extreme::Min);
-                for doc in &visible_docs {
-                    if let Some(value) = doc.get(agg_def.field_index) {
-                        min.offer(value);
+            AggregateType::Min | AggregateType::Max => {
+                let direction = if matches!(agg_def.aggregate_type, AggregateType::Min) {
+                    Extreme::Min
+                } else {
+                    Extreme::Max
+                };
+                let mut extreme = Extremum::new(direction);
+                for doc in members {
+                    if let Some(value) = doc?.get(agg_def.field_index) {
+                        extreme.offer(value);
                     }
                 }
-                min.to_json()
+                extreme.to_json()
             }
-            AggregateType::Max => {
-                let mut max = Extremum::new(Extreme::Max);
-                for doc in &visible_docs {
-                    if let Some(value) = doc.get(agg_def.field_index) {
-                        max.offer(value);
-                    }
-                }
-                max.to_json()
-            }
-        }
+        })
     }
 
     /// Render a list of documents to a JSON array using the given render keys.
@@ -751,9 +761,12 @@ mod tests {
             field_index: count_index,
             // The physical field decides: Float `COUNT`.
             float: true,
+            filter: None,
         }]);
 
-        let rendered = node.build_group_array(&docs, 0, None, &mut Vec::new());
+        let rendered = node
+            .build_group_array(&docs, 0, None, &mut Vec::new())
+            .unwrap();
         let groups = rendered.as_array().expect("an array of groups");
         assert_eq!(groups.len(), 2, "one group per age");
         // The exact JSON value, not a rounded float comparison: an integer
