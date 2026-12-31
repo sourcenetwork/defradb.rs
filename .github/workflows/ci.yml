@@ -478,7 +478,8 @@ jobs:
             if (lower) core.info(`stack #${stack.number} pos ${stack.position}/${stack.size} base ${baseRef}: not the top or a main-based bottom, runs no suite`);
             // A ci:<job> label on a pull request runs that merge-queue job alone, with
             // only the builds it needs; ci:fast runs the fast checks on a single pull
-            // request; ci:full runs the whole suite, heavy jobs included.
+            // request and ci:code-shape the code shape lints; ci:full runs the whole
+            // suite, heavy jobs included.
             // queue-failure-labels.yml adds the label of each job that ejected the
             // pull request from the queue. path-labels works out the jobs the diff
             // needs; its labels write nothing to the pull request (a label added
@@ -595,7 +596,8 @@ jobs:
             // quick checks (lint, dependency checks, docs, OpenAPI); `full` is the
             // tree jobs (unit tests, binaries, testo), with `binaries`, `go`,
             // `testo` and `run.unit_tests` set below for a labelled job too;
-            // `code_shape` the lint tools.
+            // `code_shape` the lint tools, which `ci:code-shape` also runs on a
+            // single pull request.
             // A single pull request asks for none of them: besides Merge gate's own
             // checks, Format and scripts, C API compatibility and the cheap CAR
             // format check, it runs only the jobs its ci:<job> labels name. A pull
@@ -603,7 +605,7 @@ jobs:
             // checks and nothing else. `ci:fast` turns the fast checks on for
             // a single pull request; its ci: label still waits for approval.
             const fast = !reused && (!single || labels.includes('ci:fast'));
-            const codeShape = !codeShapeReused && !single;
+            const codeShape = !codeShapeReused && (!single || labels.includes('ci:code-shape'));
             core.setOutput('single', single ? 'true' : 'false');
             core.setOutput('fast', fast ? 'true' : 'false');
             core.setOutput('code_shape', codeShape ? 'true' : 'false');
