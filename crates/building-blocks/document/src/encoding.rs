@@ -812,9 +812,10 @@ fn decode_hex_blob(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }
-    text.as_bytes()
-        .chunks_exact(2)
-        .map(|pair| Some(from_hex_digit(pair[0])? << 4 | from_hex_digit(pair[1])?))
+    let (pairs, _) = text.as_bytes().as_chunks::<2>();
+    pairs
+        .iter()
+        .map(|[high, low]| Some((from_hex_digit(*high)? << 4) | from_hex_digit(*low)?))
         .collect()
 }
 
