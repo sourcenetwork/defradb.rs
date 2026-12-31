@@ -160,4 +160,57 @@ theorem unrendered_field_is_missing :
   -- "rating" was not asked for
   decide
 
+/-!
+## The join uses the field that is the other side of this relation
+
+`Author { COUNT(edited: {}) }` joins on a field of `Book`. `Book` may have
+several that point at `Author`: `author` for the relation `wrote` and `editor`
+for the relation `edited`.
+
+What must never happen: the count of `edited` joins on `author`, and so counts
+the books the author wrote (issue #4973).
+
+This models the choice of `target_relation_field` in
+`Planner::apply_aggregate_joins`, which `CollectionVersion::field_by_relation`
+(`crates/foundation/schema/src/collection.rs`) makes.
+-/
+
+-- A relation field of the related collection.
+structure Back where
+  -- Its name, such as `editor`.
+  name : String
+  -- The relation it is one side of, such as `edited`.
+  relation : String
+  -- The collection it points at, such as `Author`.
+  target : String
+  -- Lets Lean compare two fields.
+  deriving DecidableEq
+
+-- The rule: the first field that is a side of the relation `r`.
+def byRelation (fields : List Back) (r : String) : Option Back :=
+  fields.find? (fun f => f.relation == r)
+
+-- The old rule: the first field that points at the parent `p`.
+def byParent (fields : List Back) (p : String) : Option Back :=
+  fields.find? (fun f => f.target == p)
+
+-- The field the rule finds belongs to the relation asked for.
+theorem by_relation_finds_this_relation (fields : List Back) (r : String) (f : Back)
+    (h : byRelation fields r = some f) : f.relation = r := by
+  -- What `find?` returns passes its test, and the test is this equality.
+  simpa using List.find?_some h
+
+-- The fields of `Book` in the example above.
+def bookFields : List Back :=
+  -- The first side listed belongs to `wrote`, the second to `edited`.
+  [⟨"author", "wrote", "Author"⟩, ⟨"editor", "edited", "Author"⟩]
+
+-- Why the parent alone is not enough: it finds `author`, the other relation's
+-- field, where the rule finds `editor`.
+theorem by_parent_finds_another_relation :
+    (byParent bookFields "Author").map (·.name) = some "author" ∧
+      (byRelation bookFields "edited").map (·.name) = some "editor" := by
+  -- Both searches run on a list of two.
+  decide
+
 end AggregateJoinReuse

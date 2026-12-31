@@ -71,6 +71,14 @@ impl TransactionContext for DbTransactionContext {
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
+    fn on_abort(&self, callback: storage::corekv::OnAbort) -> query::error::Result<()> {
+        self.txn
+            .upgrade()
+            .ok_or_else(|| query::error::QueryError::execution("transaction is no longer active"))?
+            .on_abort(callback)
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))
+    }
+
     fn doc_fetcher(&self) -> Arc<dyn DocFetcher> {
         self.fetcher.clone()
     }

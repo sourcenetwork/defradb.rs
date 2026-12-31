@@ -13,8 +13,9 @@
 use std::path::{Path, PathBuf};
 
 use integration_test::actions::{
-    Actions, AddDACActorRelationship, AddDoc, GetCollections, ImportBackup, InspectBackup, NewNode,
-    ReadBackup, Request, SetActiveCollectionVersion, UpdateDoc, VerifyBackup,
+    Actions, AddDACActorRelationship, AddDoc, AddNACActorRelationship, Close, GetCollections,
+    ImportBackup, InspectBackup, NewNode, ReadBackup, Request, SetActiveCollectionVersion, Start,
+    UpdateDoc, VerifyBackup,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -884,4 +885,538 @@ fn a_store_whose_documents_break_a_unique_index_is_refused() {
     // That the converter gives this refusal for the archived store, and writes
     // no file, is asserted at the converter, in `tools/go-convert`'s
     // `TestFixturesConvertAsCommitted` and `TestAUniqueCollisionIsRefused`.
+}
+
+/// The broken fixture's DocID of the `collection` document whose `field` is
+/// `value`, as the Go node held it.
+fn broken_document(collection: &str, field: &str, value: &str) -> String {
+    go_held_documents("broken", collection)
+        .into_iter()
+        .find(|document| document[field] == value)
+        .and_then(|document| document["_docID"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("the broken fixture holds no {collection} {field} {value}"))
+}
+
+/// What the broken fixture's `--lock-broken-access` conversion locks: the
+/// Articles shared with an actor whose DID the Rust node refuses (`Strange`,
+/// and `Mixed`, also shared with every actor), the one archived (`Archived`),
+/// and everything under the policy the Rust node refuses: both Notes (`Owned`,
+/// and `Unowned`, which no one registered), the `@branchable` `Diary`'s
+/// document, and `Diary`'s own history.
+struct Locked {
+    /// The locked documents' DocIDs.
+    documents: Vec<String>,
+    /// The CID of every commit of a locked document.
+    commits: std::collections::BTreeSet<String>,
+    /// The CID of every commit of any document: a commit the Go node showed
+    /// that is none of these is `Diary`'s own, the fixture's one `@branchable`
+    /// collection, which is locked.
+    document_commits: std::collections::BTreeSet<String>,
+}
+
+impl Locked {
+    fn of_broken() -> Self {
+        let mut documents: Vec<String> = ["Strange", "Mixed", "Archived"]
+            .into_iter()
+            .map(|title| broken_document("Article", "title", title))
+            .collect();
+        documents.extend(
+            ["Owned", "Unowned"]
+                .into_iter()
+                .map(|text| broken_document("Note", "text", text)),
+        );
+        documents.push(broken_document("Diary", "entry", "Mine"));
+        let mut locked = Self {
+            documents,
+            commits: Default::default(),
+            document_commits: Default::default(),
+        };
+        // The owner, who reads every document the fixture holds, was asked
+        // for each one's commits.
+        for (request, data, identity) in go_documents("broken") {
+            let Some(doc) = request
+                .strip_prefix("query { _commits(docID: \"")
+                .and_then(|rest| rest.split('"').next())
+            else {
+                continue;
+            };
+            if identity != Some(1) {
+                continue;
+            }
+            let cids = data["_commits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|commit| commit["cid"].as_str().map(str::to_owned));
+            for cid in cids {
+                if locked.is_locked(doc) {
+                    locked.commits.insert(cid.clone());
+                }
+                locked.document_commits.insert(cid);
+            }
+        }
+        locked
+    }
+
+    fn is_locked(&self, doc: &str) -> bool {
+        self.documents.iter().any(|locked| locked == doc)
+    }
+
+    /// The Go node's answer to `request` with what is locked gone: a locked
+    /// document's commits are none, a collection's documents leave it out, and
+    /// the commits with no field leave out the locked documents' and
+    /// `Diary`'s own.
+    fn hide(&self, request: &str, data: Value) -> Value {
+        if self
+            .documents
+            .iter()
+            .any(|doc| request.contains(&format!("docID: \"{doc}\"")))
+        {
+            return json!({ "_commits": [] });
+        }
+        let collection_commits = request.starts_with("query { _commits(filter:");
+        let Value::Object(fields) = data else {
+            return unordered(data);
+        };
+        let fields = fields
+            .into_iter()
+            .map(|(key, value)| match value {
+                Value::Array(items) => (
+                    key,
+                    Value::Array(
+                        items
+                            .into_iter()
+                            .filter(|item| match item["cid"].as_str() {
+                                Some(cid) if collection_commits => {
+                                    !self.commits.contains(cid)
+                                        && self.document_commits.contains(cid)
+                                }
+                                _ => !item["_docID"]
+                                    .as_str()
+                                    .is_some_and(|doc| self.is_locked(doc)),
+                            })
+                            .collect(),
+                    ),
+                ),
+                other => (key, other),
+            })
+            .collect();
+        unordered(Value::Object(fields))
+    }
+}
+
+/// `mutation`, an update or a delete of `collection`'s document (`verb`), on
+/// db0 as client identity `seed` (none when `None`) changes nothing: the
+/// document is not one the identity may see, so the mutation finds no
+/// document to write.
+fn writes_nothing(seed: Option<u64>, verb: &str, collection: &str, mutation: String) -> Actions {
+    Request {
+        request: mutation.into(),
+        expected_data: json!({ format!("{verb}_{collection}"): [] }),
+        common: Common {
+            identity_seed: seed,
+            ..on("db0")
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+/// A store converted with `--lock-broken-access` restores every document,
+/// each one no broken rule is on answering every query and `_commits` as the
+/// Go node answered it, to its owner (client identity 1), the reader it
+/// granted (2), a stranger (3) and no identity, and each locked one hidden
+/// from all four, in queries and in its commits: the old owner, the reader of
+/// the archived document, and no identity for the document Go shared with
+/// every actor and the Note no one registered, which Go showed to anyone. The
+/// `@branchable` `Diary`'s own commits are hidden from all four as well. No one
+/// updates or deletes a locked document either, its old owner included, nor
+/// no identity the Note Go showed to anyone: read afterwards as the node
+/// identity, which owns them, each holds its Go value, is not deleted and has
+/// the Go node's commits. The backup verifies and restores
+/// the Go node's collections, Note and Diary under the Rust node's stand-in
+/// for their policy, kept under the Go node's ID.
+#[test]
+#[mantra_macros::req_test("defra.backup.convert.go.lock")]
+#[mantra_macros::req_test("defra.backup.convert.go.policy")]
+#[mantra_macros::req_test("defra.backup.convert.go.relationships")]
+fn a_locked_conversion_hides_what_it_locked_and_keeps_the_rest() {
+    let locked = Locked::of_broken();
+    let mut actions = vec![
+        VerifyBackup {
+            files: vec!["broken.car".into()],
+            copy_from: Some(fixture("broken", "store.car")),
+            signatures: true,
+            expected_data: json!({ "verified": 1 }),
+            ..Default::default()
+        }
+        .into(),
+        ReadBackup {
+            file: "broken.car".into(),
+            copy_from: Some(fixture("broken", "store.car")),
+            expected_data: expected_layout("broken"),
+            ..Default::default()
+        }
+        .into(),
+        broken_node(),
+        import("broken", "db0"),
+        GetCollections {
+            expected_data: expected_collections("broken"),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    for (request, data, identity) in go_documents("broken") {
+        if request.contains("showDeleted") {
+            continue;
+        }
+        actions.push(
+            Request {
+                expected_data: locked.hide(&request, data),
+                request: request.into(),
+                common: Common {
+                    identity_seed: identity,
+                    ..on("db0")
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    let strange = broken_document("Article", "title", "Strange");
+    let mixed = broken_document("Article", "title", "Mixed");
+    let archived = broken_document("Article", "title", "Archived");
+    let owned = broken_document("Note", "text", "Owned");
+    let unowned = broken_document("Note", "text", "Unowned");
+    let mine = broken_document("Diary", "entry", "Mine");
+    let update = |collection: &str, field: &str, doc: &str| {
+        format!(
+            "mutation {{ update_{collection}(docID: \"{doc}\", input: {{{field}: \"Taken\"}}) {{ _docID }} }}"
+        )
+    };
+    let delete = |collection: &str, doc: &str| {
+        format!("mutation {{ delete_{collection}(docID: \"{doc}\") {{ _docID }} }}")
+    };
+    actions.extend([
+        writes_nothing(
+            Some(1),
+            "update",
+            "Article",
+            update("Article", "title", &strange),
+        ),
+        writes_nothing(
+            Some(1),
+            "update",
+            "Article",
+            update("Article", "title", &mixed),
+        ),
+        writes_nothing(Some(1), "delete", "Article", delete("Article", &archived)),
+        writes_nothing(Some(1), "update", "Note", update("Note", "text", &owned)),
+        writes_nothing(None, "update", "Note", update("Note", "text", &unowned)),
+        writes_nothing(None, "delete", "Note", delete("Note", &unowned)),
+        writes_nothing(Some(1), "update", "Diary", update("Diary", "entry", &mine)),
+    ]);
+    // None of those mutations wrote: read as the node identity, which owns
+    // every locked document, each one holds its Go value, is not deleted and
+    // has the commits the Go node showed.
+    for (collection, field, value, doc) in [
+        ("Article", "title", "Strange", &strange),
+        ("Article", "title", "Mixed", &mixed),
+        ("Article", "title", "Archived", &archived),
+        ("Note", "text", "Owned", &owned),
+        ("Note", "text", "Unowned", &unowned),
+        ("Diary", "entry", "Mine", &mine),
+    ] {
+        actions.extend(unchanged(collection, field, value, doc));
+    }
+    run(actions);
+}
+
+/// `collection`'s document `doc`, read as db0's own identity with deleted
+/// documents shown, holds `value` in `field`, is not deleted, and has every
+/// commit the Go node showed for it.
+fn unchanged(collection: &str, field: &str, value: &str, doc: &str) -> [Actions; 2] {
+    let commits = format!(
+        "query {{ _commits(docID: \"{doc}\") {{ cid docID height fieldName links {{ cid fieldName }} }} }}"
+    );
+    let go_commits = go_documents("broken")
+        .into_iter()
+        .filter(|(request, _, _)| *request == commits)
+        .map(|(_, data, _)| data)
+        .max_by_key(|data| data["_commits"].as_array().map_or(0, Vec::len))
+        .expect("the broken fixture asked for each document's commits");
+    [
+        Request {
+            request: format!(
+                "query {{ {collection}(docID: \"{doc}\", showDeleted: true) {{ {field} _deleted }} }}"
+            )
+            .into(),
+            expected_data: json!({ collection: [{ field: value, "_deleted": false }] }),
+            common: as_node(),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: commits.into(),
+            expected_data: unordered(go_commits),
+            common: as_node(),
+            ..Default::default()
+        }
+        .into(),
+    ]
+}
+
+/// The broken fixture's node identity: the Rust harness's node identity 9,
+/// which `tools/go-convert/fixtures.sh` puts in the Go node's keyring before
+/// it first starts. A `--lock-broken-access` conversion registers each locked
+/// object to it.
+const BROKEN_NODE: u64 = 9;
+
+/// db0, started with the broken fixture's node identity as its own, as a Rust
+/// node started on the Go node's keyring has it.
+fn broken_node() -> Actions {
+    NewNode {
+        node_identity_seed: Some(BROKEN_NODE),
+        common: on("db0"),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// Acting as db0's own identity.
+fn as_node() -> Common {
+    Common {
+        identity_node: Some("db0".into()),
+        ..on("db0")
+    }
+}
+
+/// The DID the converter read from the Go node's keyring, which the Go node
+/// reported as its own, is the one the Rust node derives for the same key:
+/// the restored node's identity owns what the conversion locked.
+#[test]
+#[mantra_macros::req_test("defra.backup.convert.go.lock")]
+fn the_go_node_and_the_rust_node_derive_the_same_node_identity() {
+    let reported = std::fs::read_to_string(fixture("broken", "node-identity"))
+        .expect("read the broken fixture's node identity");
+    assert_eq!(
+        integration_test::scenario::identity::node_did(BROKEN_NODE),
+        reported.trim()
+    );
+}
+
+/// The DocIDs of `collection`'s broken-fixture documents read on db0 as client
+/// identity `seed` (none when `None`) must be those of `values`, in any order.
+fn broken_docs_as(seed: Option<u64>, collection: &str, values: &[&str]) -> Actions {
+    broken_docs(
+        Common {
+            identity_seed: seed,
+            ..on("db0")
+        },
+        collection,
+        values,
+    )
+}
+
+/// The DocIDs of `collection`'s broken-fixture documents read as `common`
+/// says must be those of `values`, in any order.
+fn broken_docs(common: Common, collection: &str, values: &[&str]) -> Actions {
+    let field = match collection {
+        "Note" => "text",
+        "Diary" => "entry",
+        _ => "title",
+    };
+    let expected = values
+        .iter()
+        .map(|value| json!({ "_docID": broken_document(collection, field, value) }))
+        .collect::<Vec<_>>();
+    Request {
+        request: format!("query {{ {collection} {{ _docID }} }}").into(),
+        expected_data: json!({ collection: m::unordered(json!(expected)) }),
+        common,
+        ..Default::default()
+    }
+    .into()
+}
+
+/// A locked document is reached by the node's administrator acting as the
+/// node's identity, which owns it, and shared through the normal access
+/// control: before, its old owner (client identity 1) reads neither the Note
+/// under the policy the Rust node refuses nor the Article locked for its grant
+/// to an actor the Rust node refuses, while the node identity reads every
+/// locked document beside those shared with every actor, and updates the Note.
+/// The node identity then grants the old owner
+/// `reader` on the Article, by the Go policy, and `reader` and `updater` on the
+/// Note, by the stand-in; the old owner reads both, the Article's commits as
+/// the Go node showed them to it, and updates the Note, but cannot share the
+/// Article, which the node identity still owns, nor can the node identity make
+/// anyone else its owner. What was not shared stays hidden from the reader
+/// (2), a stranger (3) and no identity.
+#[test]
+#[mantra_macros::req_test("defra.backup.convert.go.lock")]
+fn the_node_identity_shares_a_locked_document() {
+    let strange = broken_document("Article", "title", "Strange");
+    let owned = broken_document("Note", "text", "Owned");
+    let grant = |collection: &str, doc: &str, relation: &str| -> Actions {
+        AddDACActorRelationship {
+            collection: collection.into(),
+            doc_id: doc.into(),
+            relation: relation.into(),
+            target_identity_seed: Some(1),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_node(),
+            ..Default::default()
+        }
+        .into()
+    };
+    let update_note = |text: &str, common: Common| -> Actions {
+        Request {
+            request: format!(
+                "mutation {{ update_Note(docID: \"{owned}\", input: {{text: \"{text}\"}}) {{ text }} }}"
+            )
+            .into(),
+            expected_data: json!({ "update_Note": [{ "text": text }] }),
+            common,
+            ..Default::default()
+        }
+        .into()
+    };
+    let commits = format!(
+        "query {{ _commits(docID: \"{strange}\") {{ cid docID height fieldName links {{ cid fieldName }} }} }}"
+    );
+    let go_commits = go_documents("broken")
+        .into_iter()
+        .find(|(request, _, identity)| *request == commits && *identity == Some(1))
+        .map(|(_, data, _)| unordered(data))
+        .expect("the broken fixture asked for the Strange Article's commits as its owner");
+    let as_seed = |seed: u64| Common {
+        identity_seed: Some(seed),
+        ..on("db0")
+    };
+    let actions: Vec<Actions> = vec![
+        broken_node(),
+        import("broken", "db0"),
+        broken_docs_as(Some(1), "Note", &[]),
+        broken_docs_as(Some(1), "Article", &["Kept", "Shared", "Public"]),
+        broken_docs(
+            as_node(),
+            "Article",
+            &["Shared", "Strange", "Mixed", "Archived", "Public"],
+        ),
+        broken_docs(as_node(), "Note", &["Owned", "Unowned"]),
+        broken_docs(as_node(), "Diary", &["Mine"]),
+        update_note("Owned, by the node", as_node()),
+        grant("Article", &strange, "reader"),
+        grant("Note", &owned, "reader"),
+        grant("Note", &owned, "updater"),
+        broken_docs_as(Some(1), "Article", &["Kept", "Shared", "Strange", "Public"]),
+        broken_docs_as(Some(1), "Note", &["Owned"]),
+        Request {
+            request: commits.into(),
+            expected_data: go_commits,
+            common: as_seed(1),
+            ..Default::default()
+        }
+        .into(),
+        update_note("Owned again", as_seed(1)),
+        AddDACActorRelationship {
+            collection: "Article".into(),
+            doc_id: strange.as_str().into(),
+            relation: "reader".into(),
+            target_identity_seed: Some(2),
+            expected_error: Some("not document owner".into()),
+            common: as_seed(1),
+            ..Default::default()
+        }
+        .into(),
+        AddDACActorRelationship {
+            collection: "Article".into(),
+            doc_id: strange.as_str().into(),
+            relation: "owner".into(),
+            target_identity_seed: Some(1),
+            expected_error: Some("owner relation".into()),
+            common: as_node(),
+            ..Default::default()
+        }
+        .into(),
+        broken_docs_as(Some(2), "Article", &["Kept", "Shared", "Public"]),
+        broken_docs_as(Some(2), "Note", &[]),
+        broken_docs_as(Some(3), "Note", &[]),
+        broken_docs_as(None, "Note", &[]),
+        broken_docs_as(Some(1), "Diary", &[]),
+    ];
+    run(actions);
+}
+
+/// With node access control on, the node identity reaches and shares a locked
+/// document with no node permission granted to it, as the node's own identity
+/// holds every node permission: before it shares, the old owner (1), given
+/// `get-collection` and `read-document` on the node by its administrator
+/// (client identity 4, the node's NAC owner), does not read the Article
+/// locked for its grant to an actor the Rust node refuses, while the node
+/// identity reads it beside the documents shared with every actor; after the
+/// node identity grants the old owner `reader`, the old owner reads it.
+#[test]
+#[mantra_macros::req_test("defra.backup.convert.go.lock")]
+fn with_node_access_control_the_node_identity_shares_a_locked_document() {
+    let strange = broken_document("Article", "title", "Strange");
+    let as_seed = |seed: u64| Common {
+        identity_seed: Some(seed),
+        ..on("db0")
+    };
+    let nac_grant = |relation: &str| -> Actions {
+        AddNACActorRelationship {
+            relation: relation.into(),
+            target_identity_seed: Some(1),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_seed(4),
+            ..Default::default()
+        }
+        .into()
+    };
+    let actions: Vec<Actions> = vec![
+        broken_node(),
+        Close {
+            keep_data: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        Start {
+            enable_nac: true,
+            node_identity_seed: Some(BROKEN_NODE),
+            common: as_seed(4),
+            ..Default::default()
+        }
+        .into(),
+        ImportBackup {
+            file: "broken.car".into(),
+            copy_from: Some(fixture("broken", "store.car")),
+            expected_data: json!({}),
+            common: as_seed(4),
+            ..Default::default()
+        }
+        .into(),
+        nac_grant("get-collection"),
+        nac_grant("read-document"),
+        broken_docs_as(Some(1), "Article", &["Kept", "Shared", "Public"]),
+        broken_docs(
+            as_node(),
+            "Article",
+            &["Shared", "Strange", "Mixed", "Archived", "Public"],
+        ),
+        AddDACActorRelationship {
+            collection: "Article".into(),
+            doc_id: strange.as_str().into(),
+            relation: "reader".into(),
+            target_identity_seed: Some(1),
+            expected_data: json!({ "existedAlready": false }),
+            common: as_node(),
+            ..Default::default()
+        }
+        .into(),
+        broken_docs_as(Some(1), "Article", &["Kept", "Shared", "Strange", "Public"]),
+    ];
+    run(actions);
 }
