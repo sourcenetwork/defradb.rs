@@ -16,6 +16,29 @@ pub struct ValueId {
     size: u64,
 }
 
+/// Works out the id of a value whose bytes arrive in parts.
+#[derive(Default)]
+pub struct ValueHasher {
+    hasher: blake3::Hasher,
+    size: u64,
+}
+
+impl ValueHasher {
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.hasher.update(bytes);
+        self.size += bytes.len() as u64;
+    }
+
+    /// How many bytes were added so far.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn finish(&self) -> ValueId {
+        ValueId::new(self.hasher.finalize(), self.size)
+    }
+}
+
 impl ValueId {
     /// The id of `bytes`.
     pub fn of(bytes: &[u8]) -> Self {

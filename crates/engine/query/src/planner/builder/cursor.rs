@@ -9,7 +9,7 @@ use crate::plan::{CursorDirection, CursorNode};
 use crate::planner::index_selection::CursorSeek;
 use crate::planner::PlanNode;
 use cursor::Cursor;
-use schema::{CollectionVersion, IndexDescription};
+use schema::{CollectionVersion, IndexDescription, ScalarKind};
 use storage::field_value::encode_field_value;
 use storage::keys::IndexDataStoreKey;
 
@@ -50,10 +50,20 @@ pub(crate) fn expand_cursor_plan(
         (CursorDirection::Forward, params.first)
     };
 
-    // The fetch bound for index scans: `page_size + 1` (the `+1` is the
-    // has-next/has-prev probe row). `None` when `first`/`last` was omitted,
-    // leaving the scan unbounded (matches Go).
-    let fetch_limit = limit.map(|p| p + 1);
+    // A JSON order stores paths and typed leaves, not one scalar key per
+    // document. A token holds the whole value: neither seeking to that value
+    // nor counting leaf entries for lookahead locates a document boundary.
+    let leaf_order = order_fields.iter().any(|condition| {
+        condition
+            .fields
+            .first()
+            .and_then(|name| collection.field_by_name(name))
+            .and_then(|field| field.kind.as_scalar())
+            .is_some_and(|kind| kind.base_kind() == ScalarKind::NillableJson)
+    });
+
+    // For ordinary keys fetch one extra row for hasNext/hasPrev.
+    let fetch_limit = limit.filter(|_| !leaf_order).map(|p| p + 1);
 
     // The cursor token that drives this page's seek, if any. Page 1 has none.
     let has_active_cursor = match direction {
@@ -73,7 +83,7 @@ pub(crate) fn expand_cursor_plan(
         reversed,
         &order_fields,
         collection,
-        matched_index.as_ref(),
+        matched_index.as_ref().filter(|_| !leaf_order),
         fetch_limit,
     )?;
 
