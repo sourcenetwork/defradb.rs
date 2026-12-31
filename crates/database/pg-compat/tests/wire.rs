@@ -1635,6 +1635,91 @@ fn delete_returning_survives_collection_removal_after_dispatch() {
     .unwrap();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.catalog.lookup")]
+fn column_discovery_never_reports_partial_success() {
+    struct Catalog {
+        names: [&'static str; 2],
+        schemas: StaticCollectionProvider,
+    }
+
+    #[async_trait]
+    impl query::CollectionProvider for Catalog {
+        async fn get_collection(
+            &self,
+            name: &str,
+        ) -> query::Result<Option<Arc<schema::CollectionVersion>>> {
+            if name == "Broken" {
+                return Err(query::QueryError::internal("column lookup failed"));
+            }
+            self.schemas.get_collection(name).await
+        }
+
+        async fn list_collections(&self) -> query::Result<Vec<String>> {
+            Ok(self.names.map(str::to_owned).into())
+        }
+    }
+
+    const SQL: &str = "SELECT column_name FROM information_schema.columns ORDER BY column_name";
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        for names in [
+            ["Users", "Broken"],
+            ["Broken", "Users"],
+            ["Users", "Gone"],
+            ["Posts", "Users"],
+        ] {
+            let schemas = StaticCollectionProvider::new(
+                [("Users", "name"), ("Posts", "title")]
+                    .map(|(table, column)| {
+                        schema::CollectionVersion::new(
+                            table,
+                            "version",
+                            table,
+                            vec![schema::FieldDescription::new(
+                                "field",
+                                column,
+                                schema::FieldKind::Scalar(schema::ScalarKind::String),
+                                schema::CType::LwwRegister,
+                            )],
+                        )
+                    })
+                    .into(),
+            );
+            let scope = edge.scope();
+            let collections = Arc::new(Catalog { names, schemas });
+            let (address, server) =
+                server_with_schema(&edge, &scope, Arc::new(UnusedExecutor), collections).await;
+            let mut client = TcpStream::connect(address).await.unwrap();
+            anonymous_startup(&mut client).await;
+            if names.contains(&"Broken") {
+                let (kinds, body) = statement(&mut client, SQL).await;
+                assert_eq!(kinds, b"EZ", "no rows or row description for {names:?}");
+                let (code, message) = error_fields(&body);
+                assert_eq!(code, "XX000");
+                assert!(message.contains("column lookup failed"), "{message}");
+            } else {
+                send(&mut client, &message(b'Q', &cstring(SQL))).await;
+                assert_eq!(receive(&mut client).await.0, b'T');
+                let expected: &[&str] = if names.contains(&"Gone") {
+                    &["name"]
+                } else {
+                    &["name", "title"]
+                };
+                for column in expected {
+                    let (tag, row) = receive(&mut client).await;
+                    assert_eq!(tag, b'D');
+                    assert_eq!(&row[6..], column.as_bytes());
+                }
+                assert_eq!(receive(&mut client).await.0, b'C');
+                assert_eq!(receive(&mut client).await.0, b'Z');
+            }
+            shut_down(scope, client, server).await;
+        }
+    })
+    .unwrap();
+}
+
 /// Drive the real SQL handler through a failure on the second row's
 /// existence check. Every issued operation must share the batch handle.
 #[test]

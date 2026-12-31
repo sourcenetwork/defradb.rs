@@ -108,35 +108,41 @@ impl DefraQueryHandler {
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
         let mut rows = Vec::new();
         for name in &names {
-            if let Ok(Some(col)) = self.collections.get_collection(name).await {
-                for (pos, field) in col.fields.iter().enumerate() {
-                    if !field.kind.is_scalar() {
-                        continue;
-                    }
-                    rows.push(vec![
-                        (
-                            "columns.table_schema".to_string(),
-                            Cell::Text("public".to_string()),
-                        ),
-                        ("columns.table_name".to_string(), Cell::Text(name.clone())),
-                        (
-                            "columns.column_name".to_string(),
-                            Cell::Text(field.name.clone()),
-                        ),
-                        (
-                            "columns.ordinal_position".to_string(),
-                            Cell::Int((pos + 1) as i64),
-                        ),
-                        (
-                            "columns.data_type".to_string(),
-                            Cell::Text(encode::field_kind_to_pg_type_name(&field.kind)),
-                        ),
-                        (
-                            "columns.is_nullable".to_string(),
-                            Cell::Text("YES".to_string()),
-                        ),
-                    ]);
+            let Some(col) = self
+                .collections
+                .get_collection(name)
+                .await
+                .map_err(|e| PgWireError::ApiError(Box::new(e)))?
+            else {
+                continue;
+            };
+            for (pos, field) in col.fields.iter().enumerate() {
+                if !field.kind.is_scalar() {
+                    continue;
                 }
+                rows.push(vec![
+                    (
+                        "columns.table_schema".to_string(),
+                        Cell::Text("public".to_string()),
+                    ),
+                    ("columns.table_name".to_string(), Cell::Text(name.clone())),
+                    (
+                        "columns.column_name".to_string(),
+                        Cell::Text(field.name.clone()),
+                    ),
+                    (
+                        "columns.ordinal_position".to_string(),
+                        Cell::Int((pos + 1) as i64),
+                    ),
+                    (
+                        "columns.data_type".to_string(),
+                        Cell::Text(encode::field_kind_to_pg_type_name(&field.kind)),
+                    ),
+                    (
+                        "columns.is_nullable".to_string(),
+                        Cell::Text("YES".to_string()),
+                    ),
+                ]);
             }
         }
         Ok(rows)
