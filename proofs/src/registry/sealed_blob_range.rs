@@ -30,6 +30,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/engine/storage/src/stores/sealed_range_tests.rs lengths_around_a_block_border, plain_len_refuses_lengths_no_value_has, the_whole_value_opens_and_checks_the_tag; tools/integration-test/tests/testo/blob/encrypted.rs a_large_value_in_an_encrypted_field_is_sealed_under_its_own_key",
     },
     Property {
+        // An edit encrypts its value while the bytes still arrive, so where one part
+        // ends must not show in what is stored.
+        family: "Sealed blob range",
+        name: "parts_are_stored_as_the_whole — a value that arrives in parts, split anywhere, is stored as the same blocks under the same numbers as one sealed whole, its last block only when it is not full or the value is empty",
+        axis: Lean,
+        anchor: "crates/engine/storage/src/stores/sealed_range.rs BlockSealer; crates/database/db/src/write/blob_writer.rs write, end",
+        model_ref: "SealedBlobRange.parts_are_stored_as_the_whole (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/engine/storage/src/stores/sealed_range_tests.rs a_value_sealed_in_parts_opens_as_the_whole; crates/entry-points/defra-node/tests/integration/blob_edit.rs an_edit_of_an_encrypted_value_stores_no_plain_bytes",
+    },
+    Property {
         // Two seals of the same bytes differ, and an immutable field is compared
         // by what is stored, here and on every peer.
         family: "Sealed blob range",

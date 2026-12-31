@@ -279,6 +279,27 @@ impl PieceStore {
         Ok(list.root())
     }
 
+    /// [`Self::put_cut_uploaded`] for a value sealed with `key`, stored with its list.
+    pub async fn put_sealed_uploaded(
+        &self,
+        uploader: &str,
+        id: ValueId,
+        pieces: &[Piece],
+        list: &PieceList,
+        key: &PieceKey,
+    ) -> crate::Result<ListRoot> {
+        let seal = SealRef {
+            root: list.root(),
+            key: key.id(),
+        };
+        let record = held_key(BlobUploadKey::bytes_for(&id.to_cid().to_string(), uploader));
+        let record = Some((record, seal.to_string().into_bytes()));
+        let mut put = self.list_put(list, record).await?;
+        put.seal = Some(PutSeal::new(list.root(), key));
+        self.write_cut(pieces, Some(put)).await?;
+        Ok(list.root())
+    }
+
     /// Stores `pieces` of a value whose list is not known yet, sharing commits.
     pub async fn put_pieces(&self, pieces: &[Piece]) -> crate::Result<()> {
         self.write_cut(pieces, None).await
@@ -361,6 +382,7 @@ impl PieceStore {
             key: list_key(&list.root_cid().to_bytes()),
             bytes: list.encode(),
             record,
+            seal: None,
             hold,
             uses,
         })
@@ -419,10 +441,7 @@ impl PieceStore {
     /// Stores the key a sealed value's pieces are sealed with. Another key for
     /// the same root is kept beside it.
     pub async fn put_seal(&self, root: ListRoot, key: &PieceKey) -> crate::Result<()> {
-        let attempt = Box::new(PutSeal {
-            key: seal_key(&root.to_cid().to_bytes(), key.id().as_bytes()),
-            bytes: key.as_bytes().to_vec(),
-        });
+        let attempt = Box::new(PutSeal::new(root, key));
         transact::<_, ()>(&self.store, self.retry, None, attempt)
             .await
             .map_err(|error| PieceError::Store(error.into_storage()).into())
@@ -800,6 +819,8 @@ struct PutList {
     /// The raw key and the value recording the list as fetched for a document or
     /// uploaded by an identity, if any.
     record: Option<(Vec<u8>, Vec<u8>)>,
+    /// The key of a sealed value. A record must never name a value without it.
+    seal: Option<PutSeal>,
     /// The raw key of the writer's hold on the list. Written even when the list
     /// is stored: a commit that writes nothing is not checked against a sweep.
     hold: Option<Vec<u8>>,
@@ -865,6 +886,9 @@ impl RetryAttemptFn for PutList {
             if let Some(hold) = &self.hold {
                 txn.set(hold, &[]).await?;
             }
+            if let Some(seal) = &mut self.seal {
+                seal.run(txn).await?;
+            }
             if let Some((key, value)) = &self.record {
                 txn.set(key, value).await?;
             }
@@ -877,6 +901,15 @@ impl RetryAttemptFn for PutList {
 struct PutSeal {
     key: Vec<u8>,
     bytes: Vec<u8>,
+}
+
+impl PutSeal {
+    fn new(root: ListRoot, key: &PieceKey) -> Self {
+        Self {
+            key: seal_key(&root.to_cid().to_bytes(), key.id().as_bytes()),
+            bytes: key.as_bytes().to_vec(),
+        }
+    }
 }
 
 impl RetryAttemptFn for PutSeal {

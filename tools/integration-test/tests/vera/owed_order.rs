@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use acp::{DocumentACP as _, DocumentPermission, Identity, OwedScope, OwedSettlement};
 use defra_core::thread_bounds::MaybeBoxFuture;
-use defra_node::{DocumentAcpProvider, Node, QueryRequest, RelationshipChange};
+use defra_node::{DocumentAcpProvider, QueryRequest, RelationshipChange};
 use regolith::sync::{Event, SegQueue};
 use vera::vera_rs::RpcTransport;
 use vera::{AcpTuning, VeraDocumentACP, VeraProvider};
@@ -107,7 +107,7 @@ async fn a_grant_still_in_flight_cannot_land_after_the_revocation_that_follows_i
             .expect("provider");
         let channel = channel.expect("the channel");
         let provider: Arc<dyn VeraProvider> = Arc::new(provider);
-        let node = Node::builder()
+        let node = integration_test::node_builder()
             .with_document_acp_provider(DocumentAcpProvider::new(provider))
             .build()
             .await

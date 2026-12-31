@@ -178,7 +178,7 @@ impl PlanNode for GroupByNode {
         for alias in &self.group_aliases {
             let mut refusals = Vec::new();
             let group_array =
-                self.build_group_array(group_docs, alias.index, Some(alias), &mut refusals);
+                self.build_group_array(group_docs, alias.index, Some(alias), &mut refusals)?;
             self.current_doc.refuse(refusals);
             self.current_doc.set(alias.index, group_array);
         }

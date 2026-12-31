@@ -20,14 +20,14 @@ impl Node {
     ) -> Result<BlobSeekReader> {
         let identity = acting_identity(context)?;
         // Never the unbound handle: it knows nothing of who is asking.
-        let rest = self.rest.bind_request(context).ok_or_else(|| {
+        let rest = self.state().rest.bind_request(context).ok_or_else(|| {
             Error::Query(query::QueryError::execution(
                 "Blob reads are not available on this node",
             ))
         })?;
         let (collection, doc_id) = (collection.to_owned(), doc_id.to_owned());
         let (field, version) = (field.to_owned(), version.map(str::to_owned));
-        let handle = run_on_pool!(self.database.pool(), async move {
+        let handle = run_on_pool!(self.pool(), async move {
             rest.get_blob(
                 &collection,
                 &doc_id,
@@ -38,7 +38,7 @@ impl Node {
             .await
             .map_err(Error::from)
         })?;
-        let reader = BlobReader::new(Arc::clone(&self.database), handle);
+        let reader = BlobReader::new(Arc::clone(&self.state().database), handle);
         Ok(BlobSeekReader::new(reader))
     }
 }
