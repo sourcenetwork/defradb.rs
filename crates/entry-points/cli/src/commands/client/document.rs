@@ -205,7 +205,8 @@ impl DocumentGetArgs {
         if !is_answered && response.has_errors() {
             return Err(Error::Server(response.error_message()));
         }
-        // A Blob over the read cap answers an error beside the document.
+        // The document was answered, so any error beside it is a warning, such as a Blob
+        // over the read cap.
         for error in &response.errors {
             eprintln!("Warning: {}", error.message);
         }
