@@ -1,7 +1,8 @@
 //! Pinc peer authentication uses hybrid Ed25519 + ML-DSA-65 identities.
 
 use integration_test::actions::{
-    AddCollection, AddDoc, AddReplicator, NewNode, PeerInfo, WaitForPeersEvents, WaitForSync,
+    AddCollection, AddDoc, AddReplicator, NewNode, PeerInfo, Restart, WaitForPeersEvents,
+    WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -169,6 +170,47 @@ fn two_hybrid_identity_peers_replicate() {
                 node: Some("db1".into()),
                 ..Default::default()
             },
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    case.id = integration_test::scenario_id!();
+    case.without_db = true;
+    case.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
+    case.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.peers.pinc_hybrid_identity")]
+fn a_restart_keeps_the_hybrid_peer_id() {
+    let on_db0 = || Common {
+        node: Some("db0".into()),
+        ..Default::default()
+    };
+    let mut case = TestCase::from_actions(vec![
+        NewNode {
+            network: true,
+            database_dir: Some(String::new()),
+            common: on_db0(),
+            ..Default::default()
+        }
+        .into(),
+        PeerInfo {
+            id_only: true,
+            expected_data: json!({ "peerID": m::unique("hybrid_peer") }),
+            common: on_db0(),
+            ..Default::default()
+        }
+        .into(),
+        Restart {
+            common: on_db0(),
+            ..Default::default()
+        }
+        .into(),
+        PeerInfo {
+            id_only: true,
+            expected_data: json!({ "peerID": m::same("hybrid_peer") }),
+            common: on_db0(),
             ..Default::default()
         }
         .into(),

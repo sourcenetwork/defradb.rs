@@ -2,7 +2,6 @@
 //! up into its backup directory, listed and purged there through the
 //! embedded node, HTTP and the CLI, and restored with no node running.
 
-use defra_node::Node;
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddNACActorRelationship, Close, CreateStoreBackup,
     CutStoreRestoreShort, ListStoreBackups, NewNode, PurgeStoreBackups, Request,
@@ -412,7 +411,7 @@ impl Action for EncryptedRoundTrip {
         let root = tempfile::tempdir().unwrap();
         let (data, backups) = (root.path().join("data"), root.path().join("backups"));
         let users = state.block_on(async {
-            let node = Node::builder()
+            let node = integration_test::node_builder()
                 .data_path(&data)
                 .with_backup_dir(&backups)
                 .with_at_rest_encryption_key(AT_REST_KEY)
@@ -464,7 +463,7 @@ impl Action for EncryptedRoundTrip {
         );
 
         state.block_on(async {
-            let restored = Node::builder()
+            let restored = integration_test::node_builder()
                 .data_path(&into)
                 .with_at_rest_encryption_key(AT_REST_KEY)
                 .build()
@@ -500,7 +499,7 @@ impl Action for BackupDirectoryInsideStore {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
         let refused = state.block_on(async {
-            Node::builder()
+            integration_test::node_builder()
                 .data_path(&data)
                 .with_backup_dir(data.join("backups"))
                 .with_development(true)
