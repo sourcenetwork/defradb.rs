@@ -492,6 +492,39 @@ impl MergeHandler for YieldOn {
     }
 }
 
+/// Merges as `merge` does, and keeps the roots the pending map held when it was
+/// first handed `root`. A root served and merged at its first dispatch keeps its
+/// entry until then, so these are the roots that shared the map with it.
+struct HeldWhenHanded<Handler, Pending> {
+    root: Cid,
+    merge: Handler,
+    pending: Pending,
+    held: Arc<regolith::sync::OnceCell<Vec<Cid>>>,
+}
+
+#[async_trait]
+impl<Handler, Pending> MergeHandler for HeldWhenHanded<Handler, Pending>
+where
+    Handler: MergeHandler + Send + Sync,
+    Pending: Fn() -> Vec<Cid> + Send + Sync,
+{
+    type Error = Handler::Error;
+
+    async fn handle_block(
+        &self,
+        cid: &Cid,
+        block_data: &[u8],
+        metadata: BlockMetadata<'_>,
+    ) -> Result<MergeOutcome, Self::Error> {
+        if *cid == self.root {
+            let mut held = (self.pending)();
+            held.sort_unstable_by_key(Cid::to_string);
+            let _ = self.held.set(held);
+        }
+        self.merge.handle_block(cid, block_data, metadata).await
+    }
+}
+
 /// A pull merge of a head from `quota-peer` keeps yielding, so its local
 /// continuation holds that peer's whole quota (one entry of a map of two), and
 /// the peer's durable root `held_back`, first in key order, waits on it.
@@ -572,11 +605,21 @@ async fn a_peer_held_at_its_quota_does_not_hold_back_other_peers() {
         "the continuation holds the peer's quota and the unservable root the other place"
     );
 
+    let held = Arc::new(regolith::sync::OnceCell::new());
     let pump = {
         let coordinator = Arc::clone(&coordinator);
+        let held = Arc::clone(&held);
         crate::rt::spawn(async move {
             let config = ReplicationConfig::default();
-            let merger = YieldOn(continuation);
+            let merger = HeldWhenHanded {
+                root: servable,
+                merge: YieldOn(continuation),
+                pending: {
+                    let coordinator = Arc::clone(&coordinator);
+                    move || coordinator.manager().pending_dag_cids()
+                },
+                held,
+            };
             while !matches!(
                 ReplicationLoop::process_next(&coordinator, &mut events, &merger, &config).await,
                 ReplicationResult::ChannelClosed
@@ -603,17 +646,13 @@ async fn a_peer_held_at_its_quota_does_not_hold_back_other_peers() {
 
     let deadline = crate::rt::time::Instant::now() + Duration::from_secs(30 * 60);
     let mut merged = false;
-    let mut place_freed = 0usize;
-    let mut holding = true;
     let mut continuation_held = true;
     while !merged && crate::rt::time::Instant::now() < deadline {
         crate::rt::time::sleep(Duration::from_secs(1)).await;
-        let held = coordinator.manager().pending_dag_cids();
-        if holding && !held.contains(&unservable) {
-            place_freed += 1;
-        }
-        holding = held.contains(&unservable);
-        continuation_held &= held.contains(&continuation);
+        continuation_held &= coordinator
+            .manager()
+            .pending_dag_cids()
+            .contains(&continuation);
         merged = coordinator.manager().is_merged(&servable).await.unwrap();
     }
 
@@ -633,13 +672,13 @@ async fn a_peer_held_at_its_quota_does_not_hold_back_other_peers() {
             .contains(&held_back),
         "the held-back root took a place its peer never freed"
     );
-    assert!(
-        place_freed > 0,
-        "the unservable root never gave its place up"
-    );
-    assert!(
-        merged,
-        "the servable root never merged in 30 minutes; the unservable root freed its place {place_freed} times"
+    assert!(merged, "the servable root never merged in 30 minutes");
+    let mut expected = vec![continuation, servable];
+    expected.sort_unstable_by_key(Cid::to_string);
+    assert_eq!(
+        held.get(),
+        Some(&expected),
+        "the servable root merged without the unservable root's place"
     );
 }
 
@@ -700,12 +739,23 @@ async fn a_place_given_up_is_filled_before_the_sweeps_tick() {
     assert_eq!(coordinator.restore_pending_dags().await, 1);
     assert_eq!(coordinator.manager().pending_dag_cids(), vec![stalled]);
 
+    let held = Arc::new(regolith::sync::OnceCell::new());
     let pump = {
         let coordinator = Arc::clone(&coordinator);
+        let held = Arc::clone(&held);
         crate::rt::spawn(async move {
             let config = ReplicationConfig::default();
+            let merger = HeldWhenHanded {
+                root: waiting,
+                merge: MergeAll,
+                pending: {
+                    let coordinator = Arc::clone(&coordinator);
+                    move || coordinator.manager().pending_dag_cids()
+                },
+                held,
+            };
             while !matches!(
-                ReplicationLoop::process_next(&coordinator, &mut events, &MergeAll, &config).await,
+                ReplicationLoop::process_next(&coordinator, &mut events, &merger, &config).await,
                 ReplicationResult::ChannelClosed
             ) {}
         })
@@ -729,13 +779,9 @@ async fn a_place_given_up_is_filled_before_the_sweeps_tick() {
     };
 
     let started = crate::rt::time::Instant::now();
-    let mut given_up_at = None;
     let mut merged_at = None;
     while started.elapsed() < Duration::from_secs(10 * 60) {
         crate::rt::time::sleep(Duration::from_millis(100)).await;
-        if given_up_at.is_none() && !coordinator.manager().pending_dag_cids().contains(&stalled) {
-            given_up_at = Some(started.elapsed());
-        }
         if coordinator.manager().is_merged(&waiting).await.unwrap() {
             merged_at = Some(started.elapsed());
             break;
@@ -747,12 +793,15 @@ async fn a_place_given_up_is_filled_before_the_sweeps_tick() {
     resync.await;
     pump.abort();
 
-    let given_up_at = given_up_at.expect("the stalled root never gave its place up");
     let merged_at = merged_at.expect("the waiting root never merged");
     assert!(
         merged_at < Duration::from_secs(60),
-        "the stalled root gave its place up after {given_up_at:?}, but the waiting root \
-         merged only after {merged_at:?}, at the sweep's tick"
+        "the waiting root merged only after {merged_at:?}, at the sweep's tick"
+    );
+    assert_eq!(
+        held.get(),
+        Some(&vec![waiting]),
+        "the waiting root merged without the stalled root's place"
     );
 }
 
