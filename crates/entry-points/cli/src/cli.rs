@@ -19,12 +19,25 @@ pub(crate) fn bool_value_parser() -> clap::builder::BoolishValueParser {
     clap::builder::BoolishValueParser::new()
 }
 
+// Clap already prefers the innermost explicit global to its parent’s value.
+// Apply the same last-value rule to repeats at a single command level.
+fn global_precedence(arg: clap::Arg) -> clap::Arg {
+    if arg.is_global_set() && matches!(arg.get_action(), clap::ArgAction::Set) {
+        let id = arg.get_id().clone();
+        arg.overrides_with(id)
+    } else {
+        arg
+    }
+}
+
 /// DefraDB Edge Database
 ///
 /// DefraDB is the edge database to power the user-centric future.
 /// Start a DefraDB node, interact with a local or remote node, and much more.
+/// For a single-value global option, the last explicit value wins, even across subcommands.
 #[derive(Parser, Debug)]
 #[command(name = "defradb")]
+#[command(mut_args = global_precedence)]
 #[command(version, about, long_about = None)]
 pub struct Cli {
     /// Directory for persistent data (default: $HOME/.defradb)

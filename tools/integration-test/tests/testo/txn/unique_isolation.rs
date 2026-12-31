@@ -1,10 +1,11 @@
-//! What a unique index guarantees to writers racing on one node
-//! (`defra.txn.isolation`). Two explicit transactions interleave
+//! Unique collisions within one statement and between writers on one node.
+//! In the race cases, two explicit transactions interleave
 //! deterministically: each reads the value as absent, each adds it, and the
 //! second commit loses. The documents differ in `age`, so their DocIDs differ
 //! and the race is decided on the unique entry, not on the DocID mapping.
 
 use integration_test::actions::{Actions, AddCollection, Request, TxnBegin, TxnCommit};
+use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -68,6 +69,129 @@ fn users(expected: serde_json::Value) -> Actions {
         ..Default::default()
     }
     .into()
+}
+
+fn by_name(txn: Option<usize>, name: &str, expected: serde_json::Value) -> Actions {
+    Request {
+        txn,
+        request: format!(
+            r#"query {{ User(filter: {{name: {{_eq: "{name}"}}}}) {{ _docID name age }} }}"#
+        )
+        .into(),
+        expected_data: json!({ "User": expected }),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn unchanged_users(txn: Option<usize>) -> [Actions; 5] {
+    let alice = json!({ "_docID": m::r("alice"), "name": "alice", "age": 1 });
+    let bob = json!({ "_docID": m::r("bob"), "name": "bob", "age": 3 });
+    let carol = json!({ "_docID": m::r("carol"), "name": "carol", "age": 5 });
+    [
+        Request {
+            txn,
+            request: "query { User(order: {age: ASC}) { _docID name age } }".into(),
+            expected_data: json!({ "User": [alice, bob, carol] }),
+            ..Default::default()
+        }
+        .into(),
+        by_name(txn, "alice", json!([alice])),
+        by_name(txn, "bob", json!([bob])),
+        by_name(txn, "carol", json!([carol])),
+        by_name(txn, "shared", json!([])),
+    ]
+}
+
+fn self_colliding_update(explicit: bool, code: Option<&str>) -> Vec<Actions> {
+    let mut actions = vec![
+        collection(UNIQUE),
+        add(None, r#"name: "alice", age: 1"#, Some("alice")),
+        add(None, r#"name: "bob", age: 3"#, Some("bob")),
+    ];
+    let txn = explicit.then_some(0);
+    if explicit {
+        actions.push(TxnBegin::default().into());
+    }
+    actions.extend([
+        add(txn, r#"name: "carol", age: 5"#, Some("carol")),
+        by_name(txn, "shared", json!([])),
+        Request {
+            txn,
+            request: r#"mutation {
+                update_User(filter: {name: {_in: ["alice", "bob"]}}, input: {name: "shared"}) { _docID }
+            }"#
+            .into(),
+            expected_error: Some(VIOLATION.into()),
+            expected_error_code: code.map(str::to_owned),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    if let Some(index) = txn {
+        actions.extend(unchanged_users(txn));
+        actions.push(commit(index, None));
+    }
+    actions.extend(unchanged_users(None));
+
+    let shared = json!([{ "_docID": m::r("alice"), "name": "shared", "age": 1 }]);
+    actions.extend([
+        Request {
+            request: r#"mutation {
+                update_User(filter: {name: {_eq: "alice"}}, input: {name: "shared"}) { _docID name age }
+            }"#
+            .into(),
+            expected_data: json!({ "update_User": shared }),
+            ..Default::default()
+        }
+        .into(),
+        by_name(None, "shared", shared),
+        by_name(None, "alice", json!([])),
+    ]);
+    actions
+}
+
+#[test]
+#[mantra_macros::req_test("defra.txn.commit_outcome.statement_atomicity")]
+fn a_self_colliding_update_rolls_back_only_its_statement() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+
+        ..TestCase::from_actions(self_colliding_update(true, None))
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("go.index.unique.write-conflict")]
+fn a_self_colliding_autocommit_update_rolls_back_both_rows() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        ..TestCase::from_actions(self_colliding_update(false, None))
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.unique.refusal-code")]
+fn a_self_colliding_update_in_a_transaction_carries_the_unique_code() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
+        ..TestCase::from_actions(self_colliding_update(true, Some(CODE)))
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.unique.refusal-code")]
+fn a_self_colliding_autocommit_update_carries_the_unique_code() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
+        ..TestCase::from_actions(self_colliding_update(false, Some(CODE)))
+    }
+    .execute();
 }
 
 /// Two explicit transactions add alice with different ages after each read
