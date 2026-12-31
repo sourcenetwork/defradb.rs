@@ -357,6 +357,29 @@ test("a ci:<job> label runs that job alone, with only the builds it needs", asyn
   }
 });
 
+test("ci:rustc-threads is read from the pull request's labels only, and starts nothing", async () => {
+  const labelled = await scope("pull_request", [], { labels: ["ci:rustc-threads"] });
+  expect(labelled.rustc_threads).toBe("true");
+  expect(labelled.single).toBe("true");
+  for (const name of ["full", "testo", "go", "binaries"]) expect(labelled[name]).toBe("false");
+  expect(labelled.peak_mem).toBe("true");
+  const plain = await scope("pull_request", [], { labels: ["ci:full"] });
+  expect(plain.rustc_threads).toBe("false");
+  expect(plain.peak_mem).toBe("false");
+  // The queue and the nightly read no labels.
+  const queue = await scope("merge_group");
+  expect(queue.rustc_threads).toBe("false");
+  expect(queue.peak_mem).toBe("false");
+});
+
+test("ci:peak-mem prints peak memory without the rustc flags, and starts nothing", async () => {
+  const baseline = await scope("pull_request", [], { labels: ["ci:peak-mem"] });
+  expect(baseline.peak_mem).toBe("true");
+  expect(baseline.rustc_threads).toBe("false");
+  expect(baseline.single).toBe("true");
+  for (const name of ["full", "testo", "go", "binaries"]) expect(baseline[name]).toBe("false");
+});
+
 test("ci:code-shape runs Code shape alone on a single pull request, and Merge gate accepts it", async () => {
   const outputs = await scope("pull_request", [], { labels: ["ci:code-shape"] });
   expect(outputs.single).toBe("true");
