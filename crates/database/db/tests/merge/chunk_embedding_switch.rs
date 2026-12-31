@@ -894,12 +894,16 @@ fn start_counting_embedder() -> (HttpServer, Arc<AtomicUsize>) {
     (server, requests)
 }
 
+pub(super) trait OnEmbeddingRequest: Fn() + Send + Sync + 'static {}
+
+impl<Callback> OnEmbeddingRequest for Callback where Callback: Fn() + Send + Sync + 'static {}
+
 /// Starts a mock embedding server returning 3-dim vectors for `m1` and 2-dim
 /// vectors for any other model (e.g. `m2`). It calls `on_request` before it
 /// answers.
 pub(super) fn start_embedder<F>(on_request: F) -> HttpServer
 where
-    F: Fn() + Send + Sync + 'static,
+    F: OnEmbeddingRequest,
 {
     HttpServer::start(
         &["/embeddings", "/api/embed", "/api/embeddings"],
