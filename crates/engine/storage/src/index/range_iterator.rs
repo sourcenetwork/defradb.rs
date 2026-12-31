@@ -226,12 +226,12 @@ impl RangeIterator {
             }
         }
         if let Some(ref end) = upper_bound_key {
-            // Add 0xFF for inclusive upper bound to include all keys with the prefix
-            let mut end_key = end.clone();
-            if upper_inclusive {
-                end_key.push(0xFF);
+            if !upper_inclusive {
+                opts = opts.with_end(end.clone());
+            } else if let Some(stop) = prefix_successor(end) {
+                // A descending null starts with 0xFF and still has a document suffix.
+                opts = opts.with_end(stop);
             }
-            opts = opts.with_end(end_key);
         }
 
         let inner = txn.iterator(opts).await?;
