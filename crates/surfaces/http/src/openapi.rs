@@ -5,10 +5,10 @@
 //! /backup/export` and `POST /backup/import`, which this server answers with
 //! a block backup instead, so a client generated from this document still
 //! gets Go's request and response schemas. The collection schema they share
-//! names `ViewStorage`, which replaces Go's `IsMaterialized`. On top of that,
-//! every route in [`ROUTES`] that Go does not document gets an operation, which
-//! is what makes the served document true of this server instead of only of Go
-//! (#3263).
+//! names `ViewStorage`, which replaces Go's `IsMaterialized`, and the two other
+//! view settings, which Go does not have. On top of that, every route in
+//! [`ROUTES`] that Go does not document gets an operation, which is what makes
+//! the served document true of this server instead of only of Go (#3263).
 //!
 //! Two things the generated operations do not have yet, because the table
 //! carries no request or response types: a request body, and a typed success
@@ -33,7 +33,7 @@
 //! artifact is regenerated and the node rebuilt.
 
 use regolith::sync::OnceCell;
-use schema::{ViewSetting as _, ViewStorage};
+use schema::{ViewHeadMerge, ViewSetting, ViewSourceRetention, ViewStorage};
 use serde_json::{json, Map, Value};
 
 use crate::handlers::openapi::openapi_go;
@@ -92,7 +92,7 @@ pub fn document() -> Value {
     doc["paths"] = paths;
     doc["openapi"] = json!(OPENAPI_VERSION);
     add_rust_error_response(&mut doc);
-    describe_view_storage(&mut doc);
+    describe_view_settings(&mut doc);
     describe_backup_export(&mut doc);
     describe_backup_import(&mut doc);
     describe_bearer_scheme(&mut doc);
@@ -109,24 +109,34 @@ pub(crate) const DIVERGED: &[(&str, &str)] =
 
 const VIEW_STORAGE_DESCRIPTION: &str = "How this node holds a view's output; `Materialized` on a collection that is not a view. `OnDemand` stores nothing: each query runs the view live. `Materialized` and `MaterializedPerPull` store the output, and queries read it; they differ in when the tree that peers sync from is built. `Materialized` keeps it and updates it as the output is written; `MaterializedPerPull` builds it in memory each time a peer pulls the view. Patching a view from `MaterializedPerPull` to `Materialized` builds the tree inside the patch: the patch takes longer and uses more memory the more output the view holds, and fails, changing nothing, if the tree is over the store's limit of 1 GiB per transaction. If the view is too large for that, patch it to `OnDemand` and then to `Materialized`, which rebuilds its output a page at a time. Until that rebuild completes, queries of the view run live and it does not sync with peers.";
 
+const VIEW_HEAD_MERGE_DESCRIPTION: &str = "Whether this node merges competing versions of a view's output by running the view again; `Off` on a collection that is not a view. It has no effect yet: the value is stored and returned, and `ReExecute` behaves as `Off`, which serves one of the competing versions, the same on every node.";
+
+const VIEW_SOURCE_RETENTION_DESCRIPTION: &str = "Which versions of its source documents this node keeps for a view; `NoHistory` on a collection that is not a view. It has no effect yet: the value is stored and returned, and `PreserveHistory` behaves as `NoHistory`, which keeps nothing extra.";
+
 /// A collection carries `ViewStorage` where Go's has the `IsMaterialized` flag
-/// (`defra.view.settings.storage.wire`).
-fn describe_view_storage(doc: &mut Value) {
+/// (`defra.view.settings.storage.wire`), and the two settings Go does not have.
+fn describe_view_settings(doc: &mut Value) {
     let properties = doc["components"]["schemas"]["collection"]["properties"]
         .as_object_mut()
         .expect("the pinned Go document describes a collection");
     properties.remove("IsMaterialized");
-    let values: Vec<&str> = ViewStorage::ALL
-        .iter()
-        .map(|storage| storage.name())
-        .collect();
+    describe_view_setting::<ViewStorage>(properties, VIEW_STORAGE_DESCRIPTION);
+    describe_view_setting::<ViewHeadMerge>(properties, VIEW_HEAD_MERGE_DESCRIPTION);
+    describe_view_setting::<ViewSourceRetention>(properties, VIEW_SOURCE_RETENTION_DESCRIPTION);
+}
+
+fn describe_view_setting<S>(properties: &mut Map<String, Value>, description: &str)
+where
+    S: ViewSetting,
+{
+    let values: Vec<&str> = S::ALL.iter().map(|value| value.name()).collect();
     properties.insert(
-        ViewStorage::FIELD.to_string(),
+        S::FIELD.to_string(),
         json!({
             "type": "string",
             "enum": values,
-            "default": ViewStorage::default().name(),
-            "description": VIEW_STORAGE_DESCRIPTION,
+            "default": S::default().name(),
+            "description": description,
         }),
     );
 }
@@ -690,10 +700,10 @@ mod tests {
         assert_eq!(compared, operations, "every operation of Go's document");
     }
 
-    /// The served collection has `ViewStorage` and no `IsMaterialized`, and
-    /// Go's other collection properties stay as they are.
+    /// The served collection has the three view settings and no
+    /// `IsMaterialized`, and Go's other collection properties stay as they are.
     #[test]
-    fn the_collection_schema_has_view_storage_in_place_of_is_materialized() {
+    fn the_collection_schema_has_the_view_settings_in_place_of_is_materialized() {
         let pinned: Value = serde_json::from_str(openapi_go()).expect("pinned");
         let mut expected = pinned["components"]["schemas"]["collection"]["properties"].clone();
         let mut served = document()["components"]["schemas"]["collection"]["properties"].clone();
@@ -703,16 +713,27 @@ mod tests {
             .expect("properties")
             .remove("IsMaterialized")
             .is_some());
-        let storage = served
-            .as_object_mut()
-            .expect("properties")
-            .remove("ViewStorage")
-            .expect("ViewStorage is described");
-        assert_eq!(
-            storage["enum"],
-            json!(["OnDemand", "MaterializedPerPull", "Materialized"])
-        );
-        assert_eq!(storage["default"], json!("Materialized"));
+        for (field, values, default) in [
+            (
+                "ViewStorage",
+                json!(["OnDemand", "MaterializedPerPull", "Materialized"]),
+                "Materialized",
+            ),
+            ("ViewHeadMerge", json!(["Off", "ReExecute"]), "Off"),
+            (
+                "ViewSourceRetention",
+                json!(["PreserveHistory", "NoHistory"]),
+                "NoHistory",
+            ),
+        ] {
+            let setting = served
+                .as_object_mut()
+                .expect("properties")
+                .remove(field)
+                .unwrap_or_else(|| panic!("{field} is described"));
+            assert_eq!(setting["enum"], values, "{field}");
+            assert_eq!(setting["default"], json!(default), "{field}");
+        }
         assert_eq!(served, expected);
     }
 
