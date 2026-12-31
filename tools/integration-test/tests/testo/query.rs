@@ -78,6 +78,7 @@ mod inline_array {
     mod with_datetime;
     mod with_filter_all;
     mod with_filter_any;
+    mod with_filter_count;
     mod with_filter_eq;
     mod with_filter_none;
     mod with_group;

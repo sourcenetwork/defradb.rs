@@ -97,6 +97,15 @@ impl Filter {
         Ok(true)
     }
 
+    fn matches_any_object(&self, items: &[JsonValue], depth: usize) -> Result<bool> {
+        for item in items.iter().filter(|item| item.is_object()) {
+            if self.matches_json_object_at_depth(item, depth)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Evaluate the filter against a JSON object (document).
     ///
     /// Used for relation aggregate filters where each related document is tested
@@ -119,7 +128,7 @@ impl Filter {
         }
 
         for (key, expected) in self.conditions() {
-            if let Some(op) = FilterOp::parse(key) {
+            if let Some(op) = super::op::value_operator(key, obj) {
                 // Operator condition
                 match op {
                     FilterOp::And | FilterOp::Or | FilterOp::Not if expected.is_null() => continue,
@@ -185,6 +194,19 @@ impl Filter {
                     .as_object()
                     .and_then(|o| o.get(key))
                     .unwrap_or(&JsonValue::Null);
+
+                // A property predicate on an object list must hold on one member.
+                // In particular, `_count` here is a property, not the list length.
+                if let (Some(items), Some(ops)) = (field_value.as_array(), expected.as_object()) {
+                    if super::op::has_nested_fields(ops, field_value) {
+                        let filter =
+                            Filter::from_conditions_with_max_depth(ops.clone(), self.max_depth());
+                        if !filter.matches_any_object(items, depth + 1)? {
+                            return Ok(false);
+                        }
+                        continue;
+                    }
+                }
 
                 // expected should be an object with operator conditions
                 if let Some(conditions_obj) = expected.as_object() {

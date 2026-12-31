@@ -881,6 +881,67 @@ fn test_any_with_multiple_conditions() {
 }
 
 #[test]
+fn scalar_list_count_preserves_object_properties() {
+    let mapping = make_extended_mapping();
+    let mut fields = make_extended_fields();
+    let filter = Filter::from_conditions(map([(
+        "metadata".to_string(),
+        json!({"_count": {"_eq": 7}}),
+    )]));
+    fields[5] = Some(json!({"_count": 7}));
+    assert!(filter.matches(&fields, &mapping).unwrap());
+    fields[5] = Some(json!([{"_count": 8}, {"_count": 7}]));
+    assert!(filter.matches(&fields, &mapping).unwrap());
+
+    let length = Filter::from_conditions(map([(
+        "metadata".to_string(),
+        json!({"_count": {"_eq": 2}}),
+    )]));
+    assert!(!length.matches(&fields, &mapping).unwrap());
+}
+
+#[test]
+fn aggregate_count_distinguishes_properties_from_lengths() {
+    let equals = |n| {
+        Filter::from_conditions(map([(
+            "metadata".to_string(),
+            json!({"_count": {"_eq": n}}),
+        )]))
+    };
+    for metadata in [json!({"_count": 7}), json!([{"_count": 8}, {"_count": 7}])] {
+        let book = json!({"metadata": metadata});
+        assert!(equals(7).matches_json_object(&book).unwrap());
+        assert!(!equals(2).matches_json_object(&book).unwrap());
+    }
+    let book = json!({"metadata": [null, 7]});
+    assert!(equals(2).matches_json_object(&book).unwrap());
+    assert!(!equals(7).matches_json_object(&book).unwrap());
+}
+
+#[test]
+fn logical_aggregate_filters_keep_counts_on_their_own_values() {
+    let filter = Filter::from_conditions(map([
+        (
+            "metadata".to_string(),
+            json!({"_or": [{"_count": {"_eq": 7}}, {"_count": {"_eq": 8}}]}),
+        ),
+        (
+            "scores".to_string(),
+            json!({"_and": [{"_count": {"_eq": 2}}, {"_or": null}]}),
+        ),
+    ]));
+    for (count, scores, expected) in [
+        (7, json!([null, 7]), true),
+        (8, json!([4, 5]), true),
+        (2, json!([4, 5]), false),
+        (7, json!([7]), false),
+    ] {
+        let row = json!({"metadata": {"_count": count}, "scores": scores});
+        assert_eq!(filter.matches_json_object(&row).unwrap(), expected);
+    }
+}
+
+#[test]
 fn test_filter_op_parse_array_ops() {
     assert_eq!(FilterOp::parse("_any"), Some(FilterOp::Any));
     assert_eq!(FilterOp::parse("_all"), Some(FilterOp::All));

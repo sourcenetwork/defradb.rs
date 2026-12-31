@@ -95,17 +95,13 @@ impl Filter {
             let field_value = fields
                 .get(field_index)
                 .and_then(|v| v.as_ref())
-                .cloned()
-                .unwrap_or(JsonValue::Null);
+                .unwrap_or(&JsonValue::Null);
 
             let ops = value.as_object().ok_or_else(|| {
                 QueryError::invalid_filter("alias field condition must be object")
             })?;
 
-            // Check if this is a relation filter (nested field conditions) or operator conditions
-            let is_relation_filter = ops.keys().any(|k| FilterOp::parse(k).is_none());
-
-            if is_relation_filter {
+            if super::op::has_nested_fields(ops, field_value) {
                 // Relation-style alias: {_alias: {books: {rating: {_gt: 4.8}}}}
                 // The alias points to a relation field (array or object)
                 if field_value.is_null() {
@@ -137,7 +133,7 @@ impl Filter {
                 // Scalar-style alias: {_alias: {myAge: {_gt: 20}}}
                 for (op_key, op_value) in ops {
                     if let Some(op) = FilterOp::parse(op_key) {
-                        if !eval_op(&field_value, op, op_value)? {
+                        if !eval_op(field_value, op, op_value)? {
                             return Ok(false);
                         }
                     } else {
