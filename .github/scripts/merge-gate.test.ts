@@ -357,6 +357,29 @@ test("a ci:<job> label runs that job alone, with only the builds it needs", asyn
   }
 });
 
+test("ci:rustc-threads is read from the pull request's labels only, and starts nothing", async () => {
+  const labelled = await scope("pull_request", [], { labels: ["ci:rustc-threads"] });
+  expect(labelled.rustc_threads).toBe("true");
+  expect(labelled.single).toBe("true");
+  for (const name of ["full", "testo", "go", "binaries"]) expect(labelled[name]).toBe("false");
+  expect(labelled.peak_mem).toBe("true");
+  const plain = await scope("pull_request", [], { labels: ["ci:full"] });
+  expect(plain.rustc_threads).toBe("false");
+  expect(plain.peak_mem).toBe("false");
+  // The queue and the nightly read no labels.
+  const queue = await scope("merge_group");
+  expect(queue.rustc_threads).toBe("false");
+  expect(queue.peak_mem).toBe("false");
+});
+
+test("ci:peak-mem prints peak memory without the rustc flags, and starts nothing", async () => {
+  const baseline = await scope("pull_request", [], { labels: ["ci:peak-mem"] });
+  expect(baseline.peak_mem).toBe("true");
+  expect(baseline.rustc_threads).toBe("false");
+  expect(baseline.single).toBe("true");
+  for (const name of ["full", "testo", "go", "binaries"]) expect(baseline[name]).toBe("false");
+});
+
 test("every run builds with the next solver, the merge queue's and a middle stack member's included", async () => {
   const runs = [
     await scope("pull_request", []),
@@ -365,6 +388,28 @@ test("every run builds with the next solver, the merge queue's and a middle stac
     ...(await Promise.all(["merge_group", "schedule", "workflow_dispatch"].map((eventName) => scope(eventName as "merge_group")))),
   ];
   for (const outputs of runs) expect(outputs.next_solver).toBe("true");
+});
+
+test("ci:code-shape runs Code shape alone on a single pull request, and Merge gate accepts it", async () => {
+  const outputs = await scope("pull_request", [], { labels: ["ci:code-shape"] });
+  expect(outputs.single).toBe("true");
+  expect(outputs.code_shape).toBe("true");
+  // None of the suite starts: the label adds Code shape and nothing else.
+  for (const name of ["fast", "full", "heavy", "testo", "go", "binaries"]) expect(outputs[name]).toBe("false");
+  expect(Object.entries(JSON.parse(outputs.run)).every(([name, wanted]) => wanted === (name === "car_format"))).toBe(true);
+  expect(gateRun(outputs).exitCode).toBe(0);
+  // Code shape is run, so Merge gate refuses it skipped or failed.
+  expect(gateRun(outputs, { CODE_SHAPE: "skipped" }).exitCode).toBe(1);
+  expect(gateRun(outputs, { CODE_SHAPE: "failure" }).exitCode).toBe(1);
+  // Without the label a single pull request still skips it.
+  expect((await scope("pull_request")).code_shape).toBe("false");
+  // The label changes nothing for the queue, and a middle stack member reads no labels.
+  expect((await scope("merge_group")).code_shape).toBe("true");
+  const middle = await scope("pull_request", [], { labels: ["ci:code-shape"], prStack: { number: 9, position: 1, size: 3 }, base: "release/1.0" });
+  expect(middle.code_shape).toBe("false");
+  // An entry that reuses its tree's code shape result still skips it.
+  const reused = await scope("merge_group", [heavyStamp, codeShapeStamp]);
+  expect(reused.code_shape).toBe("false");
 });
 
 test("the nightly and a manual run still run the whole suite", async () => {
@@ -420,6 +465,30 @@ test("a successful ci:full pull request gate stamps the tree it checked", async 
   expect(run.stdout.toString()).toContain("::notice title=Code shape passed::tree tested");
   const single = await scope("pull_request");
   expect(gateRun(single).stdout.toString()).not.toContain("passed::tree");
+});
+
+// The notices a passing ci:full run with this label leaves on its Merge gate.
+async function fullRunNotices(label: string) {
+  const run = gateRun(await scope("pull_request", [], { labels: ["ci:full", label] }));
+  expect(run.exitCode).toBe(0);
+  return [...run.stdout.toString().matchAll(/::notice title=([^:]+)::(.+)/g)].map(([, title, message]) => ({ title, message }));
+}
+
+test("a ci:full run of a prototype build stamps no tree, so the queue runs the suite", async () => {
+  for (const label of ["ci:rustc-threads", "ci:nextest-archive"]) {
+    const notices = await fullRunNotices(label);
+    expect([label, notices]).toEqual([label, []]);
+    const queue = await scope("merge_group", notices);
+    const { unit_tests } = JSON.parse(queue.run);
+    expect([label, queue.heavy, queue.full, queue.code_shape, unit_tests]).toEqual([label, "true", "true", "true", true]);
+  }
+});
+
+test("ci:peak-mem keeps the default build, so its ci:full run still stamps", async () => {
+  const notices = await fullRunNotices("ci:peak-mem");
+  expect(notices).toEqual([heavyStamp, codeShapeStamp]);
+  const queue = await scope("merge_group", notices);
+  expect([queue.heavy, queue.full, queue.code_shape]).toEqual(["false", "false", "false"]);
 });
 
 test("a stack entry below the highest built entry runs nothing and mirrors it", async () => {

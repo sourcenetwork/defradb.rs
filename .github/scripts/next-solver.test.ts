@@ -76,7 +76,7 @@ test("Feature checks (release) keeps the default solver", () => {
   }
 });
 
-test("the wasm32 jobs keep the default solver and RUSTC_BOOTSTRAP", () => {
+test("the wasm32 jobs keep the default solver", () => {
   expect(action.inputs["next-solver"].default).toBe("false");
   for (const name of ["wasm-check", "go-convert"]) {
     expect([name, cacheStep(jobs[name]).with!["next-solver"]]).toEqual([name, undefined]);
@@ -109,7 +109,13 @@ test("every other job that sets up the compiler cache takes the scope's decision
     expect([name, cacheStep(job).with!["next-solver"]]).toEqual([name, "${{ needs.ci-scope.outputs.next_solver }}"]);
   }
   expect(jobs["unit-tests"].with!["next-solver"]).toBe("${{ needs.ci-scope.outputs.next_solver }}");
-  expect(cacheStep(unit["unit-tests"]).with!["next-solver"]).toBe("${{ inputs.next-solver }}");
+  // Every job there that compiles, the nextest archive's included: one without the
+  // input would build with the default solver whatever the scope decided.
+  const unitCallers = Object.entries(unit).filter(([, job]) => job.steps?.some((s) => s.uses === "./.github/actions/compiler-cache"));
+  expect(unitCallers.length).toBeGreaterThan(1);
+  for (const [name, job] of unitCallers) {
+    expect([name, cacheStep(job).with!["next-solver"]]).toEqual([name, "${{ inputs.next-solver }}"]);
+  }
 });
 
 // rust-cache puts every CARGO* and RUST* variable into its keys, but only those
