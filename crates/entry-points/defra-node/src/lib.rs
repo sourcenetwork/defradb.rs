@@ -245,8 +245,8 @@ use network::NodeEdge;
 /// that names `Node` in a `Send` or `Sync` bound does not walk its fields.
 pub struct Node(erased::Erased<NodeState>);
 
-const _: fn() = || {
-    fn assert_send_sync<T>()
+const _: () = {
+    const fn assert_send_sync<T>()
     where
         T: Send + Sync,
     {
