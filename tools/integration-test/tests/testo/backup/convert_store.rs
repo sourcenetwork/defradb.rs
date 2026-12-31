@@ -3,7 +3,7 @@
 //! conversion also requires every file of the store to be left as it was.
 
 use integration_test::actions::{
-    Actions, ConvertGoStore, GetCollections, ImportBackup, Request, VerifyBackup,
+    Actions, ConvertGoStore, GetCollections, ImportBackup, Parallel, Request, VerifyBackup,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common};
@@ -34,18 +34,24 @@ fn encrypted(file: &str) -> ConvertGoStore {
     }
 }
 
-/// The encrypted fixture's store, its data key made `age` old, converts to the
-/// fixture's backup, which verifies, imports, and answers every query as the Go
-/// node did.
-fn converts_and_restores(age: &str) {
+/// The CID of the encrypted fixture's `store.car`.
+fn committed_cid() -> String {
     let committed = std::fs::read(fixture("encrypted", "store.car")).expect("read store.car");
-    let cid = defra_core::block::generate_cid_from_bytes(&committed)
+    defra_core::block::generate_cid_from_bytes(&committed)
         .expect("hash store.car")
-        .to_string();
+        .to_string()
+}
+
+/// The encrypted fixture's store, its data key made `age` old and required to be
+/// past the rotation period on disk, or below it, as `past_rotation` says,
+/// converts to the fixture's backup, which verifies, imports, and answers every
+/// query as the Go node did.
+fn converts_and_restores(age: &str, past_rotation: bool) {
     let mut actions: Vec<Actions> = vec![
         ConvertGoStore {
             data_key_age: Some(age.into()),
-            expected_data: json!({ "cid": cid }),
+            data_key_past_rotation: past_rotation,
+            expected_data: json!({ "cid": committed_cid() }),
             ..encrypted("converted.car")
         }
         .into(),
@@ -91,13 +97,13 @@ fn converts_and_restores(age: &str) {
 #[test]
 #[mantra_macros::req_test("defra.backup.convert.go.data_key")]
 fn a_store_with_an_old_data_key_converts_and_restores() {
-    converts_and_restores(OLD);
+    converts_and_restores(OLD, true);
 }
 
 #[test]
 #[mantra_macros::req_test("defra.backup.convert.go.data_key")]
 fn a_store_with_a_fresh_data_key_converts_and_restores() {
-    converts_and_restores(FRESH);
+    converts_and_restores(FRESH, false);
 }
 
 /// Three conversions of one store with one stamp, its data key as archived, old
@@ -107,6 +113,7 @@ fn a_store_with_a_fresh_data_key_converts_and_restores() {
 fn a_store_converts_to_the_same_bytes_whatever_the_age_of_its_data_key() {
     let convert = |file: &str, age: Option<&str>| ConvertGoStore {
         data_key_age: age.map(str::to_owned),
+        data_key_past_rotation: age == Some(OLD),
         created: Some(1_800_000_000_000),
         ..encrypted(file)
     };
@@ -132,8 +139,28 @@ fn a_store_converts_to_the_same_bytes_whatever_the_age_of_its_data_key() {
     ]);
 }
 
-/// A backup path inside the node's root is refused, and nothing is written
-/// there.
+/// Conversions run side by side, each into a backup of its own, are each the
+/// fixture's backup: neither takes the other's file for one of its own.
+#[test]
+#[mantra_macros::req_test("defra.backup.convert")]
+fn stores_convert_side_by_side() {
+    let cid = committed_cid();
+    let convert = |file: &str| {
+        ConvertGoStore {
+            expected_data: json!({ "cid": cid }),
+            ..encrypted(file)
+        }
+        .into()
+    };
+    run(vec![Parallel {
+        actions: vec![convert("first.car"), convert("second.car")],
+        ..Default::default()
+    }
+    .into()]);
+}
+
+/// A backup path inside the node's root is refused, and the store is left as it
+/// was.
 #[test]
 #[mantra_macros::req_test("defra.backup.convert.go.refusals")]
 fn a_backup_path_inside_the_node_root_is_refused() {

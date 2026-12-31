@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -23,6 +23,10 @@ use crate::test_case::State;
 /// hung.
 const DEADLINE: Duration = Duration::from_secs(60);
 
+/// Badger's data key rotation period (`EncryptionKeyRotationDuration` of its
+/// default options), which the Go node runs with.
+const ROTATION: Duration = Duration::from_secs(10 * 24 * 60 * 60);
+
 /// The `backup.convertGoStore` op: a Go node's archived root unpacked into a
 /// directory of the test's own and converted by the `defradb-convert` binary
 /// `DEFRA_CONVERT_BINARY` names, the backup kept under `file` and answered with
@@ -30,8 +34,10 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// converter's own text, with the unpacked root written `<root>`.
 ///
 /// Whether the converter succeeds or refuses, the action fails if any file of
-/// the unpacked root was changed, added or removed. It fails too if a refusal
-/// leaves a file beside the backups, or a conversion one other than its backup.
+/// the unpacked root was changed, added or removed. The converter writes into a
+/// directory of this conversion's own, so conversions may run side by side: the
+/// action fails too if a refusal leaves a file there, or a conversion one other
+/// than its backup, which is then moved to where verify and import read it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvertGoStore {
@@ -61,6 +67,11 @@ pub struct ConvertGoStore {
     /// names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_key_age: Option<String>,
+    /// Whether the data keys, read back from disk after `data_key_age`, must be
+    /// past Badger's ten-day rotation period or below it: what the test needs,
+    /// whatever age it asked for.
+    #[serde(default)]
+    pub data_key_past_rotation: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,16 +109,24 @@ impl Op for ConvertGoStore {
         if let Some(age) = &self.data_key_age {
             let mut command =
                 Command::new(binary("DEFRA_CONVERT_AGE_BINARY", "./cmd/age-data-keys"));
+            let mut printed = tempfile::tempfile().map_err(io("make a file for the age"))?;
             command
                 .arg("-age")
                 .arg(age)
                 .arg(root)
-                .env("DEFRA_KEYRING_SECRET", &self.secret);
+                .env("DEFRA_KEYRING_SECRET", &self.secret)
+                .stdout(printed.try_clone().map_err(io("share the age's file"))?);
             let (status, stderr) = run_to_end(command)?;
             assert!(
                 status.success(),
                 "ageing the data keys ended with {status}: {stderr}"
             );
+            let mut text = String::new();
+            printed
+                .rewind()
+                .and_then(|()| printed.read_to_string(&mut text))
+                .map_err(io("read the age of the data keys"))?;
+            self.assert_age(&text);
         }
 
         let name = backup.file_name().expect("a backup path names a file");
@@ -116,13 +135,18 @@ impl Op for ConvertGoStore {
             true => Some(data_link(root, backups).map_err(io("link to the Go node's data"))?),
             false => None,
         };
+        let output = tempfile::Builder::new()
+            .prefix("out-")
+            .tempdir_in(backups)
+            .map_err(io("make a directory for the backup"))?;
         let out = match &linked {
             Some((_, link)) => link.join(name),
             None if self.inside_root => root.join(name),
-            None => backup.clone(),
+            None => output.path().join(name),
         };
         let mut command = Command::new(converter);
         command
+            .stdout(Stdio::null())
             .arg(root)
             .arg("-o")
             .arg(&out)
@@ -134,8 +158,7 @@ impl Op for ConvertGoStore {
             command.arg("--created").arg(created.to_string());
         }
         let snapshot = || files(root).map_err(io("read the Go node's files"));
-        let held = || names(backups).map_err(io("list the backup directory"));
-        let (store, beside) = (snapshot()?, held()?);
+        let store = snapshot()?;
         let (status, stderr) = run_to_end(command)?;
         let changed = changes(&store, &snapshot()?);
         assert!(
@@ -143,23 +166,27 @@ impl Op for ConvertGoStore {
             "the conversion changed the Go store: {}",
             changed.join(", ")
         );
-        let left = held()?;
+        let left = names(output.path()).map_err(io("list the backup's directory"))?;
         match status.code() {
             Some(0) => {
-                let mut expected = beside;
-                expected.insert(name.to_owned());
                 assert_eq!(
-                    left, expected,
+                    left,
+                    BTreeSet::from([name.to_owned()]),
                     "a conversion left another file beside its backup"
                 );
-                let bytes = std::fs::read(&out).map_err(io("read the converted backup"))?;
+                std::fs::rename(&out, &backup).map_err(io("keep the converted backup"))?;
+                let bytes = std::fs::read(&backup).map_err(io("read the converted backup"))?;
                 let cid = generate_cid_from_bytes(&bytes)
                     .map_err(|e| Failure::operation(e.to_string()))?;
                 Ok(json!({ "cid": cid.to_string() }))
             }
             // The converter's own refusals exit 1.
             Some(1) => {
-                assert_eq!(left, beside, "a refused conversion left a file behind");
+                assert_eq!(
+                    left,
+                    BTreeSet::new(),
+                    "a refused conversion left a file behind"
+                );
                 let error = stderr.trim_end();
                 let error = error.strip_prefix("error: ").unwrap_or(error);
                 let mut error = error.replace(&*root.to_string_lossy(), "<root>");
@@ -175,6 +202,26 @@ impl Op for ConvertGoStore {
             }
             _ => panic!("defradb-convert ended with {status}: {stderr}"),
         }
+    }
+}
+
+impl ConvertGoStore {
+    /// Fails unless the age `age-data-keys` read back from disk, in the seconds
+    /// it `printed`, is on the side of [`ROTATION`] the test needs.
+    fn assert_age(&self, printed: &str) {
+        let age: i64 = printed
+            .trim()
+            .parse()
+            .unwrap_or_else(|e| panic!("age-data-keys printed no age: {printed:?}: {e}"));
+        let rotation = ROTATION.as_secs() as i64;
+        let (held, needed) = match self.data_key_past_rotation {
+            true => (age > rotation, "past"),
+            false => (age < rotation, "below"),
+        };
+        assert!(
+            held,
+            "the data keys are {age}s old on disk, not {needed} the {rotation}s rotation period"
+        );
     }
 }
 
@@ -208,13 +255,11 @@ fn binary(variable: &str, package: &str) -> PathBuf {
     }
 }
 
-/// Runs `command` in a process group of its own and answers its status and
-/// stderr, killing the group and failing the test if it outlasts [`DEADLINE`].
+/// Runs `command`, its stdout already placed, in a process group of its own and
+/// answers its status and stderr, killing the group and failing the test if it
+/// outlasts [`DEADLINE`].
 fn run_to_end(mut command: Command) -> crate::Result<(ExitStatus, String)> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+    command.stdin(Stdio::null()).stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

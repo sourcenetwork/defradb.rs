@@ -69,8 +69,14 @@ func TestAnEncryptedStoreOlderThanTheKeyRotationConverts(t *testing.T) {
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
 	// The fixture's key ages on its own, but a regenerated fixture's is new.
-	if err := agekeys.Age(root, 2*badger.DefaultOptions("").EncryptionKeyRotationDuration); err != nil {
+	rotation := badger.DefaultOptions("").EncryptionKeyRotationDuration
+	age, err := agekeys.Age(root, 2*rotation)
+	if err != nil {
 		t.Fatalf("age the data keys: %v", err)
+	}
+	if age <= rotation {
+		t.Fatalf("the data keys are %s old on disk, not past the %s rotation period",
+			age, rotation)
 	}
 	registry := filepath.Join(root, "data", badger.KeyRegistryFileName)
 	aged, err := os.ReadFile(registry)
