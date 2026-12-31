@@ -321,18 +321,13 @@ fn validate_request(request: &DenseHybridSearchRequest) -> Result<()> {
 }
 
 fn validate_graphql_name(name: &str, context: &str) -> Result<()> {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
+    if name.is_empty() {
         return Err(Error::other(format!("{context} must not be empty")));
-    };
-    if !(first == '_' || first.is_ascii_alphabetic()) {
-        return Err(Error::other(format!(
-            "{context} must start with a letter or underscore: {name}"
-        )));
     }
-    if !chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric()) {
+    if !schema::is_name(name) {
         return Err(Error::other(format!(
-            "{context} contains an invalid GraphQL identifier: {name}"
+            "{context}: {}",
+            schema::name_refusal(name)
         )));
     }
     Ok(())

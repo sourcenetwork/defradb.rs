@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use defra_node::{BlobSeekReader, Node};
 use identity::{Did, Identity as _, RawIdentity};
 
-const POLICY: &str = r#"
+pub(crate) const POLICY: &str = r#"
 name: Recordings
 resources:
   - name: recordings
