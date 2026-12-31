@@ -18,6 +18,13 @@ For a collection field returned as `jsonb` (OID 3802, text format), `SELECT` and
 
 A missing field or a top-level null returns SQL `NULL`, not the text `null`. Ordinary `text` stays unquoted and ordinary `boolean` stays `t` or `f`. None of these values causes a SQL error.
 
+# `defra.pg_compat.create_table_source`: A table cannot silently lose its source query
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::create_table::create_table_as_never_creates_an_empty_substitute"]
+
+A `CREATE TABLE` with an `AS` query is unsupported. Both inferred columns and an explicit typed column list report SQLSTATE `42601` with `unsupported SQL: CREATE TABLE AS is not supported` before any table is created. A subsequent plain `CREATE TABLE` with the same name and a typed column still creates an empty table.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]
@@ -142,6 +149,13 @@ A `NULL` bound, including `LIMIT +$1` or `OFFSET +$1` bound to `NULL`, means no 
 
 In a primary-key probe, binding the text `123` to `$1::regclass` describes and executes the same query as `'123'::regclass`. A numeric-looking name still identifies a relation, not an integer. Each binding looks up its own name: a missing relation returns no keys, while binding `NaN` for a table named `"NaN"` returns its primary-key columns.
 
+# `defra.pg_compat.parameter_oid`: Parse distinguishes unknown parameter types from unspecified ones
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::parameter_oid::parse_distinguishes_unknown_and_unspecified_parameter_types"]
+
+A PostgreSQL client may leave a parameter type unspecified with OID zero, or declare a known type. If any nonzero type OID is unknown, `Parse` reports SQLSTATE `42704` and names that OID instead of sending `ParseComplete`. No statement is installed for a failed new name. After `Sync`, the client's earlier statements still work.
+
 # `defra.pg_compat.parameters`: Parameter values follow their destination columns
 
 - **Parents:** ["defra"]
@@ -154,6 +168,14 @@ A numeric predicate accepts a unary plus on its operand, including `+$1`. In a t
 Parentheses around a literal or signed parameter preserve its value. Mixed unary signs apply equally to numeric literals and bound numbers. With `-50` bound to `$1`, `-$1` and `(+ -$1)` both mean `50`. Both `+ -42` and `- +42` compare as `-42` on numeric columns and as the text `-42` on text columns.
 
 In ordinary single-quoted patterns, `%` is a wildcard and `"` is literal. Explicit `ESCAPE`, any backslash (including `\b`, `\%` and `\_`) and the single-character wildcard `_` fail with `42601`. This includes `_` in numeric operands such as `1_0` and `CAST(1_0 AS TEXT)`. Escape strings (`E'…'`), dollar-quoted strings and Unicode escape strings (`U&'…'`) are outside this pattern contract.
+
+# `defra.pg_compat.null_window`: A NULL page bound is omitted independently
+
+- **Parents:** ["defra.pg_compat.parameters"]
+- **Scenarios:** ["pg_compat::prepared::null_page_bounds_are_omitted_independently"]
+
+For an ordinary or joined `SELECT`, a literal or bound `LIMIT NULL` leaves rows uncapped and `OFFSET NULL` skips no rows. Each preserves the other bound. When both are null all matching rows remain. `LIMIT 0` returns no rows, and `OFFSET 0` skips none. Invalid numeric bounds are still refused.
+
 
 # `defra.pg_compat.where.nulls`: Negation does not turn an unknown predicate into a match
 
