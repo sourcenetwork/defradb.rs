@@ -95,6 +95,9 @@ pub enum Error {
     Stream(#[source] pinc::Error),
     #[error("failed to generate a peer key: {0}")]
     GenerateSeed(#[source] crypto::Error),
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("peer key file task failed: {0}")]
+    SeedTask(#[source] edge::EdgeError),
     #[error("{operation} '{}': {source}", path.display())]
     SeedIo {
         operation: &'static str,

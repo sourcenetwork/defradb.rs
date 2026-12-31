@@ -15,6 +15,7 @@ mod types;
 use std::future::Future;
 
 pub use error::{Error, Result};
+pub use request::string as quoted;
 use serde_json::Value;
 pub use types::{AddOptions, DocumentsResult, Filter};
 
