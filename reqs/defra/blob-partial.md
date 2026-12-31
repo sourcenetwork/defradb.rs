@@ -17,7 +17,7 @@ A value whose hash and piece list are local reads back in GraphQL before any of 
 - **Parents:** ["defra.blob.partial"]
 - **Scenarios:** ["blob::peers::a_read_fetches_the_pieces_it_lacks", "blob::peers::a_range_read_fetches_only_its_pieces", "blob::peers::a_view_that_renames_a_value_brings_its_pieces", "blob::peers::a_view_through_a_lens_brings_the_pieces_of_the_document_it_read"]
 
-A range read of a value whose pieces are not local fetches the missing pieces and returns the range's bytes. A `Range: bytes=0-1023` request over a value whose list is local and whose pieces are not answers 206 with the value's first 1024 bytes, and the pieces it needed are local afterwards. A read through a view fetches as the source document, whatever name the view or its lens gives the field: a row a lens makes reads the pieces of the document the lens read last. A caller that stops waiting frees its fetches at once.
+A range read of a value whose pieces are not local fetches the missing pieces and returns the range's bytes. A `Range: bytes=0-1023` request over a value whose list is local and whose pieces are not answers 206 with the value's first 1024 bytes, and the pieces it needed are local afterwards. A read through a view fetches as the source document, whatever name the view or its lens gives the field: a row a lens makes reads the pieces of the document the lens read last. A caller in the same process that stops waiting frees its fetches at once. A GraphQL request over HTTP runs to its end even when its client has left, so its fetches end with it.
 
 # `defra.blob.partial.outside_txn`: A partial read runs outside a transaction
 

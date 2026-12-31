@@ -9,7 +9,6 @@ use cid::Cid;
 use defra_core::{ListRoot, PieceHash, PieceList};
 use futures::FutureExt;
 use p2p::piece_fetch::{End, FetchId, Limits, Outcome, PieceFetches, PieceKey, ReadId, Step};
-use p2p::rt::time::timeout;
 use p2p::rt::{mpsc, oneshot, select};
 use p2p::transport::PeerId;
 use rapidhash::RapidHashMap;
@@ -223,10 +222,9 @@ async fn ask(
     limit: usize,
     patience: Duration,
 ) -> Result<Vec<u8>, Outcome> {
-    let reply = match timeout(patience, link.ask(peer, request, limit)).await {
-        Ok(Ok(reply)) => reply,
-        Ok(Err(error)) => return Err(failed(peer, &error.to_string())),
-        Err(_) => return Err(failed(peer, "timed out")),
+    let reply = match link.ask(peer, request, limit, patience).await {
+        Ok(reply) => reply,
+        Err(error) => return Err(failed(peer, &error.to_string())),
     };
     match reply {
         PieceReply::Bytes(bytes) => Ok(bytes),
