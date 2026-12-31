@@ -14,6 +14,9 @@ testo index::float32_range::rounded_endpoints_match_the_unindexed_filter
 # upsert adds after ACP hides its raw match; Go conflicts on the crossing write.
 testo index::update_filter_candidates::acp::a_hidden_index_match_does_not_block_an_upsert_add
 
+# Both reject 257. Go names its uint8 struct field; Rust reports the byte
+# bound in the shared CType decoder, including outside collection patches.
+testo collection_version::crdt_byte::a_patch_cannot_wrap_a_crdt_code
 # Go refuses indexes on accumulated counter fields, so it cannot create the
 # schema for the indexed truncate case. The unindexed case still runs on Go.
 testo collection::truncate::under_writers::truncate_finishes_while_writers_update_the_collection
@@ -30,6 +33,10 @@ testo txn::patch_collection::txn_failed_patch_rolls_back_only_its_own_changes
 # Go accepts removing this indexed field; Rust refuses it. Go's indexed-field
 # patch behavior is tracked at https://github.com/sourcenetwork/defradb/issues/4722.
 testo index::remove_indexed_field::removing_an_indexed_field_names_the_index_and_keeps_the_collection_usable
+# Go cannot create the one-to-one index because the self-relation patch has no _mentorID.
+testo index::patch_self_relation::a_patched_mentor_is_unique_after_restart
+# Go accepts the list opposite but rejects _mentorID on the first linked write.
+testo index::patch_self_relation::a_patched_mentor_can_have_many_mentees
 # Go accepts a patch adding a `Blob` field with no piece settings, and its `Blob` is
 # the nillable blob, kind 13; Rust refuses it with "@pieces is required on a Blob field",
 # since every `Blob` field states how it is cut.
@@ -161,6 +168,10 @@ testo query::simple::with_similarity::query_simple_with_two_similarity_and_filte
 testo query::simple::with_similarity_or_alias::similarity_alias_under_or_keeps_rows_the_alias_matches
 # Without an index, Go's badger validates the filter scan and aborts the second explicit commit of an equal value with "transaction conflict. Please retry"; Rust's scan is a query read that decides nothing (AGENTS.md § Reads and writes), so both commit.
 testo txn::unique_isolation::without_an_index_both_commit
+# Rust's next root sees the delete and updates no rows. Go rejects the request and rolls back the deletion.
+testo mutation::mix::delete_update::a_delete_leaves_no_row_for_the_next_update
+# Rust rolls back a refused statement. Go leaves the first row renamed to "shared" inside the open transaction.
+testo txn::unique_isolation::a_self_colliding_update_rolls_back_only_its_statement
 # Go writes a field with no heads in plaintext (store.go:91); Rust gives it a document key when every field of the document is encrypted.
 testo encryption::new_field::doc_encryption_new_field_on_encrypted_doc_is_encrypted
 testo encryption::new_field::doc_encryption_new_field_when_every_written_field_was_listed_is_encrypted
@@ -273,6 +284,9 @@ testo index::update_filter::a_concurrent_write_of_another_field_commits_beside_a
 testo index::update_filter::an_indexed_filter_update_sees_an_earlier_statement_of_its_request
 # Rust returns an indexed `_or` filter update's documents in collection order, as an unindexed one; Go returns them in the order the index branches match.
 testo index::update_filter::an_indexed_or_filter_update_returns_its_documents_in_collection_order
+# Go emits the indexed `_or` branches in request order even with an explicit order.
+# Rust orders the distinct matches before applying limit and offset.
+testo index::ordered_union::branch_order_cannot_choose_the_first_row
 # Rust decides a query's node access with `get-collection`; Go's node policy has no `get-collection` relation and refuses the grant the scenario needs.
 testo acp::nac::core_decision::a_document_the_caller_may_not_read_is_left_out_without_an_error
 # Rust refuses a mutation sent as GET /graphql (400, nothing written); Go runs it (#3828).
@@ -326,8 +340,16 @@ testo net::sync::collection_version::view_materialization::a_synced_patched_mate
 # Rust canonicalizes arithmetic NaN bits; Go's default Wasmtime engine retains the input payload.
 testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_a_registered_lens
 testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_an_inverse_migration
+# Go refuses a renamed copy that keeps the source FieldID as a field mutation.
+# Rust assigns the copy a new ID and preserves the source field.
+testo collection_version::updates::copy::field::existing::a_copy_with_the_original_id_gets_independent_storage
 # Go also lists a parent as an orphan when its child's foreign key is indexed only
 # as the first field of a composite index, so John comes back twice; Rust once.
 testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans
 # Go ignores a nested `order` under `_commits` links and heads; Rust's `_commits` renders nested selections as `_version` does, keeping their order.
 testo query::commits::with_nested_depth::commits_nested_selections_keep_their_order_filter_and_typename
+# Go takes any 32 bytes that decode to a curve point as an Ed25519 public key; Rust refuses the points of small order.
+testo signature::public_key::small_order_ed25519_public_keys_are_refused
+# Go stores the source query a patch gives a view without checking its names; Rust
+# refuses one that is not a GraphQL name, as both refuse such a field name.
+testo collection_version::names::collection_version_patch_view_source_query_name_is_not_a_graphql_name

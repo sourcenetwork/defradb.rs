@@ -3,7 +3,7 @@
 - **Parents:** ["go.collection_version.define"]
 - **Scenarios:** ["collection_version.col-version-simple-adds-col-given-empty-type", "collection_version.inline-array-adds-collection-given-second-type", "collection_version.inline-array-adds-collection-given-single-type", "collection_version.simple-adds-collection-given-leading-comment", "collection_version.simple-adds-collection-given-leading-comment-with-multi-byte-char", "collection_version.simple-adds-collection-given-new-types", "collection_version.simple-adds-collection-given-type-with-string-field", "collection_version.simple-adds-collection-with-default-fields-given-empty-type"]
 
-Adding an SDL type (empty, with scalar fields, with inline arrays, several types in one SDL, or preceded by `#` comments including multi-byte characters) produces a GraphQL object type whose fields are the default system fields (`_docID`, `_version`, `_deleted`, aggregates, `_group`) plus the declared fields, as seen through `__type(name: ...)` introspection.
+Adding an SDL type (empty, with scalar fields, with inline arrays, several types in one SDL, or preceded by `#` comments including multi-byte characters) produces a GraphQL object type whose fields are the default system fields (`_docID`, `_version`, `_deleted`, aggregates, `GROUP`) plus the declared fields, as seen through `__type(name: ...)` introspection.
 
 # `go.collection_version.define.default_values`: `@default` field values
 
@@ -18,6 +18,14 @@ Adding an SDL type (empty, with scalar fields, with inline arrays, several types
 - **Scenarios:** ["collection_version.collection-add-contains-pcounter-type-with-float-kind-no-error", "collection_version.collection-add-contains-pcounter-type-with-float32-kind-no-error", "collection_version.collection-add-contains-pcounter-type-with-float64-kind-no-error", "collection_version.collection-add-contains-pcounter-type-with-int-kind-no-error", "collection_version.collection-add-contains-pncounter-type-with-float-kind-no-error", "collection_version.collection-add-contains-pncounter-type-with-int-kind-no-error", "collection_version.test-collection-add-contains-pcounter-type-with-wrong-kind-error", "collection_version.test-collection-add-contains-pncounter-type-with-wrong-kind-error", "collection_version.test-collection-add-contains-pncounter-with-invalid-type-error"]
 
 `@crdt(type: pncounter)` and `@crdt(type: pcounter)` are accepted on `Int` and float fields (`Float`, `Float32`, `Float64`); on a `String` field they fail with `CRDT type pncounter can't be assigned to field kind String` (resp. `pcounter`); an unknown type fails with `Argument "type" has invalid value "invalid"`.
+
+# `defra.collection_version.define.crdt_byte`: A numeric JSON CRDT type fits one byte
+
+- **Parents:** ["go.collection_version.patch.add_field.crdt"]
+- **Scenarios:** ["collection_version::crdt_byte::a_patch_cannot_wrap_a_crdt_code", "ctype::tests::numeric_codes_keep_every_byte_including_unknown_types", "ctype::tests::a_crdt_code_cannot_wrap_into_a_different_field_type", "ctype::tests::a_custom_type_carries_its_name_beside_code_eight"]
+- **Scope:** "Testo checks the patch refusal. Native schema tests observe the raw byte and custom name before collection validation."
+
+In JSON a numeric `CType`, including a field's `Typ`, is a byte from 0 to 255. Unknown bytes retain their number for validation. Values from 256 through `18446744073709551615` fail with `CType must fit in one byte`. A patch with `Typ: 257` must not add a field of type 1. A number that cannot be read as an unsigned 64-bit integer, such as `18446744073709551616`, fails with `CType must be a positive integer`. The number `8` alone remains unknown; a named custom type has the form `{"custom":"maxreg"}`.
 
 # `go.collection_version.define.branchable`: `@branchable` directive
 
@@ -50,7 +58,7 @@ When a patch derives from an inactive version, the new version stays inactive wh
 # `go.collection_version.patch.add_field.basic`: Added fields become queryable
 
 - **Parents:** ["go.collection_version.patch.add_field"]
-- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-does-not-affect-existing-relation", "collection_version.updates.add.field.collection-version-updates-add-field-introspection", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-in-patch", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-patches", "collection_version.updates.add.field.collection-version-updates-add-field-simple", "collection_version.updates.add.field.collection-version-updates-add-field-simple-do-not-set-default-version-is-queryable", "collection_version.updates.add.field.collection-version-updates-add-field-simple-inactive-false-errors", "collection_version.updates.add.field.collection-version-updates-add-field-simple-with-filter", "collection_version.updates.add.field.collection-version-updates-add-field-simple-with-filter-on-populated-database", "collection_version.updates.add.field.constraint.collection-version-updates-add-field-size-contraint-should-succeed"]
+- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-does-not-affect-existing-relation", "collection_version.updates.add.field.collection-version-updates-add-field-introspection", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-in-patch", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-patches", "collection_version.updates.add.field.collection-version-updates-add-field-simple", "collection_version.updates.add.field.collection-version-updates-add-field-simple-do-not-set-default-version-is-queryable", "collection_version.updates.add.field.collection-version-updates-add-field-simple-inactive-false-errors", "collection_version.updates.add.field.collection-version-updates-add-field-simple-with-filter", "collection_version.updates.add.field.collection-version-updates-add-field-simple-with-filter-on-populated-database", "collection_version.updates.add.field.constraint.collection-version-updates-add-field-size-contraint-should-succeed", "collection_version::updates::add::field::stored_relation::adding_and_setting_rating_preserves_both_directions"]
 
 After adding one or several fields (in one or successive patches) the new version is active and the fields can be queried, filtered and introspected, existing relations are unaffected, and `@constraints(size: 2)` on an added array field is enforced (`array size mismatch. Actual: 3, Expected: 2`). With `SetAsActiveVersion` false the new field is not queryable (`Cannot query field "email" on type "Users".`) but the version is still returned by `GetCollections`.
 
@@ -64,9 +72,9 @@ When one operation in a patch fails (`no type found for given name. Type: 111`),
 # `go.collection_version.patch.add_field.validation`: Added field validation
 
 - **Parents:** ["go.collection_version.patch.add_field"]
-- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-field", "collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-of-existing-field", "collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-of-existing-field-multiple", "collection_version.updates.add.field.collection-version-updates-add-field-simple-without-name"]
+- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-field", "collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-of-existing-field", "collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-of-existing-field-multiple", "collection_version.updates.add.field.collection-version-updates-add-field-simple-without-name", "collection_version.names.collection-version-patch-add-field-name-is-not-a-graphql-name", "collection_version.names.collection-version-patch-view-source-query-name-is-not-a-graphql-name"]
 
-An added field without a name fails with `Names must match /^[_a-zA-Z][_a-zA-Z0-9]*$/ but "" does not.`; a name that duplicates an existing or another added field fails with `duplicate field. Name: name`.
+Collection and field names are GraphQL names, `/^[_a-zA-Z][_a-zA-Z0-9]*$/`, however a definition arrives: by a patch, by adding a collection, from a peer or by a backup import. An added field without a name, or with any other name, fails with `Names must match /^[_a-zA-Z][_a-zA-Z0-9]*$/ but "<name>" does not.` and the patch applies none of its operations. A peer's definition with such a name is rejected as an invalid definition is, and a backup import stops with that reason. The names a view's source query holds (its selected fields, aliases, relation fields and their nested selections, aggregate targets, grouping and ordering fields) are GraphQL names too, in a view's definition, a patch that replaces its query and a peer's definition (the empty host and child of a field aggregate and the empty field of a scalar order, which the query makes itself, are not names it holds): the first refused name is reported as above, and a view whose stored query holds another is not filled from it. A definition is checked where it is stored (only the placeholder a migration makes, with no name and inactive, has no name to check), and a peer's definition that inherits a name that is not a GraphQL name from the version it extends is rejected too, so every path that stores one is held to this, including a patch that updates a version in place or adds a version of a collection, and setting a version active. A patch refused for a name is a 422 over HTTP whichever name it is, as an added field without a name always was. A store that already holds such a name opens, and a REST read that would write such a name into its query (the collection's name, or the name of a scalar field the read selects) is refused with the same message, a 400 in a transaction as outside one: a read is not a definition that was submitted, so the two statuses are not one. A collection that holds such a name refuses every patch whose resulting version still holds the name (so a patch that renames or removes the field is the way out), and a patch that rewrites another collection holding one is refused as any patch of a bad name is, with a 422. A name that duplicates an existing or another added field fails with `duplicate field. Name: name`.
 
 # `go.collection_version.patch.add_field.non_nillable`: Non-nillable fields cannot be added
 
@@ -78,7 +86,7 @@ Adding a non-nillable field (Boolean, Int, Float64, Float32, String, DateTime, B
 # `go.collection_version.patch.add_field.existing_docs`: Documents across a field addition
 
 - **Parents:** ["go.collection_version.patch.add_field"]
-- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-with-add", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-after-collection-update", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-with-update-after-collection-update-and-commit-query", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-with-update-after-collection-update-and-version-join", "collection_version.updates.add.field.collection-version-updates-add-field-with-existing-secondary-one-to-one-relationship"]
+- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-with-add", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-after-collection-update", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-with-update-after-collection-update-and-commit-query", "collection_version.updates.add.field.collection-version-updates-add-field-with-add-with-update-after-collection-update-and-version-join", "collection_version.updates.add.field.collection-version-updates-add-field-with-existing-secondary-one-to-one-relationship", "collection_version::updates::add::field::stored_relation::adding_and_setting_rating_preserves_both_directions"]
 
 Documents created before a field is added return `null` for it; documents created afterwards, updates after the patch, version joins and `_commits` queries all work across the version change, including with an existing secondary one-to-one relation.
 
@@ -162,9 +170,11 @@ Copying or moving a field onto another position fails with `moving fields is not
 # `go.collection_version.patch.copy_field`: Copying a field as a new field
 
 - **Parents:** ["go.collection_version.patch"]
-- **Scenarios:** ["collection_version.updates.copy.field.collection-version-updates-copy-field-and-replace-name-and-invalid-kind-substitution", "collection_version.updates.copy.field.collection-version-updates-copy-field-introspection-with-remove-id-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-replace-name-and-kind-substitution"]
+- **Scenarios:** ["collection_version.updates.copy.field.collection-version-updates-copy-field-and-replace-name-and-invalid-kind-substitution", "collection_version.updates.copy.field.collection-version-updates-copy-field-introspection-with-remove-id-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-replace-name-and-kind-substitution", "collection_version::updates::copy::field::existing::copying_a_field_does_not_copy_existing_values", "collection_version::updates::copy::field::existing::a_copy_with_the_original_id_gets_independent_storage"]
 
-Copying a field to the end of the field list and renaming it (optionally replacing its kind by name) adds a new queryable field with no values for existing documents; an invalid substituted kind fails with `no type found for given name. Field: Age, Kind: NotAValidKind`.
+Copying a field to the end of the field list and renaming it (optionally replacing its kind by name) adds a new queryable field with no values for existing documents. Writing the copy leaves the original field's value intact. Where the original field was never written, both fields read as `null` until written. An invalid substituted kind fails with `no type found for given name. Field: Age, Kind: NotAValidKind`.
+
+When the patch leaves the original `FieldID` on the renamed copy, Rust assigns the copy a distinct, non-empty `FieldID` and keeps the source ID unchanged. Go refuses this patch as a mutation of an existing field.
 
 # `go.collection_version.patch.immutable_identity`: IDs and sources are immutable
 
@@ -372,14 +382,14 @@ Two relation fields in one collection that infer the same relation name fail wit
 - **Parents:** ["go.collection_version.introspection"]
 - **Scenarios:** ["collection_version.aggregates.inline-array-adds-users-average", "collection_version.aggregates.inline-array-adds-users-boolean-count-filter", "collection_version.aggregates.inline-array-adds-users-count", "collection_version.aggregates.inline-array-adds-users-float-count-filter", "collection_version.aggregates.inline-array-adds-users-integer-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-boolean-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-float-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-integer-count-filter", "collection_version.aggregates.inline-array-adds-users-nillable-string-count-filter", "collection_version.aggregates.inline-array-adds-users-string-count-filter", "collection_version.aggregates.inline-array-adds-users-sum"]
 
-For inline array fields, `_count`, `_sum` and `_avg` expose arguments for the array field, and `_count` takes a filter input whose operator block matches the element kind (nillable and non-nillable Boolean, Int, Float, String).
+For inline array fields, `COUNT`, `SUM` and `AVG` expose arguments for the array field, and `COUNT` takes a filter input whose operator block matches the element kind (nillable and non-nillable Boolean, Int, Float, String).
 
 # `go.collection_version.introspection.aggregate_fields`: Aggregate fields on collections and relations
 
 - **Parents:** ["go.collection_version.introspection"]
 - **Scenarios:** ["collection_version.aggregates.simple-adds-users-average", "collection_version.aggregates.simple-adds-users-count", "collection_version.aggregates.simple-adds-users-sum", "collection_version.aggregates.top-level-adds-average-given-collection", "collection_version.aggregates.top-level-adds-count-given-collection", "collection_version.aggregates.top-level-adds-sum-given-collection"]
 
-Every collection type exposes `_count`, `_sum` and `_avg` with arguments naming its related many-side fields, and the top-level `Query` exposes `_count`, `_sum` and `_avg` taking the collection as argument.
+Every collection type exposes `COUNT`, `SUM` and `AVG` with arguments naming its related many-side fields, and the top-level `Query` exposes `COUNT`, `SUM` and `AVG` taking the collection as argument.
 
 # `go.collection_version.introspection.filter_inputs`: Filter input types
 
@@ -491,7 +501,7 @@ Removing a collection's source transform by patch (`{"op": "remove", "path": "/U
 - **Parents:** ["go.collection_version.migrations.query.index"]
 - **Scenarios:** ["collection_version::migrations::query::with_unique_index::migration_giving_two_documents_one_unique_value_fails_the_index", "collection_version::migrations::query::with_unique_index::switching_back_after_a_unique_clash_rebuilds_the_index", "collection_version::migrations::query::with_unique_index::migration_keeping_unique_values_distinct_keeps_the_index"]
 
-A migration whose lens gives two documents the same value of a unique index still commits, and the index lists as a failed build: with `Users { name: String, age: Int @index(unique: true) }` holding `{name: "Andy", age: 20}` and `{name: "John", age: 30}`, a patch whose `set-default` lens sets `age` to 5 makes the listing of `Users_age_ASC` show `Action` 3 (index backfill), `Status` 2 (errored) and the `Reason` `can not index a doc's field(s) that violates unique index. DocID: <docID>, age: 5`. Reads return the migrated values (`Users(filter: {age: {_eq: 5}})` returns both documents) by scanning (0 index fetches), and the failed index is not maintained by writes, as Go abandons a failed index, so it refuses no write: `{name: "Fred", age: 5}` and then `{name: "Gina", age: 5}` can both be created, the index still lists as failed, and `age: 5` returns all four documents. Switching the active version back to the first one while the index lists as failed rebuilds the index from the old values: it lists as completed (`Status` 3, empty `Reason`) and `Users(filter: {age: {_eq: 20}})` returns `Andy` through 1 index fetch. A migration that keeps the values distinct (an `increment` lens adding 5) leaves the index completed and used (`age: 25` returns `Andy` through 1 index fetch).
+A migration whose lens gives two documents the same value of a unique index still commits, and the index lists as a failed build: with `Users { name: String, age: Int @index(unique: true) }` holding `{name: "Andy", age: 20}` and `{name: "John", age: 30}`, a patch whose `set-default` lens sets `age` to 5 makes the listing of `Users_age_ASC` show `Action` 3 (index backfill), `Status` 2 (errored) and the `Reason` `can not index a doc's field(s) that violates unique index. DocID: <docID>, age: 5`. Reads return the migrated values (`Users(filter: {age: {_eq: 5}})` returns both documents) by scanning (0 index fetches), and the failed index is not maintained by writes, as Go abandons a failed index, so it refuses no write: `{name: "Fred", age: 5}` and then `{name: "Gina", age: 5}` can both be created, the index still lists as failed, and `age: 5` returns all four documents. Switching the active version back to the first one while the index lists as failed rebuilds the index from the old values: it lists as completed (`Status` 3, empty `Reason`) and `Users(filter: {age: {_eq: 20}})` returns `Andy` through 1 index fetch. A migration that keeps the values distinct (an `increment` lens adding 5) leaves the index completed and used (`age: 25` returns `Andy` through 1 index fetch). A new document at age 25 is rejected without being stored: a scan still returns only Andy at 25 and John at 35. Andy’s old age 20 is free for Sam, and Jane can use the distinct age 26. Both new owners can be found by age.
 
 # `defra.view.unique_clash`: A lensed view whose items share a unique value
 
@@ -605,6 +615,17 @@ A failed initial refresh checkpoint or registration-plan cancellation must also 
 If both the outcome read and its reconciliation transaction fail, the durable batch remains owed. Once storage recovers, node maintenance can settle the action, including after restart, without taking an active request's lease or letting a new execution reuse the unsettled action keys. When the interrupted request's error was not recorded, an unlanded action retains `view execution was interrupted before its outcome could be recorded`. ACP cleanup is separate from that status: the batch records ownership information before attempting materialization. A provider call whose receipt was lost remains unresolved unless evidence identifies this attempt's registration. Provider cleanup still requires authority for the exact command; neither a matching owner DID nor an unsupported unregister operation proves cleanup.
 
 When an indeterminate commit landed without dispatching its commit callbacks, both operations restore the collection cache from durable state before publishing COMPLETED for every recovered action, including when the first outcome read fails. A missing durable action record must not silently suppress completion events. A failed cache reload does not announce completion or undo the landed operation.
+
+# `defra.view.refresh.by_id`: Refresh one materialized view by ID
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::simple::refresh_selectors::refresh_by_collection_and_version_id_updates_only_the_patched_view"]
+
+After a patch, a materialized view's collection ID and active version ID are
+different. Refreshing by `collection_id` alone or by `version_id` alone with
+the corresponding ID updates only that view to the source rows at refresh
+time. Another view of the same source keeps its previous rows, and neither
+view reflects later source writes until refreshed.
 
 # `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
 
@@ -753,10 +774,18 @@ Go resolves the renamed collection by its new name instead.
 # `go.collection.delete.with_documents`: Collections with documents cannot be deleted
 
 - **Parents:** ["go.collection.delete"]
-- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::materialized_rows_block_deletion", "db::txn::catalog::tests::an_inactive_write_attempt_conflicts_with_deletion_of_its_definition"]
+- **Scenarios:** ["collection::delete::live_and_soft_deleted_rows_block_deletion", "collection::delete::materialized_rows_block_deletion", "db::txn::catalog::tests::an_inactive_write_attempt_conflicts_with_deletion_of_its_definition", "crates/surfaces/http/tests/integration/collection_version_delete.rs::populated_version_keeps_both_versions_and_the_document"]
 - **Scope:** "Testo checks the refusal for stored rows. Only the database test an_inactive_write_attempt_conflicts_with_deletion_of_its_definition can pause a write to an inactive version after it has read the definition and commit the deletion first. Clients cannot order these internal transaction steps."
 
 Deleting a collection that has documents, soft-deleted ones included, fails with `invalid patch: cannot delete a collection that has documents, first delete the documents and then delete the version`. The same applies to cached rows of a materialized view and to removing the last version even when inactive. A concurrent write and a deletion cannot both commit and leave rows without a definition.
+
+# `defra.collection_version.delete.http_batch`: HTTP deletes collection versions all or none
+
+- **Parents:** ["go.collection.delete"]
+- **Scenarios:** ["crates/surfaces/http/tests/integration/collection_version_delete.rs::deletes_both_empty_versions", "crates/surfaces/http/tests/integration/collection_version_delete.rs::missing_version_keeps_the_valid_version", "crates/surfaces/http/tests/integration/collection_version_delete.rs::populated_version_keeps_both_versions_and_the_document"]
+- **Scope:** "Native test in crates/surfaces/http/tests/integration/collection_version_delete.rs: the client scenarios do not expose the HTTP status and response body alongside the underlying version store."
+
+`DELETE /api/v0/collections/versions` accepts a JSON array of version IDs. If all can be deleted, it returns 200 with `{}` and none remain listed, even with `get_inactive=true`. An unknown ID returns 404 with `collection not found. collection version: <id>`. A collection with documents returns 422 with the refusal in `go.collection.delete.with_documents`. Either refusal leaves every version listed, including an earlier valid version, and existing documents remain queryable.
 
 # `go.collection.delete.recreate`: Re-adding a deleted collection
 
@@ -784,6 +813,18 @@ A surviving relation can still point to an active replacement with the same name
 
 With collection ownership enabled, the replacement belongs to its creator. Readers of the removed collection do not inherit access. Keeping a version of the original collection preserves its existing ownership and grants.
 
+# `defra.downsample.raw_measure`: A raw downsample selects one numeric measure
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::value_wins_in_either_selection_order", "downsample_windows::a_passthrough_field_is_not_a_measure", "downsample_windows::a_missing_or_ambiguous_measure_is_refused"]
+
+A raw `@downsample` source excludes the timestamp, nonnumeric fields and
+fields copied through to the target, even a copied `value`. Among the
+remaining selected numeric fields, `value` wins regardless of selection
+order. Without an eligible `value`, exactly one field must remain.
+If none or more than one remain, adding the view fails with `downsample source
+'<collection>' must select exactly one numeric measure field`.
+
 # `defra.downsample.refresh.background`: A node refreshes `@downsample` views itself
 
 - **Parents:** ["go.view"]
@@ -797,6 +838,13 @@ picked up by the running job, not only by a node that started with it. This
 downsample job is the only automatic view refresh path; there is no separate
 `RefreshViews` scheduler for downsampled views.
 
+# `defra.downsample.refresh.sparse`: A later child closes an earlier sparse window
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::a_later_child_closes_a_sparse_parent", "downsample_windows::a_delayed_child_completes_its_own_parent", "downsample_windows::an_unfinished_tail_keeps_its_first_child"]
+
+A two-second rollup over one-second windows waits for the second child even when the clock is past the end of the window. If that series next reports a later window instead, the earlier nonempty window is complete. Progress in another series does not count. Each parent appears once in chronological order, with only its own children's values. Empty intervals do not produce rows.
+
 # `defra.downsample.sum.integer_window`: Integer downsample sums use the completed window total
 
 - **Parents:** ["go.view"]
@@ -808,3 +856,10 @@ When the completed total is outside the signed 64-bit range, a `Float`
 target stores that total rounded to its floating-point precision. Creating
 an `Int` target over an existing such window fails with
 `downsample field '<view>.sum' can not store floating-point values`.
+
+# `defra.downsample.refresh.commit_prefix`: A refresh cannot skip an earlier commit
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::a_reverse_bucket_history_is_refused_before_publication"]
+
+If a later commit falls in an earlier window than its predecessor, the refresh refuses that series before publishing any of its pending windows, even if only one has closed. For example, a second reading that moves back by one window reports `downsample source 'Metric' moves back to an earlier window at commit height 2`. Backfilling the same history again reports the same error. Readings within one window may arrive in any order.

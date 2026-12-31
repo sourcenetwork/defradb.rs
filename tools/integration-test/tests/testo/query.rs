@@ -54,6 +54,7 @@ mod bm25 {
 mod cyclic_fragments;
 mod exact_sum;
 mod export_directive;
+mod filtered_totals;
 mod float_json_boundary;
 mod general_join;
 mod mutation_introspection;
@@ -233,6 +234,7 @@ mod simple {
     mod with_count_groupby;
     mod with_deleted_field;
     mod with_doc_id;
+    mod with_doc_id_exclusions;
     mod with_doc_id_filter;
     mod with_doc_ids;
     mod with_filter_unknown;

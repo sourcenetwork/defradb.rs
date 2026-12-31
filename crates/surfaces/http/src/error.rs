@@ -697,6 +697,7 @@ fn http_error_from_transaction_error(err: &TransactionError) -> HttpError {
         | TransactionError::CommitRefused(message)
         | TransactionError::CommitUncertain(message)
         | TransactionError::Operation(message) => http_error_from_backend_message(message.clone()),
+        TransactionError::Invalid(message) => HttpError::UnprocessableEntity(message.clone()),
         TransactionError::Storage(cause) if cause.is_storage_full() => {
             HttpError::StorageFull(message())
         }
@@ -1266,6 +1267,24 @@ mod storage_failure_tests {
             ))),
             HttpError::Internal(_)
         ));
+    }
+
+    #[test]
+    #[mantra_macros::req_test("go.collection_version.patch.add_field.validation")]
+    fn an_invalid_operation_in_a_transaction_is_unprocessable_whatever_a_name_in_it_says() {
+        for name in [
+            "not found",
+            "already exists",
+            "permission denied",
+            "unauthorized",
+        ] {
+            let message = format!(
+                "invalid patch: Names must match /^[_a-zA-Z][_a-zA-Z0-9]*$/ but \"{name}\" does not."
+            );
+            let (status, body) = wire(HttpError::from(TransactionError::invalid(message.clone())));
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+            assert_eq!(body["error"], message, "{name}");
+        }
     }
 
     /// The status, `error` and `code` an error answers with.
