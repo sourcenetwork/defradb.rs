@@ -28,7 +28,11 @@ impl<'n> FileTree<'n> {
             let _ = txn.discard().await;
             return Ok(entry);
         }
-        let txn = self.untangle(txn, &entry, &parent, from).await?;
+        let txn = if parent == entry.parent {
+            txn
+        } else {
+            self.untangle(txn, &entry, &parent, from).await?
+        };
         let input = json!({ "name": name, "parent": parent });
         let updated = rows::update(&txn, &self.collection, &entry.id, input).await;
         let (txn, updated) = keep(txn, updated).await?;
@@ -144,8 +148,22 @@ impl<'n> FileTree<'n> {
             return Ok(txn);
         }
         let up = self.walk(&txn, parent).await;
-        let (txn, (way, _ring)) = keep(txn, up).await?;
-        if way.ids().iter().any(|seen| seen == &entry.id) {
+        let (txn, (way, closed)) = keep(txn, up).await?;
+        let above = match &closed {
+            Some(at) => match stray_of(way.ring(at)) {
+                Some(stray) => {
+                    let ids = way.ids();
+                    let with = ids
+                        .iter()
+                        .position(|seen| seen == stray)
+                        .map_or(ids.len(), |at| at + 1);
+                    &ids[..with]
+                }
+                None => way.ids(),
+            },
+            None => way.ids(),
+        };
+        if above.iter().any(|seen| seen == &entry.id) {
             let _ = txn.discard().await;
             return Err(Error::IntoItself(from.to_string()));
         }

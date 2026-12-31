@@ -35,21 +35,21 @@ Writing a file takes its bytes in chunks and ends with one write of the document
 # `defra.tree.move`: A move or a rename writes one document and no bytes
 
 - **Parents:** ["defra.tree"]
-- **Scenarios:** ["tree::a_name_that_is_taken_is_refused"]
+- **Scenarios:** ["tree::a_name_that_is_taken_is_refused", "moves::a_move_keeps_what_is_below_and_the_id", "moves::a_folder_is_not_moved_into_itself", "moves::a_name_is_free_again_after_a_move_and_a_removal", "moves::a_move_onto_a_taken_name_is_refused", "moves::a_copy_names_the_same_bytes"]
 
 Renaming a file and moving it to another folder change the `name` and the `parent` of its document and nothing else, and everything below a moved folder comes along unwritten. A copy of a file names the same `{hash, size}` and stores no piece. A move of a folder into itself or below itself is refused: `a folder can not be moved into itself: /music`. Creating, moving or renaming onto a name the folder has already is refused as `already exists: /music/talk.wav`, and the check and the write are one transaction. Two writers who take one name in the same moment may both succeed; then both entries stay, as when they were made apart (`defra.tree.apart`).
 
 # `defra.tree.remove`: Removing a folder takes what is in it
 
 - **Parents:** ["defra.tree"]
-- **Scenarios:** []
+- **Scenarios:** ["moves::a_full_folder_goes_only_when_asked"]
 
 Removing a file deletes its document. Removing a folder that has entries is refused as `folder is not empty: /music`, unless the caller asks for everything in it; then the folder and all that is below it go in one transaction, or nothing does.
 
 # `defra.tree.apart`: What people do apart never loses a file
 
 - **Parents:** ["defra.tree"]
-- **Scenarios:** ["tree::one_name_twice_shows_the_second_apart"]
+- **Scenarios:** ["tree::one_name_twice_shows_the_second_apart", "moves::what_was_put_into_a_removed_folder_is_a_stray", "moves::a_ring_shows_its_smallest_folder_apart", "moves::a_folder_of_a_ring_moves_within_what_is_shown", "moves::a_rename_in_place_moves_nothing_else"]
 
 Two people move, rename and remove while they are apart, and after they sync everyone who holds the same documents is shown the same tree. Nothing is repaired in the background: the tree is read from the documents by these rules.
 
