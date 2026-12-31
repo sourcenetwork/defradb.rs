@@ -198,7 +198,16 @@ impl QueryRunner {
         // Strip fields from relation data that were added for filter evaluation
         // but not explicitly requested in the selection set.
         let clean_filter_only_fields_start = Instant::now();
-        let results = Self::clean_filter_only_relation_fields(results, select);
+        let mut results = Self::clean_filter_only_relation_fields(results, select);
+        if collection.query.is_some() {
+            super::view_blobs::read_related_blobs(
+                &mut results,
+                select,
+                &collection,
+                &collections_map,
+                refusals,
+            );
+        }
         profile.clean_filter_only_fields_elapsed = clean_filter_only_fields_start.elapsed();
 
         // Apply deferred limit/offset to relation fields.
