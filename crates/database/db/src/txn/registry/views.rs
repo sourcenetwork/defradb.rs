@@ -937,6 +937,7 @@ impl DB {
             .await?;
         self.validate_downsamples_with_txn(txn, &collections)
             .await?;
+        self.check_blob_members_named(txn, &collections).await?;
         let created = self
             .stage_new_collections(
                 txn,

@@ -177,7 +177,7 @@ fn unbound_document_authorization_fails_without_writing() {
         )));
         let ops = super::acp_ops::DbAcpOps::new(
             node.database().clone(),
-            node.txn_registry.clone(),
+            node.state().txn_registry.clone(),
             unbound,
         );
         let owner = actor(OWNER);
@@ -396,7 +396,7 @@ fn queued_relationship_request_rechecks_expiration_at_its_turn() {
         let (node, doc) = fixture().await;
         let owner = actor(OWNER);
         let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();
-        let registry = node.txn_registry.clone();
+        let registry = node.state().txn_registry.clone();
         let (entered_tx, entered_rx) = futures::channel::oneshot::channel();
         let (release_tx, release_rx) = futures::channel::oneshot::channel();
         let blocker_context = owner.clone();
@@ -429,6 +429,7 @@ fn queued_relationship_request_rechecks_expiration_at_its_turn() {
             .with_txn(Some(handle.as_str().parse().unwrap()))
             .with_authorization_expiration(Some(expires));
         let operation = node
+            .state()
             .acp_ops
             .add_dac_actor_relationship(&tx, OWNER, "Record", &doc, "reader", READER);
         futures::pin_mut!(operation);
@@ -505,7 +506,7 @@ fn transaction_admission_matches_executed_lean_model() {
         let unbound_stages_owed = acp::DocumentACP::stages_relationship_changes(&*unbound);
         let ops = super::acp_ops::DbAcpOps::new(
             node.database().clone(),
-            node.txn_registry.clone(),
+            node.state().txn_registry.clone(),
             unbound,
         );
         let handle = node.runner().begin_txn_as(&owner, false).await.unwrap();
@@ -646,6 +647,7 @@ fn owed_staging_cases() -> Vec<serde_json::Value> {
                 .with_txn(Some(handle.as_str().parse().unwrap()))
                 .with_authorization_expiration(expired.then_some(0));
             let change = node
+                .state()
                 .acp_ops
                 .change_dac_actor_relationship(
                     &tx,
