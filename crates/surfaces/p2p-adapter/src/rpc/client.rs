@@ -17,7 +17,7 @@ use defra_pinc::{
 use p2p::transport::{PeerAddr, PeerId};
 use query::executor::{QueryRequest, QueryResponse};
 use query::txn::WriteOutcome;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::frame::{self, Call, Failure, FrameError, Operation, Reply, VERSION};
 
@@ -150,6 +150,34 @@ impl RpcClient {
         operation: Operation,
     ) -> Result<Vec<u8>, CallError> {
         let may_write = operation.may_write();
+        self.send(txn, operation, may_write).await
+    }
+
+    /// Sends `operation` as it is written, whether or not it is one of the
+    /// node API: the peer alone decides, and answers as it does for [`call`].
+    /// The peer may have run it, as far as the caller can tell. It is there
+    /// for the integration tests, whose `CallPeer` action sends a raw
+    /// operation through it; a caller of the node API uses [`call`].
+    ///
+    /// [`call`]: Self::call
+    #[doc(hidden)]
+    pub async fn call_raw(
+        &self,
+        txn: Option<TxnId>,
+        operation: serde_json::Value,
+    ) -> Result<Vec<u8>, CallError> {
+        self.send(txn, operation, true).await
+    }
+
+    async fn send<O>(
+        &self,
+        txn: Option<TxnId>,
+        operation: O,
+        may_write: bool,
+    ) -> Result<Vec<u8>, CallError>
+    where
+        O: Serialize,
+    {
         let call = Call {
             version: VERSION,
             token: self.token.clone(),

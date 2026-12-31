@@ -25,7 +25,11 @@ pub enum PeerOperation {
     /// views and access control. It answers its body as JSON, `null` when it has none.
     Api(Box<Operation>),
     /// An `Api` operation written as JSON, whose strings may name captures.
+    /// It must be an operation: the test fails, not the peer, when it is not.
     ApiJson(Value),
+    /// An operation sent as written, which the peer alone decides is one of
+    /// its own, so its refusal of one it does not know is the peer's.
+    Raw(Value),
 }
 
 /// Runs `operation` on `target` over P2P, from this node, as the client
@@ -147,7 +151,9 @@ pub(super) fn peer_client(
         }
     };
     state
-        .node_on(common.node())?
+        .node(common.node())?
+        .core()
+        .ok_or_else(|| Failure::unsupported("a call from a node in another process"))?
         .peer_client(&address(state, target)?, token)
         .map_err(failed)
 }
@@ -231,9 +237,12 @@ impl Op for CallPeer {
                 .map_err(|error| self.refused(error)),
             PeerOperation::Api(_) | PeerOperation::ApiJson(_) => {
                 let operation = &match &self.operation {
-                    PeerOperation::ApiJson(operation) => {
-                        serde_json::from_value(operation.clone()).map_err(failed)?
-                    }
+                    PeerOperation::ApiJson(operation) => serde_json::from_value(operation.clone())
+                        .map_err(|error| {
+                            Failure::Contradicted(format!(
+                                "not an operation of the node API: {error}"
+                            ))
+                        })?,
                     PeerOperation::Api(operation) => (**operation).clone(),
                     _ => unreachable!("matched above"),
                 };
@@ -255,6 +264,18 @@ impl Op for CallPeer {
                     .map_err(|failure| Failure::Contradicted(failure.to_string()))?;
                 }
                 let body = answer.map_err(|error| self.refused(error))?;
+                if super::http_twin::answers_text(operation) {
+                    return Ok(Value::String(String::from_utf8_lossy(&body).into_owned()));
+                }
+                match body.is_empty() {
+                    true => Ok(Value::Null),
+                    false => serde_json::from_slice(&body).map_err(failed),
+                }
+            }
+            PeerOperation::Raw(operation) => {
+                let body = state
+                    .block_on(client.call_raw(txn, operation.clone()))
+                    .map_err(|error| self.refused(error))?;
                 match body.is_empty() {
                     true => Ok(Value::Null),
                     false => serde_json::from_slice(&body).map_err(failed),

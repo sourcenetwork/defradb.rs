@@ -148,7 +148,7 @@ jobs:
               'crates/building-blocks/zanzibar', 'crates/database/db', 'crates/database/kms',
               'crates/engine/acp', 'crates/engine/blockstore', 'crates/engine/datastore', 'crates/engine/query',
               'crates/engine/storage', 'crates/engine/vera', 'crates/engine/vera-delegation',
-              'crates/foundation/crypto', 'crates/foundation/cursor', 'crates/foundation/defra-core',
+              'crates/foundation/crypto', 'crates/foundation/cursor', 'crates/foundation/defra-core', 'crates/foundation/defra-version',
               'crates/foundation/edge', 'crates/foundation/events', 'crates/foundation/lens',
               'crates/foundation/pieces', 'crates/foundation/prolly', 'crates/foundation/schema',
               'crates/foundation/workers', 'crates/surfaces/wasm', 'tools/perf',

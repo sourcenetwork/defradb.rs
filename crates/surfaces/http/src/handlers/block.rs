@@ -1,10 +1,9 @@
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use base64::Engine as _;
-use serde::{Deserialize, Serialize};
+use db::client::wire::SignedBlockAnswer;
+use serde::Deserialize;
 
-use crate::error::http_error_from_backend_message;
 use crate::identity_extractor::ExtractIdentity;
 use crate::router::AppState;
 
@@ -23,30 +22,20 @@ pub struct SignedBlockParams {
     pub cid: String,
 }
 
-#[derive(Debug, Serialize)]
-pub struct SignedBlockResponse {
-    pub cid: String,
-    pub block: String,
-    pub signature: String,
-}
-
 /// Return canonical signed-block material after document ACP authorization.
 /// The client must still verify both CIDs and the signature locally.
 pub async fn signed_block(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<SignedBlockParams>,
-) -> crate::Result<Json<SignedBlockResponse>> {
-    let (block_bytes, signature_bytes) = state
-        .require_block()?
-        .signed_block_bytes(&identity.context(), &params.cid)
-        .await?;
-    let encoder = base64::engine::general_purpose::STANDARD;
-    Ok(Json(SignedBlockResponse {
-        cid: params.cid,
-        block: encoder.encode(block_bytes),
-        signature: encoder.encode(signature_bytes),
-    }))
+) -> crate::Result<Json<SignedBlockAnswer>> {
+    let answer = db::client::serve::signed_block(
+        state.require_block()?.as_ref(),
+        &identity.context(),
+        &params.cid,
+    )
+    .await?;
+    Ok(Json(answer))
 }
 
 /// Verify the signature of a block.
@@ -59,30 +48,15 @@ pub async fn verify_signature(
     identity: ExtractIdentity,
     Query(params): Query<VerifySignatureParams>,
 ) -> crate::Result<StatusCode> {
-    let client = state.require_block()?;
-    let key_type = key_type(params.key_type.as_deref())?;
-    client
-        .verify_block_signature(
-            &identity.context(),
-            &params.cid,
-            &params.public_key,
-            key_type,
-        )
-        .await?;
+    db::client::serve::verify_block_signature(
+        state.require_block()?.as_ref(),
+        &identity.context(),
+        &params.cid,
+        &params.public_key,
+        params.key_type.as_deref(),
+    )
+    .await?;
     Ok(StatusCode::OK)
-}
-
-/// The key type `name` names; secp256k1 when it names none.
-fn key_type(name: Option<&str>) -> crate::Result<crypto::KeyType> {
-    match name.unwrap_or("secp256k1") {
-        "ed25519" => Ok(crypto::KeyType::Ed25519),
-        "secp256k1" => Ok(crypto::KeyType::Secp256k1),
-        "secp256r1" => Ok(crypto::KeyType::Secp256r1),
-        "mldsa65" => Ok(crypto::KeyType::MlDsa65),
-        other => Err(http_error_from_backend_message(format!(
-            "unsupported key type: {other}"
-        ))),
-    }
 }
 
 #[cfg(test)]

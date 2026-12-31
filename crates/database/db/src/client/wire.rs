@@ -8,6 +8,7 @@ use crate::{Error, Result};
 
 mod access;
 mod index;
+mod node;
 
 pub use access::{
     ActorRelationshipAddedAnswer, ActorRelationshipDeletedAnswer, CollectionRelationshipBody,
@@ -17,6 +18,7 @@ pub use access::{
     StagedAnswer,
 };
 pub use index::{CreateIndexBody, IndexAnswer, IndexedFieldBody, ListedIndexAnswer};
+pub use node::{hex_bytes, BatchVerifyBody, NodeIdentityAnswer, SignedBlockAnswer};
 
 const IDENTIFIER_RULE: &str = "must match [A-Za-z_][A-Za-z0-9_]*";
 

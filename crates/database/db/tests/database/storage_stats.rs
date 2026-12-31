@@ -559,3 +559,55 @@ fn shared_blocks_count_each_document_history_once() {
     })
     .unwrap()
 }
+
+/// One scan runs at a time in the slot a database owns, whichever surface
+/// holds it: one that finds it taken is refused and counted, and the slot is
+/// free again when the scan ends.
+#[test]
+fn a_second_scan_is_refused_and_counted_until_the_first_ends() {
+    workers::block_on(async {
+        let db = crate::common::fixture::fixture_with_docs(1).await;
+        let scans = storage_stats::StorageStatsScans::of_database(&db);
+        let first = db
+            .storage_scan_slot()
+            .try_start()
+            .expect("the first scan starts");
+        assert!(scans.try_scan(false).await.is_none());
+        let refused = db::client::serve::storage_stats(&scans, false)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind, query::error::AnswerKind::ServiceUnavailable);
+        assert_eq!(refused.message, db::client::serve::STORAGE_SCAN_RUNNING);
+        assert_eq!(db.storage_scan_slot().refused(), 2);
+        drop(first);
+        let stats = db::client::serve::storage_stats(&scans, false)
+            .await
+            .unwrap();
+        assert!(stats.total.keys > 0);
+        assert_eq!(db.storage_scan_slot().refused(), 2);
+    })
+    .unwrap()
+}
+
+/// A scan that fails is answered without its cause.
+#[test]
+fn a_scan_that_fails_is_answered_without_its_cause() {
+    struct Failing;
+
+    #[async_trait::async_trait]
+    impl storage_stats::StorageStatsSource for Failing {
+        async fn storage_stats(&self, _: bool) -> db::Result<storage_stats::StorageStats> {
+            Err(db::Error::from("secret cause".to_owned()))
+        }
+    }
+
+    workers::block_on(async {
+        let scans = storage_stats::StorageStatsScans::new(Arc::new(Failing));
+        let failed = db::client::serve::storage_stats(&scans, false)
+            .await
+            .unwrap_err();
+        assert_eq!(failed.kind, query::error::AnswerKind::Internal);
+        assert_eq!(failed.message, "storage statistics scan failed");
+    })
+    .unwrap()
+}

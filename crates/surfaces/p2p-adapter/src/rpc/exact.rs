@@ -3,7 +3,8 @@
 //! where HTTP, like Go, ignores it.
 
 use db::client::wire::{
-    CollectionRelationshipBody, DocDecisionBody, DocRelationshipBody, NodeRelationshipBody,
+    hex_bytes, BatchVerifyBody, CollectionRelationshipBody, DocDecisionBody, DocRelationshipBody,
+    NodeRelationshipBody,
 };
 use serde::{Deserialize, Deserializer};
 
@@ -62,6 +63,19 @@ struct NodeRelationship {
     relation: String,
     #[serde(rename = "TargetActor")]
     target_actor: String,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "BatchVerifyBody", deny_unknown_fields)]
+struct BatchVerify {
+    sig_type: String,
+    identity: String,
+    #[serde(with = "hex_bytes")]
+    value: Vec<u8>,
+    #[serde(with = "hex_bytes")]
+    merkle_root: Vec<u8>,
+    cid_count: usize,
+    cids: Vec<String>,
 }
 
 /// An omitted field reads as empty, as over HTTP.
@@ -124,6 +138,13 @@ where
     D: Deserializer<'de>,
 {
     CollectionRelationship::deserialize(input)
+}
+
+pub(super) fn batch_verify<'de, D>(input: D) -> Result<BatchVerifyBody, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    BatchVerify::deserialize(input)
 }
 
 pub(super) fn replication_filters<'de, D>(input: D) -> Result<ReplicationFilters, D::Error>
