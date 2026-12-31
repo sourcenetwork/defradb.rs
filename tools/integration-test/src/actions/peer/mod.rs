@@ -1,5 +1,6 @@
 mod active;
 mod await_sesync;
+mod backup;
 mod call;
 mod collections_add;
 mod collections_list;
@@ -11,6 +12,7 @@ mod documents_list;
 mod documents_remove;
 mod http_twin;
 mod http_twin_access;
+mod http_twin_backup;
 mod http_twin_network;
 mod http_twin_node;
 mod info;
@@ -25,6 +27,7 @@ mod wait_sync;
 
 pub use active::ActivePeers;
 pub use await_sesync::WaitForSESync;
+pub use backup::{ExportFromPeer, ImportToPeer};
 pub use call::{CallPeer, PeerOperation};
 pub use collections_add::AddCollectionSubscription;
 pub use collections_list::ListP2PCollections;

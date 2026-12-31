@@ -35,7 +35,8 @@ pub(super) enum Upload {
     /// its own: the import settles its completed documents without recording
     /// the archive.
     Stop,
-    /// The sender stopped reading and is waiting for the task to stop.
+    /// The sender stopped reading and is waiting for the task to stop. The
+    /// task takes it ahead of any chunk still queued.
     Abort,
 }
 
@@ -59,6 +60,7 @@ pub struct BackupUpload {
     chunks: BoundedSender<Upload>,
     replies: BoundedReceiver<crate::Result<Reply>>,
     ended: Arc<Event>,
+    aborting: Arc<Event>,
 }
 
 impl std::fmt::Debug for BackupUpload {
@@ -74,6 +76,7 @@ pub(super) struct Input {
     chunks: BoundedReceiver<Upload>,
     replies: BoundedSender<crate::Result<Reply>>,
     ended: Arc<Event>,
+    aborting: Arc<Event>,
 }
 
 impl Drop for Input {
@@ -90,16 +93,19 @@ pub(super) fn channel() -> (BackupUpload, Input) {
     let (chunk_sender, chunks) = bounded(CHUNKS);
     let (replies, reply_receiver) = bounded(2);
     let ended = Arc::new(Event::new());
+    let aborting = Arc::new(Event::new());
     (
         BackupUpload {
             chunks: chunk_sender,
             replies: reply_receiver,
             ended: Arc::clone(&ended),
+            aborting: Arc::clone(&aborting),
         },
         Input {
             chunks,
             replies,
             ended,
+            aborting,
         },
     )
 }
@@ -169,11 +175,15 @@ impl BackupUpload {
     }
 
     /// Stops the import where it is and waits until its task has settled what
-    /// it can and ended. The archive is not recorded as imported.
+    /// it can and ended. The archive is not recorded as imported. The chunks
+    /// still queued are dropped, not restored: a caller that aborts because it
+    /// may no longer be served has nothing more of its file restored once the
+    /// chunk the task is on is done.
     pub async fn abort(self) {
         if self.ended.is_set() {
             return;
         }
+        self.aborting.set();
         let send = std::pin::pin!(self.chunks.send_async(Upload::Abort));
         let ended = std::pin::pin!(self.ended.wait());
         let _ = select(send, ended).await;
@@ -211,6 +221,15 @@ impl BackupUpload {
         }
     }
 
+    /// Waits until the import task has ended before its file did, and says
+    /// why. A caller that takes the file from a source of its own races this
+    /// against that source, so a refusal reaches a peer that is still
+    /// sending, not after the rest of the file.
+    pub async fn stopped(&mut self) -> crate::Error {
+        self.ended.wait().await;
+        self.failure()
+    }
+
     async fn send(&mut self, upload: Upload) -> crate::Result<()> {
         if self.ended.is_set() {
             return Err(self.failure());
@@ -246,9 +265,17 @@ impl Input {
         let _ = self.replies.try_send(Ok(Reply::Ready));
     }
 
-    /// The next thing the caller sent, `None` once it dropped its upload.
+    /// The next thing the caller sent, `None` once it dropped its upload. An
+    /// abort is taken ahead of the chunks queued before it.
     pub(super) async fn next(&self) -> Option<Upload> {
-        self.chunks.recv_async().await
+        if self.aborting.is_set() {
+            return Some(Upload::Abort);
+        }
+        let next = self.chunks.recv_async().await;
+        match (&next, self.aborting.is_set()) {
+            (Some(Upload::Bytes(_)), true) => Some(Upload::Abort),
+            _ => next,
+        }
     }
 
     /// Tells the caller how the import ended; a push waiting for room
@@ -276,6 +303,38 @@ mod channel_tests {
             drop(input);
             assert!(upload.push(vec![1u8, 2]).await.is_err());
             assert!(upload.finish().await.is_err());
+        })
+        .unwrap();
+    }
+
+    /// An abort is taken ahead of the chunks queued before it: none of them
+    /// reaches the restore afterwards.
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.backup.ends")]
+    fn an_abort_overtakes_the_chunks_queued_before_it() {
+        workers::block_on(async {
+            let (mut upload, input) = channel();
+            input.ready();
+            assert!(upload.ready().await.is_ok());
+            for _ in 0..CHUNKS {
+                upload.push(vec![1u8; 4]).await.unwrap();
+            }
+            // The queue is full and the task is behind: the abort, polled
+            // first, waits for room and has already said it is aborting.
+            let reader = async {
+                let mut taken = 0;
+                loop {
+                    match input.next().await {
+                        Some(Upload::Bytes(_)) => taken += 1,
+                        Some(Upload::Abort) => break,
+                        _ => panic!("the caller sent nothing else"),
+                    }
+                }
+                input.end(Ok(()));
+                taken
+            };
+            let (_, taken) = futures::future::join(upload.abort(), reader).await;
+            assert_eq!(taken, 0, "chunks queued before the abort were restored");
         })
         .unwrap();
     }

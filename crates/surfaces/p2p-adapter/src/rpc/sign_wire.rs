@@ -24,11 +24,17 @@ pub struct Signatures {
     pub signatures: Vec<ByteBuf>,
 }
 
-/// What a caller sends on a client-signing stream after its call.
+/// What a caller sends on a stream after its call: the signatures of a
+/// client-signing stream, or the pieces of an upload and its end.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Ask {
     Signatures(Signatures),
+    /// One piece of a backup the caller uploads.
+    Chunk(ByteBuf),
+    /// The upload's last piece was the previous message: only this makes it
+    /// whole.
+    End,
 }
 
 #[cfg(test)]

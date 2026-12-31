@@ -449,7 +449,9 @@ impl Op for NewNode {
             .then(|| self.key_type.unwrap_or_default());
         let txn_ttl = self.txn_ttl(state.client_type())?;
         let index_gate = self.index_gate(state.client_type())?;
+        let serves_http = self.serve_http && state.client_type() == ClientType::InProcess;
         if (self.commit_gate || self.commit_timeout_ms.is_some() || self.max_backup_size.is_some())
+            && !serves_http
             && !matches!(state.client_type(), ClientType::RustHttp | ClientType::Cli)
         {
             return Err(Failure::unsupported(format!(

@@ -63,8 +63,7 @@ impl BodyLimits {
         Self {
             schema: None,
             backup_import: handlers::backup::ImportLimits {
-                size: None,
-                idle: None,
+                backup: db::client::serve::BackupLimits::default(),
                 full_export: None,
             },
         }
