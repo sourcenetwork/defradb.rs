@@ -533,6 +533,14 @@ A `Float32` score of 1 matches `_gt: 0.99999999` and `_lt: 1.00000001`, but neit
 
 Transaction behaviour beyond what Go's integration suite checks.
 
+# `defra.txn.after_close`: A closed database refuses new transactions
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["db::database::close_tests::a_closed_database_refuses_read_and_write_transactions"]
+
+Once `DB::close` succeeds, `DB::new_txn` returns `Error::DatabaseClosed` for
+both read-only and read-write transactions on that database.
+
 # `defra.http.write-outcome`: A refused write says whether it ran
 
 - **Parents:** ["defra.txn"]
@@ -540,6 +548,13 @@ Transaction behaviour beyond what Go's integration suite checks.
 
 A GraphQL write error carries `extensions.outcome`, and a REST write error body carries `outcome`, whenever the server knows the result. It is `aborted` for a refusal the server knows did not commit, such as invalid input, denial, a unique-index refusal, a transaction conflict, or a closed database; it is `indeterminate` when a storage failure may have followed the commit. An error whose commit state the server cannot classify carries no outcome, and no HTTP write path classifies an overload refusal because admission queues the request instead. Go sends no `outcome` and its clients discard the extra field, so this is a Rust-only addition. A client may resend an unchanged write only when the answer says `aborted`, or when its connection was never established; a retryable status alone is not enough. GraphQL reads are POSTs but are still retried on a retryable status, while the decision to resend a GraphQL write comes from its mutation operation.
 
+# `defra.txn.retained_view_abort`: A retained view does not suppress abort cleanup
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["shared_views::retained_view_refusal_awaits_direct_abort_callbacks"]
+- **Scope:** "Native test in crates/engine/datastore/tests/shared_views.rs: Testo cannot hold a namespace view across a direct datastore commit or observe its callback completion."
+
+When a view still holds a transaction, commit awaits its direct abort callbacks exactly once and returns `Cannot commit: transaction still has references`. No commit callback runs and the staged value is absent after the view drops. Releasing the view first allows the write and only the commit callbacks.
 # `defra.txn.http_commit_bound`: A live server bounds its answer on a commit
 
 - **Parents:** ["defra.txn"]
@@ -643,7 +658,7 @@ The HTTP client sends a write (a commit, a REST write, a GraphQL mutation) again
 # `defra.txn.commit_outcome.statement_atomicity`: A failed statement in an explicit transaction leaves nothing of itself
 
 - **Parents:** ["defra.txn.commit_outcome"]
-- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones"]
+- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones", "txn::unique_isolation::a_self_colliding_update_rolls_back_only_its_statement"]
 
 In an explicit transaction, a document created by an earlier statement stays after a later statement fails, and the failed statement leaves nothing: a second create of the same document fails with `a document with the given ID already exists`, the transaction commits, and exactly one document reads back. A statement's failure carries no commit outcome, because the transaction is still open.
 
@@ -660,6 +675,16 @@ What a document is, how it is named (`defra.document.id`, in `document-id.md`), 
 
 A `[String]` field given a string list (`["bafyA", "bafyB", "bafyC"]`) and a `[DateTime]` field given a time list (`2026-07-07T12:00:00Z`, `2026-07-08T12:00:00Z`) are stored with every element present, in order.
 
+# `defra.document.float32_reopen`: Reopening a store preserves Float32 fields
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["db::read::float32_reopen::float32_fields_keep_their_types_and_null_positions_after_reopen"]
+
+After a store reopens, the document keeps its ID. Its `Float32` scalar and
+lists still have their declared types, including the positions of null
+elements. Reading them through GraphQL returns the same numbers and nulls.
+A `Float64` field in the same document retains its greater precision.
+
 # `defra.document.datetime_array_roundtrip`: An unrelated update preserves stored DateTime arrays
 
 - **Parents:** ["defra.document"]
@@ -668,6 +693,14 @@ A `[String]` field given a string list (`["bafyA", "bafyB", "bafyC"]`) and a `[D
 Updating an unrelated field on a document with stored `[DateTime]` and `[DateTime!]` fields succeeds without resending either array. Both arrays read back in their original order, with null elements in their original positions and every non-null element keeping the same numeric timestamp, including fractional seconds.
 
 After building an index from stored `[DateTime!]` values, an element equality lookup matches the exact timestamp, not a neighboring timestamp with a different fraction. A later rebuild preserves the results of that lookup on the live index.
+
+# `defra.document.optional_float_lists`: Optional float lists do not turn invalid numbers into nulls
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["encoding_tests::optional_float_lists_reject_nonfinite_values_like_ordinary_lists", "encoding_tests::optional_float_lists_preserve_null_empty_and_number_tokens"]
+- **Scope:** "document crate tests, not Testo: JSON input cannot express NaN or either infinity, or distinguish an absent Rust list from an absent element"
+
+Rendering a present optional list of Float32 or Float64 values rejects any non-finite element with `NonFiniteFloat`, naming `NaN`, `+Inf` or `-Inf`, just as a required list does. This also holds for a later element and when reading a document as a map. An absent list is `null`, an empty list is `[]`, and genuine null elements stay null. Finite numbers have the same decimal tokens as in a required list.
 
 # `defra.collection.deterministic_id`: Collection IDs are deterministic
 

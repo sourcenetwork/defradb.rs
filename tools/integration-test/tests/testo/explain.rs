@@ -132,6 +132,7 @@ mod execute {
 mod predict;
 mod simple {
     mod basic;
+    mod index_name;
     mod with_index;
     mod with_invalid_request;
 }

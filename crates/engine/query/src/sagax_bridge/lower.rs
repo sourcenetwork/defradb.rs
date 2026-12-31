@@ -137,7 +137,15 @@ mod quick_lower {
             }
         }
 
-        pub(super) fn add_scalar(&mut self, name: &str) -> Option<(u16, DataType, bool)> {
+        /// The scan slot of a field the query filters, sorts, groups or aggregates on, `None`
+        /// for one a plan cannot compare.
+        pub(super) fn add_compared(&mut self, name: &str) -> Option<(u16, DataType, bool)> {
+            self.binding.compared_field(name)?;
+            self.add_returned(name)
+        }
+
+        /// The scan slot of a field the query only returns.
+        pub(super) fn add_returned(&mut self, name: &str) -> Option<(u16, DataType, bool)> {
             if let Some(pos) = self.names.iter().position(|n| n == name) {
                 return Some((
                     pos as u16,
@@ -383,7 +391,7 @@ mod quick_lower {
             return lower_typed_op(col_idx, &DataType::Bytes, op, lit, params, true);
         }
 
-        let (col_idx, dt, _) = cols.add_scalar(field_name)?;
+        let (col_idx, dt, _) = cols.add_compared(field_name)?;
         lower_typed_op(col_idx, &dt, op, lit, params, false)
     }
 
@@ -710,7 +718,7 @@ fn lower_top_level_aggregate(
     let mut agg_expr = match (agg.aggregate_type, target.field_name.as_deref()) {
         (AggregateType::Count, _) => None,
         (_, Some(field_name)) => {
-            let Some((col_idx, dt, is_f32)) = cols.add_scalar(field_name) else {
+            let Some((col_idx, dt, is_f32)) = cols.add_compared(field_name) else {
                 return Ok(None);
             };
             if is_f32 && matches!(agg_kind, AggregateKind::Sum | AggregateKind::Avg) {
@@ -814,6 +822,16 @@ fn lower_top_level_aggregate(
     )
 }
 
+/// Whether ordering by `name` sorts by something else the query returns under that name: an
+/// alias wins over the field, and the existing engine sorts by what it holds.
+fn orders_by_alias(select: &Select, name: &str) -> bool {
+    select.fields.iter().any(|field| match field {
+        Requestable::Field(field) => field.output_name() == name && field.name != name,
+        Requestable::Aggregate(aggregate) => aggregate.output_name() == name,
+        _ => false,
+    })
+}
+
 fn lower_group_by(
     select: &Select,
     group_by: &crate::mapper::GroupBy,
@@ -852,7 +870,7 @@ fn lower_group_by(
             cols.need_doc_id_in_pipeline = true;
             Expr::Column(cols.doc_id_col())
         } else {
-            let Some((col_idx, _, _)) = cols.add_scalar(field_name) else {
+            let Some((col_idx, _, _)) = cols.add_compared(field_name) else {
                 return Ok(None);
             };
             Expr::Column(col_idx)
@@ -933,7 +951,7 @@ fn lower_group_by(
                 let expr = match (agg.aggregate_type, target.field_name.as_deref()) {
                     (AggregateType::Count, _) => None,
                     (_, Some(field_name)) => {
-                        let Some((cidx, dt, is_f32)) = cols.add_scalar(field_name) else {
+                        let Some((cidx, dt, is_f32)) = cols.add_compared(field_name) else {
                             return Ok(None);
                         };
                         if is_f32 && matches!(agg_kind, AggregateKind::Sum | AggregateKind::Avg) {
@@ -1014,6 +1032,9 @@ fn lower_group_by(
     if let Some(ref order_by) = select.order_by {
         for cond in &order_by.conditions {
             if cond.fields.len() != 1 {
+                return Ok(None);
+            }
+            if orders_by_alias(select, &cond.fields[0]) {
                 return Ok(None);
             }
             let Some(&gb_idx) = gb_col_indices.get(&cond.fields[0]) else {
@@ -1104,11 +1125,14 @@ fn lower_flat_select(
                 return Ok(None);
             }
             let fname = &cond.fields[0];
+            if orders_by_alias(select, fname) {
+                return Ok(None);
+            }
             let expr = if fname == "_docID" {
                 cols.need_doc_id_in_pipeline = true;
                 Expr::Column(cols.doc_id_col())
             } else {
-                let Some((col_idx, _, _)) = cols.add_scalar(fname) else {
+                let Some((col_idx, _, _)) = cols.add_compared(fname) else {
                     return Ok(None);
                 };
                 Expr::Column(col_idx)
@@ -1163,7 +1187,7 @@ fn lower_flat_select(
                 proj_specs.push(ProjSpec::LateDocId { key });
             }
         } else {
-            let Some((scan_col, _, is_f32)) = cols.add_scalar(&f.name) else {
+            let Some((scan_col, _, is_f32)) = cols.add_returned(&f.name) else {
                 return Ok(None);
             };
             proj_specs.push(ProjSpec::Scalar {
