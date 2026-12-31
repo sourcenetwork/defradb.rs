@@ -1,5 +1,7 @@
 //! Variable handling for GraphQL queries
 
+use std::borrow::Cow;
+
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use graphql_parser::query::{
@@ -84,11 +86,13 @@ pub(crate) fn validate_required_variables(
 /// left out, so `filter: {plot: {_like: $plot}}` without `$plot` filters on
 /// nothing rather than on a null pattern. A list item has no field to leave
 /// out, so it becomes `null`.
-pub(crate) fn omit_unset_variables(
-    doc: &mut Document<'_, String>,
+///
+/// Copies the document only when there is a use to remove.
+pub(crate) fn omit_unset_variables<'doc, 'text>(
+    doc: &'doc Document<'text, String>,
     provided: Option<&RapidHashMap<String, JsonValue>>,
     operation_name: Option<&str>,
-) {
+) -> Cow<'doc, Document<'text, String>> {
     let mut unset = RapidHashSet::new();
     for def in &doc.definitions {
         let Definition::Operation(op) = def else {
@@ -114,8 +118,9 @@ pub(crate) fn omit_unset_variables(
         }
     }
     if unset.is_empty() {
-        return;
+        return Cow::Borrowed(doc);
     }
+    let mut doc = doc.clone();
     for def in &mut doc.definitions {
         match def {
             Definition::Operation(OperationDefinition::Query(q)) => {
@@ -133,6 +138,7 @@ pub(crate) fn omit_unset_variables(
             Definition::Fragment(frag) => omit_in_selection_set(&mut frag.selection_set, &unset),
         }
     }
+    Cow::Owned(doc)
 }
 
 fn omit_in_selection_set(set: &mut SelectionSet<'_, String>, unset: &RapidHashSet<String>) {

@@ -64,12 +64,7 @@ impl crate::database::DB {
         {
             let systemstore = txn.systemstore()?;
             let key = CollectionKey::new(old_version_id);
-            let data = serde_json::to_vec(&new_schema).map_err(|e| {
-                Error::collection_schema_json(
-                    format!("failed to serialize updated schema version '{old_version_id}'"),
-                    e,
-                )
-            })?;
+            let data = crate::definition::stored_definition(&new_schema)?;
             systemstore.set(&key.bytes(), &data).await?;
             // The collection's name belongs to its active version: only this
             // version's own activation or deactivation moves it. An inactive

@@ -346,6 +346,20 @@ impl NodeBuilder {
         self
     }
 
+    /// Set how long the node commits no write before it compacts its store;
+    /// zero turns idle compaction off.
+    pub fn with_compact_idle_after(mut self, idle: Duration) -> Self {
+        self.config.compact_idle_after = Some(idle);
+        self
+    }
+
+    /// Set the soft deadline a clean close checks before each compaction slice; zero turns
+    /// it off.
+    pub fn with_compact_on_close_budget(mut self, budget: Duration) -> Self {
+        self.config.compact_on_close_budget = Some(budget);
+        self
+    }
+
     /// Set the interval at which the vector index sweep looks for HNSW
     /// rebuilds and DiskANN merges; zero disables the sweep.
     pub fn with_vector_index_sweep(mut self, every: Duration) -> Self {
@@ -1019,8 +1033,8 @@ impl NodeBuilder {
             node
         } else {
             let context = crate::StreamContext::new(
-                Arc::downgrade(&node.stream_node),
-                node.stream_node.local_peer_id().clone(),
+                Arc::downgrade(&node.state().stream_node),
+                node.state().stream_node.local_peer_id().clone(),
             );
             for deferred in deferred_stream_protocols {
                 deferred.build(context.clone()).install();
@@ -1031,7 +1045,11 @@ impl NodeBuilder {
         // Spawn the HTTP server if configured.
         #[cfg(feature = "http")]
         if let Some(http_cfg) = http_config {
-            let network = node.network.as_ref().ok_or(Error::HttpNeedsNetwork)?;
+            let network = node
+                .state()
+                .network
+                .as_ref()
+                .ok_or(Error::HttpNeedsNetwork)?;
             let server_config = defra_http::ServerConfig {
                 address: http_cfg.address,
                 request_timeout: crate::timeout_secs(http_cfg.request_timeout),
@@ -1042,17 +1060,17 @@ impl NodeBuilder {
                 ..Default::default()
             };
             let server = defra_http::Server::from_arc_with_config(
-                node.runner.clone(),
+                node.state().runner.clone(),
                 server_config,
                 network.requests().clone(),
             )
-            .with_event_bus_arc(node.event_bus.clone())
-            .with_rest_arc(node.rest.clone())
+            .with_event_bus_arc(node.state().event_bus.clone())
+            .with_rest_arc(node.state().rest.clone())
             .with_storage_stats(Arc::clone(node.database()))
-            .with_pool(node.pool.clone())
+            .with_pool(node.state().pool.clone())
             .with_client_arc(Arc::new(db::DbClient::new(
-                Arc::clone(&node.txn_registry),
-                Arc::clone(&node.document_acp),
+                Arc::clone(&node.state().txn_registry),
+                Arc::clone(&node.state().document_acp),
                 query_limits,
             )));
 
@@ -1071,11 +1089,11 @@ impl NodeBuilder {
                 // The gate is always wired: the route asks the node's own
                 // development option before collection management, which
                 // without the management routes answers 503.
-                let server = server.with_purge_arc(node.purge.clone());
+                let server = server.with_purge_arc(node.state().purge.clone());
                 match http_cfg.collection_management {
                     true => server
                         .with_collection_mgmt_arc(collections)
-                        .with_purge_arc(node.purge.clone()),
+                        .with_purge_arc(node.state().purge.clone()),
                     false => server,
                 }
             };
@@ -1094,14 +1112,14 @@ impl NodeBuilder {
             let server = match nac_configured {
                 true => server.with_nac_arc(Arc::new(
                     defra_http::nac_adapter::NacAdapter::new(Arc::clone(node.nac_manager()))
-                        .placed_on(node.pool.as_ref()),
+                        .placed_on(node.state().pool.as_ref()),
                 )),
                 false => server,
             };
 
             // A local document ACP is the node's own store: its routes run on
             // the pool, as the node's own calls do.
-            let server = match node.remote_acp {
+            let server = match node.state().remote_acp {
                 true => server,
                 false => server.with_local_acp(),
             };
@@ -1175,7 +1193,8 @@ impl NodeBuilder {
             self.store_tuning,
         )?;
         let store = if let Some(path) = self.data_path.as_ref() {
-            std::fs::create_dir_all(path)?;
+            // A missing store is meaningful to rewrite recovery. Regolith creates
+            // the parent directories and decides when to create the store itself.
             tracing::info!(
                 storage_backend = "regolith",
                 data_path = %path.display(),
