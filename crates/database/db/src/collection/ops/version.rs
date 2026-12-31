@@ -184,7 +184,7 @@ impl crate::database::DB {
     }
 
     pub(crate) async fn stage_active_collection_version(
-        &self,
+        self: &Arc<Self>,
         txn: &DbTxn,
         context: &defra_core::RequestContext,
         version_id: &str,
@@ -202,7 +202,7 @@ impl crate::database::DB {
     /// backup was taken from, chunk collections and all.
     #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     pub(crate) async fn stage_restored_collection_version(
-        &self,
+        self: &Arc<Self>,
         txn: &DbTxn,
         context: &defra_core::RequestContext,
         version_id: &str,
@@ -213,7 +213,7 @@ impl crate::database::DB {
     }
 
     async fn stage_collection_version(
-        &self,
+        self: &Arc<Self>,
         txn: &DbTxn,
         context: &defra_core::RequestContext,
         version_id: &str,
@@ -368,7 +368,7 @@ impl crate::database::DB {
 
         // Extract the target schema and perform all systemstore operations in a block
         // so the systemstore reference is dropped before calling txn.commit()
-        let (target_schema, name) = {
+        let (target_schema, name, index_changes) = {
             let systemstore = txn.systemstore()?;
             crate::collection::populate_collection_root_id(&systemstore, &mut target_schema)
                 .await?;
@@ -480,6 +480,9 @@ impl crate::database::DB {
                     .await?;
             }
             target_schema.is_active = true;
+            let index_changes = self
+                .repair_activated_indexes(txn, &name, &mut target_schema)
+                .await?;
 
             // Store the updated target schema
             let target_data = crate::definition::stored_definition(&target_schema)?;
@@ -572,7 +575,7 @@ impl crate::database::DB {
             }
             iter.close().await.map_err(Error::Storage)?;
 
-            (target_schema, name)
+            (target_schema, name, index_changes)
         };
 
         crate::document_projection::project_document(&(txn.datastore()?), &name, "").await?;
@@ -585,7 +588,7 @@ impl crate::database::DB {
         let cache = std::sync::Arc::clone(&self.collections);
         let registered_name = name.clone();
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-            cache.publish_named(&registered_name, collection, &[]);
+            cache.publish_named(&registered_name, collection, &index_changes);
         })))?;
         if let Some(release) = self.local_commit_release().cloned() {
             let activated = target_schema.version_id.clone();

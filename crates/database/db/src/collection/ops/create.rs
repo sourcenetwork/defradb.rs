@@ -41,6 +41,7 @@ impl crate::database::DB {
         // Validate schema (includes policy validation for path traversal prevention)
         schema.validate()?;
         Collection::validate_default_values(&schema)?;
+        crate::index::ordered::resolve_declared_indexes(&mut schema)?;
         let name = collection_name.as_str().to_string();
 
         // For views, regenerate version_id to include query_select in the CID

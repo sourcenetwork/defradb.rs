@@ -11,7 +11,9 @@ pub mod error;
 mod in_txn;
 mod listing;
 pub mod manager;
+pub(crate) mod ordered;
 pub(crate) mod pages;
+mod relation_repair;
 mod settle;
 pub mod vector;
 

@@ -58,6 +58,7 @@ mod new_unique_composite_one_to_one;
 mod order_limit_after_scan;
 mod order_limit_offset;
 mod order_query;
+mod ordered_relation_keys;
 mod ordered_union;
 mod owed_reindex;
 mod patch;

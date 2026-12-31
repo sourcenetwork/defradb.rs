@@ -134,3 +134,48 @@ async fn without_an_index_both_commit() {
     })
     .await
 }
+
+/// OrderedRelationKeys: backfill, duplicate checks and later writes use the same physical ID.
+#[nuclei::test]
+async fn an_ordered_relation_checks_existing_and_new_owners() {
+    edge::compat(async move {
+        let cluster = TestCluster::builder()
+            .rust_nodes(1)
+            .with_rust_binary(support::release_binary())
+            .build()
+            .await
+            .expect("build single-node cluster");
+        let node = cluster.client(0);
+        node.schema_add("type Author { name: String posts: [Post] } type Post { title: String author: Author }")
+            .expect("define posts without an explicit index");
+        let author = node.query(r#"mutation { add_Author(input: {name: "Ann"}) { _docID } }"#)
+            .expect("add author");
+        let id = author["add_Author"][0]["_docID"].as_str().expect("author ID");
+        let post = |title: &str| format!(
+            r#"mutation {{ add_Post(input: {{title: "{title}", _authorID: "{id}"}}) {{ title }} }}"#
+        );
+        assert_eq!(node.query(&post("A")).expect("add post")["add_Post"][0]["title"], "A");
+        let created = node.index_create("Post", &["author"], None, true).expect("backfill existing post");
+        assert_eq!(created["Name"], "Post__authorID_ASC");
+        assert_eq!(created["Fields"][0]["Name"], "_authorID");
+        let duplicate = node.index_create("Post", &["_authorID"], Some("copy"), true)
+            .expect_err("the stored spelling is the same definition");
+        assert!(duplicate.to_string().contains("index with the same definition already exists"), "{duplicate}");
+        let missing = node.index_create("Post", &["title", "missing"], None, false)
+            .expect_err("validate every component");
+        assert!(missing.to_string().contains("non-existing property. Field: missing"), "{missing}");
+        let error = refusal(node.query(&post("B"))).expect("the existing post owns this key");
+        assert!(error.contains(VIOLATION), "{error}");
+        for title in ["C", "D"] {
+            let add = format!(r#"mutation {{ add_Post(input: {{title: "{title}"}}) {{ title }} }}"#);
+            assert_eq!(node.query(&add).expect("unsigned post")["add_Post"][0]["title"], title);
+        }
+        let posts = node.query("{ Post(order: {title: ASC}) { title _authorID } }").expect("read posts");
+        assert_eq!(posts["Post"], serde_json::json!([
+            {"title": "A", "_authorID": id}, {"title": "C", "_authorID": null}, {"title": "D", "_authorID": null}
+        ]));
+        let indexes = node.index_list(Some("Post")).expect("list indexes");
+        assert_eq!(indexes.as_array().expect("index list").len(), 1);
+        assert_eq!(indexes[0]["Description"]["Name"], created["Name"]);
+    }).await
+}

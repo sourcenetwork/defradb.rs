@@ -17,6 +17,7 @@ mod legacy_json;
 mod manager;
 mod manager_value_extraction;
 mod merged_crdt;
+mod ordered_relation_keys;
 mod patch;
 mod publication;
 mod reindex_resume;
