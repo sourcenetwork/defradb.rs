@@ -56,12 +56,12 @@ mod record;
 mod reload;
 
 pub use cache::{CodeCache, Coded, Codes};
-pub use codec::State;
+pub use codec::{State, Version};
 pub use merge::{MergeOutcome, MergePlan};
 pub use params::{
     DiskAnnParams, CLUSTER_BYTES, CLUSTER_CANDIDATES, CONSOLIDATE_MIN_DELETED, MAX_ALPHA_PERCENT,
     MAX_L, MAX_M, MAX_PLAN_DELETED, MAX_PLAN_PENDING, MAX_R, MERGE_MIN_BATCH, MERGE_TXN_BYTES,
-    SLACK_PERCENT, TRAIN_THRESHOLD,
+    SCANNED_CODES_PER_READ, SLACK_PERCENT, TRAIN_THRESHOLD,
 };
 pub use pending_cache::{
     Copy, PendingCache, Segment, Tag, ENTRY_OVERHEAD, MAX_PENDING_CACHE_BYTES,
@@ -75,6 +75,7 @@ use std::sync::Arc;
 
 use codec::{GraphState, Trained};
 use params::WRITE_OVERHEAD;
+use record::MergeCodes;
 
 use crate::index::error::{Error, Result};
 use crate::index::vector::engine::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
@@ -96,7 +97,8 @@ pub struct DiskAnn<S> {
     quantizer: TrainedCache<Arc<ProductQuantizer>>,
     /// Where a resident-codes search reads codes, and where every search
     /// finds the copy of the pending list; without it each code is a point
-    /// read and the pending list is scanned.
+    /// read and the pending list is scanned. A merge reads codes from it
+    /// too, where it holds those of the generation the merge reads.
     codes: Option<Arc<CodeCache>>,
     /// Where the quantizer is shared between transactions; without it each
     /// engine reads and rebuilds it from the codebooks.
@@ -107,6 +109,8 @@ pub struct DiskAnn<S> {
     staged: u64,
     /// What one merge may stage.
     merge_budget: u64,
+    /// What the merge running reads codes under; empty outside one.
+    merging: MergeCodes,
 }
 
 impl<S> DiskAnn<S>
@@ -130,6 +134,7 @@ where
             shared: None,
             staged: 0,
             merge_budget: MERGE_TXN_BYTES,
+            merging: MergeCodes::default(),
         })
     }
 

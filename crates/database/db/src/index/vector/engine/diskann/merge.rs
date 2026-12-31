@@ -12,7 +12,7 @@ use super::params::{
     CONSOLIDATE_MIN_DELETED, LOG_DELETE_BYTES, MAX_PLAN_DELETED, MAX_PLAN_ENTRIES,
     MAX_PLAN_PENDING, MERGE_MIN_BATCH,
 };
-use super::record::ClusterSizes;
+use super::record::{ClusterSizes, MergeCodes};
 use super::DiskAnn;
 use crate::index::error::{Error, Result};
 use crate::index::vector::quantize::{ProductQuantizer, Quantizer};
@@ -90,6 +90,17 @@ pub struct MergeOutcome {
     /// Whether it dealt with everything its plan named. Otherwise it stopped
     /// at its byte budget and the next plan carries on.
     pub complete: bool,
+}
+
+/// The engine while a merge runs. What the merge keeps of the codes it writes,
+/// and the room they take, goes when this is dropped: with the merge done,
+/// failed or cancelled.
+struct Merging<'engine, S>(&'engine mut DiskAnn<S>);
+
+impl<S> Drop for Merging<'_, S> {
+    fn drop(&mut self) {
+        self.0.merging = MergeCodes::default();
+    }
 }
 
 impl<S> DiskAnn<S>
@@ -226,6 +237,38 @@ where
         })
     }
 
+    /// Loads the shared codes of the version this store reads, ahead of the
+    /// merge of `plan`, so it reads them from memory instead of one point read
+    /// each. A load scans every code, so only a plan whose merge reads enough
+    /// of them to pay for that loads (see
+    /// [`SCANNED_CODES_PER_READ`](super::params::SCANNED_CODES_PER_READ)).
+    /// Any other merge reads what the cache already holds of this version and
+    /// the rest from its transaction, and writes the same graph. Nothing is
+    /// loaded either when the index has no shared cache or no resident codes,
+    /// the cache already holds this version, or another search is loading it.
+    ///
+    /// Meant for the read-only snapshot a plan is made on, which holds only
+    /// committed state: the load publishes what it reads for every search of
+    /// that version, so a transaction with a merge's own writes in it must
+    /// not load (see `MergeCodes` in `record.rs`).
+    pub async fn load_codes(&self, plan: &MergePlan) -> Result<()> {
+        if self.codes.is_none() || !self.params.resident_codes {
+            return Ok(());
+        }
+        let Some(trained) = self.trained().await? else {
+            return Ok(());
+        };
+        let graph = self.graph_state().await?;
+        if !self
+            .params
+            .pays_for_code_load(plan.pending.len(), plan.affected.len(), graph.live)
+        {
+            return Ok(());
+        }
+        self.refresh_codes(trained.m as usize, trained.version(&graph))
+            .await
+    }
+
     /// Applies `plan`: consolidates its tombstones, then links its pending
     /// inserts in slices, each slice's back-edges patched in before the next
     /// is linked.
@@ -242,7 +285,18 @@ where
     /// is skipped, a tombstone re-inserted meanwhile is kept, and a vector
     /// updated meanwhile is linked as it now is, its newer log entry linking
     /// it again in the next merge.
+    ///
+    /// With a shared code cache, the codes the merge ranks by come from the
+    /// cache wherever it holds those of the version the merge's
+    /// transaction reads, and from the transaction otherwise and for every
+    /// code the merge itself writes (`MergeCodes` in `record.rs`).
+    /// The output is the same either way.
     pub async fn merge(&mut self, plan: MergePlan) -> Result<MergeOutcome> {
+        let merging = Merging(self);
+        merging.0.apply(plan).await
+    }
+
+    pub(super) async fn apply(&mut self, plan: MergePlan) -> Result<MergeOutcome> {
         let nothing = MergeOutcome {
             complete: true,
             ..MergeOutcome::default()
@@ -253,9 +307,25 @@ where
         if plan.is_empty() {
             return Ok(nothing);
         }
+        // A clear or a drop removes a build a page at a time, in key order,
+        // codebook 0 first. A shared quantizer and shared codes would leave
+        // the merge no other read of what goes first, so it reads it: a
+        // merge of a build being cleared fails or conflicts.
+        let first = self
+            .store()
+            .get_aux(codec::CODEBOOK, &0u32.to_be_bytes())
+            .await?;
+        if first.is_none() {
+            return Err(Error::Other("vector index: codebook 0 is missing".into()));
+        }
         let pq = self.quantizer(&trained).await?;
         pq.prepare_encode();
         let mut graph = self.graph_state().await?;
+        // Only an engine with shared resident codes has any use for the
+        // version.
+        if let Some(codes) = self.codes.as_ref().filter(|_| self.params.resident_codes) {
+            self.merging = MergeCodes::at(trained.version(&graph), codes.budget());
+        }
         let round = Round {
             start: self.staged,
             // What the truncation at the end of the merge will stage at
@@ -464,7 +534,7 @@ where
             if let Some(located) = self.locate(m, *id).await? {
                 let graph_key = codec::graph_key(*id, located.cluster);
                 self.stage_delete(codec::GRAPH, &graph_key).await?;
-                self.stage_delete(codec::CODE, &key).await?;
+                self.delete_code(*id).await?;
                 removed += 1;
             }
             self.stage_delete(codec::DELETED, &key).await?;

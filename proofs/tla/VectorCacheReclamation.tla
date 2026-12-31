@@ -9,7 +9,13 @@
 \* This model follows the code table of one index, the victim, while
 \* everything else on the node goes on around it: searches read the table and
 \* keep misses in it, a merge makes a reload replace it, the index is
-\* dropped, and another index (the requester) asks the budget for room.
+\* dropped, and another index (the requester) asks the budget for room. A
+\* merge reads and fills the table through the same calls as a search
+\* (cache.rs `get_at`, `insert_at`), each holding the table only while it
+\* copies one code, so the searches of this model stand for merges too. A
+\* merge does not count as a search of the index, though: it never Touches,
+\* so reclamation may take the table mid-merge, and the merge then reads
+\* storage.
 \* Which index is picked as the victim is VectorCacheVictim.tla's subject;
 \* this model starts where a victim has been picked.
 \*
@@ -31,8 +37,9 @@
 \*   * a reload in progress loses its claim to reclamation
 \*     (INV_ReloadKeepsClaim);
 \*   * a dropped index gets a usable table back (INV_DroppedStaysDropped);
-\*   * a search keeps a code of another generation than the table's
-\*     (INV_SearchMissGeneration).
+\*   * a search or a merge keeps a code of another generation than the
+\*     table's (INV_SearchMissGeneration). A generation here is the version
+\*     the codes belong to: a training and a graph generation of it.
 \*
 \* One thing is allowed on purpose and is not a bug here: a reload gives the
 \* old table's room back at once, even while a search still reads it. That
@@ -46,15 +53,14 @@
 \* Each action and the Rust code it models
 \* (crates/database/db/src/index/vector/engine/diskann/):
 \*   Touch        reclamation.rs Search::begin, Activity::publish
-\*   Pin, Unpin   cache.rs CodeCache::get_at (a search holding the table it
-\*                loaded while it copies a code)
+\*   Pin, Unpin   cache.rs CodeCache::get_at (a search or a merge holding the
+\*                table it loaded while it copies a code)
 \*   ReloadBegin  reload.rs Reload::begin
 \*   ReloadFinish reload.rs Reload::finish, cache.rs CodeCache::replace_charged
 \*   Drop         reclamation.rs CodeCaches::evict, cache.rs CodeCache::detach
-\*   SearchFill   record.rs code_under with a search's generation,
-\*                cache.rs CodeCache::insert_at
-\*   WriteFill    back_edges.rs presence and record.rs code (a write's read),
-\*                cache.rs CodeCache::insert
+\*   SearchFill   record.rs code_under and back_edges.rs presence, for a
+\*                search or a merge with its version, and cache.rs
+\*                CodeCache::insert_at
 \*   OtherTake    ../../budget.rs Charge::grow (the requester keeping a code)
 \*   OtherGive    ../../budget.rs Charge::release
 \*   Check        cache.rs CodeCache::idle
@@ -88,7 +94,7 @@ CONSTANTS
     KeepCharge,
     \* Room is only handed out when it fits in the budget.
     RoomCheck,
-    \* A search keeps a code only in a table of its own generation.
+    \* A search or a merge keeps a code only in a table of its own generation.
     SameGeneration,
     \* A restore only replaces the empty table the taker put in.
     RestoreGuard
@@ -108,9 +114,7 @@ VARIABLES
     \* Whether a search is reading the published table right now.
     pinned,
     \* The generation of the miss the published table keeps; zero for none.
-    miss,
-    \* Whether that miss was kept by a search (not by a write).
-    missBySearch
+    miss
 
 \* A table that was taken away while someone could still hold it.
 VARIABLES
@@ -143,7 +147,7 @@ VARIABLES
     wrongTable
 
 \* Every variable, for the steps that leave most of them alone.
-vars == <<version, holds, claim, dropped, gen, pinned, miss, missBySearch,
+vars == <<version, holds, claim, dropped, gen, pinned, miss,
           old, other, phase, seen, put, touched,
           tookActive, lostClaim, undropped, wrongTable>>
 
@@ -167,7 +171,7 @@ Init ==
     \* Table number one, holding codes, no reload, not dropped.
     /\ version = 1 /\ holds = TRUE /\ claim = FALSE /\ dropped = FALSE
     \* Generation one, nobody reading, no miss kept.
-    /\ gen = 1 /\ pinned = FALSE /\ miss = 0 /\ missBySearch = FALSE
+    /\ gen = 1 /\ pinned = FALSE /\ miss = 0
     \* No retired table, and the requester holds nothing.
     /\ old = NoOld /\ other = 0
     \* The taker is not at work.
@@ -184,7 +188,7 @@ Touch ==
     /\ touched' = TRUE
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
-                   missBySearch, old, other, phase, seen, put,
+                   old, other, phase, seen, put,
                    tookActive, lostClaim, undropped, wrongTable>>
 
 \* A search starts reading the published table.
@@ -194,7 +198,7 @@ Pin ==
     \* The table is now being read.
     /\ pinned' = TRUE
     \* Nothing else changes.
-    /\ UNCHANGED <<version, holds, claim, dropped, gen, miss, missBySearch,
+    /\ UNCHANGED <<version, holds, claim, dropped, gen, miss,
                    old, other, phase, seen, put, touched,
                    tookActive, lostClaim, undropped, wrongTable>>
 
@@ -205,7 +209,7 @@ Unpin ==
     \* Nobody is any more; a published table stays charged all the same.
     /\ pinned' = FALSE
     \* Nothing else changes.
-    /\ UNCHANGED <<version, holds, claim, dropped, gen, miss, missBySearch,
+    /\ UNCHANGED <<version, holds, claim, dropped, gen, miss,
                    old, other, phase, seen, put, touched,
                    tookActive, lostClaim, undropped, wrongTable>>
 
@@ -217,7 +221,7 @@ ReloadBegin ==
     /\ version' = version + 1 /\ holds' = FALSE /\ claim' = TRUE
     \* The old table's room goes back at once, read or not: the budget's own
     \* rule for reloads. Its reader and its miss go with it.
-    /\ pinned' = FALSE /\ miss' = 0 /\ missBySearch' = FALSE
+    /\ pinned' = FALSE /\ miss' = 0
     \* Nothing else changes.
     /\ UNCHANGED <<dropped, gen, old, other, phase, seen, put, touched,
                    tookActive, lostClaim, undropped, wrongTable>>
@@ -233,7 +237,7 @@ ReloadFinish ==
     \* A new table of the next generation, with no claim, is published.
     /\ version' = version + 1 /\ claim' = FALSE /\ gen' = gen + 1
     \* Nobody reads it yet and it keeps no miss.
-    /\ pinned' = FALSE /\ miss' = 0 /\ missBySearch' = FALSE
+    /\ pinned' = FALSE /\ miss' = 0
     \* Nothing else changes.
     /\ UNCHANGED <<dropped, old, other, phase, seen, put, touched,
                    tookActive, lostClaim, undropped, wrongTable>>
@@ -253,7 +257,7 @@ Drop ==
               \* A table nobody reads is freed at once.
               ELSE old
     \* Nobody reads the dead table and it keeps no miss.
-    /\ pinned' = FALSE /\ miss' = 0 /\ missBySearch' = FALSE
+    /\ pinned' = FALSE /\ miss' = 0
     \* Nothing else changes.
     /\ UNCHANGED <<gen, other, phase, seen, put, touched,
                    tookActive, lostClaim, undropped, wrongTable>>
@@ -268,22 +272,8 @@ SearchFill ==
           /\ (SameGeneration => snapshot = gen)
           \* The kept miss carries the search's generation.
           /\ miss' = snapshot
-    \* The table now holds bytes, kept by a search.
-    /\ holds' = TRUE /\ missBySearch' = TRUE
-    \* Nothing else changes.
-    /\ UNCHANGED <<version, claim, dropped, gen, pinned, old, other, phase,
-                   seen, put, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
-
-\* A write that read a code from storage keeps it too. It does not compare
-\* generations: the code states this, and so does the model.
-WriteFill ==
-    \* The table is alive, not being reloaded, empty, and there is room.
-    /\ ~dropped /\ ~claim /\ ~holds /\ Room
-    \* The write's snapshot may be of any generation.
-    /\ \E snapshot \in 1..MaxGen : miss' = snapshot
-    \* The table now holds bytes, kept by a write.
-    /\ holds' = TRUE /\ missBySearch' = FALSE
+    \* The table now holds bytes.
+    /\ holds' = TRUE
     \* Nothing else changes.
     /\ UNCHANGED <<version, claim, dropped, gen, pinned, old, other, phase,
                    seen, put, touched,
@@ -297,7 +287,7 @@ OtherTake ==
     /\ other' = 1
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
-                   missBySearch, old, phase, seen, put, touched,
+                   old, phase, seen, put, touched,
                    tookActive, lostClaim, undropped, wrongTable>>
 
 \* The requester gives its unit back.
@@ -308,7 +298,7 @@ OtherGive ==
     /\ other' = 0
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
-                   missBySearch, old, phase, seen, put, touched,
+                   old, phase, seen, put, touched,
                    tookActive, lostClaim, undropped, wrongTable>>
 
 \* Step 1 of a take: the taker looks at the victim's table.
@@ -323,7 +313,7 @@ Check ==
     /\ touched' = FALSE
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
-                   missBySearch, old, other, put,
+                   old, other, put,
                    tookActive, lostClaim, undropped, wrongTable>>
 
 \* Step 2 fails: the table was replaced since the check, so nothing is taken.
@@ -334,7 +324,7 @@ SwapFail ==
     /\ phase' = "idle" /\ seen' = 0
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
-                   missBySearch, old, other, put, touched,
+                   old, other, put, touched,
                    tookActive, lostClaim, undropped, wrongTable>>
 
 \* Step 2 succeeds: an empty table of the same generation is swapped in.
@@ -353,7 +343,7 @@ Swap ==
     \* It holds nothing, claims nothing, and is an ordinary live table.
     /\ holds' = FALSE /\ claim' = FALSE /\ dropped' = FALSE
     \* Nobody reads it yet and it keeps no miss. The generation stays.
-    /\ pinned' = FALSE /\ miss' = 0 /\ missBySearch' = FALSE
+    /\ pinned' = FALSE /\ miss' = 0
     \* Remember each thing that should never have been swapped away.
     /\ lostClaim' = (lostClaim \/ claim)
     \* A dead table replaced by a live one brings a dropped index back.
@@ -376,7 +366,7 @@ Restore ==
     \* The old table is published again, with the charge it never lost.
     /\ version' = version + 1 /\ holds' = old.bytes /\ pinned' = old.pinned
     \* Whatever the empty table kept meanwhile is dropped with it.
-    /\ miss' = 0 /\ missBySearch' = FALSE
+    /\ miss' = 0
     \* No table is retired any more, and the take is over.
     /\ old' = NoOld /\ phase' = "idle" /\ seen' = 0 /\ put' = 0
     \* Nothing else changes.
@@ -397,7 +387,7 @@ Commit ==
     /\ phase' = "idle" /\ seen' = 0 /\ put' = 0
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
-                   missBySearch, other, touched,
+                   other, touched,
                    lostClaim, undropped, wrongTable>>
 
 \* The search reading a retired table lets go.
@@ -409,15 +399,15 @@ Drain ==
     /\ old' = IF phase = "swapped" THEN [old EXCEPT !.pinned = FALSE] ELSE NoOld
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
-                   missBySearch, other, phase, seen, put, touched,
+                   other, phase, seen, put, touched,
                    tookActive, lostClaim, undropped, wrongTable>>
 
 \* Everything that can happen next.
 Next ==
     \* Searches of the victim.
     \/ Touch \/ Pin \/ Unpin \/ SearchFill
-    \* Reloads, a drop and writes.
-    \/ ReloadBegin \/ ReloadFinish \/ Drop \/ WriteFill
+    \* Reloads and a drop.
+    \/ ReloadBegin \/ ReloadFinish \/ Drop
     \* The requester and the budget.
     \/ OtherTake \/ OtherGive
     \* The take and the readers of what it retired.
@@ -451,6 +441,7 @@ INV_ReloadKeepsClaim == ~lostClaim
 \* A dropped index never gets a usable table back.
 INV_DroppedStaysDropped == ~undropped
 
-\* A miss a search kept belongs to the generation of the table that holds it.
-INV_SearchMissGeneration == missBySearch => miss = gen
+\* A miss a search or a merge kept belongs to the generation of the table
+\* that holds it.
+INV_SearchMissGeneration == miss # 0 => miss = gen
 ====

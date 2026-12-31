@@ -80,6 +80,15 @@ pub const CLUSTER_BYTES: usize = 64 * 1024;
 /// empty; 32 fills them about as well as trying all of them.
 pub const CLUSTER_CANDIDATES: usize = 32;
 
+/// Codes a load scans into memory in the time a merge takes to read one code
+/// from its transaction, which is what decides whether a merge's plan pays
+/// for a load. Measured on 98,000 codes of 48 bytes in a store on disk with
+/// the page cache warm (`vector_disk_cost.rs`, `PHASE=catchup`, 2,000 inserts
+/// with and without `CACHE=1`): 2.4 µs for a point read against 0.95 µs for a
+/// scanned code, a ratio of 2.5, rounded down so a plan near the line leaves
+/// the scan out.
+pub const SCANNED_CODES_PER_READ: u64 = 2;
+
 pub const MAX_R: u32 = 1_024;
 pub const MAX_L: u32 = 100_000;
 pub const MAX_M: u32 = schema::DISKANN_MAX_M;
@@ -200,6 +209,22 @@ impl DiskAnnParams {
     /// `slack_limit` edges each.
     pub fn walk_budget(&self, l: usize) -> usize {
         (WALK_BUDGET_FACTOR * l).max(WALK_MIN_BUDGET)
+    }
+
+    /// Whether a merge that links `inserts` vectors and patches `affected`
+    /// records reads enough codes to pay for first loading all `live` of
+    /// them. An insert's walk expands about `lBuild` records and each affected
+    /// record is rewritten, reading up to `R` codes for each. At the defaults
+    /// an insert reads more than that says (10,600 against 6,400 in the run
+    /// behind [`SCANNED_CODES_PER_READ`]), which leans the same way.
+    pub(super) fn pays_for_code_load(&self, inserts: usize, affected: usize, live: u64) -> bool {
+        let records = (inserts as u64)
+            .saturating_mul(u64::from(self.l_build))
+            .saturating_add(affected as u64);
+        records
+            .saturating_mul(u64::from(self.r))
+            .saturating_mul(SCANNED_CODES_PER_READ)
+            >= live
     }
 
     /// Records one cluster takes before a new node founds its own: as many

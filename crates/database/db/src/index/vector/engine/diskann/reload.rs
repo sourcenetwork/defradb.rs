@@ -1,17 +1,24 @@
 //! One search's reload of a resident-codes index's codes.
 //!
-//! Only one search reloads a generation, and it drops the old codes before it
+//! Only one search reloads a version, and it drops the old codes before it
 //! starts, so the new ones get the room the old ones held
 //! (`proofs/tla/VectorMemoryBudget.tla`). Until it finishes, searches find no
 //! codes and read each from storage, and keep none of them. A reload of a
-//! newer generation takes the claim over, and the older reload lets go at its
-//! next step. A reload that never finishes (an error, a cancelled search)
-//! hands its claim back on drop, so the next search reloads.
+//! newer generation of the same training takes the claim over, and the older
+//! reload lets go at its next step. Neither of two trainings is newer, so a
+//! reload of one leaves the other's running. A reload that never finishes (an
+//! error, a cancelled search) hands its claim back on drop, so the next search
+//! reloads.
+//!
+//! So a transaction opened before a rebuild that keeps searching beside newer
+//! requests takes turns with them: each side's search reloads its own
+//! training's codes over the other's.
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use super::cache::{Claim, CodeCache, Codes, Loaded};
+use super::codec::Version;
 use crate::index::error::Result;
 use crate::index::vector::budget::Charge;
 use crate::index::vector::store::NodeId;
@@ -19,7 +26,7 @@ use crate::index::vector::store::NodeId;
 /// Bytes a reload takes from the budget at a time.
 const LOAD_STEP: u64 = 1 << 20;
 
-/// The reload of one generation's codes one search owns.
+/// The reload of one version's codes one search owns.
 #[derive(Debug)]
 pub struct Reload<'a> {
     cache: &'a CodeCache,
@@ -32,28 +39,24 @@ pub struct Reload<'a> {
 }
 
 impl<'a> Reload<'a> {
-    pub(super) fn begin(cache: &'a CodeCache, generation: u64) -> Option<Self> {
+    pub(super) fn begin(cache: &'a CodeCache, version: Version) -> Option<Self> {
         let update = cache.pending.begin_update()?;
         let claim = Claim {
-            generation,
+            version,
             ticket: cache.next_ticket(),
         };
         let mut dropped = None;
         cache.loaded.rcu(|current| {
             dropped = None;
-            let current_enough = current.generation.is_some_and(|at| at >= generation);
-            let taken = current
-                .loading
-                .is_some_and(|running| running.generation >= generation);
+            let current_enough = current.version.is_some_and(|held| held.covers(version));
+            let taken = current.loading.is_some_and(|running| {
+                running.version.training != version.training || running.version.covers(version)
+            });
             if current.detached || current_enough || taken {
                 return current.clone();
             }
             dropped = Some(current.clone());
-            Arc::new(Loaded::empty(
-                cache.budget(),
-                current.generation,
-                Some(claim),
-            ))
+            Arc::new(Loaded::empty(cache.budget(), current.version, Some(claim)))
         });
         let dropped = dropped?;
         dropped.release();
@@ -112,7 +115,7 @@ impl<'a> Reload<'a> {
         let codes = std::mem::take(&mut self.codes);
         let charge = std::mem::replace(&mut self.charge, Charge::empty(self.cache.budget()));
         self.cache
-            .replace_charged(self.claim.generation, codes, charge, Some(self.claim));
+            .replace_charged(self.claim.version, codes, charge, Some(self.claim));
     }
 }
 
@@ -124,7 +127,7 @@ impl Drop for Reload<'_> {
         let budget = self.cache.budget().clone();
         self.cache.loaded.rcu(|current| {
             if current.loading == Some(claim) {
-                Arc::new(Loaded::empty(&budget, current.generation, None))
+                Arc::new(Loaded::empty(&budget, current.version, None))
             } else {
                 current.clone()
             }

@@ -2,16 +2,18 @@
 //! cluster, and the codes a walk ranks edges by.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use rapidhash::RapidHashMap;
 
-use super::cache::Coded;
-use super::codec::{self, Record};
+use super::cache::{CodeCache, Coded, MISS_OVERHEAD};
+use super::codec::{self, Record, Version};
 use super::graph::Visit;
 use super::params::CLUSTER_CANDIDATES;
 use super::DiskAnn;
 use crate::index::error::Result;
+use crate::index::vector::budget::{Charge, MemoryBudget};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 
 /// A graph record as stored, with the cluster its key names.
@@ -22,15 +24,125 @@ pub(super) struct Located {
     pub cluster: Option<u32>,
 }
 
-/// What one search reads codes under: the generation of its snapshot, so it
-/// uses and fills the cache only at that generation, and how many of the
-/// codes it read from storage the budget refused room for. A write reads
-/// under the default, at any generation.
+/// What one search reads codes under: the version of its snapshot, so it
+/// uses and fills the cache only at that version, and how many of the
+/// codes it read from storage the budget refused room for. Reads under no
+/// version never touch the cache: a write outside a merge has no committed
+/// version to read at.
 #[derive(Debug, Default)]
 pub(super) struct CodeReads {
-    pub(super) generation: Option<u64>,
+    pub(super) version: Option<Version>,
     pub(super) refused: usize,
 }
+
+/// What a merge reads codes under, for as long as the merge runs.
+///
+/// The merge's transaction reads the graph at one [`Version`], and the shared
+/// cache holds the codes of one, so the merge takes a code from the cache only
+/// where the two agree, and else from its transaction. The codes of that
+/// version are committed state, but for one set no other reader can reach
+/// (see [`refresh_codes`](DiskAnn::refresh_codes)). Whatever changes a code
+/// under a running merge makes it fail rather than commit against codes it
+/// did not see: another merge rewrites the graph state, which the merge reads
+/// and writes, and a clear or a drop removes codebook 0 before any code,
+/// which the merge reads.
+///
+/// What the merge has itself staged is the one thing its transaction holds
+/// that the version's codes do not: a code it put, whether a node's first
+/// or its new one, and a code it deleted. The merge notes every such node in
+/// `written` as it stages the write, never asks the cache about it again, and
+/// never puts what it wrote there, since every reader of that version would
+/// rank by it.
+///
+/// The codes `written` keeps are charged to the node's memory budget, as the
+/// shared ones are. A code the budget has no room for, or one staged while a
+/// reload of the index runs, is not kept: the node is still noted, and its
+/// code is read from the transaction. The notes themselves, for these and for
+/// deletes, are not charged: the merge's plan bounds them at one for each of
+/// [`MAX_PLAN_PENDING`](super::MAX_PLAN_PENDING) inserts and
+/// [`MAX_PLAN_DELETED`](super::MAX_PLAN_DELETED) deletes, 81,920 slots of at
+/// most 40 bytes and a control byte, or 5.2 MB with the table's spare slots.
+/// Only an index with resident codes keeps any.
+///
+/// A reload that begins once codes are kept does not take their room back: it
+/// loads what fits beside them until the merge ends
+/// (`proofs/tla/VectorMemoryBudget.tla` `INV_FullLoad`).
+#[derive(Debug, Default)]
+pub(super) struct MergeCodes {
+    /// The version the merge's transaction reads; `None` outside a merge
+    /// and for an engine with no shared resident codes.
+    version: Option<Version>,
+    /// Every node the merge has put or deleted a code for.
+    written: RapidHashMap<NodeId, Written>,
+    /// The room the kept codes take, given back when this is dropped; `None`
+    /// where `version` is.
+    charge: Option<Charge>,
+}
+
+/// What a merge keeps of a code it staged.
+#[derive(Debug)]
+enum Written {
+    /// The code, its room taken.
+    Held(Coded),
+    /// The code was deleted.
+    Deleted,
+    /// Not kept, for want of room: the transaction holds it.
+    InTransaction,
+}
+
+/// A merge borrows its engine, so only an engine running none is ever cloned;
+/// a clone takes no charge with it.
+impl Clone for MergeCodes {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl MergeCodes {
+    pub(super) fn at(version: Version, budget: &Arc<MemoryBudget>) -> Self {
+        Self {
+            version: Some(version),
+            written: RapidHashMap::default(),
+            charge: Some(Charge::empty(budget)),
+        }
+    }
+
+    /// Notes the code staged for `id`, or its delete (`None`). The code is
+    /// kept where it needs no more room than `id` already holds, or where
+    /// `may_take` and the budget has room for the rest. Outside a merge over
+    /// the cache nothing is noted: reads go to the transaction.
+    fn note(&mut self, id: NodeId, coded: Option<(&[u8], Option<u32>)>, may_take: bool) {
+        let Some(charge) = &self.charge else {
+            return;
+        };
+        let cost = |code: &[u8]| code.len() as u64 + MISS_OVERHEAD;
+        let slot = self.written.entry(id).or_insert(Written::InTransaction);
+        let held = match slot {
+            Written::Held((code, _)) => cost(code),
+            Written::Deleted | Written::InTransaction => 0,
+        };
+        *slot = match coded {
+            None => {
+                charge.shrink(held);
+                Written::Deleted
+            }
+            Some((code, cluster)) => {
+                let bytes = cost(code);
+                if bytes <= held || (may_take && charge.grow(bytes - held)) {
+                    charge.shrink(held.saturating_sub(bytes));
+                    Written::Held((code.to_vec(), cluster))
+                } else {
+                    charge.shrink(held);
+                    Written::InTransaction
+                }
+            }
+        };
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../../../tests/vector/merge_codes_charge.rs"]
+mod tests;
 
 /// How many records each cluster a merge touches holds, counted from the
 /// store the first time a cluster is asked about and kept up to date as the
@@ -51,11 +163,11 @@ where
 {
     /// Where `id`'s record is, and its bytes. With resident codes the key
     /// starts with the cluster the node's code names: the code cache's,
-    /// which may be another generation's, and else the transaction's own
+    /// and else the transaction's own
     /// (`proofs/tla/DiskAnnClusterKeys.tla` `Locate`). A node with no code
     /// has no record.
     pub(super) async fn locate(&self, m: usize, id: NodeId) -> Result<Option<Located>> {
-        self.locate_under(m, id, &mut CodeReads::default()).await
+        self.locate_under(m, id, &mut self.write_reads()).await
     }
 
     /// [`locate`](Self::locate) under a search's `reads`.
@@ -115,7 +227,7 @@ where
         m: usize,
         id: NodeId,
     ) -> Result<Option<(Record, Option<u32>)>> {
-        self.record_under(m, id, &mut CodeReads::default()).await
+        self.record_under(m, id, &mut self.write_reads()).await
     }
 
     /// [`record`](Self::record) under a search's `reads`.
@@ -193,7 +305,49 @@ where
 
     /// A node's code and cluster, from the cache where it has them.
     pub(super) async fn code(&self, m: usize, id: NodeId) -> Result<Option<Coded>> {
-        self.code_under(m, id, &mut CodeReads::default()).await
+        self.code_under(m, id, &mut self.write_reads()).await
+    }
+
+    /// What a write reads codes under: the version of the merge it is
+    /// part of, and no version, so no cache, outside one.
+    pub(super) fn write_reads(&self) -> CodeReads {
+        CodeReads {
+            version: self.merging.version,
+            refused: 0,
+        }
+    }
+
+    /// The cache a read of `id` under `version` may use: none outside a
+    /// version, and none for a node whose code this merge staged, which
+    /// only the merge and its transaction hold.
+    pub(super) fn cache_for(
+        &self,
+        id: NodeId,
+        version: Option<Version>,
+    ) -> Option<&Arc<CodeCache>> {
+        let codes = self.codes.as_ref()?;
+        (version.is_some() && !self.merging.written.contains_key(&id)).then_some(codes)
+    }
+
+    /// What the merge can say of `id`'s code without reading it: the code it
+    /// staged and kept, `Some(None)` if it deleted it, and `None` if it did
+    /// neither, or staged a code it did not keep.
+    pub(super) fn written_code(&self, id: NodeId) -> Option<Option<&Coded>> {
+        match self.merging.written.get(&id)? {
+            Written::Held(coded) => Some(Some(coded)),
+            Written::Deleted => Some(None),
+            Written::InTransaction => None,
+        }
+    }
+
+    /// Notes that the merge has put `id`'s code (`coded` is `Some`) or
+    /// deleted it. While a reload of the index runs no room is taken for the
+    /// code: the reload dropped the old codes to have that room.
+    fn note_code_written(&mut self, id: NodeId, coded: Option<(&[u8], Option<u32>)>) {
+        // Held from the check until the room is taken: a reload beginning
+        // between the two would find the room it freed already gone.
+        let room = self.codes.as_ref().and_then(|codes| codes.hold_room());
+        self.merging.note(id, coded, room.is_some());
     }
 
     /// [`code`](Self::code) under a search's `reads`.
@@ -203,16 +357,16 @@ where
         id: NodeId,
         reads: &mut CodeReads,
     ) -> Result<Option<Coded>> {
-        if let Some(coded) = self
-            .codes
-            .as_ref()
-            .and_then(|codes| codes.get_at(id, reads.generation))
-        {
+        if let Some(written) = self.written_code(id) {
+            return Ok(written.cloned());
+        }
+        let cache = self.cache_for(id, reads.version);
+        if let Some(coded) = cache.and_then(|codes| codes.get_at(id, reads.version)) {
             return Ok(Some(coded));
         }
         let coded = self.stored_code(m, id).await?;
-        if let (Some(codes), Some(coded)) = (&self.codes, &coded) {
-            let kept = codes.insert_at(id, coded.clone(), reads.generation);
+        if let (Some(codes), Some(coded)) = (cache, &coded) {
+            let kept = codes.insert_at(id, coded.clone(), reads.version);
             reads.refused += usize::from(!kept);
         }
         Ok(coded)
@@ -231,16 +385,24 @@ where
         Ok(Some((code.to_vec(), cluster)))
     }
 
-    /// Reloads the cache when a merge has run since it was loaded, unless
-    /// another search is already reloading it.
-    pub(super) async fn refresh_codes(&self, m: usize, generation: u64) -> Result<()> {
+    /// Reloads the cache when a merge or a training has run since it was
+    /// loaded, unless another search is already reloading it.
+    ///
+    /// Reads the codes from this store and publishes them to every reader of
+    /// `version`, so a store holding a merge's own staged codes must not
+    /// load (see [`MergeCodes`]). One store with uncommitted codes does: a
+    /// search inside an explicit transaction that itself trained the index
+    /// publishes that transaction's codes under the random training ID it
+    /// drew. No other reader has that ID, and the next load of a committed
+    /// version replaces them.
+    pub(super) async fn refresh_codes(&self, m: usize, version: Version) -> Result<()> {
         let Some(cache) = &self.codes else {
             return Ok(());
         };
-        if !self.params.resident_codes || cache.is_current(generation) {
+        if !self.params.resident_codes || cache.is_current(version) {
             return Ok(());
         }
-        let Some(mut reload) = cache.begin_reload(generation) else {
+        let Some(mut reload) = cache.begin_reload(version) else {
             return Ok(());
         };
         self.store()
@@ -313,18 +475,28 @@ where
         Ok(Some(tag))
     }
 
+    /// Stages `id`'s code, which from here on only this merge's transaction
+    /// holds (see [`MergeCodes`]).
     pub(super) async fn put_code(
         &mut self,
         id: NodeId,
         code: &[u8],
         cluster: Option<u32>,
     ) -> Result<()> {
+        self.note_code_written(id, Some((code, cluster)));
         self.stage_put(
             codec::CODE,
             &codec::record_key(id),
             &codec::encode_code(code, cluster),
         )
         .await
+    }
+
+    /// Stages the delete of `id`'s code, which the merge's transaction then
+    /// reads as gone while the committed generation still holds it.
+    pub(super) async fn delete_code(&mut self, id: NodeId) -> Result<()> {
+        self.note_code_written(id, None);
+        self.stage_delete(codec::CODE, &codec::record_key(id)).await
     }
 }
 

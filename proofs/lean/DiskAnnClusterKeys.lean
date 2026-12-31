@@ -15,6 +15,11 @@ side by side, since the full id still follows the tag in every key.
 The in-memory code index keeps a cluster number beside each code slot
 number. The cluster number `2^32 - 1` means "no cluster" (an old-layout node).
 
+The in-memory codes are marked with a version: the training they belong to and
+the generation of its graph. A rebuild trains anew and starts the generations
+over, so codes serve a reader only when their version covers the one it reads:
+the same training, at that generation or a later one.
+
 What must never happen:
 * a key does not decode back to the id it was built from, so a scan of the
   records names the wrong node (`graph_id_key`);
@@ -26,7 +31,10 @@ What must never happen:
 * a code value with a tag no founder can have decodes, where Rust refuses
   it (`decode_rejects_impossible_tag`);
 * a real tag collides with the "no cluster" marker, turning a clustered node
-  into an old-layout one in memory (`tag_ne_none`, `slot_round_trip`).
+  into an old-layout one in memory (`tag_ne_none`, `slot_round_trip`);
+* codes of one training count as current for another, however their
+  generations compare (`covers_other_training`), or two different versions
+  each cover the other (`covers_antisymm`).
 
 Byte orders are modeled abstractly: `Word w` is any fixed-width encoding of
 numbers below `2^(8w)` that decodes what it encodes, which Rust's
@@ -34,7 +42,8 @@ numbers below `2^(8w)` that decodes what it encodes, which Rust's
 laws are fields of the structure, so nothing is assumed beyond them.
 
 Rust anchors in `crates/database/db/src/index/vector/engine/diskann/codec.rs`:
-`graph_key`, `graph_id`, `encode_code`, `decode_code`, `cluster_tag`.
+`graph_key`, `graph_id`, `encode_code`, `decode_code`, `cluster_tag`,
+`Version::covers`.
 The `Codes` index stores cluster tags in `cache.rs` (`Codes::insert`, `Codes::get`).
 -/
 
@@ -226,5 +235,47 @@ theorem slot_round_trip (c : Option Nat) (hc : ∀ t, c = some t → ∃ f, t = 
     -- a tag is some founder's, so it is not the marker
     obtain ⟨f, rfl⟩ := hc _ rfl
     simp [toSlot, fromSlot, tag_ne_none f]
+
+-- The version codes belong to (Rust: `codec.rs` `Version`): which training,
+-- and which generation of its graph.
+structure Version where
+  -- The training's id; `none` for an index trained before ids were kept.
+  training : Option Nat
+  -- The generation of that training's graph.
+  generation : Nat
+
+-- Codes of version `v` are at least as new as version `w`: of the same
+-- training, at `w`'s generation or later (Rust: `Version::covers`).
+def covers (v w : Version) : Prop :=
+  v.training = w.training ∧ w.generation ≤ v.generation
+
+-- Promise: every version covers itself, so codes serve the reader that loaded them.
+theorem covers_refl (v : Version) : covers v v :=
+  -- same training, and a generation is no later than itself
+  ⟨rfl, Nat.le_refl _⟩
+
+-- Promise: covering carries over, so codes newer than newer codes are newer.
+theorem covers_trans (u v w : Version) (huv : covers u v) (hvw : covers v w) :
+    covers u w :=
+  -- the trainings chain, and so do the generations
+  ⟨huv.1.trans hvw.1, Nat.le_trans hvw.2 huv.2⟩
+
+-- Promise: two versions that cover each other are one version.
+theorem covers_antisymm (v w : Version) (hvw : covers v w) (hwv : covers w v) :
+    v = w := by
+  -- take both apart into their training and generation
+  cases v
+  cases w
+  -- the trainings are equal, and each generation is at most the other
+  simp only [covers] at hvw hwv
+  simp only [Version.mk.injEq]
+  exact ⟨hvw.1, Nat.le_antisymm hwv.2 hvw.2⟩
+
+-- Promise: codes of one training never count for another, whatever the
+-- generations.
+theorem covers_other_training (v w : Version) (h : v.training ≠ w.training) :
+    ¬ covers v w :=
+  -- covering would need the trainings to be equal
+  fun c => h c.1
 
 end DiskAnnClusterKeys
