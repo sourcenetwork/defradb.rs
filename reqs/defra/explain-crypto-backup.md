@@ -145,9 +145,20 @@ A collection `filter` (string or integer `_eq`, `_gt`, `_and`, `_or`, `_in`, a J
 # `go.explain.default.index`: Indexed filter and order plans
 
 - **Parents:** ["go.explain.default"]
-- **Scenarios:** ["explain.default.default-explain-with-index-on-filter", "explain.default.default-explain-with-index-on-order", "explain.default.default-explain-with-index-on-subquery-nested-relation-order", "explain.simple.simple-explain-with-index-on-filter", "explain.simple.simple-explain-with-index-on-order", "explain.simple.simple-explain-with-index-on-subquery-nested-relation-order", "explain::default::with_index_shape::indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::go_indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::explain_relation_filter_uses_the_indexed_child_scan", "explain::default::with_index_shape::simple_indexed_scan_reports_no_index_fetches", "explain::default::with_index_shape::go_simple_indexed_scan_reports_no_index_fetches"]
+- **Scenarios:** ["explain.default.default-explain-with-index-on-filter", "explain.default.default-explain-with-index-on-order", "explain.default.default-explain-with-index-on-subquery-nested-relation-order", "explain.simple.simple-explain-with-index-on-filter", "explain.simple.simple-explain-with-index-on-order", "explain.simple.simple-explain-with-index-on-subquery-nested-relation-order", "explain::default::with_index_shape::indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::go_indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::explain_relation_filter_uses_the_indexed_child_scan", "explain::default::with_index_shape::simple_indexed_scan_reports_no_index_fetches", "explain::default::with_index_shape::go_simple_indexed_scan_reports_no_index_fetches", "explain::simple::index_name::an_age_filter_names_the_age_index", "explain::simple::index_name::ordering_by_age_names_the_age_index"]
 
 On a collection with `@index` on `age`, filtering on or ordering by `age` explains as `selectTopNode > selectNode > scanNode` with no `orderNode`. The plan scan names the collection and shows the selecting filter and root prefix. Rust also includes the selected index (`indexName`, `indexLimit`, `indexOffset`); Go omits those fields. Neither reports `indexFetches`, a runtime count only `execute` explain shows. Ordering a child by an indexed field of a related collection with `limit: 2` puts a `limitNode` but no `orderNode` in the child plan. Holds for default and `simple` types.
+
+# `defra.explain.scenario_shape`: Scenario checks follow a cursor or an all-documents group
+
+- **Parents:** ["go.explain.default.index", "go.explain.execute.scan"]
+- **Scenarios:** ["matchers::explain_preserves_cursor_and_all_docs_from_real_plans", "matchers::explain_ignores_attributes_even_if_they_look_like_nodes", "matchers::explain_scan_reads_the_cursor_source"]
+
+A plan with a `cursorNode` or `allDocsNode` must not match an empty plan.
+An explain pattern keeps the node and its children but ignores attributes
+such as `pageSize`. A target check can still find the scan below the node.
+A scan check reads the source counters, not the requested page size. An
+attribute with a name ending in `Node` does not by itself identify a child.
 
 # `go.explain.default.group.selection`: Group node attributes for filters and docIDs
 

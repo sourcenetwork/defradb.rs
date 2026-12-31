@@ -92,8 +92,7 @@ pub(crate) async fn build_node_state(
     // checked against or recorded in the store.
     if let Some(key) = peer_key {
         config.start_peer_key = Some(
-            defra_node::StartPeerKey::from_ed25519_private_key(&key)
-                .map_err(|error| error.to_string())?,
+            defra_node::StartPeerKey::from_private_key(&key).map_err(|error| error.to_string())?,
         );
     }
 
