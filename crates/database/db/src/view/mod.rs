@@ -4,6 +4,6 @@
 mod cache_replace;
 mod client;
 pub(crate) mod ops;
-mod selection;
+pub(crate) mod selection;
 
 pub use client::ViewError;
