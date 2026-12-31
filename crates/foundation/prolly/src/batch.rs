@@ -75,8 +75,8 @@ impl Tree {
         }
         let mut items = Vec::with_capacity(root.items.len());
         let mut merge = Merge::default();
-        merge.chunk(&root.items, &mut pending, |item| items.push(item));
-        merge.rest(&mut pending, |item| items.push(item));
+        merge.chunk(&root.items, &mut pending, &mut items);
+        merge.rest(&mut pending, &mut items);
         self.root = raise(store, items, root.level, target).await?;
         Ok(())
     }
@@ -102,13 +102,13 @@ where
     let mut chunker = Chunker::new(target);
     let mut merge = Merge::default();
     let high = loop {
-        merge.chunk(&node.items, pending, |item| chunker.push(item));
+        merge.chunk(&node.items, pending, &mut chunker);
         let last = node.last_key().to_vec();
         if merge.replaced.is_none() && chunker.is_closed() && pending.is_empty() {
             break last;
         }
         let Some(next) = seek_after(store, root, level, &last).await? else {
-            merge.rest(pending, |item| chunker.push(item));
+            merge.rest(pending, &mut chunker);
             break last;
         };
         if merge.replaced.is_none() && chunker.is_closed() {
@@ -133,11 +133,11 @@ struct Merge {
 }
 
 impl Merge {
-    /// Gives `push` the items of one old chunk with the changes that start at
+    /// Adds to `out` the items of one old chunk with the changes that start at
     /// or before its last key made to them.
-    fn chunk<F>(&mut self, old: &[Item], pending: &mut VecDeque<Change>, mut push: F)
+    fn chunk<E>(&mut self, old: &[Item], pending: &mut VecDeque<Change>, out: &mut E)
     where
-        F: FnMut(Item),
+        E: Extend<Item>,
     {
         for item in old {
             loop {
@@ -150,11 +150,11 @@ impl Merge {
                 let Some(change) = pending.pop_front_if(|change| change.low <= item.key) else {
                     break;
                 };
-                change.items.into_iter().for_each(&mut push);
+                out.extend(change.items);
                 self.replaced = Some(change.high);
             }
             if self.replaced.is_none() {
-                push(item.clone());
+                out.extend([item.clone()]);
             }
         }
         let last = old.last().map(|item| &item.key);
@@ -167,14 +167,11 @@ impl Merge {
         }
     }
 
-    /// Gives `push` the changes that start after every old item.
-    fn rest<F>(&mut self, pending: &mut VecDeque<Change>, push: F)
+    /// Adds to `out` the changes that start after every old item.
+    fn rest<E>(&mut self, pending: &mut VecDeque<Change>, out: &mut E)
     where
-        F: FnMut(Item),
+        E: Extend<Item>,
     {
-        pending
-            .drain(..)
-            .flat_map(|change| change.items)
-            .for_each(push);
+        out.extend(pending.drain(..).flat_map(|change| change.items));
     }
 }
