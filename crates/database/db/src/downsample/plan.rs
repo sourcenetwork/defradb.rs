@@ -221,7 +221,17 @@ impl crate::database::DB {
             }
         }
 
-        let source_kind = if source.downsample_interval.is_some() {
+        let source_kind = if let Some(child_interval) = &source.downsample_interval {
+            // A child contributes its entire count and sum. Once aggregated,
+            // it cannot be split across a parent boundary.
+            let child_nanos =
+                parse_positive_interval_nanos(child_interval).map_err(Error::Other)?;
+            if interval_nanos % child_nanos != 0 {
+                return Err(Error::Other(format!(
+                    "downsample interval '{interval_raw}' for '{}' must be a whole multiple of source interval '{child_interval}'",
+                    target.name
+                )));
+            }
             if !parsed_source.selected_fields.contains("window_end") {
                 return Err(Error::Other(format!(
                     "downsample source query for '{}' must select 'window_end' when chaining from another downsample collection",
