@@ -301,6 +301,99 @@ fn test_variable_in_order_direction() {
 }
 
 #[test]
+fn order_variable_keeps_the_literal_paths_and_precedence() {
+    use crate::mapper::OrderDirection::{Asc, Desc};
+
+    let vars = RapidHashMap::from_iter([(
+        "o".to_string(),
+        json!([{"publisher":{"yearOpened":"DESC"}}, {"rating":"ASC"}, {"_alias":{"title":"DESC"}}]),
+    )]);
+    let parsed = parse_query_with_variables(
+        "query($o: [BookOrderArg]) { Book(order: $o) { title: name } }",
+        Some(&vars),
+    )
+    .unwrap();
+    let literal = parse_query(
+        "{ Book(order: [{publisher: {yearOpened: DESC}}, {rating: ASC}, {_alias: {title: DESC}}]) { title: name } }",
+    ).unwrap();
+    assert_eq!(parsed[0].order_by, literal[0].order_by);
+    let conditions = &parsed[0].order_by.as_ref().unwrap().conditions;
+    assert_eq!(conditions.len(), 3);
+    assert_eq!(conditions[0].fields, ["publisher", "yearOpened"]);
+    assert_eq!(conditions[0].direction, Desc);
+    assert_eq!(conditions[1].fields, ["rating"]);
+    assert_eq!(conditions[1].direction, Asc);
+    assert_eq!(conditions[2].fields, ["title"]);
+    assert_eq!(conditions[2].direction, Desc);
+}
+
+#[test]
+fn order_variable_distinguishes_no_op_and_invalid_keys() {
+    let parse = |order| {
+        let vars = RapidHashMap::from_iter([("o".to_string(), order)]);
+        parse_query_with_variables(
+            "query($o: [BookOrderArg]) { Book(order: $o) { rating } }",
+            Some(&vars),
+        )
+    };
+    let parsed =
+        parse(json!([{"publisher":{}}, {"rating":null}, {"_alias":{"myRating":"ASC"}}])).unwrap();
+    let conditions = &parsed[0].order_by.as_ref().unwrap().conditions;
+    assert_eq!(conditions.len(), 1);
+    assert_eq!(conditions[0].fields, ["myRating"]);
+
+    let parsed = parse(json!([null, {"rating":"ASC"}])).unwrap();
+    let literal = parse_query("{ Book(order: {rating: ASC}) { rating } }").unwrap();
+    assert_eq!(parsed[0].order_by, literal[0].order_by);
+    let literal_null = parse_query("{ Book(order: [null, {rating: ASC}]) { rating } }");
+    assert!(literal_null
+        .unwrap_err()
+        .to_string()
+        .contains("each order item in array must be an object"));
+
+    for (order, error) in [
+        (
+            json!({"publisher":{"yearOpened":"ASC","name":"DESC"}}),
+            "nested order must have exactly one field",
+        ),
+        (
+            json!({"_alias":{"myRating":"SIDEWAYS"}}),
+            "invalid order direction: SIDEWAYS",
+        ),
+        (
+            json!([{"rating":"ASC"}, null, false]),
+            "each order item in array must be an object",
+        ),
+        (
+            json!({"rating":"ASC","name":"DESC"}),
+            "each order argument can only define one field",
+        ),
+    ] {
+        assert!(parse(order).unwrap_err().to_string().contains(error));
+    }
+}
+
+#[test]
+fn aggregate_selector_variable_keeps_nested_order() {
+    for selector in [
+        json!({"order":{"publisher":{"yearOpened":"DESC"}}}),
+        json!({"order":[null, {"publisher":{"yearOpened":"DESC"}}, null]}),
+    ] {
+        let target = super::super::aggregates::parse_aggregate_target_from_json(
+            "books", &selector, "selector",
+        )
+        .unwrap();
+        let order = target.order.unwrap();
+        assert_eq!(order.conditions.len(), 1);
+        assert_eq!(order.conditions[0].fields, ["publisher", "yearOpened"]);
+        assert_eq!(
+            order.conditions[0].direction,
+            crate::mapper::OrderDirection::Desc
+        );
+    }
+}
+
+#[test]
 fn test_variable_invalid_order_direction() {
     let query = r#"
         query($dir: String!) {

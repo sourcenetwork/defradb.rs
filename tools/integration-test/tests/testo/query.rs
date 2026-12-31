@@ -182,6 +182,7 @@ mod one_to_many_to_many {
 }
 mod one_to_many_to_one {
     mod joins;
+    mod order_variable;
     mod simple;
     mod with_filter;
     mod with_order;
