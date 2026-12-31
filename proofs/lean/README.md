@@ -317,6 +317,7 @@ Field instantiations:
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_conserves`: *(no axioms)*
 - `VectorDropPending.page_is_ordered_prefix`, `page_within_cap`, `runs_delete_only_selected_positions`, `sparse_page_work_within_cap`: `[propext, Quot.sound]`
+- `JsonCursorBoundary.resume`, `JsonCursorBoundary.backwards`: `[propext]`
 - `StoreCompactionSlices.tile_exactly_once`, `merge_neighbours_exactly_once`, `splice_ascending`: `[propext, Quot.sound]`
 - `StoreCompactionSlices.halving_ascending`: `[propext, Quot.sound]`
 - `StoreCompactionSlices.ascending_of_sublist`: *(no axioms)*
