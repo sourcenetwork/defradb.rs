@@ -21,9 +21,7 @@ pub(super) fn project(field: &FieldDescription, item: Value) -> crate::Result<No
                 .map(NormalValue::Bytes),
             (ScalarKind::NillableDateTime, Value::Text(text)) => time(&text),
             (ScalarKind::NillableFloat64, item) => float(item).map(NormalValue::Float64),
-            (ScalarKind::NillableFloat32, item) => {
-                float(item).map(|n| NormalValue::Float32(n as f32))
-            }
+            (ScalarKind::NillableFloat32, item) => single(item).map(NormalValue::Float32),
             (ScalarKind::NillableJson, item) => json(item).map(NormalValue::Json),
             // Includes byte strings and GraphQL's text Blobs.
             (_, item) => cbor_to_normal_value(item).ok(),
@@ -193,6 +191,13 @@ fn float(item: Value) -> Option<f64> {
     }
 }
 
+fn single(item: Value) -> Option<f32> {
+    let value = float(item)?;
+    let rounded = value as f32;
+    // Existing non-finite votes are valid; narrowing must not create one.
+    (!value.is_finite() || rounded.is_finite()).then_some(rounded)
+}
+
 fn array(kind: ScalarArrayKind, item: Value) -> Option<NormalValue> {
     use ScalarArrayKind as Kind;
     let Value::Array(items) = item else {
@@ -200,7 +205,6 @@ fn array(kind: ScalarArrayKind, item: Value) -> Option<NormalValue> {
     };
     let boolean = |item: Value| item.as_bool();
     let int = |item: Value| i64::try_from(i128::from(item.as_integer()?)).ok();
-    let single = |item: Value| float(item).map(|n| n as f32);
     let string = |item: Value| item.into_text().ok();
     let date = |item: Value| time(item.as_text()?)?.as_time().copied();
     let items = items.into_iter();

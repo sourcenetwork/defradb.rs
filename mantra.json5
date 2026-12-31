@@ -14,6 +14,8 @@
             // or a remote signer registered without its public key.
             { path: "crates/database/db/src/block/builder/", source: "content", pattern: "**/builder/mod.rs" },
             { path: "crates/database/db/tests/block/", source: "content", pattern: "**/builder_tests.rs" },
+            // The register contract supplies CBOR and compares local and replicated votes.
+            { path: "crates/building-blocks/crdt/tests/integration/", source: "content", pattern: "*/field_contract.rs" },
             // Native optional lists can contain numbers no JSON client can send.
             { path: "crates/building-blocks/document/tests/integration/", source: "content", pattern: "*/encoding_tests.rs" },
             // The signer key's one spelling: the embedded client builders and their

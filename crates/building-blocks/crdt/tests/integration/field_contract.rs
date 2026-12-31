@@ -455,6 +455,63 @@ fn lww_legacy_arrays_remain_readable_when_the_declared_kind_does_not_fit() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.crdt.lww_projection.float32_overflow")]
+fn lww_rejects_wide_finite_numbers_that_round_to_infinity() {
+    use schema::ScalarArrayKind::{Float32Array, NillableFloat32Array};
+    let lww = crdt(CType::LwwRegister);
+    for number in [1e39, -1e39] {
+        let scalar = NormalValue::Float64(number);
+        let wide = field(FieldKind::float64(), CType::LwwRegister);
+        assert_eq!(lww.decode(&wide, &wire(&scalar)).unwrap(), scalar);
+        for (kind, input) in [
+            (FieldKind::float32(), scalar),
+            (
+                FieldKind::ScalarArray(Float32Array),
+                NormalValue::Float64Array(vec![1.0, number]),
+            ),
+            (
+                FieldKind::ScalarArray(NillableFloat32Array),
+                NormalValue::NillableFloat64ElementArray(vec![Some(1.0), None, Some(number)]),
+            ),
+        ] {
+            let field = field(kind, CType::LwwRegister);
+            let data = wire(&input);
+            assert!(
+                matches!(lww.decode(&field, &data), Err(FieldCrdtError::Decode {field, ..}) if field == "value")
+            );
+            assert!(matches!(
+                lww.state(&field, 3, &input),
+                Err(FieldCrdtError::Decode { .. })
+            ));
+            assert!(matches!(
+                lww.block_state(&field, 3, &data),
+                Err(FieldCrdtError::Decode { .. })
+            ));
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.crdt.lww_projection.float32_overflow")]
+fn lww_preserves_float32_endpoints_and_existing_infinity() {
+    let lww = crdt(CType::LwwRegister);
+    let field = field(FieldKind::float32(), CType::LwwRegister);
+    for (number, expected) in [
+        (3.4028235e38, f32::MAX),
+        (-3.4028235e38, f32::MIN),
+        (f64::INFINITY, f32::INFINITY),
+    ] {
+        let data = wire(&NormalValue::Float64(number));
+        let rounded = NormalValue::Float32(expected);
+        assert_eq!(lww.decode(&field, &data).unwrap(), rounded);
+        assert_eq!(
+            lww.block_state(&field, 3, &data).unwrap(),
+            lww.state(&field, 3, &rounded).unwrap()
+        );
+    }
+}
+
+#[test]
 fn lww_scalar_floats_accept_integer_spelling() {
     for (kind, value) in [
         (FieldKind::float64(), NormalValue::Float64(1.0)),

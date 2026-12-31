@@ -407,6 +407,14 @@ An immutable DateTime stored as `2024-01-01T00:00:00.5Z` accepts the same timest
 
 A native update setting a Float32 to integer `16777217` returns the stored value `16777216.0`. Repeating that integer creates no commit. An immutable field holding that value accepts the repeat but rejects `16777218` with `immutable field 'fixed' cannot be changed`.
 
+# `defra.crdt.lww_projection.float32_overflow`: A register cannot turn finite numbers into infinity
+
+- **Parents:** ["defra.crdt.lww_projection"]
+- **Scenarios:** ["field_contract::lww_rejects_wide_finite_numbers_that_round_to_infinity", "field_contract::lww_preserves_float32_endpoints_and_existing_infinity"]
+- **Scope:** "Native field contract tests: Testo cannot supply the same CBOR bytes to register decoding, replicated block projection and the local state writer or inspect their canonical bytes."
+
+A finite number such as `1e39` or `-1e39` that rounds to infinity under a Float32 declaration fails with the field’s `invalid LWW state` decode error. One such element rejects the entire list, even after a null. Local writes and replicated blocks agree. A number rounding to the largest finite Float32 remains valid, Float64 keeps the wider number, and already infinite scalar input retains its existing representation.
+
 # `defra.crdt.lww_projection.float64`: Float64 writes compare and return the stored value
 
 - **Parents:** ["defra.crdt.lww_projection"]
