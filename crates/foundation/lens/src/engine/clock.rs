@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use futures::FutureExt;
 use regolith::sync::OnceCell;
 use tracing::error;
 use wasmtime::Engine;
@@ -54,7 +55,7 @@ pub struct PoolTicks(pub workers::Pool);
 
 impl TickSource for PoolTicks {
     fn start(&self, tick: EpochTick, period: Duration) -> Result<TickGuard> {
-        let job = workers::spawn_background(Some(&self.0), "lens::epoch", move || async move {
+        let mut job = workers::spawn_background(Some(&self.0), "lens::epoch", move || async move {
             let Err(error) = workers::every(period, || {
                 tick.tick();
                 async {}
@@ -62,7 +63,17 @@ impl TickSource for PoolTicks {
             .await;
             error!(%error, "lens epoch ticks stopped: they run only on a worker");
         });
-        Ok(Box::new(StopOnDrop(job)))
+        // A periodic job stays pending, even before its first worker turn. A
+        // ready handle has already failed or ended and cannot drive deadlines.
+        match (&mut job).now_or_never() {
+            None => Ok(Box::new(StopOnDrop(job))),
+            Some(Err(error)) => Err(crate::Error::WasmLoad(format!(
+                "failed to start lens epoch clock: {error}"
+            ))),
+            Some(Ok(())) => Err(crate::Error::WasmLoad(
+                "lens epoch clock stopped during startup".into(),
+            )),
+        }
     }
 }
 

@@ -61,6 +61,70 @@ fn a_store_refuses_limits_it_cannot_run_when_it_is_made() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.lens.clock_admission")]
+fn a_refused_pool_clock_stops_lens_work_before_input() {
+    let (pool, driver) = workers::Pool::driven(
+        workers::Config::unplaced(1),
+        std::task::Waker::noop().clone(),
+    )
+    .unwrap();
+    pool.shutdown();
+    // Submissions from a worker use that worker directly, not the supplied pool.
+    drop(driver);
+    let store = WasmTransformStore::with_tick_source(
+        Some(WasmSandboxConfig::restrictive()),
+        crate::PoolTicks(pool),
+    )
+    .unwrap();
+    let assert_refused = |error: Error| {
+        assert!(matches!(error, Error::WasmLoad(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "failed to load WASM module: failed to start lens epoch clock: the worker pool is shut down"
+        );
+    };
+    assert_refused(block_on(store.add(identity_config())).unwrap_err());
+    assert!(block_on(store.list()).unwrap().is_empty());
+
+    // An empty pipeline postpones engine startup until the first call.
+    let mut config = identity_config();
+    config.lenses.clear();
+    let id = block_on(store.add(config)).unwrap();
+    let docs = futures::stream::poll_fn(|_| panic!("a refused clock consumed input"));
+    let Err(error) = store.transform(&id, Box::pin(docs)) else {
+        panic!("a refused clock started a transform")
+    };
+    assert_refused(error);
+    assert!(!store.engine.is_built());
+}
+
+#[test]
+#[mantra_macros::req_test("defra.lens.clock_admission")]
+fn a_queued_clock_ticks_until_the_last_store_drops() {
+    let (pool, mut driver) = workers::Pool::driven(
+        workers::Config::unplaced(1),
+        std::task::Waker::noop().clone(),
+    )
+    .unwrap();
+    let mut sandbox = WasmSandboxConfig::restrictive();
+    sandbox.epoch_tick_period = Some(std::time::Duration::from_secs(60));
+    let store = WasmTransformStore::with_tick_source(Some(sandbox), crate::PoolTicks(pool.clone()))
+        .unwrap();
+    // The worker has not had a turn. Startup cannot wait for the first tick.
+    block_on(store.add(identity_config())).unwrap();
+    let other = store.empty_with_shared_engine();
+    while driver.turn() != 0 {}
+    assert!(driver.next_due().is_some());
+    drop(store);
+    while driver.turn() != 0 {}
+    assert!(driver.next_due().is_some());
+    drop(other);
+    while driver.turn() != 0 {}
+    assert!(driver.next_due().is_none());
+    pool.shutdown();
+}
+
+#[test]
 fn an_isolated_store_shares_the_engine_and_its_clock() {
     let base = WasmTransformStore::with_sandbox(Some(WasmSandboxConfig::restrictive())).unwrap();
     let local = base.empty_with_shared_engine();

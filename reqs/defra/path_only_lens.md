@@ -13,6 +13,14 @@ those results into integer bits observes a positive quiet NaN with zero payload.
 This does not promise deterministic results for other operations, including
 relaxed SIMD, or canonicalize NaN constants that undergo no arithmetic.
 
+# `defra.lens.clock_admission`: A lens needs its pool clock before it can run
+
+- **Parents:** ["defra.lens"]
+- **Scenarios:** ["wasm::tests::a_refused_pool_clock_stops_lens_work_before_input", "wasm::tests::a_queued_clock_ticks_until_the_last_store_drops"]
+- **Scope:** "Native tests in `crates/foundation/lens/src/wasm/tests.rs` can hold a worker queue still, refuse submissions, and observe timer removal and input polling, which a Testo client cannot control."
+
+If the worker pool has already shut down, the first operation that needs the engine returns `WasmLoad` with the message `failed to load WASM module: failed to start lens epoch clock: the worker pool is shut down`. This applies both to registering a lens and to the first call through an empty pipeline. No document is polled and the store does not publish an engine without its clock. A queued job is not a refusal. Releasing the last engine owner stops the clock.
+
 # `defra.lens.prepared_path_bytes`: Path-only lenses execute their prepared bytes
 
 - **Parents:** ["defra.lens"]
