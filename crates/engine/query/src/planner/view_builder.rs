@@ -55,6 +55,45 @@ impl Planner {
         Ok(())
     }
 
+    // A view already contains its nested rows. Unlike a collection scan it
+    // never runs the join planner that normally supplies aggregate inputs.
+    pub(super) fn build_view_mapping(
+        &self,
+        select: &Select,
+        collection: &schema::CollectionVersion,
+    ) -> Result<DocumentMapping> {
+        let mut mapping = self.build_mapping(select, collection)?;
+        for field in &select.fields {
+            let Requestable::Aggregate(aggregate) = field else {
+                continue;
+            };
+            for target in &aggregate.targets {
+                let name = &target.host_name;
+                let Some(field) = collection.field_by_name(name) else {
+                    continue;
+                };
+                if !field.kind.is_relation() || !field.kind.is_array() {
+                    continue;
+                }
+                let index = mapping.first_index_of_name(name).unwrap_or_else(|| {
+                    let index = mapping.next_index();
+                    mapping.add(index, name);
+                    index
+                });
+                // A requested list (including an alias) already supplies the
+                // input. Otherwise the runner consumes and removes this key.
+                if !mapping
+                    .render_keys
+                    .iter()
+                    .any(|key| key.index == index || key.key == *name)
+                {
+                    mapping.add_render_key(index, name);
+                }
+            }
+        }
+        Ok(mapping)
+    }
+
     /// Build a plan for a non-materialized view.
     ///
     /// Instead of scanning storage (which is empty for views), this parses the
@@ -87,7 +126,7 @@ impl Planner {
             ViewSourceLimitsNode::wrap(source_plan_result.plan, &source_mapping, &source_select);
 
         // Build the target (view) mapping
-        let mut target_mapping = self.build_mapping(select, collection)?;
+        let mut target_mapping = self.build_view_mapping(select, collection)?;
 
         // Build child mappings for nested selects (relations) in the view.
         // We use the stored Select JSON inner fields because they preserve
