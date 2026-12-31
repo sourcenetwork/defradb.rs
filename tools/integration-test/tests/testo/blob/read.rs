@@ -148,6 +148,55 @@ fn a_value_over_the_cap_is_refused_and_hash_and_size_still_answer() {
     .execute();
 }
 
+/// Go's Blob has no members to name.
+#[test]
+#[mantra_macros::req_test("defra.blob.view")]
+fn a_view_that_names_a_blob_without_its_members_is_refused() {
+    let refused = |query: &str, sdl: &str, field: &str| {
+        AddView {
+            query: query.into(),
+            sdl: sdl.into(),
+            expected_error: Some(format!(
+                "Field \"{field}\" of type \"Blob\" must have a selection of subfields"
+            )),
+            ..Default::default()
+        }
+        .into()
+    };
+    TestCase {
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        ..TestCase::from_actions(vec![
+            AddCollection {
+                sdl: "type Author { name: String avatar: Blob books: [Book] }\n\
+                      type Book { title: String author: Author }"
+                    .into(),
+                ..Default::default()
+            }
+            .into(),
+            refused(
+                "Author { name avatar }",
+                "type AuthorView @materialized(if: false) { name: String avatar: Blob }",
+                "avatar",
+            ),
+            refused(
+                "Book { title author { avatar } }",
+                "type BookView @materialized(if: true) { title: String author: BookAuthor }\n\
+                 interface BookAuthor { avatar: Blob }",
+                "avatar",
+            ),
+            // Neither refusal left a view behind.
+            AddView {
+                query: "Author { name avatar { hash size bytes } }".into(),
+                sdl: "type AuthorView @materialized(if: false) { name: String avatar: Blob }"
+                    .into(),
+                ..Default::default()
+            }
+            .into(),
+        ])
+    }
+    .execute();
+}
+
 /// Go's Blob has no members, so it has no such view.
 #[test]
 #[mantra_macros::req_test("defra.blob.read.cap")]

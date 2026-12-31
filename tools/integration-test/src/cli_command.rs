@@ -7,28 +7,45 @@
 //! flag is the one form both binaries honour.
 
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::ops::{Deref, DerefMut};
 use std::process::Command;
 
-use regolith::sync::Lazy;
+use tempfile::TempDir;
 
-/// An empty root directory at one fixed path, shared by every test process.
-/// A per-process temp dir would leak one directory per process: statics are
-/// never dropped, so its cleanup would never run.
-static ROOTDIR: Lazy<PathBuf> = Lazy::new(|| {
-    let path = std::env::temp_dir().join("defra-cli-rootdir");
-    std::fs::create_dir_all(&path).unwrap_or_else(|e| panic!("create {}: {e}", path.display()));
-    path
-});
+/// A CLI invocation and its private root. When spawning asynchronously,
+/// keep this binding until the child has exited.
+pub struct CliCommand {
+    command: Command,
+    _rootdir: TempDir,
+}
 
-/// A `Command` for `binary` (Rust `defradb` or Go `defradb`) with
-/// `--rootdir` set to an empty shared directory, so no config from the
-/// user's home leaks in. Calls that act on a node's own files pass that
-/// node's root directory instead.
-pub fn cli_command(binary: impl AsRef<OsStr>) -> Command {
+impl Deref for CliCommand {
+    type Target = Command;
+
+    fn deref(&self) -> &Command {
+        &self.command
+    }
+}
+
+impl DerefMut for CliCommand {
+    fn deref_mut(&mut self) -> &mut Command {
+        &mut self.command
+    }
+}
+
+/// Run with an empty root, never the user's config or a previous fixture's.
+/// Commands that act on a node's own files use that node's directory instead.
+pub fn cli_command<B>(binary: B) -> CliCommand
+where
+    B: AsRef<OsStr>,
+{
+    let rootdir = tempfile::tempdir().expect("create an empty CLI root");
     let mut command = Command::new(binary);
-    command.arg("--rootdir").arg(&*ROOTDIR);
-    command
+    command.arg("--rootdir").arg(rootdir.path());
+    CliCommand {
+        command,
+        _rootdir: rootdir,
+    }
 }
 
 #[cfg(test)]
@@ -41,12 +58,21 @@ mod tests {
         args[1].into()
     }
 
-    /// The root directory is one fixed path shared by every test process,
-    /// so runs do not leave a new directory behind in the temp dir each time.
     #[test]
-    fn rootdir_is_a_fixed_existing_path() {
-        let path = rootdir_arg(&cli_command("defra"));
-        assert_eq!(path, std::env::temp_dir().join("defra-cli-rootdir"));
-        assert!(path.is_dir(), "{} should exist", path.display());
+    fn command_roots_are_empty_private_and_cleaned_up() {
+        let first = cli_command("defra");
+        let old = rootdir_arg(&first);
+        let config = old.join("config.yaml");
+        std::fs::write(&config, "log: [").unwrap();
+
+        let second = cli_command("defra");
+        let clean = rootdir_arg(&second);
+        assert_ne!(clean, old);
+        assert!(clean.read_dir().unwrap().next().is_none());
+        drop(second);
+        assert!(!clean.exists());
+        assert_eq!(std::fs::read_to_string(config).unwrap(), "log: [");
+        drop(first);
+        assert!(!old.exists());
     }
 }

@@ -25,7 +25,7 @@ impl NodeCore<'_> {
     ) -> Result<()> {
         let transaction_context = self.node.node_context().with_txn(Some(id));
         let actor = actor.clone();
-        let ops = Arc::clone(&self.node.acp_ops);
+        let ops = Arc::clone(&self.node.state().acp_ops);
         let (collection, doc_id, new_owner) = (
             collection.to_owned(),
             doc_id.to_owned(),

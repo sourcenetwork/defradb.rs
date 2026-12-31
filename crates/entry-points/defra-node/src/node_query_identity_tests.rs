@@ -97,7 +97,7 @@ async fn signed_node_with_executor(did: &str, executor: Arc<IdentityRecordingExe
         .build()
         .await
         .expect("build signed identity-observing node");
-    node.runner = executor;
+    node.state_mut().runner = executor;
     node
 }
 
@@ -223,7 +223,7 @@ fn unsigned_embedded_execution_remains_anonymous() {
             .build()
             .await
             .expect("build unsigned identity-observing node");
-        node.runner = executor.clone();
+        node.state_mut().runner = executor.clone();
         let txn = defra_core::TxnId { start: 0, route: 1 };
 
         let direct = node.execute("query { direct }").await;

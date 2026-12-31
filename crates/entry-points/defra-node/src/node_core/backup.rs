@@ -36,6 +36,7 @@ impl NodeCore<'_> {
         let (pending, run) = self.node.ops().prepare_import(&context);
         match self
             .node
+            .state()
             .network
             .as_ref()
             .map(crate::network::NodeEdge::requests)
