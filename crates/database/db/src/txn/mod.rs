@@ -606,6 +606,8 @@ struct StatementSavepoint {
     schema_heads: RapidHashMap<String, (Vec<Cid>, u64)>,
     /// The owed changes staged before the statement.
     owed_staged: u32,
+    /// Whether the commit had something to announce before the statement.
+    announces: bool,
 }
 
 /// A transaction lent to the handles of one request (its fetcher, mutator and
@@ -836,6 +838,10 @@ impl DbTxn {
             catalog: self.catalog.snapshot(),
             schema_heads: self.schema_heads.peek(|heads| heads.clone()),
             owed_staged: self.owed_staged.get().map_or(0, acp::StagedCount::get),
+            announces: self
+                .activity
+                .as_ref()
+                .is_some_and(|activity| activity.announces()),
         });
         Ok(())
     }
@@ -857,6 +863,9 @@ impl DbTxn {
         self.schema_heads.store(savepoint.schema_heads);
         if let Some(staged) = self.owed_staged.get() {
             staged.restore(savepoint.owed_staged);
+        }
+        if let Some(activity) = &self.activity {
+            activity.restore_announcement(savepoint.announces);
         }
         Ok(())
     }

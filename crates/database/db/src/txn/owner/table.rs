@@ -43,7 +43,8 @@ pub(crate) struct Activity {
     /// leaves it alone.
     holds: AtomicUsize,
     /// The transaction registered something to announce once it commits. Set
-    /// on the owner as the write runs, never cleared.
+    /// on the owner as the write runs; a statement rolled back puts back what
+    /// it was when the statement began.
     announces: AtomicBool,
 }
 
@@ -51,6 +52,18 @@ impl Activity {
     /// The transaction's commit will announce something.
     pub(crate) fn note_announcement(&self) {
         self.announces.store(true, Ordering::SeqCst);
+    }
+
+    /// The transaction's commit will announce something.
+    pub(crate) fn announces(&self) -> bool {
+        self.announces.load(Ordering::SeqCst)
+    }
+
+    /// Puts [`Self::announces`] back to what it was when a statement now
+    /// rolled back began: what the statement registered is gone with it. Only
+    /// the owner, which runs statements, calls this.
+    pub(crate) fn restore_announcement(&self, announces: bool) {
+        self.announces.store(announces, Ordering::SeqCst);
     }
 
     /// Whether something keeps the transaction from the idle sweep.
@@ -64,10 +77,10 @@ pub(crate) struct Hold(Arc<Activity>);
 
 impl Hold {
     /// Whether the transaction's commit will announce something, going by
-    /// the requests that have run. One still in its owner's mailbox is not
-    /// counted.
+    /// what has been registered so far. A write still on its way, in its
+    /// owner's mailbox or running, may register later.
     pub(crate) fn announces(&self) -> bool {
-        self.0.announces.load(Ordering::SeqCst)
+        self.0.announces()
     }
 }
 

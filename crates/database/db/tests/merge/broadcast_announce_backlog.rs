@@ -16,6 +16,7 @@ use document::{Document, NormalValue};
 use futures::future::{select, Either};
 use p2p::sync::{SyncConfig, SyncCoordinator};
 use query::mutator::DocMutator;
+use query::txn::TransactionHandle;
 use query::{QueryExecutor, QueryRequest};
 use serde_json::json;
 
@@ -275,6 +276,75 @@ fn a_commit_that_can_announce_nothing_does_not_wait() {
         assert_held(node.runner.commit_txn(&writing), "a commit after a write").await;
         drop(hold);
         node.runner.commit_txn(&writing).await.unwrap();
+        assert_eq!(node.names().await, json!([{ "name": "Ada" }]));
+    })
+    .unwrap();
+}
+
+/// Runs one statement in `txn` that creates `name`, then fails on a second
+/// create of the same document.
+async fn add_then_fail(node: &Node, txn: &TransactionHandle, name: &str) {
+    let statement = format!(
+        r#"mutation {{
+            first: add_User(input: {{name: "{name}"}}) {{ name }}
+            second: add_User(input: {{name: "{name}"}}) {{ name }}
+        }}"#
+    );
+    let response = node
+        .runner
+        .execute_in_txn(QueryRequest::new(statement), txn)
+        .await;
+    assert!(response.has_errors(), "the second create is refused");
+}
+
+/// A failed statement is rolled back with what it would have announced.
+#[test]
+#[mantra_macros::req_test("defra.p2p.announce_backlog")]
+fn a_commit_after_a_failed_write_does_not_wait() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let node = Node::new(&edge).await;
+        let txn = node.runner.begin_txn(false).await.unwrap();
+        add_then_fail(&node, &txn, "Ada").await;
+
+        let _hold = node.fill();
+        finishes(
+            node.runner.commit_txn(&txn),
+            "a commit whose only write was rolled back",
+        )
+        .await
+        .unwrap();
+        assert_eq!(node.names().await, json!([]));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.p2p.announce_backlog")]
+fn a_commit_still_waits_for_a_write_before_a_failed_one() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let node = Node::new(&edge).await;
+        let txn = node.runner.begin_txn(false).await.unwrap();
+        let added = node
+            .runner
+            .execute_in_txn(
+                QueryRequest::new(r#"mutation { add_User(input: {name: "Ada"}) { name } }"#),
+                &txn,
+            )
+            .await;
+        assert!(!added.has_errors(), "{:?}", added.errors);
+        add_then_fail(&node, &txn, "Bob").await;
+
+        let hold = node.fill();
+        assert_held(
+            node.runner.commit_txn(&txn),
+            "a commit after a kept and a failed write",
+        )
+        .await;
+        assert_eq!(node.names().await, json!([]));
+        drop(hold);
+        node.runner.commit_txn(&txn).await.unwrap();
         assert_eq!(node.names().await, json!([{ "name": "Ada" }]));
     })
     .unwrap();

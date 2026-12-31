@@ -71,11 +71,13 @@ impl DbTransactionRegistry {
         // when its caller left, and a caller that leaves here has committed
         // nothing (#4804).
         //
-        // Only a commit with something to announce waits. A write still in the
-        // owner's mailbox is not seen: the commit queues behind it without
-        // waiting, and its announcement may pass the budget by what it holds.
-        // It is not lost, and no caller is told a saved write failed, since
-        // there is no wait left for it to give up in.
+        // Only a commit with something to announce waits: something a
+        // statement registered and did not take back by rolling back. A write
+        // that has registered nothing yet, in the owner's mailbox or running,
+        // is not seen: with nothing registered before it, the commit queues
+        // behind it without waiting, and its announcement may pass the budget
+        // by what it holds. It is not lost, and no caller is told a saved
+        // write failed, since there is no wait left for it to give up in.
         if let Some(broadcaster) = &self.broadcaster {
             if hold.as_ref().is_some_and(Hold::announces) {
                 broadcaster.room_to_announce().await;
