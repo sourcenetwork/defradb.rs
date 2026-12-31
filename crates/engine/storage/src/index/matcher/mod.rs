@@ -277,6 +277,15 @@ fn values_equal(a: &NormalValue, b: &NormalValue) -> bool {
     }
 }
 
+// Rounding cannot cross a representable bound, but can create a false tie.
+// A tied float is integral, including 2^63, which fits i128 but not i64.
+fn compare_integer_float(integer: i64, float: f64) -> Option<std::cmp::Ordering> {
+    match (integer as f64).partial_cmp(&float) {
+        Some(std::cmp::Ordering::Equal) => Some(i128::from(integer).cmp(&(float as i128))),
+        order => order,
+    }
+}
+
 /// Compare two NormalValue instances for ordering.
 fn compare_values(a: &NormalValue, b: &NormalValue) -> Option<std::cmp::Ordering> {
     match (a, b) {
@@ -306,8 +315,10 @@ fn compare_values(a: &NormalValue, b: &NormalValue) -> Option<std::cmp::Ordering
         (NormalValue::Time(a), NormalValue::NillableTime(Some(b))) => Some(a.cmp(b)),
 
         // Cross-type numeric comparisons (Int to Float)
-        (NormalValue::Int(a), NormalValue::Float64(b)) => (*a as f64).partial_cmp(b),
-        (NormalValue::Float64(a), NormalValue::Int(b)) => a.partial_cmp(&(*b as f64)),
+        (NormalValue::Int(a), NormalValue::Float64(b)) => compare_integer_float(*a, *b),
+        (NormalValue::Float64(a), NormalValue::Int(b)) => {
+            compare_integer_float(*b, *a).map(std::cmp::Ordering::reverse)
+        }
 
         _ => None,
     }

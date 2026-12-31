@@ -170,6 +170,50 @@ fn test_cross_type_numeric_comparison() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.query.mixed-bounds")]
+fn integer_float_bounds_preserve_the_integer_remainder() {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    let pivot = 1_i64 << 53;
+    for (integer, bound, order) in [
+        (pivot + 1, pivot as f64, Some(Greater)),
+        (pivot - 1, pivot as f64, Some(Less)),
+        (pivot, pivot as f64, Some(Equal)),
+        (-pivot - 1, -(pivot as f64), Some(Less)),
+        (-pivot + 1, -(pivot as f64), Some(Greater)),
+        (-pivot, -(pivot as f64), Some(Equal)),
+        (i64::MAX, 9_223_372_036_854_775_808.0, Some(Less)),
+        (i64::MIN, -9_223_372_036_854_775_808.0, Some(Equal)),
+        (10, 10.5, Some(Less)),
+        (-10, -10.5, Some(Greater)),
+        (0, -0.0, Some(Equal)),
+        (0, f64::INFINITY, Some(Less)),
+        (0, f64::NEG_INFINITY, Some(Greater)),
+        (0, f64::NAN, None),
+    ] {
+        let i = NormalValue::Int(integer);
+        let f = NormalValue::Float64(bound);
+        for (row, cut, expected) in [
+            (&i, &f, order),
+            (&f, &i, order.map(std::cmp::Ordering::reverse)),
+        ] {
+            let matches = [
+                GtMatcher::new(cut.clone()).matches(row),
+                GtMatcher::new_inclusive(cut.clone()).matches(row),
+                LtMatcher::new(cut.clone()).matches(row),
+                LtMatcher::new_inclusive(cut.clone()).matches(row),
+            ];
+            let want = match expected {
+                Some(Greater) => [true, true, false, false],
+                Some(Equal) => [false, true, false, true],
+                Some(Less) => [false, false, true, true],
+                None => [false; 4],
+            };
+            assert_eq!(matches, want, "row {row:?}, bound {cut:?}");
+        }
+    }
+}
+#[test]
 fn test_nillable_equality() {
     let matcher = EqMatcher::new(NormalValue::Int(42));
     assert!(matcher.matches(&NormalValue::NillableInt(Some(42))));

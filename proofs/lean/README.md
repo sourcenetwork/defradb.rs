@@ -81,6 +81,7 @@ The model proves:
 | `CollectionCacheLayers.add_view` / `remove_view` / `fold_view` / `populate_view` / `add_recent_bounded` / `add_recent_names_nodup` / `remove_recent_names_nodup` / `names_nodup` / `len_eq_names_length` | The transaction collection cache's folded and recent layers answer exactly like one map; every name is reported once, the reported length is the size of the view's domain, and the recent layer a load copies stays within its bound. | `crates/database/db/src/collection/cache.rs` |
 | `WorkerAutoCount.never_zero` / `within_usable` / `at_most_performance` / `efficiency_absorbs` / `performance_gives_rest` / `no_performance` | Auto sizing honors the quota and the floor of one. Efficiency cores absorb the set-aside first; performance cores give up exactly the uncovered share before the cap and floor. When there are no performance cores, the count is the usable CPUs less the set-aside, with a floor of one. | `crates/foundation/workers/src/placement/mod.rs` |
 | `ExplainPrediction.rows_bounded` / `doc_fetches_match_rows` / `rows_covered_by_field_fetches` / `scan_uses_plan_rows` / `index_uses_index_rows` | Prediction reports capped scan costs and derives document and field fetches from that same row count. | `crates/engine/query/src/runner/explain/predict.rs` |
+| `MixedBound.exactOrder` / `reverseOrder` / `unordered` | Break a rounded integer/float tie with the exact integer. The reversed range check swaps the order, and NaN matches neither strict nor inclusive bounds. | `crates/engine/storage/src/index/matcher/mod.rs` |
 | `PieceList.decode_encode` / `encode_injective` / `spec_survives_decode` / `decode_trailing` / `root_commits` / `decode_refuses_empty_entry` / `neg_decode_reads_empty_entry` / `decode_refuses_over_ceiling` | A list's layout version, its cut spec and its pieces read back from the bytes it writes, so one root names one cut of one value; bytes past the last piece are refused, and so is a piece of no bytes or one past the ceiling, which the same entry bytes would read without the check. | `crates/foundation/pieces/src/list.rs` |
 | `PieceList.locate_iff` / `locate_inside` / `locate_absolute` / `region_some_iff` / `region_first_le_last` / `region_inside` | The walk answers a byte with the piece holding it and its offset inside, and adds up the pieces before it plus that offset to exactly the byte asked for; a range names the pieces it covers, first before last, with a skip and a reach that lie inside those pieces. | `crates/foundation/pieces/src/list.rs`, `crates/foundation/pieces/src/offset.rs` |
 | `PublicationOrder.decode_encode` / `encode_injective` / `decode_refuses_other_length` / `decode_refuses_short_and_long` / `other_handle_never_stale` / `same_handle_stale_iff` / `refused_from_written_order` | The order stored beside a tree's roots (the publishing handle as 16 bytes, then its put generation as 8, each biggest byte first) reads back as the handle and generation written, so the bytes name one of each. Bytes of any other length are refused as malformed, one byte short or over included. A publication is stale only against its own handle's later generation: another handle, such as a restart, is never stale. | `crates/engine/storage/src/stores/prolly_nodes/publish.rs` |
@@ -237,6 +238,11 @@ Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
+Mixed index bounds (`MixedBound`):
+
+- `exactOrder`: `propext`, `Classical.choice`, `Quot.sound`
+- `reverseOrder`: `propext`, `Quot.sound`
+- `unordered`: *(no axioms)*
 Piece list (`PieceList`):
 
 - `Cbor.decodeBytes_canonical`, `Cbor.entryWire_sizes`, `neg_decode_reads_empty_entry`: `[propext]`
