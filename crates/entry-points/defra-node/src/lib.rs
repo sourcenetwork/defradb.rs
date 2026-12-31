@@ -35,7 +35,8 @@
 //! # }
 //! ```
 
-// The next trait solver walks the `Send` proof of the signed HTTP test's future deeper than the default limit of 128.
+// The next trait solver goes deeper than the default limit of 128 to prove `Send` for the future that builds the node
+// in the first `edge.spawn` of `client_signed_gents_agent_commits_before_http_relationship_grants`.
 #![cfg_attr(test, recursion_limit = "256")]
 
 #[cfg(feature = "p2p")]
