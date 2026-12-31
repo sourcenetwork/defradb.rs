@@ -8,11 +8,20 @@
 //! with it the cache directory's lock, past the node's shutdown.
 
 use std::future::Future;
+#[cfg(not(target_family = "wasm"))]
+use std::path::Path;
 use std::pin::Pin;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::{Arc, Weak};
+
+#[cfg(not(target_family = "wasm"))]
+use sagax::{FileOps, OsFileOps};
 
 use super::job_task::Rounds;
 
-/// What [`CompiledQueryGate::enter`] returns: done when the round may run.
+/// What [`CompiledQueryGate`]'s waits return: done when the round, or the write, may go on.
 pub type CompiledQueryGateWait<'gate> = Pin<Box<dyn Future<Output = ()> + Send + 'gate>>;
 
 /// The stop a gated round waits for, as far as the gate may see it: the job task's, which lets go
@@ -55,4 +64,62 @@ pub trait CompiledQueryGate: Send + Sync {
     /// never at `enter`: letting the round go and running it are two steps, so a check that read
     /// `enter` alone could pass before the round ran.
     fn ran(&self) {}
+
+    /// Called on the blocking thread each time a job writes to the cache's files, while the job
+    /// holds them, so a close of the cache is refused until this is done. `closing` completes once
+    /// the database begins to close. Never called for a cache kept in memory, for a database without
+    /// a pool, during the recovery drain, or in a browser.
+    fn writing<'gate>(
+        &'gate self,
+        closing: regolith::sync::EventWait<'gate>,
+    ) -> CompiledQueryGateWait<'gate> {
+        drop(closing);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// The operating system's file calls, with each write held at a gate first.
+#[cfg(not(target_family = "wasm"))]
+pub(super) struct GatedFiles {
+    pub(super) gate: Arc<dyn CompiledQueryGate>,
+    pub(super) database: Weak<crate::DB>,
+    /// Set once the recovery drain, which `start` awaits, is over: no write is held before it.
+    pub(super) armed: AtomicBool,
+    /// How long a write waits at a gate that nothing releases.
+    pub(super) limit: std::time::Duration,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl FileOps for GatedFiles {
+    fn create_preallocated(&self, path: &Path, size: u64) -> sagax::Result<()> {
+        OsFileOps.create_preallocated(path, size)
+    }
+
+    fn write_at(&self, path: &Path, offset: u64, data: &[u8]) -> sagax::Result<()> {
+        let database = self
+            .armed
+            .load(Ordering::Acquire)
+            .then(|| self.database.upgrade());
+        if let Some(Some(database)) = database {
+            // A gate nothing released in time is let go: the write runs anyway.
+            let _ = workers::block_on_timeout(self.gate.writing(database.closing()), self.limit);
+        }
+        OsFileOps.write_at(path, offset, data)
+    }
+
+    fn sync_file(&self, path: &Path) -> sagax::Result<()> {
+        OsFileOps.sync_file(path)
+    }
+
+    fn read_at(&self, path: &Path, offset: u64, len: usize) -> sagax::Result<Vec<u8>> {
+        OsFileOps.read_at(path, offset, len)
+    }
+
+    fn file_len(&self, path: &Path) -> sagax::Result<u64> {
+        OsFileOps.file_len(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> sagax::Result<()> {
+        OsFileOps.remove_file(path)
+    }
 }

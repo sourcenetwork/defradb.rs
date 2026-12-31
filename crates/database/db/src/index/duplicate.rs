@@ -19,11 +19,22 @@ use crate::index::{fulltext_index_description, listing::is_hidden_relation_index
 /// `DB::start_index` and their in-transaction form). `ensure_ordinary_index`
 /// reconciles a stable name and keeps defining it beside an index of the same
 /// definition, as an embedder's startup expects.
+///
+/// A backup restores an index that already exists (`restore`): it is refused
+/// like a creation, compared by the definition the backup stored (`stored_kind`),
+/// which is also what a restore stores. Two indexes are one definition when
+/// their stored blocks are equal, so an older backup's legacy pair on one
+/// field (`defra.index.vector.diskann.default-l-build`), once stored without
+/// a DiskANN block and once spelling out `lBuild: 100`, restores in either
+/// order and survives export and import, while two copies of one stored
+/// definition (two block-less copies, two explicit-100 copies, or a target's
+/// copy) are refused.
 pub(crate) fn refuse_duplicate_index(
     version: &CollectionVersion,
     name: &str,
     fields: &[IndexedFieldDescription],
     kind: IndexKind,
+    restore: bool,
 ) -> Result<()> {
     if !name.is_empty()
         && (version.indexes.iter().any(|index| index.name == name)
@@ -34,18 +45,33 @@ pub(crate) fn refuse_duplicate_index(
     {
         return Ok(());
     }
-    let kind = normalized_kind(kind);
+    let kind = if restore {
+        stored_kind(kind)
+    } else {
+        normalized_kind(kind)
+    };
     let existing_name = version
         .indexes
         .iter()
         .find(|index| {
             index.fields == fields
-                && IndexDescription::clone(index)
-                    .normalized()
-                    .kind
-                    .map(normalized_kind)
-                    == Some(kind.clone())
                 && !is_hidden_relation_index(version, index)
+                && match restore {
+                    true => {
+                        IndexDescription::clone(index)
+                            .normalized()
+                            .kind
+                            .map(stored_kind)
+                            == Some(kind.clone())
+                    }
+                    false => {
+                        IndexDescription::clone(index)
+                            .normalized()
+                            .kind
+                            .map(existing_kind)
+                            == Some(kind.clone())
+                    }
+                }
         })
         .map(|index| index.name.clone())
         .or_else(|| {
@@ -64,9 +90,29 @@ pub(crate) fn refuse_duplicate_index(
     }
 }
 
-fn normalized_kind(kind: IndexKind) -> IndexKind {
+/// An index that exists, as it runs: a DiskANN index stored without a block
+/// runs with the `lBuild` it was built with, not today's default.
+fn existing_kind(kind: IndexKind) -> IndexKind {
+    match kind {
+        IndexKind::Vector(vector) => IndexKind::Vector(vector.normalized().with_diskann_resolved()),
+        other => other,
+    }
+}
+
+/// An index as stored or restored, without filling in or resolving a DiskANN
+/// block.
+fn stored_kind(kind: IndexKind) -> IndexKind {
     match kind {
         IndexKind::Vector(vector) => IndexKind::Vector(vector.normalized()),
+        ordered @ IndexKind::Ordered(_) => ordered,
+        fulltext @ IndexKind::FullText(_) => fulltext,
+    }
+}
+
+/// An index being created, as it will be stored.
+fn normalized_kind(kind: IndexKind) -> IndexKind {
+    match kind {
+        IndexKind::Vector(vector) => IndexKind::Vector(vector.normalized().with_diskann_stored()),
         ordered @ IndexKind::Ordered(_) => ordered,
         fulltext @ IndexKind::FullText(_) => fulltext,
     }

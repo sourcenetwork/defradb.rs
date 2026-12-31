@@ -63,6 +63,18 @@ fn stuck(worker: &WorkerShared) -> bool {
     worker.is_stuck()
 }
 
+// Only the stalled-owner path needs a snapshot: the monitor can change
+// eligibility between counting the candidates and indexing into them.
+fn fallback<'pool, Peers>(hash: u64, peers: Peers) -> Option<&'pool Arc<WorkerShared>>
+where
+    Peers: Iterator<Item = &'pool Arc<WorkerShared>>,
+{
+    let healthy: Vec<_> = peers.filter(|worker| !stuck(worker)).collect();
+    healthy
+        .get(spread(hash.rotate_left(32), healthy.len()))
+        .copied()
+}
+
 impl PoolShared {
     /// The worker `target` names now.
     pub(crate) fn route(&self, target: Target) -> crate::Result<&Arc<WorkerShared>> {
@@ -102,20 +114,12 @@ impl PoolShared {
         if !stuck(home) {
             return home;
         }
-        let peers = || {
-            self.node_workers(home.id.node)
-                .into_iter()
-                .flatten()
-                .map(|index| &self.workers[*index])
-                .filter(|worker| !stuck(worker))
-        };
-        let count = peers().count();
-        if count == 0 {
-            return home;
-        }
-        peers()
-            .nth(spread(hash.rotate_left(32), count))
-            .unwrap_or(home)
+        let peers = self
+            .node_workers(home.id.node)
+            .into_iter()
+            .flatten()
+            .map(|index| &self.workers[*index]);
+        fallback(hash, peers).unwrap_or(home)
     }
 
     /// The less loaded of two random candidates, skipping stuck workers.
@@ -192,6 +196,29 @@ mod tests {
         assert!(hits.iter().all(|h| (900..1100).contains(h)), "{hits:?}");
         assert_eq!(spread(u64::MAX, 3), 2);
         assert_eq!(spread(0, 3), 0);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    #[mantra_macros::req_test("defra.node_options.key_fallback")]
+    fn one_key_selection_reads_each_available_peer_once() {
+        use crate::clock::ManualClock;
+        use crate::pool::tests::bare;
+        let shared = bare(3, Arc::new(ManualClock::default()));
+        let hash = 0x0000_0000_8000_0000;
+        let workers = &shared.workers;
+        workers[0].mark_stuck(0);
+        assert_eq!(shared.key_worker(hash).id.index, 2);
+        assert_eq!(shared.key_worker(hash).id.index, 2);
+        // Advance the monitor when the first pass ends, before the ordinal is applied.
+        let peers = workers.iter().chain(std::iter::from_fn(|| {
+            workers[2].mark_stuck(0);
+            None
+        }));
+        assert_eq!(fallback(hash, peers).unwrap().id.index, 2);
+        assert_eq!(shared.key_worker(hash).id.index, 1);
+        workers[1].mark_stuck(0);
+        assert_eq!(shared.key_worker(hash).id.index, 0);
     }
 
     #[test]

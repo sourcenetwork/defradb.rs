@@ -69,11 +69,12 @@ pub struct CompiledQueryOptions {
     /// Whether the node may tell its peers the shapes it compiled and prepare those they tell.
     pub sharing: bool,
     /// Holds each round after the recovery drain before it runs, on the blocking thread that runs
-    /// it; `None` runs every round at once. A browser's round has no blocking thread to hold.
+    /// it, and each write a round makes to the cache's files; `None` holds nothing. A browser's
+    /// round has no blocking thread to hold.
     pub query_gate: Option<Arc<dyn CompiledQueryGate>>,
-    /// How long a round waits at `query_gate`, in place of `QUERY_ROUND_WAIT`. The wait runs from when
-    /// the round reaches the gate, not from when a stop begins, so it must exceed the setup a test
-    /// does before it stops the node.
+    /// How long a round or a write waits at `query_gate`, in place of `QUERY_ROUND_WAIT`. The wait
+    /// runs from when it reaches the gate, not from when a stop begins, so it must exceed the setup
+    /// a test does before it stops the node.
     pub query_gate_wait: Option<std::time::Duration>,
 }
 
@@ -191,6 +192,26 @@ impl CompiledQueries {
         if let Some(dir) = &options.cache_dir {
             std::fs::create_dir_all(dir).map_err(Error::CompiledQueryCacheDir)?;
         }
+        // Without a pool a job runs on a worker, which cannot wait at a gate.
+        #[cfg(not(target_family = "wasm"))]
+        let gated_files = options
+            .query_gate
+            .clone()
+            .filter(|_| database.pool().is_some())
+            .map(|gate| {
+                Arc::new(gate::GatedFiles {
+                    gate,
+                    database: Arc::downgrade(database),
+                    armed: AtomicBool::new(false),
+                    limit: options.query_gate_wait.unwrap_or(QUERY_ROUND_WAIT),
+                })
+            });
+        #[cfg(not(target_family = "wasm"))]
+        let file_ops = gated_files
+            .clone()
+            .map(|files| files as Arc<dyn sagax::FileOps>);
+        #[cfg(target_family = "wasm")]
+        let file_ops = None;
         let runtime = Arc::new(
             SagaxRuntime::new(SagaxConfig {
                 cache_dir: options.cache_dir,
@@ -200,6 +221,7 @@ impl CompiledQueries {
                     .unwrap_or(SagaxConfig::default().max_memory_bytes),
                 integrity_key,
                 plan_encryption_key,
+                file_ops,
                 ..SagaxConfig::default()
             })
             .map_err(Error::QueryBoundary)?,
@@ -236,6 +258,10 @@ impl CompiledQueries {
             .await
             .map_err(Error::CompiledQueryRecovery)?
         {}
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(files) = &gated_files {
+            files.armed.store(true, Ordering::Release);
+        }
         let task_inbox = inbox.clone();
         let task_runtime = runtime.clone();
         let task_wake = wake.clone();
