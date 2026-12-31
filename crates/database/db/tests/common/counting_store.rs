@@ -38,6 +38,7 @@ struct Counts {
     scan_prefixes: SegQueue<Vec<u8>>,
     written_keys: SegQueue<Vec<u8>>,
     on_commits: AtomicUsize,
+    blocked_get: Option<Vec<u8>>,
 }
 
 impl Counts {
@@ -68,6 +69,17 @@ where
         Self {
             inner,
             counts: Arc::new(Counts::default()),
+        }
+    }
+
+    /// Fail only the named point read, leaving setup writes and other keys alone.
+    pub(crate) fn blocking_get(inner: S, key: Vec<u8>) -> Self {
+        Self {
+            inner,
+            counts: Arc::new(Counts {
+                blocked_get: Some(key),
+                ..Default::default()
+            }),
         }
     }
 
@@ -159,6 +171,9 @@ impl Sealed for CountingTxn {}
 impl Reader for CountingTxn {
     async fn get(&self, key: &[u8]) -> Result<Option<bytes::Bytes>> {
         self.counts.point(key);
+        if self.counts.blocked_get.as_deref() == Some(key) {
+            return Err(storage::Error::Other("point read interrupted".into()));
+        }
         self.inner.get(key).await
     }
 
