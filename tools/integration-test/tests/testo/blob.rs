@@ -6,6 +6,7 @@ mod field;
 mod filter;
 mod identity;
 mod immutable;
+mod index;
 mod kind_change;
 mod lens;
 mod max;
