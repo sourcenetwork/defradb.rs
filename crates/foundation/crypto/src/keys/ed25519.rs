@@ -5,14 +5,14 @@
 //! - Private keys: 64 bytes (includes public key)
 //! - Signatures: 64 bytes
 
-use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey, PUBLIC_KEY_LENGTH};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey, PUBLIC_KEY_LENGTH};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::Result;
 
-use crate::error::{crypto_error, signature_verification_failed};
+use crate::error::{crypto_error, signature_verification_failed, Error};
 use crate::keys::{Key, PrivateKey, PublicKey};
 use crate::types::KeyType;
 
@@ -174,7 +174,8 @@ impl Ed25519PublicKey {
     ///
     /// # Returns
     /// * `Ok(Ed25519PublicKey)` if the key is valid
-    /// * `Err` if the key is invalid (wrong length, empty, or invalid point)
+    /// * `Err` if the key is invalid (wrong length, empty, not a curve point, or a
+    ///   small-order point)
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         if bytes.is_empty() {
             return Err(crypto_error("Ed25519 public key cannot be empty"));
@@ -200,6 +201,9 @@ impl Ed25519PublicKey {
             return Err(crypto_error(
                 "invalid Ed25519 public key: not the canonical encoding of its point",
             ));
+        }
+        if key.is_weak() {
+            return Err(Error::InvalidEd25519PublicKey);
         }
 
         Ok(Self {
@@ -279,7 +283,7 @@ impl PublicKey for Ed25519PublicKey {
         let signature = ed25519_dalek::Signature::from_bytes(&sig_bytes);
 
         self.key
-            .verify(data, &signature)
+            .verify_strict(data, &signature)
             .map(|_| true)
             .map_err(|e| crypto_error(format!("Ed25519 signature verification failed: {}", e)))
     }
@@ -305,4 +309,73 @@ pub fn ed25519_key_from_seed(seed: &[u8]) -> Result<Vec<u8>> {
     full_key.extend_from_slice(verifying_key.as_bytes());
     seed_array.zeroize();
     Ok(full_key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::generation::generate_ed25519;
+
+    /// The encoding of one small-order point: a one, then thirty-one zeros.
+    fn small_order_bytes() -> [u8; PUBLIC_KEY_LENGTH] {
+        let mut bytes = [0; PUBLIC_KEY_LENGTH];
+        bytes[0] = 1;
+        bytes
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.signature.ed25519_strict")]
+    fn a_small_order_point_is_refused_as_a_public_key() {
+        let error = Ed25519PublicKey::from_bytes(&small_order_bytes()).unwrap_err();
+        assert!(matches!(error, Error::InvalidEd25519PublicKey));
+        assert_eq!(error.to_string(), "public key is not a valid Ed25519 key");
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.signature.ed25519_strict")]
+    fn every_small_order_point_is_refused_as_a_public_key() {
+        // The eight points of order dividing eight, as their one encoding each.
+        let points = [
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000080",
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+        ];
+        for point in points {
+            let bytes = hex::decode(point).unwrap();
+            let error = Ed25519PublicKey::from_bytes(&bytes).unwrap_err();
+            assert!(matches!(error, Error::InvalidEd25519PublicKey), "{point}");
+        }
+    }
+
+    fn small_order_signature() -> [u8; 64] {
+        let mut signature = [0u8; 64];
+        signature[0] = 1;
+        signature
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.signature.ed25519_strict")]
+    fn a_signature_against_a_small_order_key_is_refused() {
+        // Built around `from_bytes`, as only that refuses the key.
+        let key = VerifyingKey::from_bytes(&small_order_bytes()).unwrap();
+        let weak = Ed25519PublicKey::from_verifying_key(key);
+
+        assert!(weak.verify(b"payload", &small_order_signature()).is_err());
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.signature.ed25519_strict")]
+    fn ordinary_keys_and_signatures_still_verify() {
+        let private = generate_ed25519().unwrap();
+        let public = Ed25519PublicKey::from_bytes(&private.raw()[32..]).unwrap();
+        let signature = private.sign(b"message").unwrap();
+
+        assert!(public.verify(b"message", &signature).unwrap());
+        assert!(public.verify(b"other message", &signature).is_err());
+    }
 }

@@ -119,15 +119,29 @@ fn an_uncompressed_point_is_not_the_spelling_of_a_compressed_key() {
 #[test]
 #[mantra_macros::req_test("defra.signature.client_session.key_spelling")]
 fn an_ed25519_key_is_only_the_encoding_its_point_compresses_to() {
-    // y = 2^255 - 18 is y = 1 (the identity point) written with a coordinate
-    // that is not below the field's prime: the same point, another encoding.
+    // y = 2^255 - 16 is y = 3 written with a coordinate that is not below the
+    // field's prime: a point of large order, in a second encoding.
     let mut non_canonical = [0xffu8; 32];
-    non_canonical[0] = 0xee;
+    non_canonical[0] = 0xf0;
     non_canonical[31] = 0x7f;
-    assert!(public_key_from_bytes(KeyType::Ed25519, &non_canonical).is_err());
-    let mut identity = [0u8; 32];
-    identity[0] = 1;
-    assert!(public_key_from_bytes(KeyType::Ed25519, &identity).is_ok());
+    let error = public_key_from_bytes(KeyType::Ed25519, &non_canonical)
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .ends_with("not the canonical encoding of its point"),
+        "{error}"
+    );
+    let ordinary = generate_ed25519().unwrap();
+    assert!(public_key_from_bytes(KeyType::Ed25519, ordinary.public_key().raw()).is_ok());
+    // A small-order point's own encoding is canonical, and is refused as a small-order key.
+    let mut small_order = [0u8; 32];
+    small_order[0] = 1;
+    let error = public_key_from_bytes(KeyType::Ed25519, &small_order)
+        .err()
+        .unwrap();
+    assert!(matches!(error, crypto::Error::InvalidEd25519PublicKey));
 }
 
 #[test]

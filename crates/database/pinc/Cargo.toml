@@ -42,11 +42,11 @@ web-time = { workspace = true }
 # The identity algorithm of the hybrid pinc identity and of a local link's
 # proven peer.
 pinc-crypto = { workspace = true }
-# The hybrid identity's ML-DSA seed.
-sha2 = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 zeroize = "1"
+# Constant-time comparison of peer seeds.
+subtle = "2.5"
 
 # Native only: the endpoint runs on a nuclei UDP socket.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -68,7 +68,7 @@ hex = { workspace = true }
 sha1 = { workspace = true }
 base64 = { workspace = true }
 uuid = { workspace = true }
-# The transport signs and verifies with the shared Ed25519 seed.
+# The transport signs and verifies with the shared Ed25519 and ML-DSA-65 seeds.
 ed25519-dalek = { workspace = true }
 # A local link's identity proof nonce.
 rand = { workspace = true }
@@ -80,6 +80,7 @@ if-addrs = "0.15"
 mantra-macros = "0.9"
 # Exercise the upstream signed-record encoder at its actual maximum size.
 pinc-connect = "0.1.0"
+sha2 = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
