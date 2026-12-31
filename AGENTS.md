@@ -804,7 +804,8 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   each of those jobs, and each unit-test group run from the nextest archive, with
   a `PEAK_MEM job=<name> bytes=<n>` line in its log and step summary. `ci:peak-mem`
   prints that line alone, with the default flags, as the baseline for it. Neither
-  adds jobs, and the merge queue never builds this way. `ci:nextest-archive`
+  adds jobs, and the merge queue never builds this way, so a `ci:full` run with
+  `ci:rustc-threads` stamps no tree for the queue to reuse. `ci:nextest-archive`
   (a prototype) makes the Linux unit tests compile once into a nextest archive
   that the groups run from; it adds no job, so it needs `ci:full` or `ci:unit-test`
   to run the unit tests at all, and the merge queue never uses it.
@@ -870,10 +871,10 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
 The queue runs full CI for each entry, whatever ran on the pull request: it is
 where a PR gets its one full run, shared by every PR of its stack (below). There
 are two exceptions. A lower entry of a stack mirrors the run of an entry above it
-(see Stacks). And an entry whose tree is one a `ci:full` run on the PR already
-passed runs only `C API compatibility` (the label may have changed since) and
-`Merge gate`. To get that, bring the PR up to date with main, run `ci:full`,
-then queue while nothing is ahead of it. The queue
+(see Stacks). And an entry whose tree is one a `ci:full` run on the PR, without
+`ci:rustc-threads`, already passed runs only `C API compatibility` (the label
+may have changed since) and `Merge gate`. To get that, bring the PR up to date
+with main, run `ci:full`, then queue while nothing is ahead of it. The queue
 reads the passed tree only from a `Merge gate` job of a `ci.yml` pull request
 run, never from a check run another workflow or app created.
 Main runs CI once a night (07:00 UTC, or by hand with `gh workflow run ci.yml`): it saves the caches pull requests restore and runs the heavy suite.

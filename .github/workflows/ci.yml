@@ -508,7 +508,9 @@ jobs:
             // its base, which is not always the head's own tree.
             const tree = async (sha) => (await github.rest.git.getCommit({ ...context.repo, commit_sha: sha })).data.tree.sha;
             const tested = await tree(context.sha);
-            core.setOutput('tree', tested);
+            // Merge gate stamps this tree for the queue to reuse. A prototype build names
+            // none: the queue builds the default way, which such a run never tested.
+            core.setOutput('tree', labels.includes('ci:rustc-threads') ? '' : tested);
             // A queue entry whose exact tree already passed the heavy suite (`ci:full`)
             // skips those jobs (#3315). A heavy stamp from before code shape joined CI
             // does not prove that CI checked code shape on that tree.
@@ -2372,7 +2374,7 @@ jobs:
             echo "::notice title=Single pull request::the suite runs in the merge queue, once for the stack carrying this pull request; add ci:full to the top of its stack, to its bottom when based on main, or here when it is in none, to run it"
           fi
           # The notice names the tree this run tested; a queue entry with that tree skips the heavy suite.
-          if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ]; then
+          if [ "$failed" = 0 ] && [ "$HEAVY" = true ] && [ "$RUN_TESTO" = true ] && [ -n "$TREE" ]; then
             echo "::notice title=Heavy suite passed::tree $TREE"
             if [ "$CODE_SHAPE" = success ]; then
               echo "::notice title=Code shape passed::tree $TREE"
