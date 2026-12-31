@@ -22,6 +22,26 @@ impl SourceCollections for [CollectionVersion] {
     }
 }
 
+/// The collection the documents under `field` of `source` come from.
+pub(crate) fn selected_from<'c, C>(
+    source: &'c CollectionVersion,
+    field: &str,
+    collections: &'c C,
+) -> Option<&'c CollectionVersion>
+where
+    C: SourceCollections + ?Sized,
+{
+    // The grouped documents are the collection's own.
+    if field == "GROUP" {
+        return Some(source);
+    }
+    match source.field_by_name(field)?.kind.relation_collection_id()? {
+        // A relation to the type itself.
+        "" => Some(source),
+        id => collections.source_collection(id),
+    }
+}
+
 /// Selects the members of every Blob `query` names alone, which was how a view
 /// selected one before a Blob had members. Answers the first such field.
 pub fn select_blob_members<C>(query: &mut Value, collections: &C) -> Option<String>
@@ -44,14 +64,14 @@ where
     let mut first = None;
     let fields = query.get_mut("Fields").and_then(Value::as_array_mut)?;
     for field in fields {
-        let Some(described) = field
-            .get("Name")
-            .and_then(Value::as_str)
-            .and_then(|name| source.field_by_name(name))
-        else {
+        let Some(name) = field.get("Name").and_then(Value::as_str) else {
             continue;
         };
-        let named_alone = if described.kind.is_blob() {
+        let name = name.to_owned();
+        let is_blob = source
+            .field_by_name(&name)
+            .is_some_and(|field| field.kind.is_blob());
+        let named_alone = if is_blob {
             let has_members = field
                 .get("Fields")
                 .and_then(Value::as_array)
@@ -59,15 +79,11 @@ where
             (!has_members).then(|| {
                 field["Fields"] =
                     json!([{ "Name": "hash" }, { "Name": "size" }, { "Name": "bytes" }]);
-                described.name.clone()
+                name
             })
         } else {
-            let related = match described.kind.relation_collection_id() {
-                Some("") => Some(source),
-                Some(id) => collections.source_collection(id),
-                None => None,
-            };
-            related.and_then(|related| select_members_in(field, related, collections))
+            selected_from(source, &name, collections)
+                .and_then(|related| select_members_in(field, related, collections))
         };
         first = first.or(named_alone);
     }
