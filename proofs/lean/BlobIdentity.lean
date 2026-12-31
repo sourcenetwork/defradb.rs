@@ -36,7 +36,8 @@ Rust anchors: `crates/foundation/defra-core/src/blob.rs` `BlobValue`,
 `crates/foundation/pieces/src/value_id.rs` `ValueId`, `ValueId::of`,
 `ValueId::hash`, `ValueId::size`, `ValueId::is_empty`, `ValueId::to_cid`,
 `ValueId::from_cid`; `crates/building-blocks/document/src/encoding.rs`
-`blob_to_json`, `base64_encode`, `base64_decode`;
+`blob_to_json`, `base64_encode`, `base64_decode`, `stored_blob`,
+`decode_hex_blob`, `from_hex_digit`; `BlobValue::index_key`;
 `crates/engine/query/src/document/mapping.rs` `BlobRead`.
 
 Correspondence note: the model counts a hash as a list of bytes and a value's
@@ -304,8 +305,147 @@ theorem another_length_matches_nothing (q : Id) (size : Nat) (h : size ≠ q.siz
   simp only [Blob.pair, Prod.mk.injEq] at hsame
   exact h hsame.2.symm
 
+/-! ## The key an index holds for a Blob
+
+An index entry cannot hold a value's bytes, which may be gigabytes. It holds the
+identity: the 32 bytes of the hash, then the size in 8 bytes, high byte first.
+Two values must share an entry key exactly when they are one value, or a lookup
+finds a wrong document and a unique index refuses a right one. -/
+
+/-- `count` bytes of `n`, high byte first. The crate's `u64::to_be_bytes`, where
+    `count` is 8. -/
+def bigEndian : Nat → Nat → List Nat
+  -- No bytes left to write.
+  | 0, _ => []
+  -- The low byte goes last, the rest of the number before it.
+  | count + 1, n => bigEndian count (n / 256) ++ [n % 256]
+
+/-- The number of bytes written is the number asked for. -/
+theorem bigEndian_length (count n : Nat) : (bigEndian count n).length = count := by
+  -- Each step adds exactly one byte.
+  induction count generalizing n with
+  | zero => rfl
+  | succ count ih => simp [bigEndian, ih]
+
+/-- Two numbers that fit in the bytes and are written alike are one number. -/
+theorem bigEndian_injective (count a b : Nat) (ha : a < 256 ^ count) (hb : b < 256 ^ count)
+    (h : bigEndian count a = bigEndian count b) : a = b := by
+  induction count generalizing a b with
+  -- Only zero fits in no bytes.
+  | zero => simp at ha hb; omega
+  | succ count ih =>
+    -- The last bytes agree, and so do the bytes before them.
+    have hsplit := List.append_inj' h rfl
+    have hlow : a % 256 = b % 256 := by simpa using hsplit.2
+    have hhigh : a / 256 = b / 256 := by
+      apply ih _ _ _ _ hsplit.1
+      · exact Nat.div_lt_of_lt_mul (by rw [Nat.pow_succ] at ha; omega)
+      · exact Nat.div_lt_of_lt_mul (by rw [Nat.pow_succ] at hb; omega)
+    -- A number is its high part and its low byte.
+    omega
+
+/-- The bytes an index entry holds for a value. The crate's
+    `crates/foundation/defra-core/src/blob.rs` `BlobValue::index_key`. -/
+def Blob.indexKey (b : Blob) : List Nat := b.id.hash ++ bigEndian 8 b.id.size
+
+/-- Two values share an index key exactly when they are one value, whatever form
+    their bytes are kept in (`defra.blob.index`). -/
+theorem same_key_iff_same_value (a b : Blob)
+    (hla : a.id.hash.length = 32) (hlb : b.id.hash.length = 32)
+    (hsa : a.id.size < 256 ^ 8) (hsb : b.id.size < 256 ^ 8) :
+    a.indexKey = b.indexKey ↔ a.pair = b.pair := by
+  constructor
+  · intro h
+    -- Both hashes are 32 bytes long, so the keys split at the same place.
+    have hsplit := List.append_inj h (hla.trans hlb.symm)
+    have hsize := bigEndian_injective 8 _ _ hsa hsb hsplit.2
+    simp [Blob.pair, hsplit.1, hsize]
+  · intro h
+    -- One pair makes one key.
+    simp only [Blob.pair, Prod.mk.injEq] at h
+    simp [Blob.indexKey, h.1, h.2]
+
+/-- Moving a value's bytes into pieces, or dropping them, changes no index
+    entry. -/
+theorem key_ignores_the_form (b : Blob) (body : Body) :
+    ({ b with body := body } : Blob).indexKey = b.indexKey := rfl
+
+/-! ## A Blob an older version stored
+
+Before a Blob was named by its identity it was stored as text: the hex of its
+bytes. The text is read as the bytes it stands for. The older version did not
+check the text, so some of it is not hex; that text is kept as it is, byte for
+byte, so nothing a user stored is lost. -/
+
+/-- The value of one hex digit, given as its ASCII code. The crate's
+    `crates/building-blocks/document/src/encoding.rs` `from_hex_digit`. -/
+def hexDigit (c : Nat) : Option Nat :=
+  -- `0` to `9`
+  if 48 ≤ c ∧ c ≤ 57 then some (c - 48)
+  -- `a` to `f`
+  else if 97 ≤ c ∧ c ≤ 102 then some (c - 87)
+  -- `A` to `F`
+  else if 65 ≤ c ∧ c ≤ 70 then some (c - 55)
+  else none
+
+/-- The bytes a hex text stands for, or `none` when it is no hex. The crate's
+    `crates/building-blocks/document/src/encoding.rs` `decode_hex_blob`. -/
+def decodeHex : List Nat → Option (List Nat)
+  | [] => some []
+  -- An odd digit is left over.
+  | [_] => none
+  | hi :: lo :: rest =>
+    match hexDigit hi, hexDigit lo, decodeHex rest with
+    | some h, some l, some bytes => some ((h * 16 + l) :: bytes)
+    | _, _, _ => none
+
+/-- The bytes an old text reads as. The crate's
+    `crates/building-blocks/document/src/encoding.rs` `stored_blob`. -/
+def readOldText (text : List Nat) : List Nat := (decodeHex text).getD text
+
+/-- The lower-case digit of a value below 16. -/
+def digitOf (n : Nat) : Nat := if n < 10 then n + 48 else n + 87
+
+/-- The hex text of some bytes, as a client of the older version wrote it. -/
+def hexText : List Nat → List Nat
+  | [] => []
+  | b :: rest => digitOf (b / 16) :: digitOf (b % 16) :: hexText rest
+
+/-- A digit written is the digit read. -/
+theorem hexDigit_digitOf (n : Nat) (h : n < 16) : hexDigit (digitOf n) = some n := by
+  -- There are only sixteen of them.
+  have all : ∀ k : Fin 16, hexDigit (digitOf k.val) = some k.val := by decide
+  exact all ⟨n, h⟩
+
+/-- Bytes an older version stored as hex read back as those bytes
+    (`defra.blob.old_text`). -/
+theorem old_hex_reads_as_its_bytes (bytes : List Nat) (h : ∀ b ∈ bytes, b < 256) :
+    readOldText (hexText bytes) = bytes := by
+  have decoded : decodeHex (hexText bytes) = some bytes := by
+    induction bytes with
+    | nil => rfl
+    | cons b rest ih =>
+      have hb : b < 256 := h b (List.mem_cons_self ..)
+      have hrest := ih (fun x hx => h x (List.mem_cons_of_mem _ hx))
+      -- Both digits read back, and together they are the byte.
+      simp only [hexText, decodeHex, hexDigit_digitOf (b / 16) (by omega),
+        hexDigit_digitOf (b % 16) (by omega), hrest]
+      congr 2
+      omega
+  simp [readOldText, decoded]
+
+/-- Text that is no hex is kept byte for byte (`defra.blob.old_text`). -/
+theorem other_old_text_is_kept (text : List Nat) (h : decodeHex text = none) :
+    readOldText text = text := by
+  simp [readOldText, h]
+
 end BlobIdentity
 
+#print axioms BlobIdentity.bigEndian_injective
+#print axioms BlobIdentity.same_key_iff_same_value
+#print axioms BlobIdentity.key_ignores_the_form
+#print axioms BlobIdentity.old_hex_reads_as_its_bytes
+#print axioms BlobIdentity.other_old_text_is_kept
 #print axioms BlobIdentity.same_value_iff_same_pair
 #print axioms BlobIdentity.one_value_whatever_the_form
 #print axioms BlobIdentity.identity_only_is_idempotent
