@@ -6,14 +6,19 @@ A collection that exists already is kept when the app's SDL still defines the
 same one. The SDL may list the fields and indexes in another order, and it
 parses to fresh IDs, because a stored collection keeps the IDs its history gave
 it. So both sides are brought to one shape first: IDs are cleared, each
-relation is named by the collection it points to, and every list is put in name
-order. Then the two shapes are compared whole.
+relation is named by the collection it points to, every list is put in name
+order, and a DiskANN index is compared by the `lBuild` it runs with. Then the
+two shapes are compared whole. An index that stored no DiskANN block runs with
+100, while a new index runs with the current default (64), so `same_definition`
+also accepts a stored 100 against a new 64. That allowance is applied per
+index, so a collection holding a spelled-out 100 and an omitted one is kept,
+and it is modelled and proved in `DiskAnnLBuild.lean`.
 
 What must never happen:
 * the same definition, written in another order or with other IDs, is refused
   as a different one (`reordered_is_same`);
 * a different definition is kept as the same one (`same_means_same_items`,
-  `changed_is_different`);
+  `changed_is_different`), apart from that legacy DiskANN `lBuild` allowance;
 * a relation is compared by an ID that only its own side knows
   (`relation_compared_by_name`);
 * a collection is refused only because its SDL leaves out the other side of a

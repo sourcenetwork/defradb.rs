@@ -96,12 +96,20 @@ A filter combining one or several indexed fields with non-indexed fields (field 
 
 `order: {age: ASC|DESC}` on an indexed field returns documents in that order through the index, with or without `limit` and with filters on the same or another field; an ascending order on a `direction: DESC` index still returns ascending results.
 
+# `defra.index.order.union`: Order all matches before taking a page of an `_or` query
+
+- **Parents:** ["go.index.query.or", "go.index.order.single-field"]
+- **Scenarios:** ["index::ordered_union::branch_order_cannot_choose_the_first_row"]
+
+If two indexed branches match ages 55 and 19, ascending order returns 19 first and descending order returns 55 first. Swapping the branches or matching the same user twice changes neither the ordered list nor its pages. Unlike Go, Rust honors the requested order even when the first branch matches the last row.
+
 # `go.index.order.composite`: `order` against a composite index
 
 - **Parents:** ["go.index.order"]
-- **Scenarios:** ["index.order-query-with-composite-index-order-mismatch-asc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-asc-and-desc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-desc-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-end-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-middle-should-not-use-index"]
+- **Scenarios:** ["index::composite_order_only::order_only_scans_forward_and_backward_but_sorts_a_partial_match", "index::composite_order_only::order_only_with_compiled_queries_off", "index.order-query-with-composite-index-order-mismatch-asc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-asc-and-desc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-desc-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-end-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-middle-should-not-use-index"]
 
-A multi-field `order` whose directions match neither the composite index nor its exact reverse, or that puts a non-indexed field in the middle or end, does not use the index (0 index fetches) and still returns correctly ordered results.
+An unfiltered `order` on the fields of a composite index in index order scans forward when all directions match and backward when all are reversed. Both return ties on the first field in the requested order of the second, with one index fetch per document and no separate sort.
+A multi-field `order` whose directions match neither the composite index nor its exact reverse, or that puts a non-indexed field in the middle or end, does not use the index (0 index fetches) and still returns correctly ordered results. For an index on `name ASC, age DESC`, ordering by `name ASC, age ASC` requires a separate sort.
 
 # `go.index.order.relation`: `order` on related or relation ID fields
 
@@ -298,6 +306,13 @@ Before commit, documents added, updated (by ID or filter), deleted or created by
 - **Scenarios:** ["txn.txn-delete-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-with-filter-exhibits-transactional-isolation-succeeds"]
 
 Inside a transaction, `UpdateDoc`, update-with-filter and `DeleteDoc` operate on documents created earlier in the same transaction, and the result is visible after commit.
+
+# `defra.txn.docs.rest-id-pages`: REST document ID pages count and list the same visible documents
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["txn::rest_id_pages::document_id_pages_count_and_list_the_same_transaction"]
+
+On the Rust HTTP API, `GET /api/v0/collections/{name}?limit=L&offset=O` returns the number of visible documents in `total` and echoes `limit` and `offset`. `doc_ids` holds up to `L` distinct IDs in the order of the collection's full list, starting after the first `O` IDs. At or beyond `total` the page is empty. `has_more` is true exactly when more IDs follow the page. With `x-defradb-tx`, both the count and the IDs include that transaction's creates and exclude its deletes. Without the header, neither changes until commit; a discard leaves both unchanged.
 
 # `go.index.definition.patch-immutable`: Indexes cannot be changed through PatchCollection
 
@@ -572,6 +587,24 @@ A `CodesOnly` index over a collection any version of whose history came through 
 
 Dropping a vector index removes it from the collection's index list. When the drop's storage cleanup finishes, none of that index's stored build entries, deferred writes, or DiskANN pending-log entries remain. The pending log's append position is left unchanged, and other indexes keep their definitions and stored entries.
 
+# `defra.collection.truncate.vector-epoch`: Truncating a collection retires vector epochs in bounded transactions
+
+- **Parents:** ["go.collection.truncate.basic"]
+- **Scenarios:** ["a_surviving_document_keeps_the_live_epoch", "vector_epoch::truncate_retires_the_old_build_and_keeps_new_writes", "vector_epoch::reopen_resumes_retired_epoch_cleanup", "vector_epoch::drop_reclaims_retired_and_live_epochs", "vector_epoch::client::truncate_then_write_through_explicit_clients", "vector_epoch::cleanup_keeps_storage_full_and_latched_errors_typed"]
+
+Empty vector indexes keep their current epoch. A full collection truncate switches each populated vector index to a fresh live epoch in one durable transaction, then removes the retired epoch's graph keys and pending log in bounded pages. Searches and writes see either the whole old build or the whole new build, never a half-cleared graph. Writes that commit after the switch land in the new epoch and survive cleanup. If cleanup stops, its marker resumes from the last committed page; a discarded switch leaves the old pointer, graph and pending log unchanged.
+
+Opening the database resumes recorded cleanup without requiring another truncate. Dropping the index removes its live and retired builds and epoch metadata; append heads retain their monotonic positions. Cleanup propagates typed storage failures unchanged. A truncate does not retire a vector build while documents that survived its purge still exist.
+
+# `defra.index.vector.epoch_identity`: Cached vectors and merge plans belong to one epoch
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["vector_epoch::cache_reads_and_merge_plans_do_not_cross_epochs", "vector_epoch::reindex_clear_retains_epoch_and_counts_bounded_pages"]
+
+A DiskANN search never uses loaded codes or a pending-log copy from another epoch, even when graph generations, node IDs and log positions repeat. Old snapshots may still read their own epoch. Applying a merge plan prepared for a retired epoch does not change the live epoch's graph or pending log, including when that live graph is already trained. These properties do not depend on a post-truncate process-local cache reset.
+
+Paged clearing for a reindex retains the live epoch pointer; only destruction of the index removes it. Pages count the actual graph and log entries removed, across the retired and live builds together.
+
 # `defra.index.vector.diskann_merge_bounded`: A DiskANN merge always commits, and a backlog of any size drains
 
 - **Parents:** ["go.index.vector"]
@@ -614,3 +647,16 @@ When the index-backed filter has a match but document access control hides all i
 - **Scenarios:** ["index::vector_diskann_backlog_recall::a_diskann_index_ranks_its_nearest_documents_beside_a_pending_backlog"]
 
 A DiskANN vector index with the default parameters answers a similarity query with the collection's true nearest documents while a pending backlog of writes larger than its trained graph has not yet been merged. Over 3000 four-dimension documents drawn in 10 clusters, loaded in 200-document creates so the index's training threshold fires part way through and 1976 documents wait to be merged, `Item(order: {_alias: {sim: DESC}}, limit: 10)` returns, for a probe at each cluster centre, the same ten documents an exact cosine scan over all 3000 returns.
+
+# `defra.index.vector.diskann.default-l-build`: A DiskANN index is built with a candidate list of 64 unless it sets one
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["index::vector_diskann_default_l_build::a_diskann_index_without_l_build_is_built_with_64", "index::vector_diskann_default_l_build::a_diskann_index_with_l_build_keeps_it", "index::vector_diskann_default_l_build::a_diskann_index_created_without_a_block_is_stored_with_64", "index::vector_diskann_default_l_build::a_diskann_index_created_with_an_empty_block_is_stored_with_64", "index::vector_diskann_default_l_build::a_diskann_index_repeated_with_its_defaults_spelled_out_is_refused", "db::database::legacy_diskann_l_build::a_new_index_with_the_default_is_not_a_copy_of_a_legacy_index", "db::database::legacy_diskann_l_build::an_index_spelling_out_a_legacy_indexes_l_build_is_a_copy", "db::database::legacy_diskann_l_build::keep_same_reads_a_legacy_index_as_100", "db::database::legacy_diskann_l_build::keep_same_does_not_read_a_stored_64_as_100", "db::database::legacy_diskann_l_build::a_backup_restores_a_legacy_index_with_100", "db::vector::diskann_stored_l_build::an_index_stored_without_a_diskann_block_runs_with_100", "db::vector::diskann_stored_l_build::an_index_stored_with_its_l_build_runs_with_it", "db::vector::diskann_stored_l_build::a_stored_diskann_block_always_carries_its_l_build", "db::collection::if_missing::a_diskann_collection_is_the_same_as_its_sdl_that_omits_l_build", "db::collection::if_missing::a_kept_legacy_diskann_index_is_not_judged_by_the_creation_bound", "db::database::legacy_diskann_l_build::keep_same_keeps_a_collection_with_two_legacy_diskann_indexes", "db::database::legacy_diskann_l_build::a_listing_shows_a_legacy_indexes_effective_l_build", "db::database::legacy_diskann_l_build::a_backup_restores_a_legacy_index_beside_an_explicit_100", "index::vector_diskann_default_l_build::a_collection_with_two_diskann_indexes_is_kept_by_a_partly_legacy_sdl", "db::database::legacy_diskann_l_build::a_backup_does_not_restore_a_copy_of_the_targets_index", "db::database::legacy_diskann_l_build::a_backup_with_two_identical_indexes_is_refused", "http::collection_selectors::a_listed_legacy_diskann_index_carries_its_effective_block", "db::database::legacy_diskann_l_build::a_backup_restores_a_legacy_index_listed_before_an_explicit_100", "db::database::legacy_diskann_l_build::a_restored_legacy_pair_survives_export_and_import", "db::database::legacy_diskann_l_build::a_backup_with_two_legacy_copies_is_refused", "db::database::legacy_diskann_l_build::a_targets_explicit_100_and_a_backups_legacy_index_are_distinct_definitions"]
+
+A DiskANN vector index that does not set `lBuild` is created with `LBuild` 64, the size of the candidate list its merge keeps while it links each new document into the graph, and the index listing reports `DISKANN.LBuild` as 64. This holds whether the index comes from the schema's `diskann` block or from the index API (HTTP or CLI) with no `DISKANN` block or an empty one: every DiskANN parameter is stored with the index. An index that sets `lBuild: 128` keeps 128. A second index request on the same field that leaves `lBuild` unset, or leaves out the `DISKANN` block, is the same definition as the first and is refused; one that sets `lBuild: 100` is a different index and is created.
+
+An index created before the default changed keeps the `lBuild` it was built with: one that stored a DiskANN block keeps the value stored, and one created through the index API without a block, which stored none, keeps running with 100. It runs with 100 and is read as 100 wherever an index that exists is built, listed or compared with a new request: a new index request on its field is the same definition only when it runs with 100 (`LBuild: 100`), and a request for the default 64 is a different index and is created. Restoring a backup stores it as exported, without a block, and it still runs with 100; the duplicate check on restore compares the raw stored blocks, so a legacy index and one spelling out `lBuild: 100` are distinct definitions (see below).
+
+Adding a collection with `IfExists::KeepSame` and a schema that leaves `lBuild` out keeps a stored collection whose DiskANN index runs with 64 or 100, because a schema that omits `lBuild` cannot be told from one that says 64, and a collection created while the default was 100 stored 100. The allowance is per index: a collection created while the default was 100 with two DiskANN indexes, one spelling out `lBuild: 100` and one omitting it, is kept by that same schema, the spelled-out one matching by equality and the omitting one by the allowance. A schema that says `lBuild: 100` against a stored 64, `lBuild: 128` against either, or a different `R`, `lSearch` or any other parameter, is a different definition and is refused. One case cannot be told apart and is kept: a schema that spells out `lBuild: 64` against a stored 100.
+
+An index that is kept through `IfExists::KeepSame` is not judged again by today's creation bounds, including a legacy index that exceeds the insert bound of today's rules. Restoring a backup stores every index exactly as it was exported, with no DiskANN block filled in or resolved, and a restored legacy index still runs with 100. The duplicate check on restore compares raw stored definitions: two indexes are one definition exactly when their stored DiskANN blocks are equal. A legacy index stored without a DiskANN block and an index spelling out `lBuild: 100` are therefore distinct definitions, so a collection an older binary wrote with both on the same field restores in either record order and survives export and import; a target's explicit-100 index and a backup's legacy block-less index on the same field are kept beside each other as distinct stored definitions. Two copies of one stored definition are refused with `index with the same definition already exists. Name: <existing index>`: a target's differently named copy of a restored index, and a backup that stores two copies of one definition, whether both are block-less or both spell out `lBuild: 100`. The index listing reports `DISKANN.LBuild` as 100 for an index stored without a DiskANN block, and the collection listing (`GET /api/v0/collections`) carries the same `DISKANN` block.
