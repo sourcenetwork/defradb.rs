@@ -17,6 +17,8 @@ fn mock_collection_version(name: &str) -> schema::CollectionVersion {
     .expect("mock collection version should deserialize")
 }
 
+type DeletionBatch = (Vec<String>, bool);
+
 /// Mock collection management operations for testing.
 #[derive(Clone, Default)]
 pub struct MockCollectionManagementOperations {
@@ -24,11 +26,17 @@ pub struct MockCollectionManagementOperations {
     /// document delete from a collection drop. A no-op mock cannot: it lets a
     /// route wired back to the drop keep every assertion green.
     dropped_collections: Arc<Atom<Vec<String>>>,
+    deleted_batches: Arc<Atom<Vec<DeletionBatch>>>,
 }
 
 impl MockCollectionManagementOperations {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Names and active-only scope received by each bulk deletion.
+    pub fn deleted_batches(&self) -> Vec<DeletionBatch> {
+        self.deleted_batches.load_clone()
     }
 
     /// Collections dropped through `delete_collection`.
@@ -82,11 +90,10 @@ impl CollectionManagementOperations for MockCollectionManagementOperations {
         Ok(())
     }
 
-    async fn delete_collections(
-        &self,
-        _names: Vec<String>,
-        _active_only: bool,
-    ) -> crate::Result<()> {
+    async fn delete_collections(&self, names: Vec<String>, active_only: bool) -> crate::Result<()> {
+        update_vec(&self.deleted_batches, |calls| {
+            calls.push((names.clone(), active_only))
+        });
         Ok(())
     }
 

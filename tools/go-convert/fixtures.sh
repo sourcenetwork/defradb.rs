@@ -21,6 +21,10 @@
 #                  verify and import; the Go tests convert the archived node
 #                  again and require these bytes, so a stale file fails there
 #                  first
+#   refusal.txt    for a fixture the converter must refuse, or refuses unless
+#                  asked to lock, the refusal it gives
+#   node-identity  for a fixture whose node identity a test starts the Rust
+#                  node with, its DID as the Go node reported it
 #
 # The node binary is `DEFRA_GO_BINARY`, else the pinned release in the harness
 # cache, else a build of GO_COMPAT_COMMIT, found the way `just setup-go-defradb`
@@ -51,12 +55,21 @@
 #              them, which the restored node could not build, so the converter
 #              must refuse it naming the first two once; archived with the
 #              refusal, and no store.car.
+#   broken     document access control the Rust node cannot carry, beside what
+#              it can: a policy the Rust node refuses, with a collection and a
+#              `@branchable` one under it; a grant to an actor whose DID it
+#              refuses; and a document archived after the node stopped
+#              (cmd/go-fixture-archive, as the Go CLI cannot archive one).
+#              The node's identity is the Rust harness's node identity 9, put
+#              in its keyring before it first starts. Archived with the
+#              refusal the converter gives by default, and with store.car
+#              converted with --lock-broken-access.
 
 set -euo pipefail
 
 tool_dir="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$tool_dir/../.." && pwd)"
-if [[ $# -gt 0 && "${1:0:1}" != "-" && ! "$1" =~ ^(encrypted|plain|chunked|migrated|relations|policied|unique)$ ]]; then
+if [[ $# -gt 0 && "${1:0:1}" != "-" && ! "$1" =~ ^(encrypted|plain|chunked|migrated|relations|policied|unique|broken)$ ]]; then
     out="$1"
     shift
 else
@@ -107,6 +120,10 @@ chunk_node="$scratch/go-fixture-node"
 if [[ $# -eq 0 || " $* " == *" chunked "* ]]; then
     ( cd "$tool_dir" && go build -o "$chunk_node" ./cmd/go-fixture-node )
 fi
+archive_tool="$scratch/go-fixture-archive"
+if [[ $# -eq 0 || " $* " == *" broken "* ]]; then
+    ( cd "$tool_dir" && go build -o "$archive_tool" ./cmd/go-fixture-archive )
+fi
 
 # The wasm the migrated fixture's lens runs: one of the repo's own lens
 # modules, built for wasm32 by `just build-lenses`. The Go lens store reads it
@@ -145,6 +162,14 @@ owner_key="$(seed_key 1)"
 # Seed 2's DID, which `acp document relationship add` names it by. A wrong one
 # grants a stranger, and the Rust test asking as seed 2 sees nothing.
 reader_did="did:key:z7r8otaVCDgbS1VsaZyH4NP5sEDQ62zBFmAEsUrCqPktPQrEytwQu8ytVjAXd1LbHxi5xDXewYavXLf9K9wXSm8UR4gXd"
+# Seed 1's DID, which archives the broken fixture's document as its owner.
+owner_did="did:key:z7r8oqurYxzMnd2LPYpCXbxyznXdEdV6tC8ckJVERnWjd9MiPLUF7G9kz8ka4NNjaW2e6eEPB3qQF3dLTk2PPpMfdFMHT"
+# The Rust harness's node identity 9 (`node_private_key` in
+# tools/integration-test/src/scenario/identity.rs, past the keys Go's harness
+# makes for its first nodes): 24 bytes of 0x22, then 9 as a big-endian u64. The
+# broken fixture's node has it as its own identity, so a Rust test starts its
+# node as node identity 9 and the locked documents are that node's.
+node_key="$(printf '222222222222222222222222222222222222222222222222%016x' 9)"
 
 policy='description: A Policy
 name: test
@@ -163,6 +188,18 @@ resources:
   - name: writer
     types:
     - actor'
+
+# A policy Go accepts and the Rust node refuses to add: Go reads the null
+# description as none, the Rust node refuses a null where it reads a string.
+# It declares the permissions Go requires of a collection's resource.
+refused_policy='name: refused
+description: null
+resources:
+- name: note
+  permissions:
+  - name: read
+  - name: update
+  - name: delete'
 
 # node_owns_port <pid>: whether the process listening on the fixture port is
 # that pid. A node another process already runs there would answer the readiness
@@ -409,6 +446,75 @@ fill_policied() {
     cli collection describe > "$root/collections.json"
 }
 
+# Document access control the Rust node cannot carry, beside what it can. The
+# owner (seed 1) adds the fixture policy with `Article` under it, and a policy
+# the Rust node refuses with `Note` under it. Of the Articles the owner adds,
+# `Kept` is shared with the reader (seed 2) and `Shared` with every actor, both
+# carried as they are; `Strange` is shared with an actor whose DID the Rust node
+# refuses (Go takes any `did:<method>:<id>`), `Mixed` with every actor and that
+# actor, and `Archived` with the reader before after_fill_broken archives it
+# once the node has stopped. `Public` is added with no identity. Both Notes, the
+# owner's and one added with no identity, are under the refused policy, and so
+# is `Diary`, a `@branchable` collection the owner adds, with one document of
+# the owner's. The snapshot asks as the owner, the reader, a stranger (seed 3)
+# and no one, before the archive.
+fill_broken() {
+    local root="$1"
+    local policy_id refused_id kept shared strange mixed archived
+    policy_id="$(cli acp document policy add -i "$owner_key" "$policy" | jq -r '.PolicyID')"
+    printf '%s\n' "$policy" > "$root/policy.yaml"
+    refused_id="$(cli acp document policy add -i "$owner_key" "$refused_policy" | jq -r '.PolicyID')"
+    cli collection add "type Article @policy(id: \"$policy_id\", resource: \"article\") { title: String }" >/dev/null
+    cli collection add "type Note @policy(id: \"$refused_id\", resource: \"note\") { text: String }" >/dev/null
+    owned() {
+        cli query -i "$owner_key" "mutation { add_Article(input: {title: \"$1\"}) { _docID } }" |
+            jq -er '.data.add_Article[0]._docID'
+    }
+    grant() {
+        cli acp document relationship add -i "$owner_key" -c Article --docID "$1" -r reader -a "$2" >/dev/null
+    }
+    kept="$(owned Kept)"
+    shared="$(owned Shared)"
+    strange="$(owned Strange)"
+    mixed="$(owned Mixed)"
+    archived="$(owned Archived)"
+    graphql 'mutation { add_Article(input: {title: "Public"}) { _docID } }' '.data.add_Article[0]._docID' >/dev/null
+    grant "$kept" "$reader_did"
+    grant "$shared" '*'
+    grant "$strange" did:example:stranger
+    grant "$mixed" '*'
+    grant "$mixed" did:example:stranger
+    grant "$archived" "$reader_did"
+    cli query -i "$owner_key" 'mutation { add_Note(input: {text: "Owned"}) { _docID } }' |
+        jq -er '.data.add_Note[0]._docID' >/dev/null
+    cli document add --collection-name Note '{"text":"Unowned"}' >/dev/null
+    cli collection add "type Diary @branchable @policy(id: \"$refused_id\", resource: \"note\") { entry: String }" >/dev/null
+    cli query -i "$owner_key" 'mutation { add_Diary(input: {entry: "Mine"}) { _docID } }' |
+        jq -er '.data.add_Diary[0]._docID' >/dev/null
+    printf '%s %s\n' "$policy_id" "$archived" > "$root/archive"
+    cli node-identity | jq -er '.DID' > "$root/node-identity"
+    asked_as=(1 2 3)
+    convert_flags=(--lock-broken-access)
+    cli collection describe > "$root/collections.json"
+}
+
+# The broken node's identity, put in its keyring before it first starts, as
+# Go's `keyring add` writes a key: bare, which Go's start reads as secp256k1
+# and keeps typed from then on.
+before_fill_broken() {
+    local root="$1"
+    "$go_bin" keyring add --rootdir "$root" node-identity-key "$node_key" >/dev/null
+}
+
+# The stopped broken node's `Archived` document, archived by its owner.
+after_fill_broken() {
+    local root="$1" policy_id doc
+    read -r policy_id doc < "$root/archive"
+    rm "$root/archive"
+    "$archive_tool" --rootdir "$root" --policy "$policy_id" --resource article \
+        --object "$doc" --owner "$owner_did"
+}
+
 # A collection patched to a second version with a lens migration set from the
 # first, and a vector index: the two things a store's blocks alone do not
 # carry.
@@ -573,6 +679,10 @@ fill_unique() {
 
 # fixture <name> [<fill>] [<start flags>...]: a node at the pin, filled by the
 # function named (the common collections when none), stopped and archived.
+# A fill may name a function `before_<fill>` that prepares the node root before
+# its first start, and one `after_<fill>` that changes the stopped node, and
+# set `convert_flags`: the converter must refuse the node without them, and the
+# fixture keeps that refusal beside the backup converted with them.
 fixture() {
     local name="$1"; shift
     local fill_fn=fill
@@ -584,19 +694,36 @@ fixture() {
     rm -rf "$work" "$out/$name"
     mkdir -p "$work"
     asked_as=()
+    convert_flags=()
 
+    if declare -F "before_$fill_fn" >/dev/null; then "before_$fill_fn" "$work"; fi
     start_node "$work" "$@"
     "$fill_fn" "$work"
     snapshot "$work"
     stop_node "$work"
     rm -f "$work/start.log" "$work/start.pid"
+    if declare -F "after_$fill_fn" >/dev/null; then "after_$fill_fn" "$work"; fi
 
     mkdir -p "$out/$name"
     expected "$work" "$out/$name/expected.json"
     mv "$work/documents.json" "$out/$name/documents.json"
     if [[ -f "$work/policy.yaml" ]]; then mv "$work/policy.yaml" "$out/$name/policy.yaml"; fi
+    if [[ -f "$work/node-identity" ]]; then mv "$work/node-identity" "$out/$name/node-identity"; fi
     printf '%s\n' "$secret" > "$out/$name/secret"
-    "$converter" "$work" -o "$out/$name/store.car" --created 1700000000000 --include-keys >/dev/null
+    if [[ ${#convert_flags[@]} -gt 0 ]]; then
+        local status=0
+        "$converter" "$work" -o "$out/$name/store.car" --created 1700000000000 --include-keys \
+            2> "$out/$name/refusal.txt.raw" || status=$?
+        if [[ "$status" -ne 1 ]]; then
+            cat "$out/$name/refusal.txt.raw" >&2
+            echo "error: the converter exited $status on the $name fixture without ${convert_flags[*]}" >&2
+            exit 1
+        fi
+        sed 's/^error: //' "$out/$name/refusal.txt.raw" > "$out/$name/refusal.txt"
+        rm -f "$out/$name/refusal.txt.raw"
+    fi
+    "$converter" "$work" -o "$out/$name/store.car" --created 1700000000000 --include-keys \
+        ${convert_flags[@]+"${convert_flags[@]}"} >/dev/null
     tar -C "$work" --exclude=./collections.json -cf - . |
         zstd -q -19 -o "$out/$name/node.tar.zst"
     rm -rf "$work"
@@ -654,7 +781,7 @@ fixture_refused() {
 
 mkdir -p "$out"
 names=("$@")
-if [[ ${#names[@]} -eq 0 ]]; then names=(encrypted plain chunked migrated relations policied unique); fi
+if [[ ${#names[@]} -eq 0 ]]; then names=(encrypted plain chunked migrated relations policied unique broken); fi
 
 for name in "${names[@]}"; do
     case "$name" in
@@ -665,6 +792,7 @@ for name in "${names[@]}"; do
         relations) fixture "$name" fill_relations ;;
         policied) fixture "$name" fill_policied ;;
         unique) fixture_refused "$name" fill_unique Dup dup_code "unique index" ;;
+        broken) fixture "$name" fill_broken ;;
         *) echo "error: unknown fixture $name" >&2; exit 1 ;;
     esac
 done

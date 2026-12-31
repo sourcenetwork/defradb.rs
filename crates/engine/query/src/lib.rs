@@ -55,6 +55,7 @@ pub mod planner;
 pub mod pooled;
 pub mod txn;
 pub mod update_parts;
+mod view_source;
 
 // Re-exports for convenience
 pub use document::{DocumentMapping, RenderKey};
@@ -92,6 +93,7 @@ pub use txn::{
     txn_job, NoOpTransactionRegistry, SharedTurn, TransactionContext, TransactionGuard,
     TransactionHandle, TransactionRegistry, TxnJob, TxnOutput, TxnTurn,
 };
+pub use view_source::{select_blob_members, SourceCollections};
 
 pub mod prepared;
 
