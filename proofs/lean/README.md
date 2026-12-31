@@ -272,6 +272,11 @@ Convergence:
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
+Truncate filter input (`TruncateFilterInput`): Only an omitted filter requests the whole collection.
+See `crates/entry-points/cli/src/commands/client/collection/document.rs`.
+
+- `all_iff_missing`, `invalid`, `supplied`: `[propext]`
+
 Generic `CrdtField` core:
 
 - `CrdtField.swap`: *(no axioms)*

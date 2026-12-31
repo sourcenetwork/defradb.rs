@@ -31,5 +31,8 @@ mod nac_lifecycle;
 #[path = "behavioral/ssi.rs"]
 mod ssi;
 
+#[path = "behavioral/truncate_filter_input.rs"]
+mod truncate_filter_input;
+
 #[path = "behavioral/unique_isolation.rs"]
 mod unique_isolation;
