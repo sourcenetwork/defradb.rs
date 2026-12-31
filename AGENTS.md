@@ -803,7 +803,8 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   set on the host target's rustflags only) and ends each of those jobs with a
   `PEAK_MEM job=<name> bytes=<n>` line in its log and step summary. `ci:peak-mem`
   prints that line alone, with the default flags, as the baseline for it. Neither
-  adds jobs, and the merge queue never builds this way.
+  adds jobs, and the merge queue never builds this way, so a `ci:full` run with
+  `ci:rustc-threads` stamps no tree for the queue to reuse.
 - **Only the top of a stack and its bottom (based on main) run CI.** A middle PR
   of a stack, one based on the branch below it, runs as a single PR whatever its
   labels, on every push and label event: the single PR's own checks, no suite,
@@ -866,10 +867,10 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
 The queue runs full CI for each entry, whatever ran on the pull request: it is
 where a PR gets its one full run, shared by every PR of its stack (below). There
 are two exceptions. A lower entry of a stack mirrors the run of an entry above it
-(see Stacks). And an entry whose tree is one a `ci:full` run on the PR already
-passed runs only `C API compatibility` (the label may have changed since) and
-`Merge gate`. To get that, bring the PR up to date with main, run `ci:full`,
-then queue while nothing is ahead of it. The queue
+(see Stacks). And an entry whose tree is one a `ci:full` run on the PR, without
+`ci:rustc-threads`, already passed runs only `C API compatibility` (the label
+may have changed since) and `Merge gate`. To get that, bring the PR up to date
+with main, run `ci:full`, then queue while nothing is ahead of it. The queue
 reads the passed tree only from a `Merge gate` job of a `ci.yml` pull request
 run, never from a check run another workflow or app created.
 Main runs CI once a night (07:00 UTC, or by hand with `gh workflow run ci.yml`): it saves the caches pull requests restore and runs the heavy suite.

@@ -457,6 +457,30 @@ test("a successful ci:full pull request gate stamps the tree it checked", async 
   expect(gateRun(single).stdout.toString()).not.toContain("passed::tree");
 });
 
+// The notices a passing ci:full run with this label leaves on its Merge gate.
+async function fullRunNotices(label: string) {
+  const run = gateRun(await scope("pull_request", [], { labels: ["ci:full", label] }));
+  expect(run.exitCode).toBe(0);
+  return [...run.stdout.toString().matchAll(/::notice title=([^:]+)::(.+)/g)].map(([, title, message]) => ({ title, message }));
+}
+
+test("a ci:full run of a prototype build stamps no tree, so the queue runs the suite", async () => {
+  for (const label of ["ci:rustc-threads"]) {
+    const notices = await fullRunNotices(label);
+    expect([label, notices]).toEqual([label, []]);
+    const queue = await scope("merge_group", notices);
+    const { unit_tests } = JSON.parse(queue.run);
+    expect([label, queue.heavy, queue.full, queue.code_shape, unit_tests]).toEqual([label, "true", "true", "true", true]);
+  }
+});
+
+test("ci:peak-mem keeps the default build, so its ci:full run still stamps", async () => {
+  const notices = await fullRunNotices("ci:peak-mem");
+  expect(notices).toEqual([heavyStamp, codeShapeStamp]);
+  const queue = await scope("merge_group", notices);
+  expect([queue.heavy, queue.full, queue.code_shape]).toEqual(["false", "false", "false"]);
+});
+
 test("a stack entry below the highest built entry runs nothing and mirrors it", async () => {
   const stack = [1, 2, 3].map((number) => ({ number, queued: true, built: true }));
   const outputs = await scope("merge_group", [], { stack });
