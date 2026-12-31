@@ -66,6 +66,8 @@
             // External ACP view cleanup tests exercise provider races that no
             // testo client can order across the provider and transaction.
             { path: "crates/database/db/tests/access/", source: "content", pattern: "*.rs" },
+            // Checked Rust IDs expose equality and set membership that clients cannot inspect.
+            { path: "crates/foundation/defra-core/src/", source: "content", pattern: "*/types.rs" },
             // The worker pool's blocking-thread regressions: the pool's stop
             // is awaited under a deadline and a latch, which no testo client
             // configures (a node's shutdown is one caller of it).

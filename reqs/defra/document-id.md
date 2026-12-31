@@ -6,6 +6,14 @@ A document's ID is `bae-` and a UUIDv5 of the CID of its genesis composite block
 
 An offline Regolith checkpoint (`defra.backup.checkpoint`) preserves the original stored IDs and genesis blocks when moving a current-format Rust datastore.
 
+# `defra.document.id.checked`: Equivalent checked document IDs have one spelling
+
+- **Parents:** ["defra.document.id"]
+- **Scenarios:** ["types::tests::checked_spellings_share_one_document_id"]
+- **Scope:** "The public Rust `DocId` type in `crates/foundation/defra-core/src/types.rs` accepts checked construction, string parsing and JSON decoding. A Testo client sends text and cannot compare the resulting Rust values in a set."
+
+Checked document IDs accept the same version and UUID spellings as the document ID parser. Spellings of the same pair compare equal, take one set entry and display and serialize as `bae-` followed by the lowercase, hyphenated UUID. Different UUIDs stay distinct. Invalid text still fails. Unchecked construction preserves the supplied text.
+
 # `defra.document.id.node_signed`: A node-signed create commits the ID it returned
 
 - **Parents:** ["defra.document.id"]
