@@ -8,6 +8,7 @@ use crate::mapper::OrderDirection;
 use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
 
 use super::node::GroupByNode;
+use super::rendering::GroupRefusals;
 use super::types::DocumentGroup;
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -150,6 +151,8 @@ impl PlanNode for GroupByNode {
                 let group = &mut self.groups[idx].1;
                 if group.docs.is_empty() {
                     group.representative = doc.deep_clone();
+                    // The group answers what its documents refused.
+                    group.representative.take_refusals();
                 }
                 group.docs.push(doc);
             }
@@ -175,13 +178,13 @@ impl PlanNode for GroupByNode {
 
         // Populate _group field(s) — one per alias
         let group_docs = &self.groups[self.position].1.docs;
+        let mut refusals = GroupRefusals::default();
         for alias in &self.group_aliases {
-            let mut refusals = Vec::new();
             let group_array =
                 self.build_group_array(group_docs, alias.index, Some(alias), &mut refusals)?;
-            self.current_doc.refuse(refusals);
             self.current_doc.set(alias.index, group_array);
         }
+        self.current_doc.refuse(refusals.into_inner());
 
         self.position += 1;
         Ok(true)

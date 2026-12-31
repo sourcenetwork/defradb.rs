@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use tracing::{debug, warn};
 use web_time::Instant;
 
-use crate::document::{documents_to_plan_docs, DocumentMapping};
+use crate::document::{documents_to_plan_docs, project_blob_partial, DocumentMapping};
 use crate::error::{BlobRefusal, Result};
 use crate::mapper::{GroupBy, OrderDirection};
 use crate::planner::{Doc, IndexScanParams, IndexScanType};
@@ -380,10 +380,26 @@ impl TypeJoinMany {
             // Add groupBy field values from the first document in the group
             if let Some(first_doc) = group_docs.first() {
                 for field_name in &group_by.fields {
-                    if let Some(idx) = child_mapping.first_index_of_name(field_name) {
-                        if let Some(value) = first_doc.get(idx) {
-                            obj.insert(field_name.clone(), value.clone());
-                        }
+                    let Some(value) = child_mapping
+                        .first_index_of_name(field_name)
+                        .and_then(|idx| first_doc.get(idx))
+                    else {
+                        continue;
+                    };
+                    let reads = render_mapping.render_keys.iter().filter_map(|key| {
+                        let name = render_mapping.try_find_name_from_index(key.index)?;
+                        let read = key.blob.as_ref()?;
+                        (name == field_name).then_some((&key.key, read))
+                    });
+                    let mut is_blob = false;
+                    for (key, read) in reads {
+                        let (projected, refusal) = project_blob_partial(value, read);
+                        refusals.extend(refusal);
+                        obj.insert(key.clone(), projected);
+                        is_blob = true;
+                    }
+                    if !is_blob {
+                        obj.insert(field_name.clone(), value.clone());
                     }
                 }
             }
@@ -485,8 +501,7 @@ impl TypeJoinMany {
             if let Some(value) = doc.get(rk.index) {
                 let value = match &rk.blob {
                     Some(read) => {
-                        let (projected, refusal) =
-                            crate::document::project_blob_partial(value, read);
+                        let (projected, refusal) = project_blob_partial(value, read);
                         refusals.extend(refusal);
                         projected
                     }
