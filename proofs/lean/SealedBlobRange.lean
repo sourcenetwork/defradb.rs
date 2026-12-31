@@ -32,9 +32,14 @@ Rust anchors: `crates/engine/storage/src/stores/sealed_range.rs` `read_sealed`,
 `crates/database/db/src/write/blob_cut.rs` `seal_and_cut`.
 
 Correspondence note: AES itself is not modeled. Sealing and opening are any pair of
-functions that grow a block by 28 bytes and undo each other, so every theorem holds
-whatever cipher the crate uses. That the crate's cipher is AES-GCM is pinned by the
-Rust tests that seal with it and open whole values and ranges with it.
+functions that grow a block by 28 bytes and undo each other. Here a block's seal
+depends only on its number and its bytes, as if the nonce for each block were fixed.
+The crate draws a new random nonce for every block it seals, so sealing a value again
+changes every stored block. What a reader gets back is the same for any nonces, so
+the theorems about ranges and lengths hold for the crate too. The one about a changed
+block leaving the others alone holds only while the nonces stay the same. That the
+crate's cipher is AES-GCM is pinned by the Rust tests that seal with it and open
+whole values and ranges with it.
 
 Correspondence note: the number of a block is the cipher's own business here; that a
 moved block does not open is the last theorem's plain case. That the crate seals the

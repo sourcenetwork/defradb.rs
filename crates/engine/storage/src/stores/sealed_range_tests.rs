@@ -2,10 +2,13 @@
 
 use std::sync::Arc;
 
+use crypto::encryption::nonce::{deterministic_nonce_enabled, set_deterministic_nonce};
 use defra_core::{PieceKey, SealRef};
 use pieces::{CutSpec, PieceCutter, PieceList, PieceSizes};
 
-use super::{plain_len, read_sealed, seal_blocks, sealed_len, sealed_range, NONCE, PLAIN};
+use super::{
+    plain_len, read_sealed, seal_blocks, sealed_len, sealed_range, NONCE, OVERHEAD, PLAIN,
+};
 use crate::backends::RegolithStore;
 use crate::corekv::engine_retry_options;
 use crate::stores::piece_range::RangeError;
@@ -242,13 +245,24 @@ fn a_changed_byte_fails_a_range() {
 
 #[test]
 #[mantra_macros::req_test("defra.piece.access.encrypted")]
+#[serial_test::serial]
 fn equal_blocks_are_stored_differently() {
+    const TAG: usize = OVERHEAD as usize - NONCE;
     let plain = vec![0x5a; 2 * PLAIN as usize];
-    let sealed = sealed_bytes(&plain, &key(14));
     let block = sealed_len(PLAIN) as usize;
 
+    // Blocks never share a nonce, not even where tests fix the others.
+    let saved = deterministic_nonce_enabled();
+    set_deterministic_nonce(true);
+    let sealed = sealed_bytes(&plain, &key(14));
+    set_deterministic_nonce(saved);
+
     assert_ne!(sealed[..NONCE], sealed[block..block + NONCE]);
-    assert_ne!(sealed[NONCE..block], sealed[block + NONCE..2 * block]);
+    // The tag covers the block's number, so it differs even under one nonce.
+    assert_ne!(
+        sealed[NONCE..block - TAG],
+        sealed[block + NONCE..2 * block - TAG]
+    );
 }
 
 #[test]
