@@ -2,6 +2,7 @@
 
 use cid::Cid;
 use defra_core::block::{CrdtDelta, DocumentStatus};
+use serde_json::Value as JsonValue;
 
 use crate::txn::DbTxn;
 
@@ -67,12 +68,32 @@ impl CommitsFetcher {
             })
     }
 
-    /// Get delta data from delta
-    pub(super) fn get_delta_data(&self, delta: &CrdtDelta) -> Option<Vec<u8>> {
-        delta
+    /// Get delta data from delta. An Immutable block's is its map of field
+    /// name to value.
+    pub(super) fn get_delta_data(&self, delta: &CrdtDelta) -> crate::Result<Option<Vec<u8>>> {
+        if let CrdtDelta::Immutable(payload) = delta {
+            return payload.encode_fields().map(Some).map_err(|error| {
+                crate::Error::Serialization(format!("Failed to encode immutable delta: {error}"))
+            });
+        }
+        Ok(delta
             .field()
             .filter(|field| !field.data.is_empty())
-            .map(|field| field.data.to_vec())
+            .map(|field| field.data.to_vec()))
+    }
+
+    /// The `fields` an Immutable block's commit lists, sorted as its map is.
+    pub(super) fn get_carried_fields(&self, delta: &CrdtDelta) -> Option<JsonValue> {
+        match delta {
+            CrdtDelta::Immutable(payload) => Some(JsonValue::Array(
+                payload
+                    .fields
+                    .keys()
+                    .map(|name| JsonValue::String(name.clone()))
+                    .collect(),
+            )),
+            _ => None,
+        }
     }
 
     /// Get schema version ID from delta

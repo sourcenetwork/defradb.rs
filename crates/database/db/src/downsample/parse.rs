@@ -1,6 +1,7 @@
 use super::types::*;
 use crate::error::{Error, Result};
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
+use defra_core::block::{ImmutableDeltaPayload, IMMUTABLE_LINK_NAME};
 use document::NormalValue;
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, QuerySource, ScalarKind};
@@ -45,14 +46,17 @@ pub(super) fn normal_value_to_time(value: &NormalValue) -> Option<DateTime<Fixed
         .or_else(|| value.as_str().and_then(document::parse_rfc3339))
 }
 
-fn decode_commit_delta_value(commit: &document::CommitRow) -> Option<NormalValue> {
+fn commit_delta_bytes(commit: &document::CommitRow) -> Option<Vec<u8>> {
     use base64::Engine;
 
     let delta_base64 = commit.get("delta")?.as_str()?;
-    let bytes = base64::engine::general_purpose::STANDARD
+    base64::engine::general_purpose::STANDARD
         .decode(delta_base64)
-        .ok()?;
-    ciborium::from_reader::<NormalValue, _>(&mut bytes.as_slice()).ok()
+        .ok()
+}
+
+fn decode_field_value(mut data: &[u8]) -> Option<NormalValue> {
+    ciborium::from_reader::<NormalValue, _>(&mut data).ok()
 }
 
 pub(super) fn scalar_kind_name(kind: ScalarKind) -> &'static str {
@@ -309,7 +313,9 @@ pub(super) fn group_commit_values_by_height(
         let Some(field_name) = commit.get("fieldName").and_then(|value| value.as_str()) else {
             continue;
         };
-        if !fields.contains(field_name) {
+        // The Immutable block's one commit holds every value it carries.
+        let immutable = field_name == IMMUTABLE_LINK_NAME;
+        if !immutable && !fields.contains(field_name) {
             continue;
         }
         let Some(height) = commit
@@ -319,13 +325,26 @@ pub(super) fn group_commit_values_by_height(
         else {
             continue;
         };
-        let Some(value) = decode_commit_delta_value(&commit) else {
+        let Some(delta) = commit_delta_bytes(&commit) else {
             continue;
         };
-        values_by_height
-            .entry(height)
-            .or_default()
-            .insert(field_name.to_string(), value);
+        let mut insert = |name: &str, data: &[u8]| {
+            if let Some(value) = decode_field_value(data) {
+                values_by_height
+                    .entry(height)
+                    .or_default()
+                    .insert(name.to_string(), value);
+            }
+        };
+        if !immutable {
+            insert(field_name, &delta);
+        } else if let Ok(carried) = ImmutableDeltaPayload::decode_fields(&delta) {
+            for (name, data) in &carried {
+                if fields.contains(name.as_str()) {
+                    insert(name, data);
+                }
+            }
+        }
     }
 
     values_by_height

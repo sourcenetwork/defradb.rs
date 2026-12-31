@@ -825,9 +825,19 @@ An index's create and its drop, by themselves or committed in a transaction, run
 # `defra.commits.immutable_block`: Commits of a shared immutable block
 
 - **Parents:** ["defra.commits"]
-- **Scenarios:** ["query::commits::with_cid_immutable::commits_by_cid_list_every_immutable_field"]
+- **Scenarios:** ["query::commits::with_cid_immutable::immutable_block_is_one_commit_on_every_path", "query::commits::with_cid_immutable::field_name_filter_matches_the_carried_fields", "query::commits::with_cid_immutable::encrypted_immutable_field_keeps_its_own_commit", "query::commits::with_cid_immutable::commit_fields_introspects_as_a_string_list", "query::commits::with_cid_immutable::shared_commit_below_a_head_is_one_commit_and_filtered_by_its_fields", "query::commits::with_cid_immutable::collection_commits_carry_no_fields_and_outlast_a_carried_name_filter", "downsample_windows::a_downsample_reads_immutable_source_fields"]
 
-The `@immutable` fields of a document share one block. `_commits(cid: <that block>)` returns one commit per immutable field (`author` and `kind` for `type Record { author: String @immutable kind: String @immutable body: String }`), and `filter: {fieldName: {_eq: "kind"}}` narrows it to `kind`. Each of those fields' commits is that block, with the field's own `delta`. Go has no `@immutable` directive.
+The plaintext `@immutable` fields of a document share one block, and `_commits` reports that block as one commit. For `type Book { title: String @immutable plot: String @immutable genre: String }`, a new book has three commits: `genre`, `_immutable` and `_C`.
+
+The shared commit has `fieldName: "_immutable"`, `fields: ["plot", "title"]` (the names it carries, sorted) and, as `delta`, the block's own delta: base64 of the DAG-CBOR map from each field name to that field's CBOR value bytes. It is the same one commit in a document's history, in `_commits(cid:)`, in `_commits` without a `docID` (one for each document that owns the block), in a height range, in the `links` and `heads` of a commit at any depth, and in the `links` of `_version`.
+
+`Commit.fields` is a nullable `[String]`, selectable on every commit and null on every other one: field, composite and collection commits. An encrypted `@immutable` field keeps its own block and stays an ordinary commit under its own name, with `fields` null.
+
+A `fieldName` filter, on `_commits` and on nested `links` and `heads`, matches the shared commit by `_immutable` and by any name in `fields`: `{fieldName: {_eq: "title"}}` returns it once, still as `fieldName: "_immutable"`; `_in` returns it when a listed name is `_immutable` or one it carries; `_neq` and `_nin` return exactly the commits `_eq` and `_in` do not, also under `_and` and `_or`. `groupBy` and `order` take `fieldName` as it is reported.
+
+`SUM`, `AVG`, `MIN` and `MAX` over `delta` leave the shared commit out, its `delta` being a map and not a number. A downsample reads an `@immutable` source field's value as it reads any other.
+
+Go has no `@immutable` directive and its `Commit` has no `fields`.
 
 # `defra.bm25`: BM25 full-text scoring
 

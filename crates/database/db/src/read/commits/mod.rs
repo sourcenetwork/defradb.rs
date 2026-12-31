@@ -108,7 +108,7 @@ impl CommitsFetcher {
         let mut budget = workers::Budget::new(TRAVERSE_YIELD_BLOCKS);
         for owner in selected_owners {
             commits.extend(
-                self.block_to_commit_docs(
+                self.block_to_commit_doc(
                     txn,
                     &cid,
                     &block,
@@ -162,8 +162,8 @@ impl CommitsFetcher {
                     Err(_) => continue,
                 };
 
-                let docs = self
-                    .block_to_commit_docs(
+                let doc = self
+                    .block_to_commit_doc(
                         txn,
                         &current_cid,
                         &block,
@@ -174,7 +174,7 @@ impl CommitsFetcher {
                     )
                     .await?;
                 // A block the field filter drops still leads to ones it keeps.
-                commits.extend(docs);
+                commits.extend(doc);
 
                 let should_traverse = match options.depth {
                     None => true,
@@ -252,7 +252,7 @@ impl CommitsFetcher {
             };
 
             commits.extend(
-                self.block_to_commit_docs(
+                self.block_to_commit_doc(
                     txn,
                     &cid,
                     &block,
@@ -350,7 +350,7 @@ impl CommitsFetcher {
             };
             if list {
                 commits.extend(
-                    self.block_to_commit_docs(
+                    self.block_to_commit_doc(
                         txn,
                         &cid,
                         &head_block,

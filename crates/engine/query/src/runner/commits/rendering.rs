@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::mapper::{OrderBy, OrderDirection, Requestable, Select};
 
 use super::super::{DocFetcher, QueryRunner};
+use super::field_name::item_carries;
 use super::filter::commit_matches;
 
 impl QueryRunner {
@@ -177,7 +178,11 @@ impl QueryRunner {
                     .iter()
                     .filter(|item| {
                         select.filter.as_ref().is_none_or(|filter| {
-                            commit_matches(filter, |name| item.get(name).cloned())
+                            commit_matches(
+                                filter,
+                                |name| item.get(name).cloned(),
+                                |name| item_carries(item, name),
+                            )
                         })
                     })
                     .collect();

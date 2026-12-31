@@ -116,3 +116,31 @@ fn test_commit_min_max_preserve_large_int_precision() {
         Some(9_007_199_254_740_993)
     );
 }
+
+/// `CommitsFilterArg` has no `_not`, so no request reaches this: a filter
+/// built in code still gets the exact complement under it.
+#[test]
+fn field_name_operands_naming_a_carried_field_stand_for_the_shared_commit() {
+    let mut mapping = crate::document::DocumentMapping::new();
+    mapping.add(0, "fieldName");
+    let fields = [Some(json!("_immutable"))];
+    let matches = |filter: JsonValue| {
+        field_name::filter_for_commit(&make_filter(filter), |name| name == "title")
+            .matches(&fields, &mapping)
+            .unwrap()
+    };
+
+    assert!(matches(json!({ "fieldName": { "_eq": "title" } })));
+    assert!(!matches(
+        json!({ "_not": { "fieldName": { "_eq": "title" } } })
+    ));
+    assert!(matches(
+        json!({ "_not": { "fieldName": { "_neq": "title" } } })
+    ));
+    assert!(!matches(
+        json!({ "_and": [{ "_or": [{ "fieldName": { "_nin": ["title"] } }] }] })
+    ));
+    assert!(matches(
+        json!({ "_not": { "fieldName": { "_eq": "plot" } } })
+    ));
+}
