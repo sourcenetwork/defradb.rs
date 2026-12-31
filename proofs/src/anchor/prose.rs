@@ -1125,7 +1125,9 @@ EXTENDS Naturals
     }
 
     #[test]
-    #[should_panic(expected = "fatal: not a git repository")]
+    #[should_panic(
+        expected = "run this test in a git checkout. git said: fatal: not a git repository"
+    )]
     fn a_folder_without_a_repository_is_not_listed() {
         let outer = tempfile::tempdir().unwrap();
         init(outer.path());
