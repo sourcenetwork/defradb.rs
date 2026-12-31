@@ -217,13 +217,14 @@ fn one_name_twice_shows_the_second_apart() {
         };
         let apart = file_tree::apart("talk.wav", &larger);
 
-        let page = tree.list("/", None, 2).await.unwrap();
-        assert_eq!(page.len(), 3);
+        let page = tree.list("/", None, 3).await.unwrap();
+        assert_eq!(page.len(), 4);
         assert_eq!(page[0].shown, "a");
-        assert_eq!(page[1].shown, "talk.wav");
-        assert_eq!(page[1].id, smaller);
-        assert_eq!(page[2].shown, apart);
-        assert_eq!(page[2].id, larger);
+        assert_eq!(page[1].shown, "seed");
+        assert_eq!(page[2].shown, "talk.wav");
+        assert_eq!(page[2].id, smaller);
+        assert_eq!(page[3].shown, apart);
+        assert_eq!(page[3].id, larger);
 
         assert_eq!(tree.find("/talk.wav").await.unwrap().unwrap().id, smaller);
         assert_eq!(
@@ -232,7 +233,7 @@ fn one_name_twice_shows_the_second_apart() {
         );
 
         let next = tree
-            .list("/", Some(page[2].name.as_str()), 2)
+            .list("/", Some(page[3].name.as_str()), 2)
             .await
             .unwrap();
         assert_eq!(next.len(), 1);

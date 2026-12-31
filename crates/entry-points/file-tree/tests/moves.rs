@@ -10,9 +10,9 @@ use support::{all, caller, put, tree, xorshift};
 
 /// Sets the parent of an entry through GraphQL, as another machine would.
 async fn set_parent(node: &Node, who: &Did, id: &str, parent: &str) {
-    let query = "mutation($id: ID!, $input: FilesMutationInputArg!) { update_Files(docID: $id, input: $input) { _docID } }";
-    let request =
-        QueryRequest::new(query).with_variables(json!({ "id": id, "input": { "parent": parent } }));
+    let query = "mutation($ids: [ID!]!, $input: FilesMutationInputArg!) { update_Files(docID: $ids, input: $input) { _docID } }";
+    let request = QueryRequest::new(query)
+        .with_variables(json!({ "ids": [id], "input": { "parent": parent } }));
     let response = node
         .with_identity(who.clone())
         .execute_request(request)

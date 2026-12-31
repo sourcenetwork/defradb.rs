@@ -103,9 +103,9 @@ where
     N: Runs,
 {
     let query = format!(
-        "mutation($id: ID!, $input: {collection}MutationInputArg!) {{ update_{collection}(docID: $id, input: $input) {{ {SELECTION} }} }}"
+        "mutation($ids: [ID!]!, $input: {collection}MutationInputArg!) {{ update_{collection}(docID: $ids, input: $input) {{ {SELECTION} }} }}"
     );
-    let variables = json!({ "id": id, "input": input });
+    let variables = json!({ "ids": [id], "input": input });
     let request = QueryRequest::new(query).with_variables(variables);
     let field = format!("update_{collection}");
     rows(node.run(request).await, &field)?
@@ -119,8 +119,8 @@ pub(crate) async fn by_id<N>(node: &N, collection: &str, id: &str) -> Result<Opt
 where
     N: Runs,
 {
-    let query = format!("query($id: ID!) {{ {collection}(docID: $id) {{ {SELECTION} }} }}");
-    let variables = json!({ "id": id });
+    let query = format!("query($ids: [ID!]!) {{ {collection}(docID: $ids) {{ {SELECTION} }} }}");
+    let variables = json!({ "ids": [id] });
     let request = QueryRequest::new(query).with_variables(variables);
     Ok(rows(node.run(request).await, collection)?
         .into_iter()
@@ -162,8 +162,9 @@ pub(crate) async fn delete<N>(node: &N, collection: &str, id: &str) -> Result<()
 where
     N: Runs,
 {
-    let query = format!("mutation($id: ID!) {{ delete_{collection}(docID: $id) {{ _docID }} }}");
-    let variables = json!({ "id": id });
+    let query =
+        format!("mutation($ids: [ID!]!) {{ delete_{collection}(docID: $ids) {{ _docID }} }}");
+    let variables = json!({ "ids": [id] });
     let request = QueryRequest::new(query).with_variables(variables);
     let response = node.run(request).await;
     match response.errors.first() {
