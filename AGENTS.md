@@ -810,17 +810,22 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   that the groups run from; it adds no job, so it needs `ci:full` or `ci:unit-test`
   to run the unit tests at all, and the merge queue never uses it. A `ci:full`
   run with it stamps no tree either. Every run, the merge queue's included,
-  compiles its Linux Rust jobs with rustc's next trait solver
-  (`-Znext-solver=globally`, on the pinned stable toolchain through
-  `RUSTC_BOOTSTRAP=1`, set on the host target's rustflags only, so clippy gets it
-  too and wasm builds do not; `Code shape` passes the flag to its lint passes
-  itself, on their pinned nightly). `Feature checks (release)`, `WASM Build Check`
-  and `Go converter` keep the default solver, as do rustdoc and the jobs on hosted
-  runners. `Feature checks (release)` checks the `cli` and `ffi` dependency
-  graphs, the two the release builds natively, so code there that the default
-  solver rejects still fails CI; test targets outside `cli` are not checked with
-  it. The next solver is part of the default flags: its runs stamp their tree as
-  any run does, and `ci:rustc-threads` adds `-Z threads=8` beside it.
+  compiles with rustc's next trait solver (`-Znext-solver=globally`, on the
+  pinned stable toolchain through `RUSTC_BOOTSTRAP=1`, set on the host target's
+  rustflags only, so clippy gets it too and wasm builds do not) in the Linux jobs
+  of `ci.yml` that set up the compiler cache, the unit tests included;
+  `Code shape` passes the flag to its lint passes itself, on their pinned
+  nightly. Everything else keeps the default solver: `Feature checks (release)`,
+  `WASM Build Check`, `Go converter`, rustdoc, the jobs on hosted runners
+  (`CAR format check`, `OpenAPI`) and every workflow `ci.yml` does not call,
+  among them `Native ACP consumer`, `Quick benchmark`, `CI (macOS)`, `Nix` and
+  `Windows cryptography`. `Feature checks (release)` checks `cli` with and
+  without its features and the `ffi` library with its full features, so code
+  those builds compile that the default solver rejects still fails CI. It does
+  not check the lean `ffi` library (`native,p2p`), which `release.yml` also
+  ships, or test targets outside `cli`. The next solver is part of the default
+  flags: its runs stamp their tree as any run does, and `ci:rustc-threads` adds
+  `-Z threads=8` beside it.
 - **Only the top of a stack and its bottom (based on main) run CI.** A middle PR
   of a stack, one based on the branch below it, runs as a single PR whatever its
   labels, on every push and label event: the single PR's own checks, no suite,

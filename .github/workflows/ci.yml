@@ -631,14 +631,17 @@ jobs:
             // never builds this way.
             core.setOutput('rustc_threads', labels.includes('ci:rustc-threads') ? 'true' : 'false');
             core.setOutput('peak_mem', labels.includes('ci:rustc-threads') || labels.includes('ci:peak-mem') ? 'true' : 'false');
-            // Every run, the merge queue's included, compiles its Linux Rust jobs with
-            // rustc's next trait solver (-Znext-solver=globally), which type-checks db
-            // several times faster. The jobs that keep the default one: Feature checks
-            // (release), so code in the cli and ffi dependency graphs that the default
-            // solver rejects still fails, and the two wasm32 jobs (WASM Build Check,
-            // Go converter), where the flag does not reach the wasm32 crates. This
-            // output is the one switch for every job that takes the scope's decision;
-            // Code shape passes the flag from its own script.
+            // Every run, the merge queue's included, compiles with rustc's next trait
+            // solver (-Znext-solver=globally), which type-checks db several times
+            // faster, in the Linux jobs that set up the compiler cache, the unit tests
+            // included. The exceptions among them: Feature checks (release), so code
+            // its cli and full-feature ffi builds compile that the default solver
+            // rejects still fails (the lean ffi library is not checked), and the
+            // wasm32 jobs (WASM Build Check, Go converter), where the flag does not
+            // reach the wasm32 crates. The hosted-runner jobs (CAR format check,
+            // OpenAPI) set up no cache and keep the default solver too. This output is
+            // the one switch for every job that takes the scope's decision; Code shape
+            // passes the flag from its own script.
             core.setOutput('next_solver', 'true');
             core.setOutput('heavy', heavy ? 'true' : 'false');
             // The `ci:nextest-archive` label runs this pull request's Linux unit tests from
@@ -906,10 +909,11 @@ jobs:
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
           rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
-          # Feature checks (release) keeps the default solver: it checks the cli and
-          # ffi dependency graphs, the two the release builds natively, so code there
-          # that the default solver rejects fails here (test targets outside cli are
-          # not checked). rust-cache keys the two solvers apart, so release saves the
+          # Feature checks (release) keeps the default solver: it checks cli with and
+          # without its features and the ffi library with its full features, so code
+          # those builds compile that the default solver rejects fails here. The lean
+          # ffi library the release also ships is not checked, nor are test targets
+          # outside cli. rust-cache keys the two solvers apart, so release saves the
           # default-solver target directory and optional-vera the next-solver one,
           # as its dependencies cover more of the other groups' than any other
           # group's do. With the switch off both would share a key, so then only
