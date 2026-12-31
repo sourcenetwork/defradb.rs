@@ -54,8 +54,9 @@ pub(crate) async fn brings_bytes(
     Ok(!crate::docid::map::owns_pieces(systemstore, &stored_root, doc_id).await?)
 }
 
-/// The sealed values a request made. A run after a missing input has to find
-/// them: sealed again, a value makes a new block that nobody signed yet.
+/// The large values a request stored. A run after a conflict or a missing input
+/// finds them: cutting is work, and a value sealed again makes a new block that
+/// nobody signed yet.
 #[derive(Clone, Copy)]
 pub(crate) struct Seals<'a> {
     inputs: Option<&'a PreparedInputMemo>,
@@ -109,7 +110,7 @@ impl SealSlot<'_> {
     fn get(&self) -> Option<(BlobBody, pieces::ListRoot)> {
         let answer = self.inputs.get(&self.request)?;
         let (key, root) = answer.split_first_chunk::<32>()?;
-        let root = pieces::ListRoot::from_cid(&cid::Cid::try_from(root).ok()?).ok()?;
+        let root = kept_root(root)?;
         Some((BlobBody::sealed(root, PieceKey::new(*key)), root))
     }
 
@@ -127,7 +128,7 @@ impl SealSlot<'_> {
 ///
 /// The puts are blind and content-addressed, so running this twice for one
 /// value writes nothing the second time. Callers run it before the transaction
-/// where they can; a batch cuts inside its attempt, and a retry cuts again.
+/// where they can; a batch cuts inside its first attempt, and a retry finds the cut.
 pub(crate) async fn cut_blobs(
     db: &DB,
     collection: &Collection,
@@ -179,7 +180,7 @@ async fn cut_fields(
                     let (body, cut) = seal_and_cut(db, settings, bytes, slot).await?;
                     (body, Some(cut))
                 } else {
-                    let cut = cut(db, settings, bytes).await?;
+                    let cut = cut_once(db, settings, bytes, id, seals.inputs).await?;
                     (BlobBody::Pieces(cut.root), Some(cut))
                 }
             }
@@ -633,6 +634,36 @@ pub(crate) async fn hold_until_commit(
         .on_commit(release)
         .await
         .map_err(|error| query::error::QueryError::execution(error.to_string()))
+}
+
+fn kept_root(bytes: &[u8]) -> Option<pieces::ListRoot> {
+    pieces::ListRoot::from_cid(&cid::Cid::try_from(bytes).ok()?).ok()
+}
+
+/// Stores `bytes`, the value `id`, unless this request stored it cut the same way.
+async fn cut_once(
+    db: &DB,
+    settings: Option<&PieceSettings>,
+    bytes: &[u8],
+    id: pieces::ValueId,
+    inputs: Option<&PreparedInputMemo>,
+) -> query::error::Result<Cut> {
+    let Some(inputs) = inputs else {
+        return cut(db, settings, bytes).await;
+    };
+    let sizes = settings.map(|sizes| (sizes.min_bytes(), sizes.avg_bytes(), sizes.max_bytes()));
+    let exact = serde_json::to_vec(&("blob-cut-v1", id.to_cid().to_string(), id.size(), sizes))
+        .map_err(|error| query::error::QueryError::execution(format!("cut blob: {error}")))?;
+    let request = PreparedInputRequest::new(PreparedInputKind::Allocation, exact);
+    if let Some(root) = inputs.get(&request).and_then(|answer| kept_root(&answer)) {
+        // The run that cut it may have ended, and its hold with it.
+        if let Some(cut) = Cut::hold(db, root).await? {
+            return Ok(cut);
+        }
+    }
+    let cut = cut(db, settings, bytes).await?;
+    inputs.insert(request, cut.root.to_cid().to_bytes());
+    Ok(cut)
 }
 
 /// Stores `bytes` cut to `settings`.

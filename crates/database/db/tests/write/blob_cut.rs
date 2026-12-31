@@ -11,6 +11,7 @@ use defra_core::signing::{SigningConfig, SigningKeyType};
 use defra_core::{BlobValue, CrdtDelta, RequestContext};
 use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
+use query::prepared::PreparedInputMemo;
 use rapidhash::RapidHashSet;
 use storage::corekv::{IterOptions, Iterator as _, Store as _};
 use storage::RegolithStore;
@@ -50,6 +51,10 @@ async fn node(sdl: &str) -> Arc<DB> {
 }
 
 async fn create_recording(db: &Arc<DB>, sdl: &str, title: &str, audio: &[u8]) -> DocID {
+    create_with(&AutoCommitMutator::new(Arc::clone(db)), sdl, title, audio).await
+}
+
+async fn create_with(mutator: &dyn DocMutator, sdl: &str, title: &str, audio: &[u8]) -> DocID {
     let mut doc = Document::new(parsed(sdl));
     doc.set("title", NormalValue::String(title.to_owned()))
         .unwrap();
@@ -58,11 +63,7 @@ async fn create_recording(db: &Arc<DB>, sdl: &str, title: &str, audio: &[u8]) ->
         NormalValue::Blob(BlobValue::inline(audio.to_vec())),
     )
     .unwrap();
-    AutoCommitMutator::new(Arc::clone(db))
-        .create("Recording", doc)
-        .await
-        .unwrap()
-        .doc_id
+    mutator.create("Recording", doc).await.unwrap().doc_id
 }
 
 /// The stored keys beginning with `prefix`: piece keys begin `f`, part keys
@@ -306,6 +307,34 @@ fn two_documents_with_one_value_store_its_pieces_once() {
             "the second document stored no piece of its own"
         );
         assert_eq!(keys_with_prefix(&db, b"l").await.len(), 1);
+    })
+    .unwrap();
+}
+
+/// A piece taken away between two writes of one request stays away, so the second
+/// write did not cut the value again. Another request does.
+#[test]
+fn a_request_cuts_a_value_once() {
+    workers::block_on(async {
+        let db = node(SDL).await;
+        let data = bytes(LARGE);
+        let request = AutoCommitMutator::new(Arc::clone(&db))
+            .with_prepared_inputs(PreparedInputMemo::default())
+            .expect("the mutator takes a request's memo");
+        create_with(request.as_ref(), SDL, "one", &data).await;
+        let stored = keys_with_prefix(&db, b"f").await;
+
+        let mut txn = db.store().new_txn(false).await.unwrap();
+        txn.delete(&stored[0]).await.unwrap();
+        txn.commit().await.unwrap();
+
+        let second = create_with(request.as_ref(), SDL, "two", &data).await;
+        assert_eq!(keys_with_prefix(&db, b"f").await, stored[1..]);
+        let (blob, _) = audio_field(&db, &second).await;
+        assert!(blob.pieces_root().is_some());
+
+        create_recording(&db, SDL, "three", &data).await;
+        assert_eq!(keys_with_prefix(&db, b"f").await, stored);
     })
     .unwrap();
 }
