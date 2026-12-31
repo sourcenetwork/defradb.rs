@@ -1,5 +1,6 @@
 use std::ptr;
 
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use super::*;
@@ -208,6 +209,7 @@ fn an_unknown_collection_fails() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.blob.read")]
 fn get_answers_a_blob_as_its_hash_size_and_bytes() {
     let node = node();
     add_collection(node, "type Recording { title: String audio: Blob }");
@@ -226,5 +228,28 @@ fn get_answers_a_blob_as_its_hash_size_and_bytes() {
     assert_eq!(doc["title"], "talk");
     assert_eq!(doc["audio"]["size"], 5);
     assert_eq!(doc["audio"]["bytes"], "aGVsbG8=");
+    close(node);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn get_leaves_out_bytes_over_the_cap() {
+    let node = node();
+    add_collection(node, "type Recording { title: String audio: Blob }");
+    let recordings = Named::new("Recording");
+    let over = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 1_048_577]);
+    let id = add(
+        node,
+        &recordings,
+        &format!(r#"{{"title": "big", "audio": "{over}"}}"#),
+    )
+    .remove(0);
+
+    let doc_id = cstr(&id);
+    let doc =
+        ok_json(unsafe { defra_document_get(node, doc_id.as_ptr(), 0, recordings.options(), 0) });
+
+    assert_eq!(doc["audio"]["size"], 1_048_577);
+    assert!(doc["audio"].get("bytes").is_none());
     close(node);
 }
