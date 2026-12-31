@@ -77,6 +77,8 @@ testing = []
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 uuid = { workspace = true, features = ["v4", "js"] }
+# Runs an abort callback on the browser's event loop when no worker is running.
+n0-future.workspace = true
 
 [build-dependencies]
 deunicode = "1.6"
