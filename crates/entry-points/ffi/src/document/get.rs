@@ -33,26 +33,31 @@ pub unsafe fn defra_document_get(
             let collection = call.collection().await?;
             call.check_collection_access(&collection.collection_id, NodePermission::DocumentRead)
                 .await?;
-            let fields: Vec<_> = std::iter::once("_docID".into())
-                .chain(
-                    collection
-                        .fields
-                        .iter()
-                        // Go's document holds no secondary relation ID, and
-                        // refuses one when the caller sets it back.
-                        .filter(|field| {
-                            field.name != "_docID"
-                                && field.kind.is_scalar()
-                                && !field.is_secondary_relation()
-                        })
-                        .map(query::rest::whole_field),
-                )
+            let fields: Vec<_> = collection
+                .fields
+                .iter()
+                // Go's document holds no secondary relation ID, and
+                // refuses one when the caller sets it back.
+                .filter(|field| {
+                    field.name != "_docID"
+                        && field.kind.is_scalar()
+                        && !field.is_secondary_relation()
+                })
+                .collect();
+            if let Some(name) = std::iter::once(&collection.name)
+                .chain(fields.iter().map(|field| &field.name))
+                .find(|name| !schema::is_name(name))
+            {
+                return Err(schema::name_refusal(name));
+            }
+            let selection: Vec<_> = std::iter::once("_docID".into())
+                .chain(fields.into_iter().map(query::rest::whole_field))
                 .collect();
             let query = format!(
                 "{{ {name}(docID: {doc_id}, showDeleted: {show_deleted}) {{ {fields} }} }}",
                 name = collection.name,
                 doc_id = serde_json::Value::from(doc_id.as_str()),
-                fields = fields.join(" "),
+                fields = selection.join(" "),
             );
             let answered = call.respond(query).await;
             let doc = answered
