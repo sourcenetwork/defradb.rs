@@ -771,6 +771,14 @@ A rename patch that defines a placeholder updates the definition's name. Collect
 
 Go resolves the renamed collection by its new name instead.
 
+# `defra.collection.delete.first_selector`: Repeated deletion selectors use the first value
+
+- **Parents:** ["go.collection.delete.versions"]
+- **Scenarios:** ["collection::delete_selectors::later_selectors_cannot_change_the_collection_or_scope", "handlers::collections::tests::delete_collections_uses_each_first_query_value", "handlers::collections::tests::invalid_delete_selectors_never_reach_collection_management"]
+- **Scope:** "The HTTP query string can repeat a selector. The router test records the exact batch and whether the service received a call. Native tests in crates/surfaces/http/src/handlers/collections_tests.rs observe the service boundary that Testo cannot inspect."
+
+`DELETE /api/v0/collections` uses the first `name` and the first `active-only` independently. `name=Users&name=Books&active-only=true&active-only=false` deletes only the active Users version. A first value of `Users,Books` selects both, and omitting `active-only` selects every version. With `active-only=bad&active-only=true`, the request returns HTTP 400 (`'active-only' must be true or false, got 'bad'`) without deleting anything. A later name cannot replace an empty first value or a first value consisting only of commas.
+
 # `go.collection.delete.with_documents`: Collections with documents cannot be deleted
 
 - **Parents:** ["go.collection.delete"]
@@ -863,3 +871,13 @@ an `Int` target over an existing such window fails with
 - **Scenarios:** ["downsample_windows::a_reverse_bucket_history_is_refused_before_publication"]
 
 If a later commit falls in an earlier window than its predecessor, the refresh refuses that series before publishing any of its pending windows, even if only one has closed. For example, a second reading that moves back by one window reports `downsample source 'Metric' moves back to an earlier window at commit height 2`. Backfilling the same history again reports the same error. Readings within one window may arrive in any order.
+
+# `defra.downsample.series.removal`: A removed rollup no longer owns its series
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::truncating_rollups_allows_a_new_owner_for_the_same_series"]
+
+Purging a rollup, including by filtered or full truncate, releases its claim to
+the source series. The next refresh can rebuild the rollup with a different
+document ID. Removal leaves another owner's claim and other views alone.
+Only one live document may own a series in a view.
