@@ -552,3 +552,48 @@ fn a_materialized_view_answers_the_local_it_was_refreshed_with() {
         .into(),
     ]);
 }
+
+#[test]
+#[mantra_macros::req_test("defra.blob.partial.local")]
+fn a_view_answers_the_local_its_source_selects() {
+    let value = bytes_of(LARGE);
+    let mut actions = subscribed_peers(None, false);
+    for (name, members, stored) in [
+        ("StoredLocalView", "local", true),
+        ("LiveLocalView", "local", false),
+        ("StoredHashView", "hash size", true),
+        ("LiveHashView", "hash size", false),
+    ] {
+        actions.push(
+            AddView {
+                query: format!("Recording {{ audio {{ {members} }} }}").into(),
+                sdl: format!("type {name} @materialized(if: {stored}) {{ audio: Blob }}").into(),
+                common: on(READER),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.push(added_by_writer(&value));
+    actions.push(reader_sees_hash(&value));
+    actions.push(
+        RefreshViews {
+            common: on(READER),
+            ..Default::default()
+        }
+        .into(),
+    );
+    for (name, local) in [
+        ("StoredLocalView", json!(false)),
+        ("LiveLocalView", json!(false)),
+        ("StoredHashView", Value::Null),
+        ("LiveHashView", Value::Null),
+    ] {
+        actions.push(reader_reads(
+            &format!("query {{ {name} {{ audio {{ local }} }} }}"),
+            json!({ name: [{ "audio": { "local": local } }] }),
+            None,
+        ));
+    }
+    on_rust(actions);
+}
