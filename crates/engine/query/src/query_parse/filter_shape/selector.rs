@@ -213,7 +213,8 @@ fn bare_field(
 
 /// Checks an aggregate over commits, a Rust extension: what it reads, named by
 /// `field` or by the argument itself, is one its enum lists, and the selector
-/// written for it holds only the keys commits take, `limit` and `offset`.
+/// written for it holds only the keys commits take: `limit`, `offset` and, over
+/// whole commits, `field`.
 pub(super) fn check_commits(aggregate: AggregateType, target: &AggregateTarget) -> Refusal {
     let counts = aggregate == AggregateType::Count;
     let reads = |name: &str| match name {
@@ -230,7 +231,8 @@ pub(super) fn check_commits(aggregate: AggregateType, target: &AggregateTarget) 
                 "commitNumericFieldArg"
             },
         ),
-        (None, "" | "GROUP" | "_commits") if counts => Refusal::NONE,
+        (None, "") if counts => Refusal::NONE,
+        (None, "GROUP" | "_commits") if counts => commit_selector(counts, target),
         (None, host) if !reads(host) => Refusal::Argument(format!(
             "Unknown argument \"{host}\" on field \"{}\" of type \"Commit\".",
             aggregate.as_str()
@@ -259,11 +261,16 @@ fn commit_selector(counts: bool, target: &AggregateTarget) -> Refusal {
             target.host_name
         )]);
     }
+    let whole = matches!(target.host_name.as_str(), "GROUP" | "_commits");
     Refusal::Selector(
         written
             .keys
             .iter()
-            .filter(|key| !matches!(key.as_str(), "limit" | "offset"))
+            .filter(|key| match key.as_str() {
+                "limit" | "offset" => false,
+                "field" => counts || !whole,
+                _ => true,
+            })
             .map(|key| format!("In field \"{key}\": Unknown field."))
             .collect(),
     )

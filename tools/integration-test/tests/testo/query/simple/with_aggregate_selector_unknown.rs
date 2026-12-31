@@ -686,3 +686,143 @@ fn a_commit_aggregate_selector_with_valid_keys_still_runs() {
         },
     );
 }
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn an_unknown_key_in_a_count_of_whole_commits_is_refused() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query { COUNT(_commits: {junk: 1}) }",
+        None,
+        "Argument \"_commits\" has invalid value {junk: 1}.\nIn field \"junk\": Unknown field.",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn an_unknown_key_in_a_count_of_grouped_commits_is_refused() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query { _commits(groupBy: [height]) { height COUNT(GROUP: {junk: 1}) } }",
+        None,
+        "Argument \"GROUP\" has invalid value {junk: 1}.\nIn field \"junk\": Unknown field.",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn an_unknown_key_beside_the_height_of_grouped_commits_is_refused() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query { _commits(groupBy: [height]) { height SUM(GROUP: {field: height, junk: 1}) } }",
+        None,
+        "Argument \"GROUP\" has invalid value {field: height, junk: 1}.\nIn field \"junk\": Unknown field.",
+    );
+}
+
+/// Runs `requests` once the author's name and age were updated: five commits at
+/// height 1 and three at height 2.
+fn over_two_heights(id: &'static str, requests: Vec<Request>) {
+    let update = Request {
+        request: "mutation { update_Author(input: {name: \"B\", age: 31}) { name } }".into(),
+        expected_data: json!({ "update_Author": [{ "name": "B" }] }),
+        ..Default::default()
+    };
+    let mut actions = vec![
+        AddCollection {
+            sdl: SDL.into(),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Author".into(),
+            doc_map: Some(json!({
+                "name": "A",
+                "age": 30,
+                "born": "1996-01-01T00:00:00Z",
+                "scores": [1, 2],
+            })),
+            ..Default::default()
+        }
+        .into(),
+        update.into(),
+    ];
+    actions.extend(requests.into_iter().map(Into::into));
+    TestCase {
+        id,
+        client_types: Some(RUST_CLIENTS),
+        actions,
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn the_height_of_grouped_commits_is_still_calculated() {
+    let changed =
+        |field: &str| json!({ "fieldName": field, "sum": 3, "max": 2, "min": 1, "avg": 1.5 });
+    let once = |field: &str| json!({ "fieldName": field, "sum": 1, "max": 1, "min": 1, "avg": 1 });
+    over_two_heights(
+        integration_test::scenario_id!(),
+        vec![Request {
+            request: "query { _commits(groupBy: [fieldName], order: {fieldName: ASC}) { fieldName sum: SUM(GROUP: {field: height}) max: MAX(GROUP: {field: height}) min: MIN(GROUP: {field: height}) avg: AVG(GROUP: {field: height}) } }".into(),
+            expected_data: json!({ "_commits": [
+                changed("_C"), changed("age"), once("born"), changed("name"), once("scores"),
+            ] }),
+            ..Default::default()
+        }],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn the_height_of_all_commits_is_still_calculated() {
+    let root = |aggregate: &str, value: Value| Request {
+        request: format!("query {{ {aggregate}(_commits: {{field: height}}) }}").into(),
+        expected_data: json!({ aggregate: [{ aggregate: value }] }),
+        ..Default::default()
+    };
+    over_two_heights(
+        integration_test::scenario_id!(),
+        vec![
+            root("SUM", json!(11)),
+            root("MAX", json!(2)),
+            root("MIN", json!(1)),
+            root("AVG", json!(1.375)),
+        ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn a_variable_repeating_a_written_selector_gives_the_written_ones_error() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query($s: Author__NumericSelector) { Author(groupBy: [name]) { SUM(GROUP: {field: nope}) SUM(GROUP: $s) } }",
+        Some(json!({ "s": { "field": "nope" } })),
+        "Argument \"GROUP\" has invalid value {field: nope}.\nIn field \"field\": Expected type \"AuthorNumericFieldsArg\", found nope.",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn a_written_selector_repeating_a_variable_gives_the_error() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query($s: Author__NumericSelector) { Author(groupBy: [name]) { SUM(GROUP: $s) SUM(GROUP: {field: nope}) } }",
+        Some(json!({ "s": { "field": "nope" } })),
+        "Argument \"GROUP\" has invalid value {field: nope}.\nIn field \"field\": Expected type \"AuthorNumericFieldsArg\", found nope.",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn a_written_selector_repeating_a_variable_below_a_relation_gives_the_error() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query($s: Book__NumericSelector) { Book { author { SUM(books: $s) } author { SUM(books: {field: title}) } } }",
+        Some(json!({ "s": { "field": "title" } })),
+        "Argument \"books\" has invalid value {field: title}.\nIn field \"field\": Expected type \"BookNumericFieldsArg\", found title.",
+    );
+}

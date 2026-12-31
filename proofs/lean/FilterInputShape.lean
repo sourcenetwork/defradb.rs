@@ -281,6 +281,48 @@ theorem excluded_literal_is_reported (run excluded : List Outcome) (r : Outcome)
   exact ⟨e', h⟩
 
 /-!
+## A repeated selector keeps the spelling whose error comes first
+
+A request may write the same selection twice, once with its selector written
+out and once with a variable that holds the same thing. The parser keeps one of
+the two. Their mistake is the same, but it is a literal error for the written
+one and a variable error for the other, and a literal error is reported first.
+
+What must never happen: which of the two came first decides which error the
+request gets.
+
+This models `keep_literal_selectors` in
+`crates/engine/query/src/query_parse/parser.rs`.
+-/
+
+-- A selector as the request spells it.
+structure Spelling where
+  -- Whether a variable gives it.
+  fromVariable : Bool
+  -- The mistake in it, if any.
+  mistake : Option String
+
+-- What checking one selector finds.
+def Spelling.outcome (s : Spelling) : Outcome :=
+  -- A variable's mistake is a variable error, a written one's a literal error.
+  if s.fromVariable then ⟨none, s.mistake⟩ else ⟨s.mistake, none⟩
+
+-- The spelling kept of two equal selectors, the first one met and its repeat.
+def keep (first again : Spelling) : Spelling :=
+  -- The repeat replaces the first only to turn a variable into a written one.
+  if first.fromVariable && !again.fromVariable then again else first
+
+-- Promise: when either spelling is written out, their mistake is a literal
+-- error, whichever came first.
+theorem repeated_mistake_is_literal (first again : Spelling) (e : String)
+    (hf : first.mistake = some e) (ha : again.mistake = some e)
+    (h : first.fromVariable = false ∨ again.fromVariable = false) :
+    (keep first again).outcome.literal = some e := by
+  -- Look at each of the two: written out, or from a variable.
+  cases hv : first.fromVariable <;> cases hw : again.fromVariable <;>
+    simp_all [keep, Spelling.outcome]
+
+/-!
 ## An aggregate that answers has calculated a number
 
 `AVG(books: {field: rating})` holds a selector: the object after `books:`.
