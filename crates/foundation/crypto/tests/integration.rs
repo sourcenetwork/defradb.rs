@@ -1,5 +1,7 @@
 #[path = "integration/aes_tests.rs"]
 mod aes_tests;
+#[path = "integration/canonical_public_key_tests.rs"]
+mod canonical_public_key_tests;
 #[path = "integration/derive_subkey_tests.rs"]
 mod derive_subkey_tests;
 #[path = "integration/did_tests.rs"]

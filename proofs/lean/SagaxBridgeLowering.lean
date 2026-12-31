@@ -160,6 +160,52 @@ theorem case_nodes_linear (depth : Nat) : caseNodes depth = 3 * depth + 1 := by
   -- One more level adds three nodes to a count that was already 3 * n + 1.
   | succ n ih => unfold caseNodes; omega
 
+-- What a query does with one field, as lower.rs asks for its scan slot.
+inductive ColumnUse where
+  -- The query only returns the field (`ScanColumns::add_returned`).
+  | returned
+  -- The query filters, sorts, groups or aggregates on it (`ScanColumns::add_compared`).
+  | compared
+
+-- Whether a plan may read the field for that use. `returnedOnly` is dialect.rs `returned_only`,
+-- which binding.rs `CollectionBinding::compared_field` asks: true for a `DateTime`, false for
+-- every other kind a plan can read.
+def mayUseColumn (returnedOnly : Bool) (use : ColumnUse) : Bool :=
+  -- Look at what the query does with the field.
+  match use with
+  -- Returning a field copies its stored text, which is what the existing engine answers too.
+  | ColumnUse.returned => true
+  -- Comparing is allowed only for a field whose stored form sorts as its value does.
+  | ColumnUse.compared => !returnedOnly
+
+-- A time as DefraDB stores it: the clock reading it was written with, and how far that clock is
+-- ahead of UTC. Both are in minutes.
+structure StoredTime where
+  -- What the clock showed; the stored text starts with it, so text order looks at it first.
+  clock : Int
+  -- How many minutes that clock is ahead of UTC.
+  offset : Int
+
+-- The moment a stored time names, in UTC minutes. The existing engine's filters compare it.
+def StoredTime.moment (t : StoredTime) : Int :=
+  -- Take the offset off the clock reading.
+  t.clock - t.offset
+
+-- Text order and time order disagree: 00:30 at one hour ahead of UTC is an earlier moment than
+-- 00:00 UTC, yet its text sorts after it. This is why a plan never compares a stored time.
+theorem stored_time_text_order_is_not_time_order :
+    ∃ a b : StoredTime, a.moment < b.moment ∧ b.clock < a.clock := by
+  -- The two times above, with both comparisons worked out by calculation.
+  exact ⟨⟨30, 60⟩, ⟨0, 0⟩, by decide, by decide⟩
+
+-- Promise: a query that compares a `DateTime` is never lowered through that field, and a query
+-- that only returns one is not turned away because of it.
+theorem date_is_returned_never_compared :
+    mayUseColumn true ColumnUse.compared = false ∧
+    mayUseColumn true ColumnUse.returned = true := by
+  -- Both sides compute to the stated boolean.
+  exact ⟨rfl, rfl⟩
+
 -- Abstract filter tree matching `point_id_in_conditions` in `crates/engine/query/src/plan/scan.rs`
 -- and index selection in `crates/engine/query/src/sagax_bridge/lower.rs`.
 inductive FilterShape where

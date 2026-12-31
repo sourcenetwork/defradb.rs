@@ -416,6 +416,66 @@ fn nullable_float_elements_preserve_null_and_reject_nonfinite_values() {
     }
 }
 
+#[test]
+#[mantra_macros::req_test("defra.document.optional_float_lists")]
+fn optional_float_lists_reject_nonfinite_values_like_ordinary_lists() {
+    for (bad, expected) in [
+        (f32::NAN, "NaN"),
+        (f32::INFINITY, "+Inf"),
+        (f32::NEG_INFINITY, "-Inf"),
+    ] {
+        for value in [
+            NormalValue::Float32Array(vec![1.2, bad]),
+            NormalValue::NillableFloat32Array(Some(vec![1.2, bad])),
+            NormalValue::Float64Array(vec![1.2, f64::from(bad)]),
+            NormalValue::NillableFloat64Array(Some(vec![1.2, f64::from(bad)])),
+        ] {
+            let direct = document::encoding::normal_value_to_json(&value).unwrap_err();
+            let mut doc = common::doc(&["values"]);
+            doc.set("values", value).unwrap();
+            for error in [direct, doc.to_map().unwrap_err()] {
+                assert!(
+                    matches!(&error, document::Error::NonFiniteFloat(s) if s == expected),
+                    "expected {expected}, got {error:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.optional_float_lists")]
+fn optional_float_lists_preserve_null_empty_and_number_tokens() {
+    fn check(value: NormalValue, expected: &str) {
+        let json = document::encoding::normal_value_to_json(&value).unwrap();
+        assert_eq!(json.to_string(), expected);
+        let mut doc = common::doc(&["values"]);
+        doc.set("values", value).unwrap();
+        assert_eq!(doc.to_map().unwrap()["values"].to_string(), expected);
+    }
+
+    check(NormalValue::NillableFloat32Array(None), "null");
+    check(NormalValue::NillableFloat64Array(None), "null");
+    check(NormalValue::NillableFloat32Array(Some(vec![])), "[]");
+    check(NormalValue::NillableFloat64Array(Some(vec![])), "[]");
+    check(
+        NormalValue::NillableFloat32Array(Some(vec![1.2, 3.0])),
+        "[1.2,3]",
+    );
+    check(
+        NormalValue::NillableFloat64Array(Some(vec![1.2, 3.0])),
+        "[1.2,3]",
+    );
+    check(
+        NormalValue::NillableFloat32ElementArray(vec![Some(1.2), None]),
+        "[1.2,null]",
+    );
+    check(
+        NormalValue::NillableFloat64ElementArray(vec![Some(1.2), None]),
+        "[1.2,null]",
+    );
+}
+
 // === Whole-number float boundaries (issue: 2^63 printed as i64::MAX) ===
 
 #[test]

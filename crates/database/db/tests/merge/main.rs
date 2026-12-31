@@ -39,6 +39,7 @@ mod collection_guard_race;
 mod collection_heads;
 mod collection_predecessor;
 mod deferred_vector_limit;
+mod definition_names;
 mod field_definition_overlay;
 mod genesis_access;
 mod governance;

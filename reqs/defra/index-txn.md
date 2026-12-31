@@ -96,6 +96,13 @@ A filter combining one or several indexed fields with non-indexed fields (field 
 
 `order: {age: ASC|DESC}` on an indexed field returns documents in that order through the index, with or without `limit` and with filters on the same or another field; an ascending order on a `direction: DESC` index still returns ascending results.
 
+# `defra.index.order.union`: Order all matches before taking a page of an `_or` query
+
+- **Parents:** ["go.index.query.or", "go.index.order.single-field"]
+- **Scenarios:** ["index::ordered_union::branch_order_cannot_choose_the_first_row"]
+
+If two indexed branches match ages 55 and 19, ascending order returns 19 first and descending order returns 55 first. Swapping the branches or matching the same user twice changes neither the ordered list nor its pages. Unlike Go, Rust honors the requested order even when the first branch matches the last row.
+
 # `go.index.order.composite`: `order` against a composite index
 
 - **Parents:** ["go.index.order"]
@@ -151,6 +158,13 @@ Filtering on an indexed field of a one-to-one related document, from the primary
 - **Scenarios:** ["index.index-group-by-with-filter-on-indexed-relation-returns-group-by-field-value", "index.index-query-with-index-on-one-to-many-relation-and-filter-data", "index.index-query-with-index-on-one-to-many-relation-and-filter-no-data", "index.index-query-with-index-on-one-to-many-relation-not-filter-data", "index.index-query-with-index-on-one-to-many-relation-not-filter-no-data", "index.index-query-with-index-on-one-to-many-relation-or-filter-data", "index.index-query-with-index-on-one-to-many-relation-or-filter-no-data", "index.query-with-composite-index-on-many-to-one-with-multiple-indexed-child-nodes-should-succeed", "index.query-with-index-with-filter-on2-relations-should-filter", "index.query-with-index-with-multiple-scalars-and-relation-filter-should-apply-all-as-and", "index.query-with-index-with-scalar-and-relation-filter-at-top-level-should-apply-both-as-and"]
 
 Scalar and relation conditions at the top level apply as an AND; `_and`, `_or` and `_not` over an indexed one-to-many relation return the right documents or none; filters on two relations, `groupBy` with a filter on an indexed relation, and a composite index on several indexed child fields all return correct results.
+
+# `defra.index.relation.patch_self`: One-to-one links added to the same collection
+
+- **Parents:** ["go.index.definition.one-to-one-patch"]
+- **Scenarios:** ["index::patch_self_relation::a_patched_mentor_is_unique_after_restart", "index::patch_self_relation::a_patched_mentor_can_have_many_mentees"]
+
+When a patch adds a mentor and a single mentee to `Person`, the primary link gets one unique ascending index on `_mentorID`. After a restart the index still prevents a second person from naming the same mentor. With a list of mentees the patch adds no unique index and both links succeed.
 
 # `defra.index.relation.filter_keeps_joined_parent`: An indexed FK filter keeps joined relations
 
@@ -291,6 +305,13 @@ Before commit, documents added, updated (by ID or filter), deleted or created by
 - **Scenarios:** ["txn.txn-delete-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-doc-exhibits-transactional-isolation-succeeds", "txn.txn-update-with-filter-exhibits-transactional-isolation-succeeds"]
 
 Inside a transaction, `UpdateDoc`, update-with-filter and `DeleteDoc` operate on documents created earlier in the same transaction, and the result is visible after commit.
+
+# `defra.txn.docs.rest-id-pages`: REST document ID pages count and list the same visible documents
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["txn::rest_id_pages::document_id_pages_count_and_list_the_same_transaction"]
+
+On the Rust HTTP API, `GET /api/v0/collections/{name}?limit=L&offset=O` returns the number of visible documents in `total` and echoes `limit` and `offset`. `doc_ids` holds up to `L` distinct IDs in the order of the collection's full list, starting after the first `O` IDs. At or beyond `total` the page is empty. `has_more` is true exactly when more IDs follow the page. With `x-defradb-tx`, both the count and the IDs include that transaction's creates and exclude its deletes. Without the header, neither changes until commit; a discard leaves both unchanged.
 
 # `go.index.definition.patch-immutable`: Indexes cannot be changed through PatchCollection
 
