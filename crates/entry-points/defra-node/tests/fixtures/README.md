@@ -99,8 +99,25 @@ type Clip {
   name: String
   data: Blob @index(unique: true)
 }
+
+type Shelf {
+  name: String
+  tomes: [Tome]
+}
+
+type Tome {
+  title: String
+  cover: Blob
+  shelf: Shelf
+}
 ```
 
 Four recordings: `hello` (`48656c6c6f`), `world` (`776F726C64`, updated once),
 `not hex` (the text `not hex!`, which main accepted) and `none` (no value). One
-clip: `6869`. `old_blob_store.rs` opens it.
+clip: `6869`. One shelf, `poems`, with the tome `odes` (`6f646573`).
+
+Four views name a Blob without members, as a view had to: `LiveRecording` and the
+materialized `KeptRecording` over `Recording { title audio }`, `LiveShelf` and the
+materialized `KeptShelf` over `Shelf { name tomes { title cover } }`. The
+materialized ones were refreshed, so their rows hold the text.
+`old_blob_store.rs` opens it.
