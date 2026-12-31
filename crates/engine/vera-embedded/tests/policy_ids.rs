@@ -215,3 +215,60 @@ async fn a_seeded_policy_is_found_under_its_predicted_id() {
     assert_ne!(theirs, seeded);
     node.stop().await.expect("stop");
 }
+
+/// The caller disappears after dispatch. Only the request survives the restart.
+#[nuclei::test]
+async fn recover_policy_after_lost_reply() {
+    use alloy_primitives::Bytes;
+    use alloy_sol_types::SolCall;
+    use vera::vera_rs::AcpTransport;
+    use vera_modules::acp::{abi::IAcp, types::PolicyRecord};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let nonce = PolicyNonce([7; 32]);
+    let expected;
+    {
+        let node = start(path, Vec::new()).await;
+        let owner = provider(&node, path, "owner", ed25519(42)).await;
+        let reader = provider(&node, path, "reader", ed25519(43)).await;
+        expected = owner.predict_policy_id(POLICY, nonce).unwrap();
+
+        let (reply, caller) = futures::channel::oneshot::channel();
+        drop(caller);
+        assert!(reply
+            .send(owner.create_policy(POLICY, Some(nonce)).await.unwrap())
+            .is_err());
+        assert_eq!(stored(&reader, &expected).await.as_deref(), Some(POLICY));
+        node.stop().await.unwrap();
+        assert!(reader.query_policy_current(&expected).await.is_err());
+    }
+
+    let node = start(path, Vec::new()).await;
+    let owner = provider(&node, path, "owner", ed25519(42)).await;
+    let recovered = owner.create_policy(POLICY, Some(nonce)).await.unwrap();
+    assert_eq!(recovered, expected);
+    let reader = provider(&node, path, "reader", ed25519(43)).await;
+    assert_eq!(stored(&reader, &expected).await.as_deref(), Some(POLICY));
+
+    // Count logical policies independently of how many submissions the worker made.
+    let call = Bytes::from(IAcp::getPoliciesCall {}.abi_encode());
+    let response = node
+        .transport(AcpTuning::default().request_timeout)
+        .call(
+            "vera_call",
+            serde_json::json!([vera_client::ACP_ADDRESS, call]),
+            1024 * 1024,
+        )
+        .await
+        .unwrap();
+    let result: vera_domain::ViewCallResult = serde_json::from_value(response).unwrap();
+    assert_eq!(result.refusal, None);
+    let records = IAcp::getPoliciesCall::abi_decode_returns(&result.output).unwrap();
+    let [policy]: [PolicyRecord; 1] = serde_json::from_slice(&records).unwrap();
+    assert_eq!(policy.policy.id.as_str(), expected);
+    assert_eq!(policy.metadata.owner_did, owner.self_did().unwrap());
+    assert_eq!(policy.raw_policy, POLICY);
+    assert_eq!(policy.nonce.0, nonce.0);
+    node.stop().await.unwrap();
+}
