@@ -126,6 +126,11 @@ View ACP cleanup and action recovery:
 - `ViewOutcomeVisibility.eventPresenceImpliesCacheRestored`, `nonlandedDoesNotAnnounce`: `[propext]`; `failedReloadDoesNotAnnounce`: *(no axioms)*. Recovery announces only durable state whose live catalog was restored.
 - `ViewAcpCleanupGeneration.legacy_is_distinct`, `encoded_token_fits`: `[propext, Quot.sound]`; `encoding_is_injective`: `[propext]`; `allocation_order_is_preserved`: *(no axioms)*. Durable cleanup tokens remain distinct from legacy tokens and preserve engine allocation order.
 
+Lens output order (`LensOutputOrder`): A completed row must come before a later terminal error, independent of polling order.
+See `crates/foundation/lens/src/engine/call/stream.rs`.
+
+- `first`, `empty`: *(no axioms)*
+
 HTTP client redirects (`HttpClient.Redirect`):
 
 - `HttpClient.credentials_stay_with_their_origin`, `at_most_limit_plus_one_exchanges`, `shipped_limit`, `same_origin_redirect_keeps_credentials`, `cross_origin_redirect_strips_credentials`: `[propext]`

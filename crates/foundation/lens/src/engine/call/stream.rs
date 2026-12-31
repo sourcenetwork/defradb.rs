@@ -26,7 +26,7 @@ pub(crate) struct CallStream {
     work: Option<Work>,
     output: Pin<Box<dyn Stream<Item = Vec<u8>> + Send>>,
     permit: Option<OwnedSemaphorePermit>,
-    failed: bool,
+    terminal_error: Option<Error>,
 }
 
 /// Starts a call of `pipeline` over `input`, backwards when `inverse`.
@@ -68,9 +68,9 @@ where
             ticking?;
             futures::future::try_join_all(work).await.map(drop)
         })),
-        output: Box::pin(futures::stream::unfold(documents, receive)),
+        output: Box::pin(futures::stream::unfold(documents, receive).fuse()),
         permit,
-        failed: false,
+        terminal_error: None,
     }
 }
 
@@ -108,14 +108,10 @@ impl Stream for CallStream {
         if let Some(work) = this.work.as_mut() {
             if let Poll::Ready(outcome) = work.as_mut().poll(cx) {
                 this.finish();
-                if let Err(error) = outcome {
-                    this.failed = true;
-                    return Poll::Ready(Some(Err(error)));
-                }
+                // Stopping work closes every sender. Drain previously sent
+                // documents before reporting the stage failure once.
+                this.terminal_error = outcome.err();
             }
-        }
-        if this.failed {
-            return Poll::Ready(None);
         }
         match this.output.as_mut().poll_next(cx) {
             Poll::Ready(Some(json)) => Poll::Ready(Some(
@@ -123,7 +119,7 @@ impl Stream for CallStream {
             )),
             Poll::Ready(None) => {
                 this.finish();
-                Poll::Ready(None)
+                Poll::Ready(this.terminal_error.take().map(Err))
             }
             Poll::Pending => Poll::Pending,
         }
