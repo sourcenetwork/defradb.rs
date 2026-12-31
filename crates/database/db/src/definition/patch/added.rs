@@ -15,12 +15,7 @@ impl crate::database::DB {
         version: CollectionVersion,
     ) -> Result<()> {
         let version_id = &version.version_id;
-        let data = serde_json::to_vec(&version).map_err(|e| {
-            Error::collection_schema_json(
-                format!("failed to serialize added schema version '{version_id}'"),
-                e,
-            )
-        })?;
+        let data = crate::definition::stored_definition(&version)?;
         {
             let systemstore = txn.systemstore()?;
             systemstore

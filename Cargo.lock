@@ -3503,6 +3503,7 @@ dependencies = [
  "mantra-macros",
  "query",
  "rapidhash",
+ "regolith",
  "schema",
  "serde",
  "serde-wasm-bindgen",
@@ -7241,6 +7242,7 @@ dependencies = [
 name = "pg-compat"
 version = "0.5.0"
 dependencies = [
+ "acp",
  "async-trait",
  "bytes",
  "chrono",
@@ -7261,6 +7263,7 @@ dependencies = [
  "regolith",
  "rustls",
  "schema",
+ "serde",
  "serde_json",
  "sqlparser",
  "storage",
@@ -9834,6 +9837,7 @@ dependencies = [
  "hex",
  "kovan",
  "mantra-macros",
+ "n0-future",
  "pieces",
  "prolly",
  "proptest",

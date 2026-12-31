@@ -50,6 +50,7 @@ mod migrations {
     mod simple;
     mod with_txn;
 }
+mod names;
 mod nan_canonical;
 mod nil_type;
 mod one_many;

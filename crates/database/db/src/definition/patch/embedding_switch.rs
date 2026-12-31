@@ -105,26 +105,21 @@ impl crate::database::DB {
             .authorize_embedding_switch(txn, context, old_schema)
             .await?;
         self.verify_synced_embedding_urls(old_schema, &target_schema)?;
+        // As the active version it becomes, and before a chunk is read or
+        // embedded for a version that is refused.
+        target_schema.is_active = true;
+        target_schema.validate_names()?;
         let old = self
             .prepare_chunk_embedding_switch(txn, context, old_schema, &mut target_schema, inputs)
             .await?;
 
         // Persist target_schema as active and deactivate other versions of the collection.
-        target_schema.is_active = true;
         {
             let systemstore = txn.systemstore()?;
             crate::collection::parts::prepare(self.store().as_ref(), &systemstore, &target_schema)
                 .await?;
             let collection_key = CollectionKey::new(&target_schema.version_id);
-            let target_data = serde_json::to_vec(&target_schema).map_err(|e| {
-                Error::collection_schema_json(
-                    format!(
-                        "failed to serialize schema for version_id '{}'",
-                        target_schema.version_id
-                    ),
-                    e,
-                )
-            })?;
+            let target_data = crate::definition::stored_definition(&target_schema)?;
             systemstore
                 .set(&collection_key.bytes(), &target_data)
                 .await
