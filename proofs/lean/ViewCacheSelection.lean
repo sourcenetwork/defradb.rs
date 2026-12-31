@@ -7,8 +7,8 @@ So the list is built from the view's fields: every plain field the view
 declares, and every relation field the source query gives an inner selection
 for, with that inner selection. A `Blob` field is always given an inner
 selection, because a bare `Blob` select is refused: the source's own inner
-selection when it has one, and `{ hash size }` when it does not, which is the
-identity a value can answer without reading its bytes. Fields whose names
+selection when it has one, and `{ hash size local }` when it does not, which is
+what a value can answer without reading its bytes. Fields whose names
 start with `_` are left out, as the node's own.
 
 What must never happen: a plain field the view declares is missing from the
@@ -38,9 +38,9 @@ structure Entry where
 def internal (f : Field) : Bool :=
   f.name.startsWith "_"
 
--- The identity a Blob answers with when its source names no inner field.
+-- What a Blob answers with when its source names no inner field.
 def blobIdentity : String :=
-  "hash size"
+  "hash size local"
 
 -- The entry for one view field: a relation field only when the source gives it
 -- an inner selection (`innerOf`); a Blob field always, with the source's inner
