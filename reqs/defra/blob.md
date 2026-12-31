@@ -116,6 +116,20 @@ A value of no more than 65536 plain bytes — the node's inline limit, counted o
 
 Writing base64 `""` answers `{"audio": {"hash": "<hash>", "size": 0, "bytes": ""}}`, and that hash is the hash of zero bytes: two nodes report it, and a field whose `@pieces` sizes differ from another field's reports it too, since an empty value has no bytes to cut. No value with bytes reports it, and `GET /api/v0/collections/Recording/document/<docID>/blob/audio/pieces` lists no entry for it.
 
+# `defra.blob.index`: An index on a Blob field holds its hash and size
+
+- **Parents:** ["defra.blob"]
+- **Scenarios:** ["blob::index::an_indexed_blob_is_found_by_its_hash_and_size", "blob::index::an_update_moves_the_index_entry_of_a_blob", "blob::index::a_unique_index_on_a_blob_refuses_the_same_bytes", "blob::index::a_json_object_with_the_keys_of_a_blob_is_compared_whole"]
+
+`audio: Blob @index` takes a value of any length: an entry holds the value's hash and size, never its bytes. `filter: {audio: {_eq: {hash: "<hash>", size: 5}}}` and `_in` read only the entries of the values they name, and answer what the same query answers without the index. `@index(unique: true)` refuses a second document with the same bytes: `can not index a doc's field(s) that violates unique index.`
+
+# `defra.blob.old_text`: A Blob stored as text reads as its bytes
+
+- **Parents:** ["defra.blob"]
+- **Scenarios:** ["defra_node::integration::old_blob_store::blobs_main_stored_as_text_read_as_their_bytes", "defra_node::integration::old_blob_store::an_index_main_built_on_a_blob_finds_it_by_hash_and_size"]
+
+Before a Blob was named by its hash and size, a node stored it as the text it was given, meant to be hex. Such a value reads as the bytes its hex stands for: a stored `48656c6c6f` answers `{"size": 5, "bytes": "SGVsbG8="}`. That version did not check the text, so one that is not hex reads as the text's own bytes: a stored `not hex!` answers `{"size": 8, "bytes": "bm90IGhleCE="}`. The document keeps its DocID, and its other fields can be updated without writing the Blob again. A change from a peer that still sends text is read the same way. The first open rebuilds every index on a Blob field, so a filter by hash and size finds the old documents too.
+
 # `defra.blob.filter`: Filtering and ordering a Blob field
 
 - **Parents:** ["defra.blob"]

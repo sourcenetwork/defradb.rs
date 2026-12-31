@@ -25,12 +25,14 @@ impl<'n> FileTree<'n> {
         let (txn, (parent, name)) = keep(txn, placed).await?;
         let named = rows::named(&txn, &self.collection, &parent, &name).await;
         let (txn, named) = keep(txn, named).await?;
-        if named.iter().any(|other| other.id != entry.id) {
-            return refuse(txn, Error::Exists(to.to_string())).await;
-        }
-        if named.iter().any(|same| same.id == entry.id) {
-            let _ = txn.discard().await;
-            return Ok(entry);
+        // Of several entries with this name the path shows the one with the smallest ID.
+        match named.iter().map(|taken| &taken.id).min() {
+            Some(shown) if *shown == entry.id => {
+                let _ = txn.discard().await;
+                return Ok(entry);
+            }
+            Some(_) => return refuse(txn, Error::Exists(to.to_string())).await,
+            None => {}
         }
         // The shown folder of a ring is not in its stored parent, so this comes first.
         let txn = self.refuse_into_itself(txn, &entry, &parent, from).await?;
