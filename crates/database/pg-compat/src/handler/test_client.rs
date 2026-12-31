@@ -16,6 +16,14 @@ use rustls::pki_types::CertificateDer;
 pub(super) struct Client(DefaultClient<()>);
 
 impl Client {
+    /// A client that has not said who it is.
+    pub(super) fn unnamed() -> Self {
+        Self(DefaultClient::new(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            false,
+        ))
+    }
+
     pub(super) fn named(user: &str) -> Self {
         let mut client = Self(DefaultClient::new(
             SocketAddr::from(([127, 0, 0, 1], 0)),
