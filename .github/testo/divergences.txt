@@ -64,6 +64,8 @@ testo issues::t_3044::indexed_collection_query_after_two_lenses_returns_migrated
 testo index::like_nil::like_skips_a_document_without_the_field
 # Go's JSON index never sees a top-level empty array, so `_all` misses it; Rust finds it, as without the index.
 testo index::json_array_filter::all_keeps_an_empty_array
+# Go's ordered JSON index returns a row per array element. Rust pages whole documents.
+testo cursor::json_boundary::multiple_json_leaves_still_make_one_row
 # Go fails a branchable sync with no connected peer with `timeout while syncing branchable collection`; Rust adds `: no peer is connected`.
 testo net::sync::branchable_answered::a_branchable_sync_with_no_connected_peer_fails
 # Go omits empty arrays from a composite index, so `_none` misses the empty array; Rust retains it.
@@ -118,6 +120,13 @@ testo index::json_index_matches_scan::a_json_field_second_in_a_composite_index_m
 # With `_in` on an indexed field Go ignores `order` on that field and returns the rows as the filter lists them; Rust applies it.
 testo index::composite_in_order::in_on_descending_first_field_ordered_ascending_follows_the_order
 testo index::composite_in_order::in_on_descending_first_field_ordered_descending_follows_the_order
+# Go follows the operand list and scans each matching suffix forward instead of ordering both fields.
+testo index::composite_in_order::reverse_membership_sorts_each_prefix_before_paging
+testo index::composite_in_order::reverse_membership_sorts_each_prefix_in_a_transaction
+testo index::composite_in_order::descending_composite_in_orders_each_matching_prefix_by_its_second_field
+testo index::composite_in_order::forward_membership_uses_index_order
+# Go emits a repeated operand's rows twice; Rust looks up each operand once.
+testo index::composite_in_order::unordered_membership_reads_each_operand_once
 # Go's develop builds an index range from one bound of a two-sided filter, picked by map order, so it fetches past the other
 # bound (6 to 8 fetches for 4 rows, 2 or 3 for an empty range); Rust fetches only the range. Go fixed it on shinzo-develop in
 # sourcenetwork/defradb#5341, not yet on develop (#2527).

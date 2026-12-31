@@ -78,8 +78,10 @@ impl ProcessSpec {
         }
     }
 
-    /// A `defradb start` command on `rootdir`, binding an OS-picked HTTP port
-    /// and leaving P2P, encryption, signing and searchable encryption off.
+    /// A `defradb start` command on `rootdir`, binding an OS-picked HTTP port,
+    /// running its workers unpinned and leaving P2P, encryption, signing and
+    /// searchable encryption off. As with `--store`, adding a second
+    /// `--worker-placement` argument is refused.
     pub fn defradb(binary: impl Into<PathBuf>, rootdir: impl AsRef<Path>) -> Self {
         let rootdir = rootdir.as_ref().display().to_string();
         let mut spec = Self::new(binary);
@@ -99,6 +101,8 @@ impl ProcessSpec {
             "--no-signing".to_owned(),
             "--no-searchable-encryption".to_owned(),
         ]);
+        spec.args
+            .extend(crate::placement::UNPINNED_START.map(str::to_owned));
         spec.env
             .push(("DEFRA_DEVELOPMENT".to_owned(), "false".to_owned()));
         spec

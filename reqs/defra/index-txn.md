@@ -132,6 +132,14 @@ A query without `order` filtered through a composite index returns documents in 
 
 `_in` on the first or second field of a composite index with one DESC field returns the matching documents. Without `order`, `_in` on the first field returns them in the order the filter lists its values, whichever direction that field is indexed in: over Users named Shahzad, Bruno, Fred, Andy, Addo and Chris with `@index(includes: [{field: "name", direction: DESC}, {field: "age", direction: ASC}])`, `User(filter: {name: {_in: ["Fred", "Addo", "Andy"]}})` returns Fred, Addo, Andy, and so does the same query with `name` ASC and `age` DESC. A value listed twice returns its documents once. With `order` on that field the order decides, not the list: `order: {name: DESC}` returns Fred, Andy, Addo and `order: {name: ASC}` returns Addo, Andy, Fred. Go ignores `order` there and returns the listed order.
 
+# `defra.index.order.membership`: Order every matching composite key before paging
+
+- **Parents:** ["go.index.order.composite-in"]
+- **Scenarios:** ["index::composite_in_order::reverse_membership_sorts_each_prefix_before_paging", "index::composite_in_order::reverse_membership_sorts_each_prefix_in_a_transaction", "index::composite_in_order::forward_membership_uses_index_order", "index::composite_in_order::unordered_membership_reads_each_operand_once", "index::composite_in_order::descending_composite_in_orders_each_matching_prefix_by_its_second_field", "planner::index_selection::tests::reverse_membership_pages_wait_for_suffix_order"]
+- **Scope:** "Testo checks the ordered rows and pages but cannot inspect the planner’s ordered prefix or pushed-down page bounds. The native test in crates/engine/query/src/planner/index_selection/tests.rs checks the scan before execution."
+
+With an ascending index on `(a,b)`, a filter on `a` using `_in: [1,2]` and descending order on both fields returns `(2,2), (2,1), (1,2), (1,1)` for a two-by-two grid, even if the operands are swapped. Limit and offset select from that order, including inside a transaction. Without explicit ordering, each operand contributes its rows once in first-occurrence order. String operands `x` and `y` likewise return `y` then `x`, with `b` descending within each group and no rows for `z`.
+
 # `go.index.order.composite-range`: Range filters on a composite index's first field
 
 - **Parents:** ["go.index.order"]
