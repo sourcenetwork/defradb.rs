@@ -113,10 +113,11 @@ fn an_empty_batch_commit_does_not_wait() {
         let (_db, sync, batch) = open_batch(&edge).await;
         let _hold = fill(&sync);
         let deadline = std::pin::pin!(workers::delay(DEADLINE).unwrap());
-        match select(std::pin::pin!(batch.commit()), deadline).await {
-            Either::Left((committed, _)) => committed.unwrap(),
+        let committed = match select(std::pin::pin!(batch.commit()), deadline).await {
+            Either::Left((committed, _)) => committed,
             Either::Right(_) => panic!("a full budget held back a commit with nothing to announce"),
-        }
+        };
+        committed.unwrap();
     })
     .unwrap();
 }

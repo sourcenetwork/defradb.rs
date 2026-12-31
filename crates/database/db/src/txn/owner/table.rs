@@ -160,12 +160,6 @@ where
         })
     }
 
-    /// What transaction `id`, owned by `key`, shares with its owner.
-    pub(super) fn activity(&self, id: TxnId, key: &K) -> Option<Arc<Activity>> {
-        let entry = self.entries.get(&id.key())?;
-        (entry.key == *key).then(|| Arc::clone(&entry.activity))
-    }
-
     /// Queues the request `message` for transaction `id`, owned by `key`;
     /// hands it back when the transaction is not here, is another caller's,
     /// or was kept by an end that began. The one lookup that picks the
