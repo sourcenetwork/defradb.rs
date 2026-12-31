@@ -97,6 +97,7 @@ storage = { path = ".", features = ["test-suite", "testing"] }
 # Says which requirement each test proves, in `reqs/defra/piece-layout.md`.
 mantra-macros = "0.9"
 proptest.workspace = true
+serial_test = "4.0"
 tempfile = "3.8"
 
 [lints]
