@@ -261,6 +261,7 @@ mod simple {
         mod with_like_blob;
         mod with_like_string;
         mod with_lt_datetime;
+        mod negative_fraction;
         mod with_lt_float;
         mod with_lt_int;
         mod with_neq_bool;
