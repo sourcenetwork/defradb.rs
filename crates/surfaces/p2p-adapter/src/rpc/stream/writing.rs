@@ -86,3 +86,18 @@ pub(super) async fn finish(
         Err(_) => Err(Dropped::TooSlow),
     }
 }
+
+/// Writes to `send` until its next write would wait for the peer, which reads
+/// nothing: what is written after waits as long as a write may, which is
+/// where a refusal to a peer that reads nothing waits.
+#[cfg(test)]
+pub(super) async fn stall(send: &mut ProtocolSendStream) {
+    use futures::FutureExt;
+    for _ in 0..1024 {
+        match send.write_vec(vec![0; 1 << 16]).now_or_never() {
+            Some(written) => written.expect("the peer is there"),
+            None => return,
+        }
+    }
+    panic!("a peer that reads nothing never held a write up");
+}

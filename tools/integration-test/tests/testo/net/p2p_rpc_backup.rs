@@ -6,7 +6,7 @@ use defra_p2p_adapter::rpc::frame::{Operation, MAX_MESSAGE};
 use defra_p2p_adapter::rpc::StoreBackupOperation;
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, CallPeer, ExportFromPeer, ImportToPeer, NewNode, PeerOperation,
-    Request,
+    Request, RpcLimitsSpec,
 };
 use integration_test::m;
 use serde_json::{json, Value};
@@ -133,6 +133,44 @@ fn an_incremental_backup_from_a_peer_applies_on_top_of_its_parent() {
             holds("mirror", &["Ada"]),
             import("mirror", "inc.car").into(),
             holds("mirror", &["Ada", "Grace"]),
+        ],
+    ]);
+}
+
+/// A node with no `max_backup_size` bounds the parent chain a peer sends by
+/// its own bound, and refuses a chain past it as an upload over the cap is.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.backup.export")]
+fn a_parent_chain_past_the_spool_bound_is_refused_as_an_upload_over_the_cap_is() {
+    let tight = NewNode {
+        network: true,
+        node_identity_seed: Some(3),
+        development: Some(true),
+        rpc_limits: Some(Box::new(RpcLimitsSpec {
+            chain_spool_bytes: Some(64),
+            ..Default::default()
+        })),
+        common: on("tight", None),
+        ..Default::default()
+    };
+    run(vec![
+        peers(),
+        vec![
+            tight.into(),
+            users("target"),
+            add("target", "Ada"),
+            export("full.car", &[], 1),
+            ExportFromPeer {
+                target: "tight".into(),
+                file: "inc.car".into(),
+                parents: vec!["full.car".into()],
+                expected_data: Value::Null,
+                expected_error: Some("backup is larger than max_backup_size: 64 bytes".into()),
+                expected_refusal: json!({ "status": 413 }),
+                common: on("caller", None),
+                ..Default::default()
+            }
+            .into(),
         ],
     ]);
 }

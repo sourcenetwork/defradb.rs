@@ -362,6 +362,36 @@ pub struct StartArgs {
     #[arg(long, env = "DEFRA_P2P_MAX_ACTIVE_PUSHES_PER_PEER")]
     pub p2p_max_active_pushes_per_peer: Option<usize>,
 
+    /// The most calls one peer may have running on this node over the P2P API,
+    /// 1 to 1024. Default: 32.
+    #[arg(long, env = "DEFRA_P2P_RPC_MAX_CALLS_PER_PEER")]
+    pub p2p_rpc_max_calls_per_peer: Option<usize>,
+
+    /// The most streams (subscriptions, client signing, block backups) one peer
+    /// may hold open on this node over the P2P API, 1 to 1024. Default: 16.
+    #[arg(long, env = "DEFRA_P2P_RPC_MAX_STREAMS_PER_PEER")]
+    pub p2p_rpc_max_streams_per_peer: Option<usize>,
+
+    /// The most transactions one peer may have open on this node over the P2P
+    /// API, 1 to 1024. Default: 32.
+    #[arg(long, env = "DEFRA_P2P_RPC_MAX_TRANSACTIONS_PER_PEER")]
+    pub p2p_rpc_max_transactions_per_peer: Option<usize>,
+
+    /// The most client-signing sessions one peer may run on this node, 1 to 32.
+    /// Default: 4.
+    #[arg(long, env = "DEFRA_P2P_RPC_MAX_SIGNING_PER_PEER")]
+    pub p2p_rpc_max_signing_per_peer: Option<usize>,
+
+    /// The most block exports, block imports and store backup creates one peer
+    /// may run at once on this node, 1 to 8. Default: 2.
+    #[arg(long, env = "DEFRA_P2P_RPC_MAX_BACKUPS_PER_PEER")]
+    pub p2p_rpc_max_backups_per_peer: Option<usize>,
+
+    /// The most items one call a peer makes over the P2P API may list, at least
+    /// 1. A call past it is refused with status 400. Default: 10000.
+    #[arg(long, env = "DEFRA_P2P_RPC_MAX_LIST_ITEMS")]
+    pub p2p_rpc_max_list_items: Option<usize>,
+
     /// Address for Postgres wire protocol compatibility (e.g., "127.0.0.1:5433")
     #[cfg(feature = "postgres")]
     #[arg(long)]
@@ -777,6 +807,24 @@ impl StartArgs {
         }
         if let Some(cap) = self.p2p_max_active_pushes_per_peer {
             config.net.p2p_max_active_pushes_per_peer = cap;
+        }
+        if let Some(limit) = self.p2p_rpc_max_calls_per_peer {
+            config.net.p2p_rpc_max_calls_per_peer = limit;
+        }
+        if let Some(limit) = self.p2p_rpc_max_streams_per_peer {
+            config.net.p2p_rpc_max_streams_per_peer = limit;
+        }
+        if let Some(limit) = self.p2p_rpc_max_transactions_per_peer {
+            config.net.p2p_rpc_max_transactions_per_peer = limit;
+        }
+        if let Some(limit) = self.p2p_rpc_max_signing_per_peer {
+            config.net.p2p_rpc_max_signing_per_peer = limit;
+        }
+        if let Some(limit) = self.p2p_rpc_max_backups_per_peer {
+            config.net.p2p_rpc_max_backups_per_peer = limit;
+        }
+        if let Some(limit) = self.p2p_rpc_max_list_items {
+            config.net.p2p_rpc_max_list_items = limit;
         }
         if let Some(ref durability) = self.durability {
             config.datastore.durability = match durability.as_str() {

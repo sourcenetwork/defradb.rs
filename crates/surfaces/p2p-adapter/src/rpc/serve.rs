@@ -14,9 +14,11 @@ use futures::future::{select, Either};
 use regolith::sync::{Atom, Event};
 use serde_bytes::ByteBuf;
 
+use super::admission::Admission;
 use super::dispatch::{Begun, RpcService};
 use super::frame::{self, Call, Failure, FrameError, Operation, Reply, CHUNK};
-use super::stream::{SigningSlots, Streams};
+use super::limits::RpcLimits;
+use super::stream::Streams;
 use query::txn::WriteOutcome;
 
 /// How long a call has on a node without an HTTP server.
@@ -41,17 +43,17 @@ struct Slot {
     calls: edge::Scope,
     /// Set when the calls still running are stopped.
     stopped: Event,
-    /// The client-signing sessions running.
-    signing: SigningSlots,
+    /// What a peer's operations must pass to run, and the places they hold.
+    admission: Admission,
 }
 
 impl RpcSlot {
-    pub(crate) fn new(edge: &edge::Edge) -> Self {
+    pub(crate) fn new(edge: &edge::Edge, limits: &RpcLimits) -> Self {
         Self(Arc::new(Slot {
             service: Atom::new(None),
             calls: edge.scope(),
             stopped: Event::new(),
-            signing: SigningSlots::default(),
+            admission: Admission::new(limits),
         }))
     }
 
@@ -86,7 +88,7 @@ impl RpcSlot {
         Ok(Admitted {
             edge,
             service,
-            signing: &self.0.signing,
+            admission: &self.0.admission,
             _held: held,
         })
     }
@@ -130,7 +132,7 @@ impl RpcSlot {
 pub(super) struct Admitted<'slot> {
     pub(super) edge: &'slot edge::Edge,
     pub(super) service: Arc<RpcService>,
-    pub(super) signing: &'slot SigningSlots,
+    pub(super) admission: &'slot Admission,
     _held: edge::Held,
 }
 
@@ -147,18 +149,20 @@ pub fn call_deadline(http_timeout: Option<Duration>) -> Duration {
 /// The registrations of the call and stream protocols, served by what `slot`
 /// holds. A stream has the longest deadline: it ends by its caller leaving or
 /// its token expiring.
-pub(crate) fn registrations(slot: &RpcSlot, deadline: Duration) -> Vec<DefraRegistration> {
+pub(crate) fn registrations(
+    slot: &RpcSlot,
+    deadline: Duration,
+    limits: &RpcLimits,
+) -> Vec<DefraRegistration> {
     vec![
-        DefraRegistration {
-            protocol: DefraProtocol::Rpc,
-            deadline,
-            handler: Arc::new(Calls(slot.clone())),
-        },
-        DefraRegistration {
-            protocol: DefraProtocol::RpcStream,
-            deadline: MAX_STREAM_DEADLINE,
-            handler: Arc::new(Streams(slot.clone())),
-        },
+        DefraRegistration::new(DefraProtocol::Rpc, deadline, Arc::new(Calls(slot.clone())))
+            .with_max_streams_per_peer(limits.calls_per_peer),
+        DefraRegistration::new(
+            DefraProtocol::RpcStream,
+            MAX_STREAM_DEADLINE,
+            Arc::new(Streams(slot.clone())),
+        )
+        .with_max_streams_per_peer(limits.streams_per_peer),
     ]
 }
 
@@ -179,9 +183,7 @@ impl StreamHandler for Calls {
                 return;
             }
         };
-        self.0
-            .unless_stopped(serve(&admitted.service, stream))
-            .await;
+        self.0.unless_stopped(serve(&admitted, stream)).await;
     }
 }
 
@@ -194,10 +196,13 @@ fn unavailable(refusal: Failure, body: &[u8]) -> Failure {
     }
 }
 
-async fn serve(service: &RpcService, stream: &mut InboundStream) {
+async fn serve(admitted: &Admitted<'_>, stream: &mut InboundStream) {
     // The request keeps its room in the inbound budget while what it
     // decoded to is in use.
-    let result = service.answer(&stream.peer, &stream.request).await;
+    let result = admitted
+        .service
+        .answer(&stream.peer, &stream.request, admitted.admission)
+        .await;
     stream.request.release();
     let (result, begun) = match result {
         Ok(answer) => (Ok(answer.body), answer.begun),
@@ -240,7 +245,7 @@ mod tests {
     #[mantra_macros::req_test("defra.net.p2p_rpc.lost_answer")]
     fn a_node_that_stops_ends_the_calls_still_running() {
         let edge = edge::testing::edge();
-        let slot = RpcSlot::new(&edge);
+        let slot = RpcSlot::new(&edge, &RpcLimits::default());
         let running = slot.clone();
         let held = slot.0.calls.edge().hold().unwrap();
         let call = edge.spawn(async move {
@@ -253,6 +258,26 @@ mod tests {
             assert!(slot.0.calls.drain(Duration::ZERO).await.is_complete());
         })
         .unwrap();
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.net.p2p_rpc.limits.settings")]
+    fn the_protocols_are_registered_with_the_limits_the_operator_set() {
+        let edge = edge::testing::edge();
+        let limits = RpcLimits {
+            calls_per_peer: 3,
+            streams_per_peer: 5,
+            ..RpcLimits::default()
+        };
+        let slot = RpcSlot::new(&edge, &limits);
+        let found: Vec<_> = registrations(&slot, Duration::from_secs(1), &limits)
+            .into_iter()
+            .map(|registration| (registration.protocol, registration.max_streams_per_peer))
+            .collect();
+        assert_eq!(
+            found,
+            [(DefraProtocol::Rpc, 3), (DefraProtocol::RpcStream, 5)]
+        );
     }
 
     #[test]

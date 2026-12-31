@@ -74,7 +74,15 @@ impl StreamHandler for Drives {
                     }
                 }
             };
-        let _ = drive(&edge, &mut stream.send, &mut stream.recv, terms, execution).await;
+        let _ = drive(
+            &edge,
+            &mut stream.send,
+            &mut stream.recv,
+            terms,
+            execution,
+            None,
+        )
+        .await;
     }
 }
 
@@ -100,15 +108,15 @@ async fn session(
     caller: &Caller,
     mode: Mode,
 ) -> (impl Sized, impl Sized, ProtocolSendStream, Reader) {
-    let target = endpoint(vec![DefraRegistration {
-        protocol: DefraProtocol::RpcStream,
-        deadline: LONG,
-        handler: Arc::new(Drives {
+    let target = endpoint(vec![DefraRegistration::new(
+        DefraProtocol::RpcStream,
+        LONG,
+        Arc::new(Drives {
             mode,
             caller: caller.did.clone(),
             key: caller.key.clone(),
         }),
-    }])
+    )])
     .await;
     let addrs = target.listen_addresses().await.unwrap();
     let peer = target.local_peer_id().clone();
@@ -321,14 +329,14 @@ fn a_length_announced_and_never_followed_costs_no_room() {
     run(async {
         let held = Arc::new(OnceCell::new());
         let length_arrived = Arc::new(Event::new());
-        let target = endpoint(vec![DefraRegistration {
-            protocol: DefraProtocol::RpcStream,
-            deadline: LONG,
-            handler: Arc::new(Holds {
+        let target = endpoint(vec![DefraRegistration::new(
+            DefraProtocol::RpcStream,
+            LONG,
+            Arc::new(Holds {
                 held: held.clone(),
                 length_arrived: length_arrived.clone(),
             }),
-        }])
+        )])
         .await;
         let addrs = target.listen_addresses().await.unwrap();
         let peer = target.local_peer_id().clone();

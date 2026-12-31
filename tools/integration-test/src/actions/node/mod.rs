@@ -21,7 +21,7 @@ pub use kill::Kill;
 pub use merge_hold::{ExpectHeldMergesEnded, ReleaseMerges, WaitMergeHeld};
 pub use new::{
     AdmissionSpec, GenesisReadAccessSpec, HoldMerges, LocalLinksSpec, NewNode, OrphanSweepSpec,
-    ReplayPacing,
+    ReplayPacing, RpcLimitsSpec,
 };
 pub use options::NodeOptions;
 pub use purge::Purge;

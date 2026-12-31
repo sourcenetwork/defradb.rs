@@ -90,6 +90,12 @@ impl Network {
         Some(())
     }
 
+    /// Whether the network stopped accepting work. A sleep on a network that
+    /// stopped ends at once, so a loop that sleeps asks this to end.
+    pub fn is_closed(&self) -> bool {
+        self.edge.is_closed()
+    }
+
     /// Completes after `duration`, on the edge's clock.
     pub fn sleep(&self, duration: Duration) -> MaybeBoxFuture<'static, ()> {
         Box::pin(self.edge.sleep(duration))

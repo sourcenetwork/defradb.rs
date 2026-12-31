@@ -45,6 +45,11 @@ pub struct PincPeerConfig {
     pub governance_sweep_interval: std::time::Duration,
     /// How long a call to the node API a peer sends may last.
     pub rpc_deadline: std::time::Duration,
+    /// What bounds a peer over the node API: places for each peer and the
+    /// longest list a call may carry. `transactions_per_peer` is enforced by
+    /// the transaction registry the embedder builds
+    /// (`DbTransactionRegistry::with_peer_transactions`), not by the peer.
+    pub rpc_limits: crate::rpc::RpcLimits,
 }
 
 impl PincPeerConfig {
@@ -70,6 +75,7 @@ impl PincPeerConfig {
             replicator_change_gate: None,
             governance_sweep_interval: db::merge::governance::SWEEP_INTERVAL,
             rpc_deadline: crate::rpc::DEFAULT_CALL_DEADLINE,
+            rpc_limits: crate::rpc::RpcLimits::default(),
         }
     }
 }

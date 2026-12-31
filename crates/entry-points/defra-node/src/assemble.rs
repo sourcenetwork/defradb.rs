@@ -178,7 +178,12 @@ where
     )?;
     #[cfg(feature = "p2p")]
     match &transport {
-        TransportConfig::Pinc(pinc) => drop(pinc.sync.retry_schedule()?),
+        TransportConfig::Pinc(pinc) => {
+            drop(pinc.sync.retry_schedule()?);
+            pinc.rpc_limits
+                .validate()
+                .map_err(crate::Error::InvalidRpcLimits)?;
+        }
         TransportConfig::None => {}
     }
 
@@ -453,6 +458,13 @@ where
         db::DbCollectionProvider::new_arc(database.clone());
 
     #[cfg(feature = "p2p")]
+    let peer_transactions = match &transport {
+        TransportConfig::Pinc(pinc) => pinc.rpc_limits.transactions_per_peer,
+        _ => db::DEFAULT_PEER_TRANSACTIONS,
+    };
+    #[cfg(not(feature = "p2p"))]
+    let peer_transactions = db::DEFAULT_PEER_TRANSACTIONS;
+    #[cfg(feature = "p2p")]
     let txn_broadcaster: Option<Arc<dyn db::event::emission::TxnBroadcaster>> = p2p_setup
         .as_ref()
         .map(|setup| setup.txn_broadcaster.clone());
@@ -465,7 +477,8 @@ where
                 db::DbTransactionRegistry::with_broadcaster(database.clone(), broadcaster)
             })
             .unwrap_or_else(|| db::DbTransactionRegistry::new(database.clone()))
-            .with_ownership(extras.txn_ownership),
+            .with_ownership(extras.txn_ownership)
+            .with_peer_transactions(peer_transactions),
     );
 
     #[cfg(feature = "managed-p2p")]

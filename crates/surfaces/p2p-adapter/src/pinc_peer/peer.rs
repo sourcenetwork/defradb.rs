@@ -97,15 +97,17 @@ impl PincPeer {
             replicator_change_gate,
             governance_sweep_interval,
             rpc_deadline,
+            rpc_limits,
         } = config;
         // A zero interval is a loop with no pause: the sweep would run
         // back to back for as long as the node runs.
         if governance_sweep_interval.is_zero() {
             return Err(crate::Error::ZeroGovernanceSweepInterval);
         }
+        rpc_limits.validate()?;
 
-        let rpc = crate::rpc::RpcSlot::new(&edge);
-        endpoint.defra_protocols = crate::rpc::registrations(&rpc, rpc_deadline);
+        let rpc = crate::rpc::RpcSlot::new(&edge, &rpc_limits);
+        endpoint.defra_protocols = crate::rpc::registrations(&rpc, rpc_deadline, &rpc_limits);
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
         let dyn_transport = p2p::DynTransport::from_transport(transport.clone());

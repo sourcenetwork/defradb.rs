@@ -81,6 +81,7 @@ impl Node {
         peer_config.rpc_deadline = defra_p2p_adapter::rpc::call_deadline(Some(
             std::time::Duration::from_secs(config.api.request_timeout),
         ));
+        peer_config.rpc_limits = config.net.rpc_limits();
         let peer =
             defra_p2p_adapter::PincPeer::start(store, database, event_bus, peer_config).await?;
         info!(

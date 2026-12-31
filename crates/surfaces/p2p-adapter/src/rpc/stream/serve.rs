@@ -19,9 +19,9 @@ use super::backup_serve;
 use super::ending::{ends, TOKEN_EXPIRED};
 use super::open::{Entry, Opened, Watch};
 use super::sign_serve;
-use super::sign_slots::SigningSlots;
 use super::writing::{finish, refuse, write, write_item, Dropped};
 use super::StreamOperation;
+use crate::rpc::admission::Admission;
 use crate::rpc::dispatch::{refused, RpcService};
 use crate::rpc::frame::{Call, Failure, Reply};
 use crate::rpc::serve::{write_result, RpcSlot, SHUTTING_DOWN};
@@ -40,7 +40,7 @@ impl StreamHandler for Streams {
                 return;
             }
         };
-        let (edge, service, signing) = (admitted.edge, &admitted.service, admitted.signing);
+        let (edge, service, admission) = (admitted.edge, &admitted.service, admitted.admission);
         let InboundStream {
             peer,
             request,
@@ -49,7 +49,7 @@ impl StreamHandler for Streams {
             ..
         } = stream;
         let streaming = async {
-            if let Err(error) = serve(service, edge, signing, peer, request, send, recv).await {
+            if let Err(error) = serve(service, edge, admission, peer, request, send, recv).await {
                 tracing::debug!(peer_id = %peer, %error, "a P2P RPC stream was dropped");
             }
         };
@@ -90,7 +90,7 @@ where
 async fn serve(
     service: &RpcService,
     edge: &edge::Edge,
-    signing: &SigningSlots,
+    admission: &Admission,
     peer: &PeerId,
     request: &mut defra_pinc::ProtocolRequest,
     send: &mut ProtocolSendStream,
@@ -98,7 +98,7 @@ async fn serve(
 ) -> Result<(), Dropped> {
     // The serving rule is asked before the call is read, so a peer that is not
     // served learns nothing of it.
-    let call = match service.begin_stream(peer, request).await {
+    let call = match service.begin_stream(peer, request, admission).await {
         Ok(call) => call,
         Err(failure) => {
             let failure = not_run(failure, request);
@@ -117,14 +117,18 @@ async fn serve(
         // A conversation: the caller's own messages are what it reads, so it
         // is not one that ends when the caller says something.
         Entry::Sign(start) => {
-            // Taken before any check reads the store, and held to the end.
-            let _slot = match signing.take(peer) {
-                Ok(slot) => slot,
+            // Taken before any check reads the store, and held until the
+            // session is over: the refusal written then is not held up by it.
+            let place = match admission.sign(peer) {
+                Ok(place) => place,
                 Err(failure) => return refuse(edge, send, failure).await,
             };
             match service.open_sign(peer, token.as_deref(), txn, start).await {
-                Ok(session) => sign_serve::run(edge, send, recv, session).await,
-                Err(failure) => refuse(edge, send, unrun(failure, true)).await,
+                Ok(session) => sign_serve::run(edge, send, recv, session, place).await,
+                Err(failure) => {
+                    drop(place);
+                    refuse(edge, send, unrun(failure, true)).await
+                }
             }
         }
         Entry::Backup(operation) => {
@@ -134,7 +138,7 @@ async fn serve(
                 txn,
                 operation,
             };
-            backup_serve::run(service, edge, peer, call, send, recv).await
+            backup_serve::run(service, edge, admission, peer, call, send, recv).await
         }
         Entry::Watch(operation) => {
             let call = Call {
