@@ -204,9 +204,13 @@ impl ZanzibarStore for PersistentZanzibarStore {
             .await
             .map_err(|e| Error::Serialization(format!("store_policy: set key {}: {}", key, e)))?;
 
-        txn.commit()
-            .await
-            .map_err(|e| Error::Serialization(format!("store_policy: commit: {}", e)))?;
+        txn.commit().await.map_err(|error| {
+            if error.is_txn_conflict() {
+                Error::TransactionConflict(error.to_string())
+            } else {
+                Error::Serialization(format!("store_policy: commit: {}", error))
+            }
+        })?;
 
         Ok(())
     }

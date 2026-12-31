@@ -443,10 +443,6 @@ pub struct DB {
     /// Go's collection repository forbids these immediately, including for
     /// transactions that started before the deletion committed.
     pub(crate) forbidden_collection_ids: Arc<HopscotchMap<String, (), RandomState>>,
-    /// Policies activated by a binding whose cache publication is still in
-    /// flight. A committed binding must be visible to read authorization before
-    /// its new collection entry replaces the policy-less cached version.
-    pub(crate) binding_policies: Arc<HopscotchMap<String, schema::PolicyDescription, RandomState>>,
     /// Optional KMS service. When set, the document write path generates
     /// encrypted-field DEKs through the KMS (which persists them in its
     /// KeyStore for cross-peer serving) instead of inline-and-blockstore.
@@ -675,7 +671,6 @@ impl DB {
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             forbidden_collection_ids: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
-            binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),

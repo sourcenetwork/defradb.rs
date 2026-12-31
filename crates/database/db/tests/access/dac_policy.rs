@@ -3,8 +3,10 @@
 
 use std::sync::Arc;
 
+use acp::policy_yaml::{build_policy, parse_policy_yaml};
 use acp::{
-    LightClientStatus, MemoryZanzibarStore, Policy, PolicyNonce, RemotePolicies, ZanzibarStore,
+    LightClientStatus, MemoryZanzibarStore, PersistentZanzibarStore, Policy, PolicyNonce,
+    RemotePolicies, ZanzibarStore,
 };
 use db::{DacPolicies, DacPolicyError, NacConfig, NacManager, DB};
 use defra_core::RequestContext;
@@ -44,7 +46,12 @@ fn local_db() -> (DB, Arc<MemoryZanzibarStore>) {
 struct Remote {
     creators: Atom<Vec<String>>,
     nonces: Atom<Vec<Option<PolicyNonce>>>,
+    get_calls: Atom<usize>,
     unavailable: bool,
+    /// The body a lookup answers with, when it answers with one.
+    served: Option<Policy>,
+    /// A body another caller stores before this lookup's copy is kept.
+    winner: Option<(Arc<PersistentZanzibarStore>, Policy)>,
 }
 
 #[async_trait::async_trait]
@@ -71,7 +78,11 @@ impl RemotePolicies for Remote {
         if self.unavailable {
             return Err(acp::Error::PolicyLookup("provider offline".to_owned()));
         }
-        Ok(None)
+        self.get_calls.store(self.get_calls.load_clone() + 1);
+        if let Some((store, winner)) = &self.winner {
+            store.store_policy(winner).await?;
+        }
+        Ok(self.served.clone())
     }
 
     fn light_client_status(&self) -> acp::Result<LightClientStatus> {
@@ -245,6 +256,7 @@ fn an_added_policy_is_read_back_and_guards_a_collection() {
 
         let stored = db.get_dac_policy_as(&context, &id).await.unwrap().unwrap();
         assert_eq!(stored.name, "Sensitive Rows");
+        assert_eq!(stored.author.as_deref(), Some(OWNER_DID));
         let listed = db.list_dac_policies_as(&context).await.unwrap();
         assert!(listed.iter().any(|policy| policy.id == id));
         assert!(db
@@ -343,6 +355,7 @@ fn a_remote_policy_gets_the_caller_as_creator_and_a_local_copy() {
         );
         let kept = mirror.get_policy(&id).await.unwrap().expect("a local copy");
         assert_eq!(kept.name, "Sensitive Rows");
+        assert_eq!(kept.author.as_deref(), Some(OWNER_DID));
         db.validate_resource_interface(&id, "users").await.unwrap();
 
         let status = db.acp_light_client_status_as(&context).await.unwrap();
@@ -380,6 +393,285 @@ fn a_remote_policy_failure_keeps_its_cause_and_go_context() {
         assert!(
             matches!(*source, acp::Error::PolicyLookup(message) if message == "provider offline")
         );
+    })
+    .unwrap();
+}
+
+/// A node stores the policy it adds with its author, and a body it stored
+/// before that field existed keeps the bytes it has: re-adding it with the
+/// same counter succeeds, as it must for a host that registers its schema
+/// again on every start.
+#[test]
+fn re_adding_a_policy_keeps_the_body_the_node_already_holds() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = DB::from_arc(store.clone()).unwrap();
+        let zanzibar = Arc::new(PersistentZanzibarStore::from_store(store));
+        db.set_dac_policies(Arc::new(DacPolicies::local(zanzibar.clone())));
+        let context = acting(OWNER_DID);
+
+        let first = db
+            .add_dac_policy_with_counter_as(&context, POLICY, 1)
+            .await
+            .unwrap();
+        let stored = zanzibar.get_policy(&first).await.unwrap().expect("stored");
+        assert_eq!(stored.author.as_deref(), Some(OWNER_DID));
+        let again = db
+            .add_dac_policy_with_counter_as(&context, POLICY, 1)
+            .await
+            .unwrap();
+        assert_eq!(again, first);
+    })
+    .unwrap();
+}
+
+/// A body stored with no author, as every node upgraded to this field's
+/// node holds, re-adds under the same counter and keeps its author: the
+/// node never rewrites a body it holds.
+#[test]
+fn a_policy_stored_without_an_author_re_adds_unchanged() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let zanzibar = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
+        let parsed = parse_policy_yaml(POLICY).unwrap();
+        let legacy = build_policy(&parsed, 1).unwrap();
+        assert_eq!(legacy.author, None);
+        zanzibar.store_policy(&legacy).await.unwrap();
+
+        let db = DB::from_arc(store).unwrap();
+        db.set_dac_policies(Arc::new(DacPolicies::local(zanzibar.clone())));
+        let context = acting(OWNER_DID);
+        let added = db
+            .add_dac_policy_with_counter_as(&context, POLICY, 1)
+            .await
+            .unwrap();
+        assert_eq!(added, legacy.id);
+        assert_eq!(
+            zanzibar.get_policy(&added).await.unwrap().unwrap().author,
+            None,
+            "the held body keeps its bytes"
+        );
+    })
+    .unwrap();
+}
+
+/// A policy the node fetched from a remote ACP is kept with no author, and
+/// adding it again under the same nonce writes the body it holds unchanged.
+#[test]
+fn a_fetched_policy_re_adds_under_its_nonce_unchanged() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let remote = Arc::new(Remote::default());
+        let mirror = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
+        // What `DacPolicies::get` keeps after asking the remote ACP.
+        let parsed = parse_policy_yaml(POLICY).unwrap();
+        let mut fetched = build_policy(&parsed, 1).unwrap();
+        fetched.id = "remote-policy".to_owned();
+        assert_eq!(fetched.author, None);
+        mirror.store_policy(&fetched).await.unwrap();
+
+        let db = DB::from_arc(store).unwrap();
+        db.set_dac_policies(Arc::new(DacPolicies::remote(remote, mirror.clone())));
+        let context = acting(OWNER_DID);
+        let nonce = PolicyNonce([3; 32]);
+        let added = db
+            .add_dac_policy_with_nonce_as(&context, POLICY, nonce)
+            .await
+            .unwrap();
+        assert_eq!(added, "remote-policy");
+        assert_eq!(
+            mirror.get_policy(&added).await.unwrap().unwrap().author,
+            None,
+            "the held body keeps its bytes"
+        );
+    })
+    .unwrap();
+}
+
+/// A second identity that adds a policy the node already holds under the
+/// same ID, having stored it as the first identity did, succeeds and leaves
+/// the first identity its author.
+#[test]
+fn a_second_identity_adding_a_held_policy_keeps_the_first_author() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let zanzibar = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
+        let parsed = parse_policy_yaml(POLICY).unwrap();
+        let mut first = build_policy(&parsed, 1).unwrap();
+        first.author = Some(OWNER_DID.to_owned());
+        zanzibar.store_policy(&first).await.unwrap();
+
+        let db = DB::from_arc(store).unwrap();
+        db.set_dac_policies(Arc::new(DacPolicies::local(zanzibar.clone())));
+        let context = acting(STRANGER_DID);
+        let added = db
+            .add_dac_policy_with_counter_as(&context, POLICY, 1)
+            .await
+            .unwrap();
+        assert_eq!(added, first.id);
+        let held = zanzibar.get_policy(&added).await.unwrap().expect("stored");
+        assert_eq!(
+            held.author.as_deref(),
+            Some(OWNER_DID),
+            "the first identity keeps the policy"
+        );
+    })
+    .unwrap();
+}
+
+/// A lookup that fetches a body the remote ACP holds without an author, when
+/// another caller stored an authored body under the same ID before the copy
+/// is kept, keeps the held body: the returned copy and the stored copy both
+/// carry the first author.
+#[test]
+fn a_fetched_copy_keeps_the_author_the_node_recorded() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let zanzibar = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
+        let parsed = parse_policy_yaml(POLICY).unwrap();
+        let mut fetched = build_policy(&parsed, 1).unwrap();
+        fetched.id = "remote-policy".to_owned();
+        assert_eq!(fetched.author, None);
+        let mut winner = fetched.clone();
+        winner.author = Some(OWNER_DID.to_owned());
+        let remote = Arc::new(Remote {
+            served: Some(fetched),
+            winner: Some((zanzibar.clone(), winner)),
+            ..Default::default()
+        });
+        let db = DB::from_arc(store).unwrap();
+        db.set_dac_policies(Arc::new(DacPolicies::remote(
+            remote.clone(),
+            zanzibar.clone(),
+        )));
+
+        let policies = db.dac_policies().unwrap();
+        let got = policies
+            .get("remote-policy")
+            .await
+            .unwrap()
+            .expect("the fetched copy is kept");
+        assert_eq!(remote.get_calls.load_clone(), 1, "the remote lookup ran");
+        assert_eq!(
+            got.author.as_deref(),
+            Some(OWNER_DID),
+            "the returned copy keeps the held author"
+        );
+        assert_eq!(
+            zanzibar
+                .get_policy("remote-policy")
+                .await
+                .unwrap()
+                .unwrap()
+                .author
+                .as_deref(),
+            Some(OWNER_DID),
+            "the stored copy keeps the held author"
+        );
+    })
+    .unwrap();
+}
+
+/// A policy only the remote ACP holds binds to a collection through a patch:
+/// it is fetched and kept before the patch's transaction, so the transaction
+/// reads it where it commits and writes no copy of its own.
+#[test]
+fn a_patch_binds_a_policy_only_the_remote_acp_holds() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let mirror = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
+        let mut served = build_policy(&parse_policy_yaml(POLICY).unwrap(), 1).unwrap();
+        served.id = "remote-policy".to_owned();
+        let remote = Arc::new(Remote {
+            served: Some(served),
+            ..Default::default()
+        });
+        // No retry: a read of the policy that is not made before the
+        // transaction conflicts the patch's commit, and a retry would hide it.
+        let db = Arc::new(
+            DB::open_from_arc_with_options(store, db::DbOptions::new().with_max_txn_retries(0))
+                .await
+                .unwrap(),
+        );
+        db.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(mirror.clone())));
+        db.set_dac_policies(Arc::new(DacPolicies::remote(remote.clone(), mirror.clone())));
+        let context = acting(OWNER_DID);
+        db.add_collection(
+            &context,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"remote-policy","ResourceName":"users"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            db.get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema()
+                .policy
+                .as_ref()
+                .map(|policy| policy.id.as_str()),
+            Some("remote-policy")
+        );
+        assert!(mirror.get_policy("remote-policy").await.unwrap().is_some());
+        assert_eq!(remote.get_calls.load_clone(), 1, "asked once, outside the transaction");
+    })
+    .unwrap();
+}
+
+/// An explicit transaction asks no remote ACP, so it cannot bind a policy only
+/// the remote ACP holds: it is refused rather than bound under a body the node
+/// never held, which registering documents would write as a default policy.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing")]
+fn an_explicit_patch_refuses_a_policy_only_the_remote_acp_holds() {
+    use query::txn::TransactionRegistry;
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let mirror = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
+        let mut served = build_policy(&parse_policy_yaml(POLICY).unwrap(), 1).unwrap();
+        served.id = "remote-policy".to_owned();
+        let remote = Arc::new(Remote {
+            served: Some(served),
+            ..Default::default()
+        });
+        let db = Arc::new(DB::from_arc(store).unwrap());
+        db.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(mirror.clone())));
+        db.set_dac_policies(Arc::new(DacPolicies::remote(remote.clone(), mirror.clone())));
+        let context = acting(OWNER_DID);
+        db.add_collection(
+            &context,
+            r#"type Users @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let registry = db::DbTransactionRegistry::new(db.clone());
+        let tx = registry.begin_as(&context, false).await.unwrap();
+
+        let refused = registry
+            .patch_collection_in_txn_as(
+                &context,
+                tx.as_str(),
+                r#"[{"op":"add","path":"/Users/Policy","value":{"ID":"remote-policy","ResourceName":"users"}}]"#,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            refused.to_string().contains("held only by the remote ACP"),
+            "{refused}"
+        );
+        assert_eq!(remote.get_calls.load_clone(), 0, "a transaction asks no remote ACP");
+        assert!(mirror.get_policy("remote-policy").await.unwrap().is_none());
     })
     .unwrap();
 }

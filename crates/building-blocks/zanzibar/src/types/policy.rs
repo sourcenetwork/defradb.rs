@@ -34,6 +34,12 @@ pub struct Policy {
     pub attributes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "PolicySpecification::is_none")]
     pub specification: PolicySpecification,
+    /// The DID that added the policy, recorded by the node that stored it.
+    /// Absent for a policy this node never added (one fetched from a remote
+    /// ACP) and for a body written before the field existed; attaching such
+    /// a policy needs a node `add-dac-policy` grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
 }
 
 impl Policy {
@@ -46,7 +52,14 @@ impl Policy {
             resources: Vec::new(),
             attributes: BTreeMap::new(),
             specification: PolicySpecification::None,
+            author: None,
         }
+    }
+
+    /// Record `author` as the DID that added the policy.
+    pub fn with_author(mut self, author: impl Into<String>) -> Self {
+        self.author = Some(author.into());
+        self
     }
 
     pub fn with_resource(mut self, resource: Resource) -> Self {

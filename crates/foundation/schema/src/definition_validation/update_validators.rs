@@ -262,8 +262,11 @@ pub(super) fn validate_policy_not_modified(
             continue;
         }
 
-        if new_col.policy != old_col.policy {
-            let binds_existing = old_col.policy.is_none()
+        let policy_cid_changed =
+            old_col.policy_cid.is_some() && new_col.policy_cid != old_col.policy_cid;
+        if new_col.policy != old_col.policy || policy_cid_changed {
+            let binds_existing = !policy_cid_changed
+                && old_col.policy.is_none()
                 && new_col.policy.is_some()
                 && old_col.governance_root.is_some()
                 && new_col.governance_root == old_col.governance_root;

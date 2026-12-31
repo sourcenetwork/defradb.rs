@@ -461,7 +461,8 @@ async fn load_authorized_block_signature(
             }
             let collection = &collection;
             let effective_policy = database
-                .effective_policy_for_version(collection)
+                .effective_policy_for_version_in_txn(txn, collection)
+                .await
                 .map_err(|e| format!("failed to get collection policy: {}", e))?;
             if let Some(policy) = &effective_policy {
                 // Field blocks can be shared across documents, so allow if the

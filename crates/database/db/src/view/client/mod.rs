@@ -63,6 +63,9 @@ impl DbTransactionRegistry {
             .filter_map(|c| c.policy.as_ref())
             .filter(|_| db.dac_policies().is_some());
         for policy in policies {
+            db.validate_policy_attachment(context, &policy.id)
+                .await
+                .map_err(ViewError::policy)?;
             db.validate_resource_interface(&policy.id, &policy.resource_name)
                 .await
                 .map_err(ViewError::policy)?;

@@ -18,6 +18,7 @@ mod dac {
     }
     mod authoritative_absence;
     mod avg;
+    mod bind_added_version;
     mod bind_existing;
     mod bind_existing_deactivate;
     mod bind_existing_pinned;
@@ -200,6 +201,7 @@ mod nac {
     mod nac_start;
     mod new_encrypted_index;
     mod new_index;
+    mod policy_author;
     mod policy_upgrade;
     mod read_document;
     mod refresh_view;

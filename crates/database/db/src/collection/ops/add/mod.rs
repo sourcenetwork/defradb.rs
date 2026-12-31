@@ -54,9 +54,12 @@ impl crate::database::DB {
 
     /// Parse `sdl` against `known_collections`, validate it and check each
     /// `@policy` directive, producing the collections to create. Relations to
-    /// one of `kept` commit to the ID it has.
+    /// one of `kept` commit to the ID it has. `@policy` is checked against
+    /// the identity acting in `context`, which must be the policy's author or
+    /// hold the node `add-dac-policy` grant.
     pub(crate) async fn prepare_new_collections(
         &self,
+        context: &RequestContext,
         sdl: &str,
         known_collections: RapidHashMap<String, String>,
         kept: KeptCollections,
@@ -75,19 +78,37 @@ impl crate::database::DB {
             })?;
         schema::definition_validation::validate_new_collections_beside(&collections, &kept)
             .map_err(AddCollectionError::Validation)?;
-        self.check_policies(&collections).await?;
+        self.check_policies(context, &collections, &kept).await?;
         self.check_policy_bindings(&collections).await?;
         Ok(collections)
     }
 
+    /// Check every `@policy` the SDL names: its author, unless the SDL keeps
+    /// a collection of that name, and its resource interface.
     async fn check_policies(
         &self,
+        context: &RequestContext,
         collections: &[CollectionVersion],
+        kept: &KeptCollections,
     ) -> std::result::Result<(), AddCollectionError> {
         if self.dac_policies().is_none() {
             return Ok(());
         }
-        for policy in collections.iter().filter_map(|c| c.policy.as_ref()) {
+        for version in collections {
+            let Some(policy) = version.policy.as_ref() else {
+                continue;
+            };
+            // A kept name attaches nothing here: `Sorted::new` refuses the
+            // add when the stored definition, `@policy` included, differs, so
+            // a policy this SDL would bind is the one already bound.
+            if kept.id(&version.name).is_none() {
+                self.validate_policy_attachment(context, &policy.id)
+                    .await
+                    .map_err(|e| {
+                        AddCollectionError::policy_attachment(&e)
+                            .unwrap_or_else(|| AddCollectionError::Policy(e.to_string()))
+                    })?;
+            }
             self.validate_resource_interface(&policy.id, &policy.resource_name)
                 .await
                 .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
