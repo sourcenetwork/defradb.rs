@@ -64,6 +64,8 @@ testo issues::t_3044::indexed_collection_query_after_two_lenses_returns_migrated
 testo index::like_nil::like_skips_a_document_without_the_field
 # Go's JSON index never sees a top-level empty array, so `_all` misses it; Rust finds it, as without the index.
 testo index::json_array_filter::all_keeps_an_empty_array
+# Go's ordered JSON index returns a row per array element. Rust pages whole documents.
+testo cursor::json_boundary::multiple_json_leaves_still_make_one_row
 # Go fails a branchable sync with no connected peer with `timeout while syncing branchable collection`; Rust adds `: no peer is connected`.
 testo net::sync::branchable_answered::a_branchable_sync_with_no_connected_peer_fails
 # Go omits empty arrays from a composite index, so `_none` misses the empty array; Rust retains it.

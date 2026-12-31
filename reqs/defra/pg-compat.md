@@ -101,15 +101,6 @@ Any other aggregate argument that is not a column, `*` for `COUNT`, or a `COUNT`
 
 - **Parents:** ["defra"]
 
-# `defra.pg_compat.catalog.concurrent_index`: Concurrent index builds never register a name
-
-- **Parents:** ["defra.pg_compat.catalog"]
-- **Scenarios:** ["pg_compat::catalog::concurrent_index::concurrent_index_refusal_leaves_no_catalog_entry"]
-
-`CREATE INDEX CONCURRENTLY` in an explicit transaction reports `25001` (`CREATE INDEX CONCURRENTLY cannot run inside a transaction block`). The transaction then refuses ordinary statements with `25P02` until rollback. Outside a transaction, this server does not implement concurrent builds and reports `0A000` (`CREATE INDEX CONCURRENTLY is not supported`).
-
-Neither refusal adds a row to `pg_indexes`, even after rollback. Existing entries stay visible. A subsequent ordinary `CREATE INDEX` can register the refused name.
-
 # `defra.pg_compat.catalog.routing`: A catalog statement runs only when all its operations are supported
 
 - **Parents:** ["defra.pg_compat.catalog"]
