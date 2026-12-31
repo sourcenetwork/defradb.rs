@@ -117,6 +117,11 @@ Downsample refresh order (`WindowHeightPrefix`):
 - `orderedPair`, `reverse`, `sameBucket`: `[propext]`.
 - `closedPrefix`: `[propext, Quot.sound]`.
 
+Node startup after a store rewrite (`MissingStoreRoot`):
+
+- `original` and `untrusted`: no axioms
+- `empty`: `[propext]`
+
 View ACP cleanup and action recovery:
 
 - `ViewAcpAbort.commit_keeps`, `abort_cleans_unused`, `abort_keeps_twin`: *(no axioms)*. Transaction aborts undo only registrations no committed view uses; commits retain their registrations.
