@@ -253,6 +253,70 @@ fn test_time_format_matches_go_rfc3339_nano() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.document.typed_float32_json")]
+fn typed_float32_json_refuses_overflow_without_losing_list_elements() {
+    for number in [1e39, -1e39] {
+        let scalar = json!(number);
+        assert_eq!(
+            json_to_normal_value_for_kind(&scalar, &ScalarKind::NillableFloat32),
+            None
+        );
+        assert_eq!(
+            json_to_normal_value_for_kind(&scalar, &ScalarKind::NillableFloat64),
+            Some(NormalValue::Float64(number))
+        );
+        assert_eq!(
+            json_to_normal_value_for_array_kind(
+                &json!([2.5, number]),
+                &ScalarArrayKind::Float32Array
+            ),
+            None
+        );
+        let list = json!([null, 2.5, number]);
+        assert_eq!(
+            json_to_normal_value_for_array_kind(&list, &ScalarArrayKind::NillableFloat32Array),
+            None
+        );
+        assert_eq!(
+            json_to_normal_value_for_array_kind(&list, &ScalarArrayKind::NillableFloat64Array),
+            Some(NormalValue::NillableFloat64ElementArray(vec![
+                None,
+                Some(2.5),
+                Some(number)
+            ]))
+        );
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.typed_float32_json")]
+fn typed_float32_json_keeps_boundary_values_and_nulls() {
+    let endpoint = 3.4028235e38_f64;
+    assert_eq!(
+        json_to_normal_value_for_kind(&json!(endpoint), &ScalarKind::NillableFloat32),
+        Some(NormalValue::Float32(f32::MAX))
+    );
+    assert_eq!(
+        json_to_normal_value_for_array_kind(
+            &json!([endpoint, -endpoint]),
+            &ScalarArrayKind::Float32Array
+        ),
+        Some(NormalValue::Float32Array(vec![f32::MAX, f32::MIN]))
+    );
+    assert_eq!(
+        json_to_normal_value_for_array_kind(
+            &json!([null, -endpoint, null]),
+            &ScalarArrayKind::NillableFloat32Array
+        ),
+        Some(NormalValue::NillableFloat32ElementArray(vec![
+            None,
+            Some(f32::MIN),
+            None
+        ]))
+    );
+}
+
+#[test]
 fn datetime_string_becomes_time_not_string() {
     // The regression: a DateTime field MUST coerce to Time so reindexed
     // index entries match freshly-written ones (encode_time, not encode_string).

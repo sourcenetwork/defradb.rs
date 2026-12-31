@@ -668,6 +668,14 @@ What a document is, how it is named (`defra.document.id`, in `document-id.md`), 
 
 A `[String]` field given a string list (`["bafyA", "bafyB", "bafyC"]`) and a `[DateTime]` field given a time list (`2026-07-07T12:00:00Z`, `2026-07-08T12:00:00Z`) are stored with every element present, in order.
 
+# `defra.document.typed_float32_json`: Typed JSON numbers must fit their Float32 field
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["encoding_tests::typed_float32_json_refuses_overflow_without_losing_list_elements", "encoding_tests::typed_float32_json_keeps_boundary_values_and_nulls"]
+- **Scope:** "Native document tests: Testo cannot distinguish a converter returning None from a caller choosing to fall back to untyped JSON."
+
+Converting `1e39` or `-1e39` to a Float32 scalar returns `None`. A list with an overflowing element also returns `None`, rather than keeping a prefix or substituting null. A decimal rounding to the finite Float32 endpoint succeeds. Nullable lists retain real nulls in place. Float64 conversion accepts these wider finite numbers.
+
 # `defra.document.float32_reopen`: Reopening a store preserves Float32 fields
 
 - **Parents:** ["defra.document"]
