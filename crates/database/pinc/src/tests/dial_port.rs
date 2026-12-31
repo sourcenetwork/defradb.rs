@@ -10,9 +10,9 @@ use p2p::rt::oneshot;
 use p2p::transport::{P2PTransport, PeerAddr, PeerId};
 use regolith::sync::SegQueue;
 
-use super::{connect, loopback, run, PincAllowlistConfig, TestNode, IO_TIMEOUT};
+use super::{connect, hub_with, loopback, run, seed, PincAllowlistConfig, TestNode, IO_TIMEOUT};
 use crate::addr::socket_addrs;
-use crate::PincTransport;
+use crate::{PincEndpointConfig, PincTransport};
 
 /// A forwarding socket in front of a node, the network path a dialing node
 /// goes through. Once armed it loses the one flow that carries `dead_port`:
@@ -117,6 +117,8 @@ fn a_node_gets_out_of_a_dead_flow_without_moving_a_third_peer() {
         let a = TestNode::spawn().await;
         let c = TestNode::spawn().await;
         let b = TestNode::spawn().await;
+        // C keeps B away, or it would lead B to A around the hop.
+        c.transport.disconnect(&b.id).await.unwrap();
         // A third node's link to A uses none of the two flows this test uses.
         connect(&c.transport, &a.transport).await;
 
@@ -156,8 +158,11 @@ fn a_node_gets_out_of_a_dead_flow_without_moving_a_third_peer() {
             }
         }
         assert!(back, "the link did not come back within three dials");
-        assert_eq!(silent, 2, "the socket moved before two silent dials");
         let ports = hop.dialer_ports();
+        assert_eq!(
+            silent, 2,
+            "the link came back before two silent dials: {ports:?}"
+        );
         assert_eq!(
             ports.first().copied(),
             Some(b_listen.port()),
@@ -191,6 +196,172 @@ fn a_node_gets_out_of_a_dead_flow_without_moving_a_third_peer() {
         b.shutdown().await;
         c.shutdown().await;
     });
+}
+
+/// A node with the key of `seed`, listening on `listen`.
+async fn node_at(seed: &zeroize::Zeroizing<[u8; 32]>, listen: SocketAddr) -> TestNode {
+    let mut config = PincEndpointConfig::new(seed.clone(), listen);
+    config.allowlist = PincAllowlistConfig::AcceptAll;
+    config.max_connections = 8;
+    TestNode::with_config(config).await
+}
+
+/// Wait, with a bounded backoff, until `transport` holds addresses for `peer`.
+async fn wait_remotes(transport: &PincTransport, peer: &PeerId) -> Vec<SocketAddr> {
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let mut pause = Duration::from_millis(10);
+    loop {
+        let remotes = transport.remotes(peer).await.unwrap();
+        if !remotes.is_empty() {
+            return remotes;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no address was kept for the peer"
+        );
+        p2p::rt::time::sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_millis(200));
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.peers.pinc_dial_port")]
+fn a_peer_that_restarts_from_its_spare_port_is_still_dialed_by_id() {
+    run(async {
+        let a = TestNode::spawn().await;
+        let a_addr = socket_addrs(&a.transport.listen_addresses().await.unwrap())[0];
+        let b_seed = seed();
+        let b = node_at(&b_seed, loopback()).await;
+        let b_id = b.id.clone();
+        let b_listen = socket_addrs(&b.transport.listen_addresses().await.unwrap())[0];
+        b.shutdown().await;
+
+        // B comes to A ten times from its spare port, its listening port never used.
+        for round in 0..10 {
+            let b = node_at(&b_seed, b_listen).await;
+            b.transport.force_spare(&a.id, a_addr).await.unwrap();
+            connect(&b.transport, &a.transport).await;
+            wait_record(&a.transport, &b_id).await;
+            let remotes = wait_remotes(&a.transport, &b_id).await;
+            assert!(
+                remotes.iter().all(|addr| addr.port() == b_listen.port()),
+                "round {round}: A kept a spare port of B: {remotes:?}"
+            );
+            b.shutdown().await;
+            wait_unlinked(&a.transport, &b_id).await;
+        }
+
+        // B moves to a new address and comes once from its listening port.
+        let b = node_at(&b_seed, loopback()).await;
+        let moved = socket_addrs(&b.transport.listen_addresses().await.unwrap())[0];
+        assert_ne!(moved, b_listen, "the second node took the first one's port");
+        connect(&b.transport, &a.transport).await;
+        wait_record(&a.transport, &b_id).await;
+        b.shutdown().await;
+        wait_unlinked(&a.transport, &b_id).await;
+
+        // B listens at its new address, dialing nobody, and A reaches it by id alone.
+        let b = node_at(&b_seed, moved).await;
+        a.transport.dial(&b_id, vec![]).await.unwrap();
+        a.transport
+            .poll_until_connected(&b.id, IO_TIMEOUT)
+            .await
+            .unwrap();
+        b.transport
+            .poll_until_connected(&a.id, IO_TIMEOUT)
+            .await
+            .unwrap();
+        a.shutdown().await;
+        b.shutdown().await;
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.peers.pinc_dial_port")]
+fn a_third_node_is_never_told_a_spare_port() {
+    run(async {
+        let a = TestNode::spawn().await;
+        let b = TestNode::spawn().await;
+        let c = TestNode::spawn().await;
+        let a_addr = socket_addrs(&a.transport.listen_addresses().await.unwrap())[0];
+        let b_listen = socket_addrs(&b.transport.listen_addresses().await.unwrap())[0];
+        b.transport.force_spare(&a.id, a_addr).await.unwrap();
+        connect(&b.transport, &a.transport).await;
+        wait_record(&a.transport, &b.id).await;
+
+        // A introduces C to B, and C dials B: the address A passed on is B's listening one.
+        connect(&c.transport, &a.transport).await;
+        c.transport
+            .poll_until_connected(&b.id, IO_TIMEOUT)
+            .await
+            .unwrap();
+        let remotes = wait_remotes(&c.transport, &b.id).await;
+        assert!(
+            remotes.iter().all(|addr| addr.port() == b_listen.port()),
+            "C was told a spare port of B: {remotes:?}"
+        );
+        a.shutdown().await;
+        b.shutdown().await;
+        c.shutdown().await;
+    });
+}
+
+/// Nodes on a hub sign their records seconds after they connect, so A tells C
+/// about B before it can know which port of B is the spare one.
+#[test]
+#[mantra_macros::req_test("defra.net.peers.pinc_dial_port")]
+fn a_spare_port_told_before_the_record_serves_one_dial_and_is_not_kept() {
+    run(async {
+        let ticket = hub_with(false).await;
+        let on_hub = || {
+            let mut config = PincEndpointConfig::new(seed(), loopback());
+            config.max_connections = 8;
+            config.hubs = vec![ticket.clone()];
+            TestNode::with_config(config)
+        };
+        let a = on_hub().await;
+        let b = on_hub().await;
+        let c = on_hub().await;
+        let a_addr = socket_addrs(&a.transport.listen_addresses().await.unwrap())[0];
+        let b_listen = socket_addrs(&b.transport.listen_addresses().await.unwrap())[0];
+        b.transport.force_spare(&a.id, a_addr).await.unwrap();
+        connect(&b.transport, &a.transport).await;
+        connect(&c.transport, &a.transport).await;
+        c.transport
+            .poll_until_connected(&b.id, IO_TIMEOUT)
+            .await
+            .unwrap();
+
+        // The record settles within half a minute; until then C keeps nothing.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let remotes = loop {
+            let remotes = c.transport.remotes(&b.id).await.unwrap();
+            assert!(
+                remotes.iter().all(|addr| addr.port() == b_listen.port()),
+                "C kept a spare port of B: {remotes:?}"
+            );
+            if !remotes.is_empty() {
+                break remotes;
+            }
+            assert!(Instant::now() < deadline, "C never kept an address of B");
+            p2p::rt::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(remotes, vec![b_listen]);
+        a.shutdown().await;
+        b.shutdown().await;
+        c.shutdown().await;
+    });
+}
+
+/// Wait, with a bounded backoff, until `transport` holds a record for `peer`.
+async fn wait_record(transport: &PincTransport, peer: &PeerId) {
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let mut pause = Duration::from_millis(10);
+    while transport.record(peer).await.unwrap().is_none() {
+        assert!(Instant::now() < deadline, "no record arrived from the peer");
+        p2p::rt::time::sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_millis(200));
+    }
 }
 
 #[test]

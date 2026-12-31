@@ -30,6 +30,8 @@ net = { path = "../../building-blocks/net", default-features = false }
 pinc = { workspace = true }
 # The identity algorithm of a local link's proven peer.
 pinc-crypto = "0.1.0"
+# The addresses a peer's signed record names.
+pinc-connect = "0.1.0"
 nuclei = { workspace = true }
 # Tells a session pinc carries through a relay from a direct one.
 pinc-core = { workspace = true }

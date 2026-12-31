@@ -48,6 +48,7 @@ mod protocol_stream;
 mod reply_table;
 mod requests;
 mod seed;
+mod seen_addr;
 mod serve;
 mod services;
 mod stream_open;

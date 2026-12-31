@@ -25,9 +25,19 @@
 \*
 \* What must never happen: a flip moves another peer's link.
 \*
+\* A also keeps the addresses it sees. When B dials A, the port B's packet
+\* leaves from is what A sees. The port B's signed record names is the one B
+\* listens on, L, and that is the one A keeps: a spare port it saw is never
+\* kept. The book holds the ports A kept for B; S must never be in it. A third
+\* node that A tells about B keeps B's port by the same rule, so its book is
+\* this same book.
+\*
 \* The two RED runs that break liveness, not a safety property:
 \*   - NoFlip: B counts the silent dials but never flips its port;
 \*   - ListeningOnly: B flips its choice but sends from L always.
+\* The RED run that breaks safety:
+\*   - KeepsSpare: A books the port it saw on the inbound connection, so B's
+\*     spare port joins A's book and the invariant INV_NoSpareInBook fails.
 \*
 \* Where the model sits in the code:
 \*
@@ -35,6 +45,9 @@
 \*                   remote address to local socket map RoutedIo::send reads
 \*   misses, flips   Node::connection_checked, Node::dial_missed and
 \*                   Node::dial_answered in crates/database/pinc/src/endpoint.rs
+\*   book            lasting in crates/database/pinc/src/seen_addr.rs, read by
+\*                   Node::keep_seen_address in crates/database/pinc/src/serve.rs
+\*                   and by share_peers in crates/database/pinc/src/exchange.rs
 \*   Dial, answer    Node::connection_checked: Endpoint::connect plus answered,
 \*                   and Node::connected writing what arrived in the map
 \*   C's link        Node::peers; its socket stays what its map entry names
@@ -44,7 +57,8 @@ EXTENDS Naturals
 CONSTANTS
     Flips,      \* whether two silent dials in a row flip the dialer's port
     Route,      \* whether a datagram leaves from the port chosen for the peer
-    PerPeer     \* whether a flip changes only the failing peer's port
+    PerPeer,    \* whether a flip changes only the failing peer's port
+    KeepSeen    \* whether A keeps the port a packet from B was seen at
 
 VARIABLES
     alive,      \* flows that carry packets now, pairs <<peer, B's port>>
@@ -52,9 +66,10 @@ VARIABLES
     chosen,     \* the port B sends to each peer from now
     misses,     \* silent dials in a row to A so far
     linkA,      \* whether B holds a live link to A
-    linkC       \* whether B holds a live link to C
+    linkC,      \* whether B holds a live link to C
+    book        \* the ports A has kept for B
 
-vars == <<alive, broken, chosen, misses, linkA, linkC>>
+vars == <<alive, broken, chosen, misses, linkA, linkC, book>>
 
 \* B's two local ports: L listens, S is the spare.
 Ports == {"L", "S"}
@@ -71,6 +86,7 @@ TypeOK ==
     /\ misses \in 0..1                       \* a streak before the flip resets it
     /\ linkA \in BOOLEAN                     \* the link to A is up or not
     /\ linkC \in BOOLEAN                     \* the link to C is up or not
+    /\ book \subseteq Ports                  \* the ports A keeps for B
 
 \* Both links start as the code starts them: A not linked yet, C linked on L.
 Init ==
@@ -80,6 +96,7 @@ Init ==
     /\ misses = 0                                           \* no silent dial yet
     /\ linkA = FALSE                                        \* A is not linked
     /\ linkC = TRUE                                         \* C is linked on L
+    /\ book = {}                                            \* A has kept nothing yet
 
 \* The port B actually sends to `peer` from: the chosen one, or L when the
 \* routing defect is planted.
@@ -105,7 +122,7 @@ KillGood ==
         /\ linkA' = IF LinkFlow("A") = <<"A", p>>   \* if the link used it
                     THEN FALSE                      \* the link dies with it
                     ELSE linkA                      \* else the link stays up
-    /\ UNCHANGED <<chosen, misses, linkC>>          \* no port or count changes
+    /\ UNCHANGED <<chosen, misses, linkC, book>>    \* no port, count or book entry changes
 
 \* A roam breaks one flow to A for a time; a Restore later brings it back.
 \* The link dies when it was using the broken flow.
@@ -118,7 +135,7 @@ Break ==
         /\ linkA' = IF LinkFlow("A") = <<"A", p>>   \* if the link used it
                     THEN FALSE                      \* the link dies with it
                     ELSE linkA                      \* else the link stays up
-    /\ UNCHANGED <<chosen, misses, linkC>>          \* no port or count changes
+    /\ UNCHANGED <<chosen, misses, linkC, book>>    \* no port, count or book entry changes
 
 \* The network recovers one flow that was broken for a time.
 Restore ==
@@ -126,7 +143,7 @@ Restore ==
     /\ \E f \in broken :                            \* pick one of them
         /\ alive' = alive \cup {f}                  \* it works again
         /\ broken' = broken \ {f}                   \* it stops waiting
-    /\ UNCHANGED <<chosen, misses, linkA, linkC>>   \* nothing else moves
+    /\ UNCHANGED <<chosen, misses, linkA, linkC, book>>   \* nothing else moves
 
 \* B dials A from the port chosen for A. A reachable dial brings the link up
 \* and resets the count. A silent one raises the count; at the second, when
@@ -147,9 +164,15 @@ Dial ==
                                  ELSE chosen        \* no flip: the port stays
                ELSE /\ misses' = misses + 1         \* one more silent dial
                     /\ chosen' = chosen             \* the port stays for now
-    /\ UNCHANGED <<alive, broken, linkC>>           \* no flow or other link changes
+    /\ UNCHANGED <<alive, broken, linkC, book>>     \* no flow, other link or book entry changes
 
-Next == KillGood \/ Break \/ Restore \/ Dial
+\* A keeps the port a packet from B was seen at, or the port B's record names.
+Seen ==
+    /\ DialReaches                                   \* a packet from B reached A
+    /\ book' = book \cup {IF KeepSeen THEN SendPort("A") ELSE "L"}
+    /\ UNCHANGED <<alive, broken, chosen, misses, linkA, linkC>>
+
+Next == KillGood \/ Break \/ Restore \/ Dial \/ Seen
 
 Spec == Init /\ [][Next]_vars
         /\ WF_vars(Dial)                            \* a dial that stays possible happens
@@ -166,6 +189,9 @@ INV_OtherPeer == linkC /\ chosen["C"] = "L"
 
 \* No flow is both working and broken.
 INV_FlowParts == alive \cap broken = {}
+
+\* A never books a spare port of B: only the port B listens on.
+INV_NoSpareInBook == "S" \notin book
 
 \* The count stays in the range TypeOK names.
 StateBound == misses \in 0..1

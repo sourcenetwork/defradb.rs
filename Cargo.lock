@@ -3282,6 +3282,7 @@ dependencies = [
  "nuclei",
  "p2p",
  "pinc",
+ "pinc-connect",
  "pinc-core",
  "pinc-crypto",
  "rand 0.10.3",

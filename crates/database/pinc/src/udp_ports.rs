@@ -158,6 +158,14 @@ impl PortMap {
         route.peer = Some(peer.into());
     }
 
+    /// Move `remote` to the spare socket without waiting for two unanswered
+    /// dials.
+    #[cfg(test)]
+    pub(crate) fn move_to_spare(&mut self, remote: SocketAddr) {
+        let stamp = self.next_stamp();
+        self.touch(remote, stamp).which = Which::Spare;
+    }
+
     /// The addresses known for `peer`, oldest first.
     pub(crate) fn remotes_of(&self, peer: &str) -> Vec<SocketAddr> {
         let mut known: Vec<(u64, SocketAddr)> = self
@@ -270,6 +278,15 @@ impl UdpPorts {
     /// The addresses the map knows for `peer`.
     pub(crate) fn remotes_of(&self, peer: &str) -> Vec<SocketAddr> {
         self.routes.borrow().remotes_of(peer)
+    }
+
+    /// Send to `remote` from the spare socket, as a flipped dial does.
+    #[cfg(test)]
+    pub(crate) async fn move_to_spare(&self, peer: &str, remote: SocketAddr) {
+        let _ = self.spare().await;
+        let mut routes = self.routes.borrow_mut();
+        routes.remember(peer, remote);
+        routes.move_to_spare(remote);
     }
 
     /// `peer` answered, or refused: the run of unanswered dials ends. A refusal

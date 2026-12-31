@@ -18,7 +18,9 @@ use super::addr::node_to_peer_id;
 use super::command::ReplyBody;
 use super::endpoint::{Node, REPLY_DEADLINE};
 use super::inbound_budget::{InboundLease, PeerShare};
+use super::local_link::LinkAddr;
 use super::protocol_stream::{bridge, HANDLER_SEND_AHEAD};
+use super::seen_addr::{lasting, named_by, AddrSource};
 use super::services::{self, Service};
 use super::stream_protocols::{InboundStream, ProtocolRequest, Registered};
 use super::token::PincResponseToken;
@@ -239,6 +241,7 @@ where
                 write_reply(send, ReplyBody::Framed(wire::encode(&response)?)).await?;
             }
             services::STREAM_RECORD => {
+                self.keep_seen_address(peer, serial, &payload).await;
                 self.directory.insert(*peer, payload);
                 drop(lease);
                 let _ = send.finish().await;
@@ -413,6 +416,42 @@ where
                 &request.message_id,
                 &format!("failed to generate identity token: {error}"),
             ),
+        }
+    }
+
+    /// Keep the address `peer` was seen at, once its record verifies: a port the
+    /// record does not name is a spare one it is not reached at.
+    pub(super) async fn keep_seen_address(&self, peer: &NodeId, serial: u64, record: &[u8]) {
+        let connection = {
+            let peers = self.peers.borrow();
+            let found = peers
+                .get(peer)
+                .and_then(|links| links.iter().find(|link| link.serial == serial))
+                .filter(|link| link.source == AddrSource::Seen)
+                .map(|link| link.connection.clone());
+            found
+        };
+        let Some(connection) = connection else {
+            return;
+        };
+        let Some(remote) = connection
+            .stats()
+            .await
+            .ok()
+            .and_then(|stats| stats.route)
+            .map(|(_, remote)| remote)
+            .filter(|remote| !LinkAddr::is_link(remote))
+        else {
+            return;
+        };
+        let named = named_by(record, peer);
+        if named.is_empty() {
+            return;
+        }
+        if let Some(addr) = lasting(remote, &named) {
+            self.ep.add_address(*peer, addr);
+            self.ports
+                .remember(&node_to_peer_id(peer).to_string(), addr);
         }
     }
 
