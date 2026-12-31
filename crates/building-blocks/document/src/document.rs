@@ -9,7 +9,7 @@ use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::encoding::{
     canonical_cbor_key_order, cbor_to_normal_value, infer_json_value, normal_value_to_cbor,
-    normal_value_to_json, retype_float32, retype_stored_value,
+    normal_value_to_json, retype_float32, retype_stored_value, stored_blob,
 };
 use crate::error::{Error, Result};
 use crate::field::special::DOC_ID;
@@ -332,9 +332,15 @@ impl Document {
     /// current definition lacks (data written under an older schema version);
     /// such a field is kept by name with no CRDT type.
     pub fn load(&mut self, field: String, value: NormalValue) {
+        self.insert_loaded(field, value, true);
+    }
+
+    fn insert_loaded(&mut self, field: String, value: NormalValue, from_storage: bool) {
         let definition = self.collection.field_by_name(&field);
         let crdt_type = definition.map_or(CType::None, |f| f.crdt_type);
         let value = match definition {
+            // Only storage holds a Blob as text; from a lens a text is not one.
+            Some(definition) if from_storage && definition.kind.is_blob() => stored_blob(value),
             Some(definition) => retype_stored_value(value, &definition.kind),
             None => value,
         };
@@ -345,7 +351,7 @@ impl Document {
     /// Set a value the definition has not vouched for, as a lens or a
     /// migration produces it: kept dirty, never checked against the definition.
     pub fn set_unchecked(&mut self, field: String, value: NormalValue) {
-        self.load(field.clone(), value);
+        self.insert_loaded(field.clone(), value, false);
         if let Some(fv) = self.values.get_mut(&field) {
             fv.mark_dirty();
         }
@@ -507,11 +513,7 @@ impl Document {
                 _ => return Err(Error::CborDecode("map key must be text".into())),
             };
 
-            let mut normal_value = cbor_to_normal_value(v)?;
-            let definition = doc.collection.field_by_name(&key);
-            if definition.is_some_and(|field| field.kind.is_blob()) {
-                normal_value = crate::encoding::stored_blob(normal_value);
-            }
+            let normal_value = cbor_to_normal_value(v)?;
             doc.load(key, normal_value);
         }
 
