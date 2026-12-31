@@ -527,3 +527,19 @@ fn each_message_survives_a_round_trip_and_garbage_is_refused() {
         assert!(PieceReply::decode(&[0xff; 8]).is_err());
     }
 }
+
+#[nuclei::test]
+async fn a_failed_block_read_answers_missing_and_not_a_refusal() {
+    let h = reader_harness().await;
+    let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+    h.db.close().await.unwrap();
+
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .await;
+
+    assert_eq!(reply, PieceReply::Missing);
+}
