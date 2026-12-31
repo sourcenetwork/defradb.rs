@@ -362,6 +362,9 @@ testo collection::refresh::list_actions::refresh_collection_list_action_records_
 
 # Go's viewNode.Value copies each child with convertBetweenMaps, dropping the Hidden flag groupNode.Next sets, so a view over a GROUP window returns the rows outside it; Rust returns only the window.
 testo view::query_arguments::view_group_window_is_applied_once
+# Go caches a materialized view's relations in the view's field order and reads them back by position in the order the
+# request selects them, so a request in another order swaps them; Rust returns each relation under its own field.
+testo view::selection_aliases::view_relation_selected_twice_fills_both_aliases
 # Go marks a view's first synced version non-materialized; Rust gives it the default ViewStorage, Materialized (defra.net.sync.view_storage).
 testo net::sync::collection_version::view_materialization::a_views_first_synced_version_has_the_default_storage
 # Rust canonicalizes arithmetic NaN bits; Go's default Wasmtime engine retains the input payload.
