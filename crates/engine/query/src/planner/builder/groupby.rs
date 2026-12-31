@@ -101,6 +101,10 @@ impl super::Planner {
                                         // alias that shadows its name.
                                         inner_aggs.push(InnerAggregateDef {
                                             aggregate_type: inner_agg.aggregate_type,
+                                            filter: inner_agg
+                                                .targets
+                                                .first()
+                                                .and_then(|target| target.filter.clone()),
                                             output_key: inner_agg.output_name().to_string(),
                                             field_index,
                                             // Read the physical field, not a child alias shadowing its name.
@@ -163,6 +167,9 @@ impl super::Planner {
                                                         };
                                                     third_aggs.push(InnerAggregateDef {
                                                         aggregate_type: third_agg.aggregate_type,
+                                                        filter: third_agg.targets.first().and_then(
+                                                            |target| target.filter.clone(),
+                                                        ),
                                                         output_key: third_agg
                                                             .output_name()
                                                             .to_string(),

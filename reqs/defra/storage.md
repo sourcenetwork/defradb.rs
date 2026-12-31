@@ -8,6 +8,14 @@ Requirements that start in defradb.rs rather than in a Go integration test.
 
 How operators size the persistent store without selecting engine-specific names.
 
+# `defra.storage.rewrite.recovery`: Recover an interrupted store rewrite on node startup
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["node::rewrite_recovery::a_missing_root_restores_the_original_store_before_cleanup", "node::rewrite_recovery::a_lone_rewrite_is_refused_and_preserved"]
+- **Scope:** "On-disk node startup with a missing store directory."
+
+If a rewrite stops after moving `P` to `P.legacy`, starting a node at `P` restores the original store before removing any `P.rewrite`. If only `P.rewrite` exists, startup fails with `found an unfinished rewrite` and `restore the store and open it again`, leaving the copy intact and `P` absent. With no store or rewrite files, a fresh nested data path still opens normally.
+
 # `defra.storage.tuning`: Store tuning surface
 
 - **Parents:** ["defra.storage"]
@@ -21,6 +29,41 @@ How operators size the persistent store without selecting engine-specific names.
 - **Scenarios:** ["node::storage_tuning::a_store_sizing_the_store_cannot_hold_is_refused", "node::storage_tuning::a_start_flag_replaces_an_invalid_config_value", "node::storage_tuning::an_invalid_config_value_is_refused_when_the_store_opens", "node::storage_tuning::a_node_builder_refuses_tuning_over_explicit_regolith_options"]
 
 A sizing the store cannot hold is refused before the store opens. It is checked when a command opens the store, after `defradb start` has applied its own flags, so a valid flag replaces an invalid value in `config.yaml`, and a command that opens no store is not refused for it. A budget below 16 MiB is refused with `invalid config: store memory budget <bytes> bytes is below the minimum of 16777216 bytes`. A zero write buffer is refused with `invalid config: store write buffer size must be greater than 0 bytes`. A budget whose block cache and memtable bound exceed it, as explicit sizes can make it, is refused with `invalid config: store memory budget <budget> bytes cannot hold a <cache>-byte block cache and the <bound> bytes of memtables 2 <write>-byte write buffers with <chunk>-byte arena chunks may take`. A budget whose arena chunks take the whole memtable half, which explicit regolith options with large arena chunks can make, is refused with `store memory budget <budget> bytes leaves no room for a write buffer beside 2 write buffers' <chunk>-byte arena chunks`. A profile other than `server` with `--store memory` is refused with `invalid config: store profile <profile> sizes an on-disk store; a memory store keeps the memory preset, so leave datastore.store_profile (--store-profile) at server`, and an unknown profile with `invalid config: invalid store profile '<name>': expected 'server', 'embedded', or 'wasm'`. A `NodeBuilder` given non-default tuning or a profile other than `server` together with explicit `with_regolith_options` fails to build with `store tuning and a store profile do not apply over explicit regolith options; size the regolith options themselves`, with a data path or without one.
+
+# `defra.storage.compaction`: The store is compacted when the node is idle and as it closes
+
+- **Parents:** ["defra.storage"]
+
+The engine reclaims superseded data only when a level fills, so a node that has written and rewritten keeps dead bytes on disk. A compaction of the whole store frees them without changing any document, version or signed block. A node runs one when it has been quiet, and as it closes.
+
+# `defra.storage.compaction.idle`: A node that stops writing compacts its store
+
+- **Parents:** ["defra.storage.compaction"]
+- **Scenarios:** ["node::store_compaction::an_idle_node_compacts_its_store_and_reads_the_same_data", "node::store_compaction::an_in_memory_node_is_never_compacted"]
+
+After a node has committed no write for `datastore.compact_idle_secs` (default 60 seconds) and either has not compacted since it opened or has written, since its last compaction started, at least a quarter of the store's size in tables (every kind of write counts, the ones still in memory too), it compacts the store. A store that is already compact compacts in microseconds. The files on disk shrink, and every document, every version and every signed block reads exactly as it did before: the same `_docID`s, field values, `_commits` (cids, heights, heads, links and signatures) and signature checks. A node on an in-memory store, or one whose store has not been written enough since its last compaction, compacts nothing; a completed compaction's baseline is the writes at its start, so writes that land while it runs are not counted in it and another compaction is due after another idle period once a quarter of the store's table bytes has been written since it began, while an interrupted compaction leaves the store due.
+
+# `defra.storage.compaction.writes`: A node that keeps writing is not compacted
+
+- **Parents:** ["defra.storage.compaction"]
+- **Scenarios:** ["node::store_compaction::a_node_that_keeps_writing_is_not_compacted", "node::store_compaction::only_a_committed_transaction_counts_as_a_write"]
+
+A node that commits a write at least once per idle period never starts a compaction, however long it runs and however much it has written. A write that lands while a compaction runs stops it before its next slice; the slices already compacted stay compacted, and an interrupted compaction leaves the store due. A completed compaction's baseline is the writes at its start, so writes during it are not counted and another is due after another idle period once a quarter of the store's table bytes has been written since it began. Only one compaction of a store runs at a time.
+
+# `defra.storage.compaction.close`: A clean close compacts the store until a soft deadline
+
+- **Parents:** ["defra.storage.compaction"]
+- **Scenarios:** ["node::store_compaction::a_clean_close_compacts_the_store_within_its_budget", "node::store_compaction::a_close_leaves_a_compact_store_alone", "node::store_compaction::a_close_whose_budget_runs_out_reports_an_interrupted_compaction", "node::store_compaction::a_node_shut_down_to_wipe_its_store_does_not_compact_it"]
+- **Scope:** "the shutdown-during-idle, held-claim and concurrent-close clauses are covered by unit tests in `crates/database/db/src/database/close_tests.rs`, and the reopen clause by unit tests in `crates/engine/storage/src/backends/regolith/compaction/mod.rs`"
+
+When a node is shut down cleanly, after its requests have drained and its workers have stopped, it compacts a store that has not compacted since it opened or that the engine has written a quarter of its size in tables to since the last compaction, until `datastore.compact_on_close_secs` seconds (default 10) have passed: it checks the soft deadline before starting each slice, so the planning pass and a slice already running when the deadline passes may overrun it and finish before the close continues. If another compaction, or a slice a dropped one left running, still holds the store's claim, the close waits for it within the budget and then compacts the store if it is still due. The slices it finishes stay compacted when the budget ends it, a shutdown that arrives while an idle compaction runs stops it before its next slice instead of waiting for the rest of the store, and the data reads the same after a restart. A node that sets the budget to 0 closes without compacting, and so does one whose store is already compacted, one that is closed a second time, and one that is shut down to purge its data. A close that comes while another close compacts waits for it, so the store is never closed under the compaction. A failed close can be retried by a later close. Once the store has closed, no compaction keeps its directory locked, so dropping the store lets it be opened again unless a store backup is still copying it.
+
+# `defra.storage.compaction.config`: The compaction periods are configuration
+
+- **Parents:** ["defra.storage.compaction"]
+- **Scenarios:** ["node::store_compaction::the_compaction_flags_reach_the_node_options", "node::store_compaction::a_node_started_with_the_compaction_flags_keeps_its_documents_across_a_restart"]
+
+`defradb start` takes `--compact-idle-secs` and `--compact-on-close-secs` (or `DEFRA_COMPACT_IDLE_SECS` and `DEFRA_COMPACT_ON_CLOSE_SECS`) over `datastore.compact_idle_secs` and `datastore.compact_on_close_secs` in `config.yaml`; the flags and their environment variables apply to `defradb start`, and commands that open the store themselves, like `backup import --local`, use the `config.yaml` values. `NodeBuilder::with_compact_idle_after` and `with_compact_on_close_budget` set the same for an embedder. Unset, they are 60 and 10 seconds. A value of 0 turns that trigger off. The compaction counts as `defradb.storage.events` with the event `store_compaction_started`, `store_compaction_completed` (its bytes are the table bytes it freed) and `store_compaction_interrupted`.
 
 # `defra.index`: Secondary indexes
 
@@ -555,6 +598,13 @@ both read-only and read-write transactions on that database.
 
 A GraphQL write error carries `extensions.outcome`, and a REST write error body carries `outcome`, whenever the server knows the result. It is `aborted` for a refusal the server knows did not commit, such as invalid input, denial, a unique-index refusal, a transaction conflict, or a closed database; it is `indeterminate` when a storage failure may have followed the commit. An error whose commit state the server cannot classify carries no outcome, and no HTTP write path classifies an overload refusal because admission queues the request instead. Go sends no `outcome` and its clients discard the extra field, so this is a Rust-only addition. A client may resend an unchanged write only when the answer says `aborted`, or when its connection was never established; a retryable status alone is not enough. GraphQL reads are POSTs but are still retried on a retryable status, while the decision to resend a GraphQL write comes from its mutation operation.
 
+# `defra.txn.retained_view_abort`: A retained view does not suppress abort cleanup
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["shared_views::retained_view_refusal_awaits_direct_abort_callbacks"]
+- **Scope:** "Native test in crates/engine/datastore/tests/shared_views.rs: Testo cannot hold a namespace view across a direct datastore commit or observe its callback completion."
+
+When a view still holds a transaction, commit awaits its direct abort callbacks exactly once and returns `Cannot commit: transaction still has references`. No commit callback runs and the staged value is absent after the view drops. Releasing the view first allows the write and only the commit callbacks.
 # `defra.txn.http_commit_bound`: A live server bounds its answer on a commit
 
 - **Parents:** ["defra.txn"]
@@ -658,7 +708,7 @@ The HTTP client sends a write (a commit, a REST write, a GraphQL mutation) again
 # `defra.txn.commit_outcome.statement_atomicity`: A failed statement in an explicit transaction leaves nothing of itself
 
 - **Parents:** ["defra.txn.commit_outcome"]
-- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones"]
+- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones", "txn::unique_isolation::a_self_colliding_update_rolls_back_only_its_statement"]
 
 In an explicit transaction, a document created by an earlier statement stays after a later statement fails, and the failed statement leaves nothing: a second create of the same document fails with `a document with the given ID already exists`, the transaction commits, and exactly one document reads back. A statement's failure carries no commit outcome, because the transaction is still open.
 
@@ -693,6 +743,14 @@ A `Float64` field in the same document retains its greater precision.
 Updating an unrelated field on a document with stored `[DateTime]` and `[DateTime!]` fields succeeds without resending either array. Both arrays read back in their original order, with null elements in their original positions and every non-null element keeping the same numeric timestamp, including fractional seconds.
 
 After building an index from stored `[DateTime!]` values, an element equality lookup matches the exact timestamp, not a neighboring timestamp with a different fraction. A later rebuild preserves the results of that lookup on the live index.
+
+# `defra.document.optional_float_lists`: Optional float lists do not turn invalid numbers into nulls
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["encoding_tests::optional_float_lists_reject_nonfinite_values_like_ordinary_lists", "encoding_tests::optional_float_lists_preserve_null_empty_and_number_tokens"]
+- **Scope:** "document crate tests, not Testo: JSON input cannot express NaN or either infinity, or distinguish an absent Rust list from an absent element"
+
+Rendering a present optional list of Float32 or Float64 values rejects any non-finite element with `NonFiniteFloat`, naming `NaN`, `+Inf` or `-Inf`, just as a required list does. This also holds for a later element and when reading a document as a map. An absent list is `null`, an empty list is `[]`, and genuine null elements stay null. Finite numbers have the same decimal tokens as in a required list.
 
 # `defra.collection.deterministic_id`: Collection IDs are deterministic
 

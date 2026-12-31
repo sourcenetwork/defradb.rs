@@ -40,6 +40,16 @@ pub(super) fn outcome(
     }
 }
 
+/// Closes the database as the run ends: the store is compacted as it closes,
+/// unless a purge is about to wipe it.
+pub(super) async fn close_database(database: &db::DB, purge_requested: bool) -> db::Result<()> {
+    if purge_requested {
+        database.close_without_compaction().await
+    } else {
+        database.close().await
+    }
+}
+
 /// Records the first purge and asks the node to shut down.
 pub(super) struct CliPurge {
     requested: AtomicBool,
@@ -115,6 +125,31 @@ pub(super) fn wipe_target(config: &Config) -> Result<storage::WipeTarget> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The compactions a database with something to compact makes as it
+    /// closes for `purge_requested`.
+    fn compactions_of_a_close(purge_requested: bool) -> storage::CompactionCounts {
+        use storage::corekv::{Store, Writer};
+        let dir = tempfile::tempdir().unwrap();
+        let store = storage::RegolithStore::open(dir.path()).unwrap();
+        let watch = store.compaction_watch();
+        let database = db::DB::with_options(store, db::DbOptions::default()).unwrap();
+        workers::block_on(async {
+            let mut txn = database.store().new_txn(false).await.unwrap();
+            txn.set(b"key", b"value").await.unwrap();
+            txn.commit().await.unwrap();
+            close_database(&database, purge_requested).await.unwrap();
+        })
+        .unwrap();
+        watch.counts()
+    }
+
+    #[test]
+    fn a_purge_closes_the_database_without_compacting_it_and_a_stop_compacts() {
+        let stopped = compactions_of_a_close(false);
+        assert_eq!((stopped.started, stopped.completed), (1, 1));
+        assert_eq!(compactions_of_a_close(true).started, 0);
+    }
 
     fn target() -> storage::WipeTarget {
         storage::WipeTarget {

@@ -13,7 +13,7 @@ use sqlparser::ast::{BinaryOperator, Expr, Query, UnaryOperator, Visit, Visitor}
 use super::bind::Column;
 use super::{pg_error, Budget, JoinClause, JoinPlan, JoinType, Key, OnTypes, WorkSlice};
 use crate::bridge::expr::{bind_filter, peel_nested, Filter};
-use crate::bridge::FieldTypeMap;
+use crate::bridge::{graphql_name, FieldTypeMap};
 use crate::encode::pg_type_name;
 use crate::handler::translation_error;
 
@@ -125,6 +125,9 @@ impl PredicateScope<'_> {
             Expr::CompoundIdentifier(parts) => &parts.last().unwrap().value,
             _ => return Ok(()),
         };
+        // Before the column is looked up: a name that is not a GraphQL name is
+        // refused as such, not as a column the join does not have.
+        graphql_name(field).map_err(translation_error)?;
         let table = self.plan.predicate_table(part).map_err(translation_error)?;
         let column = Column::resolve(self.schemas, self.plan, table.as_ref(), field)?;
         let kind = column.kind.unwrap_or(ScalarKind::None);

@@ -107,6 +107,14 @@ wakes nobody (`Red_CounterNoWake`).
 | Gap detection | The stream ends, and the end wakes a reader that already drained what it had. A loss recorded after the last message, just before the queue ended, is checked on the end too, so it ends the stream for a resync instead of reading as a plain complete. | `crates/foundation/events/tests/unit/channel_bus.rs` `overflow_wakes_reader_that_drained_before_loss_was_recorded`; `crates/database/db/tests/stream/delivery.rs` `a_loss_recorded_before_the_queue_ended_is_a_resync_not_a_plain_end`, `a_queue_that_ends_without_a_loss_completes_without_a_resync`; `SseDelivery` `LossEndsStream`, `DeliveryFrames` `INV_LossReported` |
 | Combination | Supported: on every result and on the end of the stream (subscribing again first), read the update journal from the cursor. | `ChangeDelivery.tla` `MC_ChangeDelivery_Green_Closing.cfg` |
 
+### Polling a GraphQL subscription through the C API
+
+If the event queue loses an update, `defra_subscription_poll` returns a final
+GraphQL result (status `0`) with `data: null` and `errors[0].extensions.code`
+set to `RESYNC_REQUIRED`. Close that ID, subscribe again, then read the
+current state. A subscription that ends normally reports the end (status `1`)
+without a resync result.
+
 ### Skipping a client's own writes
 
 A client that both writes and subscribes can tag its requests with an origin of its
