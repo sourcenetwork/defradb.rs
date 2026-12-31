@@ -356,6 +356,7 @@ impl Planner {
             &child_scan_mapping,
             &child_scope_path,
             reads_gated,
+            None,
         )?;
 
         child_plan = self.add_similarity_nodes(

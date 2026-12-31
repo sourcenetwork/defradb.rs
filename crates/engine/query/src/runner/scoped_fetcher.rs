@@ -664,6 +664,22 @@ impl DocFetcher for ScopedFetcher {
             .await
     }
 
+    fn supports_fulltext_ranking(&self) -> bool {
+        self.inner.supports_fulltext_ranking()
+    }
+
+    async fn search_fulltext_matches(
+        &self,
+        collection_name: &str,
+        field_name: &str,
+        query: &str,
+    ) -> Result<rapidhash::RapidHashMap<u64, f64>> {
+        self.allowed(collection_name)?;
+        self.inner
+            .search_fulltext_matches(collection_name, field_name, query)
+            .await
+    }
+
     async fn open_raw_collection_stream(
         &self,
         collection_name: &str,

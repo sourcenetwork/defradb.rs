@@ -44,6 +44,12 @@ pub trait DocStream: MaybeSend {
         0
     }
 
+    /// The short ID of the document last returned, for a stream over a list of
+    /// them. `None` when this stream does not know it.
+    fn short_id(&self) -> Option<u64> {
+        None
+    }
+
     /// Finish with the stream, whether or not it was exhausted.
     ///
     /// A consumer that stops pulling early (a satisfied `LimitNode` above a

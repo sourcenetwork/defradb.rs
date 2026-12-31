@@ -12,6 +12,24 @@ use crate::document::DocumentMapping;
 use crate::error::Result;
 use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
 
+/// Where a node's scores come from.
+pub enum Bm25Scores {
+    /// The search's scores by document ID.
+    ByDoc(RapidHashMap<String, f64>),
+    /// The scan below read this search's matches best first, and set each
+    /// document's score as it did. The count is the documents it scored.
+    FromScan(u64),
+}
+
+impl Bm25Scores {
+    fn scored(&self) -> u64 {
+        match self {
+            Self::ByDoc(scores) => scores.len() as u64,
+            Self::FromScan(scored) => *scored,
+        }
+    }
+}
+
 /// BM25Node injects pre-computed BM25 scores into documents.
 ///
 /// During `next()`, extracts the doc_id from each source document, looks up
@@ -21,11 +39,11 @@ pub struct BM25Node {
     document_mapping: DocumentMapping,
     score_index: usize,
     query: String,
-    precomputed_scores: RapidHashMap<String, f64>,
+    scores: Bm25Scores,
     /// Whether a permission filter below this node hides rows from the reader.
-    /// The score map holds every document the search scored, readable or not,
+    /// The scores hold every document the search scored, readable or not,
     /// so a reader under access control is told only of the scored rows that
-    /// reached this node. Its keys are this collection's documents (a path
+    /// reached this node. They are this collection's documents (a path
     /// through a relation lifts scores onto them), so a collection without
     /// access control has none the reader cannot read.
     reads_gated: bool,
@@ -42,7 +60,7 @@ impl BM25Node {
         document_mapping: DocumentMapping,
         score_index: usize,
         query: String,
-        precomputed_scores: RapidHashMap<String, f64>,
+        scores: Bm25Scores,
         reads_gated: bool,
     ) -> Self {
         Self {
@@ -50,7 +68,7 @@ impl BM25Node {
             document_mapping,
             score_index,
             query,
-            precomputed_scores,
+            scores,
             reads_gated,
             scored_rows: 0,
             current_doc: Doc::default(),
@@ -80,10 +98,13 @@ impl PlanNode for BM25Node {
 
         let mut doc = self.source.take_value();
 
-        let found = doc
-            .doc_id()
-            .and_then(|id| self.precomputed_scores.get(id))
-            .copied();
+        let found = match &self.scores {
+            Bm25Scores::ByDoc(scores) => doc.doc_id().and_then(|id| scores.get(id)).copied(),
+            Bm25Scores::FromScan(_) => doc
+                .get(self.score_index)
+                .and_then(JsonValue::as_f64)
+                .filter(|score| *score > 0.0),
+        };
         self.scored_rows += u64::from(found.is_some());
         let score = found.unwrap_or(0.0);
 
@@ -154,7 +175,7 @@ impl PlanNode for BM25Node {
         let docs_scored = if self.reads_gated {
             self.scored_rows
         } else {
-            self.precomputed_scores.len() as u64
+            self.scores.scored()
         };
         obj.insert("docsScored".to_string(), serde_json::json!(docs_scored));
 

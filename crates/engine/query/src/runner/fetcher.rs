@@ -449,6 +449,21 @@ impl DocFetcher for FetcherWrapper {
             })
     }
 
+    fn supports_fulltext_ranking(&self) -> bool {
+        self.get_fetcher().supports_fulltext_ranking()
+    }
+
+    async fn search_fulltext_matches(
+        &self,
+        collection_name: &str,
+        field_name: &str,
+        query: &str,
+    ) -> Result<RapidHashMap<u64, f64>> {
+        self.get_fetcher()
+            .search_fulltext_matches(collection_name, field_name, query)
+            .await
+    }
+
     async fn get_view_cache_items(&self, collection_id: u32) -> Result<Vec<Bytes>> {
         self.get_fetcher()
             .get_view_cache_items(collection_id)

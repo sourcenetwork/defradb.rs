@@ -36,7 +36,7 @@ pub use aggregate::{
     MinSourceMeta, SumNode, SumSourceMeta,
 };
 pub use alldocs::AllDocsNode;
-pub use bm25::BM25Node;
+pub use bm25::{BM25Node, Bm25Scores};
 pub use cached_view_fetcher::CachedViewFetcher;
 pub(crate) use chunk_gate::{get_projected, ChunkGate};
 pub(crate) use chunk_once::source_index as chunk_source_index;

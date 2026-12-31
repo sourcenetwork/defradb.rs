@@ -10,9 +10,10 @@ use crate::error::{QueryError, Result};
 use crate::mapper::{AggregateType, Requestable, Select};
 use crate::plan::aggregate::target_stores_floats_in;
 use crate::plan::{
-    AverageNode, AvgSourceMeta, BM25Node, CountNode, CountSourceMeta, MaxNode, MaxSourceMeta,
-    MinNode, MinSourceMeta, SimilarityNode, SumNode, SumSourceMeta,
+    AverageNode, AvgSourceMeta, BM25Node, Bm25Scores, CountNode, CountSourceMeta, MaxNode,
+    MaxSourceMeta, MinNode, MinSourceMeta, SimilarityNode, SumNode, SumSourceMeta,
 };
+use crate::planner::fulltext_page::RankedMatches;
 use crate::planner::PlanNode;
 use schema::{FieldKind, ScalarArrayKind};
 
@@ -91,7 +92,8 @@ impl Planner {
     ///
     /// Scores are pre-computed from the inverted index and injected here.
     /// `reads_gated` is whether a permission filter below `plan` hides rows from
-    /// the reader, which decides what a node may report of its search.
+    /// the reader, which decides what a node may report of its search. `ranked`
+    /// is the search whose matches the scan below reads best first.
     pub(super) fn add_bm25_nodes(
         &self,
         mut plan: Box<dyn PlanNode>,
@@ -99,27 +101,28 @@ impl Planner {
         mapping: &DocumentMapping,
         scope_path: &[String],
         reads_gated: bool,
+        ranked: Option<&RankedMatches>,
     ) -> Result<Box<dyn PlanNode>> {
         for field in &select.fields {
             if let Requestable::FullTextSearch(fts) = field {
-                let score_index = mapping
-                    .try_find_index_from_render_key(fts.output_name())
-                    .ok_or_else(|| {
-                        QueryError::internal(format!(
-                            "BM25 score output '{}' not found in mapping render keys",
-                            fts.output_name()
-                        ))
-                    })?;
+                let score_index = score_index(fts.output_name(), mapping)?;
 
-                let score_key = Planner::fts_score_key(scope_path, fts.output_name());
-                let precomputed = self.fts_scores.get(&score_key).cloned().unwrap_or_default();
+                let scores = match ranked.filter(|ranked| ranked.output_name == fts.output_name()) {
+                    Some(ranked) => Bm25Scores::FromScan(ranked.scored),
+                    None => {
+                        let score_key = Planner::fts_score_key(scope_path, fts.output_name());
+                        Bm25Scores::ByDoc(
+                            self.fts_scores.get(&score_key).cloned().unwrap_or_default(),
+                        )
+                    }
+                };
 
                 plan = Box::new(BM25Node::new(
                     plan,
                     mapping.clone(),
                     score_index,
                     fts.query.clone(),
-                    precomputed,
+                    scores,
                     reads_gated,
                 ));
             }
@@ -398,4 +401,15 @@ impl Planner {
         }
         Ok(plan)
     }
+}
+
+/// Where a document holds the score a query names `output_name`.
+pub(super) fn score_index(output_name: &str, mapping: &DocumentMapping) -> Result<usize> {
+    mapping
+        .try_find_index_from_render_key(output_name)
+        .ok_or_else(|| {
+            QueryError::internal(format!(
+                "BM25 score output '{output_name}' not found in mapping render keys"
+            ))
+        })
 }

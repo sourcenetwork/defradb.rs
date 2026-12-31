@@ -731,6 +731,26 @@ impl DocFetcher for LensedDocFetcher {
         .await
     }
 
+    fn supports_fulltext_ranking(&self) -> bool {
+        true
+    }
+
+    async fn search_fulltext_matches(
+        &self,
+        collection_name: &str,
+        field_name: &str,
+        query: &str,
+    ) -> query::error::Result<rapidhash::RapidHashMap<u64, f64>> {
+        crate::read::fulltext::matches(
+            &*self.shared_txn()?,
+            collection_name,
+            field_name,
+            query,
+            None,
+        )
+        .await
+    }
+
     async fn get_by_index_scan(
         &self,
         collection_name: &str,

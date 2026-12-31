@@ -12,6 +12,8 @@ use schema::{CollectionVersion, FieldDescription, FieldKind};
 
 use super::super::nested_profile::ScopedFulltextProfile;
 use crate::fetcher::FetchByIdsResult;
+use crate::mapper::{Field, FullTextSearch, OrderBy, OrderCondition, OrderDirection};
+use crate::planner::fulltext_page::RankedSearch;
 use crate::planner::Planner;
 use schema::PolicyDescription;
 
@@ -834,7 +836,7 @@ fn a_refused_bm25_precompute_fails_the_request() {
 
         let runner = QueryRunner::new(fetcher, vec![]);
         let error = runner
-            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
+            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None, None)
             .await
             .expect_err("the precompute's refusal is the request's");
         assert!(
@@ -883,7 +885,7 @@ fn precompute_fulltext_scores_scopes_nested_bm25_aliases() {
 
     let runner = QueryRunner::new(fetcher, vec![]);
     let scores = runner
-        .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
+        .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None, None)
         .await
         .unwrap();
 
@@ -936,7 +938,13 @@ fn precompute_fulltext_scores_skips_nested_local_bm25_fields() {
 
         let runner = QueryRunner::new(fetcher, vec![]);
         let scores = runner
-            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
+            .precompute_fulltext_scores(
+                &select,
+                runner.fetcher.as_ref(),
+                &collections_map,
+                None,
+                None,
+            )
             .await
             .unwrap();
 
@@ -1215,7 +1223,13 @@ fn a_strict_search_fails_when_an_access_check_on_its_path_cannot_be_answered() {
             }))
             .for_request(defra_core::RequestContext::ambient().with_strict_access_reads());
         let error = runner
-            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
+            .precompute_fulltext_scores(
+                &select,
+                runner.fetcher.as_ref(),
+                &collections_map,
+                None,
+                None,
+            )
             .await
             .expect_err("a check that cannot be answered fails a strict read");
         assert!(
@@ -1238,7 +1252,13 @@ fn a_search_leaves_out_a_document_whose_access_check_cannot_be_answered() {
             fail_checks: true,
         }));
         let scores = runner
-            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
+            .precompute_fulltext_scores(
+                &select,
+                runner.fetcher.as_ref(),
+                &collections_map,
+                None,
+                None,
+            )
             .await
             .unwrap();
         // The unanswerable check hides the function, so the file it points at
@@ -1288,6 +1308,7 @@ fn an_app_read_check_decides_which_documents_of_a_path_score() {
                     runner.fetcher.as_ref(),
                     &collections_map,
                     None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -1320,6 +1341,7 @@ fn only_an_authenticated_bypass_reader_is_spared_the_access_check() {
                     runner.fetcher.as_ref(),
                     &collections_map,
                     identity,
+                    None,
                 )
                 .await;
             match (spared, result) {
@@ -1368,7 +1390,13 @@ fn a_failing_app_validator_hides_the_path_document_as_it_hides_a_read() {
             }))
             .with_read_validator(Arc::new(FailingFunctionReads));
         let scores = runner
-            .precompute_fulltext_scores(&select, runner.fetcher.as_ref(), &collections_map, None)
+            .precompute_fulltext_scores(
+                &select,
+                runner.fetcher.as_ref(),
+                &collections_map,
+                None,
+                None,
+            )
             .await
             .unwrap();
         assert!(
@@ -1377,4 +1405,32 @@ fn a_failing_app_validator_hides_the_path_document_as_it_hides_a_read() {
         );
     })
     .unwrap()
+}
+
+/// A relation or a stored field under the score's own name leaves two values an
+/// order by that name could mean, so no search ranks the page.
+#[test]
+fn a_score_that_shares_its_name_ranks_no_page() {
+    let (_, function, _) = parsed_relation_collections();
+    let ranks = |select: Select| RankedSearch::of(&select, &function).is_some();
+    let scored = |name: &str| {
+        Select::new("Function")
+            .with_fulltext_search(
+                FullTextSearch::new(vec!["content".to_string()], "apple").with_alias(name),
+            )
+            .with_order(
+                OrderBy::new().with_condition(OrderCondition::new(name, OrderDirection::Desc)),
+            )
+            .with_limit(2)
+    };
+    let page = || scored("score");
+    let named = |alias: &str| {
+        let mut file = Select::new("File");
+        file.field = Field::with_alias("file", alias);
+        page().with_select(file)
+    };
+    assert!(ranks(page()));
+    assert!(ranks(named("book")));
+    assert!(!ranks(named("score")));
+    assert!(!ranks(scored("content")));
 }

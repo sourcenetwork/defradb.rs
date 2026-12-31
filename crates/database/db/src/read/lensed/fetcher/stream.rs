@@ -67,6 +67,10 @@ impl DocStream for LensedDocStream {
         self.inner.index_fetches()
     }
 
+    fn short_id(&self) -> Option<u64> {
+        self.inner.short_id()
+    }
+
     async fn close(&mut self) -> query::error::Result<()> {
         let closed = self.inner.close().await;
         // A closed stream no longer holds its transaction, so the fetcher

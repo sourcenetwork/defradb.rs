@@ -985,6 +985,26 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(RapidHashMap::new())
     }
 
+    /// Whether this fetcher can answer [`Self::search_fulltext_matches`] and
+    /// stream documents by the short IDs it returns, in the order given and
+    /// each with its [`DocStream::short_id`].
+    fn supports_fulltext_ranking(&self) -> bool {
+        false
+    }
+
+    /// Score every document `query` matches, by short ID: what
+    /// [`Self::search_fulltext_scored_within`] answers, before each match's
+    /// document ID is read.
+    async fn search_fulltext_matches(
+        &self,
+        collection_name: &str,
+        field_name: &str,
+        query: &str,
+    ) -> Result<RapidHashMap<u64, f64>> {
+        let _ = (collection_name, field_name, query);
+        Ok(RapidHashMap::new())
+    }
+
     /// Open a pull-based bounded raw collection stream without hydrating `Document` objects.
     ///
     /// Implementations MUST verify on the snapshot-loaded collection that its

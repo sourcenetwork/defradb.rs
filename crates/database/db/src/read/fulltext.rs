@@ -6,6 +6,7 @@ use rapidhash::RapidHashMap;
 use crate::collection::loader::load_collection_for_fulltext;
 use crate::txn::DbTxn;
 
+/// The score of each match, by document ID.
 pub(super) async fn search(
     txn: &DbTxn,
     collection_name: &str,
@@ -13,6 +14,23 @@ pub(super) async fn search(
     query: &str,
     candidates: Option<&[u64]>,
 ) -> Result<RapidHashMap<String, f64>> {
+    let scores = matches(txn, collection_name, field_name, query, candidates).await?;
+    let systemstore = txn
+        .systemstore()
+        .map_err(|e| QueryError::execution(format!("failed to get systemstore: {e}")))?;
+    crate::docid::map::resolve_doc_id_scores(&systemstore, scores)
+        .await
+        .map_err(|e| QueryError::execution(format!("doc ID resolution error: {e}")))
+}
+
+/// The score of each match, by short ID.
+pub(super) async fn matches(
+    txn: &DbTxn,
+    collection_name: &str,
+    field_name: &str,
+    query: &str,
+    candidates: Option<&[u64]>,
+) -> Result<RapidHashMap<u64, f64>> {
     let systemstore = txn
         .systemstore()
         .map_err(|e| QueryError::execution(format!("failed to get systemstore: {e}")))?;
@@ -27,11 +45,8 @@ pub(super) async fn search(
     let datastore = txn
         .datastore()
         .map_err(|e| QueryError::execution(format!("failed to get datastore: {e}")))?;
-    let scores = index
+    index
         .search_scored_within(&datastore, query, candidates)
         .await
-        .map_err(|e| QueryError::execution(format!("fulltext search error: {e}")))?;
-    crate::docid::map::resolve_doc_id_scores(&systemstore, scores)
-        .await
-        .map_err(|e| QueryError::execution(format!("doc ID resolution error: {e}")))
+        .map_err(|e| QueryError::execution(format!("fulltext search error: {e}")))
 }
