@@ -66,6 +66,30 @@ pub(super) struct CompactionState {
     interrupted: AtomicU64,
     /// Told when a counter moves or the claim ends.
     changed: Notify,
+    /// Where tests hold the threads of the next jobs, one each, once a thread
+    /// has reported its result and before it ends.
+    #[cfg(test)]
+    job_ends: regolith::sync::SegQueue<Hold>,
+}
+
+/// How long a test waits for a thread before it gives up.
+#[cfg(test)]
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Where a test holds a thread: the thread says it arrived, and stays until
+/// the test sends it on, drops its sender, or [`DEADLINE`] passes.
+#[cfg(test)]
+struct Hold {
+    entered: std::sync::mpsc::Sender<()>,
+    gate: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+impl Hold {
+    fn wait(self) {
+        let _ = self.entered.send(());
+        let _ = self.gate.recv_timeout(DEADLINE);
+    }
 }
 
 /// How many compactions in slices a store has begun and ended since it opened.
@@ -317,7 +341,7 @@ impl RegolithStore {
     /// compacted since it opened (what an earlier run left is not known, and
     /// a store that is already compact compacts in microseconds) or has been
     /// written, since the last compaction began, with at least a
-    /// [`WRITTEN_FRACTION`]th of its table bytes: the most superseded data
+    /// `WRITTEN_FRACTION`th of its table bytes: the most superseded data
     /// those writes can have left behind. Writes that are still in the
     /// memtable count, and so do writes that landed while that compaction ran.
     pub fn compaction_due(&self) -> bool {
@@ -394,8 +418,11 @@ impl RegolithStore {
     }
 
     /// Runs `work` on a thread of its own and waits for it. The thread keeps
-    /// `keep`, and a slot of the store, until the work ends, however the
-    /// caller's wait did: closing the store waits for the slot.
+    /// a handle on the engine, `keep`, and a slot of the store until the work
+    /// ends, however the caller's wait did: closing the store waits for the
+    /// slot. It lets them go in that order, on a panic too, and tells the
+    /// caller last, so a closed store is held open by no thread of this and
+    /// its directory opens again at once.
     ///
     /// The engine completes the ticket of a compaction on the queue of the
     /// thread that asked. A caller that is not a pool worker has no queue the
@@ -412,14 +439,29 @@ impl RegolithStore {
     {
         let slot: TxnSlot = self.inner.slots.enter()?;
         let db = Arc::clone(&self.inner.db);
+        #[cfg(test)]
+        let end = self.inner.compaction.job_ends.pop();
         let (done, output) = futures::channel::oneshot::channel();
         std::thread::Builder::new()
             .name("store-compaction".into())
             .spawn(move || {
-                let result = work.run(db.db());
-                drop(keep);
-                drop(slot);
-                let _ = done.send(result);
+                // Locals drop in the reverse of this order when `work`
+                // panics, as the drops below do when it returns: the engine,
+                // then `keep`, then the slot, and the caller hears of it
+                // last.
+                let report = done;
+                let held_slot = slot;
+                let held = keep;
+                let engine = db;
+                let result = work.run(engine.db());
+                drop(engine);
+                drop(held);
+                drop(held_slot);
+                let _ = report.send(result);
+                #[cfg(test)]
+                if let Some(end) = end {
+                    end.wait();
+                }
             })
             .map_err(|error| {
                 Error::Backend(format!("cannot start a compaction thread: {error}"))
@@ -641,22 +683,16 @@ mod tests {
 
     /// A job that holds its thread until it is released, to stand for a slice
     /// the engine is still working on.
-    struct Hold {
-        entered: std::sync::mpsc::Sender<()>,
-        gate: std::sync::mpsc::Receiver<()>,
-    }
-
     impl OffWorker for Hold {
         type Output = Vec<Slice>;
 
         fn run(self, _: &Db) -> Vec<Slice> {
-            let _ = self.entered.send(());
-            let _ = self.gate.recv();
+            self.wait();
             Vec::new()
         }
     }
 
-    /// The job, what tells that it runs, and what lets it end.
+    /// The hold, what tells that a thread is in it, and what lets it go.
     fn hold() -> (
         Hold,
         std::sync::mpsc::Receiver<()>,
@@ -666,8 +702,6 @@ mod tests {
         let (release, gate) = std::sync::mpsc::channel();
         (Hold { entered, gate }, running, release)
     }
-
-    const DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
     /// Waits, under [`DEADLINE`], for the store's compaction claim to end.
     async fn claim_ends(store: &RegolithStore) {
@@ -746,6 +780,91 @@ mod tests {
                 store.compact_in_slices(|| true).await,
                 Err(Error::DBClosed)
             ));
+        })
+        .unwrap();
+    }
+
+    /// A job's thread can outlive the compaction that started it: it holds
+    /// nothing of the engine by then, so the store, once closed and dropped,
+    /// opens again while the thread is still there.
+    #[test]
+    #[mantra_macros::req_test("defra.storage.compaction.close")]
+    fn a_closed_store_opens_again_while_a_compaction_thread_is_still_there() {
+        workers::block_on(async {
+            let (dir, store) = on_disk().await;
+            let (end, arrived, release) = hold();
+            store.inner.compaction.job_ends.push(end);
+            assert_eq!(
+                store.compact_in_slices(|| true).await.unwrap(),
+                Compaction::Completed
+            );
+            arrived
+                .recv_timeout(DEADLINE)
+                .expect("the job's thread reached its end");
+            store.close().await.unwrap();
+            drop(store);
+            let reopened = RegolithStore::open(dir.path()).map(drop);
+            release.send(()).expect("the thread is still held");
+            reopened.expect("the closed store's directory is free");
+        })
+        .unwrap();
+    }
+
+    /// The same with nothing held, however the jobs' threads are scheduled: a
+    /// store compacted, closed and dropped opens again at once.
+    #[test]
+    #[mantra_macros::req_test("defra.storage.compaction.close")]
+    fn a_store_compacted_and_closed_opens_again_at_once_round_after_round() {
+        const ROUNDS: u32 = 30;
+        workers::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            for round in 0..=ROUNDS {
+                let store = RegolithStore::open(dir.path())
+                    .unwrap_or_else(|error| panic!("round {round}: {error}"));
+                write(&store, b"a", &round.to_be_bytes()).await;
+                assert_eq!(
+                    store.compact_in_slices(|| true).await.unwrap(),
+                    Compaction::Completed
+                );
+                store.close().await.unwrap();
+            }
+        })
+        .unwrap();
+    }
+
+    /// A job that panics, as a slice whose engine call did would.
+    struct Panics;
+
+    impl OffWorker for Panics {
+        type Output = Vec<Slice>;
+
+        fn run(self, _: &Db) -> Vec<Slice> {
+            panic!("a job that panics, as its test asks");
+        }
+    }
+
+    /// A job's thread that unwinds ends in the order of one that returns: by
+    /// the time the caller hears of it, the claim is free, and the store
+    /// compacts, closes and opens again.
+    #[test]
+    #[mantra_macros::req_test("defra.storage.compaction.close")]
+    fn a_job_that_panics_leaves_the_store_to_compact_close_and_open_again() {
+        workers::block_on(async {
+            let (dir, store) = on_disk().await;
+            let failed = store.compact_by(Panics, || true).await;
+            assert!(
+                matches!(&failed, Err(Error::Backend(message)) if message.contains("without a result")),
+                "{failed:?}"
+            );
+            assert_eq!(store.compaction_counts().interrupted, 1);
+            assert_eq!(
+                store.compact_in_slices(|| true).await.unwrap(),
+                Compaction::Completed,
+                "the claim ended with the job"
+            );
+            store.close().await.unwrap();
+            drop(store);
+            RegolithStore::open(dir.path()).expect("the closed store's directory is free");
         })
         .unwrap();
     }

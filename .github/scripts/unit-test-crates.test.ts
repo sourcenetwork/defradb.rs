@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 
 const workflow = async (name: string) => await Bun.file(`.github/workflows/${name}`).text();
-const { jobs } = Bun.YAML.parse(await workflow("unit-tests.yml"));
-const { CORE, DATA, NETWORK, SURFACES } = jobs["unit-tests"].env;
+const { env } = Bun.YAML.parse(await workflow("unit-tests.yml"));
+const { CORE, DATA, NETWORK, SURFACES } = env;
 
 // Crates the unit test job leaves out, with the command that tests each instead.
 const elsewhere: Record<string, [file: string, command: string]> = {
