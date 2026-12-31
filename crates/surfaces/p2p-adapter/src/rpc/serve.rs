@@ -16,7 +16,7 @@ use serde_bytes::ByteBuf;
 
 use super::dispatch::{Begun, RpcService};
 use super::frame::{self, Call, Failure, FrameError, Operation, Reply, CHUNK};
-use super::stream::Streams;
+use super::stream::{SigningSlots, Streams};
 use query::txn::WriteOutcome;
 
 /// How long a call has on a node without an HTTP server.
@@ -41,6 +41,8 @@ struct Slot {
     calls: edge::Scope,
     /// Set when the calls still running are stopped.
     stopped: Event,
+    /// The client-signing sessions running.
+    signing: SigningSlots,
 }
 
 impl RpcSlot {
@@ -49,6 +51,7 @@ impl RpcSlot {
             service: Atom::new(None),
             calls: edge.scope(),
             stopped: Event::new(),
+            signing: SigningSlots::default(),
         }))
     }
 
@@ -83,6 +86,7 @@ impl RpcSlot {
         Ok(Admitted {
             edge,
             service,
+            signing: &self.0.signing,
             _held: held,
         })
     }
@@ -126,6 +130,7 @@ impl RpcSlot {
 pub(super) struct Admitted<'slot> {
     pub(super) edge: &'slot edge::Edge,
     pub(super) service: Arc<RpcService>,
+    pub(super) signing: &'slot SigningSlots,
     _held: edge::Held,
 }
 

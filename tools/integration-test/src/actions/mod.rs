@@ -230,6 +230,7 @@ client_actions! {
         LinkReportedAgain,
         PeerPath,
         CallPeer,
+        SignOnPeer,
         SubscribePeer,
         ReadPeerStream,
         WaitForCliHubCarriers,

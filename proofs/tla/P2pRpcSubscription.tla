@@ -49,9 +49,9 @@
 \*     NacManager::refresh_edge (Refresh);
 \*   crates/surfaces/p2p-adapter/src/rpc/stream/ending.rs ends (Expire, Wake: what
 \*     ends a stream and with which error) and
-\*   crates/surfaces/p2p-adapter/src/rpc/stream/serve.rs serve, deliver (the
+\*   crates/surfaces/p2p-adapter/src/rpc/stream/serve.rs serve_watch, deliver (the
 \*     listener is made before the first look, and the error comes before the end),
-\*   crates/surfaces/p2p-adapter/src/rpc/stream/open.rs open_stream (FirstLook).
+\*   crates/surfaces/p2p-adapter/src/rpc/stream/open.rs open_watch (FirstLook).
 \* It builds on
 \*   crates/database/db/src/stream/delivery/graphql.rs graphql, and
 \*   crates/database/db/src/stream/delivery/event_bus.rs events (the loops of a

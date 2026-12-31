@@ -1,6 +1,8 @@
 //! The messages of the P2P RPC: each a four-byte big-endian length and a CBOR
 //! body, at most [`MAX_MESSAGE`] bytes.
 
+use std::borrow::BorrowMut;
+
 use db::client::wire::CreateIndexBody;
 use defra_pinc::{ProtocolRecvStream, ProtocolSendStream};
 use query::error::ErrorAnswer;
@@ -12,6 +14,7 @@ use serde_bytes::ByteBuf;
 use super::access::Access;
 use super::network::NetworkOperation;
 use super::node::NodeOperation;
+use super::sign_wire::Wave;
 
 /// The version of the messages this node speaks.
 pub const VERSION: u32 = 1;
@@ -318,6 +321,8 @@ pub enum Reply {
     ResyncRequired,
     /// The stream's last message.
     Complete,
+    /// The blocks a client-signing stream asks its caller to sign.
+    Wave(Wave),
 }
 
 /// A failed operation, as the node's HTTP API reports it.
@@ -360,8 +365,10 @@ impl From<ErrorAnswer> for Failure {
 /// A message that could not be sent or read.
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {
-    #[error("P2P RPC message too large: {0} bytes, at most {MAX_MESSAGE}")]
-    TooLarge(usize),
+    /// A message of `size` bytes where at most `bound` fit: the protocol's
+    /// limit, or less for what the reader is waiting for.
+    #[error("P2P RPC message too large: {0} bytes, at most {1}")]
+    TooLarge(usize, usize),
     #[error("invalid P2P RPC message: {0}")]
     Codec(#[from] defra_core::Error),
     #[error(transparent)]
@@ -412,7 +419,7 @@ where
 {
     let body = defra_core::cbor::to_vec(message)?;
     match body.len() > MAX_MESSAGE {
-        true => Err(FrameError::TooLarge(body.len())),
+        true => Err(FrameError::TooLarge(body.len(), MAX_MESSAGE)),
         false => Ok(body),
     }
 }
@@ -433,15 +440,24 @@ fn framed(body: Vec<u8>) -> Vec<u8> {
     framed
 }
 
-/// Reads the messages of a stream. A read that is dropped before it is done
-/// loses nothing: the next one goes on from the bytes that already arrived.
-pub(crate) struct Reader {
-    recv: ProtocolRecvStream,
+/// How many bytes a message may hold, asked once its length has arrived.
+pub(crate) trait Allowance: FnOnce() -> usize {}
+
+impl<Ask> Allowance for Ask where Ask: FnOnce() -> usize {}
+
+/// Reads the messages of a stream, from its receive half or from a reference
+/// to it. A read that is dropped before it is done loses nothing: the next one
+/// goes on from the bytes that already arrived.
+pub(crate) struct Reader<R = ProtocolRecvStream> {
+    recv: R,
     arrived: Vec<u8>,
 }
 
-impl Reader {
-    pub(crate) fn new(recv: ProtocolRecvStream) -> Self {
+impl<R> Reader<R>
+where
+    R: BorrowMut<ProtocolRecvStream>,
+{
+    pub(crate) fn new(recv: R) -> Self {
         Self {
             recv,
             arrived: Vec::new(),
@@ -454,12 +470,24 @@ impl Reader {
     where
         T: DeserializeOwned,
     {
+        self.read_within(|| MAX_MESSAGE).await
+    }
+
+    /// Reads one message that may hold at most `most()` bytes, asked once the
+    /// length has arrived: what a peer may send can depend on what happened
+    /// while it was sending the header. A longer one is refused before its
+    /// body is read.
+    pub(crate) async fn read_within<T>(&mut self, most: impl Allowance) -> Result<T, FrameError>
+    where
+        T: DeserializeOwned,
+    {
         self.fill(4).await?;
         let length = self.arrived[..4]
             .iter()
             .fold(0, |n, b| n << 8 | *b as usize);
-        if length > MAX_MESSAGE {
-            return Err(FrameError::TooLarge(length));
+        let bound = most().min(MAX_MESSAGE);
+        if length > bound {
+            return Err(FrameError::TooLarge(length, bound));
         }
         self.fill(4 + length).await?;
         let rest = self.arrived.split_off(4 + length);
@@ -467,21 +495,27 @@ impl Reader {
         Ok(defra_core::cbor::from_slice(&message[4..])?)
     }
 
+    /// Reads until `expected` bytes are here. Room is made as bytes arrive, so
+    /// a length announced and never followed costs nothing.
     async fn fill(&mut self, expected: usize) -> Result<(), FrameError> {
         while self.arrived.len() < expected {
-            let Some(chunk) = self.recv.read_chunk().await? else {
+            let Some(chunk) = self.recv.borrow_mut().read_chunk().await? else {
                 let received = self.arrived.len();
                 return Err(defra_pinc::Error::UnexpectedEof { expected, received }.into());
             };
-            self.arrived
-                .reserve(expected.saturating_sub(self.arrived.len()));
             self.arrived.extend_from_slice(&chunk);
         }
         Ok(())
     }
 
+    /// The room held for bytes that arrived.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.arrived.capacity()
+    }
+
     /// Waits for the stream's end.
     pub(crate) async fn end(mut self) {
-        let _ = self.recv.read_to_end(0).await;
+        let _ = self.recv.borrow_mut().read_to_end(0).await;
     }
 }
