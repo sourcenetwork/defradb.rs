@@ -61,6 +61,7 @@ The model proves:
 | `VectorMemoryBudget.take_within_limit` / `take_conserves` / `replace_within_limit` / `replace_conserves` | A vector-budget charge and a replacement of one copy's charge by another's never pass the limit, and the counter changes by exactly the room taken or replaced. | `crates/database/db/src/index/vector/budget.rs` |
 | `VectorCacheReclamation.run_accounted` / `run_within` / `read_table_is_counted` / `no_room_while_read` / `readers_drain` / `freed_table_frees_nothing` / `reload_reserves` | Through any order of reclaiming, readers leaving, other caches taking and giving room, and reloads: the budget's counter is exactly what is in memory and never passes the limit, a reclaimed code table stays counted and its room is refused to others while a search reads it, its bytes leave the counter once when the last reader lets go, and a reload afterwards takes room again only if it fits. | `crates/database/db/src/index/vector/engine/diskann/cache.rs`; `crates/database/db/src/index/vector/budget.rs` |
 | `VectorDropPending.page_is_ordered_prefix` / `page_within_cap` / `runs_delete_only_selected_positions` / `sparse_page_work_within_cap` | A vector cleanup page takes the ordinary keys first and gives the pending log only the room left; inclusive truncations cover exactly the picked rows, so holes do not spend any of the page. | `crates/database/db/src/index/vector/store/kv.rs` |
+| `ViewRefusal.refusal` / `released` | A refused commit awaits the direct abort list; a successful commit invokes only the success list. | `crates/engine/datastore/src/txn.rs` |
 | `OrderedUnion.noPrefix` / `keepPrefix` / `swap` | A union of index scans supplies no ordered prefix. A single scan keeps its prefix. For two matching ages, swapping the branches changes neither the ascending nor the descending winner. | `crates/engine/query/src/planner/builder/mod.rs`; `crates/engine/query/src/planner/builder/index_methods.rs` |
 | `DocumentMaterialization.active_age_after_delete_keeps_deleted` / `delete_active_age_converge` | Document status is a component of materialization: active field rematerialization may update retained bytes, but cannot clear a tombstone. | `crates/database/db/src/merge/merge_handler/composite_persist.rs`; `crates/foundation/defra-core/src/block_delta.rs` |
 | `RetrySchedule.new_valid` / `new_accepts_valid` / `cap_mem` / `cap_positive` / `cap_follows_ladder` / `cap_repeats_last` / `default_accepted` | A replicator retry ladder is accepted exactly when it is non-empty and positive, kept as given, and every retry waits one of its rungs: rung `n` for attempt `n`, then the last rung for every attempt past it. | `crates/engine/storage/src/stores/retry_info.rs` |
@@ -107,6 +108,8 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 - `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
 
+- `Ed25519KeyAdmission.first_bytes_are_one_then_zeros`: *(no axioms)*; `first_refused`, `small_order_refused`, `admit_sound`: `[propext, Quot.sound]`; `accept_needs_admission`, `small_order_accepts_nothing`: `[propext]`. Bytes become an Ed25519 public key only when they are a canonical, non-small-order point, and no signature is accepted for a refused key.
+
 Downsample refresh order (`WindowHeightPrefix`):
 
 - `orderedPair`, `reverse`, `sameBucket`: `[propext]`.
@@ -144,6 +147,17 @@ branch order. It does not model deduplication or group flushing. The TLA+
 model and the `branch_order_cannot_choose_the_first_row` scenario cover
 those cases.
 
+Scoped retry handoff (`ScopedReturn`): a rejected return dispatches both aborts and cannot commit its stand-in.
+See `crates/engine/storage/src/backends/regolith/retry.rs`.
+
+- `retained`, `foreignHandle`, `returned`: *(no axioms)*
+
+Subscription transport (`HttpSseAccept`): Combining Accept fields preserves the search for an explicit positive range.
+See `crates/surfaces/http/src/handlers/graphql/query.rs`.
+
+- `regroup`: `[propext]`
+- `excluded`, `ordinary`: *(no axioms)*
+
 Relation aggregate predicates (`AggregatePredicate`):
 
 - `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`
@@ -161,6 +175,10 @@ DAG fetch arbitration (`Arbitration`, 48 theorems):
 - `div_mono`, `record_first`, `expected_useful_le`: `[propext]`
 - `keep_mono`, `div_add_le`, `share_le`, `share_ge`, `troll_full`, `sum_shift`, `dither_mean`, `decay_step`, `decay_geometric`, `weight_full_after_silence`, `weight_zero_gap`, `bucket_keeps_order`, `inversion_within_quantum`, `rearmed_root_goes_behind`, `bucket_apart_keeps_order`, `inversion_within_bucket`: `[propext, Quot.sound]`
 - `roll_between_up`, `roll_between_down`, `roll_le_bound`, `troll_between_up`, `troll_between_down`, `troll_le_bound`, `troll_decay_up`, `troll_decay_down`, `iter_stays_below`, `iter_monotone_up`, `decay_step_up`, `decay_step_down`: `[propext, Classical.choice, Quot.sound]`
+
+Retained datastore views (`ViewRefusal`):
+
+- `refusal`, `released`: *(no axioms)*
 
 Collection cache (`CollectionCacheLayers`):
 
