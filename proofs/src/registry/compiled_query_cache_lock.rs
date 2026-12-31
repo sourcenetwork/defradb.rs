@@ -10,7 +10,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         // That is #4109, where close returned while the runtime still held the cache and the lock
         // went only with the drop. A close that meets a job still holding the store is handed to
         // that job and reported as failed, never as done; `CompiledQueryShutdown.tla` models
-        // the bounded wait for the job round that comes first.
+        // the bounded waits for the job round, the short one and the pool's, that come first.
         family: "Compiled query cache lock",
         name: "INV_ReopenFindsLockFree",
         axis: Tla,

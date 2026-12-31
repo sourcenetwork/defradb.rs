@@ -10,9 +10,10 @@
 \* locked by another process", in the same process too.
 \*
 \* A node's shutdown stops its background tasks, lets the requests in flight
-\* drain, closes the compiled queries and then closes the database. The query
-\* runtime (which owns the cache) is still held by the query runner afterwards,
-\* so "the runtime goes away" is a much later event than "shutdown returned". A
+\* drain, closes the database, which stops the worker pool, and closes the
+\* compiled queries last. The query runtime (which owns the cache) is still held
+\* by the query runner afterwards, so "the runtime goes away" is a much later
+\* event than "shutdown returned". A
 \* reopen of the same directory between those two events must still succeed, so
 \* close must release the lock itself, before it returns: nothing here sleeps or
 \* retries, and nothing hides a refused close.
@@ -30,9 +31,12 @@
 \* job frees the directory when it ends. The directory is still locked until
 \* then, so our code reports that close as failed, never as done; closing again
 \* once the job has ended succeeds. A shutdown gets there only when the running
-\* round outlasts the bounded wait before the close, which is `GiveUp` in
-\* `CompiledQueryShutdown.tla`. A node closes once and reports that failure;
-\* closing again is what a direct caller of SagaxRuntime::close can do.
+\* round outlasts every wait that comes before the close. In
+\* `CompiledQueryShutdown.tla` those are the short wait (`GiveUp`) and then the
+\* pool's longer one (`PoolLate`), or the short wait alone when the shutdown is
+\* called on one of the pool's own workers (`PoolSkipped`). A node closes once
+\* and reports that failure; closing again is what a direct caller of
+\* SagaxRuntime::close can do.
 \*
 \* Rust: `defradb start`'s shutdown in
 \* crates/entry-points/cli/src/commands/start/run.rs has the same order.
@@ -41,8 +45,8 @@
 \* crates/database/db/src/compiled_queries/mod.rs (opens the cache, which takes
 \* the lock in sagax's directory lock) and CompiledQueries::into_task (hands the
 \* runtime and the job task to the shutdown); Node::teardown in
-\* crates/entry-points/defra-node/src/lib.rs (closes after the job task and its
-\* round are done); SagaxRuntime::close in
+\* crates/entry-points/defra-node/src/lib.rs (closes after DB::close has stopped
+\* the pool, or has given up waiting for it); SagaxRuntime::close in
 \* crates/engine/query/src/sagax_bridge/mod.rs; and QueryCache::close in sagax
 \* (sagax-cache:src/cache.rs: takes the SegmentStore out and drops it, which
 \* closes the lock file, or returns CloseOutcome::HandedOff and leaves that to
