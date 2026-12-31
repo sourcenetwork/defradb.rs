@@ -454,6 +454,7 @@ jobs:
       compiler_cache: ${{ steps.decide.outputs.compiler_cache }}
       rustc_threads: ${{ steps.decide.outputs.rustc_threads }}
       peak_mem: ${{ steps.decide.outputs.peak_mem }}
+      nextest_archive: ${{ steps.decide.outputs.nextest_archive }}
       kache_pr: ${{ steps.decide.outputs.kache_pr }}
       mirror: ${{ steps.decide.outputs.mirror }}
     steps:
@@ -509,7 +510,8 @@ jobs:
             const tested = await tree(context.sha);
             // Merge gate stamps this tree for the queue to reuse. A prototype build names
             // none: the queue builds the default way, which such a run never tested.
-            core.setOutput('tree', labels.includes('ci:rustc-threads') ? '' : tested);
+            const prototype = ['ci:rustc-threads', 'ci:nextest-archive'].some((label) => labels.includes(label));
+            core.setOutput('tree', prototype ? '' : tested);
             // A queue entry whose exact tree already passed the heavy suite (`ci:full`)
             // skips those jobs (#3315). A heavy stamp from before code shape joined CI
             // does not prove that CI checked code shape on that tree.
@@ -629,6 +631,10 @@ jobs:
             core.setOutput('rustc_threads', labels.includes('ci:rustc-threads') ? 'true' : 'false');
             core.setOutput('peak_mem', labels.includes('ci:rustc-threads') || labels.includes('ci:peak-mem') ? 'true' : 'false');
             core.setOutput('heavy', heavy ? 'true' : 'false');
+            // The `ci:nextest-archive` label runs this pull request's Linux unit tests from
+            // one nextest archive instead of compiling in each group (a prototype). The
+            // merge queue and unlabelled runs keep the per-group jobs.
+            core.setOutput('nextest_archive', labels.includes('ci:nextest-archive') ? 'true' : 'false');
             // Every pull request, including one in the middle of its stack, checks
             // the CAR backup sample on a hosted runner, so a stale sample fails the
             // pull request rather than ejecting a queue group.
@@ -1077,6 +1083,7 @@ jobs:
       compiler-cache: ${{ needs.ci-scope.outputs.compiler_cache }}
       rustc-threads: ${{ needs.ci-scope.outputs.rustc_threads }}
       peak-mem: ${{ needs.ci-scope.outputs.peak_mem }}
+      archive: ${{ needs.ci-scope.outputs.nextest_archive == 'true' }}
 
   # The go-compat suite and the go-http testo client both run this binary, so a
   # run builds it at most once.

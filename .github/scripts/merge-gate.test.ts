@@ -465,7 +465,7 @@ async function fullRunNotices(label: string) {
 }
 
 test("a ci:full run of a prototype build stamps no tree, so the queue runs the suite", async () => {
-  for (const label of ["ci:rustc-threads"]) {
+  for (const label of ["ci:rustc-threads", "ci:nextest-archive"]) {
     const notices = await fullRunNotices(label);
     expect([label, notices]).toEqual([label, []]);
     const queue = await scope("merge_group", notices);
