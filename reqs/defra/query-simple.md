@@ -482,23 +482,23 @@ For a `@crdt(type: pncounter)` or `pcounter` field of Int or Float kind, queryin
 # `go.query.simple.cid.doc-id-match`: `cid` combined with a `docID` list
 
 - **Parents:** ["go.query.simple.cid"]
-- **Scenarios:** ["query.simple.with-version-and-cid", "query.simple.with-version-and-cid-and-correct-and-incorrect-doc-id", "query.simple.with-version-and-cid-and-correct-doc-id", "query.simple.with-version-and-cid-and-incorrect-doc-id"]
+- **Scenarios:** ["query.simple.with-version-and-cid", "query.simple.with-version-and-cid-and-correct-and-incorrect-doc-id", "query.simple.with-version-and-cid-and-correct-doc-id", "query.simple.with-version-and-cid-and-incorrect-doc-id", "query::simple::with_cid_owners::a_document_cid_matches_any_listed_owner_once", "query::simple::with_cid_owners::each_cid_uses_the_whole_list_in_a_transaction", "query::simple::with_cid_owners::a_shared_field_cid_returns_only_listed_owners"]
 - **Scope:** "excluded from the encrypted-docs and signed-docs multipliers"
 
-`Users(cid: "<c>", docID: [...])` returns the document at that commit with its `_version` when the CID's document is among the listed DocIDs (other listed IDs are ignored), and an empty list when it is not.
+`Users(cid: "<c>", docID: [...])` returns the document at that commit with its `_version` if its ID appears anywhere in the list. Order and repetitions make no difference. An empty list or a list with no matching ID returns no rows; omitting `docID` leaves the owners unrestricted. Each distinct CID uses the whole list, including when several documents share a field CID. An alias and the document's current ID name the same owner.
 
 # `go.query.simple.cid.branchable`: Collection-level CIDs of a `@branchable` collection
 
 - **Parents:** ["go.query.simple.cid"]
-- **Scenarios:** ["query.simple.with-cid-of-branchable-collection-and-doc-id", "query.simple.with-cid-of-branchable-collection-first-cid", "query.simple.with-cid-of-branchable-collection-last-cid", "query.simple.with-cid-of-branchable-collection-middle-cid"]
+- **Scenarios:** ["query.simple.with-cid-of-branchable-collection-and-doc-id", "query.simple.with-cid-of-branchable-collection-first-cid", "query.simple.with-cid-of-branchable-collection-last-cid", "query.simple.with-cid-of-branchable-collection-middle-cid", "query::simple::with_cid_owners::a_collection_cid_keeps_each_listed_document_once"]
 - **Scope:** "excluded from the encrypted-docs and signed-docs multipliers (hardcoded collection CIDs, Go #4744)"
 
-On a `@branchable` collection, `Users(cid: "<collection commit CID>")` returns every document as of that collection commit (after create `Fred` → `Fred`; after update → `Freddddd`; after a second create → `John` and `Freddddd`); adding `docID` restricts the result to that document at that commit.
+On a `@branchable` collection, `Users(cid: "<collection commit CID>")` returns every document as of that collection commit (after create `Fred` → `Fred`; after update → `Freddddd`; after a second create → `John` and `Freddddd`); adding `docID` restricts the result to the listed documents at that commit, each once.
 
 # `go.query.simple.cid.errors`: Invalid, unknown and foreign CIDs
 
 - **Parents:** ["go.query.simple.cid"]
-- **Scenarios:** ["query.simple.unknown-cid", "query.simple.with-cid-from-another-collection-returns-empty", "query.simple.with-invalid-cid", "query.simple.with-invalid-cid-and-invalid-doc-id", "query.simple.with-unknown-cid-and-invalid-doc-id"]
+- **Scenarios:** ["query.simple.unknown-cid", "query.simple.with-cid-from-another-collection-returns-empty", "query.simple.with-invalid-cid", "query.simple.with-invalid-cid-and-invalid-doc-id", "query.simple.with-unknown-cid-and-invalid-doc-id", "query::simple::with_cid_owners::listed_owners_do_not_admit_foreign_or_missing_blocks"]
 - **Go-Bug-Suspect:** "an unknown but well-formed CID errors with 'failed to get block in blockstore: ipld: could not find'; the test comment says this is documented only and the desired behaviour is an empty result"
 
 A string that is not a CID fails with `invalid cid: selected encoding not supported`; a well-formed CID with no block fails with `failed to get block in blockstore: ipld: could not find` (with or without a `docID`); a CID belonging to another collection's document returns an empty list without panicking.

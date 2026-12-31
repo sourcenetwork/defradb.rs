@@ -489,14 +489,14 @@ impl DocFetcher for DbDocFetcher {
         &self,
         collection: &std::sync::Arc<schema::CollectionVersion>,
         cid: &str,
-        expected_doc_id: Option<&str>,
+        expected_doc_ids: Option<&[String]>,
         _caller_identity: Option<&identity::Did>,
     ) -> query::error::Result<Vec<Document>> {
         let versioned_fetcher = VersionedFetcher::new(self.shared_txn()?);
         versioned_fetcher
             .get_documents_at_cid(
                 cid,
-                expected_doc_id,
+                expected_doc_ids,
                 Some(collection.resolved_root_id()),
                 collection.clone(),
             )

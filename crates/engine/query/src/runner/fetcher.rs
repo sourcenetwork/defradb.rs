@@ -419,11 +419,11 @@ impl DocFetcher for FetcherWrapper {
         &self,
         collection: &std::sync::Arc<schema::CollectionVersion>,
         cid: &str,
-        expected_doc_id: Option<&str>,
+        expected_doc_ids: Option<&[String]>,
         caller_identity: Option<&identity::Did>,
     ) -> Result<Vec<Document>> {
         self.get_fetcher()
-            .get_documents_at_cid(collection, cid, expected_doc_id, caller_identity)
+            .get_documents_at_cid(collection, cid, expected_doc_ids, caller_identity)
             .await
     }
 

@@ -604,12 +604,12 @@ impl DocFetcher for ScopedFetcher {
         &self,
         collection: &Arc<schema::CollectionVersion>,
         cid: &str,
-        expected_doc_id: Option<&str>,
+        expected_doc_ids: Option<&[String]>,
         caller_identity: Option<&Did>,
     ) -> Result<Vec<Document>> {
         self.allowed(&collection.name)?;
         self.inner
-            .get_documents_at_cid(collection, cid, expected_doc_id, caller_identity)
+            .get_documents_at_cid(collection, cid, expected_doc_ids, caller_identity)
             .await
     }
 
