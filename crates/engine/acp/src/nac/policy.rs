@@ -1248,38 +1248,26 @@ mod tests {
     /// the collection resource is refused, not replaced.
     #[test]
     fn a_stored_body_with_the_collection_resource_is_refused_unless_a_build_with_it_wrote_it() {
-        assert!(
-            validate_stored_node_policy(&node_policy_without(&[NodePermission::BackupStore]))
-                .is_ok(),
-            "the body from before backup-store is upgradeable"
-        );
-        assert!(
-            validate_stored_node_policy(&node_policy_without(&[
-                NodePermission::BackupImport,
-                NodePermission::BackupStore
-            ]))
-            .is_ok(),
-            "the body from before backup-import is upgradeable"
-        );
-        assert!(
-            validate_stored_node_policy(&node_policy_without(&[
-                NodePermission::BackupExport,
-                NodePermission::BackupImport,
-                NodePermission::BackupStore
-            ]))
-            .is_ok(),
-            "the body from before backup-export is upgradeable"
-        );
-        assert!(
-            validate_stored_node_policy(&node_policy_without(&[NodePermission::BackupImport]))
-                .is_err(),
-            "no build wrote backup-store without backup-import"
-        );
-        assert!(
-            validate_stored_node_policy(&node_policy_without(&[NodePermission::BackupExport]))
-                .is_err(),
-            "no build wrote backup-import without backup-export"
-        );
+        let added = [
+            NodePermission::BackupExport,
+            NodePermission::BackupImport,
+            NodePermission::BackupStore,
+            NodePermission::ViewList,
+        ];
+        for (index, first) in added.iter().enumerate() {
+            assert!(
+                validate_stored_node_policy(&node_policy_without(&added[index..])).is_ok(),
+                "the body from before {} is upgradeable",
+                first.as_str()
+            );
+        }
+        for missing in &added[..added.len() - 1] {
+            assert!(
+                validate_stored_node_policy(&node_policy_without(&[*missing])).is_err(),
+                "no build wrote a later permission without {}",
+                missing.as_str()
+            );
+        }
         let mut no_node_patch = create_node_policy();
         for resource in &mut no_node_patch.resources {
             if resource.name != NODE_RESOURCE_NAME {
