@@ -634,7 +634,6 @@ impl Server {
                 // mutation (`defra.http.graphql_get_read_only`).
                 let commits = !request.method().is_safe();
                 let abort_if_left =
-                let abort_if_left =
                     streams_a_backup(request.uri().path()) || streams_blob_bytes(&request);
                 // A refusal that leaves the body unread must not reset the
                 // connection under the client still sending it.
