@@ -219,10 +219,9 @@ proptest = "1.11.0"
 criterion = { version = "0.8", features = ["async"] }
 
 # Query acceleration engine
-# The cache close API (#4109) is in sourcenetwork/sagax#19 and the filtered totals fix (#4803)
-# is on top of it, pinned here at 243577a; switch to the published sagax 0.1.2 once it is out.
-sagax = { git = "https://github.com/sourcenetwork/sagax", rev = "243577a1f17aef01c3940e0e6e9c6dc235d1d2d1", default-features = false }
-sagax-jit = { git = "https://github.com/sourcenetwork/sagax", rev = "243577a1f17aef01c3940e0e6e9c6dc235d1d2d1", default-features = false }
+# sagax master, version 0.2.0; switch to the published 0.2.0 once it is on crates.io.
+sagax = { git = "https://github.com/sourcenetwork/sagax", rev = "0152d186225f3c57b5361940ecb0f1423269d68e", default-features = false }
+sagax-jit = { git = "https://github.com/sourcenetwork/sagax", rev = "0152d186225f3c57b5361940ecb0f1423269d68e", default-features = false }
 
 # Synchronization (non-poisoning locks)
 

@@ -1050,23 +1050,20 @@ impl Node {
         // holds ends instead of waiting for an update that cannot come.
         self.state().event_bus.close();
 
-        // Nothing reaches the compiled queries any more: the job task is stopped and its round
-        // waited for (`defra.node_options.compiled_queries.cache`), every request is drained and
-        // every task that could wake a job has stopped, so release the directory now. A node built
-        // over the same store directory in this process must find it free as soon as shutdown
-        // returns (`defra.node.close.releases_compiled_query_cache`), and the runtime is still held
-        // by the query runner, so waiting for the drop would not do. A failure is returned after
-        // the rest of the teardown has run: the directory would otherwise stay locked for the next
-        // open.
+        // Nothing reaches the data path any more: the worker pool finishes
+        // what it admitted and stops, then the store closes.
+        let closed = self.state().database.close().await;
+
+        // The compiled queries close after the pool stopped, not before: a round that outlasted
+        // the wait in `background_tasks.shutdown` has then ended, where an earlier close would
+        // meet it and be refused (`defra.node.close.releases_compiled_query_cache`, #5441). The
+        // query runner still holds the runtime, so waiting for its drop would not free the
+        // directory. A failure is returned after the rest of the teardown has run.
         #[cfg(not(target_arch = "wasm32"))]
         let compiled_queries_closed = match &self.state().compiled_queries {
             Some(runtime) => runtime.close().map_err(Error::from),
             None => Ok(()),
         };
-
-        // Nothing reaches the data path any more: the worker pool finishes
-        // what it admitted and stops, then the store closes.
-        let closed = self.state().database.close().await;
 
         // Flush buffered spans / metrics. Done after P2P shutdown so trailing
         // shutdown spans are still captured. Go DefraDB never calls provider

@@ -1,7 +1,9 @@
 package convert
 
 import (
+	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -106,7 +108,7 @@ func TestOnlyARelationshipOnAHeldObjectIsCarried(t *testing.T) {
 	}
 	policy := translated(t, "p", fixturePolicy)
 	held := relationshipRecord("bae-held", actorSubject(did), false)
-	relationship, keep, err := relationshipOf(policy, held, covered)
+	relationship, keep, err := relationshipOf("p", &policy, held, covered)
 	if err != nil || !keep {
 		t.Fatalf("a held document's relationship: keep %v, %v", keep, err)
 	}
@@ -118,15 +120,16 @@ func TestOnlyARelationshipOnAHeldObjectIsCarried(t *testing.T) {
 		relationshipRecord("bae-other", actorSubject(did), false),
 		relationshipRecord("bae-other", actorSubject(did), true),
 	} {
-		if _, keep, err := relationshipOf(policy, record, covered); keep || err != nil {
+		if _, keep, err := relationshipOf("p", &policy, record, covered); keep || err != nil {
 			t.Errorf("an object the backup does not hold: keep %v, %v", keep, err)
 		}
 	}
-	if _, keep, err := relationshipOf(translated(t, "other", fixturePolicy), held, covered); keep || err != nil {
+	other := translated(t, "other", fixturePolicy)
+	if _, keep, err := relationshipOf("other", &other, held, covered); keep || err != nil {
 		t.Errorf("another policy's object: keep %v, %v", keep, err)
 	}
 	archived := relationshipRecord("bae-held", actorSubject(did), true)
-	if _, _, err := relationshipOf(policy, archived, covered); err == nil ||
+	if _, _, err := relationshipOf("p", &policy, archived, covered); err == nil ||
 		!strings.Contains(err.Error(), "bae-held") || !strings.Contains(err.Error(), "archived") {
 		t.Errorf("an archived relationship on a held document: %v", err)
 	}
@@ -187,7 +190,7 @@ resources:
 		"a group as viewer":                    {record("viewer", objectSubjectOf("group", "g1")), false},
 		"a group's members as parent":          {record("parent", actorSetSubject("group", "g1", "member")), false},
 	} {
-		_, keep, err := relationshipOf(policy, tc.record, covered)
+		_, keep, err := relationshipOf(policy.ID, &policy, tc.record, covered)
 		switch {
 		case tc.admit && (err != nil || !keep):
 			t.Errorf("%s: keep %v, %v", name, keep, err)
@@ -233,5 +236,128 @@ func TestRelationshipsAreCoveredUnderTheActivePolicyOnly(t *testing.T) {
 	}
 	if !maps.EqualFunc(covered, want, maps.Equal) {
 		t.Fatalf("covered %v, want %v", covered, want)
+	}
+}
+
+// TestARelationshipUnderARefusedPolicyIsCheckedButNeverCarried requires a
+// relationship of a policy the conversion cannot carry (nil) to be refused by
+// name when it is archived or names an actor the Rust node refuses, so the
+// refusal lists it with the policy, and never to be carried otherwise.
+func TestARelationshipUnderARefusedPolicyIsCheckedButNeverCarried(t *testing.T) {
+	covered := map[governed]map[string]bool{
+		{policy: "p", resource: "article"}: {"bae-held": true},
+	}
+	var refused *refusedRelationship
+	for name, record := range map[string]*types.RelationshipRecord{
+		"an archived one":            relationshipRecord("bae-held", actorSubject(did), true),
+		"one to an actor it refuses": relationshipRecord("bae-held", actorSubject("did:example:stranger"), false),
+	} {
+		if _, keep, err := relationshipOf("p", nil, record, covered); keep || !errors.As(err, &refused) ||
+			!strings.Contains(err.Error(), "of policy p") || refused.object != "bae-held" {
+			t.Errorf("%s under a refused policy: keep %v, %v", name, keep, err)
+		}
+	}
+	if _, keep, err := relationshipOf("p", nil, relationshipRecord("bae-held", actorSubject(did), false), covered); keep || err != nil {
+		t.Errorf("a sound relationship under a refused policy: keep %v, %v", keep, err)
+	}
+}
+
+// TestAStandInOnNoObjectIsCarriedNotDropped requires a policy a collection is
+// under that cannot be carried, when no held object is under it, to be carried
+// as the stand-in and reported as one, not as a rule left out.
+func TestAStandInOnNoObjectIsCarriedNotDropped(t *testing.T) {
+	plan := &access{}
+	locked, err := plan.lock([]brokenRule{{rule: "the rule", policy: "p", standIn: true}},
+		map[string][]string{"p": {"article"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(locked) != 0 || len(plan.locked) != 0 || len(plan.dropped) != 0 ||
+		len(plan.standIns) != 1 || plan.standIns[0] != "the rule" ||
+		len(plan.policies) != 1 || plan.policies[0].ID != "p" {
+		t.Errorf("locked %v, dropped %q, stand-ins %q, policies %v", plan.locked, plan.dropped, plan.standIns, plan.policies)
+	}
+}
+
+// TestALockNeverLeavesARelationshipNamingALockedObject requires a locking
+// conversion to lock every object a carried relationship of which names a
+// locked object, by a relation of it or as an object, until none does. Under
+// `read = reader - blocked`, a reader of A whom A's `blocked` withholds through
+// `article:B#reader` would read A once B's relationships are dropped by its
+// lock; locking A instead drops both, and C, whose `parent` names A, with it.
+func TestALockNeverLeavesARelationshipNamingALockedObject(t *testing.T) {
+	policy := translated(t, "s", `name: s
+resources:
+- name: article
+  permissions:
+  - name: read
+    expr: reader - blocked + parent->read
+  relations:
+  - name: reader
+    types: [actor]
+  - name: blocked
+    types: [article->reader]
+  - name: parent
+    types: [article]`)
+	under := governed{policy: "s", resource: "article"}
+	byID := map[governed]map[string]heldObject{under: {}}
+	covered := map[governed]map[string]bool{under: {}}
+	for _, id := range []string{"bae-a", "bae-b", "bae-c", "bae-d"} {
+		byID[under][id] = heldObject{under: under, id: id, collection: "Article"}
+		covered[under][id] = true
+	}
+	record := func(object, relation string, subject *types.Subject, archived bool) *types.RelationshipRecord {
+		held := relationshipRecord(object, subject, archived)
+		held.Relationship.Relation = relation
+		return held
+	}
+	var broken []brokenRule
+	var kept []keptRelationship
+	for _, goRecord := range []*types.RelationshipRecord{
+		record("bae-b", "reader", actorSubject(did), true),
+		record("bae-a", "reader", actorSubject(did), false),
+		record("bae-a", "blocked", actorSetSubject("article", "bae-b", "reader"), false),
+		record("bae-c", "parent", objectSubjectOf("article", "bae-a"), false),
+		record("bae-d", "reader", actorSubject(did), false),
+		record("bae-d", "blocked", actorSetSubject("article", "bae-d", "reader"), false),
+	} {
+		relationship, keep, err := relationshipOf("s", &policy, goRecord, covered)
+		var refused *refusedRelationship
+		switch {
+		case errors.As(err, &refused):
+			broken = append(broken, brokenRule{rule: refused.Error(),
+				objects: []heldObject{byID[refused.under][refused.object]}})
+		case err != nil || !keep:
+			t.Fatalf("%v: keep %v, %v", goRecord.Relationship, keep, err)
+		default:
+			kept = append(kept, keptRelationship{state: relationship, names: namedObject("s", goRecord)})
+		}
+	}
+	if len(broken) != 1 || len(kept) != 5 {
+		t.Fatalf("broken %v, kept %d", broken, len(kept))
+	}
+	dependents := lockDependents(broken, kept, byID)
+	plan := &access{}
+	locked, err := plan.lock(append(broken, dependents...), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(locked[under])); !slices.Equal(got, []string{"bae-a", "bae-b", "bae-c"}) {
+		t.Fatalf("locked %v, want bae-a, bae-b and bae-c, not bae-d, whose relationship names itself", got)
+	}
+	for _, relationship := range kept {
+		if names := relationship.names; names != nil && locked[names.under][names.id] &&
+			!locked[under][relationship.state.Object] {
+			t.Errorf("%+v names a locked object and is carried", relationship.state)
+		}
+	}
+	for _, object := range plan.locked {
+		want := map[string]string{
+			"bae-a": "to article:bae-b#reader, names article bae-b, which is locked",
+			"bae-c": "to article:bae-a, names article bae-a, which is locked",
+		}[object.Object]
+		if want != "" && (len(object.Reasons) != 1 || !strings.Contains(object.Reasons[0], want)) {
+			t.Errorf("%s locked for %q, want a reason naming %q", object.Object, object.Reasons, want)
+		}
 	}
 }

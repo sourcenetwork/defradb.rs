@@ -134,6 +134,95 @@ async fn open_stream(
     response
 }
 
+async fn negotiate(fields: &[&str], query: &str) -> axum::response::Response {
+    let state = AppStateBuilder::new(
+        Arc::new(streams(MockQueryExecutor::new())),
+        edge::testing::edge(),
+    )
+    .with_event_bus(Arc::new(ChannelBus::new()))
+    .build();
+    let mut request = Request::post("/api/v0/graphql").header("content-type", "application/json");
+    for field in fields {
+        request = request.header("accept", *field);
+    }
+    let body = serde_json::json!({"query": query}).to_string();
+    defra_http::create_router_with_state(state)
+        .oneshot(request.body(Body::from(body)).unwrap())
+        .await
+        .unwrap()
+}
+
+const SUBSCRIBE: &str = "subscription { users { _docID name } }";
+
+#[test]
+#[mantra_macros::req_test("defra.http.sse_accept")]
+fn subscriptions_accept_positive_sse_across_field_lines() {
+    edge::testing::edge()
+        .block_on(async {
+            for fields in [
+                &["text/event-stream"][..],
+                &["application/json, text/event-stream"],
+                &["text/event-stream, application/json"],
+                &["application/json", "text/event-stream"],
+                &["text/event-stream", "application/json"],
+                &[r#"Text/Event-Stream; note="x;q=0,y"; Q=0.001"#],
+                &["text/event-stream;q=1.000"],
+            ] {
+                let response = negotiate(fields, SUBSCRIBE).await;
+                assert_eq!(response.status(), axum::http::StatusCode::OK, "{fields:?}");
+                assert_eq!(
+                    response.headers()["content-type"],
+                    "text/event-stream",
+                    "{fields:?}"
+                );
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.http.sse_accept")]
+fn subscriptions_refuse_zero_quality_and_lookalikes() {
+    edge::testing::edge()
+        .block_on(async {
+            for fields in [
+                &[][..],
+                &["application/json, text/event-stream;q=0"],
+                &["text/event-stream; Q=0.000", "*/*"],
+                &["text/event-streaming"],
+                &["text/event-stream;q=1.1"],
+                &["text/event-stream;q=0.0001"],
+                &["text/event-stream;q=1;q=0"],
+                &[r#"application/json;note="x, text/event-stream, y""#],
+            ] {
+                let response = negotiate(fields, SUBSCRIBE).await;
+                assert_eq!(
+                    response.status(),
+                    axum::http::StatusCode::NOT_ACCEPTABLE,
+                    "{fields:?}"
+                );
+                assert_ne!(
+                    response.headers()["content-type"],
+                    "text/event-stream",
+                    "{fields:?}"
+                );
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.http.sse_accept")]
+fn a_read_does_not_switch_to_sse() {
+    edge::testing::edge()
+        .block_on(async {
+            let response = negotiate(&["text/event-stream"], "{ users { name } }").await;
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            assert_eq!(response.headers()["content-type"], "application/json");
+        })
+        .unwrap();
+}
+
 #[test]
 fn overflow_ends_the_graphql_stream_before_a_queued_result() {
     edge::testing::edge()

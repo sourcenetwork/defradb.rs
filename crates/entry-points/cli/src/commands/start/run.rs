@@ -238,21 +238,14 @@ impl Node {
         if let Some(sharing) = self.compiled_query_sharing.take() {
             sharing.stopped().await;
         }
+        let mut compiled_queries = None;
         if let Some(queries) = self.compiled_queries.take() {
-            // Stop the job task and wait for the round a blocking thread still runs: that round
-            // holds the segment store, and the close is refused while it does. The release then
-            // happens here, before the drop, so a purge that restarts in this process finds the
-            // directory free, and a refusal counts as a teardown failure.
             let (runtime, task) = queries.into_task();
             if let Some(task) = task {
                 task.abort();
                 let _ = timeout(std::time::Duration::from_secs(1), task.ended()).await;
             }
-            if let Err(error) = runtime.close() {
-                warn!("Compiled queries did not close: {error}");
-                teardown_failure
-                    .get_or_insert_with(|| format!("the compiled queries did not close: {error}"));
-            }
+            compiled_queries = Some(runtime);
         }
 
         if let Some(task) = self.downsample_task.take() {
@@ -320,6 +313,17 @@ impl Node {
         if let Err(e) = self.database.close().await {
             warn!("Database close encountered an issue: {}", e);
             teardown_failure.get_or_insert_with(|| format!("the database did not close: {e}"));
+        }
+
+        // After the pool stopped, so a round that outlasted the wait above has ended: the close is
+        // refused while one holds the cache (#5441). It happens here, before the drop, so a purge
+        // that restarts in this process finds the directory free.
+        if let Some(runtime) = compiled_queries {
+            if let Err(error) = runtime.close() {
+                warn!("Compiled queries did not close: {error}");
+                teardown_failure
+                    .get_or_insert_with(|| format!("the compiled queries did not close: {error}"));
+            }
         }
 
         defra_core::signing::clear_identity_store();
