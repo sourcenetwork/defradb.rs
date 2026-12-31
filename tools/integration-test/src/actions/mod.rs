@@ -296,6 +296,7 @@ client_actions! {
         Wait,
         WaitForBlocks,
         BlocksAbsent,
+        LeaveUnsettled,
         WaitForIndexReady,
         WaitForPeersEvents,
         WaitForSESync,

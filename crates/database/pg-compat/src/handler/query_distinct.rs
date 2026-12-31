@@ -38,13 +38,10 @@ impl DefraQueryHandler {
             .get_collection(&table_name)
             .await
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-        let Some(col) = collection else {
-            return Err(pg_error(
-                "42P01",
-                format!("relation \"{}\" does not exist", table_name),
-            ));
-        };
-        let blobs = crate::blob::blob_fields(&col);
+        let blobs = collection
+            .as_ref()
+            .map(|c| crate::blob::blob_fields(c))
+            .unwrap_or_default();
         let query = crate::blob::select_bytes(&graphql, &blobs);
         let mut response = self
             .execute_graphql(query.as_ref(), txn_id.as_deref(), caller.as_ref())
@@ -64,6 +61,12 @@ impl DefraQueryHandler {
             _ => return Ok(encode::encode_empty_response("SELECT 0")),
         };
         crate::blob::rows_to_bytea(docs, &blobs);
+        let Some(col) = collection else {
+            return Err(pg_error(
+                "42P01",
+                format!("relation \"{}\" does not exist", table_name),
+            ));
+        };
 
         // Deduplicate documents
         let mut seen = RapidHashSet::new();
