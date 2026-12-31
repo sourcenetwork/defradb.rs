@@ -658,7 +658,7 @@ The HTTP client sends a write (a commit, a REST write, a GraphQL mutation) again
 # `defra.txn.commit_outcome.statement_atomicity`: A failed statement in an explicit transaction leaves nothing of itself
 
 - **Parents:** ["defra.txn.commit_outcome"]
-- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones"]
+- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones", "txn::unique_isolation::a_self_colliding_update_rolls_back_only_its_statement"]
 
 In an explicit transaction, a document created by an earlier statement stays after a later statement fails, and the failed statement leaves nothing: a second create of the same document fails with `a document with the given ID already exists`, the transaction commits, and exactly one document reads back. A statement's failure carries no commit outcome, because the transaction is still open.
 
@@ -693,6 +693,14 @@ A `Float64` field in the same document retains its greater precision.
 Updating an unrelated field on a document with stored `[DateTime]` and `[DateTime!]` fields succeeds without resending either array. Both arrays read back in their original order, with null elements in their original positions and every non-null element keeping the same numeric timestamp, including fractional seconds.
 
 After building an index from stored `[DateTime!]` values, an element equality lookup matches the exact timestamp, not a neighboring timestamp with a different fraction. A later rebuild preserves the results of that lookup on the live index.
+
+# `defra.document.optional_float_lists`: Optional float lists do not turn invalid numbers into nulls
+
+- **Parents:** ["defra.document"]
+- **Scenarios:** ["encoding_tests::optional_float_lists_reject_nonfinite_values_like_ordinary_lists", "encoding_tests::optional_float_lists_preserve_null_empty_and_number_tokens"]
+- **Scope:** "document crate tests, not Testo: JSON input cannot express NaN or either infinity, or distinguish an absent Rust list from an absent element"
+
+Rendering a present optional list of Float32 or Float64 values rejects any non-finite element with `NonFiniteFloat`, naming `NaN`, `+Inf` or `-Inf`, just as a required list does. This also holds for a later element and when reading a document as a map. An absent list is `null`, an empty list is `[]`, and genuine null elements stay null. Finite numbers have the same decimal tokens as in a required list.
 
 # `defra.collection.deterministic_id`: Collection IDs are deterministic
 
