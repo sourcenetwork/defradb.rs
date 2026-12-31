@@ -437,7 +437,7 @@ A backup of a store encrypted at rest is restored with the at-rest key provider 
 
 - **Parents:** ["defra.backup.car"]
 
-A Go node's collections and documents move to defradb.rs by converting its stopped store into a block backup, not by replication and not by Go's JSON backup. `tools/go-convert`'s `defradb-convert <go-root> -o <file.car> [--include-keys]` opens the node's store read-only, with its at-rest encryption key from `keys/encryption-key` read through Go's own keyring and the keyring password in `DEFRA_KEYRING_SECRET` as the Go node reads it, and writes a backup `defradb backup verify` accepts and `defradb client backup import` restores. A backup path inside the node's root, directly or through a symlinked directory, is refused before anything is written: the conversion never changes the source store it reads.
+A Go node's collections and documents move to defradb.rs by converting its stopped store into a block backup, not by replication and not by Go's JSON backup. `tools/go-convert`'s `defradb-convert <go-root> -o <file.car> [--include-keys]` opens the node's store read-only, with its at-rest encryption key from `keys/encryption-key` read through Go's own keyring and the keyring password in `DEFRA_KEYRING_SECRET` as the Go node reads it, and writes a backup `defradb backup verify` accepts and `defradb client backup import` restores.
 
 The conversion writes every collection's definition, every version of it, and each version's state record: the active version, its indexes, its encrypted indexes, whether the collection is branchable, the policy it is under, and for a version with relations the collection set it belongs to and every relation field, both sides, with the shape of each field no definition block carries. The document access-control policies the node's local document ACP store holds follow the version records (`defra.backup.convert.go.policy`). Each migration a version was given is written as a lens state record with the modules it runs and their wasm blocks, so a read through the migration still migrates after the restore. Then it writes every document with its whole history (`defra.backup.convert.go.documents`), each `@branchable` collection's own history, and last every relationship on an object it holds (`defra.backup.convert.go.relationships`).
 
@@ -521,6 +521,15 @@ A Go store that split blocks into chunks (a store whose values are size-limited,
 - **Scenarios:** ["backup::convert_store::a_store_with_an_old_data_key_converts_and_restores", "backup::convert_store::a_store_with_a_fresh_data_key_converts_and_restores", "backup::convert_store::a_store_converts_to_the_same_bytes_whatever_the_age_of_its_data_key"]
 
 A Go store encrypted at rest converts whatever the age of its data key, one past Badger's ten-day rotation period as a fresh one does. The conversion leaves every file of the store byte for byte as it was, the key registry included, and writes the same bytes for the same `--created` time whatever the key's age.
+
+# `defra.backup.convert.go.refusals`: A path inside the node's root and a wrong keyring password are refused
+
+- **Parents:** ["defra.backup.convert"]
+- **Scenarios:** ["backup::convert_store::a_backup_path_inside_the_node_root_is_refused", "backup::convert_store::a_backup_path_through_a_symlink_into_the_node_root_is_refused", "backup::convert_store::a_wrong_keyring_secret_is_refused"]
+
+A backup path inside the node's root, directly or through a symlinked directory, is refused before anything is written, with `backup path <path> is inside the source store <root>, which conversion never changes: choose a path outside it`, `<path>` being the path as given to `-o` and `<root>` the node's root: the conversion never changes the source store it reads.
+
+A keyring password in `DEFRA_KEYRING_SECRET` that is not the node's is refused with `read the at-rest encryption key (is DEFRA_KEYRING_SECRET the node's keyring password?): <reason>`, `<reason>` being what Go's keyring says of the entry it cannot open, and no backup is written.
 
 # `defra.backup.convert.go.documents`: A converted backup holds every document with its history
 

@@ -135,7 +135,7 @@ fn a_store_converts_to_the_same_bytes_whatever_the_age_of_its_data_key() {
 /// A backup path inside the node's root is refused, and nothing is written
 /// there.
 #[test]
-#[mantra_macros::req_test("defra.backup.convert")]
+#[mantra_macros::req_test("defra.backup.convert.go.refusals")]
 fn a_backup_path_inside_the_node_root_is_refused() {
     run(vec![ConvertGoStore {
         inside_root: true,
@@ -150,10 +150,28 @@ fn a_backup_path_inside_the_node_root_is_refused() {
     .into()]);
 }
 
+/// A backup path that reaches into the node's root through a symlinked
+/// directory is refused the same.
+#[test]
+#[mantra_macros::req_test("defra.backup.convert.go.refusals")]
+fn a_backup_path_through_a_symlink_into_the_node_root_is_refused() {
+    run(vec![ConvertGoStore {
+        through_symlink: true,
+        expected_error: Some(
+            "backup path <link>/store.car is inside the source store <root>, which conversion \
+             never changes: choose a path outside it"
+                .into(),
+        ),
+        whole_error: true,
+        ..encrypted("store.car")
+    }
+    .into()]);
+}
+
 /// A keyring password that is not the node's opens nothing. The text after the
 /// colon is the Go keyring's own.
 #[test]
-#[mantra_macros::req_test("defra.backup.convert")]
+#[mantra_macros::req_test("defra.backup.convert.go.refusals")]
 fn a_wrong_keyring_secret_is_refused() {
     run(vec![ConvertGoStore {
         secret: "not the node's password".into(),

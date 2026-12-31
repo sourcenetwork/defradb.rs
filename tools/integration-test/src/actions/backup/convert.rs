@@ -30,8 +30,8 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// converter's own text, with the unpacked root written `<root>`.
 ///
 /// Whether the converter succeeds or refuses, the action fails if any file of
-/// the unpacked root was changed, added or removed, and a refusal that leaves a
-/// file beside the backups fails too.
+/// the unpacked root was changed, added or removed. It fails too if a refusal
+/// leaves a file beside the backups, or a conversion one other than its backup.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvertGoStore {
@@ -51,6 +51,11 @@ pub struct ConvertGoStore {
     /// Give `-o` a path inside the unpacked node root.
     #[serde(default)]
     pub inside_root: bool,
+    /// Give `-o` a path that reaches the unpacked root's `data` directory
+    /// through a symlinked directory outside the root, which a refusal writes
+    /// `<link>`.
+    #[serde(default)]
+    pub through_symlink: bool,
     /// Make every data key of the store this old before converting it, a Go
     /// duration such as `480h`, with the command `DEFRA_CONVERT_AGE_BINARY`
     /// names.
@@ -105,9 +110,16 @@ impl Op for ConvertGoStore {
             );
         }
 
-        let out = match self.inside_root {
-            true => root.join(backup.file_name().expect("a backup path names a file")),
-            false => backup.clone(),
+        let name = backup.file_name().expect("a backup path names a file");
+        // Held until the run is over: dropping the directory removes the link.
+        let linked = match self.through_symlink {
+            true => Some(data_link(root, backups).map_err(io("link to the Go node's data"))?),
+            false => None,
+        };
+        let out = match &linked {
+            Some((_, link)) => link.join(name),
+            None if self.inside_root => root.join(name),
+            None => backup.clone(),
         };
         let mut command = Command::new(converter);
         command
@@ -131,8 +143,15 @@ impl Op for ConvertGoStore {
             "the conversion changed the Go store: {}",
             changed.join(", ")
         );
+        let left = held()?;
         match status.code() {
             Some(0) => {
+                let mut expected = beside;
+                expected.insert(name.to_owned());
+                assert_eq!(
+                    left, expected,
+                    "a conversion left another file beside its backup"
+                );
                 let bytes = std::fs::read(&out).map_err(io("read the converted backup"))?;
                 let cid = generate_cid_from_bytes(&bytes)
                     .map_err(|e| Failure::operation(e.to_string()))?;
@@ -140,10 +159,13 @@ impl Op for ConvertGoStore {
             }
             // The converter's own refusals exit 1.
             Some(1) => {
-                assert_eq!(held()?, beside, "a refused conversion left a file behind");
+                assert_eq!(left, beside, "a refused conversion left a file behind");
                 let error = stderr.trim_end();
                 let error = error.strip_prefix("error: ").unwrap_or(error);
-                let error = error.replace(&*root.to_string_lossy(), "<root>");
+                let mut error = error.replace(&*root.to_string_lossy(), "<root>");
+                if let Some((_, link)) = &linked {
+                    error = error.replace(&*link.to_string_lossy(), "<link>");
+                }
                 match &self.expected_error {
                     Some(expected) if self.whole_error && *expected != error => {
                         Ok(json!({ "notTheWholeError": error }))
@@ -272,4 +294,14 @@ fn names(directory: &Path) -> std::io::Result<BTreeSet<OsString>> {
     std::fs::read_dir(directory)?
         .map(|entry| Ok(entry?.file_name()))
         .collect()
+}
+
+/// A symlink to `root`'s `data` directory, alone in a new directory under
+/// `under`.
+fn data_link(root: &Path, under: &Path) -> std::io::Result<(tempfile::TempDir, PathBuf)> {
+    let directory = tempfile::Builder::new().prefix("link-").tempdir_in(under)?;
+    let link = directory.path().join("data");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("data"), &link)?;
+    Ok((directory, link))
 }
