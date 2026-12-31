@@ -22,6 +22,7 @@ pub mod merge_validator;
 pub mod multiplier;
 pub mod node_scope;
 pub mod nodes;
+mod placement;
 pub mod process;
 mod purge;
 mod refused_reads;
@@ -34,8 +35,9 @@ pub mod test_case;
 mod truncate_validator;
 pub mod wasm_lens;
 
-pub use cli_command::cli_command;
+pub use cli_command::{cli_command, CliCommand};
 pub use client_type::ClientType;
+pub use placement::{node_builder, unpin_workers};
 pub use scenario::m;
 pub use scenario::ScenarioError as Error;
 

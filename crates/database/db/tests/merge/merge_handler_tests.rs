@@ -4479,9 +4479,15 @@ fn an_unprojectable_document_at_the_head_priority_seeds_the_register() {
     // The document used a wide integer. The register seed is the
     // materialized value encoded by LwwField::stored, not a copy of those bytes.
     let wide = &[0x81, 0x1a, 0, 0, 1, 0x2c];
-    let larger = &[0x81, 0x19, 2, 0];
-    merge_legacy_blob(wide, &[0xf6], 1, larger, larger);
-    merge_legacy_blob(wide, &[0xf6], 1, wide, &[0x81, 0x19, 1, 0x2c]);
+    let smaller = &[0x81, 0x19, 1, 0];
+    merge_legacy_value(
+        ("type Files { content: Blob }", NormalValue::Null),
+        wide,
+        &[0xf6],
+        1,
+        smaller,
+        Some((&[0x81, 0x19, 1, 0x2c], NormalValue::IntArray(vec![300]))),
+    );
 }
 
 #[test]
