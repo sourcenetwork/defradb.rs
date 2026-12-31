@@ -539,9 +539,9 @@ A Go store encrypted at rest converts whatever the age of its data key, one past
 - **Parents:** ["defra.backup.convert"]
 - **Scenarios:** ["backup::convert_store::a_backup_path_inside_the_node_root_is_refused", "backup::convert_store::a_backup_path_through_a_symlink_into_the_node_root_is_refused", "backup::convert_store::a_wrong_keyring_secret_is_refused"]
 
-A backup path inside the node's root, directly or through a symlinked directory, is refused before anything is written, with `backup path <path> is inside the source store <root>, which conversion never changes: choose a path outside it`, `<path>` being the path as given to `-o` and `<root>` the node's root: the conversion never changes the source store it reads.
+A backup path inside the node's root, directly or through a symlinked directory, is refused with `backup path <path> is inside the source store <root>, which conversion never changes: choose a path outside it`, `<path>` being the path as given to `-o` and `<root>` the node's root: the conversion never changes the source store it reads. The refusal leaves the store and the backup's directory as they were.
 
-A keyring password in `DEFRA_KEYRING_SECRET` that is not the node's is refused with `read the at-rest encryption key (is DEFRA_KEYRING_SECRET the node's keyring password?): <reason>`, `<reason>` being what Go's keyring says of the entry it cannot open, and no backup is written.
+A keyring password in `DEFRA_KEYRING_SECRET` that is not the node's is refused with `read the at-rest encryption key (is DEFRA_KEYRING_SECRET the node's keyring password?): <reason>`, `<reason>` being what Go's keyring says of the entry it cannot open. The refusal leaves the store and the backup's directory as they were.
 
 # `defra.backup.convert.go.documents`: A converted backup holds every document with its history
 
