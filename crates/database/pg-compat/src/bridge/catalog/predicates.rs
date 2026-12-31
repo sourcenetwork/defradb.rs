@@ -55,9 +55,7 @@ pub(super) fn equalities_of(
     };
     let mut equalities = Vec::new();
     let mut regclass = None;
-    // Whether a `::regclass` operand is still a placeholder: the plan describes
-    // the shape but cannot execute until its value names the table.
-    let mut unresolved_regclass = false;
+    let mut saw_regclass = false;
     let mut primary = false;
     let mut excludes_all = false;
     for part in conjuncts(selection) {
@@ -163,20 +161,26 @@ pub(super) fn equalities_of(
         // A `::regclass` literal names the table a `pg_index.indrelid`
         // comparison is about. No other column is a table reference this
         // surface resolves, and two different tables are two proposals.
-        if let Some(table) = regclass_of(right) {
-            let (slot, _) = bound_any(left, sources)?;
+        let relation = regclass_of(right)
+            .map(|name| (left, name))
+            .or_else(|| regclass_of(left).map(|name| (right, name)));
+        if let Some((column, literal)) = relation {
+            let (slot, _) = bound_any(column, sources)?;
             unless_index_indrelid(&slot)?;
-            // An unresolved shape names no table yet, so a literal alongside it
-            // is not a disagreement: Execute compares the bound value.
-            unresolved_regclass |= table.is_empty();
-            merge_regclass(&mut regclass, &table)?;
-            continue;
-        }
-        if let Some(table) = regclass_of(left) {
-            let (slot, _) = bound_any(right, sources)?;
-            unless_index_indrelid(&slot)?;
-            unresolved_regclass |= table.is_empty();
-            merge_regclass(&mut regclass, &table)?;
+            saw_regclass = true;
+            if literal.is_empty() {
+                // Describe knows the shape; Execute must have a bound value.
+                if !shape_only {
+                    return None;
+                }
+            } else if let Some(table) = public_relation(literal) {
+                if regclass.as_ref().is_some_and(|previous| previous != &table) {
+                    return None;
+                }
+                regclass = Some(table);
+            } else {
+                excludes_all = true;
+            }
             continue;
         }
         let ((slot, cell_kind), literal) =
@@ -196,31 +200,49 @@ pub(super) fn equalities_of(
         equalities.push((slot, value));
     }
     // Describe can defer the values but not the predicates the producer needs.
-    if kind == CatalogQuery::PkColumns
-        && (!primary
-            || (regclass.is_none() && !unresolved_regclass)
-            || (!shape_only && unresolved_regclass))
-    {
+    if kind == CatalogQuery::PkColumns && (!primary || !saw_regclass) {
         return None;
     }
     Some((equalities, regclass, excludes_all))
 }
 
-/// Merge one `::regclass` operand's table into the plan's.
-///
-/// An unresolved placeholder is a deferral, not a name: it cannot disagree with
-/// a literal, and it never makes the plan executable on its own. Two concrete
-/// names must be the same table, and a concrete empty name is not a table.
-fn merge_regclass(seen: &mut Option<String>, table: &str) -> Option<()> {
-    if table.is_empty() {
-        return Some(());
+/// A regclass string contains an identifier, not another SQL expression.
+/// Keep the existing exact spelling for bare names, including numeric names.
+fn public_relation(literal: &str) -> Option<String> {
+    use sqlparser::tokenizer::{Token, Whitespace};
+
+    // A decimal point in a numeric name is not a schema separator.
+    if !literal.contains(['.', '"']) || literal.parse::<f64>().is_ok() {
+        return Some(literal.to_owned());
     }
-    match seen.as_deref() {
-        Some(previous) if !previous.is_empty() && previous != table => None,
-        _ => {
-            *seen = Some(table.to_string());
-            Some(())
+    // Let the PostgreSQL lexer handle doubled quotes and dots inside a name.
+    let mut tokens = super::super::parser::tokenize(literal)
+        .ok()?
+        .into_iter()
+        .map(|token| token.token)
+        .filter(|token| {
+            !matches!(
+                token,
+                Token::Whitespace(Whitespace::Space | Whitespace::Tab | Whitespace::Newline)
+            )
+        });
+    let Token::Word(first) = tokens.next()? else {
+        return None;
+    };
+    match tokens.next() {
+        None => Some(first.value),
+        Some(Token::Period) => {
+            let public = match first.quote_style {
+                None => first.value.eq_ignore_ascii_case("public"),
+                Some('"') => first.value == "public",
+                _ => false,
+            };
+            let Token::Word(table) = tokens.next()? else {
+                return None;
+            };
+            (public && tokens.next().is_none()).then_some(table.value)
         }
+        _ => None,
     }
 }
 
@@ -349,7 +371,7 @@ fn regclass_text_type(ty: &sqlparser::ast::DataType) -> bool {
 }
 
 /// The table a `::regclass` literal names.
-fn regclass_of(expr: &Expr) -> Option<String> {
+fn regclass_of(expr: &Expr) -> Option<&str> {
     let Expr::Cast {
         expr, data_type, ..
     } = expr
@@ -381,13 +403,13 @@ fn regclass_of(expr: &Expr) -> Option<String> {
                 | Value::EscapedStringLiteral(table)
                 | Value::NationalStringLiteral(table),
             ..
-        }) if !table.is_empty() => Some(table.clone()),
+        }) if !table.is_empty() => Some(table),
         // A `$1::regclass` names its table once the value is bound; the shape
         // has the comparison but not the table.
         Expr::Value(sqlparser::ast::ValueWithSpan {
             value: sqlparser::ast::Value::Placeholder(_),
             ..
-        }) => Some(String::new()),
+        }) => Some(""),
         _ => None,
     }
 }
