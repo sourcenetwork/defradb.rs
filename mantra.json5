@@ -41,6 +41,8 @@
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
+            // The compiled-query close refused while a job writes the cache's files.
+            { path: "crates/database/db/tests/", source: "content", pattern: "*/compiled_queries.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },
@@ -99,6 +101,12 @@
             { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/document_parts.rs" },
             { path: "crates/database/db/tests/index/", source: "content", pattern: "*/legacy_json.rs" },
             { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
+            // Testo cannot write a store from before a default changed, so a
+            // test rewrites the stored collection the way the old binary left
+            // it; KeepSame is an embedder's call that no testo client makes.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_stored_l_build.rs" },
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/if_missing.rs" },
+            { path: "crates/database/db/tests/database/", source: "content", pattern: "*/legacy_diskann_l_build.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
             // Testo cannot inspect the raw CRDT byte before collection validation.
