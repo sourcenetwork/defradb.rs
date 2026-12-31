@@ -100,6 +100,7 @@ fn passage_search_keeps_storage_order_for_tied_sources() {
             None,
         ));
     }
+    actions.push(vectors_written(None));
 
     let query = |filter: &str| {
         format!(

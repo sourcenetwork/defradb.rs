@@ -22,6 +22,8 @@ use integration_test::ClientType;
 use serde_json::json;
 use testo::action::ActionInstance;
 
+use crate::chunk::embed_support::vectors_written_as;
+
 /// Go's parity pin has no `create-collection` permission, so Go answers
 /// `relation not in resource` at the grant: go-http is left out, and these
 /// tests are not listed as divergences, since a skipped go-http run reports no
@@ -1162,6 +1164,7 @@ fn owner_switches_own_chunk_embedding_and_non_owner_is_refused() {
             ..Default::default()
         }
         .into(),
+        vectors_written_as(Some(1), None),
         // Identity B (seed 3, holding only `create-collection`) tries to switch
         // Identity A's chunk embedding -> refused naming `patch-collection`.
         PatchCollection {

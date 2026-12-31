@@ -45,6 +45,7 @@ fn an_article() -> Vec<Actions> {
     }
     actions.extend([
         add_article_on(&body(PARAGRAPHS, "rivers"), "article", Some("db0")),
+        vectors_written(Some("db0")),
         model_embedded(&inputs),
     ]);
     actions

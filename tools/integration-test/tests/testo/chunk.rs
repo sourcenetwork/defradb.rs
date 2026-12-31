@@ -39,7 +39,7 @@ mod embed_replicate;
 mod embed_same_id;
 mod embed_search;
 mod embed_source;
-mod embed_support;
+pub(crate) mod embed_support;
 mod embed_switch;
 mod embed_switch_refused;
 mod embed_switch_replicate;
