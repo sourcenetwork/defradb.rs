@@ -409,6 +409,35 @@ fn lww_text_of_an_older_blob_reads_as_its_bytes() {
     }
 }
 
+/// Still older versions kept a Blob as bytes, or as a list of them.
+#[test]
+fn a_document_reads_every_older_form_of_a_blob() {
+    let read = |state: &[u8]| {
+        let field = field(FieldKind::blob(), CType::LwwRegister);
+        let old = StoredField {
+            name: field.name.clone(),
+            kind: crdt::stored::ValueKind::Lww,
+            priority: 1,
+            value: state.to_vec(),
+        };
+        old.part()
+            .materialize_for(
+                crdt(CType::LwwRegister),
+                crdt::stored::PartSchema::Field(&field),
+            )
+            .unwrap()
+    };
+    let blob = |bytes: &[u8]| NormalValue::Blob(defra_core::BlobValue::inline(bytes.to_vec()));
+    assert_eq!(read(&[0x42, 1, 2]), blob(&[1, 2]));
+    assert_eq!(read(&[0x82, 1, 2]), blob(&[1, 2]));
+    assert_eq!(read(&[0x80]), blob(&[]));
+    // No byte is 300, so this never was a Blob.
+    assert_eq!(
+        read(&[0x81, 0x19, 1, 0x2c]),
+        NormalValue::IntArray(vec![300])
+    );
+}
+
 /// A schema-blind fold must not retype a canonical nullable Int array. A
 /// `[null, 1]` state is JSON-shaped to a blind decoder, and re-encoding it
 /// with a float would change the bytes the register decided on.
