@@ -34,6 +34,7 @@ use super::endpoint::MAX_TOPIC_MESSAGE;
 use super::fetch_stats::FetchStats;
 use super::identity::PincIdentity;
 use super::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
+use super::seed::PeerSeeds;
 use super::services;
 use super::stream_protocols::StreamProtocol;
 use super::token::PincResponseToken;
@@ -83,13 +84,13 @@ pub struct PincTransport {
 impl PincTransport {
     pub(super) fn new(
         commands: CommandSender,
-        seed: &[u8; 32],
+        seeds: &PeerSeeds,
         replicators: Arc<ReplicatorRegistry>,
         publishes: Arc<PublishCounters>,
         fetch_stats: Arc<FetchStats>,
     ) -> PincResult<Self> {
         let (commands, stopped) = commands;
-        let identity = PincIdentity::from_ed_seed(seed)?;
+        let identity = PincIdentity::from_seeds(seeds)?;
         Ok(Self {
             stopped,
             commands,

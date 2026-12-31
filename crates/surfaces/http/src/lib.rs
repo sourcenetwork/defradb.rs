@@ -148,6 +148,8 @@ pub mod server;
 #[cfg(feature = "server")]
 mod tls;
 #[cfg(feature = "server")]
+mod unread_upload;
+#[cfg(feature = "server")]
 pub mod validation;
 
 #[cfg(any(test, feature = "test-utils"))]
