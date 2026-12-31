@@ -15,6 +15,9 @@ pub enum Error {
     #[error("collection '{0}' stores no documents of its own: a sync query needs one that does")]
     NoDocuments(String),
 
+    #[error(transparent)]
+    Schema(#[from] schema::SchemaError),
+
     #[error("too many sync queries on collection {collection}: at most {limit}")]
     TooManyOnCollection { collection: String, limit: usize },
 
