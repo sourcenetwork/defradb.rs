@@ -795,6 +795,35 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(text).ok()
 }
 
+/// The Blob an older version stored as bytes or as their hex text. That version did
+/// not check the text, so one that is not hex is kept as its own bytes.
+pub fn stored_blob(value: NormalValue) -> NormalValue {
+    let bytes = match value {
+        NormalValue::Bytes(bytes) | NormalValue::NillableBytes(Some(bytes)) => bytes,
+        NormalValue::String(text) | NormalValue::NillableString(Some(text)) => {
+            decode_hex_blob(&text).unwrap_or_else(|| text.into_bytes())
+        }
+        other => return other,
+    };
+    NormalValue::Blob(defra_core::BlobValue::inline(bytes))
+}
+
+fn decode_hex_blob(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| Some(from_hex_digit(pair[0])? << 4 | from_hex_digit(pair[1])?))
+        .collect()
+}
+
+fn from_hex_digit(digit: u8) -> Option<u8> {
+    char::from(digit)
+        .to_digit(16)
+        .and_then(|value| u8::try_from(value).ok())
+}
+
 /// JSON for a Blob value: its identity, the base64 of the bytes it holds inline
 /// or the root its pieces lie behind.
 pub fn blob_to_json(blob: &defra_core::BlobValue) -> serde_json::Value {
