@@ -72,6 +72,7 @@ web-sys = { version = "0.3", features = ["console", "Window", "Response"] }
 
 [dev-dependencies]
 mantra-macros = "0.9"
+regolith.workspace = true
 wasm-bindgen-test = "0.3"
 gloo-timers = { version = "0.4", features = ["futures"] }
 # The browser benchmark reports through the same contract the native suite
