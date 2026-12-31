@@ -78,22 +78,6 @@ fn generate_index_name(
     }
 }
 
-/// Check if an index name is valid per Go's rules.
-///
-/// Must start with a letter or underscore, and contain only alphanumeric characters
-/// and underscores. Matches Go's `isValidIndexName()`.
-fn is_valid_index_name(name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    let mut chars = name.chars();
-    let first = chars.next().unwrap();
-    if !first.is_ascii_alphabetic() && first != '_' {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// Reject the unset doc short ID (0): index maintenance requires a mapped document.
 fn require_doc_short_id(doc_short_id: u64) -> Result<()> {
     if doc_short_id == 0 {
@@ -528,7 +512,7 @@ impl IndexManager {
             name
         };
 
-        if !is_valid_index_name(&name) {
+        if !schema::is_name(&name) {
             return Err(Error::Other(format!(
                 "index with invalid name. Name: {}",
                 name
