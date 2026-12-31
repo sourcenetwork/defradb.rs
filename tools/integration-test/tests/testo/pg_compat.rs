@@ -12,6 +12,7 @@ mod abort;
 mod cascade;
 mod catalog;
 mod conflict_target;
+mod create_table;
 mod create_table_access;
 mod ddl_transaction;
 mod foreign_key_access;
