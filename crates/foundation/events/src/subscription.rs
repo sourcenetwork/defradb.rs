@@ -1,11 +1,9 @@
 //! Subscription handle for receiving events.
 
 #[cfg(feature = "channel")]
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "channel")]
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 #[cfg(feature = "channel")]
 use async_channel::Receiver;
@@ -71,6 +69,8 @@ pub struct SubscriptionReceiver {
     receiver: Receiver<Message>,
     /// Messages accepted for this subscription and not yet taken.
     queued: Arc<AtomicUsize>,
+    /// Shared with the bus for the lifetime of the queue, including after conversion.
+    dropped_count: Arc<AtomicU64>,
     /// Taken off the bus when this receiver is dropped; `None` for a
     /// subscription no bus holds.
     _registration: Option<Registration>,
@@ -78,10 +78,15 @@ pub struct SubscriptionReceiver {
 
 #[cfg(feature = "channel")]
 impl SubscriptionReceiver {
-    pub(crate) fn new(receiver: Receiver<Message>, queued: Arc<AtomicUsize>) -> Self {
+    pub(crate) fn new(
+        receiver: Receiver<Message>,
+        queued: Arc<AtomicUsize>,
+        dropped_count: Arc<AtomicU64>,
+    ) -> Self {
         Self {
             receiver,
             queued,
+            dropped_count,
             _registration: None,
         }
     }
@@ -109,6 +114,16 @@ impl SubscriptionReceiver {
         })?;
         self.release();
         Ok(message)
+    }
+
+    /// Read how many messages this subscription lost, including before conversion.
+    pub fn dropped_count(&self) -> u64 {
+        self.dropped_count.load(Ordering::Relaxed)
+    }
+
+    /// Return and clear the drop count. A nonzero count calls for a resync.
+    pub fn check_and_reset_dropped(&self) -> u64 {
+        self.dropped_count.swap(0, Ordering::Relaxed)
     }
 
     fn release(&self) {
@@ -142,43 +157,31 @@ pub struct Subscription {
     /// Receiver channel for messages.
     #[cfg(feature = "channel")]
     receiver: SubscriptionReceiver,
-    /// Shared counter tracking messages dropped due to buffer overflow.
-    /// When non-zero, the client may need to resync to get consistent state.
-    dropped_count: Arc<AtomicU64>,
 }
 
 impl Subscription {
     /// Create a new subscription with the given ID and receiver.
     #[cfg(feature = "channel")]
     pub(crate) fn new(id: u64, receiver: Receiver<Message>) -> Self {
-        Self {
+        Self::with_receiver(
             id,
-            receiver: SubscriptionReceiver::new(receiver, Arc::new(AtomicUsize::new(0))),
-            dropped_count: Arc::new(AtomicU64::new(0)),
-        }
+            SubscriptionReceiver::new(
+                receiver,
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicU64::new(0)),
+            ),
+        )
     }
 
     /// Create a closed subscription for builds without channel support.
     #[cfg(not(feature = "channel"))]
     pub(crate) fn closed() -> Self {
-        Self {
-            id: 0,
-            dropped_count: Arc::new(AtomicU64::new(0)),
-        }
+        Self { id: 0 }
     }
 
-    /// Create a new subscription with a shared dropped counter.
     #[cfg(feature = "channel")]
-    pub(crate) fn with_dropped_counter(
-        id: u64,
-        receiver: SubscriptionReceiver,
-        dropped_count: Arc<AtomicU64>,
-    ) -> Self {
-        Self {
-            id,
-            receiver,
-            dropped_count,
-        }
+    pub(crate) fn with_receiver(id: u64, receiver: SubscriptionReceiver) -> Self {
+        Self { id, receiver }
     }
 
     /// Get the subscription ID.
@@ -227,12 +230,26 @@ impl Subscription {
     /// When this returns a non-zero value, the client should consider
     /// re-fetching the full state to ensure consistency.
     pub fn check_and_reset_dropped(&self) -> u64 {
-        self.dropped_count.swap(0, Ordering::Relaxed)
+        #[cfg(feature = "channel")]
+        {
+            self.receiver.check_and_reset_dropped()
+        }
+        #[cfg(not(feature = "channel"))]
+        {
+            0
+        }
     }
 
     /// Get the current dropped count without resetting.
     pub fn dropped_count(&self) -> u64 {
-        self.dropped_count.load(Ordering::Relaxed)
+        #[cfg(feature = "channel")]
+        {
+            self.receiver.dropped_count()
+        }
+        #[cfg(not(feature = "channel"))]
+        {
+            0
+        }
     }
 }
 

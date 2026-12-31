@@ -447,10 +447,10 @@ impl ChannelBus {
 
         let table: Weak<Atom<RapidHashMap<u64, Subscriber>>> = Arc::downgrade(&self.subscribers);
         let table: Weak<dyn Unregister> = table;
-        Subscription::with_dropped_counter(
+        Subscription::with_receiver(
             id,
-            SubscriptionReceiver::new(rx, queued).registered(Registration::new(id, table)),
-            dropped_count,
+            SubscriptionReceiver::new(rx, queued, dropped_count)
+                .registered(Registration::new(id, table)),
         )
     }
 }

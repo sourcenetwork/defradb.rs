@@ -71,6 +71,64 @@ fn ordinary_raw_subscription_remains_open_after_overflow() {
     .unwrap();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.receiver-loss")]
+fn receiver_counts_overflow_and_keeps_delivering_after_reset() {
+    let bus = ChannelBus::with_config(ChannelBusConfig::new().with_event_buffer_size(1));
+    let receiver = bus.subscribe(&[EventName::WildCard]).into_receiver();
+    bus.publish(Message::merge());
+    bus.publish(Message::replicator_completed());
+
+    assert_eq!(receiver.dropped_count(), 1);
+    assert_eq!(receiver.check_and_reset_dropped(), 1);
+    assert_eq!(receiver.dropped_count(), 0);
+    assert_eq!(receiver.try_recv().unwrap().name, EventName::Merge);
+    assert_eq!(receiver.try_recv().unwrap_err(), crate::TryRecvError::Empty);
+
+    bus.publish(Message::replicator_completed());
+    assert_eq!(
+        receiver.try_recv().unwrap().name,
+        EventName::ReplicatorCompleted
+    );
+    assert_eq!(receiver.check_and_reset_dropped(), 0);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.receiver-loss")]
+fn receiver_counts_losses_before_and_after_conversion() {
+    let bus = ChannelBus::with_config(ChannelBusConfig::new().with_event_buffer_size(1));
+    let subscription = bus.subscribe(&[EventName::Merge]);
+    bus.publish(Message::merge());
+    bus.publish(Message::merge());
+    assert_eq!(subscription.dropped_count(), 1);
+
+    let receiver = subscription.into_receiver();
+    assert_eq!(receiver.dropped_count(), 1);
+    bus.publish(Message::merge());
+    assert_eq!(receiver.try_recv().unwrap().name, EventName::Merge);
+    assert_eq!(receiver.check_and_reset_dropped(), 2);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.receiver-loss")]
+fn receiver_reports_loss_after_draining_a_queue_closed_by_overflow() {
+    let bus = ChannelBus::with_config(ChannelBusConfig::new().with_event_buffer_size(1));
+    let receiver = bus
+        .subscribe_closing_on_overflow(&[EventName::WildCard])
+        .into_receiver();
+    bus.publish(Message::merge());
+    bus.publish(Message::replicator_completed());
+
+    assert_eq!(receiver.try_recv().unwrap().name, EventName::Merge);
+    assert_eq!(
+        receiver.try_recv().unwrap_err(),
+        crate::TryRecvError::Disconnected
+    );
+    assert_eq!(receiver.dropped_count(), 1);
+    assert_eq!(receiver.check_and_reset_dropped(), 1);
+    assert_eq!(receiver.dropped_count(), 0);
+}
+
 /// The raw subscription `Node::subscribe` hands out counts a drop but wakes
 /// nobody: a reader that drained the queue and read a zero counter before
 /// the publisher recorded its overflow waits on, with the loss counted.
