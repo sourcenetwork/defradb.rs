@@ -15,7 +15,7 @@ use crate::mapper::{
 };
 use crate::plan::{
     lens_node::LensNode,
-    view::{ViewNode, ViewSourceLimitsNode},
+    view::{ViewNode, ViewSourceNode},
     SelectNode,
 };
 use crate::planner::{PlanNode, PlanResult, Planner};
@@ -84,21 +84,22 @@ impl Planner {
             .get("Name")
             .and_then(Value::as_str)
             .and_then(|name| self.get_collection(name));
-        for (requestable, field_json) in source_select.fields.iter_mut().zip(source_fields_json) {
-            let field_name = field_json
-                .get("Name")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if is_blob_member_source(&source_collection, field_name) {
-                *requestable = Requestable::Blob(Box::new(stored_blob(field_json, field_name)));
-            }
-        }
+        self.restore_blobs(
+            &mut source_select.fields,
+            source_fields_json,
+            source_collection.as_deref(),
+        );
 
         // Build the source plan
         let mut source_plan_result = self.plan_with_index_info(&source_select)?;
         let source_mapping = source_plan_result.plan.document_map().clone();
-        source_plan_result.plan =
-            ViewSourceLimitsNode::wrap(source_plan_result.plan, &source_mapping, &source_select);
+        let has_lens = query_source.transform.is_some() && self.lens_store.is_some();
+        source_plan_result.plan = ViewSourceNode::wrap(
+            source_plan_result.plan,
+            &source_mapping,
+            &source_select,
+            has_lens,
+        );
 
         // Build the target (view) mapping
         let mut target_mapping = self.build_mapping(select, collection)?;
@@ -108,16 +109,16 @@ impl Planner {
         // the original source field names (Name) and aliases (Alias), which
         // are needed for correct field renaming during JSON filtering.
         for field_json in source_fields_json {
-            let field_name = field_json
-                .get("Name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
             // A Blob's stored members are the reads it was asked for, not a
             // relation's fields, so they must not filter the Blob value.
-            if is_blob_member_source(&source_collection, field_name) {
+            if is_blob_member_json(source_collection.as_deref(), field_json) {
                 continue;
             }
             if let Some(inner_fields) = field_json.get("Fields").and_then(|v| v.as_array()) {
+                let field_name = field_json
+                    .get("Name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
                 if let Some(field_index) = target_mapping.first_index_of_name(field_name) {
                     target_mapping
                         .set_child_at(field_index, child_mapping_from_fields(inner_fields));
@@ -129,9 +130,6 @@ impl Planner {
         // converts source docs to JSON, applies the transform, and converts back
         // using target_mapping. The ViewNode then does field filtering (identity
         // mapping for scalars, nested JSON filtering for relations).
-        let has_lens = query_source.transform.is_some() && self.lens_store.is_some();
-        let _ = has_lens; // suppress unused warning
-
         let (effective_source, view_source_mapping): (Box<dyn PlanNode>, DocumentMapping) =
             if let Some(ref transform_cid) = query_source.transform {
                 if let Some(ref lens_store) = self.lens_store {
@@ -174,6 +172,38 @@ impl Planner {
             aggregate_internal_keys: RapidHashMap::new(),
             warnings: source_plan_result.warnings,
         })
+    }
+
+    fn restore_blobs(
+        &self,
+        fields: &mut [Requestable],
+        fields_json: &[Value],
+        collection: Option<&schema::CollectionVersion>,
+    ) {
+        for (requestable, field_json) in fields.iter_mut().zip(fields_json) {
+            let field_name = field_json
+                .get("Name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if is_blob_member_source(collection, field_name) {
+                *requestable = Requestable::Blob(Box::new(stored_blob(field_json, field_name)));
+                continue;
+            }
+            let Requestable::Select(nested) = requestable else {
+                continue;
+            };
+            let Some(target) = collection
+                .and_then(|collection| collection.field_by_name(field_name))
+                .and_then(|field| field.kind.relation_collection_id())
+                .and_then(|id| self.get_collection(id))
+            else {
+                continue;
+            };
+            let Some(inner_fields) = field_json.get("Fields").and_then(Value::as_array) else {
+                continue;
+            };
+            self.restore_blobs(&mut nested.fields, inner_fields, Some(target.as_ref()));
+        }
     }
 }
 
@@ -415,14 +445,18 @@ fn child_mapping_from_fields(fields: &[Value]) -> DocumentMapping {
 }
 
 /// Whether a stored source query's field is a Blob of the collection it reads.
-fn is_blob_member_source(
-    collection: &Option<std::sync::Arc<schema::CollectionVersion>>,
-    field_name: &str,
-) -> bool {
+fn is_blob_member_source(collection: Option<&schema::CollectionVersion>, field_name: &str) -> bool {
     collection
-        .as_ref()
         .and_then(|collection| collection.field_by_name(field_name))
         .is_some_and(|field| field.kind.is_blob())
+}
+
+fn is_blob_member_json(collection: Option<&schema::CollectionVersion>, field_json: &Value) -> bool {
+    let field_name = field_json
+        .get("Name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    is_blob_member_source(collection, field_name)
 }
 
 /// A Blob read as its stored member selection, arguments included.
