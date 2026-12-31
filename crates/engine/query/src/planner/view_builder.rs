@@ -19,7 +19,7 @@ use crate::plan::{
     SelectNode,
 };
 use crate::planner::{PlanNode, PlanResult, Planner};
-use crate::view_source::{select_blob_members, SourceCollections};
+use crate::view_source::{select_blob_members, selected_from, SourceCollections};
 
 impl SourceCollections for Planner {
     fn source_collection(&self, name_or_id: &str) -> Option<&schema::CollectionVersion> {
@@ -205,17 +205,15 @@ impl Planner {
             let Requestable::Select(nested) = requestable else {
                 continue;
             };
-            let Some(target) = collection
-                .and_then(|collection| collection.field_by_name(field_name))
-                .and_then(|field| field.kind.relation_collection_id())
-                .and_then(|id| self.get_collection(id))
+            let Some(target) =
+                collection.and_then(|collection| selected_from(collection, field_name, self))
             else {
                 continue;
             };
             let Some(inner_fields) = field_json.get("Fields").and_then(Value::as_array) else {
                 continue;
             };
-            self.restore_blobs(&mut nested.fields, inner_fields, Some(target.as_ref()))?;
+            self.restore_blobs(&mut nested.fields, inner_fields, Some(target))?;
         }
         Ok(())
     }

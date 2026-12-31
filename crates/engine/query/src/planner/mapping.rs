@@ -297,16 +297,22 @@ impl Planner {
                 Requestable::Similarity(_) => {}
                 Requestable::FullTextSearch(_) => {}
                 Requestable::Blob(blob) => {
-                    let index = child_mapping.next_index();
-                    child_mapping.add_schema_field_named(collection, index, &blob.field.name);
+                    let schema_idx = collection
+                        .fields
+                        .iter()
+                        .position(|f| f.name == blob.field.name)
+                        .ok_or_else(|| {
+                            QueryError::undefined_field(&blob.field.name, &collection.name)
+                        })?;
+                    child_mapping.add_schema_field_named(collection, schema_idx, &blob.field.name);
                     if is_blob_field(collection, &blob.field.name) {
                         child_mapping.add_blob_render_key(
-                            index,
+                            schema_idx,
                             blob.field.output_name(),
                             BlobRead::of(blob, &collection.name),
                         );
                     } else {
-                        child_mapping.add_render_key(index, blob.field.output_name());
+                        child_mapping.add_render_key(schema_idx, blob.field.output_name());
                     }
                 }
             }
