@@ -55,7 +55,7 @@
 \*   crates/database/p2p/src/sync/coordinator/mod.rs  room_to_announce  (the wait for room before the write is saved)
 \*   crates/database/db/src/merge/broadcast_mutator/mod.rs  create_as, create_many_as, update_as, update_if_unchanged_as, delete_as  (which wait first, through room_for and room_for_named, except for a `@dagless` collection: nothing to announce)
 \*   crates/database/db/src/merge/broadcast_mutator/batch.rs  run, commit  (which wait first; commit only when something is pending)
-\*   crates/database/db/src/txn/registry/lifecycle.rs  gated_unless_kept  (an explicit transaction commit waits first, on its caller side, only when its writes left something to announce; a write still on its way to the transaction is not seen)
+\*   crates/database/db/src/txn/registry/lifecycle.rs  gated_unless_kept  (an explicit transaction commit waits first, on its caller side, only when its writes left something to announce, which a statement rolled back does not; a write that has registered nothing yet, on its way to the transaction or running, is not seen)
 \*   crates/database/db/src/definition/patch/mod.rs  patch_collection, and collection/ops/version.rs  set_active_collection_version_as, and backup/car_import/state.rs  activate_unserved  (which may rewrite chunks, and wait first)
 \*   crates/database/db/src/merge/merge_handler/  composite.rs, collection.rs, batch.rs, dispatch.rs  (a merge that replaces a late chunk: it waits between attempts, never inside its transaction, so its first attempt may pass the budget)
 \*   crates/database/p2p/src/sync/coordinator/broadcast_room.rs  BroadcastRoom::wait_for_room, BroadcastRoom::take, BroadcastRoom::progressed  (the pending set's byte budget, and the notice that publishing is stuck)
