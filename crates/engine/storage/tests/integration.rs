@@ -2,6 +2,8 @@
 mod abort_callbacks;
 #[path = "integration/blockstore_tests.rs"]
 mod blockstore_tests;
+#[path = "integration/compaction_filter.rs"]
+mod compaction_filter;
 #[path = "integration/datastore_tests.rs"]
 mod datastore_tests;
 #[path = "integration/datetime_index_range_tests.rs"]

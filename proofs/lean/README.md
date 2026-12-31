@@ -167,6 +167,12 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+Compaction filters at store open (`StoreCompactionFilter`): Refusing a filter leaves the store untouched. Supported settings preserve visible data.
+See `crates/engine/storage/src/backends/regolith/config.rs`.
+
+- `refuse`, `retain`: *(no axioms)*
+- `accepted`: `[propext]`
+
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`
