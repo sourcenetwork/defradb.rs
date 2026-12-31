@@ -3,8 +3,8 @@
 
 The story, in plain words. A node keeps one small record per view, the key
 `h/vg/`. It says which build of the view queries read, which build is running,
-and a few yes-or-no facts: whether the view was truncated, whether that happened
-while it stored nothing, whether each build is filled from peers, and whether
+and a few yes-or-no facts: whether the view was truncated, whether it owes a build
+all the same, whether each build is filled from peers, and whether
 the view still runs live until its first stored output is built. The yes-or-no
 facts, and whether each of the two builds is there at all, are packed in the
 record's first byte, one bit each. The rest of the record is the builds
@@ -41,8 +41,8 @@ structure Flags where
   building : Bool
   -- The view was truncated.
   truncated : Bool
-  -- It was truncated while it stored nothing.
-  truncatedOnDemand : Bool
+  -- It was truncated, and it owes a build all the same.
+  buildOwed : Bool
   -- The served build was filled from peers.
   servingViewOnly : Bool
   -- The running build is filled from peers.
@@ -58,7 +58,7 @@ def bit (holds : Bool) (value : Nat) : Nat := if holds then value else 0
 -- The writer: each fact has a bit of its own, from 1 to 64.
 def encode (f : Flags) : Nat :=
   -- The first four facts, as the code's shifts 0 to 3.
-  bit f.serving 1 + bit f.building 2 + bit f.truncated 4 + bit f.truncatedOnDemand 8
+  bit f.serving 1 + bit f.building 2 + bit f.truncated 4 + bit f.buildOwed 8
     -- The last three, as the code's shifts 4 to 6.
     + bit f.servingViewOnly 16 + bit f.buildingViewOnly 32 + bit f.liveUntilBuilt 64
 

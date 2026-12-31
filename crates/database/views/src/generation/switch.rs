@@ -105,7 +105,7 @@ pub async fn complete_switch(
     }
     record.serving = record.building.take();
     record.truncated = false;
-    record.truncated_on_demand = false;
+    record.build_owed = false;
     record.live_until_built = false;
     write_record(headstore, view, &record).await?;
     Ok(true)

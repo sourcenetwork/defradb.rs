@@ -116,6 +116,10 @@
 \*   crates/database/views/src/generation/record.rs  GenerationRecord, read_record (h/vg/)
 \*   crates/database/views/src/generation/build.rs   start_build, write_page, complete_build,
 \*                                                  fail_build, activate, abandon_build, truncate
+\*                                                  An activation commits before the build it owes
+\*                                                  starts, and is one step with that start here. The
+\*                                                  record's build_owed mark carries "truncated, and
+\*                                                  activated since" from the one to the other.
 \*   crates/database/views/src/generation/sweep.rs   sweep_page (the sweep: one page of rows of
 \*                                                  generations h/vg/ does not name, read validated)
 \*   crates/database/db/src/view/sweep.rs            ViewSweepDrive (the sweep as owed work: at open,
@@ -155,6 +159,7 @@ CONSTANTS
   InactivePatch, \* "SaveOnly": patching an inactive version's storage only saves it | "Applies": it acts on the served view at once
   TreeStorage,   \* "Materialized": a new generation gets a tree only under Materialized | "Every": under any storage
   PatchMark,     \* "Clear": patching the active version to OnDemand clears the truncated mark | "Keep": it stays
+  Owes,          \* "Definition": an activation owes a build unless its own definition is being built, or is served and not truncated | "NoneRuns" (bug): it owes none while any build runs | "NotServed" (bug): it owes none once its definition is served, truncated or not
   LiveUntil      \* "Built": a view that ran live goes on until its first stored output is built | "PatchDrops": a patch to a stored setting ends it at once | "ActivateDrops": an activation does | "Always": every view with nothing served runs live
 
 \* A slot number for "no generation".
@@ -195,6 +200,7 @@ ASSUME ActivateStorage \in {"New", "Old"}
 ASSUME InactivePatch \in {"SaveOnly", "Applies"}
 ASSUME TreeStorage \in {"Materialized", "Every"}
 ASSUME PatchMark \in {"Clear", "Keep"}
+ASSUME Owes \in {"Definition", "NoneRuns", "NotServed"}
 ASSUME LiveUntil \in {"Built", "PatchDrops", "ActivateDrops", "Always"}
 
 VARIABLES
@@ -633,11 +639,12 @@ Activate(d) ==
             /\ lastFailed' = FALSE
             /\ errored' = ErroredSettled
             /\ UNCHANGED <<status, gdef, cnt, split, level, job>>
-     ELSE IF vg.b # None /\ gdef[vg.b] = d THEN
-            \* d is already being built: nothing changes.
+     ELSE IF vg.b # None /\ (gdef[vg.b] = d \/ Owes = "NoneRuns") THEN
+            \* d is already being built: nothing changes. (In the bug, any running build is taken
+            \* for d's, so d is never built.)
             UNCHANGED <<vg, status, gdef, cnt, split, level, record, job, cstate, treeLive, abandoned, queued, lastFailed, errored>>
-     ELSE IF vg.s # None /\ gdef[vg.s] = d /\ ~vg.t THEN
-            \* d is the one served: any other build is abandoned and nothing is built. Its tree
+     ELSE IF vg.s # None /\ gdef[vg.s] = d /\ (~vg.t \/ Owes = "NotServed") THEN
+            \* d is the one served, and not truncated (the bug does not look at the mark): any other build is abandoned and nothing is built. Its tree
             \* follows d's storage, which may have been patched while d was inactive. d is stored, so
             \* a mark left from an OnDemand truncate no longer counts as one made while OnDemand.
             /\ vg' = [vg EXCEPT !.b = None, !.o = FALSE]
@@ -1025,7 +1032,12 @@ PROP_LiveUntilBuilt == [][(Answer = "live" /\ ~vg'.t) => Answer' # "nothing"]_va
 PROP_NothingUntilBuilt == [][(Answer = "nothing" /\ Answer' = "live") => storage' = "OnDemand"]_vars
 
 \* ---------------------------------------------------------------------------
-\* What must eventually hold.
+\* What must eventually hold, and what a single step must do.
+
+\* Activating a stored version of a truncated view leaves a build running: that is how an
+\* activation ends the truncation.
+PROP_ActivationEndsTruncation ==
+  [][(actLeft' < actLeft /\ vg.t /\ storage' # "OnDemand") => vg'.b # None]_vars
 
 \* After the user's last request, every build ends and the node serves the
 \* last activated definition (unless the view is OnDemand, truncated, or its

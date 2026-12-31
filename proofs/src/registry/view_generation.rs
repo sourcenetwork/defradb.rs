@@ -171,4 +171,35 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/view/ops.rs a_failed_build_leaves_no_view_of_its_batch_building",
     },
+    Property {
+        // The views one commit leaves owing a build are built and switched
+        // one by one, so a build that fails holds no other view back.
+        family: "View generations",
+        name: "INV_WorkingViewsServed / PROP_AllEnd: every owed build ends, and each view whose build works serves its new output whatever happened to the others",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/builds.rs DB::build_owed_views_after, DB::build_views",
+        model_ref: "MC_ViewOwedBuilds_{Green,Red_OneBatch}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // An activation owes a build of its own definition, whatever else
+        // runs and whether or not that definition is the truncated one served.
+        family: "View generations",
+        name: "INV_BuildingIsActive / PROP_ActivationEndsTruncation: the running build is of the active definition, and activating a stored version of a truncated view builds it",
+        axis: Tla,
+        anchor: "crates/database/views/src/generation/build.rs owes_build, activate",
+        model_ref: "MC_ViewGeneration_{Green_Activate,Green_ActivateTruncated,Red_OwesNoneRuns,Red_OwesNotServed}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View generations",
+        name: "write_readable / keep_readable / keep_same / run_readable: a refresh that keeps a version serves the items stored with it, so the view can always be read",
+        axis: Lean,
+        anchor: "crates/database/views/src/single/page.rs Target::write_group; crates/database/views/src/single/winner.rs read_served",
+        model_ref: "ViewKeptOutput (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];

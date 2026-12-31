@@ -186,7 +186,8 @@ impl crate::database::DB {
     /// Builds every active stored view that owes one after a commit changed
     /// definitions: an activation of a definition it does not serve, or a
     /// change of its storage from `OnDemand` (`defra.view.generation.activation`,
-    /// `defra.view.settings.storage.change`). Returns once they end.
+    /// `defra.view.settings.storage.change`). Each view is built and switched on
+    /// its own (`defra.view.generation.failed_build`). Returns once they end.
     pub(crate) async fn build_owed_views(self: &Arc<Self>) {
         self.build_owed_views_after(false).await;
     }
@@ -209,8 +210,13 @@ impl crate::database::DB {
                 return;
             }
         };
-        if let Err(error) = self.build_views(None, asks).await {
-            tracing::warn!(%error, "a view build an activation or a storage change started failed");
+        // Each view alone, so one that cannot be built keeps no other on its
+        // old output (`proofs/tla/ViewOwedBuilds.tla`).
+        for ask in asks {
+            let view = ask.collection_id.clone();
+            if let Err(error) = self.build_views(None, vec![ask]).await {
+                tracing::warn!(%view, %error, "a view build an activation or a storage change started failed");
+            }
         }
         self.settle_view_switches().await;
     }

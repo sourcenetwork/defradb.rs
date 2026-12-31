@@ -21,5 +21,5 @@ pub use page::{single_pages, write_single_page};
 pub use reads::read_fields;
 pub use sources::{source_groups, MemberHeads, SourceRead};
 pub use winner::{
-    choose_head, competing, entry_count, equivalent_heads, serve_winner, Head, Served,
+    choose_head, competing, entry_count, equivalent_heads, read_served, serve_winner, Head, Served,
 };

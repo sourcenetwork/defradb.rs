@@ -22,7 +22,7 @@ fn every_record_reads_back_as_written() {
             serving: Some(generation(47, "bafy-a")),
             building: Some(generation(2288, "bafy-b")),
             truncated: true,
-            truncated_on_demand: false,
+            build_owed: false,
             live_until_built: false,
         },
         GenerationRecord {
@@ -34,7 +34,7 @@ fn every_record_reads_back_as_written() {
             serving: None,
             building: Some(generation(u64::MAX, "")),
             truncated: true,
-            truncated_on_demand: true,
+            build_owed: true,
             live_until_built: false,
         },
     ];
@@ -59,7 +59,7 @@ fn a_switchs_generation_keeps_its_role() {
             serving: Some(switch(5, "bafy-b")),
             building: Some(generation(6, "bafy-b")),
             truncated: true,
-            truncated_on_demand: false,
+            build_owed: false,
             live_until_built: false,
         },
     ] {

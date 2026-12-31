@@ -220,7 +220,7 @@ A user can activate a view definition while another is being built. With a node 
 
 - **Parents:** ["defra.view.generation"]
 
-A build that fails, such as one whose source collection was removed, leaves the view serving the output it served while the build ran, and records the failure on the build's action (`defra.view.status.build_action`). A refresh that started or joined it fails with `refresh materialized views error: <reason>`. That output is maintained during the build and after its failure as at any other time, so a source write committed while the build ran is reflected in it once drained, and nothing the failed build wrote is ever returned. When one `RefreshViews` or `AddView` builds several views and one build fails, none of them switches: each keeps serving what it served, and none is left with a build that nothing runs. When the failed build has an All-scope follow-up queued behind it (`defra.view.refresh.all_scope_follow_up`), the follow-up still starts, and the refreshes waiting on it get the follow-up's own result, success or failure.
+A build that fails, such as one whose source collection was removed, leaves the view serving the output it served while the build ran, and records the failure on the build's action (`defra.view.status.build_action`). A refresh that started or joined it fails with `refresh materialized views error: <reason>`. That output is maintained during the build and after its failure as at any other time, so a source write committed while the build ran is reflected in it once drained, and nothing the failed build wrote is ever returned. When one `RefreshViews` or `AddView` builds several views and one build fails, none of them switches: each keeps serving what it served, and none is left with a build that nothing runs. Views that owe a build for any other reason, such as a patch or an activation that gives several views a new definition, or a build that a restart interrupted, are built and switched one at a time: a view whose build fails keeps serving what it served, and every other one serves its new output once its own build completes. When the failed build has an All-scope follow-up queued behind it (`defra.view.refresh.all_scope_follow_up`), the follow-up still starts, and the refreshes waiting on it get the follow-up's own result, success or failure.
 
 # `defra.view.refresh`: Refreshing a view
 
@@ -239,6 +239,12 @@ A refresh of a view that is not All scope while a build of its active definition
 - **Parents:** ["defra.view.refresh"]
 
 A refresh of an All-scope view while a build of it runs queues one follow-up build, which starts when the running build completes, and the refresh returns when the follow-up completes, so its result includes every source write committed before the refresh was called. Refreshes that arrive while a follow-up is queued join that follow-up: at most one build runs and at most one waits, however many refreshes arrive.
+
+# `defra.view.refresh.migrated_source`: A refresh after a source migration keeps an unchanged document's output
+
+- **Parents:** ["defra.view.refresh"]
+
+A migration of a source collection rewrites a stored source document the first time a transaction that commits reads it, and a build of a view reads a document as it is stored. A refresh of a stored Single view keeps the version, and so the output, of every document whose fields nobody has written since the version was made. With `Numbers` holding `value` `10`, a stored view over it, and a migration that doubles `value`, a refresh after the stored document was migrated succeeds, and queries of the view still return `10`: this is a known limit (#5090), as a full rebuild would return `20`. Truncating the view and refreshing it returns `20`, and so does a refresh after the next write to that document's `value`. The refresh never leaves a view whose queries fail.
 
 # `defra.view.truncate`: Truncate and views
 

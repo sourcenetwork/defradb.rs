@@ -9,11 +9,11 @@ use std::collections::BTreeMap;
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::view_block::GroupingId;
-use storage::corekv::Key;
+use storage::corekv::{IterOptions, Key};
 use storage::keys::view::{ViewEntryCountKey, ViewPositionKey};
 use storage::merge::counter_i64;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::tree::TreeEdits;
 
 /// One head of a group: its header's CID, priority and member root.
@@ -125,6 +125,46 @@ pub async fn serve_winner(
     Ok(())
 }
 
+/// What the group `grouping_id` of `generation` of the view `view` serves now,
+/// `head` being the winner its positions were written for. The positions move
+/// only with the group's head key, which the caller's transaction read
+/// validated, so the scan decides nothing more.
+pub async fn read_served(
+    datastore: &NamespaceView,
+    view: u32,
+    generation: u64,
+    grouping_id: GroupingId,
+    head: Cid,
+) -> Result<Served> {
+    let opts = IterOptions::new()
+        .with_prefix(ViewPositionKey::group_prefix(
+            view,
+            generation,
+            &grouping_id,
+        ))
+        .with_validation(false);
+    let mut iter = datastore.iterator(opts).await?;
+    let mut items = Vec::new();
+    let mut empty = false;
+    while let Some(pair) = iter.next().await? {
+        let key = ViewPositionKey::parse(&pair.key).ok_or_else(|| {
+            Error::CorruptPosition(String::from_utf8_lossy(&pair.key).into_owned())
+        })?;
+        if key.is_empty_group() {
+            empty = true;
+            continue;
+        }
+        let item = Cid::try_from(pair.value.as_ref())
+            .map_err(|_| Error::CorruptPosition(key.to_string()))?;
+        items.push(item);
+    }
+    iter.close().await?;
+    if empty {
+        items.clear();
+    }
+    Ok(Served { head, items })
+}
+
 /// How many position keys `generation` of the view `view` holds, from a
 /// snapshot read that decides nothing.
 pub async fn entry_count(headstore: &NamespaceView, view: u32, generation: u64) -> Result<i64> {
@@ -135,6 +175,6 @@ pub async fn entry_count(headstore: &NamespaceView, view: u32, generation: u64) 
     let bytes: [u8; 8] = bytes
         .as_ref()
         .try_into()
-        .map_err(|_| crate::Error::CorruptEntryCount(key.to_string()))?;
+        .map_err(|_| Error::CorruptEntryCount(key.to_string()))?;
     Ok(i64::from_be_bytes(bytes))
 }

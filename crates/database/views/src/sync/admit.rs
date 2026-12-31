@@ -18,8 +18,8 @@
 use cid::Cid;
 use datastore::NamespaceView;
 use defra_core::view_block::{GroupHeader, GroupingId};
-use storage::corekv::{IterOptions, Key};
-use storage::keys::view::{ViewGenerationKey, ViewGroupHeadKey, ViewPositionKey};
+use storage::corekv::Key;
+use storage::keys::view::{ViewGenerationKey, ViewGroupHeadKey};
 use storage::merge::head_set::{Set, Write};
 use storage::namespace::Namespace;
 
@@ -29,7 +29,7 @@ use super::staging::{still_staged, unstage, Staged};
 use super::target::live_generations;
 use crate::error::{Error, Result};
 use crate::generation::GenerationRecord;
-use crate::single::{choose_head, serve_winner, Head, Served};
+use crate::single::{choose_head, read_served, serve_winner, Head, Served};
 use crate::tree::TreeEdits;
 
 /// What admitting one version did.
@@ -358,7 +358,16 @@ impl Group<'_> {
             return Ok(true);
         }
         let old = match old {
-            Some(head) => Some(self.served(head).await?),
+            Some(head) => Some(
+                read_served(
+                    self.datastore,
+                    self.view,
+                    self.generation,
+                    self.grouping_id,
+                    head,
+                )
+                .await?,
+            ),
             None => None,
         };
         let served = Served {
@@ -403,38 +412,5 @@ impl Group<'_> {
                 })
             })
             .collect()
-    }
-
-    /// What the group's positions serve now, `head` being the winner they
-    /// were written for. The positions move only with the head key, which
-    /// this transaction read validated, so the scan decides nothing more.
-    async fn served(&self, head: Cid) -> Result<Served> {
-        let opts = IterOptions::new()
-            .with_prefix(ViewPositionKey::group_prefix(
-                self.view,
-                self.generation,
-                &self.grouping_id,
-            ))
-            .with_validation(false);
-        let mut iter = self.datastore.iterator(opts).await?;
-        let mut items = Vec::new();
-        let mut empty = false;
-        while let Some(pair) = iter.next().await? {
-            let key = ViewPositionKey::parse(&pair.key).ok_or_else(|| {
-                Error::CorruptPosition(String::from_utf8_lossy(&pair.key).into_owned())
-            })?;
-            if key.is_empty_group() {
-                empty = true;
-                continue;
-            }
-            let item = Cid::try_from(pair.value.as_ref())
-                .map_err(|_| Error::CorruptPosition(key.to_string()))?;
-            items.push(item);
-        }
-        iter.close().await?;
-        if empty {
-            items.clear();
-        }
-        Ok(Served { head, items })
     }
 }

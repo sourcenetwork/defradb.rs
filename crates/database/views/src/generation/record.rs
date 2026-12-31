@@ -30,8 +30,10 @@ pub struct GenerationRecord {
     pub building: Option<Generation>,
     /// Set by a truncate of the view; cleared when a build completes.
     pub truncated: bool,
-    /// Whether the mark was set while the view was stored `OnDemand`.
-    pub truncated_on_demand: bool,
+    /// Whether the view, truncated, owes a build once it is stored: it was
+    /// truncated while stored `OnDemand`, or its definition was activated
+    /// after the truncate (`defra.view.truncate.view`).
+    pub build_owed: bool,
     /// Whether the view, stored now, was `OnDemand` before and still runs its
     /// queries live: until a build completes, or a truncate empties it
     /// (`defra.view.settings.storage.change`). A new view, which serves
@@ -42,14 +44,14 @@ pub struct GenerationRecord {
 const SERVING: u8 = 1;
 const BUILDING: u8 = 1 << 1;
 const TRUNCATED: u8 = 1 << 2;
-const TRUNCATED_ON_DEMAND: u8 = 1 << 3;
+const BUILD_OWED: u8 = 1 << 3;
 const SERVING_VIEW_ONLY: u8 = 1 << 4;
 const BUILDING_VIEW_ONLY: u8 = 1 << 5;
 const LIVE_UNTIL_BUILT: u8 = 1 << 6;
 const KNOWN: u8 = SERVING
     | BUILDING
     | TRUNCATED
-    | TRUNCATED_ON_DEMAND
+    | BUILD_OWED
     | SERVING_VIEW_ONLY
     | BUILDING_VIEW_ONLY
     | LIVE_UNTIL_BUILT;
@@ -70,7 +72,7 @@ impl GenerationRecord {
             (self.serving.is_some(), SERVING),
             (self.building.is_some(), BUILDING),
             (self.truncated, TRUNCATED),
-            (self.truncated_on_demand, TRUNCATED_ON_DEMAND),
+            (self.build_owed, BUILD_OWED),
             (is_view_only(&self.serving), SERVING_VIEW_ONLY),
             (is_view_only(&self.building), BUILDING_VIEW_ONLY),
             (self.live_until_built, LIVE_UNTIL_BUILT),
@@ -129,7 +131,7 @@ impl GenerationRecord {
             serving,
             building,
             truncated: flags & TRUNCATED != 0,
-            truncated_on_demand: flags & TRUNCATED_ON_DEMAND != 0,
+            build_owed: flags & BUILD_OWED != 0,
             live_until_built: flags & LIVE_UNTIL_BUILT != 0,
         })
     }

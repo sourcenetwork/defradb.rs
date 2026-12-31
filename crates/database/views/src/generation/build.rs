@@ -96,7 +96,7 @@ pub async fn complete_build(
     still_building(&record, name, generation)?;
     record.serving = record.building.take();
     record.truncated = false;
-    record.truncated_on_demand = false;
+    record.build_owed = false;
     record.live_until_built = false;
     write_record(headstore, view, &record).await
 }
@@ -154,8 +154,9 @@ pub async fn run_live_until_built(headstore: &NamespaceView, view: u32) -> Resul
 /// output, whose rows are left to the sweep, as its queries run live
 /// (`defra.view.generation.activation_storage`). A stored version that
 /// replaces an `OnDemand` one (`was_on_demand`) goes on running live until its
-/// build completes. The build the activation owes, [`owes_build`], starts
-/// after its commit.
+/// build completes. A truncated view owes a build whichever version is
+/// activated (`defra.view.truncate.view`). The build the activation owes,
+/// [`owes_build`], starts after its commit.
 pub async fn activate(
     headstore: &NamespaceView,
     view: u32,
@@ -172,6 +173,7 @@ pub async fn activate(
         .building
         .take_if(|building| building.version_id != version_id);
     record.live_until_built |= was_on_demand && !record.truncated;
+    record.build_owed |= record.truncated;
     if record == before {
         return Ok(());
     }
@@ -179,15 +181,22 @@ pub async fn activate(
 }
 
 /// Whether a stored view whose active definition is `version_id` owes a
-/// build: none runs, and it serves no output of that definition, or it was
-/// truncated while stored `OnDemand` (`defra.view.generation.activation`,
-/// `defra.view.settings.storage.change`). After a restart, a build the record
-/// names as running is owed too, as nothing runs it any more.
+/// build: none of that definition runs, and it serves no output of it, or its
+/// record marks a build as owed (`defra.view.generation.activation`,
+/// `defra.view.settings.storage.change`). A running build of another
+/// definition is one the latest activation abandoned, so it builds nothing
+/// this view waits for (`defra.view.generation.latest_wins`). After a restart,
+/// a build the record names as running is owed too, as nothing runs it any
+/// more.
 pub fn owes_build(record: &GenerationRecord, version_id: &str, after_restart: bool) -> bool {
-    if record.building.is_some() {
+    if record
+        .building
+        .as_ref()
+        .is_some_and(|building| building.version_id == version_id)
+    {
         return after_restart;
     }
-    record.truncated_on_demand
+    record.build_owed
         || record
             .serving
             .as_ref()
@@ -208,7 +217,7 @@ pub async fn truncate(
         serving: Some(generation),
         building: None,
         truncated: true,
-        truncated_on_demand: on_demand,
+        build_owed: on_demand,
         live_until_built: false,
     };
     write_record(headstore, view, &record).await

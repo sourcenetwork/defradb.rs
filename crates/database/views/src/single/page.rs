@@ -13,7 +13,7 @@ use storage::merge::head_set::{Set, Write};
 use storage::namespace::Namespace;
 
 use super::group::SourceGroup;
-use super::winner::{choose_head, serve_winner, Head, Served};
+use super::winner::{choose_head, read_served, serve_winner, Head, Served};
 use crate::error::{Error, Result};
 use crate::generation::{self, Generation, PAGE_MAX_BYTES, PAGE_MAX_ROWS};
 use crate::sync::PushedBlocks;
@@ -53,7 +53,7 @@ pub fn single_pages(groups: &[SourceGroup]) -> Vec<Range<usize>> {
 ///
 /// When the view serves another generation of the same definition, a group
 /// whose current head has the member root the build computes keeps that
-/// head, writing no version; any other group's version follows its current
+/// head and the output stored with it, writing no version; any other group's version follows its current
 /// heads. Otherwise each version is a root.
 ///
 /// Returns the versions it wrote, for the push after the page commits
@@ -134,7 +134,10 @@ impl Target<'_> {
         };
         let mut write = Write::default();
         let mut written = None;
-        let served = if current.iter().any(|head| head.root == members.root) {
+        let kept = self
+            .earlier
+            .filter(|_| current.iter().any(|head| head.root == members.root));
+        let served = if let Some(earlier) = kept {
             for head in &current {
                 write.add(&head.cid.to_bytes(), head.priority);
             }
@@ -142,14 +145,10 @@ impl Target<'_> {
             if winner.root != members.root {
                 return Err(Error::UnknownWinnerOutputs(winner.cid));
             }
-            Served {
-                head: winner.cid,
-                items: group
-                    .items(winner.cid, self.definition)?
-                    .into_iter()
-                    .map(|(cid, _)| cid)
-                    .collect(),
-            }
+            // The items the version was written with, not those of `group`:
+            // a migration can change a document's output and not its member
+            // root (#5090), and the items of `group` are then stored nowhere.
+            read_served(self.datastore, self.view, earlier, grouping_id, winner.cid).await?
         } else {
             let parents: Vec<(Cid, u64)> = current
                 .iter()
