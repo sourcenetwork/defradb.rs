@@ -408,6 +408,24 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         .into())
     }
 
+    /// Every collection's index actions by index ID, as the transaction
+    /// `context` carries sees them, its own uncommitted changes included.
+    async fn all_indexes_in_txn_as(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let _ = context;
+        Err(TransactionError::not_supported(
+            "index reads inside a transaction are not supported in this configuration",
+        )
+        .into())
+    }
+
     /// Make collection version `version_id` its collection's active one, for
     /// the caller `context` names, in the transaction it carries if any.
     async fn set_active_collection_version_as(

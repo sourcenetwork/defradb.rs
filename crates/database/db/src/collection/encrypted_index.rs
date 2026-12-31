@@ -14,10 +14,10 @@ use std::sync::Arc;
 use acp::nac::NodePermission;
 use defra_core::RequestContext;
 use schema::{CollectionVersion, EncryptedIndexDescription};
-use storage::corekv::{IterOptions, Key, OnCommit};
+use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
 
-use crate::collection::loader::load_collection_from_systemstore_query;
+use crate::collection::loader::{collection_names_in, load_collection_from_systemstore_query};
 use crate::collection::Collection;
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
@@ -304,30 +304,6 @@ impl DB {
         })))?;
         Ok(())
     }
-}
-
-/// The names of the collections `txn` stores an active definition for.
-async fn collection_names_in(txn: &DbTxn) -> Result<Vec<String>> {
-    let prefix = CollectionNameKey::name_prefix();
-    let systemstore = txn.systemstore()?;
-    let mut iter = systemstore
-        .iterator(IterOptions::new().with_prefix(prefix.clone()))
-        .await
-        .map_err(Error::from)?;
-    let mut names = Vec::new();
-    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-        let name = pair
-            .key
-            .strip_prefix(prefix.as_slice())
-            .unwrap_or(pair.key.as_slice());
-        names.push(
-            String::from_utf8(name.to_vec()).map_err(|error| {
-                Error::text_decode("collection key contains invalid UTF-8", error)
-            })?,
-        );
-    }
-    iter.close().await.map_err(Error::Storage)?;
-    Ok(names)
 }
 
 /// `collection`'s active definition as `txn` stores it.

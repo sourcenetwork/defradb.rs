@@ -7,10 +7,8 @@ mod source;
 use sqlparser::ast::{
     Expr, FunctionArguments, Query, Select, SelectItem, SetExpr, Statement, Visit, Visitor,
 };
-use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::keywords::Keyword;
-use sqlparser::parser::{Parser, ParserError};
-use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
+use sqlparser::tokenizer::{Token, TokenWithSpan};
 use std::ops::ControlFlow;
 
 use super::expr::peel_nested;
@@ -208,9 +206,8 @@ pub fn catalog_shape(sql: &str) -> Option<CatalogPlan> {
 // quote style, and consumes two extra tokens for an unqualified name. Expand
 // the shorthand at statement, subquery, post-CTE and set operand starts for
 // routing only. A TABLE read must never become an executable SELECT plan.
-fn parse_catalog_sql(sql: &str) -> Result<(Vec<Statement>, bool), ParserError> {
-    let dialect = PostgreSqlDialect {};
-    let mut tokens = Tokenizer::new(&dialect, sql).tokenize_with_location()?;
+fn parse_catalog_sql(sql: &str) -> crate::Result<(Vec<Statement>, bool)> {
+    let mut tokens = super::parser::tokenize(sql)?;
     let mut bodies = Vec::new();
     let mut body_start = true;
     let mut table = None;
@@ -272,9 +269,7 @@ fn parse_catalog_sql(sql: &str) -> Result<(Vec<Statement>, bool), ParserError> {
         output.extend(input);
         tokens = output;
     }
-    let statements = Parser::new(&dialect)
-        .with_tokens_with_locations(tokens)
-        .parse_statements()?;
+    let statements = super::parser::parse_tokens(tokens)?;
     Ok((statements, expanded))
 }
 
