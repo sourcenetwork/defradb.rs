@@ -462,6 +462,46 @@ impl QueryExecutor for QueryRunner {
             .transaction_collection_provider(handle)
     }
 
+    async fn on_commit_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnCommit,
+    ) -> Result<()> {
+        let job = crate::txn::txn_job(move |turn| {
+            Box::pin(async move {
+                let registered: Result<()> = turn
+                    .context()
+                    .and_then(|transaction| transaction.on_commit(callback));
+                crate::txn::TxnOutput::from_value(registered)
+            })
+        });
+        self.registry
+            .run_as_erased(context, handle, None, job)
+            .await?
+            .into_value()
+    }
+
+    async fn on_abort_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnAbort,
+    ) -> Result<()> {
+        let job = crate::txn::txn_job(move |turn| {
+            Box::pin(async move {
+                let registered: Result<()> = turn
+                    .context()
+                    .and_then(|transaction| transaction.on_abort(callback));
+                crate::txn::TxnOutput::from_value(registered)
+            })
+        });
+        self.registry
+            .run_as_erased(context, handle, None, job)
+            .await?
+            .into_value()
+    }
+
     async fn observe_document_owners_in_txn(
         &self,
         context: RequestContext,
