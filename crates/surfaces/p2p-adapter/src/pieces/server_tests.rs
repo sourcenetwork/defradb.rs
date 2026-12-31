@@ -812,3 +812,19 @@ async fn an_immutable_value_is_served_by_its_field_name() {
         .await;
     assert_eq!(title, PieceReply::Missing);
 }
+
+#[nuclei::test]
+async fn a_failed_block_read_answers_missing_and_not_a_refusal() {
+    let h = reader_harness().await;
+    let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+    h.db.close().await.unwrap();
+
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .await;
+
+    assert_eq!(reply, PieceReply::Missing);
+}
