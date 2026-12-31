@@ -9,7 +9,7 @@ An app that embeds the node keeps files and folders in the database and works on
 - **Parents:** ["defra.tree"]
 - **Scenarios:** []
 
-A tree lives in a collection with the fields `name: String`, `parent: String`, `folder: Boolean` and `content: Blob`, and an index on `parent` and `name`. `parent` is the `_docID` of the folder the entry is in, and the empty string at the top. A collection may have more fields, and a policy, and the library leaves them alone. A collection that lacks one of the four, or has it with another kind, is refused when the tree is opened: `not a file tree. Collection: Notes, Field: content`. A name is not empty, is not `.` or `..`, and has no `/` and no zero byte; any other is refused before anything is stored: `not a file name: a/b`.
+A tree lives in a collection with the fields `name: String`, `parent: String`, `folder: Boolean` and `content: Blob`, and an index on `parent` and `name`. `parent` is the `_docID` of the folder the entry is in, and the empty string at the top. A collection may have more fields, and a policy, and the library leaves them alone. A collection that lacks one of the four, or has it with another kind, is refused when the tree is opened: `not a file tree. Collection: Notes, Field: content`. A name is not empty, is not `.` or `..`, and has no `/` and no zero byte; any other is refused before anything is stored: `not a file name: a/b`. A path that does not begin with `/` or has an empty step is refused as `not a path: music//a`.
 
 # `defra.tree.path`: A path names an entry from the top
 
@@ -23,7 +23,7 @@ A tree lives in a collection with the fields `name: String`, `parent: String`, `
 - **Parents:** ["defra.tree"]
 - **Scenarios:** []
 
-Listing answers the entries of one folder ordered by name, in pages, each with its ID, its name, whether it is a folder, and for a file its hash and size. It reads the index of the parent and no piece of any file, so a folder of 10 files in a tree of 100000 is listed by reading 10 documents.
+Listing answers the entries of one folder ordered by name, in pages that never split the entries of one name, each with its ID, its name, whether it is a folder, and for a file its hash and size. It reads the index of the parent and no piece of any file, so a folder of 10 files in a tree of 100000 is listed by reading 10 documents.
 
 # `defra.tree.file`: A file is written, read and changed as a stream
 
@@ -37,7 +37,7 @@ Writing a file takes its bytes in chunks and ends with one write of the document
 - **Parents:** ["defra.tree"]
 - **Scenarios:** []
 
-Renaming a file and moving it to another folder change the `name` and the `parent` of its document and nothing else, and everything below a moved folder comes along unwritten. A copy of a file names the same `{hash, size}` and stores no piece. A move of a folder into itself or below itself is refused: `a folder can not be moved into itself: /music`. Creating, moving or renaming onto a name the folder has already is refused as `already exists: /music/talk.wav`, and the check and the write are one transaction.
+Renaming a file and moving it to another folder change the `name` and the `parent` of its document and nothing else, and everything below a moved folder comes along unwritten. A copy of a file names the same `{hash, size}` and stores no piece. A move of a folder into itself or below itself is refused: `a folder can not be moved into itself: /music`. Creating, moving or renaming onto a name the folder has already is refused as `already exists: /music/talk.wav`, and the check and the write are one transaction. Two writers who take one name in the same moment may both succeed; then both entries stay, as when they were made apart (`defra.tree.apart`).
 
 # `defra.tree.remove`: Removing a folder takes what is in it
 
