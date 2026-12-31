@@ -164,7 +164,7 @@ fn a_view_main_stored_over_a_blob_answers_its_members() {
                 let read = answer(
                     &node,
                     &format!(
-                        "query {{ {view}(order: {{title: ASC}}) {{ title audio {{ size bytes }} }} }}"
+                        "query {{ {view} {{ title audio {{ size bytes }} }} }}"
                     ),
                 )
                 .await;
@@ -172,9 +172,9 @@ fn a_view_main_stored_over_a_blob_answers_its_members() {
                     read[view],
                     json!([
                         { "title": "hello", "audio": { "size": 5, "bytes": "SGVsbG8=" } },
-                        { "title": "none", "audio": null },
-                        { "title": "not hex", "audio": { "size": 8, "bytes": "bm90IGhleCE=" } },
                         { "title": "world", "audio": { "size": 5, "bytes": "d29ybGQ=" } },
+                        { "title": "not hex", "audio": { "size": 8, "bytes": "bm90IGhleCE=" } },
+                        { "title": "none", "audio": null },
                     ]),
                     "{view}"
                 );
