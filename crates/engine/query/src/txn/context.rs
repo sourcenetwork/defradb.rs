@@ -1018,6 +1018,14 @@ pub trait TransactionContext: MaybeSendSync {
         ))
     }
 
+    /// Register work which runs only if this transaction ends without
+    /// committing.
+    fn on_abort(&self, _callback: storage::corekv::OnAbort) -> crate::error::Result<()> {
+        Err(crate::error::QueryError::execution(
+            "transaction callbacks are unavailable",
+        ))
+    }
+
     /// Get a document fetcher scoped to this transaction.
     fn doc_fetcher(&self) -> Arc<dyn DocFetcher>;
 

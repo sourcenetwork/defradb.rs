@@ -3,14 +3,16 @@
 use crypto::Key;
 use identity::{IdentityKeyType, RawIdentity};
 use keyring::{
-    Keyring, ENCRYPTION_KEY, PEER_KEY, PREVIOUS_ENCRYPTION_KEYS, SEARCHABLE_ENCRYPTION_KEY,
+    Keyring, ENCRYPTION_KEY, PEER_KEY, PEER_ML_DSA_KEY, PREVIOUS_ENCRYPTION_KEYS,
+    SEARCHABLE_ENCRYPTION_KEY,
 };
 use zeroize::Zeroizing;
 
 use super::step::{Held, KeyKind};
+use crate::commands::keyring_cmd::delete_if_present;
 use crate::commands::start::at_rest_key::{aes_key, previous_keys};
 use crate::commands::start::node_identity::{self, NODE_IDENTITY_KEY};
-use crate::commands::start::p2p::peer_seed;
+use crate::commands::start::p2p::{ml_dsa_seed, peer_seed};
 use crate::error::{Error, Result};
 
 /// The key type of an identity the wizard generates, as Go's wizard does.
@@ -38,10 +40,12 @@ pub(crate) enum Existing {
 }
 
 /// The keys stored beside `kind` that `start` loads with it: the at-rest
-/// keys a rotation retired, which still open the files they sealed.
+/// keys a rotation retired, which still open the files they sealed, and the
+/// peer key's ML-DSA-65 half.
 fn companions(kind: KeyKind) -> &'static [&'static str] {
     match kind {
         KeyKind::Encryption => &[PREVIOUS_ENCRYPTION_KEYS],
+        KeyKind::Peer => &[PEER_ML_DSA_KEY],
         _ => &[],
     }
 }
@@ -53,6 +57,7 @@ fn parses(name: &str, bytes: &[u8]) -> bool {
     match name {
         NODE_IDENTITY_KEY => node_identity::decode(bytes).is_ok(),
         PEER_KEY => peer_seed(bytes).is_ok(),
+        PEER_ML_DSA_KEY => ml_dsa_seed(bytes).is_ok(),
         ENCRYPTION_KEY | SEARCHABLE_ENCRYPTION_KEY => aes_key(name, bytes).is_ok(),
         PREVIOUS_ENCRYPTION_KEYS => previous_keys(name, bytes).is_ok(),
         _ => true,
@@ -106,8 +111,13 @@ pub(super) fn ensure_writable(
 /// Writes `key` as `kind`. Under `Refuse` the keyring creates it only if the
 /// name is free, in the same step as the write, so a key another process (a
 /// node starting) stored since any earlier check is never replaced. Under
-/// `Replace` the keys stored with it that this secret cannot read go too.
+/// `Replace` the keys stored with it that this secret cannot read go too, and
+/// so does the ML-DSA-65 half of a replaced peer key: `start` pairs the new
+/// key with a seed of its own.
 fn store(keyring: &dyn Keyring, kind: KeyKind, key: &[u8], existing: Existing) -> Result<()> {
+    if existing == Existing::Replace && kind == KeyKind::Peer {
+        delete_if_present(keyring, PEER_ML_DSA_KEY)?;
+    }
     let stored = match existing {
         Existing::Refuse => keyring.create(name(kind), key),
         Existing::Replace => keyring.set(name(kind), key),
