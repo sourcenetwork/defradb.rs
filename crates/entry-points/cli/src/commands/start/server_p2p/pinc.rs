@@ -78,6 +78,9 @@ impl Node {
         peer_config.max_merge_depth = config.datastore.max_merge_depth;
         peer_config.retry_schedule = config.retry_schedule()?;
         peer_config.rebroadcast_on_merge = config.net.p2p_rebroadcast_on_merge;
+        peer_config.rpc_deadline = defra_p2p_adapter::rpc::call_deadline(Some(
+            std::time::Duration::from_secs(config.api.request_timeout),
+        ));
         let peer =
             defra_p2p_adapter::PincPeer::start(store, database, event_bus, peer_config).await?;
         info!(
@@ -124,6 +127,7 @@ impl Node {
             manage_correlator: Some(peer.manage.correlator.clone()),
             manage_query_correlator: Some(peer.manage.query_correlator.clone()),
             manage_requester: Some(Arc::clone(&peer.manage.requester)),
+            rpc: Some(peer.rpc.clone()),
             connect_bootstrap: Some(connect_bootstrap),
             application_topics: Some(peer.application_topics.clone()),
         })

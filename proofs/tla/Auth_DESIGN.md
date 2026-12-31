@@ -109,7 +109,7 @@ handler-level NAC gates: no node-config mutation should execute without a fresh,
 scope-correct, non-revoked actor-DID.
 
 The source review did not find a current pinc stream that mutates node
-configuration. If one is added, `serve.rs` must not rely on PeerID or
+configuration. If one is added, `pinc/src/serve.rs` must not rely on PeerID or
 transport signatures alone; it needs an actor-DID gate equivalent to the HTTP
 path. Likewise, any embedded or FFI surface that is exposed to untrusted callers
 must be wrapped by a gate equivalent to `ActorGate`, not only a raw adapter call.

@@ -229,6 +229,7 @@ client_actions! {
         LinkOutOfRange,
         LinkReportedAgain,
         PeerPath,
+        CallPeer,
         WaitForCliHubCarriers,
         ArmCommitFault,
         StorageStats,

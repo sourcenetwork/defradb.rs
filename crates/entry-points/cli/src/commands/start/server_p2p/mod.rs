@@ -52,6 +52,8 @@ pub(super) struct P2PSetup {
     /// manage correlators. server.rs threads it into `AppState` via
     /// `with_manage`. `None` on the non-P2P fallback path.
     pub(super) manage_requester: Option<Arc<dyn defra_p2p_adapter::ManageRequester>>,
+    /// Serves the node API to peers once it is opened.
+    pub(super) rpc: Option<defra_p2p_adapter::rpc::RpcSlot>,
     /// Dials `net.peers` in the background. Called once node access control
     /// is wired, so no peer connects before it.
     pub(super) connect_bootstrap: Option<ConnectBootstrap>,
@@ -104,6 +106,7 @@ impl Node {
             manage_correlator: None,
             manage_query_correlator: None,
             manage_requester: None,
+            rpc: None,
             connect_bootstrap: None,
             application_topics: None,
         }

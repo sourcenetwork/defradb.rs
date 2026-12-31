@@ -140,8 +140,11 @@ where
                     debug!(
                         %peer_id,
                         tag = %String::from_utf8_lossy(&tag),
-                        "stream protocol per-peer stream limit reached"
+                        "stream protocol stream limit reached"
                     );
+                    if registered.is_defra() {
+                        telemetry::record_p2p_rpc_stream_refused();
+                    }
                     refuse(&mut send, &mut recv, RESET_BUSY).await;
                     return;
                 }

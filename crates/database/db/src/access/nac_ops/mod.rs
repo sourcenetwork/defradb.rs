@@ -182,7 +182,7 @@ impl DB {
         NacCaller {
             identity: acting_did(context),
             node: self.node_did(),
-            requires_enabled: self.requires_node_acp(context),
+            refused_while_off: self.refused_while_off(context),
         }
     }
 

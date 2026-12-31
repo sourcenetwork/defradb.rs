@@ -717,7 +717,7 @@ where
 {
     match error {
         Error::QueryBoundary(source) => source,
-        error @ Error::DevelopmentModeRequired(crate::DevelopmentOperation::P2pManagement) => {
+        error @ Error::DevelopmentModeRequired(operation) if operation.is_remote() => {
             query::error::QueryError::access_refused(error.to_string())
         }
         Error::Storage(storage::Error::VectorPendingLimit(message))

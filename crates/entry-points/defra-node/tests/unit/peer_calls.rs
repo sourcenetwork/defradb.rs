@@ -1,0 +1,341 @@
+//! The node API over P2P, below the client: raw messages, and every operation.
+
+use super::*;
+use defra_p2p_adapter::rpc::frame::{Call, Failure, Operation, Reply};
+use defra_p2p_adapter::rpc::{CallError, RpcClient};
+use defra_pinc::DefraProtocol;
+
+const NOT_SERVED: &str = "the node API is not served over P2P while node access control is off: \
+                          enable node access control on this node or start it in development mode";
+
+async fn node(development: bool) -> Node {
+    Node::builder()
+        .with_development(development)
+        .with_pinc(test_p2p_config())
+        .build()
+        .await
+        .unwrap()
+}
+
+/// Every operation; a new one does not compile until it is listed.
+fn operations() -> Vec<Operation> {
+    let listed = vec![
+        Operation::Graphql {
+            query: "query { __typename }".into(),
+            operation_name: None,
+            variables: None,
+            enable_signing: None,
+        },
+        Operation::BeginTransaction { read_only: true },
+        Operation::CommitTransaction,
+        Operation::DiscardTransaction,
+        Operation::TransactionOutcome,
+    ];
+    for operation in &listed {
+        match operation {
+            Operation::Graphql { .. }
+            | Operation::BeginTransaction { .. }
+            | Operation::CommitTransaction
+            | Operation::DiscardTransaction
+            | Operation::TransactionOutcome => {}
+        }
+    }
+    listed
+}
+
+/// Sends `body` as a call and reads the one reply.
+async fn send(from: &Node, to: &str, body: Vec<u8>) -> Reply {
+    let (peer, addrs) = defra_pinc::parse_public_peer_addr(to).unwrap();
+    let transport = from.p2p_system().unwrap().pinc_transport().unwrap().clone();
+    let (mut send, mut recv) = transport
+        .open_defra_stream(&peer, addrs, DefraProtocol::Rpc, body)
+        .await
+        .unwrap();
+    send.finish().await.unwrap();
+    let answer = recv.read_to_end(1024 * 1024).await.unwrap();
+    let (length, body) = answer.split_at(4);
+    assert_eq!(
+        u32::from_be_bytes(length.try_into().unwrap()) as usize,
+        body.len()
+    );
+    defra_core::cbor::from_slice(body).unwrap()
+}
+
+fn failure(reply: Reply) -> Failure {
+    match reply {
+        Reply::Error(failure) => failure,
+        other => panic!("answered {other:?}"),
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.serving")]
+fn every_operation_is_refused_while_access_control_is_off() {
+    edge::testing::edge()
+        .block_on(async {
+            let (target, caller) = (node(false).await, node(false).await);
+            let address = wait_for_listen_addr(&target).await;
+            for operation in operations() {
+                let call = Call {
+                    version: 1,
+                    token: None,
+                    txn: None,
+                    operation: operation.clone(),
+                };
+                let refusal = failure(send(&caller, &address, call.encode().unwrap()).await);
+                assert_eq!(refusal, Failure::new(403, NOT_SERVED), "{operation:?}");
+            }
+            caller.shutdown().await.unwrap();
+            target.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.protocol")]
+fn a_message_that_is_not_a_call_of_this_version_runs_nothing() {
+    #[derive(serde::Serialize)]
+    struct Later {
+        version: u32,
+        workers: u32,
+    }
+    #[derive(serde::Serialize)]
+    struct Named {
+        version: u32,
+        identity: &'static str,
+        operation: Operation,
+    }
+    edge::testing::edge()
+        .block_on(async {
+            let (target, caller) = (node(true).await, node(true).await);
+            let address = wait_for_listen_addr(&target).await;
+            let later = Later {
+                version: 2,
+                workers: 4,
+            };
+            let refusal =
+                failure(send(&caller, &address, defra_core::cbor::to_vec(&later).unwrap()).await);
+            assert_eq!(
+                refusal,
+                Failure::new(
+                    400,
+                    "unsupported P2P RPC version 2: this node speaks version 1"
+                )
+            );
+            let named = Named {
+                version: 1,
+                identity: "did:key:node",
+                operation: Operation::BeginTransaction { read_only: false },
+            };
+            for body in [
+                defra_core::cbor::to_vec(&named).unwrap(),
+                b"not a call".to_vec(),
+            ] {
+                let refusal = failure(send(&caller, &address, body).await);
+                assert_eq!(refusal.status, 400);
+                assert!(
+                    refusal.message.starts_with("invalid P2P RPC request: "),
+                    "{refusal}"
+                );
+            }
+            caller.shutdown().await.unwrap();
+            target.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.serving.development")]
+fn a_development_node_counts_what_it_serves_without_access_control() {
+    edge::testing::edge()
+        .block_on(async {
+            let (target, caller) = (node(true).await, node(true).await);
+            let address = wait_for_listen_addr(&target).await;
+            let before = telemetry::p2p_rpc_unguarded_requests_count();
+            let client = caller.peer_client(&address, None).unwrap();
+            let id = client.begin_transaction(true).await.unwrap();
+            client.discard_transaction(id).await.unwrap();
+            assert!(telemetry::p2p_rpc_unguarded_requests_count() >= before + 2);
+            caller.shutdown().await.unwrap();
+            target.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.transactions.bounded")]
+fn a_peer_past_its_open_transactions_is_told_as_over_http() {
+    edge::testing::edge()
+        .block_on(async {
+            let (target, caller) = (node(true).await, node(true).await);
+            let address = wait_for_listen_addr(&target).await;
+            let client = caller.peer_client(&address, None).unwrap();
+            let mut last = None;
+            for _ in 0..32 {
+                last = Some(client.begin_transaction(true).await.unwrap());
+            }
+            let refusal = client.begin_transaction(true).await.unwrap_err();
+            let CallError::Refused(refusal) = refusal else {
+                panic!("the peer answers: {refusal:?}");
+            };
+            assert_eq!(refusal.status, 400);
+            assert_eq!(
+                refusal.message,
+                "too many open transactions over P2P: at most 32 per peer and 1024 in all"
+            );
+            client.discard_transaction(last.unwrap()).await.unwrap();
+            client.begin_transaction(true).await.unwrap();
+            caller.shutdown().await.unwrap();
+            target.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+/// A node that stops says that nothing ran; so does a call that never reached
+/// the peer. A read is only unanswered.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.lost_answer")]
+fn a_call_without_an_answer_says_what_became_of_a_write() {
+    edge::testing::edge()
+        .block_on(async {
+            let (target, caller) = (node(true).await, node(true).await);
+            let address = wait_for_listen_addr(&target).await;
+            let client: RpcClient = caller.peer_client(&address, None).unwrap();
+            client.begin_transaction(true).await.unwrap();
+            target.p2p.as_ref().unwrap().stop_serving();
+            stopping(&client).await;
+            target.shutdown().await.unwrap();
+            no_answer(&client, query::txn::WriteOutcome::Aborted).await;
+            caller.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+async fn stopping(client: &RpcClient) {
+    for (query, outcome) in [
+        (
+            "mutation { add_Users(input: []) { _docID } }",
+            Some(query::txn::WriteOutcome::Aborted),
+        ),
+        (
+            "# A comment first.\nmutation { add_Users(input: []) { _docID } }",
+            Some(query::txn::WriteOutcome::Aborted),
+        ),
+        ("query { __typename }", None),
+    ] {
+        let mut request = query::QueryRequest::new(query);
+        // An empty name is no name, for the caller as for the peer.
+        request.operation_name = Some(String::new());
+        let error = client.execute(request, None).await.unwrap_err();
+        let CallError::Refused(refusal) = error else {
+            panic!("the peer answers: {error:?}");
+        };
+        assert_eq!(
+            refusal,
+            Failure {
+                outcome,
+                ..Failure::new(503, "node is shutting down")
+            }
+        );
+    }
+}
+
+/// A token still taken within the clock skew acts no more once it expired.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.identity")]
+fn a_token_past_its_end_begins_no_transaction() {
+    edge::testing::edge()
+        .block_on(async {
+            let (target, caller) = (node(true).await, node(true).await);
+            let address = wait_for_listen_addr(&target).await;
+            let (peer, _) = defra_pinc::parse_public_peer_addr(&address).unwrap();
+            let key = crypto::generate_ed25519().unwrap();
+            let identity = identity::RawIdentity::from_private_key(key).unwrap();
+            let token = identity::new_token(
+                &identity,
+                std::time::Duration::ZERO,
+                Some(peer.to_string()),
+                None,
+            )
+            .unwrap();
+            let token = Some(String::from_utf8(token).unwrap());
+            let client = caller.peer_client(&address, token).unwrap();
+            let error = client.begin_transaction(false).await.unwrap_err();
+            let CallError::Refused(refusal) = error else {
+                panic!("the peer answers: {error:?}");
+            };
+            assert_eq!(
+                refusal,
+                Failure::new(403, "request authorization expired before dispatch")
+            );
+            caller.shutdown().await.unwrap();
+            target.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
+async fn no_answer(client: &RpcClient, of_write: query::txn::WriteOutcome) {
+    for (query, outcome) in [
+        (
+            "mutation { add_Users(input: []) { _docID } }",
+            Some(of_write),
+        ),
+        ("query { __typename }", None),
+    ] {
+        let error = client
+            .execute(query::QueryRequest::new(query), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, CallError::NoAnswer { outcome: found, .. } if *found == outcome),
+            "{error:?}"
+        );
+        assert!(error.to_string().starts_with("no answer from peer "));
+    }
+}
+
+/// Appends what is logged to a shared text.
+#[derive(Clone, Default)]
+struct Logged(std::sync::Arc<regolith::sync::Atom<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        self.0.rcu(|logged| [logged, line].concat());
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.serving.off_warning")]
+fn a_node_says_at_its_start_whom_it_serves() {
+    for (development, warning) in [
+        (
+            false,
+            "node access control is off: the node API is not served over P2P until it is enabled",
+        ),
+        (
+            true,
+            "development mode: the node API is served over P2P to every peer without node access \
+             control",
+        ),
+    ] {
+        let logged = Logged::default();
+        let writer = logged.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        workers::block_on(async {
+            node(development).await.shutdown().await.unwrap();
+        })
+        .unwrap();
+        let text = String::from_utf8(logged.0.load_clone()).unwrap();
+        assert_eq!(text.matches(warning).count(), 1, "{text}");
+    }
+}

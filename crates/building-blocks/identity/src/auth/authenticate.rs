@@ -1,6 +1,6 @@
 use defra_core::RequestContext;
 
-use super::verify::check_bearer;
+use super::verify::{check_bearer, check_bearer_signing_key_only};
 use super::{Caller, Rejection};
 
 /// Recognises a delegation, a credential a node's document ACP issues and
@@ -88,7 +88,33 @@ pub fn authenticate<D>(
 where
     D: DelegationCheck,
 {
-    let Some(token) = token_of(header)? else {
+    accept(token_of(header)?, audiences, false, delegation)
+}
+
+/// [`authenticate`] for a surface other than the HTTP API, which gets its
+/// token bare: any token `delegation` does not recognise is checked by
+/// [`verify_bearer_signing_key_only`](super::verify_bearer_signing_key_only).
+pub fn authenticate_signing_key_only<D>(
+    token: Option<&str>,
+    audiences: &[&str],
+    delegation: &D,
+) -> Result<Authenticated, D::Error>
+where
+    D: DelegationCheck,
+{
+    accept(token, audiences, true, delegation)
+}
+
+fn accept<D>(
+    token: Option<&str>,
+    audiences: &[&str],
+    signing_key_only: bool,
+    delegation: &D,
+) -> Result<Authenticated, D::Error>
+where
+    D: DelegationCheck,
+{
+    let Some(token) = token else {
         return Ok(Authenticated {
             caller: None,
             context: super::request_context(None, None, None),
@@ -96,6 +122,7 @@ where
     };
     let caller = match delegation.caller_of_delegation(token) {
         Some(delegated) => delegated?,
+        None if signing_key_only => check_bearer_signing_key_only(token, audiences)?,
         None => check_bearer(token, audiences)?,
     };
     Ok(Authenticated {
