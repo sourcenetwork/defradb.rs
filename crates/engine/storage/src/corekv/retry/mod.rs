@@ -48,7 +48,8 @@ pub trait RetryTxn: MaybeSendSync + private::Sealed {
     }
 
     /// Return the attempt capability after all namespace views and iterators
-    /// have been dropped. Backends reject retained references before commit.
+    /// have been dropped. Backends reject retained references before commit;
+    /// `callbacks` then drop, which runs their abort half.
     #[doc(hidden)]
     fn finish_attempt_io(
         &mut self,

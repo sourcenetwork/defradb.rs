@@ -10,6 +10,7 @@ mod requests;
 mod schema_view;
 mod statement_savepoint;
 
+mod abort_callbacks;
 mod context_ownership;
 mod ownership;
 mod store_release;
