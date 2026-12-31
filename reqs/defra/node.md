@@ -51,6 +51,13 @@ An embedder may give a node a `query::access_hooks::WriteValidator` (`AccessHook
 
 An autocommit `add`, `update` (by DocID or by filter) or `delete` asks the write validator once, while the request is prepared, and runs with that approval: its first attempt finds the answer and does not end asking for it again. This holds per mutation: a request of several, such as two `add_Note`, or an `update_Note` and an `add_Note` the validator refuses, asks once for each. A refusal is asked once too and fails the mutation with the validator's message, such as `a note needs a body`. The validator is asked again only when the attempt's question differs from the one preparation asked: an update of a document created earlier in the same request (preparation does not know that document's ID yet, so the attempt asks with it), other target documents, or another collection version.
 
+# `defra.node_options.rejected_attempt`: Rejected scoped retry I/O runs the supplied abort work
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["backends::regolith::retry::retry_read_tests::scoped_io_return_aborts_with_a_retained_iterator_and_commits_after_drop"]
+- **Scope:** "Native test in crates/engine/storage/src/backends/regolith/retry.rs: Testo cannot hold a view across the return of scoped retry I/O or register native transaction callbacks."
+
+A rejected return dispatches each synchronous and asynchronous abort callback once. It neither commits nor runs commit callbacks. A retained iterator still gives `retry transaction still has retained views or iterators`. Dropping it before the return allows the attempt to commit.
 # `defra.write_validator.truncate`: Truncate validation
 
 - **Parents:** ["defra.write_validator"]
@@ -170,6 +177,14 @@ A node whose store is on disk keeps the compiled queries it writes in the direct
 - **Scope:** "in-process only: the compiled-query directory's lock and the worker pool belong to the process, and a node in a process of its own gives both up when it exits"
 
 When a node on disk shuts down from outside its workers, its worker pool stops only once each of its blocking threads has run the jobs handed to it and stopped, so nothing such a job holds outlives the shutdown: a compiled-query round still running when the node shuts down has let go of the `compiled-queries` directory by the time the shutdown returns, and dropping the node then frees the directory. Before that, the shutdown stops the compiled-query task and waits up to one second for the round it started; a round takes no further compile once its task was told to stop, so both waits are for at most the one compile under way. A shutdown called on a worker thread cannot wait for its own pool and leaves it to its owner (`Pool::stop` answers `OnWorker`), so this guarantee is for a shutdown the pool's owner runs. When the stop cannot start its waiting thread, it waits on its own caller under the same deadline instead of returning `Spawn`, so the guarantee holds there too. A node opened again at once on the same store, in the same process, after the previous one shut down and was dropped, therefore starts and answers its queries; it never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`. The pool waits for its blocking threads up to its shutdown deadline; a blocking job still running past it keeps running, and only then can it outlive the shutdown.
+
+# `defra.node_options.compiled_queries.dates`: A compiled query returns dates, and never compares them
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["node::compiled_queries::a_query_that_returns_a_date_is_compiled_and_one_that_compares_it_is_not"]
+- **Scope:** "in-process only: which queries a compiled form answered is read from the compiled-query report, a Rust surface with no HTTP, CLI or Go counterpart"
+
+Returning a `DateTime` field does not keep a query from being compiled: a query that returns one, and does not filter, sort, group or aggregate on one, is answered by its compiled form whenever the same query without that field would be. The field comes back exactly as it does without compiled queries: the time that was written, with its own offset and with the trailing zeros of its fraction of a second left out (`.120Z` comes back as `.12Z`), or null. A query that filters, sorts, groups or aggregates on a `DateTime` field is answered without a compiled form, so a filter still matches by the moment a value names and not by its text: `2026-01-01T00:30:00+01:00` is before `2026-01-01T00:00:00Z`.
 
 # `defra.node_options.compiled_queries.repeated`: A node answers a repeated query from its text
 

@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "p2p";
+pub(super) const CRATES: &str = "p2p, defra-node";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -70,12 +70,39 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
+        name: "QueueAlive / ExactReply: a reset keeps the queue open and cancellation cannot acknowledge a stop",
+        axis: Tla,
+        anchor: "crates/database/pinc/src/protocol_stream.rs ProtocolSendStream::reset, pump_recv",
+        model_ref: "MC_StreamCodeRace_{Green,Red_Close,Red_Cancel}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/pinc/src/protocol_stream.rs reset_keeps_the_queue_open_until_confirmed, cancellation_does_not_confirm_a_stop",
+    },
+    Property {
+        family: "Inbound stream admission",
+        name: "INV_NoReservedOnWire / INV_AcceptedCodeExact / INV_OpenerSeesExactCode / INV_RefusalStaysLocal / ResetGoesOut: a handler's application reset or stop carries codes from 16 to 2^63 - 1 unchanged, even past a write in flight, while reserved and unencodable codes are refused locally",
+        axis: Tla,
+        anchor: "crates/database/pinc/src/protocol_stream.rs validate_app_code, APP_CODE_MIN, APP_CODE_MAX, ProtocolSendStream::reset, ProtocolRecvStream::stop, pump_send, pump_recv; crates/database/pinc/src/stream_protocols.rs StreamProtocol, StreamHandler",
+        model_ref: "MC_StreamApplicationCode_{Green,Green_Reserved,Green_Stop,Green_MidWrite,Green_TooLarge,Red_Unchecked,Red_UncheckedZero,Red_NoMax,Red_WaitsOnWrite}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/pinc/src/tests/protocol_streams.rs a_handler_resets_a_stream_with_its_application_code, a_handler_stops_an_upload_with_its_application_code, reserved_and_unencodable_codes_are_refused_and_leave_the_stream_usable, a_reset_abandons_a_write_blocked_on_the_stream_window; crates/database/pinc/src/protocol_stream.rs application_codes_cannot_use_the_nodes_range",
+    },
+    Property {
+        family: "Inbound stream admission",
         name: "INV_ActiveWithinLimit / INV_Accounting / INV_ExcessNotServed: a peer never runs more than max_streams_per_peer handlers of one protocol, excess streams are refused busy, and only admitted streams run handlers",
         axis: Tla,
         anchor: "crates/database/pinc/src/stream_protocols.rs StreamProtocol::validate, StreamProtocol::max_streams_per_peer, Registered::acquire_stream, ProtocolStreams::acquire, ProtocolStreamLease; crates/database/pinc/src/serve.rs Node::serve_stream, serve_protocol",
         model_ref: "MC_StreamLimit_{Green,Red_NoLimit}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/pinc/src/tests/protocol_streams.rs a_protocol_limit_resets_excess_streams_busy_before_the_handler; crates/database/pinc/src/stream_protocols.rs a_zero_stream_limit_is_refused; tools/integration-test/tests/testo/net/stream_protocols.rs a_peer_cannot_open_more_streams_than_the_protocol_allows",
+    },
+    Property {
+        family: "Inbound stream admission",
+        name: "INV_ServedNeedsInstalledHandler / INV_RefusedNotAcknowledged / INV_ContextNeedsLiveNode / INV_HeldNeedsLiveNode / INV_DropFreesHandler: a stream handled before install resets, the context and held handles refuse once shutdown or drop begins, and dropping the node frees a weak handler",
+        axis: Tla,
+        anchor: "crates/entry-points/defra-node/src/stream_protocols.rs NodeHandle, NodeHandle::is_shutdown, NodeHandle::execute_request, StopOnDrop, StreamContext, StreamContext::node, StreamContext::local_peer_id, PendingStreamHandler::handle, BuilderStreamProtocol, DeferredStreamProtocol, BuiltStreamProtocol; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::with_stream_protocol_with, NodeBuilder::build; crates/entry-points/defra-node/src/lib.rs Node._stream_node_stop, Node::shutdown; crates/entry-points/defra-node/src/assemble.rs Node.stream_node; crates/entry-points/defra-node/src/managed_p2p.rs ManagedP2PSystem::close_scope, ShutdownHandle::drop; crates/database/pinc/src/stream_protocols.rs InboundStream::local",
+        model_ref: "MC_StreamHandlerContext_{Green,Red_Acknowledge,Red_Cycle,Red_DropNoStop,Red_LastPeer,Red_LateStop,Red_NoExecuteCheck,Red_NoFilter,Red_PendingServed}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/unit/pending_stream.rs a_pending_handler_resets_before_install_and_serves_afterwards; crates/entry-points/defra-node/tests/integration/stream_protocols.rs stream_context_names_the_node_and_its_handler_is_freed_with_the_node, a_node_given_an_edge_frees_its_handler_when_dropped, the_context_refuses_once_the_node_shuts_down, a_held_handle_refuses_once_the_node_is_dropped; tools/integration-test/tests/testo/net/stream_protocols.rs a_handler_gets_its_node_and_local_peer_id",
     },
     Property {
         family: "Inbound stream admission",
@@ -97,9 +124,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
-        name: "register_all_valid / register_serves_each_as_given / reserved_tags_find_nothing / unregistered_tags_find_nothing / a_repeated_tag_is_refused / a_zero_stream_limit_is_refused",
+        name: "register_all_valid / register_serves_each_as_given / reserved_tags_find_nothing / unregistered_tags_find_nothing / a_repeated_tag_is_refused / a_zero_stream_limit_is_refused / drop_closes_scope / stopped_refuses_both",
         axis: Lean,
-        anchor: "crates/database/pinc/src/stream_protocols.rs StreamProtocol::validate, StreamProtocols::new, StreamProtocols::get",
+        anchor: "crates/database/pinc/src/stream_protocols.rs StreamProtocol::validate, StreamProtocols::new, StreamProtocols::get; crates/entry-points/defra-node/src/lib.rs Node._stream_node_stop; crates/entry-points/defra-node/src/stream_protocols.rs StopOnDrop, StreamContext::node, NodeHandle::execute_request; crates/entry-points/defra-node/src/managed_p2p.rs ManagedP2PSystem::close_scope, ShutdownHandle::drop",
         model_ref: "StreamProtocols (lake build)",
         tiers: &[Boundary],
         bound_by: "",

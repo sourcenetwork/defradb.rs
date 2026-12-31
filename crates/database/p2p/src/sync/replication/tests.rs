@@ -2753,6 +2753,9 @@ async fn test_process_merge_batch_rebroadcasts_when_config_enabled() {
         batch_size: 50,
     };
     let handler = BatchTestHandler::new();
+    // Rebroadcast requires at least one connected peer; peerless nodes skip
+    // gossip broadcasts (#3940).
+    coordinator.peer_state().peer_connected("remote-peer");
 
     let results = process_merge_batch(&coordinator, events, &handler, &config).await;
 
@@ -2900,8 +2903,8 @@ async fn rapid_collection_commits_publish_only_the_current_head() {
     assert!(current_result.is_ok());
     assert_eq!(
         transport_handle.publish_calls(),
-        2,
-        "one current collection head must be published once to its document and collection topics"
+        1,
+        "one current collection head must be published once to its collection topic only"
     );
     assert_eq!(coordinator.sync_status().await.broadcast_coalesced_total, 2);
 }

@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use net::http::StatusCode;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
 
 #[test]
 fn test_http_client_new() {
@@ -240,6 +241,45 @@ fn a_write_is_resent_only_when_the_answer_says_aborted() {
             .expect_err("the write failed");
         assert_eq!(hits.load(Ordering::SeqCst), expected, "{error}");
     }
+}
+
+#[test]
+fn an_unscoped_index_listing_keeps_its_retries_and_transaction_header() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&buf[..read]),
+                }
+            }
+            let head = String::from_utf8_lossy(&request).into_owned();
+            recorded.lock().unwrap().push(head.clone());
+            let body = r#"{"error":"boom"}"#;
+            let answer = reply("500 Internal Server Error", body).unwrap();
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    let edge = edge::testing::edge();
+    let client = HttpClient::new(&url, &edge).unwrap();
+    edge.block_on(client.index_listing_all(Some("7")))
+        .unwrap()
+        .expect_err("the read failed");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert!(
+        seen.iter().all(|head| head
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case("x-defradb-tx: 7"))),
+        "every retry carries the transaction header: {seen:?}"
+    );
 }
 
 #[test]

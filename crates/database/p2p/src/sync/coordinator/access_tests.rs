@@ -396,6 +396,8 @@ where
             shutdown: shutdown.clone(),
             dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::default()),
             filter_matcher: Arc::new(crate::replicator::EqOnlyFilterMatcher),
+            publish_document_topics: true,
+            broadcast_failure_gates: Arc::new(super::failure_gate::BroadcastFailureGates::new()),
         },
         manager: Arc::new(manager),
         access: Arc::new(SyncAccessState {
@@ -2983,6 +2985,86 @@ async fn two_stream_doc_sync_pages_followers_at_the_wire_limit() {
             .chain(followers)
             .collect::<Vec<_>>()
     );
+}
+
+/// A head provider whose follower lookup always fails, as a serving node's
+/// document sync does when its cutter misreports a chunk's hash.
+struct FailingFollowers;
+
+#[async_trait]
+impl DocumentHeadProvider for FailingFollowers {
+    async fn get_document_heads(&self, _doc_id: &str) -> crate::Result<Vec<Cid>> {
+        Ok(Vec::new())
+    }
+
+    async fn get_collection_heads(&self, _collection_id: &str) -> crate::Result<Vec<Cid>> {
+        Ok(Vec::new())
+    }
+
+    async fn following_doc_ids(&self, _doc_id: &str) -> crate::Result<Vec<String>> {
+        Err(Error::HeadProvider("cutter hash mismatch".into()))
+    }
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.chunk.cutter.hash")]
+async fn a_doc_sync_follower_failure_reaches_the_requester() {
+    let transport = NoopTransport::new();
+    let handle = transport.clone();
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let (coordinator, _events) = SyncCoordinator::with_head_provider(
+        transport,
+        blockstore,
+        crate::network::test_network(),
+        SyncConfig::default(),
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(MemoryCollectionStorage::default()),
+        Arc::new(FailingFollowers),
+        Arc::new(crate::replicator::EqOnlyFilterMatcher),
+    )
+    .await
+    .unwrap();
+
+    for paged in [false, true] {
+        let mut request = DocSyncRequest::new(vec!["parent".into()]);
+        if paged {
+            request = request.with_paging();
+            request.followers_only = true;
+        }
+        let before = handle.doc_sync_replies().len();
+        let result = coordinator
+            .handle_transport_event(TransportEvent::DocSyncRequest {
+                peer_id: random_peer_id(),
+                request,
+                token: Some(DynResponseToken::new(0_usize)),
+            })
+            .await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(Error::HeadProvider(message)) if message.as_str() == "cutter hash mismatch"
+            ),
+            "paged={paged}: follower failure must fail the request, got {result:?}"
+        );
+        let replies = handle.doc_sync_replies();
+        assert_eq!(replies.len(), before + 1, "paged={paged}");
+        let err_message = replies.last().unwrap().err_message.as_deref();
+        assert_eq!(
+            err_message,
+            Some(crate::error::DOC_SYNC_FAILED_MESSAGE),
+            "paged={paged}: requester must be told the follower lookup failed"
+        );
+        let message = err_message.unwrap();
+        assert!(
+            !message.contains("cutter hash mismatch")
+                && !message.contains("head provider")
+                && !message.contains("Article"),
+            "paged={paged}: reply must not leak internal detail: {message:?}"
+        );
+    }
 }
 
 #[nuclei::test(threads = 0)]

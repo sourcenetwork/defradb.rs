@@ -18,6 +18,8 @@ use crate::commands::client::get_url;
 use crate::config::Config;
 use crate::error::{Error, Result};
 
+use super::BACKEND_ENV;
+
 /// How long the node has to start and answer.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -56,7 +58,11 @@ pub(super) async fn run(config: &Config, edge: &Edge) -> Result<()> {
 
     // The binary that runs the wizard is the installation being checked.
     let binary = std::env::current_exe().map_err(Error::ResolveBinary)?;
+    // The wizard stored node-owned keys in the keyring named by config.yaml.
+    // An ambient YubiKey backend selects an ACP owner, not those keys, and the
+    // child cannot start without the slot start will later require.
     let mut child = Command::new(binary)
+        .env_remove(BACKEND_ENV)
         .arg("--rootdir")
         .arg(&config.rootdir)
         .arg("--url")

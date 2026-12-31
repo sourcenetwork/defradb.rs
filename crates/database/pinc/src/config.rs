@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rapidhash::RapidHashSet;
-use zeroize::Zeroizing;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::local_link::LinkConfig;
+use super::seed::PeerSeeds;
 use super::stream_protocols::StreamRegistration;
 
 /// Who may open a connection to this node. Revocation is separate and bars a
@@ -26,8 +26,8 @@ pub enum PincAllowlistConfig {
 /// A pinc endpoint's configuration.
 #[derive(Clone)]
 pub struct PincEndpointConfig {
-    /// The stored Ed25519 seed the node's hybrid pinc identity is derived from.
-    pub seed: Zeroizing<[u8; 32]>,
+    /// The stored Ed25519 and ML-DSA-65 seeds that make up the hybrid identity.
+    pub seeds: PeerSeeds,
     /// The UDP address to bind; port 0 picks one. A wildcard IP (`0.0.0.0`,
     /// `[::]`) listens on every interface and lists each interface's
     /// address, never loopback.
@@ -51,6 +51,8 @@ pub struct PincEndpointConfig {
     /// each other or an incoming handshake can go past it, up to the table
     /// (sourcenetwork/pinc#786).
     pub max_connections: usize,
+    /// The most topics the endpoint tracks at once (`1..=MAX_TOPICS`).
+    pub max_topics: usize,
     /// The most tasks the endpoint runs at once: its own loops, one per
     /// connection, stream, dial and request. A command that needs one more
     /// is answered `the pinc endpoint is busy`.
@@ -96,6 +98,10 @@ pub struct PincEndpointConfig {
 impl PincEndpointConfig {
     /// The default session table: enough for a small mesh at about 23 MiB.
     pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
+    /// The default topic table ceiling (`MAX_TOPICS`).
+    pub const DEFAULT_MAX_TOPICS: usize = Self::MAX_TOPICS;
+    /// The most topics an endpoint can track, pinc's own ceiling (`1..=4096`).
+    pub const MAX_TOPICS: usize = 4096;
     /// The default task table.
     pub const DEFAULT_MAX_TASKS: usize = 8192;
     /// The default block sync timeout, Go's `net.p2pblocksynctimeout`.
@@ -121,14 +127,27 @@ impl PincEndpointConfig {
         }
     }
 
-    pub fn new(seed: Zeroizing<[u8; 32]>, bind: SocketAddr) -> Self {
+    /// Whether pinc can run a topic table of `count` slots; the error
+    /// names the accepted range.
+    pub fn check_max_topics(count: usize) -> crate::Result<()> {
+        match (1..=Self::MAX_TOPICS).contains(&count) {
+            true => Ok(()),
+            false => Err(crate::Error::MaxTopics {
+                max: Self::MAX_TOPICS,
+                count,
+            }),
+        }
+    }
+
+    pub fn new(seeds: PeerSeeds, bind: SocketAddr) -> Self {
         Self {
-            seed,
+            seeds,
             bind,
             public_addrs: Vec::new(),
             allowlist: PincAllowlistConfig::AcceptAll,
             node_identity: None,
             max_connections: Self::DEFAULT_MAX_CONNECTIONS,
+            max_topics: Self::DEFAULT_MAX_TOPICS,
             max_tasks: Self::DEFAULT_MAX_TASKS,
             block_sync_timeout: Self::DEFAULT_BLOCK_SYNC_TIMEOUT,
             request_write_timeout: Self::DEFAULT_REQUEST_WRITE_TIMEOUT,
@@ -151,6 +170,7 @@ impl std::fmt::Debug for PincEndpointConfig {
             .field("public_addrs", &self.public_addrs)
             .field("allowlist", &self.allowlist)
             .field("max_connections", &self.max_connections)
+            .field("max_topics", &self.max_topics)
             .field("max_tasks", &self.max_tasks)
             .field("block_sync_timeout", &self.block_sync_timeout)
             .field("request_write_timeout", &self.request_write_timeout)

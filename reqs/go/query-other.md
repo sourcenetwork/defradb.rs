@@ -52,13 +52,6 @@ Commits expose `links` (child blocks) and `heads` (previous versions of the same
 
 `_commits(filter: {fieldName: {_eq: "age"}}, cid: <age field cid>)` returns that commit; the same CID with `fieldName` `"name"` or `"NOT_A_FIELD"` returns an empty list.
 
-# `go.query.commits.group`: Grouping commits
-
-- **Parents:** ["go.query.commits"]
-- **Go-Tests:** ["query/commits/with_group_test.go::TestQueryCommitsWithGroupBy", "query/commits/with_group_test.go::TestQueryCommitsWithGroupByHeightWithChild", "query/commits/with_group_test.go::TestQueryCommitsWithGroupByCidWithChild", "query/commits/with_group_test.go::TestQueryCommitsWithGroupByDocID", "query/commits/with_group_test.go::TestQueryCommitsWithGroupByFieldName", "query/commits/with_group_test.go::TestQueryCommitsWithGroupByFieldNameWithChild", "query/commits/with_group_test.go::TestQueryCommitsWithGroupByEmptyWithChild", "query/commits/with_group_test.go::TestQueryCommitsWithGroupByRejectsNonGroupFields", "query/commits/with_doc_id_group_order_test.go::TestQueryCommitsOrderedAndGroupedByDocID"]
-
-`_commits(groupBy: [height|cid|docID|fieldName])` returns one row per distinct value with a `GROUP` sub-list of the member commits, and combines with `order` (`groupBy: [docID], order: {docID: DESC}`); `groupBy: []` returns a single row whose `GROUP` holds every commit. Selecting a non-grouped field at group level (e.g. `groupBy: [cid] { cid height }`, `groupBy: [] { cid }`, `links`/`heads` at group level, or grouped nested `links`/`heads`) errors with `cannot select a non-group-by field at group-level`.
-
 # `go.query.json`: Filtering JSON fields
 
 - **Parents:** ["go.query"]

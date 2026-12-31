@@ -72,6 +72,14 @@ pub struct P2pDisconnectArgs {
 pub struct P2pInfoArgs {}
 
 impl P2pArgs {
+    pub(super) fn requires_inline_identity(&self) -> bool {
+        match &self.command {
+            P2pCommand::Manage(_) => true,
+            P2pCommand::Replicator(args) => args.requires_inline_identity(),
+            _ => false,
+        }
+    }
+
     /// Execute the p2p command
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         match &self.command {

@@ -170,6 +170,7 @@ where
                     registered,
                     &self.edge,
                     &connection,
+                    node_to_peer_id(&self.ep.id()),
                     peer_id,
                     send,
                     recv,
@@ -550,6 +551,7 @@ async fn serve_protocol<H>(
     registered: &Registered,
     edge: &edge::Edge,
     connection: &Connection<H>,
+    local: PeerId,
     peer: PeerId,
     send: SendStream<H>,
     recv: RecvStream<H>,
@@ -562,6 +564,7 @@ async fn serve_protocol<H>(
     let deadline = registered.protocol.deadline;
     let (send, recv, pump_send, pump_recv, cancel) = bridge(send, recv, HANDLER_SEND_AHEAD);
     let mut stream = InboundStream {
+        local,
         peer: peer.clone(),
         request: ProtocolRequest::new(request, lease, stream_lease),
         deadline: Instant::now() + deadline,
@@ -828,7 +831,7 @@ mod signed_sender_tests {
     }
 
     fn hybrid_signed() -> (PeerId, PushLogRequest, Keypair) {
-        let seed = crate::identity::hybrid_seed(&[7; 32]);
+        let seed = crate::identity::hybrid_seed(&crate::PeerSeeds::from_arrays([7; 32], [8; 32]));
         let key = Keypair::from_seed(IdentityAlg::Hybrid, seed.as_slice()).unwrap();
         let node = key.node_id();
         let peer = PeerId::new(pinc::node_to_string(&node));

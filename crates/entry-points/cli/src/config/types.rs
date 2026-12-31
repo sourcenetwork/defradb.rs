@@ -112,6 +112,8 @@ pub enum KeyringBackend {
     File,
     System,
     SystemdCreds,
+    #[serde(rename = "yubikey")]
+    YubiKey,
 }
 
 impl std::fmt::Display for KeyringBackend {
@@ -120,6 +122,7 @@ impl std::fmt::Display for KeyringBackend {
             KeyringBackend::File => write!(f, "file"),
             KeyringBackend::System => write!(f, "system"),
             KeyringBackend::SystemdCreds => write!(f, "systemd-creds"),
+            KeyringBackend::YubiKey => write!(f, "yubikey"),
         }
     }
 }
@@ -132,6 +135,7 @@ impl std::str::FromStr for KeyringBackend {
             "file" => Ok(KeyringBackend::File),
             "system" => Ok(KeyringBackend::System),
             "systemd-creds" => Ok(KeyringBackend::SystemdCreds),
+            "yubikey" => Ok(KeyringBackend::YubiKey),
             _ => Err(Error::InvalidKeyringBackend(s.to_string())),
         }
     }

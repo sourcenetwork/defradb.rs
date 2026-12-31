@@ -6,7 +6,7 @@ use schema::ScalarKind;
 use storage::index::Bound;
 
 use super::types::{ConditionValue, FieldCondition};
-use super::values::normalize_for_index_field;
+use super::values::range_bound;
 use crate::mapper::FilterOp;
 
 /// A bound below every value at `path`. A descending index inverts the
@@ -37,6 +37,7 @@ type PathMaxBound = fn(NormalValue) -> Bound;
 /// never reads them.
 fn path_top(path: &JsonPath, markers: bool, past_max: PathMaxBound) -> Bound {
     if markers || path.0.last() != Some(&JsonPathPart::Index) {
+        // A bound only: PathMax is a prefix of every leaf at the path, so it is never stored.
         past_max(at_path(path, JsonScalarValue::PathMax))
     } else {
         Bound::Exclusive(at_path(path, JsonScalarValue::EmptyArray))
@@ -108,14 +109,12 @@ pub(super) fn composite_range(
         let ConditionValue::Single(value) = &condition.value else {
             continue;
         };
-        let value = normalize_for_index_field(value.clone(), &field.name, collection_fields);
-        match condition.op {
-            FilterOp::Gt => lower = Bound::Exclusive(value),
-            FilterOp::Gte => lower = Bound::Inclusive(value),
-            FilterOp::Lt => upper = Bound::Exclusive(value),
-            FilterOp::Lte => upper = Bound::Inclusive(value),
+        let bound = match condition.op {
+            FilterOp::Gt | FilterOp::Gte => &mut lower,
+            FilterOp::Lt | FilterOp::Lte => &mut upper,
             _ => continue,
-        }
+        };
+        *bound = range_bound(value, condition.op, &field.name, collection_fields);
         found = true;
     }
     if field.descending {
