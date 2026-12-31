@@ -12,8 +12,19 @@ use serde_json::Value;
 use crate::error::{Error, Result};
 
 /// The field list of the query that fills `view`'s cache, from its stored
-/// source `query` (a Select JSON).
+/// source `query` (a Select JSON). It is query text, so every name it is made
+/// of is checked first: a stored definition that holds a name that is not a
+/// GraphQL name is refused, never run.
 pub(crate) fn cache_selection(view: &CollectionVersion, query: &Value) -> Result<String> {
+    let own_names = std::iter::once(&view.name).chain(view.fields.iter().map(|field| &field.name));
+    if let Some(refusal) = own_names
+        .filter(|name| !schema::is_name(name))
+        .map(|name| schema::name_refusal(name))
+        .next()
+        .or_else(|| schema::query_select_refusal(query))
+    {
+        return Err(Error::Other(refusal));
+    }
     let inner = relation_selections(query)?;
     let fields: Vec<String> = view
         .fields
@@ -98,14 +109,14 @@ fn arguments(member: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::cache_selection;
-    use schema::CollectionVersion;
-    use serde_json::Value;
+    use serde_json::json;
+
+    use super::*;
 
     // In the order `parse_sdl` keeps, so the expected selections read as written.
     const RECORDING_SDL: &str = "type Recording { audio: Blob title: String }";
 
-    fn source(query: &str) -> Value {
+    fn parsed(query: &str) -> Value {
         let select = query::parse_query_with_limits(query, None, query::QueryLimits::default())
             .unwrap()
             .remove(0);
@@ -120,7 +131,7 @@ mod tests {
     fn a_blob_of_the_source_query_keeps_the_members_it_stores() {
         let selection = cache_selection(
             &recording(),
-            &source("query { Recording { title audio { hash size bytes } } }"),
+            &parsed("query { Recording { title audio { hash size bytes } } }"),
         )
         .unwrap();
 
@@ -130,7 +141,7 @@ mod tests {
     #[test]
     fn a_lens_added_blob_selects_its_identity_members() {
         let selection =
-            cache_selection(&recording(), &source("query { Recording { title } }")).unwrap();
+            cache_selection(&recording(), &parsed("query { Recording { title } }")).unwrap();
 
         assert_eq!(selection, "audio { hash size } title");
     }
@@ -139,7 +150,7 @@ mod tests {
     fn a_stored_blob_slice_is_read_as_the_call_that_produced_it() {
         let selection = cache_selection(
             &recording(),
-            &source("query { Recording { title audio { bytes(offset: 1, length: 2) } } }"),
+            &parsed("query { Recording { title audio { bytes(offset: 1, length: 2) } } }"),
         )
         .unwrap();
 
@@ -153,7 +164,7 @@ mod tests {
         )
         .unwrap()
         .remove(0);
-        let selection = cache_selection(&view, &source("query { Book { title } }")).unwrap();
+        let selection = cache_selection(&view, &parsed("query { Book { title } }")).unwrap();
 
         assert_eq!(selection, "title");
     }
@@ -162,10 +173,49 @@ mod tests {
     fn a_stored_open_ended_slice_drops_its_null_length() {
         let selection = cache_selection(
             &recording(),
-            &source("query { Recording { title audio { bytes(offset: 1) } } }"),
+            &parsed("query { Recording { title audio { bytes(offset: 1) } } }"),
         )
         .unwrap();
 
         assert_eq!(selection, "audio { bytes(offset: 1) } title");
+    }
+
+    fn view() -> CollectionVersion {
+        query::parse_sdl("type Item { sku: String } type Lines { total: Int items: [Item] }")
+            .unwrap()
+            .into_iter()
+            .find(|collection| collection.name == "Lines")
+            .unwrap()
+    }
+
+    fn source(inner: serde_json::Value) -> serde_json::Value {
+        json!({
+            "Name": "Orders",
+            "Alias": null,
+            "Fields": [
+                {"Name": "total", "Alias": null},
+                {"Name": "items", "Alias": null, "Fields": [inner]},
+            ],
+        })
+    }
+
+    /// The text is made of the names the source query holds, so one that is
+    /// not a name is refused and never becomes part of it.
+    #[test]
+    fn the_selection_is_made_only_of_names() {
+        assert_eq!(
+            cache_selection(&view(), &source(json!({"Name": "sku", "Alias": "code"}))).unwrap(),
+            "items { code: sku } total"
+        );
+        for inner in [
+            json!({"Name": "sku", "Alias": "x } other: Item { sku"}),
+            json!({"Name": "sku } other: Item { sku", "Alias": null}),
+        ] {
+            let error = cache_selection(&view(), &source(inner.clone())).unwrap_err();
+            assert!(
+                error.to_string().contains("Names must match"),
+                "{inner}: {error}"
+            );
+        }
     }
 }

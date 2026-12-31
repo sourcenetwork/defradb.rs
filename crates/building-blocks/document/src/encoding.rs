@@ -706,14 +706,17 @@ pub fn normal_value_to_json(value: &NormalValue) -> Result<serde_json::Value> {
         NormalValue::BoolArray(arr) => Ok(serde_json::Value::Array(
             arr.iter().map(|b| serde_json::Value::Bool(*b)).collect(),
         )),
-        NormalValue::Float64Array(arr) => {
+        NormalValue::NillableFloat64Array(None) | NormalValue::NillableFloat32Array(None) => {
+            Ok(serde_json::Value::Null)
+        }
+        NormalValue::Float64Array(arr) | NormalValue::NillableFloat64Array(Some(arr)) => {
             let mut result = Vec::with_capacity(arr.len());
             for f in arr {
                 result.push(float64_to_json(*f)?);
             }
             Ok(serde_json::Value::Array(result))
         }
-        NormalValue::Float32Array(arr) => {
+        NormalValue::Float32Array(arr) | NormalValue::NillableFloat32Array(Some(arr)) => {
             let mut result = Vec::with_capacity(arr.len());
             for f in arr {
                 result.push(float64_to_json(widen_f32(*f))?);
