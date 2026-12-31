@@ -27,6 +27,28 @@ pub(crate) enum DescribeTarget {
     Join(join::JoinPlan),
 }
 
+/// Describe and execution must reject extra inputs before either reduces a
+/// mutation to its target. Even an unreferenced empty source rules out a write.
+pub(super) fn validate_mutation_inputs(statement: &Statement) -> crate::Result<()> {
+    let single_table = match statement {
+        Statement::Update { table, from, .. } => table.joins.is_empty() && from.is_none(),
+        Statement::Delete(delete) => {
+            let (FromTable::WithFromKeyword(tables) | FromTable::WithoutKeyword(tables)) =
+                &delete.from;
+            delete.tables.is_empty()
+                && delete.using.is_none()
+                && matches!(tables.as_slice(), [table] if table.joins.is_empty())
+        }
+        _ => return Ok(()),
+    };
+    if !single_table {
+        return Err(PgCompatError::UnsupportedSql(
+            "UPDATE and DELETE require a single table".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Check the parsed FROM shape before the SELECT/RETURNING fallback: a query
 /// can start with WITH, and a comma join has no JOIN keyword.
 pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {

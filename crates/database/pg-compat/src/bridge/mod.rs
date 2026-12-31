@@ -260,7 +260,11 @@ pub(crate) fn parse_statement(sql: &str) -> crate::Result<Option<Statement>> {
         }));
     }
     let statements = parser::parse_tokens(parser::tokenize(sql)?)?;
-    Ok(statements.into_iter().next())
+    let statement = statements.into_iter().next();
+    if let Some(stmt) = &statement {
+        dml::validate_mutation_inputs(stmt)?;
+    }
+    Ok(statement)
 }
 
 pub(crate) fn translate_statement(
