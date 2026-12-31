@@ -64,22 +64,32 @@ impl PieceServer {
             self.db.pool(),
             workers::Target::LeastLoaded,
             move || async move {
-                let txn = pool_db.new_txn(true).await.ok()?;
-                let data = match txn.blockstore() {
-                    Ok(blockstore) => blockstore.get(&block.to_bytes()).await.ok().flatten(),
-                    Err(_) => None,
-                };
+                let txn = pool_db.new_txn(true).await?;
+                let data: db::error::Result<_> =
+                    async { Ok(txn.blockstore()?.get(&block.to_bytes()).await?) }.await;
                 let _ = txn.discard();
-                let data = data?;
-                let BlockClass::Data(meta) = classifier.classify(&block, &data).await else {
-                    return None;
+                let Some(data) = data? else {
+                    return Ok(None);
                 };
-                Some((meta, data.to_vec()))
+                let BlockClass::Data(meta) = classifier.classify(&block, &data).await else {
+                    return Ok(None);
+                };
+                db::error::Result::Ok(Some((meta, data.to_vec())))
             },
         )
         .await;
-        let Ok(Some((meta, data))) = loaded else {
-            return refused(&doc_id);
+        // A refusal ends the peer's request, so a failed read must not look like one.
+        let (meta, data) = match loaded {
+            Ok(Ok(Some(loaded))) => loaded,
+            Ok(Ok(None)) => return refused(&doc_id),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "pieces block read failed");
+                return PieceReply::Missing;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "pieces storage work did not finish");
+                return PieceReply::Missing;
+            }
         };
         // The index names no single collection for a block another collection's
         // document also claims; the block itself does.

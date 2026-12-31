@@ -106,6 +106,7 @@ async fn forget_owner(db: &Arc<DB>, root: &defra_core::ListRoot, doc_id: &DocID)
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.access.owner")]
 fn a_create_with_a_large_value_records_its_owner_and_an_inline_one_records_none() {
     workers::block_on(async {
         let db = node(SDL).await;
@@ -132,6 +133,7 @@ fn a_create_with_a_large_value_records_its_owner_and_an_inline_one_records_none(
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.access.owner")]
 fn two_documents_with_the_same_value_are_both_owners() {
     workers::block_on(async {
         let db = node(SDL).await;
@@ -343,6 +345,7 @@ fn a_retried_create_leaves_one_owner_record() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.access.owner")]
 fn a_document_without_history_owns_the_values_it_is_created_and_updated_with() {
     workers::block_on(async {
         let sdl = "type Recording @dagless { title: String audio: Blob }";
