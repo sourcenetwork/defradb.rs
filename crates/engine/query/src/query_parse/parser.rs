@@ -14,8 +14,8 @@ use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
 use crate::mapper::{
-    AggregateTarget, AggregateType, Field as SelectField, GeneralJoin, Limit, Mutation,
-    Requestable, Select,
+    AggregateTarget, AggregateType, Field as SelectField, Filter, FilterSource, GeneralJoin, Limit,
+    Mutation, Requestable, Select,
 };
 
 use super::aggregates::{parse_aggregate_field, parse_group_by_value, parse_top_level_aggregate};
@@ -1210,20 +1210,29 @@ fn parse_general_join_arguments(
     Ok((collection, GeneralJoin::new(conditions)))
 }
 
-/// Keep the literal spelling of a selector that `repeat` writes out and `kept`,
-/// its equal, takes from a variable: a literal's error comes before a variable's.
+/// How much of a selector variables give: nothing, a value in its filter, its
+/// filter, or all of it.
+fn from_variables(target: &AggregateTarget) -> u8 {
+    let written = target.written.as_ref();
+    if written.is_some_and(|written| written.variable.is_some()) {
+        return 3;
+    }
+    match target.filter.as_ref().map(Filter::source) {
+        None | Some(FilterSource::Literal) => 0,
+        Some(FilterSource::LiteralWithVariables(_)) => 1,
+        Some(FilterSource::Variable(_) | FilterSource::SelectorVariable(_)) => 2,
+    }
+}
+
+/// Keep the spelling of a selector that takes less from variables, of `kept`
+/// and its equal `repeat`: a literal's error comes before a variable's.
 fn keep_literal_selectors(kept: &mut Requestable, repeat: Requestable) {
     match (kept, repeat) {
         (Requestable::Aggregate(kept), Requestable::Aggregate(repeat)) => {
             for (kept, repeat) in kept.targets.iter_mut().zip(repeat.targets) {
-                let literal = |target: &AggregateTarget| {
-                    target
-                        .written
-                        .as_ref()
-                        .is_some_and(|written| written.variable.is_none())
-                };
-                if literal(&repeat) && !literal(kept) {
+                if from_variables(&repeat) < from_variables(kept) {
                     kept.written = repeat.written;
+                    kept.filter = repeat.filter;
                 }
             }
         }

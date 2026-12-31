@@ -669,7 +669,7 @@ fn a_commit_aggregate_selector_that_is_no_object_is_refused() {
         integration_test::scenario_id!(),
         "query($s: JSON) { _commits { COUNT(links: $s) } }",
         Some(json!({ "s": 7 })),
-        "Variable \"$s\" got invalid value 7.\nExpected \"Commit__links__CountSelector\", found not an object.",
+        "Variable \"$s\" got invalid value 7.\nExpected a selector, found not an object.",
     );
 }
 
@@ -824,5 +824,120 @@ fn a_written_selector_repeating_a_variable_below_a_relation_gives_the_error() {
         "query($s: Book__NumericSelector) { Book { author { SUM(books: $s) } author { SUM(books: {field: title}) } } }",
         Some(json!({ "s": { "field": "title" } })),
         "Argument \"books\" has invalid value {field: title}.\nIn field \"field\": Expected type \"BookNumericFieldsArg\", found title.",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn a_written_filter_repeating_a_selector_variable_gives_the_error() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query($s: Book__CountSelector) { Author { COUNT(books: $s) COUNT(books: {filter: {title: {nope: 1}}}) } }",
+        Some(json!({ "s": { "filter": { "title": { "nope": 1 } } } })),
+        "Argument \"books\" has invalid value {filter: {title: {nope: 1}}}.\nIn field \"filter\": In field \"title\": In field \"nope\": Unknown field.",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn a_written_filter_repeating_a_filter_variable_gives_the_error() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query($f: BookFilterArg) { Author { COUNT(books: {filter: $f}) COUNT(books: {filter: {title: {nope: 1}}}) } }",
+        Some(json!({ "f": { "title": { "nope": 1 } } })),
+        "Argument \"books\" has invalid value {filter: {title: {nope: 1}}}.\nIn field \"filter\": In field \"title\": In field \"nope\": Unknown field.",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn a_written_filter_repeating_a_variable_inside_it_gives_the_error() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query($t: StringOperatorBlock) { Author { COUNT(books: {filter: {title: $t}}) COUNT(books: {filter: {title: {nope: 1}}}) } }",
+        Some(json!({ "t": { "nope": 1 } })),
+        "Argument \"books\" has invalid value {filter: {title: {nope: 1}}}.\nIn field \"filter\": In field \"title\": In field \"nope\": Unknown field.",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn an_unknown_argument_beside_the_height_of_commits_is_refused() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query { Author { _version { SUM(junk: {field: height}) } } }",
+        None,
+        "Unknown argument \"junk\" on field \"SUM\" of type \"Commit\".",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn a_filter_in_a_count_of_grouped_commits_is_refused() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query { _commits(groupBy: [height]) { height COUNT(GROUP: {filter: {height: {_eq: 1}}}) } }",
+        None,
+        "Argument \"GROUP\" has invalid value {filter: {height: {_eq: 1}}}.\nIn field \"filter\": Unknown field.",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn a_selector_of_all_commits_that_is_no_object_is_refused() {
+    refuses_on_rust(
+        integration_test::scenario_id!(),
+        "query($s: JSON) { COUNT(_commits: $s) }",
+        Some(json!({ "s": 7 })),
+        "Variable \"$s\" got invalid value 7.\nExpected a selector, found not an object.",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn the_height_of_a_documents_commits_is_still_calculated() {
+    let all = "sum: SUM(_version: {field: height}) max: MAX(_version: {field: height}) min: MIN(_version: {field: height}) avg: AVG(_version: {field: height}) short: SUM(field: height) given: SUM(_version: $s)";
+    let at = |height: i64| json!({ "height": height, "sum": height, "max": height, "min": height, "avg": height, "short": height, "given": height });
+    over_two_heights(
+        integration_test::scenario_id!(),
+        vec![Request {
+            request: format!("query($s: JSON) {{ Author {{ _version {{ height {all} }} }} }}")
+                .into(),
+            variables: Some(json!({ "s": { "field": "height" } })),
+            expected_data: json!({ "Author": [{ "_version": [at(2), at(1)] }] }),
+            ..Default::default()
+        }],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.aggregate.selector-validation")]
+fn the_heads_and_links_of_commits_are_still_counted() {
+    let request = |request: &str, expected_data: Value| Request {
+        request: request.into(),
+        expected_data,
+        ..Default::default()
+    };
+    let group = |field: &str, heads: i64, links: i64| json!({ "fieldName": field, "heads": heads, "links": links });
+    over_two_heights(
+        integration_test::scenario_id!(),
+        vec![
+            request(
+                "query { COUNT(_commits: {field: heads}) }",
+                json!({ "COUNT": [{ "COUNT": 3 }] }),
+            ),
+            request(
+                "query { _commits(groupBy: [fieldName], order: {fieldName: ASC}) { fieldName heads: COUNT(GROUP: {field: heads}) links: COUNT(GROUP: {field: links}) } }",
+                json!({ "_commits": [
+                    group("_C", 1, 6), group("age", 1, 0), group("born", 0, 0), group("name", 1, 0), group("scores", 0, 0),
+                ] }),
+            ),
+            request(
+                "query { Author { _version { height heads: COUNT(_version: {field: heads}) links: COUNT(links: {field: links}) } } }",
+                json!({ "Author": [{ "_version": [
+                    { "height": 2, "heads": 1, "links": 2 }, { "height": 1, "heads": 0, "links": 4 },
+                ] }] }),
+            ),
+        ],
     );
 }

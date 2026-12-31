@@ -49,15 +49,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "tools/integration-test/tests/testo/query/simple/with_filter_unknown.rs a_literal_error_in_a_later_root_wins_over_a_variable_error; tools/integration-test/tests/testo/mutation/delete/with_filter_unknown.rs a_skipped_delete_with_an_unknown_filter_field_is_rejected, a_delete_in_an_excluded_inline_fragment_is_rejected",
     },
     Property {
-        // Of two equal selectors the parser keeps the written one, so its
-        // error doesn't depend on which came first.
+        // Of two equal selectors the parser keeps the one that takes less from
+        // variables, so its error doesn't depend on which came first.
         family: "Filter input validation",
         name: "repeated_mistake_is_literal: a selector written out and repeated as a variable gives the written one's error",
         axis: Lean,
-        anchor: "crates/engine/query/src/query_parse/parser.rs keep_literal_selectors",
+        anchor: "crates/engine/query/src/query_parse/parser.rs from_variables, keep_literal_selectors",
         model_ref: "FilterInputShape (lake build)",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/query/simple/with_aggregate_selector_unknown.rs a_written_selector_repeating_a_variable_gives_the_error, a_written_selector_repeating_a_variable_below_a_relation_gives_the_error",
+        bound_by: "tools/integration-test/tests/testo/query/simple/with_aggregate_selector_unknown.rs a_written_selector_repeating_a_variable_gives_the_error, a_written_selector_repeating_a_variable_below_a_relation_gives_the_error, a_variable_repeating_a_written_selector_gives_the_written_ones_error, a_written_filter_repeating_a_selector_variable_gives_the_error, a_written_filter_repeating_a_filter_variable_gives_the_error, a_written_filter_repeating_a_variable_inside_it_gives_the_error",
     },
     Property {
         // Over documents, a selector the check accepts names a number and holds only known

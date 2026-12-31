@@ -284,43 +284,76 @@ theorem excluded_literal_is_reported (run excluded : List Outcome) (r : Outcome)
 ## A repeated selector keeps the spelling whose error comes first
 
 A request may write the same selection twice, once with its selector written
-out and once with a variable that holds the same thing. The parser keeps one of
-the two. Their mistake is the same, but it is a literal error for the written
-one and a variable error for the other, and a literal error is reported first.
+out and once with variables that hold the same thing. The parser keeps one of
+the two. Their mistake is the same, but it is a literal error where the request
+writes the wrong part itself and a variable error where a variable gives it,
+and a literal error is reported first.
+
+A variable can give a value inside the selector's filter, the whole filter, or
+the whole selector. Each gives everything the one before it gives, so one
+number says how much comes from variables.
 
 What must never happen: which of the two came first decides which error the
 request gets.
 
-This models `keep_literal_selectors` in
+This models `from_variables` and `keep_literal_selectors` in
 `crates/engine/query/src/query_parse/parser.rs`.
 -/
 
 -- A selector as the request spells it.
 structure Spelling where
-  -- Whether a variable gives it.
-  fromVariable : Bool
+  -- How much variables give: 0 nothing, 1 a value in the filter, 2 the filter,
+  -- 3 the whole selector.
+  variables : Nat
   -- The mistake in it, if any.
   mistake : Option String
+  -- How much variables must give before the mistake is inside one: 1 for a
+  -- wrong value, 2 for a wrong key of the filter, 3 for a wrong key beside it.
+  inside : Nat
 
 -- What checking one selector finds.
 def Spelling.outcome (s : Spelling) : Outcome :=
-  -- A variable's mistake is a variable error, a written one's a literal error.
-  if s.fromVariable then ⟨none, s.mistake⟩ else ⟨s.mistake, none⟩
+  -- A mistake inside a variable is a variable error, any other a literal one.
+  if s.inside ≤ s.variables then ⟨none, s.mistake⟩ else ⟨s.mistake, none⟩
 
 -- The spelling kept of two equal selectors, the first one met and its repeat.
 def keep (first again : Spelling) : Spelling :=
-  -- The repeat replaces the first only to turn a variable into a written one.
-  if first.fromVariable && !again.fromVariable then again else first
+  -- The repeat replaces the first only when it takes less from variables.
+  if again.variables < first.variables then again else first
 
--- Promise: when either spelling is written out, their mistake is a literal
--- error, whichever came first.
+-- Promise: a spelling gives a literal error exactly when it holds a mistake that
+-- its variables do not reach.
+theorem literal_when_written (s : Spelling) (e : String) :
+    s.outcome.literal = some e ↔ s.variables < s.inside ∧ s.mistake = some e := by
+  -- Look at whether the mistake is inside a variable.
+  unfold Spelling.outcome
+  by_cases reached : s.inside ≤ s.variables
+  -- It is: there is no literal error, and the variables do reach it.
+  · simp [if_pos reached, Nat.not_lt.mpr reached]
+  -- It is not: the literal error is the mistake itself.
+  · simp [if_neg reached, Nat.lt_of_not_le reached]
+
+-- Promise: when either spelling gives a literal error, so does the kept one,
+-- whichever came first. Equal selectors have the same mistake in the same place.
 theorem repeated_mistake_is_literal (first again : Spelling) (e : String)
-    (hf : first.mistake = some e) (ha : again.mistake = some e)
-    (h : first.fromVariable = false ∨ again.fromVariable = false) :
+    (sameMistake : first.mistake = again.mistake) (samePlace : first.inside = again.inside)
+    (h : first.outcome.literal = some e ∨ again.outcome.literal = some e) :
     (keep first again).outcome.literal = some e := by
-  -- Look at each of the two: written out, or from a variable.
-  cases hv : first.fromVariable <;> cases hw : again.fromVariable <;>
-    simp_all [keep, Spelling.outcome]
+  -- Say it as "variables do not reach the mistake".
+  rw [literal_when_written, literal_when_written] at h
+  rw [literal_when_written]
+  -- The kept one takes the least from variables, so they do not reach it there
+  -- when they do not reach it in the other.
+  unfold keep
+  split <;> rcases h with ⟨short, wrong⟩ | ⟨short, wrong⟩ <;>
+    exact ⟨by omega, by simp_all⟩
+
+-- The bug: a wrong key in the filter, `$s` first and the filter written out
+-- second. Keeping the first gives no literal error, `keep` gives the written one's.
+example : (Spelling.mk 3 (some "nope") 2).outcome.literal = none ∧
+    (keep ⟨3, some "nope", 2⟩ ⟨0, some "nope", 2⟩).outcome.literal = some "nope" := by
+  -- Both sides are computed.
+  decide
 
 /-!
 ## An aggregate that answers has calculated a number

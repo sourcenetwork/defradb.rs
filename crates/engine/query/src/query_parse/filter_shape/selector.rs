@@ -213,8 +213,8 @@ fn bare_field(
 
 /// Checks an aggregate over commits, a Rust extension: what it reads, named by
 /// `field` or by the argument itself, is one its enum lists, and the selector
-/// written for it holds only the keys commits take: `limit`, `offset` and, over
-/// whole commits, `field`.
+/// written for it holds only the keys commits take: `field`, `limit` and
+/// `offset`.
 pub(super) fn check_commits(aggregate: AggregateType, target: &AggregateTarget) -> Refusal {
     let counts = aggregate == AggregateType::Count;
     let reads = |name: &str| match name {
@@ -231,18 +231,32 @@ pub(super) fn check_commits(aggregate: AggregateType, target: &AggregateTarget) 
                 "commitNumericFieldArg"
             },
         ),
+        (Some(_), host) if !names_commits(host) => unknown_argument(aggregate, host),
         (None, "") if counts => Refusal::NONE,
-        (None, "GROUP" | "_commits") if counts => commit_selector(counts, target),
-        (None, host) if !reads(host) => Refusal::Argument(format!(
-            "Unknown argument \"{host}\" on field \"{}\" of type \"Commit\".",
-            aggregate.as_str()
-        )),
-        _ => commit_selector(counts, target),
+        (None, "GROUP" | "_commits") if counts => commit_selector(target),
+        (None, host) if !reads(host) => unknown_argument(aggregate, host),
+        _ => commit_selector(target),
     }
 }
 
+/// Whether an aggregate over commits that has a `field` may be given for
+/// `host`: commits, a part of one, or nothing in `SUM(field: height)`.
+fn names_commits(host: &str) -> bool {
+    matches!(
+        host,
+        "" | "GROUP" | "_commits" | "_version" | "heads" | "links" | "height" | "delta"
+    )
+}
+
+fn unknown_argument(aggregate: AggregateType, host: &str) -> Refusal {
+    Refusal::Argument(format!(
+        "Unknown argument \"{host}\" on field \"{}\" of type \"Commit\".",
+        aggregate.as_str()
+    ))
+}
+
 /// The keys of the selector written for a commit aggregate.
-fn commit_selector(counts: bool, target: &AggregateTarget) -> Refusal {
+fn commit_selector(target: &AggregateTarget) -> Refusal {
     let Some(written) = target
         .written
         .as_ref()
@@ -251,26 +265,13 @@ fn commit_selector(counts: bool, target: &AggregateTarget) -> Refusal {
         return Refusal::NONE;
     };
     if written.not_object {
-        let suffix = if counts {
-            "CountSelector"
-        } else {
-            "NumericSelector"
-        };
-        return Refusal::Selector(vec![format!(
-            "Expected \"Commit__{}__{suffix}\", found not an object.",
-            target.host_name
-        )]);
+        return Refusal::Selector(vec!["Expected a selector, found not an object.".into()]);
     }
-    let whole = matches!(target.host_name.as_str(), "GROUP" | "_commits");
     Refusal::Selector(
         written
             .keys
             .iter()
-            .filter(|key| match key.as_str() {
-                "limit" | "offset" => false,
-                "field" => counts || !whole,
-                _ => true,
-            })
+            .filter(|key| !matches!(key.as_str(), "field" | "limit" | "offset"))
             .map(|key| format!("In field \"{key}\": Unknown field."))
             .collect(),
     )
