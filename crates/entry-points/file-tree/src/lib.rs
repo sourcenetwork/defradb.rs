@@ -2,8 +2,11 @@
 
 mod error;
 mod name;
+mod rows;
 mod strays;
+mod tree;
 
 pub use error::{Error, Result};
 pub use name::{apart, check, steps};
 pub use strays::{stray_of, strays, Place, Step, WayUp};
+pub use tree::{Content, Entry, FileTree};

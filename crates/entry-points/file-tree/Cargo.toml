@@ -13,7 +13,10 @@ bench = false
 
 [dependencies]
 rapidhash.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+defra-node = { path = "../defra-node", default-features = false }
+schema = { path = "../../foundation/schema" }
 
 [dev-dependencies]
 mantra-macros = "0.9"

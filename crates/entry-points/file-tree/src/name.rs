@@ -24,6 +24,21 @@ pub fn apart(name: &str, id: &str) -> String {
     }
 }
 
+/// The name a shown name was made from, when it was made apart.
+pub(crate) fn stored(shown: &str) -> Option<String> {
+    let (base, ending) = match shown.rfind('.') {
+        Some(dot) if dot > 0 => (&shown[..dot], &shown[dot..]),
+        _ => (shown, ""),
+    };
+    let open = base.rfind(" (")?;
+    let suffix = base[open + 2..].strip_suffix(')')?;
+    if suffix.chars().count() > 8 || suffix.contains(['(', '.']) {
+        return None;
+    }
+    let stem = &base[..open];
+    (!stem.is_empty()).then(|| format!("{stem}{ending}"))
+}
+
 /// The steps of `/music/talk.wav`: `music`, `talk.wav`. `/` has none.
 pub fn steps(path: &str) -> Result<Vec<&str>> {
     let Some(rest) = path.strip_prefix('/') else {
@@ -92,6 +107,35 @@ mod tests {
         let cut = apart("f", "bae-éééééééééé");
         assert_eq!(cut, "f (éééééééé)");
         assert_eq!(cut.chars().count(), "f ()".chars().count() + 8);
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.tree.apart")]
+    fn stored_reverses_apart() {
+        let ids = [
+            "bae-1a2b3c4d5e6f",
+            "bae-1a2b3c4d",
+            "bae-12",
+            "bae-",
+            "bae-ééééé",
+            "bae-éééééééééé",
+        ];
+        for name in [
+            "talk.wav",
+            "a.b.c",
+            ".env",
+            "Makefile",
+            "f",
+            "a.b (c)",
+            "notes (old).txt",
+            "a.",
+        ] {
+            for id in ids {
+                assert_eq!(stored(&apart(name, id)), Some(name.to_string()));
+            }
+        }
+        assert_eq!(stored("talk.wav"), None);
+        assert_eq!(stored("talk (1a2b.c3d4).wav"), None);
     }
 
     #[test]
