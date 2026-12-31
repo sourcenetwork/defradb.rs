@@ -188,6 +188,16 @@ pub enum ConditionValue {
     Pattern(String),
 }
 
+/// An object is a Blob's identity or nothing an index holds. The field is not known
+/// here, so a JSON field with such an object is left to the full scan later.
+fn condition_value(value: &JsonValue) -> Option<NormalValue> {
+    if value.is_object() {
+        let blob = schema::ScalarKind::NillableBlob;
+        return document::encoding::json_to_normal_value_for_kind(value, &blob);
+    }
+    json_to_normal_value(value)
+}
+
 impl FieldCondition {
     /// Parse a field condition from JSON value.
     pub fn parse(field_name: &str, ops: &serde_json::Map<String, JsonValue>) -> Vec<Self> {
@@ -229,8 +239,7 @@ impl FieldCondition {
                 let condition_value = match op {
                     FilterOp::In | FilterOp::Nin => {
                         if let Some(arr) = value.as_array() {
-                            let members: Vec<_> =
-                                arr.iter().filter_map(json_to_normal_value).collect();
+                            let members: Vec<_> = arr.iter().filter_map(condition_value).collect();
                             non_scalar_member = members.len() < arr.len();
                             ConditionValue::Multiple(members)
                         } else {
@@ -248,7 +257,7 @@ impl FieldCondition {
                         // _contained_in expects an array value
                         if let Some(arr) = value.as_array() {
                             ConditionValue::Multiple(
-                                arr.iter().filter_map(json_to_normal_value).collect(),
+                                arr.iter().filter_map(condition_value).collect(),
                             )
                         } else {
                             continue;
@@ -264,7 +273,7 @@ impl FieldCondition {
                     }
                     // _contains and other operators expect single values
                     _ => {
-                        if let Some(nv) = json_to_normal_value(value) {
+                        if let Some(nv) = condition_value(value) {
                             ConditionValue::Single(nv)
                         } else {
                             continue;
