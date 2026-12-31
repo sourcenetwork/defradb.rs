@@ -53,6 +53,8 @@ mod mutation_input_variables;
 #[cfg(feature = "p2p")]
 #[path = "integration/network_runtime.rs"]
 mod network_runtime;
+#[path = "integration/old_blob_store.rs"]
+mod old_blob_store;
 #[path = "integration/on_pool.rs"]
 mod on_pool;
 #[path = "integration/one_to_one_primary.rs"]
