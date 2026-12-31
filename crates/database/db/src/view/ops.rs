@@ -439,11 +439,14 @@ impl crate::database::DB {
             })
             .collect();
 
+        let mut source = query_source.query.clone();
+        query::select_blob_members(&mut source, modified_collections.as_slice());
+
         // Build the view query string
         let query_str = format!(
             "query {{ {} {{ {} }} }}",
             collection.name,
-            super::selection::cache_selection(collection, &query_source.query)?
+            super::selection::cache_selection(collection, &source)?
         );
 
         // Execute the view query

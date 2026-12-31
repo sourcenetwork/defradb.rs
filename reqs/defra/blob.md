@@ -130,6 +130,13 @@ Writing base64 `""` answers `{"audio": {"hash": "<hash>", "size": 0, "bytes": ""
 
 Before a Blob was named by its hash and size, a node stored it as the text it was given, meant to be hex. Such a value reads as the bytes its hex stands for: a stored `48656c6c6f` answers `{"size": 5, "bytes": "SGVsbG8="}`. That version did not check the text, so one that is not hex reads as the text's own bytes: a stored `not hex!` answers `{"size": 8, "bytes": "bm90IGhleCE="}`. A Blob stored as bytes, or as a list of byte numbers, reads as those bytes. The document keeps its DocID, and its other fields can be updated without writing the Blob again. A change from a peer that still sends text is read the same way. The first open rebuilds every index on a Blob field, so a filter by hash and size finds the old documents too.
 
+# `defra.blob.view`: A view names the members of a Blob it selects
+
+- **Parents:** ["defra.blob"]
+- **Scenarios:** ["blob::read::a_view_that_names_a_blob_without_its_members_is_refused", "defra_node::integration::old_blob_store::a_view_main_stored_over_a_blob_answers_its_members"]
+
+A view selects a Blob as a query does, by its members, at any depth: a view over `Recording { title audio { hash size bytes } }` is accepted, and one over `Recording { title audio }` is refused with `Field "audio" of type "Blob" must have a selection of subfields. Did you mean "audio { ... }"?`. A view stored before a Blob had members could only name the field alone. It keeps working, as if it named `hash size bytes`, and so does such a view that arrives from a peer. The rows an older version kept for a materialized view hold the Blob as its text. They read as that Blob (`defra.blob.old_text`) without a refresh, and a refresh writes them anew with their members.
+
 # `defra.blob.filter`: Filtering and ordering a Blob field
 
 - **Parents:** ["defra.blob"]
