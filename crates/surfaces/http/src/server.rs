@@ -613,6 +613,7 @@ impl Server {
         // export with it at its next document. Accepted connections outlive
         // the accept loop.
         let edge = self.edge.clone();
+        let drains = std::sync::Arc::new(crate::unread_upload::Drains::default());
         let admitted = axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
                 // A safe method commits nothing, so a node that stops while it
@@ -621,6 +622,13 @@ impl Server {
                 let commits = !request.method().is_safe();
                 let abort_if_left =
                     streams_a_backup(request.uri().path()) || streams_a_blob_part(&request);
+                // A refusal that leaves the body unread must not reset the
+                // connection under the client still sending it.
+                let request = if abort_if_left {
+                    crate::unread_upload::drained_when_left(request, &edge, &drains)
+                } else {
+                    request
+                };
                 let handled = AbortIfLeft {
                     task: Box::pin(edge.spawn(next.run(request)).within(Duration::MAX)),
                     abort: abort_if_left,

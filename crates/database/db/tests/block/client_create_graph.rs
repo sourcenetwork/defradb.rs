@@ -1170,3 +1170,147 @@ fn client_signing_names_a_dagless_collection() {
         ));
     }
 }
+
+/// One key has one spelling: a client graph signed under a key in capitals
+/// would record other signer bytes, and give a created document another ID.
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.key_spelling")]
+fn a_key_in_capitals_signs_no_create_update_or_delete_graph() {
+    let (doc, lowercase) = fixture();
+    let mut capitals = lowercase.clone();
+    capitals.public_key_hex = capitals.public_key_hex.to_uppercase();
+    let schema = CollectionVersion::clone(doc.collection());
+    let crdts = storage::Crdts::default();
+    let genesis = Block::new(
+        CrdtDelta::Composite(defra_core::block::CompositeDeltaPayload {
+            collection_version_id: schema.version_id.clone(),
+            priority: 1,
+            status: 1,
+        }),
+        vec![],
+        vec![],
+    );
+    let head = genesis.generate_cid().unwrap();
+    let doc_id = document::DocID::new_v0(head).to_string();
+    let snapshot =
+        ClientUpdateSnapshot::from_blocks(&doc_id, &[genesis.to_dag_cbor().unwrap()], &[head])
+            .unwrap();
+    let input = json!({"display_name": "Changed"});
+    let delete = |signer: &SigningConfig| {
+        db::block::builder::ClientDeleteSignatures::from_snapshot(
+            &schema, &doc_id, &snapshot, signer,
+        )
+        .map(drop)
+        .map_err(|error| error.to_string())
+    };
+    let update = |signer: &SigningConfig| {
+        ClientUpdateSignatures::from_input(&crdts, &schema, &doc_id, &input, &snapshot, signer)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    };
+    let create = |signer: &SigningConfig| {
+        ClientCreateSignatures::new(&crdts, &doc, signer)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(create(&lowercase), Ok(()));
+    assert_eq!(update(&lowercase), Ok(()));
+    assert_eq!(delete(&lowercase), Ok(()));
+    let refused = |result: Result<(), String>| result.expect_err("a key in capitals is refused");
+    assert!(refused(create(&capitals)).contains("invalid signature or block"));
+    assert!(refused(update(&capitals)).contains("invalid signature or block"));
+    assert!(refused(delete(&capitals)).contains("invalid signature or block"));
+}
+
+/// Evidence that names the signer's key in capitals is refused as invalid
+/// evidence, by the create verifier and by the update and delete verifier.
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.key_spelling")]
+fn evidence_that_names_a_key_in_capitals_is_refused_as_invalid_evidence() {
+    use db::block::builder::{
+        ClientCreateError, ClientCreateEvidence, ClientMutationEvidence, VerifiedClientCreate,
+        VerifiedClientMutation, VerifiedMutationError,
+    };
+    let (doc, signer) = fixture();
+    let schema = CollectionVersion::clone(doc.collection());
+    let crdts = storage::Crdts::default();
+    let capitals = |evidence: &Value| {
+        let mut evidence = evidence.clone();
+        let key = evidence["public_key_hex"].as_str().unwrap().to_uppercase();
+        evidence["public_key_hex"] = json!(key);
+        evidence
+    };
+
+    let input = serde_json::to_value(doc.to_map().unwrap()).unwrap();
+    let create = ClientCreateSignatures::new(&crdts, &doc, &signer).unwrap();
+    let verify_create = |evidence: &Value| {
+        let evidence: ClientCreateEvidence = serde_json::from_value(evidence.clone()).unwrap();
+        VerifiedClientCreate::verify(&crdts, &schema, &input, evidence).map(drop)
+    };
+    let wire = serde_json::to_value(create.evidence()).unwrap();
+    verify_create(&wire).expect("the lowercase evidence verifies");
+    assert!(matches!(
+        verify_create(&capitals(&wire)),
+        Err(db::Error::ClientCreate(ClientCreateError::InvalidEvidence))
+    ));
+    // Evidence that does not match its own blocks is invalid evidence too, not
+    // a refusal of the graph: one signature too few.
+    let mut short = wire.clone();
+    short["child_signatures"].as_array_mut().unwrap().pop();
+    assert!(matches!(
+        verify_create(&short),
+        Err(db::Error::ClientCreate(ClientCreateError::InvalidEvidence))
+    ));
+
+    let genesis = Block::new(
+        CrdtDelta::Composite(defra_core::block::CompositeDeltaPayload {
+            collection_version_id: schema.version_id.clone(),
+            priority: 1,
+            status: 1,
+        }),
+        vec![],
+        vec![],
+    );
+    let head = genesis.generate_cid().unwrap();
+    let doc_id = document::DocID::new_v0(head).to_string();
+    let snapshot =
+        ClientUpdateSnapshot::from_blocks(&doc_id, &[genesis.to_dag_cbor().unwrap()], &[head])
+            .unwrap();
+    let patch = json!({"display_name": "Changed"});
+    let update =
+        ClientUpdateSignatures::from_input(&crdts, &schema, &doc_id, &patch, &snapshot, &signer)
+            .unwrap();
+    let delete = db::block::builder::ClientDeleteSignatures::from_snapshot(
+        &schema, &doc_id, &snapshot, &signer,
+    )
+    .unwrap();
+    let evidence =
+        |wire: &Value| -> ClientMutationEvidence { serde_json::from_value(wire.clone()).unwrap() };
+    let invalid = |result: db::Result<VerifiedClientMutation>| {
+        matches!(
+            result,
+            Err(db::Error::VerifiedMutation(
+                VerifiedMutationError::InvalidEvidence
+            ))
+        )
+    };
+    let verify_update = |wire: &Value| {
+        VerifiedClientMutation::verify_update(
+            &crdts,
+            &schema,
+            &doc_id,
+            &patch,
+            &snapshot,
+            evidence(wire),
+        )
+    };
+    let verify_delete = |wire: &Value| {
+        VerifiedClientMutation::verify_delete(&schema, &doc_id, &snapshot, evidence(wire))
+    };
+    let update_wire = serde_json::to_value(update.evidence()).unwrap();
+    let delete_wire = serde_json::to_value(delete.evidence()).unwrap();
+    verify_update(&update_wire).expect("the lowercase update evidence verifies");
+    verify_delete(&delete_wire).expect("the lowercase delete evidence verifies");
+    assert!(invalid(verify_update(&capitals(&update_wire))));
+    assert!(invalid(verify_delete(&capitals(&delete_wire))));
+}
