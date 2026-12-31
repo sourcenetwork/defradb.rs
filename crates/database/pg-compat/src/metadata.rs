@@ -6,6 +6,12 @@ pub struct ForeignKeyInfo {
     pub to_table: String,
     pub to_column: String,
     pub on_delete_cascade: bool,
+    /// The collections the two tables were when the reference was registered:
+    /// the reference is of those, whatever the names mean later. `None` is a
+    /// table no collection had the name of then, which applies to whichever
+    /// takes it.
+    pub from_collection: Option<String>,
+    pub to_collection: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,7 +45,13 @@ pub struct DdlMetadata {
 }
 
 impl DdlMetadata {
-    pub fn add_foreign_key(&mut self, from_table: &str, fk: &ParsedForeignKey) {
+    pub fn add_foreign_key(
+        &mut self,
+        from_table: &str,
+        from_collection: Option<String>,
+        fk: &ParsedForeignKey,
+        to_collection: Option<String>,
+    ) {
         self.foreign_keys.push(ForeignKeyInfo {
             constraint_name: fk.constraint_name.clone(),
             from_table: from_table.to_string(),
@@ -47,6 +59,8 @@ impl DdlMetadata {
             to_table: fk.to_table.clone(),
             to_column: fk.to_column.clone(),
             on_delete_cascade: fk.on_delete_cascade,
+            from_collection,
+            to_collection,
         });
     }
 

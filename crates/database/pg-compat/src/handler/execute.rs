@@ -14,10 +14,13 @@ use tracing::{debug, warn};
 
 use crate::bridge::{self, FieldTypeMap, MutationKind, SqlStatement, UpsertRow};
 use crate::encode;
-use crate::metadata::{IndexInfo, PrimaryKeyInfo};
+use crate::metadata::{IndexInfo, ParsedForeignKey, PrimaryKeyInfo};
 
 use super::auth;
-use super::{cascade, format_errors, pg_error, DefraQueryHandler, Mutation, TXN_ID_KEY};
+use super::{
+    access_error, cascade, format_errors, pg_error, session_context, DefraQueryHandler, Mutation,
+    TXN_ID_KEY,
+};
 
 /// What the rows of one `INSERT ... ON CONFLICT` produced.
 struct UpsertOutcome {
@@ -189,6 +192,33 @@ impl DefraQueryHandler {
                 primary_key_columns,
                 inline_foreign_keys,
             } => {
+                self.authorize_foreign_keys(
+                    &table_name,
+                    Referencing::NotYet,
+                    &inline_foreign_keys,
+                    caller.as_ref(),
+                )
+                .await?;
+                let created = self.handle_create_table(&sdl).await?;
+                // The permission may have been withdrawn, or the table dropped,
+                // while the table was made: the reference is registered on what
+                // holds now, for the collections the names mean now, the table
+                // made among them.
+                let bound = match inline_foreign_keys.is_empty() {
+                    true => Vec::new(),
+                    false => {
+                        self.authorize_foreign_keys(
+                            &table_name,
+                            Referencing::Made,
+                            &inline_foreign_keys,
+                            caller.as_ref(),
+                        )
+                        .await?
+                    }
+                };
+                // Nothing waits between this and the registration but the
+                // session's own end.
+                self.check_session(client)?;
                 self.ddl_metadata.rcu(|current| {
                     let mut next = current.clone();
                     if !primary_key_columns.is_empty() {
@@ -198,11 +228,16 @@ impl DefraQueryHandler {
                         });
                     }
                     for fk in &inline_foreign_keys {
-                        next.add_foreign_key(&table_name, fk);
+                        next.add_foreign_key(
+                            &table_name,
+                            bound_to(&bound, &table_name),
+                            fk,
+                            bound_to(&bound, &fk.to_table),
+                        );
                     }
                     next
                 });
-                self.handle_create_table(&sdl).await
+                Ok(created)
             }
             SqlStatement::CreateIndex {
                 index_name,
@@ -227,10 +262,26 @@ impl DefraQueryHandler {
                 table_name,
                 foreign_keys,
             } => {
+                let bound = self
+                    .authorize_foreign_keys(
+                        &table_name,
+                        Referencing::Named,
+                        &foreign_keys,
+                        caller.as_ref(),
+                    )
+                    .await?;
+                // Nothing waits between this and the registration but the
+                // session's own end.
+                self.check_session(client)?;
                 self.ddl_metadata.rcu(|current| {
                     let mut next = current.clone();
                     for fk in &foreign_keys {
-                        next.add_foreign_key(&table_name, fk);
+                        next.add_foreign_key(
+                            &table_name,
+                            bound_to(&bound, &table_name),
+                            fk,
+                            bound_to(&bound, &fk.to_table),
+                        );
                     }
                     next
                 });
@@ -539,4 +590,87 @@ impl DefraQueryHandler {
 
         Ok(encode::encode_empty_response("CREATE TABLE"))
     }
+
+    /// A reference between two tables makes a delete of one remove rows of
+    /// the other, so registering it changes both: the caller needs
+    /// `patch-collection` on each, as a patch of both collections would, and
+    /// node-wide for a table that does not exist yet, which the reference
+    /// will apply to once it does. `referencing` is the table the reference
+    /// belongs to, checked as `state` says. Returns the collection each table
+    /// checked is, or `None` for one that is not yet: the reference is
+    /// registered for those and no others.
+    async fn authorize_foreign_keys(
+        &self,
+        referencing: &str,
+        state: Referencing,
+        foreign_keys: &[ParsedForeignKey],
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Vec<(String, Option<String>)>> {
+        let mut tables = Vec::new();
+        if state != Referencing::NotYet && !foreign_keys.is_empty() {
+            tables.push(referencing);
+        }
+        for foreign_key in foreign_keys {
+            let table = foreign_key.to_table.as_str();
+            if !tables.contains(&table) && (state != Referencing::NotYet || table != referencing) {
+                tables.push(table);
+            }
+        }
+        let context = session_context(caller);
+        let permission = acp::nac::NodePermission::CollectionPatch;
+        let mut bound = Vec::with_capacity(tables.len());
+        for table in tables {
+            let collection = self
+                .collections
+                .get_collection(table)
+                .await
+                .map_err(|e| pg_error("XX000", e.to_string()))?;
+            if collection.is_none() && state == Referencing::Made && table == referencing {
+                return Err(pg_error(
+                    "42P01",
+                    format!("relation \"{table}\" does not exist"),
+                ));
+            }
+            match &collection {
+                Some(collection) => {
+                    self.executor
+                        .check_collection_access_as(&context, &collection.collection_id, permission)
+                        .await
+                }
+                None => {
+                    self.executor
+                        .check_node_access_as(&context, permission)
+                        .await
+                }
+            }
+            .map_err(access_error)?;
+            bound.push((
+                table.to_owned(),
+                collection.map(|collection| collection.collection_id.clone()),
+            ));
+        }
+        Ok(bound)
+    }
+}
+
+/// Where the table a reference belongs to stands when the reference is
+/// checked.
+#[derive(Clone, Copy, PartialEq)]
+enum Referencing {
+    /// A `CREATE TABLE` is about to make it, so it is not checked yet.
+    NotYet,
+    /// An `ALTER TABLE` names it, as a reference names a table that may not
+    /// exist yet.
+    Named,
+    /// A `CREATE TABLE` made it: it is checked, and one that is gone by then
+    /// is no table, to every caller whatever they may do node-wide.
+    Made,
+}
+
+/// The collection `table` was in `bound`, if it was one.
+fn bound_to(bound: &[(String, Option<String>)], table: &str) -> Option<String> {
+    bound
+        .iter()
+        .find(|(name, _)| name == table)
+        .and_then(|(_, id)| id.clone())
 }

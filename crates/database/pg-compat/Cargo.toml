@@ -13,6 +13,7 @@ bench = false
 [dependencies]
 defra-core = { path = "../../foundation/defra-core", default-features = false }
 # Internal crates
+acp = { path = "../../engine/acp" }
 query = { path = "../../engine/query" }
 schema = { path = "../../foundation/schema" }
 identity = { path = "../../building-blocks/identity" }
