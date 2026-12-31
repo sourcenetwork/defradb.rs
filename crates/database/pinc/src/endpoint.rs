@@ -662,8 +662,8 @@ where
             });
             links.len() == 1
         };
-        // The address the peer was seen at is one it can be dialed at again,
-        // since pinc sends from the socket it listens on.
+        // The address the peer was seen at is one it can be dialed at again:
+        // a node listens on its spare port too, for as long as it runs.
         if let Ok(stats) = connection.stats().await {
             if let Some((_, remote)) = stats.route {
                 self.ep.add_address(peer, remote);
