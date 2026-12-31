@@ -365,6 +365,19 @@ impl DbMergeHandler {
             );
             return Ok(MergeOutcome::rejected(missing));
         }
+        // A posting follows a field rename, but a receiver's ordinary index
+        // keeps its name. The sender need not have that index.
+        for index in &schema.indexes {
+            if let Err(error) = schema.validate_index_writer_name(index) {
+                tracing::warn!(
+                    collection_name = %schema.name,
+                    version_id = %schema.version_id,
+                    %error,
+                    "Synced collection definition rejected: conflicting index writers"
+                );
+                return Ok(MergeOutcome::rejected(error.to_string()));
+            }
+        }
         let node_embedding_url = self.db.options().embedding_config().url;
         if let Some(reason) = definition_chunks::validate_synced_embedding_switch(
             previous.as_ref(),
