@@ -230,6 +230,8 @@ client_actions! {
         LinkReportedAgain,
         PeerPath,
         CallPeer,
+        SubscribePeer,
+        ReadPeerStream,
         WaitForCliHubCarriers,
         ArmCommitFault,
         StorageStats,

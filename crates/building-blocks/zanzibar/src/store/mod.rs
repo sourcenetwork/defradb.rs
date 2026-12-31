@@ -2,7 +2,9 @@ mod memory;
 mod traits;
 
 pub use memory::MemoryZanzibarStore;
-pub use traits::{ScopeAttempt, ScopeOutcome, ScopeValue, ZanzibarScope, ZanzibarStore};
+pub use traits::{
+    CommitWork, ScopeAttempt, ScopeOutcome, ScopeValue, ZanzibarScope, ZanzibarStore,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct StorePolicyOptions {

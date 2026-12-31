@@ -4,7 +4,7 @@
 
 Every operation of a node's API, administration included, can be run on another node by its peer ID over P2P. The caller's node sends the operation itself, not an HTTP request, on a pinc stream, on a direct connection when one works and through a relay hub otherwise; pinc encrypts it from node to node, so a relay sees only peer IDs and packet lengths. The target runs it as the identity in the request's token and answers on the same stream. One request goes to one target, and nothing is merged across nodes. It works on pinc connections only. Go has no such protocol, so all of `defra.net.p2p_rpc` is Rust-only behaviour.
 
-It lands in parts. The operations served today are GraphQL requests, and beginning, committing, discarding and asking the outcome of a transaction. What a requirement says of another operation, and of `/defra/rpc-stream/0.1`, holds once that operation is served.
+It lands in parts. The operations served today are GraphQL requests, beginning, committing, discarding and asking the outcome of a transaction, and, on `/defra/rpc-stream/0.1`, GraphQL subscriptions and the event stream. What a requirement says of another operation holds once that operation is served.
 
 # `defra.net.p2p_rpc.same_results`: An operation answers what the target's HTTP API answers
 
@@ -16,7 +16,7 @@ An operation sent to a peer gives the same results, in the same order, and the s
 # `defra.net.p2p_rpc.protocol`: Two stream protocols, one set of operations
 
 - **Parents:** ["defra.net.p2p_rpc"]
-- **Scenarios:** ["a_message_that_is_not_a_call_of_this_version_runs_nothing", "defra_tags_and_the_reserved_prefix_are_refused"]
+- **Scenarios:** ["a_message_that_is_not_a_call_of_this_version_runs_nothing", "defra_tags_and_the_reserved_prefix_are_refused", "a_call_is_a_stream_only_on_the_stream_protocol"]
 
 Operations with one answer travel on `/defra/rpc/0.1`; subscriptions, client signing, backup and restore on `/defra/rpc-stream/0.1`. A message on either is a four-byte big-endian length and a CBOR body. The first message is the call: the protocol version, the token, the transaction and the operation. A call of another version is refused with status 400 and `unsupported P2P RPC version <n>: this node speaks version 1`, and one that does not decode, or carries a field a call does not have, with status 400 and `invalid P2P RPC request: <reason>`; neither runs anything. Tags starting with `/defra/rpc/` or `/defra/rpc-stream/` belong to DefraDB: an application that registers one is refused with `is in Defra's reserved /defra/rpc/ namespace`, or `is in Defra's reserved /defra/rpc-stream/ namespace`, in the error `defra.stream_protocols.registration` gives for `/defra-pinc/`, which this adds to.
 
@@ -37,7 +37,7 @@ This replaces, for the P2P RPC, what `defra.auth.anonymous` says of the P2P surf
 # `defra.net.p2p_rpc.serving`: A node serves its API over P2P only under node access control, or in development mode
 
 - **Parents:** ["defra.net.p2p_rpc"]
-- **Scenarios:** ["net::p2p_rpc::a_node_that_never_set_up_access_control_serves_no_peer", "net::p2p_rpc::disabling_access_control_stops_serving_its_owner_too_until_it_is_on_again", "every_operation_is_refused_while_access_control_is_off", "a_commit_refused_while_access_control_is_off_says_so_and_that_it_did_not_run"]
+- **Scenarios:** ["net::p2p_rpc::a_node_that_never_set_up_access_control_serves_no_peer", "net::p2p_rpc::disabling_access_control_stops_serving_its_owner_too_until_it_is_on_again", "every_operation_is_refused_while_access_control_is_off", "a_commit_refused_while_access_control_is_off_says_so_and_that_it_did_not_run", "a_stream_is_refused_while_access_control_is_off"]
 
 A node outside development mode runs an operation for a peer only while node access control is on. While it is off, was never set up or was purged, every operation is refused with status 403 and `the node API is not served over P2P while node access control is off: enable node access control on this node or start it in development mode`, and nothing is read or written. It holds for every operation, those no permission guards included (introspection, beginning, committing and discarding a transaction, the version, a node's identity), and for every identity, the owner of node access control and the node's own identity included. The state is read together with the permission it decides, so switching node access control off never opens the node to a request already on its way, and a write commits only if it is still allowed when it commits. It comes before any other answer the operation has for that state: disabling node access control where it is already off gets this refusal too.
 
@@ -100,7 +100,7 @@ A message larger than 16777216 bytes is refused by the node that would send it, 
 # `defra.net.p2p_rpc.limits`: Streams are bounded per peer, in all and in time
 
 - **Parents:** ["defra.net.p2p_rpc"]
-- **Scenarios:** ["calls_are_bounded_per_peer_and_in_all_and_a_place_comes_back", "a_call_past_a_peers_places_is_told_the_peer_is_busy", "a_call_ends_at_its_deadline", "a_call_has_the_http_timeout_within_a_day"]
+- **Scenarios:** ["calls_are_bounded_per_peer_and_in_all_and_a_place_comes_back", "a_call_past_a_peers_places_is_told_the_peer_is_busy", "a_call_ends_at_its_deadline", "a_call_has_the_http_timeout_within_a_day", "streams_are_bounded_apart_from_calls", "leaving_a_stream_frees_its_place_and_calls_have_their_own", "net::p2p_rpc::a_peer_holds_sixteen_streams_and_can_still_call"]
 
 A node serves at most 32 calls and 16 long-lived streams of one peer at a time, and at most 1024 of each from all peers together. The two are counted apart, so a peer holding all its subscriptions can still make calls. A stream past a bound is reset before anything runs, is counted in `defradb.p2p_rpc.refused_streams`, and the caller's own node answers it `peer <peer ID> is busy: too many open requests` (status 503 when it forwards a request). A stream past a bound does not wait for a place. The place of a stream is free again once it ends, however it ends. A call has the node's HTTP request timeout to finish, 300 seconds on a node without an HTTP server, and 24 hours when that timeout is longer or is 0, which means none; a long-lived stream has 24 hours.
 
@@ -128,15 +128,16 @@ One peer has at most 32 transactions open on a node, whatever identities it uses
 # `defra.net.p2p_rpc.subscription`: A subscription over P2P delivers what it does over HTTP
 
 - **Parents:** ["defra.net.p2p_rpc"]
-- **Status:** "proposed"
+- **Scenarios:** ["a_call_without_an_answer_says_what_became_of_a_write", "net::p2p_rpc::a_subscription_delivers_each_change_in_commit_order_with_the_content_of_http", "net::p2p_rpc::the_event_stream_delivers_updates_and_nothing_a_filter_leaves_out", "a_subscription_says_it_is_open_and_delivers_a_change_as_http_does", "a_read_that_is_dropped_halfway_loses_nothing", "a_stream_that_ends_with_an_error_still_says_it_is_complete", "a_subscription_whose_query_is_invalid_is_refused_with_its_reason", "an_empty_operation_name_is_none_and_a_mutation_is_no_subscription", "a_large_item_arrives_whole_and_a_loss_is_said_before_the_end", "a_node_that_stops_before_a_stream_is_open_refuses_it"]
 
-A GraphQL subscription and the event stream run on `/defra/rpc-stream/0.1`. The target says that the subscription is open, then sends each result when its change commits, in the order and with the content the HTTP stream has. When a GraphQL subscription lost changes, it says that the caller must read again, and ends. It ends every subscription it closes by saying that it is complete, and stops when the caller stops reading.
+A GraphQL subscription and the event stream run on `/defra/rpc-stream/0.1`. The target says that the subscription is open, then sends each result when its change commits, in the order and with the content the HTTP stream has. When a GraphQL subscription lost changes, it says that the caller must read again, and ends. A subscription whose query is invalid is refused with the error the query itself has, and never opens. It ends every subscription it closes by saying that it is complete, and stops when the caller stops reading. A node that stops ends its open subscriptions this way, and refuses a new one as it refuses a call.
 
 # `defra.net.p2p_rpc.subscription.authorization`: A subscription ends when its caller may no longer be served
 
 - **Parents:** ["defra.net.p2p_rpc.subscription"]
+- **Scenarios:** ["net::p2p_rpc::a_subscription_is_refused_while_access_control_is_off", "net::p2p_rpc::a_subscription_ends_when_access_control_is_disabled", "net::p2p_rpc::a_reader_without_access_to_a_document_gets_nothing_about_it", "a_quiet_stream_ends_when_its_token_expires", "a_quiet_stream_ends_when_access_control_is_disabled_or_off_and_on_again", "a_quiet_stream_ends_when_access_control_is_purged", "a_stream_ends_when_access_control_is_on_again_by_the_time_it_looks", "a_stream_ends_with_the_error_of_its_tokens_end_and_never_before", "the_wait_for_a_tokens_end_counts_the_fraction_of_the_second", "whoever_looks_after_the_news_of_a_disable_sees_it", "an_event_stream_needs_the_permission_of_its_events", "a_disable_dropped_after_its_commit_is_still_told", "a_purge_dropped_after_its_commit_is_still_told", "an_owner_cancelled_while_its_commit_is_in_flight_still_sends_its_events", "the_old_snapshot_is_gone_before_anyone_is_told", "a_stream_that_ends_before_it_is_open_is_refused_with_its_reason", "a_query_that_meets_the_tokens_end_ends_the_stream_with_it", "a_node_event_is_not_shown_once_the_token_expired"]
 
-A subscription ends with the error `auth token has expired` when its token expires, and with the refusal of `defra.net.p2p_rpc.serving` when node access control is disabled or purged outside development mode, also when no change comes along, and also when node access control is on again by then. Each result, and each event of the event stream, is checked against the caller's node permissions and document access in the state it is read from, so nothing that is read after a permission or an access was revoked is sent.
+A subscription ends with the error `auth token has expired` when its token expires, and with the refusal of `defra.net.p2p_rpc.serving` when node access control is disabled or purged outside development mode, also when no change comes along, and also when node access control is on again by then. Each result, and each event of the event stream, is checked against the caller's node permissions and document access in the state it is read from, so nothing that is read after a permission or an access was revoked is sent. One event carries no such data: `replicator-completed` is sent as an empty object to a caller that may not list replicators, also after a permission was revoked, as over HTTP.
 
 # `defra.net.p2p_rpc.forwarding`: A node sends a request on to a peer when asked
 

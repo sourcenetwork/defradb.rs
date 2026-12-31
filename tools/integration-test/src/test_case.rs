@@ -34,6 +34,8 @@ pub struct State {
     pub peer_addresses: RapidHashMap<String, String>,
     /// The subscriptions the test opened, by name, until it reads them.
     pub subscriptions: crate::actions::Subscriptions,
+    /// Subscriptions and event streams the test keeps open on peers.
+    pub peer_streams: crate::actions::PeerStreams,
     /// Stream-protocol streams the test keeps open across actions.
     pub streams: crate::actions::stream::KeptStreams,
     /// Application topic subscriptions the test keeps across actions.

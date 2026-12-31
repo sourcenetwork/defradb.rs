@@ -14,6 +14,9 @@ use super::{
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl NacManagerApi for NacManager {
+    fn watch(&self) -> Option<super::NacWatch> {
+        NacManager::watch(self)
+    }
     async fn initialize(&self, owner_identity: Option<&Did>) -> crate::Result<()> {
         Ok(NacManager::initialize(self, owner_identity).await?)
     }

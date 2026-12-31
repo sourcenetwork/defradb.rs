@@ -2,7 +2,7 @@
 //! The caller owns commit/discard; no operation opens or commits another transaction.
 use datastore::NamespaceView;
 use identity::Did;
-use storage::corekv::IterOptions;
+use storage::corekv::{IterOptions, OnCommit};
 use zanzibar::error::{Error, Result};
 use zanzibar::store::ZanzibarStore;
 use zanzibar::types::{ObjectRef, Policy, Relationship, Subject};
@@ -99,6 +99,12 @@ impl TransactionZanzibarStore {
 impl ZanzibarStore for TransactionZanzibarStore {
     fn supports_transactions(&self) -> bool {
         true
+    }
+    async fn on_commit(&self, work: zanzibar::store::CommitWork) -> Result<()> {
+        self.view
+            .on_commit(OnCommit::OrderedAndWait(Box::new(work)))
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))
     }
     async fn store_policy(&self, policy: &Policy) -> Result<()> {
         let key = Self::policy_key(&policy.id);

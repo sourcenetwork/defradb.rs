@@ -22,7 +22,7 @@ pub(crate) const CHUNK: usize = 1024 * 1024;
 /// those come from the token alone. No `Debug`, which would print the token.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Call {
+pub struct Call<O = Operation> {
     pub version: u32,
     /// A bare bearer token; an anonymous call has none.
     #[serde(default)]
@@ -30,7 +30,7 @@ pub struct Call {
     /// The transaction the operation runs in, or ends.
     #[serde(default)]
     pub txn: Option<String>,
-    pub operation: Operation,
+    pub operation: O,
 }
 
 /// The version alone, read before the rest: a call of another version may
@@ -95,6 +95,15 @@ pub enum Reply {
     /// The result's last piece was the previous message.
     End,
     Error(Failure),
+    /// A subscription or event stream is open: its items follow.
+    Ready,
+    /// One item of a subscription or event stream: the JSON the HTTP stream
+    /// sends as the data of a `next` event.
+    Data(ByteBuf),
+    /// A subscription lost changes: the caller reads again. No item follows.
+    ResyncRequired,
+    /// The stream's last message.
+    Complete,
 }
 
 /// A failed operation, as the node's HTTP API reports it.
@@ -145,10 +154,13 @@ pub enum FrameError {
     Stream(#[from] defra_pinc::Error),
 }
 
-impl Call {
+impl<O> Call<O> {
     /// Reads a stream's first message, refusing another version by its number
     /// and one that is not a call by why.
-    pub fn decode(body: &[u8]) -> Result<Self, Failure> {
+    pub(crate) fn decode(body: &[u8]) -> Result<Self, Failure>
+    where
+        O: DeserializeOwned,
+    {
         let invalid = |error: defra_core::Error| {
             Failure::new(400, format!("invalid P2P RPC request: {error}"))
         };
@@ -164,13 +176,23 @@ impl Call {
         defra_core::cbor::from_slice(body).map_err(invalid)
     }
 
-    pub fn encode(&self) -> Result<Vec<u8>, FrameError> {
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "a call too large for one frame, which a caller reports as not sent"
+        )
+    )]
+    pub fn encode(&self) -> Result<Vec<u8>, FrameError>
+    where
+        O: Serialize,
+    {
         encode(self)
     }
 }
 
 /// `message` as a body that fits one message.
-pub fn encode<T>(message: &T) -> Result<Vec<u8>, FrameError>
+pub(crate) fn encode<T>(message: &T) -> Result<Vec<u8>, FrameError>
 where
     T: Serialize,
 {
@@ -197,19 +219,55 @@ fn framed(body: Vec<u8>) -> Vec<u8> {
     framed
 }
 
-/// Reads one message. A length above [`MAX_MESSAGE`] is refused before
-/// anything of the body is read or allocated.
-pub(crate) async fn read<T>(recv: &mut ProtocolRecvStream) -> Result<T, FrameError>
-where
-    T: DeserializeOwned,
-{
-    let mut length = [0u8; 4];
-    recv.read_exact(&mut length).await?;
-    let length = u32::from_be_bytes(length) as usize;
-    if length > MAX_MESSAGE {
-        return Err(FrameError::TooLarge(length));
+/// Reads the messages of a stream. A read that is dropped before it is done
+/// loses nothing: the next one goes on from the bytes that already arrived.
+pub(crate) struct Reader {
+    recv: ProtocolRecvStream,
+    arrived: Vec<u8>,
+}
+
+impl Reader {
+    pub(crate) fn new(recv: ProtocolRecvStream) -> Self {
+        Self {
+            recv,
+            arrived: Vec::new(),
+        }
     }
-    let mut body = vec![0u8; length];
-    recv.read_exact(&mut body).await?;
-    Ok(defra_core::cbor::from_slice(&body)?)
+
+    /// Reads one message. A length above [`MAX_MESSAGE`] is refused before
+    /// room for the body is made.
+    pub(crate) async fn read<T>(&mut self) -> Result<T, FrameError>
+    where
+        T: DeserializeOwned,
+    {
+        self.fill(4).await?;
+        let length = self.arrived[..4]
+            .iter()
+            .fold(0, |n, b| n << 8 | *b as usize);
+        if length > MAX_MESSAGE {
+            return Err(FrameError::TooLarge(length));
+        }
+        self.fill(4 + length).await?;
+        let rest = self.arrived.split_off(4 + length);
+        let message = std::mem::replace(&mut self.arrived, rest);
+        Ok(defra_core::cbor::from_slice(&message[4..])?)
+    }
+
+    async fn fill(&mut self, expected: usize) -> Result<(), FrameError> {
+        while self.arrived.len() < expected {
+            let Some(chunk) = self.recv.read_chunk().await? else {
+                let received = self.arrived.len();
+                return Err(defra_pinc::Error::UnexpectedEof { expected, received }.into());
+            };
+            self.arrived
+                .reserve(expected.saturating_sub(self.arrived.len()));
+            self.arrived.extend_from_slice(&chunk);
+        }
+        Ok(())
+    }
+
+    /// Waits for the stream's end.
+    pub(crate) async fn end(mut self) {
+        let _ = self.recv.read_to_end(0).await;
+    }
 }

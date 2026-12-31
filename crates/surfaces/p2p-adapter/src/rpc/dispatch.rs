@@ -36,6 +36,8 @@ pub struct RpcService {
     pub local_peer_id: String,
     /// The node is in Vera mode, where every block is signed.
     pub signed_writes_only: bool,
+    /// The limits a subscription's text is held to, as over HTTP.
+    pub query_limits: query::QueryLimits,
 }
 
 /// Why a token was refused, in the words of its check.
@@ -108,7 +110,7 @@ impl RpcService {
             .require_node_acp(&RequestContext::default().with_remote_peer(peer.as_str()))
             .await
             .map_err(|error| refused(error.to_string()))?;
-        let call = Call::decode(body)?;
+        let call = Call::<Operation>::decode(body)?;
         let context = self.context(peer, call.token.as_deref())?;
         if self.database.serves_unguarded(&context).await {
             telemetry::record_p2p_rpc_unguarded_request();
@@ -119,7 +121,11 @@ impl RpcService {
     /// Who acts: the identity `token` proves, or no one. Marked as sent by
     /// `peer`, so every decision in the core requires node access control, and
     /// carrying no signer: the node's key never signs a peer's write.
-    fn context(&self, peer: &PeerId, token: Option<&str>) -> Result<RequestContext, Failure> {
+    pub(super) fn context(
+        &self,
+        peer: &PeerId,
+        token: Option<&str>,
+    ) -> Result<RequestContext, Failure> {
         let authenticated = authenticate_signing_key_only(
             token,
             &[self.local_peer_id.as_str()],
@@ -269,11 +275,11 @@ impl RpcService {
     }
 }
 
-fn failed(error: QueryError) -> Failure {
+pub(super) fn failed(error: QueryError) -> Failure {
     ErrorAnswer::from(&error).into()
 }
 
-fn refused(text: String) -> Failure {
+pub(super) fn refused(text: String) -> Failure {
     ErrorAnswer::of_message(text).into()
 }
 

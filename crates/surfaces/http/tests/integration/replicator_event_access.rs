@@ -111,3 +111,30 @@ fn legacy_completion_stays_payloadless_for_both_permissions() {
         })
         .unwrap();
 }
+
+#[test]
+fn an_unsupported_event_filter_is_a_bad_request() {
+    edge::testing::edge()
+        .block_on(async {
+            let state =
+                AppStateBuilder::new(Arc::new(MockQueryExecutor::new()), edge::testing::edge())
+                    .build();
+            let response = defra_http::create_router_with_state(state)
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v0/events?event=typo-event")
+                        .header(HOST, TEST_HOST)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], "unsupported event filter: typo-event");
+        })
+        .unwrap();
+}

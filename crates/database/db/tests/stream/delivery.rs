@@ -410,7 +410,6 @@ fn closing_while_a_visibility_check_is_pending_completes_at_once() {
             let _ = closed.await;
         },
         visibility,
-        false,
     );
     bus.publish(update("bae-a"));
     assert_eq!(
@@ -430,7 +429,6 @@ fn the_event_bus_delivers_only_what_the_subscriber_may_observe() {
             let _ = closed.await;
         },
         OnlyA,
-        false,
     );
     bus.publish(update("bae-hidden"));
     bus.publish(update("bae-a"));
@@ -517,4 +515,68 @@ fn a_subscription_without_a_collection_keeps_every_update() {
     bus.publish(update_in("bae-other", "device-stable"));
     bus.close();
     assert_eq!(over_socket(frames, data).len(), 1);
+}
+
+/// One collection: an old version without a policy, and the active one.
+struct Lineage {
+    active: Option<schema::CollectionVersion>,
+}
+
+fn version(id: &str, policy: bool) -> schema::CollectionVersion {
+    let mut version = schema::CollectionVersion::new("User", id, "users", Vec::new());
+    version.policy = policy.then(|| schema::PolicyDescription {
+        id: "policy".into(),
+        resource_name: "users".into(),
+    });
+    version
+}
+
+#[async_trait::async_trait]
+impl super::DeliveryCollections for Lineage {
+    async fn find_collection_by_name(
+        &self,
+        _: &str,
+    ) -> crate::Result<Option<schema::CollectionVersion>> {
+        Ok(self.active.clone())
+    }
+
+    async fn find_collection_by_id(
+        &self,
+        collection_id: &str,
+    ) -> crate::Result<Option<schema::CollectionVersion>> {
+        Ok(self.active.clone().filter(|_| collection_id == "users"))
+    }
+
+    async fn get_collection_by_version_id(
+        &self,
+        version_id: &str,
+    ) -> crate::Result<Option<schema::CollectionVersion>> {
+        Ok(Some(version(version_id, false)))
+    }
+}
+
+/// An event that names an old version without a policy is still decided by the
+/// policy of the collection's active version.
+#[test]
+#[mantra_macros::req_test("defra.acp.bind_existing.pinned_read")]
+fn an_event_of_an_old_version_is_decided_by_the_active_policy() {
+    let seen = |active, answer: QueryResponse| {
+        let visibility = super::DocumentVisibility::new(
+            Answers {
+                open: answer,
+                documents: Vec::new(),
+            },
+            Some(Lineage { active }),
+            None,
+            Default::default(),
+            true,
+        );
+        futures_lite::future::block_on(visibility.can_observe("old", "bae-a"))
+    };
+    let nothing = || QueryResponse::success(json!({ "User": [] }));
+    let document = || QueryResponse::success(json!({ "User": [{ "_docID": "bae-a" }] }));
+    assert!(!seen(Some(version("new", true)), nothing()));
+    assert!(seen(Some(version("new", true)), document()));
+    assert!(seen(Some(version("new", false)), nothing()), "no policy");
+    assert!(!seen(None, nothing()), "no active version");
 }

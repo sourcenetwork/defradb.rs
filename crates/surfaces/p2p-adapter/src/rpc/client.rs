@@ -60,10 +60,10 @@ struct Outcome {
 /// It never sends an operation twice.
 #[derive(Clone)]
 pub struct RpcClient {
-    transport: PincTransport,
-    peer: PeerId,
-    addrs: Vec<PeerAddr>,
-    token: Option<String>,
+    pub(super) transport: PincTransport,
+    pub(super) peer: PeerId,
+    pub(super) addrs: Vec<PeerAddr>,
+    pub(super) token: Option<String>,
 }
 
 impl RpcClient {
@@ -154,7 +154,7 @@ impl RpcClient {
         };
         let body = call.encode().map_err(CallError::NotSent)?;
         let addrs = self.addrs.clone();
-        let (mut send, mut recv) = self
+        let (mut send, recv) = self
             .transport
             .open_defra_stream(&self.peer, addrs, DefraProtocol::Rpc, body)
             .await
@@ -170,10 +170,12 @@ impl RpcClient {
             })?;
         // A peer that already stopped the stream still sent its answer.
         let ended = send.finish().await;
+        let mut replies = frame::Reader::new(recv);
         let mut result = Vec::new();
         let mut chunked = false;
         let answer = loop {
-            let reply = frame::read(&mut recv)
+            let reply = replies
+                .read()
                 .await
                 .map_err(|error| match (&ended, error) {
                     (Err(error), _) if is_reset(error, RESET_BUSY) => self.busy(),
@@ -187,18 +189,24 @@ impl RpcClient {
                 }
                 Reply::End if chunked => break Ok(result),
                 Reply::Error(failure) if !chunked => break Err(CallError::Refused(failure)),
-                Reply::Ok(_) | Reply::End | Reply::Error(_) => {
+                Reply::Ok(_)
+                | Reply::End
+                | Reply::Error(_)
+                | Reply::Ready
+                | Reply::Data(_)
+                | Reply::ResyncRequired
+                | Reply::Complete => {
                     return Err(self.no_answer("a malformed result", undecided(may_write)))
                 }
             }
         };
         // Leaving before the end would tell the peer its answer was not taken.
         // One that never ends the stream does not hold the answer back.
-        let _ = p2p::rt::time::timeout(LAST_READ, recv.read_to_end(0)).await;
+        let _ = p2p::rt::time::timeout(LAST_READ, replies.end()).await;
         answer
     }
 
-    fn lost(&self, error: FrameError, may_write: bool) -> CallError {
+    pub(super) fn lost(&self, error: FrameError, may_write: bool) -> CallError {
         if matches!(&error, FrameError::Stream(error) if is_reset(error, RESET_BUSY)) {
             return self.busy();
         }
@@ -210,13 +218,13 @@ impl RpcClient {
         self.no_answer(error, outcome)
     }
 
-    fn busy(&self) -> CallError {
+    pub(super) fn busy(&self) -> CallError {
         CallError::Busy {
             peer: self.peer.to_string(),
         }
     }
 
-    fn no_answer(
+    pub(super) fn no_answer(
         &self,
         reason: impl std::fmt::Display,
         outcome: Option<WriteOutcome>,
@@ -229,7 +237,7 @@ impl RpcClient {
     }
 }
 
-fn is_reset(error: &defra_pinc::Error, reset: u64) -> bool {
+pub(super) fn is_reset(error: &defra_pinc::Error, reset: u64) -> bool {
     matches!(error, defra_pinc::Error::StreamReset { code, .. } if *code == reset)
 }
 
@@ -251,7 +259,7 @@ fn undecided(may_write: bool) -> Option<WriteOutcome> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use p2p::P2PTransport;
 
     use super::*;
@@ -293,7 +301,9 @@ mod tests {
         }
     }
 
-    async fn endpoint(defra_protocols: Vec<defra_pinc::DefraRegistration>) -> PincTransport {
+    pub(in crate::rpc) async fn endpoint(
+        defra_protocols: Vec<defra_pinc::DefraRegistration>,
+    ) -> PincTransport {
         let config = defra_pinc::PincEndpointConfig {
             defra_protocols,
             ..defra_pinc::PincEndpointConfig::new(
