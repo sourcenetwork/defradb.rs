@@ -83,21 +83,13 @@ fn parse_truncate_filter(value: &str) -> Result<serde_json::Value> {
 
 impl CollectionDeleteArgs {
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
-        let names: Vec<String> = self
-            .names
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-
-        if names.is_empty() {
-            return Err(Error::MissingInput(
-                "at least one collection name is required".to_string(),
-            ));
-        }
-
-        for name in &names {
+        let mut names = Vec::new();
+        for name in self.names.split(',').map(str::trim) {
+            if name.is_empty() {
+                return Err(Error::MissingInput("collection name can't be empty".into()));
+            }
             validate_identifier(name)?;
+            names.push(name.to_owned());
         }
 
         let client = HttpClient::new(&ctx.url, &ctx.edge)?

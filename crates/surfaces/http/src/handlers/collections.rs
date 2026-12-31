@@ -318,17 +318,9 @@ pub async fn delete_collections_by_names(
         .get("name")
         .ok_or_else(|| HttpError::BadRequest("missing required 'name' query parameter".into()))?;
 
-    let names: Vec<String> = raw_names
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    if names.is_empty() {
-        return Err(HttpError::BadRequest(
-            "'name' query parameter must contain at least one non-empty name".into(),
-        ));
-    }
+    // The database validates the entire batch. Spaces are part of an HTTP
+    // name, and even an empty member must reach that validation.
+    let names = raw_names.split(',').map(str::to_owned).collect();
 
     let active_only = match params.get("active-only") {
         Some(raw) => raw.parse::<bool>().map_err(|_| {

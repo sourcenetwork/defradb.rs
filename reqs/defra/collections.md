@@ -779,6 +779,14 @@ Deleting a collection that has documents, soft-deleted ones included, fails with
 
 `DELETE /api/v0/collections/versions` accepts a JSON array of version IDs. If all can be deleted, it returns 200 with `{}` and none remain listed, even with `get_inactive=true`. An unknown ID returns 404 with `collection not found. collection version: <id>`. A collection with documents returns 422 with the refusal in `go.collection.delete.with_documents`. Either refusal leaves every version listed, including an earlier valid version, and existing documents remain queryable.
 
+# `defra.collection.delete.csv`: A deletion batch retains every comma-separated name
+
+- **Parents:** ["go.collection.delete.basic"]
+- **Scenarios:** ["collection::delete_members::an_empty_member_refuses_the_whole_batch", "collection::delete_members::http_keeps_spaces_in_collection_names", "collection::delete_members::the_cli_trims_without_dropping_members"]
+- **Scope:** "HTTP names are literal. Only the CLI strips whitespace around each name."
+
+A leading, trailing or interior empty name in `DELETE /api/v0/collections?name=...` or `client collection delete` fails with `collection name can't be empty`. The CLI also rejects a member containing only spaces, before sending the request. In HTTP, `name=Users,%20Books` asks for `Users` and ` Books`. If only `Books` exists alongside `Users`, that request fails with `not found` and both original versions remain. Repeated valid names and a valid pair still succeed.
+
 # `go.collection.delete.recreate`: Re-adding a deleted collection
 
 - **Parents:** ["go.collection.delete"]
