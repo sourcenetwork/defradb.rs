@@ -19,6 +19,14 @@ Adding an SDL type (empty, with scalar fields, with inline arrays, several types
 
 `@crdt(type: pncounter)` and `@crdt(type: pcounter)` are accepted on `Int` and float fields (`Float`, `Float32`, `Float64`); on a `String` field they fail with `CRDT type pncounter can't be assigned to field kind String` (resp. `pcounter`); an unknown type fails with `Argument "type" has invalid value "invalid"`.
 
+# `defra.collection_version.define.crdt_byte`: A numeric JSON CRDT type fits one byte
+
+- **Parents:** ["go.collection_version.patch.add_field.crdt"]
+- **Scenarios:** ["collection_version::crdt_byte::a_patch_cannot_wrap_a_crdt_code", "ctype::tests::numeric_codes_keep_every_byte_including_unknown_types", "ctype::tests::a_crdt_code_cannot_wrap_into_a_different_field_type", "ctype::tests::a_custom_type_carries_its_name_beside_code_eight"]
+- **Scope:** "Testo checks the patch refusal. Native schema tests observe the raw byte and custom name before collection validation."
+
+In JSON a numeric `CType`, including a field's `Typ`, is a byte from 0 to 255. Unknown bytes retain their number for validation. Values from 256 through `18446744073709551615` fail with `CType must fit in one byte`. A patch with `Typ: 257` must not add a field of type 1. A number that cannot be read as an unsigned 64-bit integer, such as `18446744073709551616`, fails with `CType must be a positive integer`. The number `8` alone remains unknown; a named custom type has the form `{"custom":"maxreg"}`.
+
 # `go.collection_version.define.branchable`: `@branchable` directive
 
 - **Parents:** ["go.collection_version.define"]
