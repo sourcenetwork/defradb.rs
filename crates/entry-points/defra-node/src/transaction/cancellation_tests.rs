@@ -69,7 +69,7 @@ fn cancelling_a_commit_waiter_does_not_abandon_the_running_commit() {
             .await
             .unwrap();
         let executor = Arc::new(HeldCommit::default());
-        node.runner = executor.clone();
+        node.state_mut().runner = executor.clone();
         let txn = node.new_txn(false).await.unwrap();
         {
             let commit = txn.commit();
@@ -113,7 +113,7 @@ fn cancelling_a_begin_waiter_abandons_the_unreturned_transaction() {
             hold_begin: true,
             ..HeldCommit::default()
         });
-        node.runner = executor.clone();
+        node.state_mut().runner = executor.clone();
         {
             let begin = node.new_txn(false);
             let mut begin = std::pin::pin!(begin);

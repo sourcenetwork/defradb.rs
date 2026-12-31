@@ -43,11 +43,12 @@ impl NodeCore<'_> {
             let transaction = TransactionHandle::new(id.to_string());
             return self
                 .node
+                .state()
                 .block_ops
                 .verified_signer_did_in_txn(&self.node.node_context(), cid, &transaction)
                 .await;
         }
-        let (ops, cid) = (self.node.block_ops.clone(), cid.to_owned());
+        let (ops, cid) = (self.node.state().block_ops.clone(), cid.to_owned());
         run_on_pool!(self.node.pool(), async move {
             ops.verified_signer_did(&cid).await
         })

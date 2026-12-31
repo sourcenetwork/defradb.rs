@@ -1,7 +1,7 @@
 // 07-transactions: BEGIN/COMMIT/ROLLBACK behavior.
 
 import { db, sql } from "../db";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { ProjectTable, SessionTable, MessageTable } from "../schema";
 import { makeProject, makeSession, makeMessage } from "../fixtures";
 import type { TestResult } from "../run";
@@ -66,6 +66,51 @@ export async function run(): Promise<TestResult[]> {
     })
   );
 
+  for (const rollback of [true, false]) {
+    const outcome = rollback ? "rollback" : "commit";
+    results.push(
+      await test(`nested transaction ${outcome}`, async () => {
+        const a = makeProject({ name: "outer-before" });
+        const b = makeProject({ name: "inner" });
+        const c = makeProject({ name: "outer-after" });
+        const scope = inArray(ProjectTable.id, [a.id, b.id, c.id]);
+        const sentinel = new Error("roll back only the inner transaction");
+
+        async function check(client: Pick<typeof db, "select">, phase: string, expected: string[]) {
+          const rows = await client.select({ id: ProjectTable.id }).from(ProjectTable).where(scope);
+          const ids = rows.map((row) => row.id);
+          if (ids.length !== expected.length || !expected.every((id) => ids.includes(id))) {
+            throw new Error(`${phase}: expected [${expected}], got [${ids}]`);
+          }
+        }
+
+        await db.transaction(async (outer) => {
+          await outer.insert(ProjectTable).values(a);
+          let entered = false;
+          try {
+            await outer.transaction(async (inner) => {
+              entered = true;
+              await inner.insert(ProjectTable).values(b);
+              await check(inner, "inside savepoint", [a.id, b.id]);
+              if (rollback) throw sentinel;
+            });
+            if (rollback) throw new Error("nested rollback was not propagated");
+          } catch (error) {
+            if (!entered) throw new Error(`cannot start nested transaction: ${error}`);
+            if (error !== sentinel) throw error;
+          }
+          await check(outer, `after inner ${outcome}`, rollback ? [a.id] : [a.id, b.id]);
+          await outer.insert(ProjectTable).values(c);
+        });
+
+        try {
+          await check(db, "after outer commit", rollback ? [a.id, c.id] : [a.id, b.id, c.id]);
+        } finally {
+          await db.delete(ProjectTable).where(scope);
+        }
+      })
+    );
+  }
   // Transaction with multiple operations
   results.push(
     await test("transaction multi-operation", async () => {

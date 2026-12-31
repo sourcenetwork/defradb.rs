@@ -324,7 +324,7 @@ fn signed_writes_are_refused_once_requests_have_drained() {
         let signer = EmbeddedSigner::from_config(agent_config).unwrap();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
 
-        node.network.as_ref().unwrap().drain_requests().await;
+        node.state().network.as_ref().unwrap().drain_requests().await;
 
         let caller_signed = node.execute_request(signer.attach(
             query::QueryRequest::new("mutation { create_DrainedRecord(input:{name:\"caller\"}) {_docID} }")
