@@ -15,12 +15,17 @@ use storage::namespace::Namespace;
 use super::group::SourceGroup;
 use super::winner::{choose_head, read_served, serve_winner, Head, Served};
 use crate::error::{Error, Result};
-use crate::generation::{self, Generation, PAGE_MAX_BYTES, PAGE_MAX_ROWS};
+use crate::generation::{self, Generation, PAGE_MAX_BYTES};
 use crate::sync::PushedBlocks;
 use crate::tree::TreeEdits;
 
-/// The pages `groups` are written in: bounded by rows and by bytes as a
-/// row page is, a group never split, each page holding at least one group.
+/// The most rows one page of groups writes, unless one group has more: fewer
+/// than a page of plain rows, since a group also hashes and writes its blocks
+/// and edits the view's tree, all without giving up its core.
+const GROUP_PAGE_MAX_ROWS: usize = 256;
+
+/// The pages `groups` are written in: bounded by rows and by bytes, a group
+/// never split, each page holding at least one group.
 pub fn single_pages(groups: &[SourceGroup]) -> Vec<Range<usize>> {
     let mut pages = Vec::new();
     let mut start = 0;
@@ -29,7 +34,8 @@ pub fn single_pages(groups: &[SourceGroup]) -> Vec<Range<usize>> {
     for (index, group) in groups.iter().enumerate() {
         let group_bytes: usize = group.rows.iter().map(Vec::len).sum();
         if index > start
-            && (rows + group.rows.len() > PAGE_MAX_ROWS || bytes + group_bytes > PAGE_MAX_BYTES)
+            && (rows + group.rows.len() > GROUP_PAGE_MAX_ROWS
+                || bytes + group_bytes > PAGE_MAX_BYTES)
         {
             pages.push(start..index);
             start = index;

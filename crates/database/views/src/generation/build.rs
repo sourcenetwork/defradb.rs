@@ -10,8 +10,10 @@ use storage::keys::datastore::ViewCacheKey;
 use super::record::{read_record, write_record, Generation, GenerationRecord};
 use crate::error::{AbandonReason, Error, Result};
 
-/// The most rows one build page writes.
-pub const PAGE_MAX_ROWS: usize = 256;
+/// The most rows one build page writes. Each page is a commit that waits for
+/// the disk, so a larger page makes a build faster; this keeps a page of
+/// small rows within the 256 KiB write buffer of an embedded store.
+pub const PAGE_MAX_ROWS: usize = 1024;
 /// The most bytes of rows one build page writes, past its first row.
 pub const PAGE_MAX_BYTES: usize = 1024 * 1024;
 
