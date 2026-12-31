@@ -51,6 +51,7 @@ The model proves:
 | `OptionalList.present` / `missing` / `reject` | A present optional list uses the required-list number tokens and errors. An absent list, not a failed conversion, renders as null. | `crates/building-blocks/document/src/encoding.rs` |
 | `appliedSet_merge_*` | The durable merged-CID/applied set is the idempotent layer used for duplicate suppression. | `crates/database/db/src/merge/merge_handler/field_ops.rs` |
 | `composite_merge_*` | Composite local state merges componentwise from the LWW and applied-set components. | `crates/building-blocks/crdt/src/stored.rs` |
+| `OlderWriteParts.carry` / `repeated` / `declared_wins` / `replacement` | A partial write keeps the stored parts of undeclared fields, even across two patches. Declared fields follow the writing version. A replacement inherits nothing. | `crates/database/db/src/collection/value.rs` |
 | `CrdtField.swap` / `two_converge` / `three_converge` | Generic reusable core (`DefraConvergence/CrdtField.lean`): for ANY commutative-associative merge, the fold is order-independent (replicas applying the same multiset converge). | — (field-agnostic) |
 | `CrdtField.dup_absorb` / `nonidem_has_dup_witness` | Idempotence is the dedup dividing line: idempotent ⇒ re-delivery-safe (no dedup); ¬idempotent ⇒ a duplicate changes the result (must dedup). | — |
 | `CounterReconcile.counterCM` + `counter_not_idempotent`; `PriorityReconcile.lwwCM` + `lww_idempotent` | Both fields fully instantiate the core: the counter (op-based, `Int +`, **not** idempotent ⇒ must apply each delta once — the algebraic root of the #4935 double-apply) and LWW (state-based join, **idempotent** ⇒ re-delivery-safe). | `crates/building-blocks/crdt/src/field/{counter,lww}.rs` |
@@ -160,6 +161,11 @@ DAG fetch arbitration (`Arbitration`, 48 theorems):
 - `div_mono`, `record_first`, `expected_useful_le`: `[propext]`
 - `keep_mono`, `div_add_le`, `share_le`, `share_ge`, `troll_full`, `sum_shift`, `dither_mean`, `decay_step`, `decay_geometric`, `weight_full_after_silence`, `weight_zero_gap`, `bucket_keeps_order`, `inversion_within_quantum`, `rearmed_root_goes_behind`, `bucket_apart_keeps_order`, `inversion_within_bucket`: `[propext, Quot.sound]`
 - `roll_between_up`, `roll_between_down`, `roll_le_bound`, `troll_between_up`, `troll_between_down`, `troll_le_bound`, `troll_decay_up`, `troll_decay_down`, `iter_stays_below`, `iter_monotone_up`, `decay_step_up`, `decay_step_down`: `[propext, Classical.choice, Quot.sound]`
+
+Writes through an older version (`OlderWriteParts`):
+
+- `carry`, `repeated`, `declared_wins`: `[propext]`
+- `replacement`: *(no axioms)*
 
 Collection cache (`CollectionCacheLayers`):
 

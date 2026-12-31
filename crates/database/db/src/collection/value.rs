@@ -11,6 +11,14 @@ pub(crate) struct FieldOrder {
 }
 type Priorities = RapidHashMap<String, FieldOrder>;
 
+// Local patches and resolved merges both supply priorities. Only the former
+// leave fields outside the writing schema untouched.
+pub(super) enum ValueWrite<'a> {
+    Create,
+    Replace(Option<&'a Priorities>),
+    Patch(&'a Priorities),
+}
+
 pub(crate) struct PreparedValue {
     bytes: Vec<u8>,
     custom: Vec<schema::CrdtName>,
@@ -262,8 +270,13 @@ impl Collection {
         creating: bool,
         priorities: Option<&Priorities>,
     ) -> Result<()> {
+        let write = if creating {
+            ValueWrite::Create
+        } else {
+            ValueWrite::Replace(priorities)
+        };
         let prepared = self
-            .prepare_document_value(datastore, doc_short_id, doc, creating, priorities, &[])
+            .prepare_document_value(datastore, doc_short_id, doc, write, &[])
             .await?;
         self.store_prepared_value(datastore, doc_short_id, prepared)
             .await?;
@@ -278,8 +291,9 @@ impl Collection {
         priorities: Option<&Priorities>,
         indexes: &[&IndexDescription],
     ) -> Result<Option<Document>> {
+        let write = priorities.map_or(ValueWrite::Replace(None), ValueWrite::Patch);
         let prepared = self
-            .prepare_document_value(datastore, doc_short_id, doc, false, priorities, indexes)
+            .prepare_document_value(datastore, doc_short_id, doc, write, indexes)
             .await?;
         self.store_prepared_value(datastore, doc_short_id, prepared)
             .await
@@ -290,10 +304,16 @@ impl Collection {
         datastore: &NamespaceView,
         doc_short_id: u64,
         doc: &Document,
-        creating: bool,
-        priorities: Option<&Priorities>,
+        write: ValueWrite<'_>,
         indexes: &[&IndexDescription],
     ) -> Result<PreparedValue> {
+        let creating = matches!(write, ValueWrite::Create);
+        let patch = matches!(write, ValueWrite::Patch(_));
+        let priorities = match write {
+            ValueWrite::Create => None,
+            ValueWrite::Replace(orders) => orders,
+            ValueWrite::Patch(orders) => Some(orders),
+        };
         if creating {
             doc.check_create_ops()?;
         }
@@ -333,7 +353,7 @@ impl Collection {
         };
         let mut carried = Vec::new();
         let mut has_tagged = false;
-        if !creating {
+        if !creating && !patch {
             for field in &self.def.fields {
                 if carry_register(field) {
                     carried.extend(ids.get(&field.name).copied());
@@ -345,7 +365,16 @@ impl Collection {
                 }
             }
         }
-        let mut previous = if !carried.is_empty() || has_tagged {
+        let mut previous = if patch {
+            // A structural patch also carries parts whose IDs this schema
+            // cannot enumerate, so validate the whole value it replaces.
+            datastore
+                .get(&self.doc_key(doc_short_id))
+                .await
+                .map_err(Error::from)?
+                .as_deref()
+                .and_then(StoredDocument::decode)
+        } else if !carried.is_empty() || has_tagged {
             // A concurrent write to a register we carry must invalidate the put.
             carried.sort_unstable();
             datastore
@@ -421,6 +450,17 @@ impl Collection {
             stored
                 .fields
                 .insert(*id, field_value(&self.crdts, field, value, priority, raw)?);
+        }
+        if let Some(previous) = previous.filter(|_| patch) {
+            // Part IDs are never reused, but two schema versions can assign
+            // different IDs to the same name. The writing version owns that
+            // name even when it emitted no part (for example, after a clear).
+            stored.fields.extend(
+                previous
+                    .fields
+                    .into_iter()
+                    .filter(|(_, part)| !ids.contains_key(&part.name)),
+            );
         }
         let bytes = stored
             .encode()

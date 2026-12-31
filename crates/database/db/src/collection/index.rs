@@ -48,8 +48,7 @@ impl Collection {
             datastore,
             doc_short_id,
             doc,
-            true,
-            None,
+            value::ValueWrite::Create,
             &index_manager.get_indexes(),
         )
         .await
