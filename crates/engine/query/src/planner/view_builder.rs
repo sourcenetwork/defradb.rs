@@ -44,11 +44,15 @@ impl Planner {
                         field_name, collection.name
                     ))
                 })?;
-                // Recurse into the target collection for deeper validation
-                if let Some(target_id) = field.kind.relation_collection_id() {
-                    if let Some(target) = self.get_collection(target_id) {
-                        self.validate_nested_select_fields(nested, &target)?;
-                    }
+                let related = match field.kind.relation_collection_id() {
+                    // A relation to the type itself.
+                    Some("") => Some(std::sync::Arc::new(collection.clone())),
+                    Some(id) => self.get_collection(id),
+                    None => None,
+                };
+                if let Some(related) = related {
+                    crate::plain_fields::validate_plain_fields(nested, &related, &related.name)?;
+                    self.validate_nested_select_fields(nested, &related)?;
                 }
             }
         }

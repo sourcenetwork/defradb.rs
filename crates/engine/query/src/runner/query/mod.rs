@@ -7,6 +7,7 @@ mod nested_profile;
 mod relation_aggregate;
 mod select;
 mod simple;
+mod view_fields;
 
 use identity::Did;
 use rapidhash::RapidHashMap;

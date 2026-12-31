@@ -1,5 +1,6 @@
 mod query_arguments;
 mod one_to_many {
+    mod related_fields;
     mod simple;
     mod with_alias;
     mod with_count;

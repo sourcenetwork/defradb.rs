@@ -178,13 +178,17 @@ impl QueryRunner {
         // while avoiding a full-corpus BM25 pass for session-scoped child queries.
         let mut scoped_fulltext = ScopedFulltextProfile::default();
         let scoped_fulltext_start = Instant::now();
-        let results = Self::apply_scoped_relation_fulltext_with_profile(
+        let mut results = Self::apply_scoped_relation_fulltext_with_profile(
             results,
             select,
             &mut scoped_fulltext,
         );
         profile.scoped_fulltext_elapsed = scoped_fulltext_start.elapsed();
         profile.scoped_fulltext = scoped_fulltext;
+
+        if collection.query.is_some() {
+            super::view_fields::select_related_fields(&mut results, select);
+        }
 
         // Strip fields from relation data that were added for filter evaluation
         // but not explicitly requested in the selection set.
