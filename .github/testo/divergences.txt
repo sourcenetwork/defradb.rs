@@ -162,6 +162,8 @@ testo index::json::json_index_with_ne_filter_on_number_field_should_use_index
 testo index::json::json_index_with_nin_filter_should_use_index
 # Rust reads every document for `_eq: null` at a path inside a JSON value, because a document without the path passes it and has no entry; Go's index returns only explicit nulls.
 testo index::json::json_index_with_eq_filter_on_null_field_should_use_index
+# Go counts both index entries for A, so the first page repeats A and offset 1 still returns A. Rust counts each document once and returns B at offset 1.
+testo index::order_limit_offset::multiple_array_entries_do_not_consume_the_next_document
 # An _or of two _alias conditions on SIMILARITY scores: Go checks the filter before the scores exist and returns nothing; Rust scores first, so all three users match `sim < 10`.
 testo query::simple::with_similarity::query_simple_with_two_similarity_and_filtering_on_both_should_succeed
 # Same gap for an _alias on a SIMILARITY score beside a plain field under _or: Go returns nothing; Rust keeps the rows either side matches.

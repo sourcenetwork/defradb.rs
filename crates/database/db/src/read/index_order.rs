@@ -11,8 +11,54 @@ use std::future::Future;
 
 use rapidhash::RapidHashSet;
 
-use query::planner::index_selection::IndexScanType;
-use storage::index::IndexEntry;
+use query::planner::index_selection::{IndexScanType, ScanValueFilter};
+use storage::index::{IndexEntry, IndexIterator};
+
+use crate::error::index_read_query_error;
+
+/// Page distinct documents in encounter order. One document may own many
+/// entries, and a later entry may match even when its first one did not.
+/// The explain counter, unlike the page, counts every physical entry read.
+pub(crate) async fn collect_with_limit(
+    iter: &mut impl IndexIterator,
+    limit: Option<u64>,
+    mut offset: u64,
+    filter: Option<&ScanValueFilter>,
+    budget: &mut workers::Budget,
+) -> query::error::Result<(Vec<u64>, u64)> {
+    let mut ids = Vec::new();
+    let mut seen = RapidHashSet::default();
+    let mut reads = 0;
+    let result = loop {
+        if limit == Some(ids.len() as u64) {
+            break Ok((ids, reads));
+        }
+        budget.spend(1).await;
+        let entry = match iter.next().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break Ok((ids, reads)),
+            Err(error) => break Err(error),
+        };
+        reads += 1;
+        if let (Some(filter), Some(value)) = (filter, entry.values.first()) {
+            if !filter.matches_value(value) {
+                continue;
+            }
+        }
+        if !seen.insert(entry.doc_short_id) {
+            continue;
+        }
+        if offset > 0 {
+            offset -= 1;
+        } else {
+            ids.push(entry.doc_short_id);
+        }
+    };
+    let closed = iter.close().await;
+    result
+        .and_then(|page| closed.map(|()| page))
+        .map_err(|error| index_read_query_error(error.into(), Some("index iteration error")))
+}
 
 /// Append one InScan value's entries in index order, skipping short IDs
 /// already seen.
