@@ -1,6 +1,6 @@
 use super::{Axis::*, Property, Tier::*};
 
-pub(super) const CRATES: &str = "cli, ffi, keyring";
+pub(super) const CRATES: &str = "crypto, db, cli, ffi, keyring";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -29,5 +29,14 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MlDsaKeySurfaces.mlDsaRemoteBounds / MlDsaKeySurfaces.mlDsaRemoteOversized",
         tiers: &[Contract],
         bound_by: "tools/integration-test/tests/testo/signature/ml_dsa_remote_signer.rs ml_dsa_remote_signers_accept_full_length_keys_and_signatures",
+    },
+    Property {
+        family: "ML-DSA key surfaces",
+        name: "NoBadSignatureEmitted — a produced signature verifies before emission",
+        axis: Tla,
+        anchor: "crates/foundation/crypto/src/keys/ml_dsa.rs MlDsa65PrivateKey::sign verified_signature_bytes; crates/database/db/src/block/builder/mod.rs verify_ml_dsa_signature compute_signature compute_signature_prepared",
+        model_ref: "MC_MlDsaSignVerifyEmit_{Green,Red_NoVerify}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/block/builder_tests.rs remote_ml_dsa_signatures_are_verified_before_emission; crates/database/db/src/block/builder/mod.rs memoized_bad_ml_dsa_signature_is_refused_before_emission; crates/foundation/crypto/src/keys/ml_dsa.rs a_generated_signature_that_fails_verification_is_refused, deterministic_ml_dsa_signatures_verify_against_the_signer; tools/integration-test/tests/testo/signature/ml_dsa_bad_remote_signature.rs a_remote_ml_dsa_signature_over_other_bytes_refuses_the_create",
     },
 ];

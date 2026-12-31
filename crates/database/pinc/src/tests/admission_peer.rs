@@ -27,6 +27,12 @@ pub(super) struct AdmissionPeer {
 
 /// A real pinc endpoint whose identity handler waits for the test's release.
 pub(super) async fn start(response: Response) -> AdmissionPeer {
+    start_sequence(vec![response]).await
+}
+
+/// Like [`start`], answering one identity probe per response on the same
+/// connection; only the first waits for the release.
+pub(super) async fn start_sequence(responses: Vec<Response>) -> AdmissionPeer {
     let (ready, started) = oneshot::channel();
     let (observed, received) = oneshot::channel();
     let (release, resume) = oneshot::channel();
@@ -62,38 +68,46 @@ pub(super) async fn start(response: Response) -> AdmissionPeer {
         );
         ready.send((id, address)).unwrap();
         let connection = endpoint.accept().await.unwrap().into_connection();
-        let (mut send, mut recv) = connection.accept_bi().await.unwrap();
-        assert_eq!(
-            pinc::read_tag(&mut recv).await.unwrap(),
-            services::STREAM_IDENTITY
-        );
-        let length = wire::read_length(&mut recv).await.unwrap();
-        assert!(length <= services::MAX_IDENTITY_MSG_SIZE);
-        let mut body = vec![0; length];
-        recv.read_exact(&mut body).await.unwrap();
-        let request: IdentityRequest = wire::decode(body).unwrap();
-        assert_eq!(request.peer_id, pinc::node_to_string(&connection.remote()));
-        observed.send(()).unwrap();
-        resume.await.unwrap();
-        match response {
-            Response::Close(code) => connection.close(code).await,
-            response => {
-                let body = match response {
-                    Response::Valid => wire::encode(&IdentityResponse::identity_unconfigured(
-                        &request.message_id,
-                    ))
-                    .unwrap(),
-                    Response::UnsupportedVersion => {
-                        let mut reply =
-                            IdentityResponse::identity_unconfigured(&request.message_id);
-                        reply.version = "unsupported".to_owned();
-                        wire::encode(&reply).unwrap()
-                    }
-                    Response::Malformed => vec![0xff],
-                    Response::Close(_) => unreachable!(),
-                };
-                wire::write_payload(&mut send, &body).await.unwrap();
-                send.finish().await.unwrap();
+        let mut first = Some((observed, resume));
+        let mut responses = responses.into_iter().peekable();
+        while let Some(response) = responses.next() {
+            // After admission the node also opens other services' streams
+            // (peer records); only identity probes are answered.
+            let (mut send, mut recv) = loop {
+                let (send, mut recv) = connection.accept_bi().await.unwrap();
+                if pinc::read_tag(&mut recv).await.unwrap() == services::STREAM_IDENTITY {
+                    break (send, recv);
+                }
+            };
+            let length = wire::read_length(&mut recv).await.unwrap();
+            assert!(length <= services::MAX_IDENTITY_MSG_SIZE);
+            let mut body = vec![0; length];
+            recv.read_exact(&mut body).await.unwrap();
+            let request: IdentityRequest = wire::decode(body).unwrap();
+            assert_eq!(request.peer_id, pinc::node_to_string(&connection.remote()));
+            if let Some((observed, resume)) = first.take() {
+                observed.send(()).unwrap();
+                resume.await.unwrap();
+            }
+            let body = match response {
+                Response::Close(code) => {
+                    connection.close(code).await;
+                    break;
+                }
+                Response::Valid => wire::encode(&IdentityResponse::identity_unconfigured(
+                    &request.message_id,
+                ))
+                .unwrap(),
+                Response::UnsupportedVersion => {
+                    let mut reply = IdentityResponse::identity_unconfigured(&request.message_id);
+                    reply.version = "unsupported".to_owned();
+                    wire::encode(&reply).unwrap()
+                }
+                Response::Malformed => vec![0xff],
+            };
+            wire::write_payload(&mut send, &body).await.unwrap();
+            send.finish().await.unwrap();
+            if responses.peek().is_none() {
                 connection.closed().await;
             }
         }

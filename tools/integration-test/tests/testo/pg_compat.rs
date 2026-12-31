@@ -12,11 +12,18 @@ mod abort;
 mod cascade;
 mod catalog;
 mod conflict_target;
+mod create_table_access;
+mod ddl_transaction;
+mod foreign_key_access;
+mod frames;
 mod grouped_join;
+mod identifiers;
 mod join_width;
+mod jsonb;
 mod predicate_depth;
 mod prepared;
 mod regclass;
+mod tls;
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -263,6 +270,10 @@ trait Session {
     type Output;
     const JOIN_MEMORY_BYTES: Option<usize> = None;
     const SCHEMA: Option<&'static str> = None;
+    /// The DID that owns the node's access control, which turns it on.
+    fn node_owner(&self) -> Option<String> {
+        None
+    }
     async fn exchange(self, client: TcpStream, http: SocketAddr)
         -> Result<Self::Output, WireError>;
 }
@@ -291,6 +302,7 @@ where
     let pg_reservation = TcpListener::bind("127.0.0.1:0").unwrap();
     let pg_address = pg_reservation.local_addr().unwrap();
     config.api.pg_address = pg_address.to_string();
+    config.acp.node_owner = session.node_owner();
     if let Some(bytes) = S::JOIN_MEMORY_BYTES {
         config.api.pg_join_memory_bytes = bytes;
     }

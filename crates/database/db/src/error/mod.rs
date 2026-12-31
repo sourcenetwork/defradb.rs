@@ -4,6 +4,8 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error("signature verification failed")]
+    SignatureVerification(#[source] crypto::Error),
     #[error(
         "compiled query cache size must be at least {} bytes; turn compiled queries off instead",
         crate::compiled_queries::MIN_CACHE_BYTES

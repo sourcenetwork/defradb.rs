@@ -48,7 +48,9 @@ impl Scope {
 }
 
 /// The collections `chosen` names and their chunk collections, or every
-/// collection when it names none. A name the node does not have is refused.
+/// collection when it names none. A name the node does not have is refused,
+/// and so is a collection with no blocks to export: leaving it out silently
+/// would lose its documents.
 pub(super) async fn resolve(
     txn: &DbTxn,
     systemstore: &NamespaceView,
@@ -81,6 +83,7 @@ pub(super) async fn resolve(
             continue;
         }
         let active = collection.schema();
+        active.require_history("a block backup")?;
         for chunked in &active.chunked_fields {
             let chunk_name = chunked.collection(&active.name);
             if !names.contains(&chunk_name) && all.contains(&chunk_name) {
