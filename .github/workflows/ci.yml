@@ -510,7 +510,8 @@ jobs:
             const tested = await tree(context.sha);
             // Merge gate stamps this tree for the queue to reuse. A prototype build names
             // none: the queue builds the default way, which such a run never tested.
-            core.setOutput('tree', labels.includes('ci:rustc-threads') ? '' : tested);
+            const prototype = ['ci:rustc-threads', 'ci:nextest-archive'].some((label) => labels.includes(label));
+            core.setOutput('tree', prototype ? '' : tested);
             // A queue entry whose exact tree already passed the heavy suite (`ci:full`)
             // skips those jobs (#3315). A heavy stamp from before code shape joined CI
             // does not prove that CI checked code shape on that tree.
