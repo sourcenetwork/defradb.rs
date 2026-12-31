@@ -25,8 +25,7 @@ use serde_json::{json, Value};
 
 /// A converted backup is read with no node, or by the node it is imported into,
 /// so every client reads it alike.
-pub(super) const CLIENTS: &[ClientType] =
-    &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
 /// The fixtures `tools/go-convert/fixtures.sh` writes, each a Go node's store
 /// and the converter's backup for it: the Go default (encrypted at rest), a
@@ -53,7 +52,7 @@ fn fixtures_root() -> PathBuf {
     }
 }
 
-pub(super) fn fixture(name: &str, file: &str) -> String {
+fn fixture(name: &str, file: &str) -> String {
     let path = fixtures_root().join(name).join(file);
     assert!(
         path.exists(),
@@ -83,7 +82,7 @@ fn go_collections(name: &str) -> Vec<Value> {
 /// matched in any order. `PreviousVersion` is left free, and so are the list
 /// of collections, the indexes and the encrypted indexes, since each node
 /// orders them itself.
-pub(super) fn expected_collections(name: &str) -> Value {
+fn expected_collections(name: &str) -> Value {
     let collections = go_collections(name)
         .into_iter()
         .map(|mut collection| {
@@ -123,7 +122,7 @@ pub(super) fn expected_collections(name: &str) -> Value {
 /// was asked as, if any: every collection's documents, deleted ones included,
 /// its live documents alone, every document's commits, and every
 /// `@branchable` collection's own commits.
-pub(super) fn go_documents(name: &str) -> Vec<(String, Value, Option<u64>)> {
+fn go_documents(name: &str) -> Vec<(String, Value, Option<u64>)> {
     let text = std::fs::read_to_string(fixture(name, "documents.json"))
         .expect("read the fixture's documents.json");
     let entries: Vec<Value> =
@@ -159,7 +158,7 @@ fn go_document_count(name: &str, collection: &str) -> usize {
 
 /// The Go node's answer, matched in any order at every list: neither node
 /// promises an order for documents, commits or a commit's links.
-pub(super) fn unordered(value: Value) -> Value {
+fn unordered(value: Value) -> Value {
     match value {
         Value::Array(items) => {
             m::unordered(json!(items.into_iter().map(unordered).collect::<Vec<_>>()))
@@ -242,14 +241,14 @@ fn expected_layout(name: &str) -> Value {
     }))
 }
 
-pub(super) fn on(name: &str) -> Common {
+fn on(name: &str) -> Common {
     Common {
         node: Some(name.into()),
         ..Default::default()
     }
 }
 
-pub(super) fn node(name: &str) -> Actions {
+fn node(name: &str) -> Actions {
     NewNode {
         common: on(name),
         ..Default::default()
@@ -270,7 +269,7 @@ fn import(name: &str, node_name: &str) -> Actions {
     .into()
 }
 
-pub(super) fn run(actions: Vec<Actions>) {
+fn run(actions: Vec<Actions>) {
     TestCase {
         client_types: Some(CLIENTS),
         without_db: true,

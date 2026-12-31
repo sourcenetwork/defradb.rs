@@ -5372,7 +5372,6 @@ dependencies = [
  "serial_test",
  "socket2",
  "storage",
- "tar",
  "telemetry",
  "tempfile",
  "testo",
@@ -5390,7 +5389,6 @@ dependencies = [
  "wat",
  "workers",
  "zeroize",
- "zstd 0.14.3",
 ]
 
 [[package]]

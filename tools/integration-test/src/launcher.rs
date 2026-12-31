@@ -500,7 +500,7 @@ fn terminate(child: &mut Child) {
 }
 
 #[cfg(unix)]
-pub(crate) fn kill_process_tree(child: &mut Child) {
+fn kill_process_tree(child: &mut Child) {
     // SAFETY: kill(2) takes no pointers. A negative pid targets the process
     // group created for this child, including descendants that inherited its
     // output pipes.
@@ -511,7 +511,7 @@ pub(crate) fn kill_process_tree(child: &mut Child) {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn kill_process_tree(child: &mut Child) {
+fn kill_process_tree(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }

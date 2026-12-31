@@ -69,9 +69,6 @@ serde_ipld_dagcbor.workspace = true
 serde.workspace = true
 bytes.workspace = true
 tempfile = "3.17"
-# The Go converter actions unpack a node's archive (`node.tar.zst`).
-tar = "0.4"
-zstd.workspace = true
 thiserror.workspace = true
 workers = { path = "../../crates/foundation/workers" }
 # The background-failure counter a failed DiskANN merge bumps.

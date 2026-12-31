@@ -264,7 +264,6 @@ client_actions! {
         ClientSigningSession,
         Close,
         DamageBackup,
-        ConvertGoStore,
         CrashCommit,
         EmbeddingModel,
         ListAllEncryptedIndexes,

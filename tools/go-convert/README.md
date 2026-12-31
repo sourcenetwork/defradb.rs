@@ -182,11 +182,9 @@ Not carried, and what the operator does instead on the Rust node:
   (`documents.go`), the unique-index pre-check (`unique.go`), the document
   access control (`acp.go`) and the Rust node's build of a policy (`policy.go`).
 - `cmd/defradb-convert/` is the binary; `cmd/go-fixture-node/` runs a Go node
-  with a block-store chunk size the Go CLI cannot set, for a fixture,
+  with a block-store chunk size the Go CLI cannot set, for a fixture, and
   `cmd/go-fixture-archive/` archives a relationship in a stopped node's
-  document ACP store, which Go defradb never does, for the `broken` fixture, and
-  `cmd/age-data-keys/` (`agekeys/`) makes a copied node's at-rest data keys
-  older, for the tests. No release holds any of the three.
+  document ACP store, which Go defradb never does, for the `broken` fixture.
 - `fixtures.sh` writes the test fixtures; `fixtures/` holds them, committed.
   A fixture's `secret` is test data only: it is the keyring password the
   archived node was written with, and no node or key outside a fixture uses it.
@@ -259,8 +257,3 @@ and requires the committed `store.car`, so a change to the format or the records
 fails there first. The Rust oracle tests read the same files, or the ones
 `DEFRA_CONVERT_FIXTURES` names, which CI points at fixtures generated in that
 run.
-
-The testo tests in `tests/testo/backup/convert_store.rs` run the converter
-themselves. `cargo nextest run` builds it and `age-data-keys` once per run; on a
-machine without Go, `DEFRA_CONVERT_BINARY` and `DEFRA_CONVERT_AGE_BINARY` name
-built ones.

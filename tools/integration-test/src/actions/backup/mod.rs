@@ -1,6 +1,5 @@
 mod compact;
 mod compare;
-mod convert;
 mod damage;
 mod dump;
 mod export;
@@ -14,7 +13,6 @@ mod verify;
 
 pub use compact::CompactBackup;
 pub use compare::CompareBackups;
-pub use convert::ConvertGoStore;
 pub use damage::DamageBackup;
 pub use dump::PrintDump;
 pub use export::ExportBackup;

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Builds the binaries that tests launch, once per run, and hands their paths to
-# every test. A test that builds its own overwrites the one shared
-# `target/<profile>/defra` while other tests are running it.
+# Builds the defra binaries that node-starting tests launch, once per run, and
+# hands their paths to every test. A test that builds its own overwrites the one
+# shared `target/<profile>/defra` while other tests are running it.
 #
-# Usage: build-test-binaries.sh integration|vera|conformance|convert
+# Usage: build-test-binaries.sh integration|vera|conformance
 # A binary whose variable is already set (CI sets them) is not built.
 set -euo pipefail
 
@@ -18,21 +18,6 @@ build() {
     cargo build -q -p cli --profile super-dev "$@"
     cp "$target/super-dev/defradb" "$out/$name"
     echo "$var=$(cd "$out" && pwd)/$name" >> "$NEXTEST_ENV"
-}
-
-# The Go converter and the command that ages a store's data keys, for the tests
-# that convert a Go store. A failed build, on a machine without Go included,
-# leaves the variable unset: those tests then fail naming what to set, and every
-# other test still runs.
-build_go() {
-    local var=$1 name=$2 package=$3 dir
-    [[ -n "${!var:-}" ]] && return
-    dir="$(cd "$out" && pwd)"
-    if ! (cd tools/go-convert && CGO_ENABLED=0 go build -trimpath -o "$dir/$name" "$package"); then
-        echo "warning: $name did not build: set $var to a built one" >&2
-        return
-    fi
-    echo "$var=$dir/$name" >> "$NEXTEST_ENV"
 }
 
 # A test that spawns the Rust CLI without `--rootdir` would read the
@@ -58,12 +43,8 @@ case "${1:-}" in
     conformance)
         build DEFRA_CONFORMANCE_BINARY defra
         ;;
-    convert)
-        build_go DEFRA_CONVERT_BINARY defradb-convert ./cmd/defradb-convert
-        build_go DEFRA_CONVERT_AGE_BINARY age-data-keys ./cmd/age-data-keys
-        ;;
     *)
-        echo "usage: $0 integration|vera|conformance|convert" >&2
+        echo "usage: $0 integration|vera|conformance" >&2
         exit 2
         ;;
 esac
