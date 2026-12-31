@@ -193,13 +193,10 @@ impl DefraQueryHandler {
             .get_collection(&table_name)
             .await
             .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-        let Some(col) = collection else {
-            return Err(pg_error(
-                "42P01",
-                format!("relation \"{}\" does not exist", table_name),
-            ));
-        };
-        let blobs = blob::blob_fields(&col);
+        let blobs = collection
+            .as_ref()
+            .map(|c| blob::blob_fields(c))
+            .unwrap_or_default();
         let query = blob::select_bytes(graphql, &blobs);
         let mut response = self.execute_graphql(query.as_ref(), txn_id, caller).await?;
 
@@ -217,6 +214,12 @@ impl DefraQueryHandler {
             _ => return Ok(encode::encode_empty_response("SELECT 0")),
         };
         blob::rows_to_bytea(docs, &blobs);
+        let Some(col) = collection else {
+            return Err(pg_error(
+                "42P01",
+                format!("relation \"{}\" does not exist", table_name),
+            ));
+        };
 
         let fields_str = extract_fields_from_graphql(graphql);
         let requested = encode::extract_requested_fields(&fields_str);
