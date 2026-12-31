@@ -302,8 +302,8 @@ fn a_view_reads_the_blob_of_a_related_document() {
     const SLICE: &str = "bytes(offset: 1, length: 2)";
     let sdl = |name: &str, materialized: bool| {
         format!(
-            "type {name} @materialized(if: {materialized}) {{ title: String author: AuthorView }}\n\
-             interface AuthorView {{ name: String avatar: Blob }}"
+            "type {name} @materialized(if: {materialized}) {{ title: String author: {name}Author }}\n\
+             interface {name}Author {{ name: String avatar: Blob }}"
         )
     };
     let source = "Book { title author { name avatar { hash size bytes } } }";
