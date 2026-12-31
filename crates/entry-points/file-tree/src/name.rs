@@ -68,14 +68,12 @@ mod tests {
     #[test]
     #[mantra_macros::req_test("defra.tree.shape")]
     fn check_refuses_what_can_not_be_a_name() {
-        assert_eq!(check(""), Err(Error::NotAName(String::new())));
-        assert_eq!(check("."), Err(Error::NotAName(".".to_string())));
-        assert_eq!(check(".."), Err(Error::NotAName("..".to_string())));
-        assert_eq!(check("a/b"), Err(Error::NotAName("a/b".to_string())));
-        assert_eq!(check("a\0b"), Err(Error::NotAName("a\0b".to_string())));
-        assert_eq!(check("talk.wav"), Ok(()));
-        assert_eq!(check(".env"), Ok(()));
-        assert_eq!(check("a b"), Ok(()));
+        for refused in ["", ".", "..", "a/b", "a\0b"] {
+            assert!(matches!(check(refused), Err(Error::NotAName(name)) if name == refused));
+        }
+        for allowed in ["talk.wav", ".env", "a b"] {
+            assert!(check(allowed).is_ok());
+        }
     }
 
     #[test]
@@ -141,30 +139,25 @@ mod tests {
     #[test]
     #[mantra_macros::req_test("defra.tree.path")]
     fn steps_splits_a_path() {
-        assert_eq!(steps("/music/talk.wav"), Ok(vec!["music", "talk.wav"]));
-        assert_eq!(steps("/"), Ok(Vec::new()));
-        assert_eq!(steps("/music/"), Ok(vec!["music"]));
-        assert_eq!(steps("/music"), Ok(vec!["music"]));
+        assert!(matches!(steps("/music/talk.wav"), Ok(steps) if steps == ["music", "talk.wav"]));
+        assert!(matches!(steps("/"), Ok(steps) if steps.is_empty()));
+        assert!(matches!(steps("/music/"), Ok(steps) if steps == ["music"]));
+        assert!(matches!(steps("/music"), Ok(steps) if steps == ["music"]));
     }
 
     #[test]
     #[mantra_macros::req_test("defra.tree.path")]
     fn steps_refuses_what_is_not_a_path() {
-        assert_eq!(steps("music"), Err(Error::NotAPath("music".to_string())));
-        assert_eq!(steps(""), Err(Error::NotAPath(String::new())));
-        assert_eq!(steps("//"), Err(Error::NotAPath("//".to_string())));
-        assert_eq!(
-            steps("/music//talk"),
-            Err(Error::NotAPath("/music//talk".to_string()))
-        );
-        assert_eq!(
-            steps("/./talk"),
-            Err(Error::NotAPath("/./talk".to_string()))
-        );
-        assert_eq!(
-            steps("/../talk"),
-            Err(Error::NotAPath("/../talk".to_string()))
-        );
-        assert_eq!(steps("/a\0b"), Err(Error::NotAPath("/a\0b".to_string())));
+        for refused in [
+            "music",
+            "",
+            "//",
+            "/music//talk",
+            "/./talk",
+            "/../talk",
+            "/a\0b",
+        ] {
+            assert!(matches!(steps(refused), Err(Error::NotAPath(path)) if path == refused));
+        }
     }
 }

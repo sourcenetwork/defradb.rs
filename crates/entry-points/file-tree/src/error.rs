@@ -31,16 +31,10 @@ pub enum Error {
     /// The node itself refused.
     #[error(transparent)]
     Embedded(#[from] defra_node::Error),
+    /// The bytes of a file were refused.
+    #[error(transparent)]
+    Bytes(#[from] db::Error),
 }
 
 /// The result of a file tree operation.
 pub type Result<T> = std::result::Result<T, Error>;
-
-// `defra_node::Error` is not comparable, so tests compare what an error says.
-impl PartialEq for Error {
-    fn eq(&self, other: &Self) -> bool {
-        self.to_string() == other.to_string()
-    }
-}
-
-impl Eq for Error {}
