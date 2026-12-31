@@ -76,7 +76,7 @@ impl DB {
         let found = self
             .get_collection(collection)?
             .ok_or_else(|| Error::CollectionNotFound(collection.to_string()))?;
-        refuse_without_documents(found.schema())?;
+        refuse_unnoted(found.schema())?;
         validate(&filter, found.schema())?;
         let id = QueryId::of(found.collection_id(), &filter).to_string();
         let name = collection.to_string();
@@ -239,7 +239,7 @@ async fn register(
         .ok_or_else(|| Error::CollectionNotFound(name.to_string()))?;
     crate::collection::populate_collection_root_id(&systemstore, &mut version).await?;
     let root_id = version.root_id;
-    refuse_without_documents(&version)?;
+    refuse_unnoted(&version)?;
     validate(&filter, &version)?;
     let mut registry = Registry::load(&systemstore, root_id).await?;
     if let Some(query) = registry.active().find(|query| query.id == id) {
@@ -340,11 +340,13 @@ pub(super) async fn active_version(
     }
 }
 
-/// Refuses a view and an embedded type: their rows are not documents of
-/// their own, so no write would note them.
-fn refuse_without_documents(version: &CollectionVersion) -> Result<()> {
+/// Refuses a collection whose creates, updates and deletes note nothing: a view
+/// or an embedded type, whose rows are not documents of their own, and a
+/// `@dagless` collection, which keeps no commit history.
+fn refuse_unnoted(version: &CollectionVersion) -> Result<()> {
     if version.query.is_some() || version.is_embedded_only {
         return Err(Error::NoDocuments(version.name.clone()));
     }
+    version.require_history("a sync query")?;
     Ok(())
 }
