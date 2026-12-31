@@ -57,9 +57,7 @@ pub(super) fn translate_create_table(
 
     for col in &ct.columns {
         graphql_name(&col.name.value)?;
-        if let Some(sdl_field) = column_to_sdl_field(col) {
-            fields.push(sdl_field);
-        }
+        fields.push(column_to_sdl_field(col)?);
 
         for opt_def in &col.options {
             match &opt_def.option {
@@ -235,38 +233,42 @@ pub(super) fn translate_alter_table(
     })
 }
 
-fn column_to_sdl_field(col: &ColumnDef) -> Option<String> {
+fn column_to_sdl_field(col: &ColumnDef) -> Result<String, PgCompatError> {
     let name = &col.name.value;
     let defra_type = sql_type_to_defra(&col.data_type)?;
-    Some(format!("{}: {}", name, defra_type))
+    Ok(format!("{name}: {defra_type}"))
 }
 
-fn sql_type_to_defra(dt: &DataType) -> Option<&'static str> {
-    match dt {
+fn sql_type_to_defra(dt: &DataType) -> Result<&'static str, PgCompatError> {
+    Ok(match dt {
         DataType::Text
         | DataType::Varchar(_)
         | DataType::CharVarying(_)
         | DataType::Character(_)
-        | DataType::Char(_) => Some("String"),
+        | DataType::Char(_) => "String",
 
-        DataType::Integer(_) | DataType::Int(_) | DataType::SmallInt(_) | DataType::Int4(_) => {
-            Some("Int")
+        DataType::Integer(_)
+        | DataType::Int(_)
+        | DataType::SmallInt(_)
+        | DataType::Int4(_)
+        | DataType::BigInt(_)
+        | DataType::Int8(_) => "Int",
+
+        DataType::Real | DataType::Float4 | DataType::Float(Some(1..=24)) => "Float32",
+        DataType::Float(None | Some(25..=53))
+        | DataType::Double(_)
+        | DataType::DoublePrecision
+        | DataType::Float8 => "Float",
+        DataType::Float(Some(_)) => {
+            return Err(PgCompatError::UnsupportedSql(
+                "FLOAT precision must be between 1 and 53".into(),
+            ))
         }
 
-        DataType::BigInt(_) | DataType::Int8(_) => Some("Int"),
-
-        DataType::Real | DataType::Float4 | DataType::Float(_) => Some("Float"),
-
-        DataType::Double(_) | DataType::DoublePrecision | DataType::Float8 => Some("Float"),
-
-        DataType::Boolean => Some("Boolean"),
-
-        DataType::Timestamp(_, _) | DataType::Date => Some("DateTime"),
-
-        DataType::JSON | DataType::JSONB => Some("JSON"),
-
-        DataType::Bytea => Some("Blob"),
-
-        _ => Some("String"),
-    }
+        DataType::Boolean => "Boolean",
+        DataType::Timestamp(_, _) | DataType::Date => "DateTime",
+        DataType::JSON | DataType::JSONB => "JSON",
+        DataType::Bytea => "Blob",
+        _ => "String",
+    })
 }

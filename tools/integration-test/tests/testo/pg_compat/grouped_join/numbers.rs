@@ -26,8 +26,8 @@ impl Action for Numbers {
     }
 }
 
-// SQL DDL maps REAL to Float64 and SQL string literals stay strings. Seed
-// Float32 and nested JSON through the same node's schema and mutation APIs.
+// SQL string literals stay strings. Seed nested JSON alongside Float32
+// through the same node's schema and mutation APIs.
 struct Samples {
     http: net::http::Client,
 }

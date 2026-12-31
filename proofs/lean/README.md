@@ -138,6 +138,11 @@ See `crates/database/pg-compat/src/wire/process.rs`.
 - `separate`: *(no axioms)*
 - `unique`: `[propext]`
 
+SQL floating precision (`PgFloatPrecision`): Choose the stored floating-point type at the declared bit boundary or reject an invalid precision.
+See `crates/database/pg-compat/src/bridge/ddl.rs`.
+
+- `narrow`, `wide`, `reject`: `[propext, Quot.sound]`
+
 HTTP body deadline (`HttpClient.BodyDeadline`):
 
 - `HttpClient.BodyDeadline.ends_after_timeout`, `at_most_one_timeout`: `[propext, Quot.sound]`

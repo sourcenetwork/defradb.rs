@@ -5,6 +5,33 @@ use super::catalog::CellKind;
 use super::*;
 use crate::error::PgCompatError;
 
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.float_precision")]
+fn float_precision_is_checked_before_emitting_sdl() {
+    let SqlStatement::CreateTable { sdl, .. } = sql_to_graphql(
+        "CREATE TABLE Samples (a REAL, b FLOAT4, c FLOAT(1), d FLOAT(24), e FLOAT(25), f FLOAT(53), g FLOAT, h FLOAT8, i DOUBLE PRECISION)"
+    ).unwrap() else { panic!("expected a table definition") };
+    let table = query::parse_sdl(&sdl).unwrap().remove(0);
+    for (fields, scalar) in [
+        (&["a", "b", "c", "d"][..], ScalarKind::NillableFloat32),
+        (&["e", "f", "g", "h", "i"][..], ScalarKind::NillableFloat64),
+    ] {
+        for name in fields {
+            assert_eq!(
+                table.field_by_name(name).unwrap().kind,
+                schema::FieldKind::Scalar(scalar),
+                "{name}"
+            );
+        }
+    }
+    for bits in [0, 54] {
+        let stmt = format!("CREATE TABLE Samples (tag TEXT, reading FLOAT({bits}))");
+        assert!(
+            matches!(sql_to_graphql(&stmt), Err(PgCompatError::UnsupportedSql(reason)) if reason == "FLOAT precision must be between 1 and 53")
+        );
+    }
+}
+
 // ── SELECT tests ──
 
 #[test]
