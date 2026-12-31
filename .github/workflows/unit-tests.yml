@@ -11,6 +11,16 @@ on:
         required: false
         type: string
         default: sccache
+      rustc-threads:
+        description: "'true' builds the Linux jobs with rustc's parallel frontend (ci:rustc-threads)"
+        required: false
+        type: string
+        default: 'false'
+      peak-mem:
+        description: "'true' prints each Linux job's peak memory (ci:rustc-threads, ci:peak-mem)"
+        required: false
+        type: string
+        default: 'false'
 
 permissions:
   contents: read
@@ -115,6 +125,7 @@ jobs:
         with:
           cache: ${{ inputs.compiler-cache }}
           key: unit-${{ matrix.group }}
+          rustc-threads: ${{ inputs.rustc-threads }}
       - name: Start the Tart compiler cache
         if: inputs.os == 'macos-fred'
         run: |
@@ -179,3 +190,7 @@ jobs:
       - name: Report Tart compiler cache statistics
         if: ${{ always() && inputs.os == 'macos-fred' && env.RUSTC_WRAPPER == 'sccache' }}
         run: sccache --show-stats
+      - if: ${{ always() && inputs.os == 'linux' && inputs.peak-mem == 'true' }}
+        uses: ./.github/actions/peak-memory
+        with:
+          name: unit-${{ matrix.group }}
