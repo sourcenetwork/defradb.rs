@@ -191,9 +191,10 @@ jobs:
               [/^tools\/integration-test\/test-lenses\//, ['ci:integration']],
               [/^tools\/defra-harness\//, ['ci:testo-in-process', 'ci:testo-go-http', 'ci:testo-cli', 'ci:testo-rust-http', 'ci:testo-legacy', 'ci:integration', 'ci:feature-tests']],
               [/^crates\/database\/p2p\/testdata\//, ['ci:integration']],
-              // Go converter, the lens modules every testo lane and its fixtures
-              // build, and the Go pin the Go binaries are built from.
-              [/^tools\/go-convert\//, ['ci:go-convert']],
+              // Go converter, which the in-process testo lanes also run, the lens
+              // modules every testo lane and its fixtures build, and the Go pin
+              // the Go binaries are built from.
+              [/^tools\/go-convert\//, ['ci:go-convert', 'ci:testo-in-process']],
               [/^tools\/lenses\//, ['ci:go-convert', 'ci:testo-in-process', 'ci:testo-go-http', 'ci:testo-cli', 'ci:testo-rust-http', 'ci:testo-legacy']],
               [/^crates\/foundation\/defra-version\/src\/lib\.rs$/, ['ci:go-convert', 'ci:integration', 'ci:testo-go-http', 'ci:testo-legacy']],
               // What each job builds, from the crates' own manifests (the lists above).
