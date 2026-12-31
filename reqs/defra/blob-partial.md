@@ -52,7 +52,7 @@ A node keeps all pieces of a value, or its list plus the pieces it has read, as 
 - **Parents:** ["defra.blob.partial"]
 - **Scenarios:** ["blob::peers::a_value_nobody_reachable_holds_is_an_offline_error"]
 
-A read of a range whose pieces are not local, with no peer that holds them reachable, fails before any byte of the answer is sent, with an error containing `not available offline. Field: Recording.audio, Version: <commit CID>`, rather than hanging or returning a short read. The HTTP answer is 503 with `{"error": "not available offline. Field: Recording.audio, Version: <commit CID>"}`, and `local` stays `false`. Once the response has begun, a piece that turns out to be unavailable cannot be answered this way, and the stream ends as `defra.blob.range.mid_stream` says.
+A read with any of the pieces it needs first (`defra.blob.range.mid_stream`) not local, with no peer that holds it reachable, fails before any byte of the answer is sent, with an error containing `not available offline. Field: Recording.audio, Version: <commit CID>`, rather than hanging. The HTTP answer is 503 with `{"error": "not available offline. Field: Recording.audio, Version: <commit CID>"}`, and `local` stays `false`. A GraphQL `bytes(offset:, length:)` read with any piece it needs unreachable fails with this same error and returns no partial value. Once the response has begun, a later piece that turns out to be unavailable cannot be answered this way, and the stream ends as `defra.blob.range.mid_stream` says.
 
 # `defra.blob.partial.local`: GraphQL reports whether the value is complete here
 
