@@ -1,4 +1,6 @@
 //! Entries moved, copied and removed, and the ones no way from the top leads to.
+//!
+//! Model: `proofs/tla/FileTreeMoves.tla`.
 
 use defra_node::TxnNode;
 use rapidhash::RapidHashSet;

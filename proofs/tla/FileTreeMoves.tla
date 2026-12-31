@@ -17,6 +17,10 @@
 \* documents: a folder whose parent is gone is shown at the top, and of the
 \* folders in a loop the one with the smallest ID is shown at the top. A person
 \* who then moves a folder of that loop also writes down where the shown one is.
+\*
+\* Code it models:
+\*   crates/entry-points/file-tree/src/moves.rs `rename`, `untangle`, `walk`
+\*   crates/entry-points/file-tree/src/strays.rs `strays`
 EXTENDS Naturals, FiniteSets
 \* How many folders there are; their IDs are 1 to this number.
 CONSTANT Count
