@@ -3,6 +3,7 @@ mod client_url;
 mod compiled_queries;
 mod crash_host;
 mod development;
+mod document_format;
 mod go_config;
 mod go_datastore;
 mod graphql_get;

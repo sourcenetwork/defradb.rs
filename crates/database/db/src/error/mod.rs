@@ -273,6 +273,12 @@ pub enum Error {
     )]
     UnsupportedIndexFormat { stored: Option<u32>, current: u32 },
 
+    #[error(
+        "store document format {stored} is not readable by this node's format {current}: open it \
+         with the node version that wrote it"
+    )]
+    UnsupportedDocumentFormat { stored: u32, current: u32 },
+
     #[error("the database has no network runtime: set one before P2P work")]
     NetworkNotSet,
 
