@@ -1253,15 +1253,30 @@ fn push_unique(
     fields.push(requestable);
 }
 
-fn parse_blob_field(
-    field: &graphql_parser::query::Field<'_, String>,
+/// `None` when the selection cannot be a Blob's. Only the collection tells whether it
+/// is one: a related document may have fields of the same names.
+fn parse_blob_field<'source>(
+    field: &graphql_parser::query::Field<'source, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
+    fragments: &FragmentMap<'_, 'source>,
+    visiting: &mut FragmentPath,
 ) -> Result<Option<BlobSelection>> {
     let mut blob = BlobSelection::new(blob_member_field(field));
-    for member in &field.selection_set.items {
-        let Selection::Field(member) = member else {
-            continue;
-        };
+    let mut members = Vec::new();
+    super::cursor::collect_fields(
+        &field.selection_set.items,
+        fragments,
+        &mut members,
+        visiting,
+    )?;
+    for member in members {
+        if member
+            .alias
+            .as_ref()
+            .is_some_and(|alias| *alias != member.name)
+        {
+            return Ok(None);
+        }
         match member.name.as_str() {
             "hash" if member.selection_set.items.is_empty() => blob = blob.with_hash(),
             "size" if member.selection_set.items.is_empty() => blob = blob.with_size(),
@@ -1435,7 +1450,7 @@ fn parse_field_into<'source>(
         }
 
         push_unique(fields, mapping, Requestable::Aggregate(aggregate));
-    } else if let Some(blob) = parse_blob_field(field, variables)? {
+    } else if let Some(blob) = parse_blob_field(field, variables, fragments, visiting)? {
         push_unique(fields, mapping, Requestable::Blob(Box::new(blob)));
     } else if !field.selection_set.items.is_empty() {
         // This is a nested select (relation)
