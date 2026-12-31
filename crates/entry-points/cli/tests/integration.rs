@@ -12,6 +12,8 @@ mod config_tests;
 mod config_types_tests;
 #[path = "integration/doc_acp_server.rs"]
 mod doc_acp_server;
+#[path = "integration/document_get_blob.rs"]
+mod document_get_blob;
 #[path = "integration/go_config.rs"]
 mod go_config;
 #[path = "integration/go_datastore.rs"]
