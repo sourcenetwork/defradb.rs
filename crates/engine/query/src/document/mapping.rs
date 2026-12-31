@@ -316,7 +316,8 @@ pub fn project_blob_partial(
     let Some(source) = value.as_object() else {
         return (JsonValue::Null, None);
     };
-    let size = blob_length(source);
+    let length = blob_length(source);
+    let size = length.unwrap_or(0);
     let mut obj = serde_json::Map::new();
     if read.hash {
         obj.insert(
@@ -335,7 +336,7 @@ pub fn project_blob_partial(
         return (JsonValue::Object(obj), None);
     }
     if read.local {
-        match held_local(source, read, size, doc_id) {
+        match held_local(source, read, length, doc_id) {
             Ok(local) => {
                 obj.insert("local".to_string(), local);
             }
@@ -343,6 +344,12 @@ pub fn project_blob_partial(
         }
     }
     let refuse = |error: BlobRefusal| (JsonValue::Object(obj.clone()), Some(error));
+    // A view may hold neither the bytes nor the size. That is no empty value.
+    if read.bytes.is_some() && length.is_none() && !source.contains_key("bytes") {
+        return refuse(BlobRefusal::BytesInPieces {
+            field: read.label.clone(),
+        });
+    }
     let span = match blob_read_span(size, read) {
         Ok(span) => span,
         Err(error) => return refuse(error),
@@ -365,18 +372,18 @@ pub fn project_blob(value: &JsonValue, read: &BlobRead) -> Result<JsonValue> {
     }
 }
 
-/// The `local` answer for a value: `true` inline, a question in pieces, or the
-/// same refusal `held_bytes` gives.
+/// The `local` answer for a value: `true` inline, a question in pieces, or what a
+/// view kept of it.
 fn held_local(
     source: &serde_json::Map<String, JsonValue>,
     read: &BlobRead,
-    size: u64,
+    length: Option<u64>,
     doc_id: Option<&str>,
 ) -> std::result::Result<JsonValue, BlobRefusal> {
     let in_pieces = || BlobRefusal::BytesInPieces {
         field: read.label.clone(),
     };
-    if size == 0 || source.get("bytes").and_then(JsonValue::as_str).is_some() {
+    if length == Some(0) || source.get("bytes").and_then(JsonValue::as_str).is_some() {
         return Ok(JsonValue::Bool(true));
     }
     // A view's source may have asked for either.
@@ -389,8 +396,9 @@ fn held_local(
         return Ok(local);
     }
     let cut = source.contains_key("pieces") || source.contains_key("sealed");
-    if let Some(cached @ JsonValue::Bool(_)) = source.get("local").filter(|_| !cut) {
-        return Ok(cached.clone());
+    if !cut {
+        let kept = source.get("local").filter(|local| local.is_boolean());
+        return Ok(kept.cloned().unwrap_or(JsonValue::Null));
     }
     let doc_id = doc_id.ok_or_else(in_pieces)?;
     if let Some(pieces) = source.get("pieces").and_then(JsonValue::as_str) {
@@ -412,20 +420,20 @@ fn held_local(
     Err(in_pieces())
 }
 
-fn blob_length(source: &serde_json::Map<String, JsonValue>) -> u64 {
+/// `None` when a view kept neither the value's bytes nor its size.
+fn blob_length(source: &serde_json::Map<String, JsonValue>) -> Option<u64> {
     if let Some(encoded) = source.get("bytes").and_then(JsonValue::as_str) {
         let padding = encoded
             .bytes()
             .rev()
             .take_while(|byte| *byte == b'=')
             .count();
-        return (encoded.len() / 4 * 3).saturating_sub(padding) as u64;
+        return Some((encoded.len() / 4 * 3).saturating_sub(padding) as u64);
     }
     source
         .get("bytes")
         .and_then(crate::document::deferred_len)
         .or_else(|| source.get("size").and_then(JsonValue::as_u64))
-        .unwrap_or(0)
 }
 
 fn held_bytes(
@@ -958,7 +966,35 @@ mod tests {
             "size": 5,
             "bytes": {"doc": "d", "source": "root", "sealed": false, "field": "C.f"},
         });
-        let error = project_blob(&value, &read).unwrap_err();
+        let projected = project_blob(&value, &read).unwrap();
+        assert_eq!(projected, serde_json::json!({ "local": null }));
+    }
+
+    #[test]
+    fn a_value_without_its_size_answers_only_what_a_view_kept() {
+        let mut read = blob_read(None, 1_048_576);
+        read.local = true;
+        for (kept, local) in [
+            (
+                serde_json::json!({ "local": false }),
+                JsonValue::Bool(false),
+            ),
+            (serde_json::json!({ "local": true }), JsonValue::Bool(true)),
+            (serde_json::json!({ "hash": "bafy" }), JsonValue::Null),
+            (
+                serde_json::json!({ "hash": "bafy", "size": 5 }),
+                JsonValue::Null,
+            ),
+        ] {
+            let projected = project_blob(&kept, &read).unwrap();
+            assert_eq!(projected["local"], local, "{kept}");
+        }
+
+        let error = project_blob(
+            &serde_json::json!({ "hash": "bafy" }),
+            &blob_read(Some(BlobBytes::Whole), 1_048_576),
+        )
+        .unwrap_err();
         assert_eq!(
             error.to_string(),
             "bytes are held in pieces and cannot be read here. Field: Recording.audio"
