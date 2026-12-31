@@ -445,10 +445,7 @@ impl RegolithStore {
         std::thread::Builder::new()
             .name("store-compaction".into())
             .spawn(move || {
-                // Locals drop in the reverse of this order when `work`
-                // panics, as the drops below do when it returns: the engine,
-                // then `keep`, then the slot, and the caller hears of it
-                // last.
+                // Locals drop in reverse order on a panic.
                 let report = done;
                 let held_slot = slot;
                 let held = keep;
@@ -865,6 +862,63 @@ mod tests {
             store.close().await.unwrap();
             drop(store);
             RegolithStore::open(dir.path()).expect("the closed store's directory is free");
+        })
+        .unwrap();
+    }
+
+    /// Kept by a job's thread, which it holds where it lets go of it.
+    struct AtKeep(Option<Hold>);
+
+    impl Drop for AtKeep {
+        fn drop(&mut self) {
+            if let Some(hold) = self.0.take() {
+                hold.wait();
+            }
+        }
+    }
+
+    /// Runs `work` and stops its thread between the engine and the slot: the
+    /// engine is gone there, and a close still waits.
+    async fn held_between_engine_and_slot<W>(case: &str, work: W) -> Result<W::Output>
+    where
+        W: OffWorker,
+    {
+        use futures::FutureExt;
+        let (dir, store) = on_disk().await;
+        let handles = Arc::strong_count(&store.inner.db);
+        let (at_keep, arrived, release) = hold();
+        let mut job = Box::pin(store.run_off_worker(AtKeep(Some(at_keep)), work));
+        assert!(job.as_mut().now_or_never().is_none());
+        arrived
+            .recv_timeout(DEADLINE)
+            .expect("the job's thread reached `keep`");
+        assert_eq!(
+            Arc::strong_count(&store.inner.db),
+            handles,
+            "{case}: the thread still holds the engine"
+        );
+        let mut close = store.close();
+        assert!(
+            close.as_mut().now_or_never().is_none(),
+            "{case}: the slot went back first"
+        );
+        release.send(()).unwrap();
+        close.await.unwrap();
+        let outcome = job.await;
+        drop(store);
+        RegolithStore::open(dir.path()).expect("the closed store's directory is free");
+        outcome
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.storage.compaction.close")]
+    fn a_compaction_thread_lets_go_of_the_engine_before_its_slot() {
+        workers::block_on(async {
+            held_between_engine_and_slot("returned", Given(Vec::new()))
+                .await
+                .unwrap();
+            let panicked = held_between_engine_and_slot("panicked", Panics).await;
+            assert!(matches!(panicked, Err(Error::Backend(_))), "{panicked:?}");
         })
         .unwrap();
     }

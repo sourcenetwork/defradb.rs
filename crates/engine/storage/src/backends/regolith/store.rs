@@ -248,13 +248,11 @@ impl RegolithStore {
         end: Option<&[u8]>,
     ) -> Result<()> {
         if workers::on_worker() {
-            // The slot lives in this future: a caller that drops it gives the
-            // slot back while the engine's job still runs. The job needs none
-            // of ours. A compaction worker runs it, and the engine's close
-            // joins its workers, each of which lets go of the engine and the
-            // directory before it ends. A store with no worker keeps the job
-            // on the caller's queue, where the close settles it unless its
-            // owner is stepping it at that moment.
+            // The slot lives in this future, so dropping it gives the slot back
+            // while the job runs. The job needs none: the engine's close joins
+            // its compaction workers, which let go of the directory first, and
+            // with no worker settles the job on the caller's queue unless its
+            // owner is stepping it then.
             let _slot = self.inner.slots.enter()?;
             return self
                 .inner
