@@ -264,6 +264,34 @@ fn test_cursor_seek_forward_exclusive_skips_boundary() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.cursor.paging")]
+fn exclusive_backward_seek_keeps_earlier_documents_in_the_tie() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let desc = test_index_description();
+        let index = SimpleIndex::new(1, desc.clone());
+        let age = [NormalValue::Int(30)];
+        for id in 1..=4 {
+            index.save(&mut txn, id, &age).await.unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        let txn = store.new_txn(true).await.unwrap();
+        let mut iter = RangeIterator::new_scan(txn.as_ref(), 1, &desc, false, true)
+            .await
+            .unwrap();
+        // The boundary includes C's short ID, not just the shared age prefix.
+        let boundary = index.entry_key(&age, 3).unwrap();
+        iter.apply_cursor_seek(boundary, false, true).await.unwrap();
+        assert_eq!(iter.next().await.unwrap().unwrap().doc_short_id, 2);
+        assert_eq!(iter.next().await.unwrap().unwrap().doc_short_id, 1);
+        assert!(iter.next().await.unwrap().is_none());
+    })
+    .unwrap();
+}
+
+#[test]
 fn test_cursor_seek_backward_inclusive_starts_at_boundary() {
     workers::block_on(async {
         // Setup: age index with doc 1 = 20, doc 2 = 30, doc 3 = 40.

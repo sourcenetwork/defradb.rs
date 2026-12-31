@@ -48,7 +48,7 @@ async fn start(directory: &Path, chain_id: u64, actor: u8, serves: bool) -> Node
     let keyring: Arc<dyn keyring::Keyring> = Arc::new(
         keyring::FileKeyring::open(directory.join("keys"), b"test-password").expect("keyring"),
     );
-    Node::builder()
+    integration_test::node_builder()
         .with_embedded_vera(EmbeddedVeraConfig {
             transport: Default::default(),
             data_dir: directory.join("vera"),
