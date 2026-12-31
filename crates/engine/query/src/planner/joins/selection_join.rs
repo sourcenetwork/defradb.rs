@@ -3,8 +3,6 @@
 //! Orchestrates mapping setup, child plan construction, sub-joins, and
 //! TypeJoinMany/TypeJoinOne assembly for a single nested select.
 
-use rapidhash::RapidHashMap;
-
 use schema::CollectionVersion;
 
 use crate::document::DocumentMapping;
@@ -18,8 +16,7 @@ use super::child_mapping;
 impl Planner {
     /// Apply a single selection relation join (one nested select) onto the plan.
     ///
-    /// Updates `mapping`, `aggregate_internal_keys`, and optionally
-    /// `join_provides_ordering`. Returns the updated plan.
+    /// Updates `mapping` and optionally `join_provides_ordering`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_selection_relation_join(
         &self,
@@ -30,7 +27,6 @@ impl Planner {
         select: &Select,
         parent_collection: &CollectionVersion,
         mapping: &mut DocumentMapping,
-        aggregate_internal_keys: &mut RapidHashMap<String, (String, String)>,
         join_provides_ordering: &mut bool,
         depth: usize,
         ancestor_exhaustive: bool,
@@ -180,7 +176,6 @@ impl Planner {
             nested_select,
             select,
             mapping,
-            aggregate_internal_keys,
             depth,
             ancestor_exhaustive,
             scope_path,

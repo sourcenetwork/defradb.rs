@@ -12,7 +12,7 @@ use crate::document::DocumentMapping;
 use crate::error::Result;
 use crate::mapper::{Requestable, Select};
 use crate::plan::{IndexScanNode, JoinSide, ScanNode, TypeJoinMany};
-use crate::planner::PlanNode;
+use crate::planner::{AggregateInputs, PlanNode};
 
 use super::super::builder::Planner;
 use super::aggregate_join_reuse::{scan_filter, AggregateJoin};
@@ -28,15 +28,16 @@ impl Planner {
         &self,
         mut plan: Box<dyn PlanNode>,
         mapping: &mut DocumentMapping,
-        aggregate_internal_keys: &mut RapidHashMap<String, (String, String)>,
+        mut root_keys: Option<&mut AggregateInputs>,
         select: &Select,
         parent_collection: &CollectionVersion,
-        selection_join_info: &RapidHashMap<String, SelectionJoinInfo>,
+        selection_join_info: &RapidHashMap<&str, SelectionJoinInfo<'_>>,
     ) -> Result<Box<dyn PlanNode>> {
         let mut aggregate_joins: Vec<AggregateJoin> = Vec::new();
-        for requestable in &select.fields {
+        for (position, requestable) in select.fields.iter().enumerate() {
             if let Requestable::Aggregate(agg) = requestable {
-                for target in &agg.targets {
+                for (target_index, target) in agg.targets.iter().enumerate() {
+                    let binding = (position, target_index);
                     // Only handle aggregates with a named target (non-empty host_name)
                     if target.host_name.is_empty() {
                         continue;
@@ -52,11 +53,10 @@ impl Planner {
                         .iter()
                         .find(|join| join.serves(target, scan_filter.as_ref()))
                     {
-                        if let Some(ref internal_key) = join.internal_key {
-                            aggregate_internal_keys.insert(
-                                agg.output_name().to_string(),
-                                (relation_field_name.clone(), internal_key.clone()),
-                            );
+                        if let (Some(keys), Some(internal_key)) =
+                            (root_keys.as_deref_mut(), &join.internal_key)
+                        {
+                            keys.insert(binding, internal_key.clone());
                         }
                         continue;
                     }
@@ -72,19 +72,20 @@ impl Planner {
                     // edit made after the join was built would never reach it. Give it its
                     // own join instead. This diverges from Go, whose Targetable.equal
                     // ignores groupBy and silently degrades the grouped count.
-                    let already_joined = target.group_by.is_none()
-                        && selection_join_info
-                            .get(relation_field_name.as_str())
-                            .is_some_and(|info| {
-                                // Filters compare as Go's Filter.equal does: an absent filter
-                                // matches only an absent one, so an unfiltered aggregate never
-                                // reads a filtered selection's rows. An average compares with
-                                // its not-null condition, as Go appends it before matching.
-                                let agg_filter_json = scan_filter.as_ref().map(|f| {
-                                    serde_json::to_string(f.conditions()).unwrap_or_default()
-                                });
-                                !info.has_limit && info.filter_json == agg_filter_json
-                            });
+                    let reused = selection_join_info
+                        .get(relation_field_name.as_str())
+                        .filter(|info| {
+                            // Filters compare as Go's Filter.equal does: an absent filter
+                            // matches only an absent one, so an unfiltered aggregate never
+                            // reads a filtered selection's rows. An average compares with
+                            // its not-null condition, as Go appends it before matching.
+                            let agg_filter_json = scan_filter
+                                .as_ref()
+                                .map(|f| serde_json::to_string(f.conditions()).unwrap_or_default());
+                            target.group_by.is_none()
+                                && info.covers_rows
+                                && info.filter_json == agg_filter_json
+                        });
 
                     // Find the field in the parent collection
                     let relation_field = match parent_collection.field_by_name(relation_field_name)
@@ -152,7 +153,14 @@ impl Planner {
                     // If the relation is already joined via a selection, we still need to
                     // ensure the filter fields are available in the output for post-processing.
                     // Add filter fields to the existing child mapping.
-                    if already_joined {
+                    if let Some(info) = reused {
+                        // The first schema slot may be a differently filtered alias.
+                        let relation_field_index = mapping
+                            .try_find_index_from_render_key(info.output_name)
+                            .unwrap_or(relation_field_index);
+                        if let Some(keys) = root_keys.as_deref_mut() {
+                            keys.insert(binding, info.output_name.to_owned());
+                        }
                         // Add filter fields from aggregate target to existing child mapping.
                         // Always ensure render_key exists even when the field is already
                         // in the mapping (build_scan_mapping_for_join adds ALL fields but
@@ -351,8 +359,11 @@ impl Planner {
                     });
                     let internal_key = (selection_has_relation
                         || target.group_by.is_some()
-                        || relation_slot_taken)
-                        .then(|| format!("__agg_{}_{}", relation_field_name, agg.output_name()));
+                        || relation_slot_taken
+                        || mapping
+                            .try_find_index_from_render_key(relation_field_name)
+                            .is_some())
+                    .then(|| format!("__agg_{position}:{target_index}"));
                     let effective_relation_index = match internal_key {
                         // A private slot and key keep the aggregate's rows apart from the
                         // selection's (or another aggregate's) rows in rendered JSON; the
@@ -361,10 +372,9 @@ impl Planner {
                             let idx = mapping.next_index();
                             mapping.add(idx, relation_field_name);
                             mapping.add_render_key(idx, internal_key);
-                            aggregate_internal_keys.insert(
-                                agg.output_name().to_string(),
-                                (relation_field_name.clone(), internal_key.clone()),
-                            );
+                            if let Some(keys) = root_keys.as_deref_mut() {
+                                keys.insert(binding, internal_key.clone());
+                            }
                             idx
                         }
                         None => {

@@ -33,7 +33,7 @@ mod sub_joins;
 
 pub(super) use shared::{JoinResult, SelectionJoinInfo};
 
-use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
+use rapidhash::{HashMapExt, RapidHashSet};
 
 use schema::CollectionVersion;
 
@@ -41,7 +41,7 @@ use super::builder::{Planner, MAX_NESTING_DEPTH};
 use crate::document::DocumentMapping;
 use crate::error::QueryError;
 use crate::mapper::Select;
-use crate::planner::PlanNode;
+use crate::planner::{AggregateInputs, PlanNode};
 
 impl Planner {
     /// Apply join nodes for nested selects (relation fields)
@@ -63,9 +63,8 @@ impl Planner {
         parent_filter: Option<&crate::mapper::Filter>,
         scope_path: &[String],
     ) -> JoinResult {
-        // Internal keys for aggregate relation data when there's a collision with a relation selection.
-        let mut aggregate_internal_keys: RapidHashMap<String, (String, String)> =
-            RapidHashMap::new();
+        // Only this selection's field positions identify its aggregate inputs.
+        let mut aggregate_internal_keys = AggregateInputs::new();
         let mut join_provides_ordering = false;
 
         // Check recursion depth to prevent stack overflow
@@ -124,7 +123,6 @@ impl Planner {
                 select,
                 parent_collection,
                 &mut mapping,
-                &mut aggregate_internal_keys,
                 &mut join_provides_ordering,
                 depth,
                 ancestor_exhaustive,
@@ -144,7 +142,7 @@ impl Planner {
         plan = self.apply_aggregate_joins(
             plan,
             &mut mapping,
-            &mut aggregate_internal_keys,
+            (depth == 0).then_some(&mut aggregate_internal_keys),
             select,
             parent_collection,
             &selection_join_info,

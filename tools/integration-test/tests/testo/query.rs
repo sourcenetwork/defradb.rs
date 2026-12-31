@@ -65,6 +65,7 @@ mod subscription_introspection;
 mod unselected_fields;
 mod variable_positions;
 mod inline_array {
+    mod aggregate_alias;
     mod simple;
     mod with_average;
     mod with_average_filter;
@@ -129,6 +130,7 @@ mod numeric_comparison;
 mod one_to_many {
     mod one_sided;
     mod simple;
+    mod with_aggregate_inputs;
     mod with_average;
     mod with_cid_doc_id;
     mod with_cid_historical_relation;

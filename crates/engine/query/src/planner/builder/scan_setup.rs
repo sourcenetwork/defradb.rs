@@ -265,13 +265,11 @@ impl Planner {
                                     scan_mapping.add(new_idx, host_name);
                                     new_idx
                                 };
-                                if !scan_mapping
-                                    .render_keys
-                                    .iter()
-                                    .any(|rk| rk.key == *host_name)
-                                {
-                                    scan_mapping.add_render_key(idx, host_name);
-                                }
+                                scan_mapping.render_aggregate_input(
+                                    idx,
+                                    host_name,
+                                    &render_mapping,
+                                );
                             }
                         }
                     }

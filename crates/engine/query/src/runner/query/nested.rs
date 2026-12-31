@@ -168,6 +168,7 @@ impl QueryRunner {
         let results = self.compute_relation_aggregates(
             results,
             select,
+            &mapping,
             &aggregate_internal_keys,
             &float32_targets,
         )?;

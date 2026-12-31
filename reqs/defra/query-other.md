@@ -383,6 +383,15 @@ MIN is taken over the window selected by offset/limit: in stored order without `
 
 MAX is taken over the offset/limit window: stored order without `order` (`{offset: 1, limit: 2}` on `[-1, 2, 5, 1, 0]` gives 5), sorted with nulls dropped when `order` is given (`[-1, 2, 5, 1, 0, 7]`, offset 1, limit 3: ASC gives 2, DESC gives 5).
 
+# `defra.query.inline_array.aggregate_inputs`: An output alias cannot replace an aggregate input
+
+- **Parents:** ["go.query.inline_array.aggregate"]
+- **Scenarios:** ["query::inline_array::aggregate_alias::array_sum_ignores_a_colliding_alias", "query::inline_array::aggregate_alias::an_aggregate_alias_does_not_replace_a_joined_array_input"]
+
+With `scores: [2, 3]` and `marker: 40`, selecting `scores: marker` alongside `total: SUM(scores: {})` returns `scores: 40` and `total: 5` in either selection order. Changing the marker leaves the sum unchanged. Only the requested names appear, even when several aggregates share an input.
+
+Selecting a relation and naming `COUNT(extras: {})` as `scores` must not change the array's sum or count. With `extras: [7]`, the alias is 1, the sum is 5 and the count of scores is 2.
+
 # `go.query.inline_array.aggregate.alias-order`: Ordering parents by an aggregate alias
 
 - **Parents:** ["go.query.inline_array.aggregate"]
@@ -512,6 +521,13 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 For books with scores 1 and 5 and respective publisher ranks 5 and 1, `SUM(books: {field: score, filter: {score: {_gt: 2}}})` returns 5. A single `_and` or `_or` clause returns the same sum, and `_not` returns 1. Under `publisher`, the same operators on `rank` test the publisher of each book: `publisher: {_and: [{rank: {_gt: 2}}]}` sums to 1, as does `_or`, while `_not` sums to 5. A null logical operand adds no restriction. A filter that matches no books gives 0. An inline array of scores still tests each number itself, so `{_and: [{_gt: 2}]}` sums to 5.
 
 A filter on a joined publisher does not let a null score consume a place in an ordered `AVG` page. With scores `null, 10, 20` in position order and `filter: {publisher: {}}`, a limit of one gives `10`, and adding offset one gives `20`. `COUNT` still counts all three matching books.
+
+# `defra.query.one_to_many.aggregate.inputs`: Each aggregate target reads its own joined rows
+
+- **Parents:** ["go.query.one_to_many.aggregate"]
+- **Scenarios:** ["query::one_to_many::with_aggregate_inputs::the_count_reads_the_matching_selection_alias", "query::one_to_many::with_aggregate_inputs::both_targets_read_their_own_full_join"]
+
+With book scores 1 and 4, showing the low score under `low` and both under `all` leaves `COUNT(books: {})` at 2 in either selection order. With article ratings 7 and 9, summing both relations gives 21 in either target order even when the displayed lists show only 1 and 7. Private join fields never appear in the response.
 
 # `defra.query.one_to_many.aggregate.beside-paged-selection`: Aggregates beside a paged selection read every matching child
 

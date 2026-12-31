@@ -136,6 +136,28 @@ impl DocumentMapping {
         self.render_keys.push(RenderKey::new(index, key));
     }
 
+    /// Reuse an explicit projection of this slot. A join adds aggregate
+    /// outputs incrementally, so reserve names from the complete projection.
+    /// `:` keeps the private key outside GraphQL's name grammar.
+    pub(crate) fn render_aggregate_input(&mut self, index: usize, name: &str, output: &Self) {
+        if self.render_keys.iter().any(|key| key.index == index) {
+            return;
+        }
+        if output.try_find_index_from_render_key(name).is_some() {
+            self.add_render_key(index, format!("__agg_input:{name}"));
+        } else {
+            self.add_render_key(index, name);
+        }
+    }
+
+    pub(crate) fn aggregate_input(&self, name: &str) -> Option<&str> {
+        let index = self.first_index_of_name(name)?;
+        self.render_keys
+            .iter()
+            .find(|key| key.index == index)
+            .map(|key| key.key.as_str())
+    }
+
     /// Iterate over all field name → index entries
     pub fn indexes_by_name_iter(&self) -> impl Iterator<Item = (&str, &[usize])> {
         self.indexes_by_name
