@@ -83,15 +83,21 @@ test("the wasm32 jobs keep the default solver and RUSTC_BOOTSTRAP", () => {
   }
 });
 
-test("ci-scope publishes its decision, and the Feature checks that run on the next solver save a target directory", () => {
+test("ci-scope publishes its decision, and Feature checks has one rust-cache saver per solver", () => {
   const scopeJob = jobs["ci-scope"] as Job & { outputs: Record<string, string> };
   expect(scopeJob.outputs.next_solver).toBe("${{ steps.decide.outputs.next_solver }}");
   const job = jobs["feature-checks"];
   const rustCache = job.steps!.find((s) => s.uses?.startsWith("Swatinem/rust-cache"))!;
-  const nextSolverGroups = job.strategy!.matrix.include.map((m) => m.group).filter((g) => g !== "release");
-  const saves = (group: string) => render(rustCache.with!["save-if"], { env: { SAVE_CACHE: "true" }, matrix: { group } });
-  expect(saves("release")).toBe("true");
-  expect(nextSolverGroups.some((group) => saves(group) === "true")).toBe(true);
+  // The solver of each group that saves. The groups share one shared-key, so only
+  // the solver keeps two savers from writing the same cache entry.
+  const savers = (nextSolver: string) =>
+    job
+      .strategy!.matrix.include.map((m) => ({ matrix: { group: m.group }, needs: scope(nextSolver) }))
+      .filter((context) => render(rustCache.with!["save-if"], { ...context, env: { SAVE_CACHE: "true" } }) === "true")
+      .map((context) => render(cacheStep(job).with!["next-solver"], context))
+      .sort();
+  expect(savers("true")).toEqual(["false", "true"]);
+  expect(savers("false")).toEqual(["false"]);
 });
 
 test("every other job that sets up the compiler cache takes the scope's decision", () => {

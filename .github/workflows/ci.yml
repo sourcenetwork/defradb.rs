@@ -619,9 +619,10 @@ jobs:
             // Every run, the merge queue's included, compiles its Linux Rust jobs with
             // rustc's next trait solver (-Znext-solver=globally), which type-checks db
             // several times faster. The jobs that keep the default one: Feature checks
-            // (release), so code the default solver rejects still fails, and the two
-            // wasm32 jobs (WASM Build Check, Go converter), where the flag does not
-            // reach the wasm32 crates. This output is the one switch for every job.
+            // (release), so code in the cli and ffi dependency graphs that the default
+            // solver rejects still fails, and the two wasm32 jobs (WASM Build Check,
+            // Go converter), where the flag does not reach the wasm32 crates. This
+            // output is the one switch for every job.
             core.setOutput('next_solver', 'true');
             core.setOutput('heavy', heavy ? 'true' : 'false');
             // Every pull request, including one in the middle of its stack, checks
@@ -805,6 +806,8 @@ jobs:
             commands: |
               cargo clippy -p cli --no-default-features --features release-full --all-targets -- -D warnings
               cargo clippy -p cli --no-default-features --all-targets -- -D warnings
+              # cli depends on neither ffi nor defra-node, and release.yml ships ffi.
+              cargo check -p ffi --no-default-features --features native,wasmtime-runtime,p2p,vera --lib
           # The optional checks run in three jobs, grouped by the features they share, so
           # each build reuses its group's compilation and no job runs all thirteen in a row.
           - group: optional-otel
@@ -868,16 +871,18 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ needs.ci-scope.outputs.compiler_cache }}
-          # Feature checks (release) keeps the default solver: it clippy-checks the
-          # whole cli dependency graph, so code the default solver rejects fails
-          # here. rust-cache keys the two solvers apart, so release saves the
-          # default-solver target directory and minimal the next-solver one.
+          # Feature checks (release) keeps the default solver: it checks the cli and
+          # ffi dependency graphs, the two the release builds natively, so code there
+          # that the default solver rejects fails here (test targets outside cli are
+          # not checked). rust-cache keys the two solvers apart, so release saves the
+          # default-solver target directory and minimal the next-solver one. With the
+          # switch off both would share a key, so then only release saves.
           next-solver: ${{ matrix.group != 'release' && needs.ci-scope.outputs.next_solver || 'false' }}
           key: ${{ github.job }}-${{ strategy.job-index }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: feature
-          save-if: ${{ env.SAVE_CACHE == 'true' && (matrix.group == 'release' || matrix.group == 'minimal') }}
+          save-if: ${{ env.SAVE_CACHE == 'true' && (matrix.group == 'release' || (matrix.group == 'minimal' && needs.ci-scope.outputs.next_solver == 'true')) }}
       - uses: ./.github/actions/cargo-deps
       - name: Run feature checks
         run: ${{ matrix.commands }}

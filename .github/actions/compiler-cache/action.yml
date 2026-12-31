@@ -76,9 +76,10 @@ runs:
     # --target, so a wasm32 build gets no flag, and the jobs that build only for
     # wasm32 do not pass this input. RUSTC_BOOTSTRAP is job-wide, though: it also
     # reaches build-script probes and wasm32 compiles. Anything a job already put
-    # in the variable stays. sccache hashes rustc's arguments and kache its -Z
-    # flags and RUSTC_BOOTSTRAP, so a compile with the flag never hits an entry
-    # made without it.
+    # in the variable stays. The flag is in both caches' keys (sccache hashes
+    # rustc's arguments, kache its -Z flags), so a compile with it never hits an
+    # entry made without it; RUSTC_BOOTSTRAP is only in kache's, so sccache can
+    # share a flagless wasm32 compile with a default-solver one.
     - if: inputs.next-solver == 'true'
       shell: bash
       run: |

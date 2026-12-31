@@ -801,7 +801,10 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   `RUSTC_BOOTSTRAP=1`, set on the host target's rustflags only, so clippy gets it
   too and wasm builds do not). `Feature checks (release)`, `WASM Build Check` and
   `Go converter` keep the default solver, as do rustdoc and the jobs on hosted
-  runners, so code the default solver rejects still fails CI.
+  runners. `Feature checks (release)` checks the `cli` and `ffi` dependency
+  graphs, the two the release builds natively, so code there that the default
+  solver rejects still fails CI; test targets outside `cli` are not checked with
+  it.
 - **Only the top of a stack and its bottom (based on main) run CI.** A middle PR
   of a stack, one based on the branch below it, runs as a single PR whatever its
   labels, on every push and label event: the single PR's own checks, no suite,
