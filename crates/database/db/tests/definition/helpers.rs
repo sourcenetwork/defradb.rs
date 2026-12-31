@@ -336,19 +336,19 @@ fn a_sealed_blob_keeps_its_key_through_a_lens_and_gets_no_other_documents_key() 
         ),
         crdt::Crdts::default(),
     );
-    let sealed = |byte: u8| {
+    let sealed = |bytes: u8, seal: u8| {
         let mut list = pieces::PieceList::empty();
-        list.push(pieces::PieceHash::of(&[byte]), 1).unwrap();
-        let key = defra_core::blob::PieceKey::new([byte; 32]);
+        list.push(pieces::PieceHash::of(&[seal]), 1).unwrap();
+        let key = defra_core::blob::PieceKey::new([seal; 32]);
         defra_core::BlobValue::with_body(
-            defra_core::BlobValue::inline(vec![byte; 100_000]).id(),
+            defra_core::BlobValue::inline(vec![bytes; 100_000]).id(),
             defra_core::BlobBody::sealed(list.root(), key),
         )
         .unwrap()
     };
     let mut original = Document::new(collection.schema_arc());
     original
-        .set("audio", document::NormalValue::Blob(sealed(1)))
+        .set("audio", document::NormalValue::Blob(sealed(1, 1)))
         .unwrap();
     let answered = |field: &str, blob: &defra_core::BlobValue| {
         let answer =
@@ -356,16 +356,23 @@ fn a_sealed_blob_keeps_its_key_through_a_lens_and_gets_no_other_documents_key() 
         lens_doc_to_document(answer, &original, &collection)
     };
 
-    let copied = answered("copy", &sealed(1));
-    let foreign = answered("audio", &sealed(2));
-
-    assert_eq!(
-        copied.get("copy"),
-        Some(&document::NormalValue::Blob(sealed(1)))
-    );
+    // Two Blob values are equal when their bytes are, so the key is compared itself.
+    let key = |doc: &Document, field: &str| match doc.get(field) {
+        Some(document::NormalValue::Blob(blob)) => {
+            assert!(blob.is_sealed(), "{field} stays sealed");
+            blob.sealed_key().cloned()
+        }
+        other => panic!("{field} is no blob: {other:?}"),
+    };
+    let copied = answered("copy", &sealed(1, 1));
+    assert!(key(&copied, "copy") == sealed(1, 1).sealed_key().cloned());
     assert!(copied.to_cbor().is_ok());
-    assert!(matches!(
-        foreign.get("audio"),
-        Some(document::NormalValue::Blob(blob)) if blob.is_sealed() && blob.sealed_key().is_none()
-    ));
+
+    for (bytes, seal) in [(2, 2), (1, 2), (2, 1)] {
+        let foreign = answered("audio", &sealed(bytes, seal));
+        assert!(
+            key(&foreign, "audio").is_none(),
+            "bytes {bytes} under seal {seal} get no key"
+        );
+    }
 }
