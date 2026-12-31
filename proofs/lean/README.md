@@ -71,6 +71,7 @@ The model proves:
 | `HttpClient.BodyDeadline.ends_after_timeout` / `at_most_one_timeout` / `deadline_wins_over_a_ready_piece` / `never_waits_past_the_deadline` / `no_timeout_before_the_deadline` / `no_limit_no_timeout` | A body stream gives one timeout once the limit passes, even with a piece ready, then only its end; `old_reads_after_timeout` and `late_reads_past_the_deadline` are the code before each fix. | `crates/building-blocks/net/src/http/response.rs` |
 | `RetrySchedule.restart_rung_le_one` / `restart_never_later` / `restart_within_first_rung` / `restart_respects_backpressure` / `bump_climbs` | A delivery returns a peer's retry clock to the first rung at most, never later than its deadline, and never before the receiver's backpressure deadline; a failed pass climbs one rung. | `crates/engine/storage/src/stores/retry_info.rs` |
 | `TxnAdmission.embedder_admits_every` / `byIdentity_admits_iff` / `byIdentity_turns_away_stranger` / `admits_beginner` / `default_is_byIdentity` | An embedder registry lets every request into its transactions; an identity registry, the default, lets in exactly the identity that began one; the beginner always gets in. | `crates/database/db/src/txn/registry/mod.rs` |
+| `RollupClaims.replace` / `preserve` / `scope` | Removing a rollup frees only its own series in its own view. | `crates/database/db/src/collection/series.rs` |
 | `PincHybridIdentity.invalid_ed25519_half_is_refused` / `invalid_ml_dsa_65_half_is_refused` / `missing_hybrid_public_key_is_refused` / `mismatched_hybrid_public_key_is_refused` / `mismatched_legacy_public_key_is_refused` / `mismatch_is_checked_before_length` / `legacy_origin_without_key_still_verifies` / `hybrid_node_id_encoding` / `legacy_node_id_encoding` / `same_seeds_same_identity` / `different_ml_dsa_seed_different_identity` / `independent_ml_dsa_seed_is_kept` | A hybrid origin needs both signatures, its source key and a key binding to the node id; a legacy origin needs only its Ed25519 half and may omit its key, but a key it carries must bind to its node id. A key that does not bind is refused before any length check. A hybrid node id prints as `04.` and 64 hex characters, a legacy one without the prefix. The same two stored seeds name the same identity, changing only the ML-DSA-65 seed changes it, and that seed is kept as stored. | `crates/database/pinc/src/identity.rs`, `crates/database/pinc/src/serve.rs`, `crates/database/pinc/src/topics.rs` |
 | `ProviderHealth.rank_perm` / `rank_keeps_healthy_source_first` / `rank_all_healthy` / `next_delay_in_range` / `stale_starts_over` / `forget_keeps_fresh` / `forget_drops_stale` | Ranking a root's fetch providers only reorders them and keeps a healthy announcer first; a fast-failure cool-down stays within 2..30 s, starts over once stale, and pruning drops exactly the stale entries. | `crates/database/p2p/src/sync/coordinator/provider_health.rs` |
 | `LocalFetchPermit.released_before_send` / `release_preserves_queue` | A locally complete fetch returns its peer permit before waiting to send its merge event, without changing queue occupancy. | `crates/database/p2p/src/sync/coordinator/dag_fetcher.rs` |
@@ -78,6 +79,7 @@ The model proves:
 | `Arbitration.roll_le_bound` / `troll_le_bound` / `record_first` / `troll_full` / `iter_monotone_up` / `iter_stays_below` / `decay_geometric` / `troll_decay_up` / `troll_decay_down` / `dither_mean` / `expected_useful_le` | The arbitration estimators stay within what they were fed (no overflow), take their first sample as is, approach a steady input without overshoot, decay geometrically (per sample, or by `2^(-Δt/H)` per unit of time), move by their exact share on average under the dither (so a sub-unit share never freezes them), and the expected time to a useful fetch is at most 64 fetches' cost. | `crates/database/p2p/src/sync/arbitration/` |
 | `Arbitration.bucket_order_any_score` / `bucket_apart_keeps_order` / `inversion_within_bucket` / `same_score_keeps_due_order` / `rearmed_root_goes_behind` | Ordering due roots by (1 s bucket, score, due time) keeps bucket order for any score: a root is passed only by roots due less than one bucket after it (`ACT_AttemptsStartInDueOrder` at bucket resolution), and a root re-armed a backoff of at least a bucket still queues behind (`ACT_EndedAttemptQueuesBehind`). | `crates/database/p2p/src/sync/arbitration/due_order.rs` |
 | `Arbitration.table_is_floor` / `table_decreasing` / `table_wraps` / `weight_le_one` / `weight_full_after_silence` / `weight_zero_gap` / `weight_first_ms` and the side conditions on the constants | The Q16 weight table is exactly `⌊65536 · 2^(-i/64)⌋` and falls step by step, the interpolated Q32 weight never exceeds one, a long silence starts the estimate over, a zero gap (a clock gone backwards) moves nothing and a 1 ms gap already moves something; the side conditions hold on the values `Conformance.lean` binds to the Rust constants. | `crates/database/p2p/src/sync/arbitration/{mod,ewma}.rs` |
+| `MembershipOrder.all_rows` / `page` / `first_page` | Order each matching suffix before taking a page from reversed membership lookups. | `crates/engine/query/src/planner/index_selection/conditions.rs` |
 | `AllScanEmptyArray.all_scan_complete` / `all_scan_sound` / `value_scan_iff` / `value_scan_skips_empty` / `neg_scan_finds_empty` / `any_scan_complete` / `nil_not_all` / `empty_all` / `empty_arrays_never_clash` / `neg_no_entry_misses_empty` / `neg_all_negative_misses_inner` / `neg_skip_marker_misses_empty` / `same_path_scan_complete` / `neg_split_paths_miss_empty` / `pinned_scan_complete` / `neg_mixed_scan_misses` / `narrowed_scan_complete` / `neg_unguarded_scan_misses` / `chosen_scan_pins` / `chosen_scan_complete` / `neg_nin_pin_misses` / `neg_bare_path_pin_misses` / `entry_scan_complete` / `neg_null_eq_scan_misses` / `separate_any_complete` / `neg_joined_any_misses` / `clause_scan_complete` / `neg_cross_clause_filter_misses` / `neg_in_object_member_misses` / `neg_property_under_all_answers` | `_all` finds every matching document, empty arrays through their marker; other scans never return an empty array, while a bare negative scan reads the marker; a null array never matches `_all`; empty arrays never clash in a unique index. The old writer, which stored nothing for `[]`, misses them, and so does a negative op under `_all`, a bare `_ne` that skips the marker, or a marker lookup at a path other than the one scanned. A scan tests a `_like` pattern only at the path it reads and, under `_any`, only from its own clause; a full scan is pinned only by a condition that a missing path fails and that is not a bare negative at a path; bounds from two `_any` clauses are never joined. A null check at a path, an `_in` with an object member and a property under `_all` each make the index answer differ from a full scan, so the planner sends them to a full scan. | `crates/building-blocks/document/src/{json_leaf,normal}.rs`, `crates/engine/query/src/planner/index_selection/{filter_to_scan,conditions,json_empty_array,path_bounds,types}.rs` |
 | `CollectionCacheLayers.add_view` / `remove_view` / `fold_view` / `populate_view` / `add_recent_bounded` / `add_recent_names_nodup` / `remove_recent_names_nodup` / `names_nodup` / `len_eq_names_length` | The transaction collection cache's folded and recent layers answer exactly like one map; every name is reported once, the reported length is the size of the view's domain, and the recent layer a load copies stays within its bound. | `crates/database/db/src/collection/cache.rs` |
 | `WorkerAutoCount.never_zero` / `within_usable` / `at_most_performance` / `efficiency_absorbs` / `performance_gives_rest` / `no_performance` | Auto sizing honors the quota and the floor of one. Efficiency cores absorb the set-aside first; performance cores give up exactly the uncovered share before the cap and floor. When there are no performance cores, the count is the usable CPUs less the set-aside, with a floor of one. | `crates/foundation/workers/src/placement/mod.rs` |
@@ -105,6 +107,7 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 `confirm_serving`.
 
 `#print axioms` status checked with Lean 4.18:
+- `RollupClaims.replace`, `RollupClaims.preserve`, `RollupClaims.scope`: `[propext]`.
 
 - `CliRootdir.same_destination`, `CliRootdir.external_unchanged`: *(no axioms)*. Relative and absolute spellings of the root agree, and an absolute child keeps its own destination.
 
@@ -122,6 +125,11 @@ Node startup after a store rewrite (`MissingStoreRoot`):
 - `original` and `untrusted`: no axioms
 - `empty`: `[propext]`
 
+Global argument precedence (`GlobalOptionOrder`): The last explicit value wins on either side of a command.
+See `crates/entry-points/cli/src/cli.rs`.
+
+- `placement`, `fallback`: *(no axioms)*
+
 View ACP cleanup and action recovery:
 
 - `ViewAcpAbort.commit_keeps`, `abort_cleans_unused`, `abort_keeps_twin`: *(no axioms)*. Transaction aborts undo only registrations no committed view uses; commits retain their registrations.
@@ -131,6 +139,11 @@ View ACP cleanup and action recovery:
 - `ViewActionOutcome.completion_count`: `[propext]`; `completion_status`: `[propext, Quot.sound]`. Recovery reports every completed action.
 - `ViewOutcomeVisibility.eventPresenceImpliesCacheRestored`, `nonlandedDoesNotAnnounce`: `[propext]`; `failedReloadDoesNotAnnounce`: *(no axioms)*. Recovery announces only durable state whose live catalog was restored.
 - `ViewAcpCleanupGeneration.legacy_is_distinct`, `encoded_token_fits`: `[propext, Quot.sound]`; `encoding_is_injective`: `[propext]`; `allocation_order_is_preserved`: *(no axioms)*. Durable cleanup tokens remain distinct from legacy tokens and preserve engine allocation order.
+
+PostgreSQL parameter types (`PgParameterOid`): An unrecognized declaration cannot become a request for inference.
+See `crates/database/pg-compat/src/wire/process.rs`.
+
+- `accepted`, `first_bad`, `later_bad`: *(no axioms)*
 
 HTTP client redirects (`HttpClient.Redirect`):
 
@@ -181,10 +194,26 @@ See `crates/entry-points/cli/src/commands/client/http_client/types.rs`.
 
 - `missing`, `explicit`, `errors`: *(no axioms)*
 
+Named saves after migration (`MigratedNamedSave`): A patch overrides the migrated value only for supplied fields.
+See `crates/engine/query/src/plan/mutation/upsert.rs`.
+
+- `omitted`, `overrideValue`, `discard`: *(no axioms)*
+
 Provider ranking (`ProviderHealth.Ranking`):
 
 - `ProviderHealth.rank_perm`, `rank_keeps_healthy_source_first`, `stale_starts_over`, `forget_keeps_fresh`, `forget_drops_stale`: `[propext]`
 - `ProviderHealth.rank_all_healthy`, `next_delay_in_range`: `[propext, Classical.choice, Quot.sound]`
+
+Composite membership order (`MembershipOrder`):
+
+- `all_rows`, `page`: `[propext]`
+- `first_page`: *(no axioms)*
+
+Nested aggregate targets (`SubgroupTargets`): Subtotals share visible input without sharing a filter.
+See `crates/engine/query/src/plan/groupby/rendering.rs`.
+
+- `selected`: `[propext]`
+- `partition`: `[propext, Quot.sound]`
 
 DAG fetch arbitration (`Arbitration`, 48 theorems):
 
@@ -299,6 +328,12 @@ Convergence:
 - `composite_merge_assoc`: `[propext]`
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
+
+Nullable PostgreSQL pages (`SqlPageBounds`): A missing cap and a missing skip are independent. Zero still requests an empty page.
+See `crates/database/pg-compat/src/bridge/dml.rs`.
+
+- `suffix`: *(no axioms)*
+- `prefixRows`, `allRows`, `zeroRows`: `[propext]`
 
 Generic `CrdtField` core:
 
