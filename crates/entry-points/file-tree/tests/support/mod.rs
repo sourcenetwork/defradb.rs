@@ -24,7 +24,7 @@ pub fn xorshift(seed: u64, len: usize) -> Vec<u8> {
     out
 }
 
-pub async fn tree(node: &Node, who: &Did) -> FileTree<'_> {
+pub async fn tree<'n>(node: &'n Node, who: &Did) -> FileTree<'n> {
     node.with_identity(who.clone())
         .add_collection(&FileTree::sdl("Files"))
         .await

@@ -290,14 +290,14 @@ mod tests {
                     }
                 })
                 .collect();
-            for i in 0..count {
+            for (i, id) in ids_all.iter().enumerate() {
                 assert!(
                     top_within(&lifted, i, count),
                     "code {code}: folder {i} does not reach the top"
                 );
                 if top_within(&parents, i, count) {
                     assert!(
-                        !strays_now.iter().any(|id| id == &ids_all[i]),
+                        !strays_now.contains(id),
                         "code {code}: folder {i} reached the top before"
                     );
                 }
