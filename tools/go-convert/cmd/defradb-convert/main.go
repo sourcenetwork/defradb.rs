@@ -158,10 +158,14 @@ func run(args []string) error {
 	}
 	// An explicit `--created 0` is the Unix epoch, and the same store converts
 	// to the same bytes with it; only an omitted flag takes the current time.
-	stamped := false
+	// The same holds for `--locked-owner ""`, which is a name, and not one.
+	stamped, named := false, false
 	flags.Visit(func(visited *flag.Flag) {
-		if visited.Name == "created" {
+		switch visited.Name {
+		case "created":
 			stamped = true
+		case "locked-owner":
+			named = true
 		}
 	})
 	if len(positional) != 1 {
@@ -171,8 +175,13 @@ func run(args []string) error {
 	if *out == "" {
 		return errors.New("pass the backup file with -o")
 	}
-	if *lockedOwner != "" && !*lockBroken {
+	if named && !*lockBroken {
 		return errors.New("--locked-owner names who owns the documents --lock-broken-access locks: pass both")
+	}
+	// Options takes an empty LockedOwner as none, so an empty name is checked
+	// here; convert.Run checks every other one.
+	if named && *lockedOwner == "" {
+		return convert.CheckLockedOwner(*lockedOwner)
 	}
 	root := positional[0]
 

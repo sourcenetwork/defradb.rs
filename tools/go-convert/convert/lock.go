@@ -20,7 +20,7 @@ import (
 
 // lockedOwner is the identity a locking conversion registers each locked
 // object to, with no other relationship: named, when the caller names one
-// (checked by checkLockedOwner), else the node's own identity, the key Go
+// (checked by CheckLockedOwner), else the node's own identity, the key Go
 // keeps in its keyring under `node-identity-key`, which a Rust node started
 // on that keyring takes as its own. Only whoever holds that identity's key
 // reads, writes or shares a locked object, so it is never public; with
@@ -41,12 +41,12 @@ func lockedOwner(s *store.Store, named string) (string, error) {
 	return did, nil
 }
 
-// checkLockedOwner refuses an owner named for the locked objects that is not
+// CheckLockedOwner refuses an owner named for the locked objects that is not
 // the `did:key` the Rust node derives from a public key an identity can hold:
 // the base58btc multibase of the key's multicodec and the key. A DID of no
 // key, such as a mistyped one, would leave the locked objects to an owner no
 // one can act as.
-func checkLockedOwner(named string) error {
+func CheckLockedOwner(named string) error {
 	refused := fmt.Errorf("the locked documents' owner %q is not the did:key of a public key "+
 		"(ed25519, secp256k1, P-256 or ML-DSA-65) an identity can hold", named)
 	encoded, ok := strings.CutPrefix(named, "did:key:")

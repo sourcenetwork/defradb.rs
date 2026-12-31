@@ -3,9 +3,12 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,9 +67,24 @@ func TestTheLockFlagConvertsAStoreItWouldRefuse(t *testing.T) {
 	if err := run(args); err == nil || !strings.Contains(err.Error(), "--lock-broken-access") {
 		t.Fatalf("the broken fixture without --lock-broken-access: %v", err)
 	}
-	if err := run(append(args, "--locked-owner", "did:key:z6MkAdministrator")); err == nil ||
-		!strings.Contains(err.Error(), "pass both") {
-		t.Fatalf("--locked-owner without --lock-broken-access: %v", err)
+	// An empty name is one that was given, and is no DID.
+	for _, owner := range [][]string{
+		{"--locked-owner", "did:key:z6MkAdministrator"},
+		{"--locked-owner", ""},
+		{"--locked-owner="},
+	} {
+		if err := run(slices.Concat(args, owner)); err == nil || !strings.Contains(err.Error(), "pass both") {
+			t.Fatalf("%q without --lock-broken-access: %v", owner, err)
+		}
+	}
+	for _, owner := range [][]string{{"--locked-owner", ""}, {"--locked-owner="}} {
+		err := run(slices.Concat(args, []string{"--lock-broken-access"}, owner))
+		if err == nil || !strings.Contains(err.Error(), `owner "" is not the did:key of a public key`) {
+			t.Fatalf("%q with --lock-broken-access: %v", owner, err)
+		}
+		if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%q left a backup: %v", owner, err)
+		}
 	}
 	node, err := os.ReadFile(filepath.Join(dir, "node-identity"))
 	if err != nil {

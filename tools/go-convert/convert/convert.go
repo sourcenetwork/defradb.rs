@@ -67,7 +67,7 @@ type CollectionReport struct {
 // Run converts the Go store opened as s, writing the archive into w.
 func Run(s *store.Store, w io.Writer, options Options) (*Report, error) {
 	if options.LockBrokenAccess && options.LockedOwner != "" {
-		if err := checkLockedOwner(options.LockedOwner); err != nil {
+		if err := CheckLockedOwner(options.LockedOwner); err != nil {
 			return nil, err
 		}
 	}
