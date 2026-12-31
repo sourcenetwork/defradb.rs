@@ -70,9 +70,11 @@ func CheckLockedOwner(named string) error {
 // an identity can sign a request's token with.
 func isIdentityKey(codec uint64, key []byte) bool {
 	switch codec {
-	case 0xed: // ed25519-pub: a point, decoded as `ed25519-dalek` decodes it
-		_, err := new(edwards25519.Point).SetBytes(key)
-		return err == nil
+	case 0xed: // ed25519-pub: the canonical encoding of a point, not of small order
+		// SetBytes also reads a y not below the field's prime, and a sign bit on x = 0.
+		point, err := new(edwards25519.Point).SetBytes(key)
+		return err == nil && bytes.Equal(point.Bytes(), key) &&
+			new(edwards25519.Point).MultByCofactor(point).Equal(edwards25519.NewIdentityPoint()) == 0
 	case 0xe7: // secp256k1-pub: the uncompressed point
 		// ParsePubKey also reads the compressed and hybrid forms.
 		public, err := secp256k1.ParsePubKey(key)
@@ -202,8 +204,8 @@ func refusal(broken, dependents []brokenRule) error {
 			"a locked object:", dependents)
 	}
 	text.WriteString("\nconvert a store without them, or convert with --lock-broken-access to carry " +
-		"every document they affect locked: owned by the node's own identity and shared with no one, " +
-		"so only the node's administrator, acting as that identity, reads, writes or shares it")
+		"every document they affect locked: owned by the node's own identity, or the one --locked-owner " +
+		"names, and shared with no one")
 	return errors.New(text.String())
 }
 

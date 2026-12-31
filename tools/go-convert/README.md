@@ -93,6 +93,7 @@ it as its own identity too. `--locked-owner <did>` names another owner, such as
 the identity of the node the backup is restored into, and hands the locked
 documents to whoever holds that DID's key; it must be the `did:key` the Rust
 node derives from an ed25519, secp256k1, P-256 or ML-DSA-65 public key (for
+ed25519, of the canonical encoding of a point, not of small order; for
 secp256k1 and P-256, of the uncompressed point on its curve), checked on every
 run. With neither (a Go node that ran without a keyring), a locking conversion
 is refused.
@@ -111,12 +112,14 @@ ACP, for the documents the restore creates. A node that already holds one of
 the documents fails the import at that document's relationship and keeps its
 own registration of it, and a peer that receives a locked document's blocks
 by replication registers it by its own rules, as it does any policied
-document.
+document. The lock holds once the import has completed; after an import that
+failed, treat the documents it created as unprotected until one completes.
 
-To open a locked document on the Rust node, the node's administrator acts as
-the owning identity, with the client's `--identity-name node-identity-key` on
-the node's keyring (or `--identity <type>:<hex key>`, or an HTTP bearer token
-signed with that key), and shares it through the normal access control:
+To open a locked document on the Rust node, whoever holds the owning identity's
+key acts as it, with the client's `--identity <type>:<hex key>` or an HTTP
+bearer token signed with that key, and shares it through the normal access
+control. For the default owner, the node's own identity, that can also be
+`--identity-name node-identity-key` on the node's keyring:
 
 ```sh
 defradb client --identity-name node-identity-key acp document relationship add \
@@ -125,13 +128,13 @@ defradb client --identity-name node-identity-key acp document relationship add \
 
 Any relation but `owner` the document's policy declares can be granted (the Go
 policy's relations, or `reader`, `updater`, `deleter` or `admin` on the default
-stand-in), and taken back with `relationship delete`; acting as the owner, the
-administrator also reads, updates and deletes the document. With node access
-control on, the node's own identity holds every node permission and needs no
-grant; the identities it shares a document with need the node permissions any
-reader does (`get-collection`, `read-document`). A `--locked-owner` that is not
-the node's identity needs `add-dac-relation` (and `delete-dac-relation`) from a
-node administrator, as any identity sharing a document does.
+stand-in), and taken back with `relationship delete`; the owner also reads,
+updates and deletes the document. With node access control on, the node's own
+identity holds every node permission and needs no grant; the identities it
+shares a document with need the node permissions any reader does
+(`get-collection`, `read-document`). A `--locked-owner` that is not the node's
+identity needs `add-dac-relation` (and `delete-dac-relation`) from a node
+administrator, as any identity sharing a document does.
 
 Ownership itself cannot move off the owning identity through the CLI or HTTP
 API today: neither has an ownership transfer, and `owner` is never added or

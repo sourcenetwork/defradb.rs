@@ -23,8 +23,7 @@
 // it holds no definition of, and so is document access control the Rust node
 // cannot hold, naming every rule and the documents it is on; with
 // --lock-broken-access those documents are carried locked instead, owned by
-// the node's own identity (or the --locked-owner DID) and shared with no one,
-// so only the node's administrator, acting as that identity, reaches them.
+// the node's own identity (or the --locked-owner DID) and shared with no one.
 package main
 
 import (
@@ -100,12 +99,12 @@ A collection under a
 policy that cannot be carried is restored under the policy the Rust node uses
 when it holds none (owner, admin, reader, updater, deleter), under the same
 ID, with all its documents locked.
-The conversion prints what it locked. On the Rust node, the node's
-administrator acts as the owning identity (defradb client --identity-name
-node-identity-key, or a token signed with its key) and grants relations on a
-locked document with defradb client acp document relationship add. Ownership
-itself cannot move off that identity through the CLI or HTTP API today; see
-tools/go-convert/README.md.
+The conversion prints what it locked. On the Rust node, whoever holds the owning
+identity's key acts as it (defradb client --identity, or a token signed with
+that key; --identity-name node-identity-key on the node's keyring for the
+default owner, the node identity) and grants relations on a locked document with
+defradb client acp document relationship add. Ownership itself cannot move off
+that identity through the CLI or HTTP API today; see tools/go-convert/README.md.
 `
 
 func main() {
@@ -223,8 +222,7 @@ func run(args []string) error {
 		*out, len(report.Collections), report.Blocks, report.Trailer)
 	fmt.Printf("collections: %s\n", strings.Join(names, ", "))
 	if len(report.Locked) > 0 {
-		fmt.Printf("locked %d objects: owned by %s and shared with no one, so only the node's "+
-			"administrator, acting as that identity, reads, writes or shares them "+
+		fmt.Printf("locked %d objects: owned by %s and shared with no one "+
 			"(README: Rules the Rust node cannot carry)\n", len(report.Locked), report.LockedOwner)
 		for _, locked := range report.Locked {
 			object := "document " + locked.Object

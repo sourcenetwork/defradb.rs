@@ -551,17 +551,24 @@ func TestALockedOwnerThatIsNoKeysDIDIsRefused(t *testing.T) {
 	}
 
 	refused := map[string]string{
-		"another method":             "did:example:administrator",
-		"not base58btc":              "did:key:typo",
-		"not a key":                  "did:key:defradb-convert-locked",
-		"a hash's multicodec":        didKey(t, varint.ToUvarint(0x12), make([]byte, 32)),
-		"too few bytes":              didKey(t, k1, make([]byte, 10)),
-		"compressed secp256k1":       didKey(t, k1, keys.k1.SerializeCompressed()),
-		"compressed P-256":           didKey(t, p256, elliptic.MarshalCompressed(elliptic.P256(), keys.r1.X, keys.r1.Y)),
-		"off-curve secp256k1":        didKey(t, k1, offCurve(k1Point)),
-		"off-curve P-256":            didKey(t, p256, offCurve(keys.r1Point)),
-		"hybrid secp256k1":           didKey(t, k1, hybrid),
-		"ed25519 bytes of no point":  didKey(t, varint.ToUvarint(0xed), append([]byte{2}, make([]byte, 31)...)),
+		"another method":            "did:example:administrator",
+		"not base58btc":             "did:key:typo",
+		"not a key":                 "did:key:defradb-convert-locked",
+		"a hash's multicodec":       didKey(t, varint.ToUvarint(0x12), make([]byte, 32)),
+		"too few bytes":             didKey(t, k1, make([]byte, 10)),
+		"compressed secp256k1":      didKey(t, k1, keys.k1.SerializeCompressed()),
+		"compressed P-256":          didKey(t, p256, elliptic.MarshalCompressed(elliptic.P256(), keys.r1.X, keys.r1.Y)),
+		"off-curve secp256k1":       didKey(t, k1, offCurve(k1Point)),
+		"off-curve P-256":           didKey(t, p256, offCurve(keys.r1Point)),
+		"hybrid secp256k1":          didKey(t, k1, hybrid),
+		"ed25519 bytes of no point": didKey(t, varint.ToUvarint(0xed), append([]byte{2}, make([]byte, 31)...)),
+		// y = p+1 names the identity, and y = p+3 a point of large order.
+		"ed25519 y = p+1": didKey(t, varint.ToUvarint(0xed),
+			slices.Concat([]byte{0xee}, bytes.Repeat([]byte{0xff}, 30), []byte{0x7f})),
+		"ed25519 y = p+3": didKey(t, varint.ToUvarint(0xed),
+			slices.Concat([]byte{0xf0}, bytes.Repeat([]byte{0xff}, 30), []byte{0x7f})),
+		"ed25519 identity":           didKey(t, varint.ToUvarint(0xed), append([]byte{1}, make([]byte, 31)...)),
+		"ML-DSA-65 a byte short":     didKey(t, varint.ToUvarint(0x1211), bytes.Repeat([]byte{42}, 1951)),
 		"a varint longer than it is": didKey(t, []byte{0xe7, 0x81, 0x00}, k1Point),
 	}
 	for _, fixture := range []string{"broken", "policied"} {
