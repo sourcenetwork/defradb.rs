@@ -39,11 +39,7 @@ pub(super) async fn named_access_decision(
 }
 
 fn validate_observation_ids(collection: &str, doc_ids: &[String]) -> Result<()> {
-    let mut name = collection.chars();
-    if !name
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        || !name.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    if !schema::is_name(collection)
         || collection.len() > 1024
         || doc_ids.is_empty()
         || doc_ids.len() > MAX_OWNER_OBSERVATIONS
