@@ -88,11 +88,11 @@ pub use rest::{
 pub use runner::{DocFetcher, FetchByIdsResult, QueryRunner, SeQueryTransport};
 pub use sdl_parse::{parse_sdl, parse_sdl_with_known_collections};
 pub use select_convert::select_to_go_json;
-pub use view_source::{select_blob_members, SourceCollections};
 pub use txn::{
     txn_job, NoOpTransactionRegistry, SharedTurn, TransactionContext, TransactionGuard,
     TransactionHandle, TransactionRegistry, TxnJob, TxnOutput, TxnTurn,
 };
+pub use view_source::{select_blob_members, SourceCollections};
 
 pub mod prepared;
 
