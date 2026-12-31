@@ -11,7 +11,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         // A range works out which blocks to open and which bytes to cut off, so a
         // slip in either answers wrong bytes with no error.
         family: "Sealed blob range",
-        name: "range_is_the_plain_range / past_the_end_is_refused / too_short_is_refused / an_empty_value_answers_nothing / neg_without_the_number — a range of a sealed value answers exactly the value's own bytes at that place, cut off at the value's end, and never a byte of a nonce or a tag; a range that starts past the end is refused, and so are stored bytes too short for one block; without the number sealed in, a moved block would be read as if it were in place",
+        name: "range_is_the_plain_range / past_the_end_is_refused / too_short_is_refused / an_empty_value_answers_nothing / neg_without_the_number — a range of a sealed value answers exactly the value's own bytes at that place, cut off at the value's end, and never a byte of a nonce or a tag; a range that starts past the end is refused, an empty value asked for bytes among them, and so are stored bytes too short for one block; without the number sealed in, a moved block would be read as if it were in place",
         axis: Lean,
         anchor: "crates/engine/storage/src/stores/sealed_range.rs read_sealed, plain_len",
         model_ref: "SealedBlobRange.range_is_the_plain_range / past_the_end_is_refused / too_short_is_refused / an_empty_value_answers_nothing / neg_without_the_number (lake build)",
@@ -19,15 +19,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/engine/storage/src/stores/sealed_range_tests.rs ranges_across_blocks_read_back, a_moved_block_does_not_open, a_changed_byte_fails_a_range, a_range_past_the_end_is_clamped_to_it, a_range_starting_at_the_end_is_refused; tools/integration-test/tests/testo/blob/encrypted.rs an_encrypted_large_value_reads_back_whole_and_by_range",
     },
     Property {
-        // The plain length is worked out from the stored one, and an unchanged
-        // block must keep its stored bytes for a later version to reuse them.
+        // The plain length is worked out from the stored one, and a block sealed
+        // again under the same nonce keeps its stored bytes.
         family: "Sealed blob range",
-        name: "full_block_is_64_kib / stored_length / size_from_stored / block_is_where_it_is_looked_for / a_changed_block_leaves_the_others — a sealed value is stored 28 bytes longer for every block, that length alone gives the plain length back, block i starts at i times 64 KiB, and other bytes in one block leave the stored bytes of the others as they were",
+        name: "full_block_is_64_kib / stored_length / size_from_stored / block_is_where_it_is_looked_for / a_changed_block_leaves_the_others — a sealed value is stored 28 bytes longer for every block, that length alone gives the plain length back, block i starts at i times 64 KiB, and under fixed nonces other bytes in one block leave the stored bytes of the others as they were",
         axis: Lean,
-        anchor: "crates/engine/storage/src/stores/sealed_range.rs seal_blocks, sealed_len, plain_len; crates/database/db/src/write/blob_cut.rs seal_and_cut",
+        anchor: "crates/engine/storage/src/stores/sealed_range.rs seal_blocks, sealed_len, plain_len; crates/database/db/src/write/blob_cut.rs seal_and_cut; crates/foundation/crypto/src/encryption/aes.rs encrypt_aes_in_place",
         model_ref: "SealedBlobRange.full_block_is_64_kib / stored_length / size_from_stored / block_is_where_it_is_looked_for / a_changed_block_leaves_the_others (lake build)",
         tiers: &[Contract],
-        bound_by: "crates/engine/storage/src/stores/sealed_range_tests.rs lengths_around_a_block_border, plain_len_refuses_lengths_no_value_has, the_whole_value_opens_and_checks_the_tag; tools/integration-test/tests/testo/blob/encrypted.rs a_large_value_in_an_encrypted_field_is_sealed_under_its_own_key",
+        bound_by: "crates/engine/storage/src/stores/sealed_range_tests.rs lengths_around_a_block_border, plain_len_refuses_lengths_no_value_has, the_whole_value_opens_and_checks_the_tag, equal_blocks_are_stored_differently; crates/foundation/crypto/src/encryption/aes.rs two_seals_of_one_text_differ_even_with_a_fixed_nonce; tools/integration-test/tests/testo/blob/encrypted.rs a_large_value_in_an_encrypted_field_is_sealed_under_its_own_key",
     },
     Property {
         // Two seals of the same bytes differ, and an immutable field is compared

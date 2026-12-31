@@ -5,7 +5,7 @@ use std::sync::Arc;
 use defra_core::{PieceKey, SealRef};
 use pieces::{CutSpec, PieceCutter, PieceList, PieceSizes};
 
-use super::{plain_len, read_sealed, seal_blocks, sealed_len, sealed_range, PLAIN};
+use super::{plain_len, read_sealed, seal_blocks, sealed_len, sealed_range, NONCE, PLAIN};
 use crate::backends::RegolithStore;
 use crate::corekv::engine_retry_options;
 use crate::stores::piece_range::RangeError;
@@ -118,6 +118,7 @@ fn ranges_at_the_start_inside_across_and_to_the_last_byte() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.access.encrypted")]
 fn ranges_across_blocks_read_back() {
     workers::block_on(async {
         let (_, pieces) = open_store();
@@ -150,6 +151,7 @@ fn ranges_across_blocks_read_back() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.access.encrypted")]
 fn lengths_around_a_block_border() {
     workers::block_on(async {
         let seal_key = key(11);
@@ -180,6 +182,7 @@ fn lengths_around_a_block_border() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.access.encrypted")]
 fn a_moved_block_does_not_open() {
     workers::block_on(async {
         let (_, pieces) = open_store();
@@ -209,6 +212,7 @@ fn a_moved_block_does_not_open() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.access.encrypted")]
 fn a_changed_byte_fails_a_range() {
     workers::block_on(async {
         let (_, pieces) = open_store();
@@ -234,6 +238,17 @@ fn a_changed_byte_fails_a_range() {
         assert_eq!(bytes, plain[..10]);
     })
     .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.access.encrypted")]
+fn equal_blocks_are_stored_differently() {
+    let plain = vec![0x5a; 2 * PLAIN as usize];
+    let sealed = sealed_bytes(&plain, &key(14));
+    let block = sealed_len(PLAIN) as usize;
+
+    assert_ne!(sealed[..NONCE], sealed[block..block + NONCE]);
+    assert_ne!(sealed[NONCE..block], sealed[block + NONCE..2 * block]);
 }
 
 #[test]
