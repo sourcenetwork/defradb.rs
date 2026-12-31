@@ -299,6 +299,7 @@ fn a_views_slice_is_read_once_and_past_the_end_is_refused() {
 #[test]
 #[mantra_macros::req_test("defra.blob.read")]
 fn a_view_reads_the_blob_of_a_related_document() {
+    const SLICE: &str = "bytes(offset: 1, length: 2)";
     let sdl = |name: &str, materialized: bool| {
         format!(
             "type {name} @materialized(if: {materialized}) {{ title: String author: AuthorView }}\n\
@@ -327,10 +328,8 @@ fn a_view_reads_the_blob_of_a_related_document() {
     };
     let read_slice = |name: &str| {
         Request {
-            request: format!(
-                "query {{ {name} {{ author {{ avatar {{ size bytes(offset: 1, length: 2) }} }} }} }}"
-            )
-.into(),
+            request: format!("query {{ {name} {{ author {{ avatar {{ size {SLICE} }} }} }} }}")
+                .into(),
             expected_data: json!({
                 name: [{ "author": { "avatar": { "size": 5, "bytes": "ZWw=" } } }]
             }),
