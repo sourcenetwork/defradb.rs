@@ -249,6 +249,7 @@ fn get_leaves_out_bytes_over_the_cap() {
     let doc =
         ok_json(unsafe { defra_document_get(node, doc_id.as_ptr(), 0, recordings.options(), 0) });
 
+    assert!(doc["audio"]["hash"].is_string());
     assert_eq!(doc["audio"]["size"], 1_048_577);
     assert!(doc["audio"].get("bytes").is_none());
     close(node);

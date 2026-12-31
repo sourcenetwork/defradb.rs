@@ -200,6 +200,8 @@ fn a_view_refresh_over_the_cap_fails_and_keeps_its_rows() {
 #[test]
 #[mantra_macros::req_test("defra.blob.read.slice")]
 fn a_views_slice_is_read_once_and_past_the_end_is_refused() {
+    const PAST_THE_END: &str =
+        "bytes offset is past the end. Field: Recording.audio, Offset: 1, Size: 1";
     let refreshes = |expected_error: Option<String>| {
         RefreshViews {
             expected_error,
@@ -274,9 +276,13 @@ fn a_views_slice_is_read_once_and_past_the_end_is_refused() {
                 ..Default::default()
             }
             .into(),
-            refreshes(Some(
-                "bytes offset is past the end. Field: Recording.audio, Offset: 1, Size: 1".into(),
-            )),
+            Request {
+                request: "query { LivePartView { audio { bytes } } }".into(),
+                expected_error: Some(PAST_THE_END.into()),
+                ..Default::default()
+            }
+            .into(),
+            refreshes(Some(PAST_THE_END.into())),
             Request {
                 request: "query { PartView { audio { bytes } } }".into(),
                 expected_data: json!({
@@ -319,7 +325,7 @@ fn a_view_reads_the_blob_of_a_related_document() {
         .into()
     };
     TestCase::from_actions(vec![
-        integration_test::actions::AddCollection {
+        AddCollection {
             sdl: "type Author { name: String avatar: Blob books: [Book] }\n\
                   type Book { title: String author: Author }"
                 .into(),
