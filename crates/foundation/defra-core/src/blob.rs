@@ -378,6 +378,15 @@ impl BlobValue {
         }
     }
 
+    /// What an index entry holds for this value: the hash, then the size. The
+    /// bytes themselves may be far too long for a key.
+    pub fn index_key(&self) -> [u8; 40] {
+        let mut key = [0; 40];
+        key[..32].copy_from_slice(self.id.hash());
+        key[32..].copy_from_slice(&self.id.size().to_be_bytes());
+        key
+    }
+
     /// The bytes themselves, for a value stored inline.
     pub fn inline_bytes(&self) -> Option<&[u8]> {
         match &self.body {
