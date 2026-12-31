@@ -15,7 +15,9 @@
 \* node began to close; a close that compacts without end; a close that skips
 \* a due store because another compaction still held the store's claim; a
 \* slice job dropping the store's claim while the job still runs; a store
-\* that closes while any compaction, idle or close, is still running.
+\* that closes while any compaction, idle or close, is still running; a
+\* closed store whose directory cannot be opened again at once, because the
+\* thread of one of its compaction jobs still holds the engine.
 \* Rust: crates/database/db/src/database/compaction.rs DB::start_compaction_task
 \* (the looks, the quiet count), DB::compact_while_idle (the stop on a write or
 \* a close), DB::compact_on_close and DB::compact_within (the budget, and the
@@ -23,19 +25,23 @@
 \* crates/engine/storage/src/backends/regolith/compaction/mod.rs
 \* RegolithStore::compact_in_slices (the one-at-a-time claim, which outlives a
 \* dropped compaction until its slice ends, and the resume check before every
-\* slice), RegolithStore::compaction_due, CompactionWatch::until_free;
+\* slice), RegolithStore::run_off_worker (the thread a job runs on, and the
+\* order in which it ends: it lets go of its engine handle, then of its claim
+\* and its slot, and sends its result last),
+\* RegolithStore::compaction_due, CompactionWatch::until_free;
 \* crates/database/db/src/database/mod.rs DB::close (the order: the store
 \* closes only after the compaction, and a second close waits for the first
-\* instead of closing the store under it); RegolithStore::close (it waits for
-\* the slot every compaction thread holds, so a slice still running is waited
-\* for).
+\* instead of closing the store under it);
+\* crates/engine/storage/src/backends/regolith/store.rs RegolithStore::close (it
+\* waits for the slot every compaction thread holds, so a slice still running is
+\* waited for).
 EXTENDS Integers
 \* Slices: how many slices the keyspace is cut into.
 \* MaxWrites: the writes a run may commit.
 \* QuietLooks: consecutive looks that find the write count unchanged before the
 \* idle period is over.
 \* Budget: the slices a close may compact.
-\* The next nine are the guards, each TRUE in the real code; a RED
+\* The next ten are the guards, each TRUE in the real code; a RED
 \* configuration turns one off:
 \*   Single      a compaction starts only when none runs;
 \*   WaitQuiet   the idle start waits out the quiet looks;
@@ -48,10 +54,12 @@ EXTENDS Integers
 \*               and then compacts the store if it is still due, instead of
 \*               discarding the Running answer;
 \*   HoldClaim   a slice job keeps the store's claim until the job ends, even
-\*               when the idle compaction's future is dropped.
+\*               when the idle compaction's future is dropped;
+\*   HandleFirst a job's thread lets go of its engine handle before it gives
+\*               back its slot.
 CONSTANTS Slices, MaxWrites, QuietLooks, Budget,
           Single, WaitQuiet, CheckDue, Yield, StopOnClose, BoundClose, Await,
-          WaitClaim, HoldClaim
+          WaitClaim, HoldClaim, HandleFirst
 \* written: writes committed so far.
 \* compactedAt: the write count when the last compaction began and then ended
 \*   having done every slice, -1 before the first since the store opened.
@@ -66,21 +74,29 @@ CONSTANTS Slices, MaxWrites, QuietLooks, Budget,
 \* closeTaken: slices the close compaction has compacted.
 \* claim: whether the store's one-at-a-time claim is held, by a running
 \*   compaction or by a slice job a dropped compaction left running.
-\* job: whether an idle slice job still runs on its own thread. Its claim
+\* job, closeJob: whether the thread of an idle / a close slice job still holds
+\*   its slot of the store (and its share of the claim). An idle job's claim
 \*   outlives the idle future when closing drops it.
+\* jobHandle, closeHandle: whether that thread still holds a handle on the
+\*   engine. The engine keeps the store's directory locked while any handle
+\*   lives. One flag stands for every thread of its kind: in the real code the
+\*   next job starts only after the one before it let go.
 \* closeWaiting: the close found the claim held and waits for it to end.
 \* closeDone: the close's compaction phase has ended (it compacted, found
 \*   nothing to compact, or skipped a held claim).
 VARIABLES written, compactedAt, seen, quiet, idle, close, next, nextClose,
           startWrites, closing, storeClosed, closeTaken, claim, job,
-          closeWaiting, closeDone,
+          closeWaiting, closeDone, jobHandle, closeJob, closeHandle,
           \* history: facts about the past an invariant judges.
           startedLoud, startedClean, sliceAfterWrite, sliceAfterClose, twoAtOnce
 \* Every variable, for the steps that change none.
 vars == <<written, compactedAt, seen, quiet, idle, close, next, nextClose,
           startWrites, closing, storeClosed, closeTaken, claim, job,
-          closeWaiting, closeDone,
+          closeWaiting, closeDone, jobHandle, closeJob, closeHandle,
           startedLoud, startedClean, sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+\* What the job threads hold beyond the idle job's slot, for the steps that
+\* leave it alone.
+threads == <<jobHandle, closeJob, closeHandle>>
 \* Nothing has happened: no writes, no compaction, the node is up.
 Init == /\ written = 0 /\ compactedAt = -1   \* no writes; never compacted
         /\ seen = 0 /\ quiet = 0             \* the job has seen nothing yet
@@ -90,6 +106,8 @@ Init == /\ written = 0 /\ compactedAt = -1   \* no writes; never compacted
         /\ closing = FALSE /\ storeClosed = FALSE   \* the node is up
         /\ closeTaken = 0                    \* the close has compacted nothing
         /\ claim = FALSE /\ job = FALSE      \* nothing holds the store
+        /\ jobHandle = FALSE                 \* no job thread holds the engine
+        /\ closeJob = FALSE /\ closeHandle = FALSE   \* the close runs no job
         /\ closeWaiting = FALSE /\ closeDone = FALSE   \* no close phase yet
         /\ startedLoud = FALSE /\ startedClean = FALSE   \* no bad start yet
         /\ sliceAfterWrite = FALSE /\ sliceAfterClose = FALSE
@@ -116,6 +134,7 @@ Write == /\ ~closing /\ written < MaxWrites   \* the node is up and the run has 
                         startWrites, closing, storeClosed, closeTaken, claim, job,
                         closeWaiting, closeDone, startedLoud, startedClean,
                         sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+         /\ UNCHANGED threads                 \* no job thread moves
 \* The idle job looks at the write count: a changed count starts the idle
 \* period over, an unchanged one is one more quiet look.
 Look == /\ ~closing /\ ~storeClosed           \* the job runs only on a live node
@@ -127,6 +146,7 @@ Look == /\ ~closing /\ ~storeClosed           \* the job runs only on a live nod
                        startWrites, closing, storeClosed, closeTaken, claim, job,
                        closeWaiting, closeDone, startedLoud, startedClean,
                        sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+        /\ UNCHANGED threads                  \* no job thread moves
 \* The idle job starts a compaction. It does so at a look: the count it acts on
 \* is the one it last saw, so a write that committed since then is not part of
 \* what the compaction is told it may ignore.
@@ -144,24 +164,38 @@ StartIdle == /\ ~closing /\ ~storeClosed /\ Free   \* a live node with no claim 
              /\ UNCHANGED <<written, compactedAt, seen, close, nextClose, job,
                             closeWaiting, closeDone, closing, storeClosed,
                             closeTaken, sliceAfterWrite, sliceAfterClose>>
+             /\ UNCHANGED threads             \* no job thread exists yet
 \* The idle compaction starts its next slice on a thread of its own. The
-\* claim stays held until the slice's job ends.
+\* thread holds a handle on the engine, a slot and the claim until it ends.
 SliceIdle == /\ idle /\ ~job /\ next < Slices              \* it runs and has slices left
              /\ (~Yield \/ written = startWrites)        \* no write landed since it started
              /\ (~StopOnClose \/ ~closing)               \* the node is not closing
-             /\ job' = TRUE                              \* a slice job runs
-             /\ claim' = TRUE                            \* and holds the claim
+             /\ job' = TRUE                              \* a slice job runs, holding its slot
+             /\ jobHandle' = TRUE                        \* and a handle on the engine
+             /\ claim' = TRUE                            \* and the claim
              /\ sliceAfterWrite' = (sliceAfterWrite \/ written # startWrites)   \* remember a slice under a write
              /\ sliceAfterClose' = (sliceAfterClose \/ closing)                 \* remember a slice after the close began
              /\ UNCHANGED <<written, compactedAt, seen, quiet, idle, close, next,
                             nextClose, startWrites, closing, storeClosed,
                             closeTaken, closeWaiting, closeDone, startedLoud,
                             startedClean, twoAtOnce>>
-\* The idle slice ends on its thread. The store stays claimed while the idle
-\* future lives, and is freed once it does not, and no close compaction holds
-\* it either.
+             /\ UNCHANGED <<closeJob, closeHandle>>      \* the close runs no job
+\* The idle job's thread lets go of its engine handle. In the real code this
+\* is the first thing it does when its work ends; without HandleFirst it
+\* happens only after the slot was given back.
+LetGoIdle == /\ jobHandle /\ (HandleFirst \/ ~job)     \* it holds the handle, and it is its turn
+             /\ jobHandle' = FALSE                     \* the handle is gone
+             /\ UNCHANGED <<written, compactedAt, seen, quiet, idle, close, next,
+                            nextClose, startWrites, closing, storeClosed,
+                            closeTaken, claim, job, closeWaiting, closeDone,
+                            closeJob, closeHandle, startedLoud, startedClean,
+                            sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+\* The idle slice ends: its thread gives back its slot and its share of the
+\* claim. The store stays claimed while the idle future lives, and is freed
+\* once it does not, and no close compaction holds it either.
 SliceIdleEnd == /\ job
-                /\ job' = FALSE                         \* the slice job is gone
+                /\ (HandleFirst => ~jobHandle)          \* the handle went first
+                /\ job' = FALSE                         \* the slot is given back
                 /\ next' = next + 1                     \* the slice is compacted
                 /\ claim' = (idle \/ close)             \* the claim ends with the last holder
                 /\ UNCHANGED <<written, compactedAt, seen, quiet, idle, close,
@@ -169,6 +203,7 @@ SliceIdleEnd == /\ job
                                closeTaken, closeWaiting, closeDone, startedLoud,
                                startedClean, sliceAfterWrite, sliceAfterClose,
                                twoAtOnce>>
+                /\ UNCHANGED threads                    \* its handle is as it left it
 \* The idle compaction ends having done every slice. The store counts as clean
 \* as of the writes it saw when it started: a write that landed during it is
 \* still owed a compaction.
@@ -180,6 +215,7 @@ IdleComplete == /\ idle /\ next = Slices /\ ~job      \* every slice is done
                                startWrites, closing, storeClosed, closeTaken, job,
                                closeWaiting, closeDone, startedLoud, startedClean,
                                sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+                /\ UNCHANGED threads                     \* no job thread moves
 \* The idle compaction ends early: a write landed, or the close began and
 \* dropped it. Its finished slices stay compacted, but the store is not
 \* clean, so the baseline does not move. A close that drops the future while
@@ -195,6 +231,7 @@ IdleStop == /\ idle /\ next < Slices                     \* it runs with slices 
                            closeTaken, job, closeWaiting, closeDone, startedLoud,
                            startedClean, sliceAfterWrite, sliceAfterClose,
                            twoAtOnce>>
+            /\ UNCHANGED threads                         \* a running job's thread goes on
 \* The node begins to close: no more writes are admitted, and the workers,
 \* the idle job among them, are told to stop.
 BeginClose == /\ ~closing                                \* it has not begun yet
@@ -204,6 +241,7 @@ BeginClose == /\ ~closing                                \* it has not begun yet
                              claim, job, closeWaiting, closeDone, startedLoud,
                              startedClean, sliceAfterWrite, sliceAfterClose,
                              twoAtOnce>>
+              /\ UNCHANGED threads                       \* job threads go on
 \* The close's compaction phase finds the store claimed. With WaitClaim it
 \* waits for the claim to end, and when it ends the close tries again; without
 \* WaitClaim it discards the Running answer and the due store goes
@@ -215,6 +253,7 @@ WaitClose == /\ closing /\ ~storeClosed /\ ~close /\ ~closeDone
                              nextClose, startWrites, closing, storeClosed, closeTaken,
                              claim, job, closeDone, startedLoud, startedClean,
                              sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+              /\ UNCHANGED threads
 SkipClose == /\ closing /\ ~storeClosed /\ ~close /\ ~closeDone
               /\ WantClose /\ Held /\ ~WaitClaim
               /\ closeWaiting' = FALSE
@@ -223,6 +262,7 @@ SkipClose == /\ closing /\ ~storeClosed /\ ~close /\ ~closeDone
                              nextClose, startWrites, closing, storeClosed, closeTaken,
                              claim, job, startedLoud, startedClean,
                              sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+              /\ UNCHANGED threads
 \* The close has nothing to compact: no budget, or the store is not due. A
 \* held claim does not matter because no compaction is asked of the store.
 CloseNothing == /\ closing /\ ~storeClosed /\ ~close /\ ~closeDone
@@ -233,6 +273,7 @@ CloseNothing == /\ closing /\ ~storeClosed /\ ~close /\ ~closeDone
                                 nextClose, startWrites, closing, storeClosed, closeTaken,
                                 claim, job, startedLoud, startedClean,
                                 sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+                 /\ UNCHANGED threads
 \* The close starts its own compaction, before the store closes, once the
 \* store's claim is free and it is due.
 StartClose == /\ closing /\ ~storeClosed /\ ~close /\ ~closeDone
@@ -246,22 +287,45 @@ StartClose == /\ closing /\ ~storeClosed /\ ~close /\ ~closeDone
                              startWrites, closing, storeClosed, closeTaken, job,
                              closeDone, startedLoud, sliceAfterWrite,
                              sliceAfterClose>>
-\* The close compaction takes a slice, within its budget. The Rust budget is
-\* a deadline read before each slice; the model counts slices, so a slice
-\* already running past the deadline is not represented here. The wait for a
-\* held claim is not a slice either, so a deadline expiring during that wait
-\* is not represented.
-SliceClose == /\ close /\ nextClose < Slices             \* it runs with slices left
+              /\ UNCHANGED threads                     \* its first job is not started yet
+\* The close compaction starts its next slice on a thread of its own, within
+\* its budget. The Rust budget is a deadline read before each slice; the model
+\* counts slices, so a slice already running past the deadline is not
+\* represented here. The wait for a held claim is not a slice either, so a
+\* deadline expiring during that wait is not represented. (The planning pass
+\* runs on such a thread too, and ends as a slice job does.)
+SliceClose == /\ close /\ ~closeJob /\ nextClose < Slices   \* it runs with slices left
               /\ (~BoundClose \/ closeTaken < Budget)    \* and budget left
-              /\ nextClose' = nextClose + 1              \* one slice compacted
-              /\ closeTaken' = closeTaken + 1            \* one slice of the budget spent
+              /\ closeJob' = TRUE                        \* a slice job runs, holding its slot
+              /\ closeHandle' = TRUE                     \* and a handle on the engine
               /\ UNCHANGED <<written, compactedAt, seen, quiet, idle, close, next,
-                             startWrites, closing, storeClosed, claim, job,
-                             closeWaiting, closeDone, startedLoud, startedClean,
+                             nextClose, startWrites, closing, storeClosed,
+                             closeTaken, claim, job, jobHandle, closeWaiting,
+                             closeDone, startedLoud, startedClean,
                              sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+\* The close job's thread lets go of its engine handle, first in the real code.
+LetGoClose == /\ closeHandle /\ (HandleFirst \/ ~closeJob)   \* it holds the handle, and it is its turn
+              /\ closeHandle' = FALSE                        \* the handle is gone
+              /\ UNCHANGED <<written, compactedAt, seen, quiet, idle, close, next,
+                             nextClose, startWrites, closing, storeClosed,
+                             closeTaken, claim, job, jobHandle, closeWaiting,
+                             closeDone, closeJob, startedLoud, startedClean,
+                             sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+\* The close slice ends: its thread gives back its slot. The close compaction
+\* still holds the claim.
+SliceCloseEnd == /\ closeJob
+                 /\ (HandleFirst => ~closeHandle)        \* the handle went first
+                 /\ closeJob' = FALSE                    \* the slot is given back
+                 /\ nextClose' = nextClose + 1           \* one slice compacted
+                 /\ closeTaken' = closeTaken + 1         \* one slice of the budget spent
+                 /\ UNCHANGED <<written, compactedAt, seen, quiet, idle, close,
+                                next, startWrites, closing, storeClosed, claim,
+                                job, jobHandle, closeHandle, closeWaiting,
+                                closeDone, startedLoud, startedClean,
+                                sliceAfterWrite, sliceAfterClose, twoAtOnce>>
 \* The close compaction ends: every slice done, or its budget spent. Its claim
 \* is released.
-EndClose == /\ close                                     \* it runs
+EndClose == /\ close /\ ~closeJob                        \* it runs, and its last job reported
             /\ (nextClose = Slices \/ (BoundClose /\ closeTaken >= Budget))   \* all done, or the budget is
             /\ close' = FALSE                            \* it ends
             /\ closeDone' = TRUE                         \* its phase is over
@@ -271,27 +335,29 @@ EndClose == /\ close                                     \* it runs
                            startWrites, closing, storeClosed, closeTaken, job,
                            closeWaiting, startedLoud, startedClean,
                            sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+            /\ UNCHANGED threads
 \* The store closes: after every compaction has ended, the close's own and an
 \* idle one's last slice. (Every compaction thread holds a slot of the store
 \* until its job ends, and the store's close waits for the slots, so a slice
 \* that a dropped idle compaction left running is waited for. A second close
-\* waits for the first to end, so it is not a second CloseStore.) The `~job`
-\* guard is defence in depth: with WaitClaim, closeWaiting already blocks this
-\* while a slice job holds the claim, so no RED config turns it off.
+\* waits for the first to end, so it is not a second CloseStore.) The wait for
+\* the slots, `~job /\ ~closeJob`, is in every configuration.
 CloseStore == /\ closing /\ ~storeClosed                 \* the node is closing
               /\ (~Await \/ (closeDone /\ ~closeWaiting /\ ~Running))   \* after its own phase, with nothing running
-              /\ ~job                                    \* and no slice job left running
+              /\ ~job /\ ~closeJob                       \* and every slot given back
               /\ storeClosed' = TRUE                     \* the store closes
               /\ UNCHANGED <<written, compactedAt, seen, quiet, idle, close, next,
                              nextClose, startWrites, closing, closeTaken, claim, job,
                              closeWaiting, closeDone, startedLoud, startedClean,
                              sliceAfterWrite, sliceAfterClose, twoAtOnce>>
+              /\ UNCHANGED threads                       \* a handle still held stays held
 \* A closed node's rest state: nothing moves, and nothing may.
 Done == storeClosed /\ UNCHANGED vars
 \* Every step the node can take.
-Next == Write \/ Look \/ StartIdle \/ SliceIdle \/ SliceIdleEnd \/ IdleComplete
-        \/ IdleStop \/ BeginClose \/ WaitClose \/ SkipClose \/ CloseNothing
-        \/ StartClose \/ SliceClose \/ EndClose \/ CloseStore \/ Done
+Next == Write \/ Look \/ StartIdle \/ SliceIdle \/ LetGoIdle \/ SliceIdleEnd
+        \/ IdleComplete \/ IdleStop \/ BeginClose \/ WaitClose \/ SkipClose
+        \/ CloseNothing \/ StartClose \/ SliceClose \/ LetGoClose
+        \/ SliceCloseEnd \/ EndClose \/ CloseStore \/ Done
 \* The model: start as Init, and take only steps of Next.
 Spec == Init /\ [][Next]_vars
 \* Never two compactions of one store at the same time.
@@ -309,10 +375,13 @@ INV_StopsOnClose == ~sliceAfterClose
 INV_CloseBudget == closeTaken <= Budget
 \* The store is never closed under a compaction that still runs, idle or close,
 \* or under a slice job a dropped compaction left running.
-INV_ClosesAfterCompaction == storeClosed => ~Running /\ ~job
+INV_ClosesAfterCompaction == storeClosed => ~Running /\ ~job /\ ~closeJob
+\* Once a store has closed, no job thread holds the engine, so the directory
+\* is free and the store can be opened again at once.
+INV_ClosedStoreIsFree == storeClosed => ~jobHandle /\ ~closeHandle
 \* A slice job holds the store's claim until it ends: dropping an idle
 \* compaction's future does not free the store while its slice still runs.
-INV_JobHoldsClaim == job => claim
+INV_JobHoldsClaim == (job \/ closeJob) => claim
 \* A close takes at least one slice of a store that was due when it closed if
 \* it had a budget: waiting for a held claim ends in a compaction, not in
 \* giving up. (The model counts slices rather than time; a deadline expiring

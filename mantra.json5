@@ -16,6 +16,9 @@
             { path: "crates/database/db/tests/block/", source: "content", pattern: "**/builder_tests.rs" },
             // Native optional lists can contain numbers no JSON client can send.
             { path: "crates/building-blocks/document/tests/integration/", source: "content", pattern: "*/encoding_tests.rs" },
+            // Sync queries have no client surface yet (#4044), so their
+            // tests drive the database API.
+            { path: "crates/database/db/tests/sync_query/", source: "content", pattern: "*.rs" },
             // The signer key's one spelling: the embedded client builders and their
             // evidence verifiers, the session's refusal before any wave, and the FFI
             // registration take a key through one check no testo client reaches
