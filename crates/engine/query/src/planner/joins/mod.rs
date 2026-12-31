@@ -124,7 +124,6 @@ impl Planner {
                 select,
                 parent_collection,
                 &mut mapping,
-                &mut aggregate_internal_keys,
                 &mut join_provides_ordering,
                 depth,
                 ancestor_exhaustive,
@@ -144,7 +143,7 @@ impl Planner {
         plan = self.apply_aggregate_joins(
             plan,
             &mut mapping,
-            &mut aggregate_internal_keys,
+            (depth == 0).then_some(&mut aggregate_internal_keys),
             select,
             parent_collection,
             &selection_join_info,

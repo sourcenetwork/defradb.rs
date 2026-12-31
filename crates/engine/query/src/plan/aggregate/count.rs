@@ -47,7 +47,7 @@ impl AggregateOp for CountOp {
     ) where
         I: IntoIterator<Item = &'a JsonValue>,
     {
-        acc.count = match group_by {
+        acc.count += match group_by {
             Some(group_by) => {
                 let items = items.into_iter().collect::<Vec<_>>();
                 distinct_group_count(&items, group_by)

@@ -10,8 +10,8 @@ use schema::CollectionVersion;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::mapper::{Requestable, Select};
-use crate::plan::{IndexScanNode, JoinSide, ScanNode, TypeJoinMany};
+use crate::mapper::{AggregateType, Requestable, Select};
+use crate::plan::{CountNode, CountSourceMeta, IndexScanNode, JoinSide, ScanNode, TypeJoinMany};
 use crate::planner::PlanNode;
 
 use super::super::builder::Planner;
@@ -28,7 +28,7 @@ impl Planner {
         &self,
         mut plan: Box<dyn PlanNode>,
         mapping: &mut DocumentMapping,
-        aggregate_internal_keys: &mut RapidHashMap<String, (String, String)>,
+        mut root_keys: Option<&mut RapidHashMap<String, (String, String)>>,
         select: &Select,
         parent_collection: &CollectionVersion,
         selection_join_info: &RapidHashMap<String, SelectionJoinInfo>,
@@ -36,6 +36,12 @@ impl Planner {
         let mut aggregate_joins: Vec<AggregateJoin> = Vec::new();
         for requestable in &select.fields {
             if let Requestable::Aggregate(agg) = requestable {
+                // The runner reduces the root after rendering. Ordinary nested
+                // rows instead read their joined arrays by slot before rendering.
+                let nested_count = root_keys.is_none()
+                    && select.group_by.is_none()
+                    && agg.aggregate_type == AggregateType::Count;
+                let mut inputs = Vec::new();
                 for target in &agg.targets {
                     // Only handle aggregates with a named target (non-empty host_name)
                     if target.host_name.is_empty() {
@@ -52,8 +58,13 @@ impl Planner {
                         .iter()
                         .find(|join| join.serves(target, scan_filter.as_ref()))
                     {
-                        if let Some(ref internal_key) = join.internal_key {
-                            aggregate_internal_keys.insert(
+                        if nested_count {
+                            inputs.push((join.index, target));
+                        }
+                        if let (Some(keys), Some(internal_key)) =
+                            (root_keys.as_deref_mut(), &join.internal_key)
+                        {
+                            keys.insert(
                                 agg.output_name().to_string(),
                                 (relation_field_name.clone(), internal_key.clone()),
                             );
@@ -61,11 +72,15 @@ impl Planner {
                         continue;
                     }
 
-                    // An aggregate shares the selection's join when the selection reads
-                    // every child the aggregate's filter matches: same filter, no limit (an offset
-                    // is applied after the aggregates read the rows).
-                    // Go also shares joins between selections and aggregates targeting
-                    // the same relation (e.g., books(filter: X) + _count(books: {filter: X})).
+                    let filter_fields = target
+                        .filter
+                        .as_ref()
+                        .map(|filter| filter.referenced_fields())
+                        .unwrap_or_default();
+                    // The reducer checks the whole predicate on rendered children, including
+                    // each branch of an OR. Keep identity operands off the display mapping.
+                    let needs_doc_id = filter_fields.iter().any(|field| field == "_docID");
+                    // Reuse only a row-preserving display with the same predicate.
                     //
                     // A grouped target is the exception: it needs its group fields in the
                     // child scan, and a join captures the mapping by value, so a mapping
@@ -73,6 +88,7 @@ impl Planner {
                     // own join instead. This diverges from Go, whose Targetable.equal
                     // ignores groupBy and silently degrades the grouped count.
                     let already_joined = target.group_by.is_none()
+                        && !needs_doc_id
                         && selection_join_info
                             .get(relation_field_name.as_str())
                             .is_some_and(|info| {
@@ -83,7 +99,7 @@ impl Planner {
                                 let agg_filter_json = scan_filter.as_ref().map(|f| {
                                     serde_json::to_string(f.conditions()).unwrap_or_default()
                                 });
-                                !info.has_limit && info.filter_json == agg_filter_json
+                                info.covers_rows && info.filter_json == agg_filter_json
                             });
 
                     // Find the field in the parent collection
@@ -96,6 +112,11 @@ impl Planner {
                     // Inline array fields are handled by scan_mapping setup
                     // in build_plan() — no join needed.
                     if !relation_field.kind.is_relation() {
+                        if nested_count && relation_field.kind.is_array() {
+                            if let Some(index) = mapping.first_index_of_name(relation_field_name) {
+                                inputs.push((index, target));
+                            }
+                        }
                         continue;
                     }
 
@@ -153,36 +174,41 @@ impl Planner {
                     // ensure the filter fields are available in the output for post-processing.
                     // Add filter fields to the existing child mapping.
                     if already_joined {
+                        if nested_count {
+                            // SelectionJoinInfo describes the last selection for this name.
+                            let slot = select.fields.iter().rev().find_map(|field| match field {
+                                Requestable::Select(s) if s.field.name == *relation_field_name => {
+                                    mapping.try_find_index_from_render_key(s.field.output_name())
+                                }
+                                _ => None,
+                            });
+                            inputs.push((slot.unwrap_or(relation_field_index), target));
+                        }
                         // Add filter fields from aggregate target to existing child mapping.
                         // Always ensure render_key exists even when the field is already
                         // in the mapping (build_scan_mapping_for_join adds ALL fields but
                         // only adds render_keys for explicitly selected ones).
-                        if let Some(ref filter) = target.filter {
-                            for filter_field in filter.referenced_fields() {
-                                if filter_field.starts_with('_') {
-                                    continue;
-                                }
-                                if let Some(idx) = target_collection
-                                    .fields
-                                    .iter()
-                                    .position(|f| f.name == filter_field)
+                        for filter_field in &filter_fields {
+                            if filter_field.starts_with('_') {
+                                continue;
+                            }
+                            if let Some(idx) = target_collection
+                                .fields
+                                .iter()
+                                .position(|f| f.name == *filter_field)
+                            {
+                                if let Some(child_mapping) =
+                                    mapping.child_at_mut(relation_field_index)
                                 {
-                                    if let Some(child_mapping) =
-                                        mapping.child_at_mut(relation_field_index)
+                                    if child_mapping.first_index_of_name(filter_field).is_none() {
+                                        child_mapping.add(idx, filter_field);
+                                    }
+                                    if !child_mapping
+                                        .render_keys
+                                        .iter()
+                                        .any(|rk| rk.key == *filter_field)
                                     {
-                                        if child_mapping
-                                            .first_index_of_name(&filter_field)
-                                            .is_none()
-                                        {
-                                            child_mapping.add(idx, &filter_field);
-                                        }
-                                        if !child_mapping
-                                            .render_keys
-                                            .iter()
-                                            .any(|rk| rk.key == filter_field)
-                                        {
-                                            child_mapping.add_render_key(idx, &filter_field);
-                                        }
+                                        child_mapping.add_render_key(idx, filter_field);
                                     }
                                 }
                             }
@@ -230,7 +256,13 @@ impl Planner {
                     // For sum/avg, we need the specific field
                     // For any aggregate with filter, we need the filter fields
                     let mut child_mapping = DocumentMapping::new();
-                    child_mapping.add(0, "_docID");
+                    if needs_doc_id {
+                        // The scan stores the virtual ID after all schema fields. Slot zero
+                        // may already belong to a scalar in the same compound predicate.
+                        let index = target_collection.fields.len();
+                        child_mapping.add(index, "_docID");
+                        child_mapping.add_render_key(index, "_docID");
+                    }
 
                     // If there's a field to aggregate, add it with render_key
                     if let Some(ref field_name) = target.field_name {
@@ -247,27 +279,21 @@ impl Planner {
                     // Add fields referenced by the filter so they appear in the output
                     // for post-processing filter evaluation.
                     let mut needs_filter_join = false;
-                    if let Some(filter) = &target.filter {
-                        for filter_field in filter.referenced_fields() {
-                            // Skip special fields
-                            if filter_field.starts_with('_') {
-                                continue;
-                            }
-                            // Find the field in the target collection
-                            if let Some(idx) = target_collection
-                                .fields
-                                .iter()
-                                .position(|f| f.name == filter_field)
-                            {
-                                // A logical wrapper can hide every nested field name. The
-                                // relation itself still needs to be joined before matching.
-                                needs_filter_join |=
-                                    target_collection.fields[idx].kind.is_relation();
-                                // Add to child mapping if not already present
-                                if child_mapping.first_index_of_name(&filter_field).is_none() {
-                                    child_mapping.add(idx, &filter_field);
-                                    child_mapping.add_render_key(idx, &filter_field);
-                                }
+                    for filter_field in &filter_fields {
+                        if filter_field.starts_with('_') {
+                            continue;
+                        }
+                        if let Some(idx) = target_collection
+                            .fields
+                            .iter()
+                            .position(|f| f.name == *filter_field)
+                        {
+                            // Logical wrappers can hide a relation from the scan. Join it
+                            // before evaluating any part of this predicate.
+                            needs_filter_join |= target_collection.fields[idx].kind.is_relation();
+                            if child_mapping.first_index_of_name(filter_field).is_none() {
+                                child_mapping.add(idx, filter_field);
+                                child_mapping.add_render_key(idx, filter_field);
                             }
                         }
                     }
@@ -361,10 +387,12 @@ impl Planner {
                             let idx = mapping.next_index();
                             mapping.add(idx, relation_field_name);
                             mapping.add_render_key(idx, internal_key);
-                            aggregate_internal_keys.insert(
-                                agg.output_name().to_string(),
-                                (relation_field_name.clone(), internal_key.clone()),
-                            );
+                            if let Some(keys) = root_keys.as_deref_mut() {
+                                keys.insert(
+                                    agg.output_name().to_string(),
+                                    (relation_field_name.clone(), internal_key.clone()),
+                                );
+                            }
                             idx
                         }
                         None => {
@@ -465,45 +493,42 @@ impl Planner {
                     // Add sub-joins for deep filter relation fields (e.g., publisher.yearOpened).
                     // When the aggregate filter references a relation, we need a TypeJoinOne
                     // inside the child plan so the relation data is available for filter evaluation.
-                    if let Some(ref filter) = target.filter {
-                        for filter_field in filter.referenced_fields() {
-                            if filter_field.starts_with('_') {
-                                continue;
-                            }
-                            if let Some(filter_rel_field) =
-                                target_collection.field_by_name(&filter_field)
-                            {
-                                if filter_rel_field.kind.is_relation() {
-                                    // Skip if a sub-join already exists (from order handling)
-                                    if let Some(rel_idx) =
-                                        child_scan_mapping.first_index_of_name(&filter_field)
-                                    {
-                                        if child_scan_mapping.child_at(rel_idx).is_some() {
-                                            continue;
-                                        }
+                    for filter_field in filter_fields {
+                        if filter_field.starts_with('_') {
+                            continue;
+                        }
+                        if let Some(filter_rel_field) =
+                            target_collection.field_by_name(&filter_field)
+                        {
+                            if filter_rel_field.kind.is_relation() {
+                                // Skip if a sub-join already exists (from order handling)
+                                if let Some(rel_idx) =
+                                    child_scan_mapping.first_index_of_name(&filter_field)
+                                {
+                                    if child_scan_mapping.child_at(rel_idx).is_some() {
+                                        continue;
                                     }
-                                    let (new_plan, new_mapping) = self.apply_filter_relation_join(
-                                        child_plan,
-                                        &target_collection,
-                                        filter_rel_field,
-                                        &filter_field,
-                                        child_scan_mapping.clone(),
-                                    )?;
-                                    child_plan = new_plan;
-                                    child_scan_mapping = new_mapping;
-                                    // Ensure render_key for the relation so it appears
-                                    // in rendered JSON for post-processing filter
-                                    if let Some(rel_idx) =
-                                        child_scan_mapping.first_index_of_name(&filter_field)
+                                }
+                                let (new_plan, new_mapping) = self.apply_filter_relation_join(
+                                    child_plan,
+                                    &target_collection,
+                                    filter_rel_field,
+                                    &filter_field,
+                                    child_scan_mapping.clone(),
+                                )?;
+                                child_plan = new_plan;
+                                child_scan_mapping = new_mapping;
+                                // Ensure render_key for the relation so it appears
+                                // in rendered JSON for post-processing filter
+                                if let Some(rel_idx) =
+                                    child_scan_mapping.first_index_of_name(&filter_field)
+                                {
+                                    if !child_scan_mapping
+                                        .render_keys
+                                        .iter()
+                                        .any(|rk| rk.key == filter_field)
                                     {
-                                        if !child_scan_mapping
-                                            .render_keys
-                                            .iter()
-                                            .any(|rk| rk.key == filter_field)
-                                        {
-                                            child_scan_mapping
-                                                .add_render_key(rel_idx, &filter_field);
-                                        }
+                                        child_scan_mapping.add_render_key(rel_idx, &filter_field);
                                     }
                                 }
                             }
@@ -558,7 +583,7 @@ impl Planner {
                     let aggregate_key = agg.output_name();
 
                     // Add the aggregate's output name to the mapping for later processing
-                    if mapping.first_index_of_name(aggregate_key).is_none() {
+                    if !nested_count && mapping.first_index_of_name(aggregate_key).is_none() {
                         let idx = mapping.next_index();
                         mapping.add(idx, aggregate_key);
                         // Note: render_key is already added in build_mapping_for_select
@@ -572,12 +597,34 @@ impl Planner {
                         mapping.clone(),
                     )?);
 
+                    if nested_count {
+                        inputs.push((effective_relation_index, target));
+                    }
                     aggregate_joins.push(AggregateJoin::new(
                         relation_field_name,
+                        effective_relation_index,
                         scan_filter.as_ref(),
                         &child_scan_mapping,
                         internal_key,
                     ));
+                }
+                if !inputs.is_empty() {
+                    let index = mapping.next_index();
+                    mapping.add(index, agg.output_name());
+                    mapping.add_render_key(index, agg.output_name());
+                    let mut node = CountNode::new(plan, mapping.clone(), index);
+                    let mut sources = Vec::with_capacity(inputs.len());
+                    for (slot, target) in inputs {
+                        node = node.with_count_input(slot, target.clone());
+                        sources.push(CountSourceMeta {
+                            field_name: target.host_name.clone(),
+                            filter: target.filter.clone(),
+                            is_inline_array: parent_collection
+                                .field_by_name(&target.host_name)
+                                .is_some_and(|f| !f.kind.is_relation()),
+                        });
+                    }
+                    plan = Box::new(node.with_sources(sources));
                 }
             }
         }

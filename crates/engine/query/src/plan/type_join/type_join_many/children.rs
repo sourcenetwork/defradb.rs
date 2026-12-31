@@ -295,7 +295,7 @@ impl TypeJoinMany {
     /// Merge child documents into parent as an array.
     ///
     /// If `child_group_by` is set, groups children by the specified fields and
-    /// outputs an array of group objects with `_group` arrays.
+    /// outputs one object per group, with members only when selected.
     /// Otherwise, outputs a simple array of child documents.
     pub(super) fn merge_children(&self, parent_doc: &mut Doc, children: Vec<Doc>) {
         let array = if let Some(ref group_by) = self.child_group_by {
@@ -326,7 +326,7 @@ impl TypeJoinMany {
     /// Build a grouped array where children are grouped by the specified fields.
     ///
     /// Output format for each group:
-    /// `{groupByField1: value1, groupByField2: value2, _group: [doc1, doc2, ...]}`
+    /// `{groupByField1: value1, groupByField2: value2, GROUP: [doc1, doc2, ...]}`
     fn build_grouped_array(&self, children: &[Doc], group_by: &GroupBy) -> Vec<JsonValue> {
         if children.is_empty() {
             return Vec::new();
@@ -350,13 +350,6 @@ impl TypeJoinMany {
             }
         }
 
-        // Get the mapping for rendering. Use the child mapping from document_mapping
-        // if available, otherwise fall back to child_plan's mapping.
-        let render_mapping = self
-            .document_mapping
-            .child_at(self.parent_side.relation_field_index())
-            .unwrap_or(child_mapping);
-
         // Build output array: one object per group
         let mut result = Vec::with_capacity(groups.len());
         for (_key, group_docs) in &groups {
@@ -373,24 +366,14 @@ impl TypeJoinMany {
                 }
             }
 
-            // Build the _group array
-            let group_array: Vec<JsonValue> = if let Some(ref group_mapping) = self.group_mapping {
-                // Use explicit group mapping for rendering _group contents
-                group_docs
+            // Counting sibling rows does not imply a request for their GROUP.
+            if let Some(group_mapping) = &self.group_mapping {
+                let members = group_docs
                     .iter()
                     .map(|doc| group_mapping.render_doc_to_json(doc))
-                    .collect()
-            } else {
-                // Fall back to render mapping, excluding groupBy fields
-                group_docs
-                    .iter()
-                    .map(|doc| {
-                        self.render_doc_excluding_fields(doc, render_mapping, &group_by.fields)
-                    })
-                    .collect()
-            };
-
-            obj.insert("GROUP".to_string(), JsonValue::Array(group_array));
+                    .collect();
+                obj.insert("GROUP".to_string(), JsonValue::Array(members));
+            }
             result.push(JsonValue::Object(obj));
         }
 
@@ -441,26 +424,6 @@ impl TypeJoinMany {
                 )
             }
         }
-    }
-
-    /// Render a document excluding the specified fields.
-    fn render_doc_excluding_fields(
-        &self,
-        doc: &Doc,
-        mapping: &DocumentMapping,
-        exclude_fields: &[String],
-    ) -> JsonValue {
-        let mut obj = serde_json::Map::new();
-        for rk in &mapping.render_keys {
-            // Skip excluded fields (groupBy fields) and _group pseudo-field
-            if exclude_fields.contains(&rk.key) || rk.key == "GROUP" {
-                continue;
-            }
-            if let Some(value) = doc.get(rk.index) {
-                obj.insert(rk.key.clone(), value.clone());
-            }
-        }
-        JsonValue::Object(obj)
     }
 
     /// Check if at least one child document passes the relation filter.

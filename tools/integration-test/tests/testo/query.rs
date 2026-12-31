@@ -127,6 +127,7 @@ mod many_to_many {
 mod non_finite_float;
 mod numeric_comparison;
 mod one_to_many {
+    mod nested_count;
     mod one_sided;
     mod simple;
     mod with_aggregate_relation_match;

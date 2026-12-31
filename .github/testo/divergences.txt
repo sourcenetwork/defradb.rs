@@ -190,6 +190,8 @@ testo query::one_to_one::with_filter_nested_secondary_relation_id::nested_select
 # Go does not resolve a child's secondary relation IDs before a one-to-many child selection's filter runs.
 testo query::one_to_many::with_filter_nested_secondary_relation_id::one_to_many_child_filter_resolves_secondary_relation_ids
 
+# Go counts just the chapter displayed by docID (1). The independent COUNT(chapters: {}) in Rust counts all three.
+testo query::one_to_many::nested_count::a_selected_chapter_does_not_restrict_the_count
 # Go reports "collection not found" for _not on the book score; Rust sums the complementary books.
 testo query::one_to_many::with_logical_aggregate_filters::negated_child
 # Go returns HTTP 500 for a null _or in a SUM filter; Rust ignores the absent condition as in a document filter.

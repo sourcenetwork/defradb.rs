@@ -4,11 +4,11 @@
 //! multi-level filter path sub-joins, nested filter relation sub-joins,
 //! BM25 nodes, SelectNode filter wrapping, and ACP.
 
-use rapidhash::{RapidHashMap, RapidHashSet};
+use rapidhash::RapidHashSet;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::mapper::{Requestable, Select};
+use crate::mapper::{AggregateType, Requestable, Select};
 use crate::plan::SelectNode;
 
 use super::super::builder::Planner;
@@ -19,7 +19,6 @@ impl Planner {
     /// wrap with SelectNode filter and ACP.
     ///
     /// Updates `child` in place (plan and scan mapping). Consumes `combined_filter`.
-    /// Updates `aggregate_internal_keys` with nested aggregate keys from recursion.
     /// Also updates the parent `mapping` child slot with the final child mapping.
     ///
     /// Returns whether the child plan provides ordering for the parent.
@@ -30,7 +29,6 @@ impl Planner {
         nested_select: &Select,
         select: &Select,
         mapping: &mut DocumentMapping,
-        aggregate_internal_keys: &mut RapidHashMap<String, (String, String)>,
         depth: usize,
         ancestor_exhaustive: bool,
         scope_path: &[String],
@@ -82,8 +80,24 @@ impl Planner {
                 },
             )?;
             child_plan = nested_joins_result.0;
-            // Merge nested aggregate internal keys into our collection
-            aggregate_internal_keys.extend(nested_joins_result.2);
+            // Only publish the count results. The private joins they read are
+            // local to this row, even if a parent uses the same output name.
+            if nested_select.group_by.is_none() {
+                for field in &nested_select.fields {
+                    let Requestable::Aggregate(agg) = field else {
+                        continue;
+                    };
+                    if agg.aggregate_type == AggregateType::Count {
+                        let name = agg.output_name();
+                        if let Some(index) =
+                            nested_joins_result.1.try_find_index_from_render_key(name)
+                        {
+                            child_scan_mapping.add(index, name);
+                            child_scan_mapping.add_render_key(index, name);
+                        }
+                    }
+                }
+            }
             nested_joins_result.3
         } else {
             child_plan = self.apply_secondary_id_joins(
