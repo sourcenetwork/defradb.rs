@@ -12,12 +12,16 @@ use crate::pieces::message::{Error, PieceReply, PieceRequest, PROTOCOL};
 
 const READ: usize = 64 * 1024;
 
+/// How many times the patience a whole reply may take. Without an end, a peer that
+/// sends just fast enough holds a fetch for hours.
+const LONGEST_REPLY: u32 = 40;
+
 /// How a node reaches the peers it asks.
 #[async_trait]
 pub(crate) trait PeerLink: Send + Sync + 'static {
     async fn connected(&self) -> Result<Vec<PeerId>, Error>;
     /// `peer`'s answer to `request`, refused when it is longer than `limit` bytes and
-    /// given up when the peer is silent for `patience`.
+    /// given up when the peer is silent for `patience` or far too slow.
     async fn ask(
         &self,
         peer: &PeerId,
@@ -86,7 +90,7 @@ impl ReplyBytes for ProtocolRecvStream {
     }
 }
 
-/// One step of a reply. The time limit is per step: a long reply over a slow link
+/// One step of a reply. The time limit is per step, so a long reply over a slow link
 /// still arrives.
 async fn heard<T, F>(patience: Duration, step: F) -> Result<T, Error>
 where
@@ -99,6 +103,21 @@ where
 }
 
 async fn read_reply<S>(recv: &mut S, limit: usize, patience: Duration) -> Result<PieceReply, Error>
+where
+    S: ReplyBytes,
+{
+    let whole = patience.saturating_mul(LONGEST_REPLY);
+    within(whole, read_steps(recv, limit, patience)).await
+}
+
+async fn within<F>(whole: Duration, reply: F) -> Result<PieceReply, Error>
+where
+    F: Future<Output = Result<PieceReply, Error>>,
+{
+    timeout(whole, reply).await.unwrap_or(Err(Error::TooSlow))
+}
+
+async fn read_steps<S>(recv: &mut S, limit: usize, patience: Duration) -> Result<PieceReply, Error>
 where
     S: ReplyBytes,
 {
@@ -163,6 +182,14 @@ mod tests {
         let (reply, mut slow) = slow(1);
         let read = read_reply(&mut slow, 20 * READ, PATIENCE).await.unwrap();
         assert_eq!(read, reply);
+    }
+
+    #[nuclei::test]
+    async fn a_peer_that_sends_just_fast_enough_is_given_up_in_the_end() {
+        let (_, mut slow) = slow(1);
+        let reply = read_steps(&mut slow, 20 * READ, PATIENCE);
+        let error = within(Duration::from_millis(250), reply).await.unwrap_err();
+        assert!(matches!(error, Error::TooSlow), "{error}");
     }
 
     #[nuclei::test]
