@@ -56,7 +56,7 @@ telemetry = { path = "../../building-blocks/telemetry" }
 # Full-text search
 bm25.workspace = true
 deunicode = "1.6"
-rust-stemmers = "1.2"
+rust-stemmers = "2.0"
 unicode-segmentation.workspace = true
 
 # Utilities
@@ -80,7 +80,7 @@ n0-future.workspace = true
 
 [build-dependencies]
 deunicode = "1.6"
-stop-words = { version = "0.9", default-features = false, features = ["nltk"] }
+stop-words = { version = "0.10", default-features = false, features = ["nltk"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Catches a panicking post-commit hook; the conformance suite joins its tasks.
