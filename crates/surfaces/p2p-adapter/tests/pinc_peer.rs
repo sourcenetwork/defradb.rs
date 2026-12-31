@@ -851,3 +851,147 @@ async fn a_connected_reader_is_served_a_values_pieces_over_its_own_stream() {
     reader.shutdown.shutdown().await;
     server.shutdown.shutdown().await;
 }
+
+/// Allows the documents it names and refuses every other one.
+struct AllowsDocs(Vec<String>);
+
+#[async_trait::async_trait]
+impl db::peer_read::PeerReadValidator for AllowsDocs {
+    fn governs(&self, _collection: &schema::CollectionVersion) -> bool {
+        true
+    }
+
+    async fn may_receive(&self, request: &db::peer_read::PeerReadRequest<'_>) -> db::Result<bool> {
+        Ok(request
+            .doc_id
+            .is_some_and(|doc_id| self.0.iter().any(|allowed| allowed == doc_id)))
+    }
+}
+
+/// The blocks in the CAR reply to a peer asking `provider` for `head` by its id.
+async fn head_blocks_in_reply(
+    requester: &PincTransport,
+    replies: &mut p2p::sync::DispatchReceiver<TransportEvent<PincResponseToken>>,
+    provider: &p2p::transport::PeerId,
+    head: cid::Cid,
+) -> Vec<cid::Cid> {
+    let query = requester
+        .sync_blocks(head, vec![provider.clone()], vec![head])
+        .await
+        .expect("ask for the head block");
+    loop {
+        let event = p2p::rt::time::timeout(Duration::from_secs(10), replies.recv())
+            .await
+            .expect("a reply within the timeout")
+            .expect("endpoint running");
+        match event {
+            TransportEvent::CarFetchResponse {
+                query_id: Some(query_id),
+                car_data,
+                ..
+            } if query_id == query => {
+                let (_roots, blocks) =
+                    p2p::sync::car::decode_car(&car_data).expect("decode the CAR reply");
+                return blocks.into_iter().map(|(cid, _)| cid).collect();
+            }
+            TransportEvent::BlockSyncComplete {
+                query_id, error, ..
+            } if query_id == query => panic!("the request ended without a reply: {error:?}"),
+            _ => {}
+        }
+    }
+}
+
+/// A peer asking a node with an installed validator for the head block of each
+/// document by its id receives the allowed document's block and not the
+/// refused document's.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.peer_read_validator.car")]
+async fn a_refused_documents_head_block_is_missing_from_a_car_reply() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let database = Arc::new(
+        db::DB::open_from_arc(Arc::clone(&store))
+            .await
+            .expect("open database"),
+    );
+    database
+        .add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Users { name: String }",
+        )
+        .await
+        .expect("add collection");
+    let collection = database
+        .get_collection("Users")
+        .expect("users collection")
+        .expect("created collection");
+
+    let mut allowed_doc = document::Document::new(collection.schema_arc());
+    allowed_doc.set("name", "allowed").unwrap();
+    let allowed = db::AutoCommitMutator::new(Arc::clone(&database))
+        .create("Users", allowed_doc)
+        .await
+        .expect("create the allowed document");
+    let mut refused_doc = document::Document::new(collection.schema_arc());
+    refused_doc.set("name", "refused").unwrap();
+    let refused = db::AutoCommitMutator::new(Arc::clone(&database))
+        .create("Users", refused_doc)
+        .await
+        .expect("create the refused document");
+    let allowed_head = allowed.commit_cid.expect("allowed head cid");
+    let refused_head = refused.commit_cid.expect("refused head cid");
+
+    database.set_peer_read_validator(Arc::new(AllowsDocs(vec![allowed.doc_id.to_string()])));
+    let provider = start_peer_with_database(
+        store,
+        Arc::clone(&database),
+        false,
+        Arc::new(events::ChannelBus::new()),
+    )
+    .await;
+
+    let config = PincEndpointConfig::new(
+        defra_pinc::PeerSeeds::generate().expect("peer key"),
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    );
+    let (requester, mut replies, _replicators, task) =
+        defra_pinc::spawn_endpoint(config, edge::testing::edge())
+            .await
+            .expect("spawn endpoint");
+    requester
+        .dial(
+            provider.transport.local_peer_id(),
+            provider
+                .transport
+                .listen_addresses()
+                .await
+                .expect("provider addresses"),
+        )
+        .await
+        .expect("dial the provider");
+    requester
+        .poll_until_connected(provider.transport.local_peer_id(), Duration::from_secs(5))
+        .await
+        .expect("connect to the provider");
+    provider
+        .transport
+        .poll_until_connected(requester.local_peer_id(), Duration::from_secs(5))
+        .await
+        .expect("the provider sees the requester");
+    let provider_id = provider.transport.local_peer_id().clone();
+
+    let arrived = head_blocks_in_reply(&requester, &mut replies, &provider_id, allowed_head).await;
+    assert!(
+        arrived.contains(&allowed_head),
+        "the allowed document's head block arrives: {arrived:?}"
+    );
+    let missing = head_blocks_in_reply(&requester, &mut replies, &provider_id, refused_head).await;
+    assert!(
+        !missing.contains(&refused_head),
+        "the refused document's head block is missing from the reply: {missing:?}"
+    );
+
+    provider.shutdown.shutdown().await;
+    requester.shutdown().await.expect("shut down the requester");
+    task.await.expect("endpoint task");
+}

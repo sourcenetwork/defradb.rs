@@ -9,7 +9,7 @@ struct TestGate {
     governed: Vec<String>,
     verdict: PeerReadVerdict,
     refused_docs: Vec<String>,
-    asked: std::sync::Mutex<Vec<(String, Option<String>)>>,
+    asked: Atom<Vec<(String, Option<String>)>>,
 }
 
 impl TestGate {
@@ -18,7 +18,7 @@ impl TestGate {
             governed: governed.iter().map(ToString::to_string).collect(),
             verdict,
             refused_docs: Vec::new(),
-            asked: std::sync::Mutex::default(),
+            asked: Atom::new(Vec::new()),
         })
     }
 
@@ -31,16 +31,13 @@ impl TestGate {
             governed: governed.iter().map(ToString::to_string).collect(),
             verdict: PeerReadVerdict::Allowed,
             refused_docs: doc_ids.iter().map(ToString::to_string).collect(),
-            asked: std::sync::Mutex::default(),
+            asked: Atom::new(Vec::new()),
         })
     }
 
     /// Every `(collection_id, doc_id)` this gate was asked about, in order.
     fn asked(&self) -> Vec<(String, Option<String>)> {
-        self.asked
-            .lock()
-            .expect("the gate's record is not poisoned")
-            .clone()
+        self.asked.load_clone()
     }
 }
 
@@ -56,10 +53,11 @@ impl PeerReadGate for TestGate {
         collection_id: &str,
         doc_id: Option<&str>,
     ) -> PeerReadVerdict {
-        self.asked
-            .lock()
-            .expect("the gate's record is not poisoned")
-            .push((collection_id.to_string(), doc_id.map(str::to_string)));
+        self.asked.rcu(|asked| {
+            let mut asked = asked.clone();
+            asked.push((collection_id.to_string(), doc_id.map(str::to_string)));
+            asked
+        });
         if !self.governs(collection_id).await {
             return PeerReadVerdict::Ungoverned;
         }
@@ -161,6 +159,25 @@ async fn coordinator_with_classifier(
     gate: Arc<dyn PeerReadGate>,
     classifier: Arc<dyn BlockClassifier>,
 ) -> SyncCoordinator {
+    coordinator_with_optional_gate(
+        blockstore,
+        transport,
+        access_mode,
+        heads,
+        Some(gate),
+        classifier,
+    )
+    .await
+}
+
+async fn coordinator_with_optional_gate(
+    blockstore: Arc<DefraBlockstore>,
+    transport: NoopTransport,
+    access_mode: AccessMode,
+    heads: Arc<dyn DocumentHeadProvider>,
+    gate: Option<Arc<dyn PeerReadGate>>,
+    classifier: Arc<dyn BlockClassifier>,
+) -> SyncCoordinator {
     let (coordinator, _events) = SyncCoordinator::with_peer_read_gate(
         transport,
         blockstore,
@@ -173,7 +190,7 @@ async fn coordinator_with_classifier(
         Arc::new(crate::replicator::EqOnlyFilterMatcher),
         classifier,
         Arc::new(LateBoundServeAcp::new()),
-        Some(gate),
+        gate,
     )
     .await
     .unwrap();
@@ -604,5 +621,123 @@ async fn a_collection_commit_is_asked_with_no_document_and_a_refusal_drops_its_h
         reply.heads.is_empty(),
         "a refused collection commit's heads must not be served: {:?}",
         reply.heads
+    );
+}
+
+/// A parent document, its followers, and every document whose heads were read.
+struct ParentWithFollowers {
+    head: Cid,
+    followers: Vec<&'static str>,
+    unreadable: Vec<&'static str>,
+    reads: Atom<Vec<String>>,
+}
+
+#[async_trait]
+impl DocumentHeadProvider for ParentWithFollowers {
+    async fn get_document_heads(&self, doc_id: &str) -> crate::Result<Vec<Cid>> {
+        self.reads.rcu(|reads| {
+            let mut reads = reads.clone();
+            reads.push(doc_id.to_string());
+            reads
+        });
+        if self.unreadable.contains(&doc_id) {
+            return Err(Error::HeadProvider("follower head lookup failed".into()));
+        }
+        if doc_id == "parent" || self.followers.contains(&doc_id) {
+            return Ok(vec![self.head]);
+        }
+        Ok(Vec::new())
+    }
+
+    async fn get_collection_heads(&self, _collection_id: &str) -> crate::Result<Vec<Cid>> {
+        Ok(Vec::new())
+    }
+
+    async fn following_doc_ids(&self, doc_id: &str) -> crate::Result<Vec<String>> {
+        if doc_id != "parent" {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .followers
+            .iter()
+            .chain(self.unreadable.iter())
+            .map(ToString::to_string)
+            .collect())
+    }
+}
+
+/// The reply to a DocSync request for `parent`, and the head reads it took.
+async fn doc_sync_reply_over(
+    gate: Option<Arc<dyn PeerReadGate>>,
+    followers: Vec<&'static str>,
+    unreadable: Vec<&'static str>,
+) -> (crate::message::DocSyncReply, Vec<String>) {
+    let transport = NoopTransport::new();
+    let blockstore = empty_blockstore();
+    let (head, data) = lww_block("users-v1");
+    blockstore.put(&head, &data).await.unwrap();
+    let provider = Arc::new(ParentWithFollowers {
+        head,
+        followers,
+        unreadable,
+        reads: Atom::new(Vec::new()),
+    });
+    let coordinator = coordinator_with_optional_gate(
+        blockstore,
+        transport.clone(),
+        AccessMode::Open,
+        Arc::clone(&provider) as Arc<dyn DocumentHeadProvider>,
+        gate,
+        Arc::new(crate::access::DefaultBlockClassifier),
+    )
+    .await;
+    let _ = coordinator
+        .handle_transport_event(doc_sync_event_with_ids(
+            random_peer_id(),
+            vec!["parent".into()],
+        ))
+        .await;
+    let reply = transport
+        .doc_sync_replies()
+        .last()
+        .cloned()
+        .expect("a DocSync reply was sent");
+    coordinator.shutdown().await;
+    (reply, provider.reads.load_clone())
+}
+
+fn served_docs(reply: &crate::message::DocSyncReply) -> Vec<&str> {
+    reply
+        .results
+        .iter()
+        .map(|item| item.doc_id.as_str())
+        .collect()
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.doc_sync")]
+async fn an_unreadable_follower_leaves_the_parent_answered_without_a_validator() {
+    let (reply, _) = doc_sync_reply_over(None, vec!["good-follower"], vec!["bad-follower"]).await;
+    assert!(reply.err_message.is_none(), "{:?}", reply.err_message);
+    assert_eq!(served_docs(&reply), vec!["parent", "good-follower"]);
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.doc_sync")]
+async fn an_unreadable_follower_leaves_the_parent_answered_with_a_validator() {
+    let gate = TestGate::governing(&[], PeerReadVerdict::Allowed);
+    let (reply, _) =
+        doc_sync_reply_over(Some(gate), vec!["good-follower"], vec!["bad-follower"]).await;
+    assert!(reply.err_message.is_none(), "{:?}", reply.err_message);
+    assert_eq!(served_docs(&reply), vec!["parent", "good-follower"]);
+}
+
+#[nuclei::test(threads = 0)]
+async fn no_validator_reads_each_head_once_without_expanding() {
+    let (_, reads) = doc_sync_reply_over(None, vec!["good-follower"], Vec::new()).await;
+    assert_eq!(
+        reads,
+        vec!["parent", "good-follower"],
+        "a head is read once, for its own reply item, not again to expand followers"
     );
 }

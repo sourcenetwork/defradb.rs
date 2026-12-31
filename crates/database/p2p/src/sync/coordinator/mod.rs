@@ -1316,8 +1316,9 @@ pub struct SyncCoordinator {
     /// Late-bound ACP resolver/gate for the CAR serve path.
     pub(super) serve_acp: Arc<crate::access::LateBoundServeAcp>,
 
-    /// The app's say over which documents a peer may receive, asked on every
-    /// serving path; `None` when no app validator is installed.
+    /// The app's say over which documents a peer may receive, asked on
+    /// document sync, block requests and collection history; `None` when no
+    /// app validator is installed.
     pub(super) peer_read: Option<Arc<dyn crate::access::PeerReadGate>>,
 
     /// Resumable progress for rooted CAR authorization walks that exhausted a

@@ -1,9 +1,10 @@
 //! The app's say over which documents a peer may receive.
 //!
 //! Installed once, before any serving path answers, through
-//! [`crate::database::DB::set_peer_read_validator`]. Every peer-facing answer
-//! asks it, and it narrows: a `false` refuses what the other checks of this
-//! node would serve, a `true` grants nothing they refuse.
+//! [`crate::database::DB::set_peer_read_validator`]. It is asked on document
+//! sync, block requests and collection history, and it narrows: a `false`
+//! refuses what the other checks of this node would serve, a `true` grants
+//! nothing they refuse.
 
 use std::sync::Arc;
 
@@ -56,7 +57,8 @@ pub trait PeerReadView: MaybeSendSync {
 ///
 /// Asked for every answer; nothing it decides is kept, so a peer that loses
 /// access gets nothing from the next answer on. It may await while it decides:
-/// the serving path holds no transaction across the call.
+/// the serving path holds no lock and no write transaction; a view that was
+/// read keeps its snapshot until the answer.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait PeerReadValidator: MaybeSendSync {

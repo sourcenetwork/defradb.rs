@@ -1,7 +1,7 @@
 //! The one place that decides what a peer may receive.
 //!
-//! Every serving path calls [`SyncCoordinator::may_serve_to`]; no path carries
-//! its own copy of the rule.
+//! Document sync, block requests and collection history call
+//! [`SyncCoordinator::may_serve_to`]; no path carries its own copy of the rule.
 
 use super::dag_context::block_context_from_data;
 use super::SyncCoordinator;
@@ -89,7 +89,7 @@ impl SyncCoordinator {
 
     /// Whether `peer_id` may receive `doc_id` of `collection_id`.
     ///
-    /// Asked for every answer and nothing is kept. With no gate installed this
+    /// Asked for each answer and nothing is kept. With no gate installed this
     /// allows and costs nothing. It runs after every other check this node
     /// makes and only narrows: a refusal stands whatever the other checks
     /// allowed, including a rooted CAR grant, a replicator registration and an

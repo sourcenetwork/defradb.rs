@@ -79,11 +79,11 @@ without asking the validator or calling the truncator.
 
 An embedder may give a node a `db::peer_read::PeerReadValidator`
 (`AccessHooks::with_peer_read_validator`, re-exported from `defra_node`),
-asked `may_receive` for every answer this node gives a peer: each document
-of a doc sync reply, each block of a CAR reply, each answer about a large
-value's pieces, and a collection commit,
-which names no document (`doc_id: None`). It is not asked for what this
-node pushes on its own, to a replicator or on a topic. The request carries
+asked `may_receive` for the answers it covers: each document of a doc sync
+reply, each block of a CAR reply, each answer about a large value's pieces,
+and a collection commit, which names no document (`doc_id: None`). It is not
+asked for what this node pushes on its own, to a replicator or on a topic.
+The request carries
 the peer id the transport proves and never one a request names, the
 collection's id and name, the document id if there is one, and a read-only
 view of this node's copy of the document, read from one snapshot taken for
@@ -92,11 +92,13 @@ nothing it decides is cached, so a peer that loses access gets nothing from
 the next answer on. The check only narrows: it runs after every existing
 check and vetoes a document, a block, a rooted CAR grant, a replicator
 registration and `AccessMode::Open`, and it never grants what another
-check refuses. With no validator installed, or a collection its `governs`
-returns false for, behaviour and cost are as before. A refused peer sees
-exactly what it sees when it asks this node for a document the node never
-held: the call itself succeeds and the document does not arrive. This
-embedding hook is Rust-specific; it changes no Go wire format.
+check refuses. A validator that has not answered after 10 seconds counts as a
+refusal, and the peer is answered as for a refused document. With no
+validator installed nothing changes, and a collection its `governs` returns
+false for is served as before. A refused peer sees exactly what it sees when
+it asks this node for a document the node never held: the call itself
+succeeds and the document does not arrive. This embedding hook is
+Rust-specific; it changes no Go wire format.
 
 # `defra.peer_read_validator.doc_sync`: A refused document does not arrive by doc sync
 
@@ -107,8 +109,9 @@ A peer that asks for a document the validator refuses does not receive it
 by doc sync: the sync call itself succeeds, answers the peer as this node
 answers for a document it never held, and the document does not arrive,
 while a document the peer may receive arrives. Document sync and the block
-requests that follow it are two separate checks, so a refused document's
-blocks are refused too.
+requests that follow it are two separate checks, so a block only a refused
+document holds is refused too; a block it shares with a document the peer
+may receive is served (`.shared_block`).
 
 # `defra.peer_read_validator.ungoverned`: A collection the validator does not govern syncs as before
 
@@ -122,13 +125,14 @@ collections.
 # `defra.peer_read_validator.car`: A refused document's block does not arrive by CAR request
 
 - **Parents:** ["defra.peer_read_validator"]
-- **Scenarios:** ["net::peer_read_validator::a_refused_document_answers_as_one_the_node_never_held"]
+- **Scope:** "a crate test, not testo: the stub gate and stub owners in `crates/database/p2p/tests/unit/peer_read_gate.rs` (`a_trusted_peer_is_not_served_a_block_of_a_governed_collection`, `a_rooted_grant_drops_a_refused_documents_block_and_keeps_an_allowed_one`, `a_block_two_documents_share_is_served_while_one_may_receive_it`) cover the rule, and `crates/surfaces/p2p-adapter/tests/pinc_peer.rs` (`a_refused_documents_head_block_is_missing_from_a_car_reply`) asks through the transport with the real gate, because no testo client can ask a node for a block by its id"
 
 A peer that asks this node for a block by its id receives none of the
-blocks of a document the validator refuses, whether or not it holds a
-rooted grant for the block, and receives the blocks of a document the peer
-may receive. A block of a governed collection whose document cannot be
-found here is refused.
+blocks only a document the validator refuses holds, whether or not it holds
+a rooted grant for the block, and receives the blocks of a document the
+peer may receive; a block shared with a document the peer may receive is
+served (`.shared_block`). A block of a governed collection whose document
+cannot be found here is refused.
 
 # `defra.peer_read_validator.piece`: A refused document's large value does not arrive
 

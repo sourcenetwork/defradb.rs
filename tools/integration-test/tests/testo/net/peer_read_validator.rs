@@ -148,7 +148,6 @@ fn users_on_db1(expected: Value) -> Actions {
 #[test]
 #[mantra_macros::req_test(
     "defra.peer_read_validator.doc_sync",
-    "defra.peer_read_validator.car",
     "defra.peer_read_validator.shared_block"
 )]
 fn a_refused_document_answers_as_one_the_node_never_held() {
