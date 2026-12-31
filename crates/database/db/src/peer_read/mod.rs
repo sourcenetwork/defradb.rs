@@ -55,10 +55,11 @@ pub trait PeerReadView: MaybeSendSync {
 
 /// Decides which documents a peer may receive.
 ///
-/// Asked for every answer; nothing it decides is kept, so a peer that loses
-/// access gets nothing from the next answer on. It may await while it decides:
-/// the serving path holds no lock and no write transaction; a view that was
-/// read keeps its snapshot until the answer.
+/// Asked for each answer to a document sync, block or collection history
+/// request. Nothing it decides is kept, so a peer that loses access gets
+/// nothing from the next answer on. It may await while it decides: the serving
+/// path holds no lock and no write transaction; a view that was read keeps its
+/// snapshot until the answer.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait PeerReadValidator: MaybeSendSync {

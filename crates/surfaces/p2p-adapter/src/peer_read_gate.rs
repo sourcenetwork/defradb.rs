@@ -71,39 +71,29 @@ impl DbPeerReadGate {
     }
 
     /// The collection whose validator decides a chunk collection's answers: a
-    /// chunk's blocks and keys follow its parent collection. `Err` when there is
+    /// chunk's blocks and keys follow its parent collection. `None` when there is
     /// no parent collection, or it does not chunk the field the chunks name.
     async fn parent_of_chunk(
         &self,
         chunks: &CollectionVersion,
-    ) -> std::result::Result<Arc<CollectionVersion>, ()> {
-        let parent = db::chunk::access::parent_collection(&self.db, chunks).map_err(|_| ())?;
-        Ok(parent.ok_or(())?.schema_arc())
+    ) -> db::Result<Option<Arc<CollectionVersion>>> {
+        let parent = db::chunk::access::parent_collection(&self.db, chunks)?;
+        Ok(parent.map(|parent| parent.schema_arc()))
     }
 
-    /// The documents to ask about: the parents of a chunk that this node has
-    /// merged, or `doc_id` itself. `Err` when no parent of the chunk has
-    /// merged here, so the chunk has no owner.
-    async fn deciding_docs(
+    /// The parents of a chunk that this node has merged: the documents to ask
+    /// about. None merged here means the chunk has no owner.
+    async fn parents_of_chunk_doc(
         &self,
-        collection: &CollectionVersion,
-        doc_id: Option<&str>,
-    ) -> std::result::Result<Option<Vec<String>>, ()> {
-        let Some(doc_id) = doc_id else {
-            return Ok(None);
-        };
-        if collection.chunk_of.is_none() {
-            return Ok(Some(vec![doc_id.to_string()]));
-        }
-        let txn = self.db.new_txn(true).await.map_err(|_| ())?;
+        chunks: &CollectionVersion,
+        chunk_id: &str,
+    ) -> db::Result<Vec<String>> {
+        let txn = self.db.new_txn(true).await?;
         let parents =
-            db::chunk::access::history_parents(&self.db, &txn, collection, &[doc_id.to_string()])
+            db::chunk::access::history_parents(&self.db, &txn, chunks, &[chunk_id.to_string()])
                 .await;
         let _ = txn.discard();
-        match parents {
-            Ok(parents) if !parents.is_empty() => Ok(Some(parents)),
-            Ok(_) | Err(_) => Err(()),
-        }
+        parents
     }
 
     /// The verdict for one document, or for the collection when `doc_id` is
@@ -132,14 +122,13 @@ impl DbPeerReadGate {
 
     /// `None` when no answer came in time. The inner limit ends the question
     /// itself: a job on a worker goes on after its caller has left.
-    async fn ask<F, Fut, T>(&self, pool: Option<&workers::Pool>, question: F) -> Option<T>
+    async fn ask<Q, T>(&self, pool: Option<&workers::Pool>, question: Q) -> Option<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
-        Fut: Future<Output = T> + Send + 'static,
+        Q: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
         let Some(pool) = pool else {
-            return Some(question().await);
+            return Some(question.await);
         };
         let limit = self.limit;
         workers::timeout_on(
@@ -148,7 +137,7 @@ impl DbPeerReadGate {
             workers::run_on(
                 Some(pool),
                 workers::Target::LeastLoaded,
-                move || async move { workers::timeout(limit, question()).await },
+                move || async move { workers::timeout(limit, question).await },
             ),
         )
         .await
@@ -190,8 +179,8 @@ impl DbPeerReadGate {
         };
         let (collection, doc_ids) = if collection.chunk_of.is_some() {
             let parent = match self.parent_of_chunk(&collection).await {
-                Ok(parent) => parent,
-                Err(()) => {
+                Ok(Some(parent)) => parent,
+                Ok(None) => {
                     tracing::debug!(
                         %peer_id,
                         doc_id = ?doc_id,
@@ -199,17 +188,38 @@ impl DbPeerReadGate {
                     );
                     return PeerReadVerdict::Refused;
                 }
+                Err(error) => {
+                    tracing::debug!(
+                        %peer_id,
+                        doc_id = ?doc_id,
+                        %error,
+                        "peer read: parent collection lookup failed, refusing"
+                    );
+                    return PeerReadVerdict::Refused;
+                }
             };
             if !db::peer_read::governs(&validator, &parent) {
                 return PeerReadVerdict::Ungoverned;
             }
-            match self.deciding_docs(&collection, doc_id).await {
-                Ok(doc_ids) => (parent, doc_ids),
-                Err(()) => {
+            let Some(chunk_id) = doc_id else {
+                return self.verdict(&validator, peer_id, &parent, None).await;
+            };
+            match self.parents_of_chunk_doc(&collection, chunk_id).await {
+                Ok(parents) if !parents.is_empty() => (parent, Some(parents)),
+                Ok(_) => {
                     tracing::debug!(
                         %peer_id,
-                        doc_id = ?doc_id,
+                        %chunk_id,
                         "peer read: chunk has no merged parent, refusing"
+                    );
+                    return PeerReadVerdict::Refused;
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        %peer_id,
+                        %chunk_id,
+                        %error,
+                        "peer read: parent document lookup failed, refusing"
                     );
                     return PeerReadVerdict::Refused;
                 }
@@ -249,7 +259,7 @@ impl PeerReadGate for DbPeerReadGate {
         };
         let id = collection_id.to_string();
         match self
-            .ask(pool.as_ref(), move || async move {
+            .ask(pool.as_ref(), async move {
                 let Some(validator) = gate.validator() else {
                     return false;
                 };
@@ -259,8 +269,8 @@ impl PeerReadGate for DbPeerReadGate {
                 };
                 let collection = match collection.chunk_of.is_some() {
                     true => match gate.parent_of_chunk(&collection).await {
-                        Ok(parent) => parent,
-                        Err(()) => return true,
+                        Ok(Some(parent)) => parent,
+                        Ok(None) | Err(_) => return true,
                     },
                     false => collection,
                 };
@@ -297,7 +307,7 @@ impl PeerReadGate for DbPeerReadGate {
         let id = collection_id.to_string();
         let doc = doc_id.map(str::to_string);
         match self
-            .ask(pool.as_ref(), move || async move {
+            .ask(pool.as_ref(), async move {
                 let collection = gate.collection(&id).await;
                 let validator = gate.validator();
                 gate.answer(collection, validator, &peer, doc.as_deref())
