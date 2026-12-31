@@ -2,7 +2,8 @@
 //! (`defra.blob.read`, `defra.blob.write`).
 
 use integration_test::actions::{Actions, AddDoc, Request};
-use integration_test::scenario::Common;
+use integration_test::m;
+use integration_test::scenario::{captures, Common};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -290,6 +291,117 @@ fn the_empty_value_has_the_hash_of_no_bytes() {
                     { "audio": { "hash": HELLO, "size": 5, "bytes": "aGVsbG8=" } }
                 ]
             }),
+            common: Common {
+                compare: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+fn hello_answers(request: &str, audio: serde_json::Value) -> Actions {
+    Request {
+        request: request.into(),
+        expected_data: json!({ "Recording": [{ "audio": audio }] }),
+        common: Common {
+            compare: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+fn hello_recording() -> Actions {
+    AddDoc {
+        collection: "Recording".into(),
+        doc_map: Some(json!({ "title": "talk", "audio": "aGVsbG8=" })),
+        ..Default::default()
+    }
+    .into()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_blobs_members_may_come_through_fragments() {
+    case(vec![
+        add(recording(None)),
+        hello_recording(),
+        hello_answers(
+            "query { Recording { audio { size ...F } } } fragment F on Blob { hash }",
+            json!({ "size": 5, "hash": HELLO }),
+        ),
+        hello_answers(
+            "query { Recording { audio { ...F } } }
+             fragment F on Blob { size ...G }
+             fragment G on Blob { bytes(offset: 1, length: 2) }",
+            json!({ "size": 5, "bytes": "ZWw=" }),
+        ),
+        hello_answers(
+            "query { Recording { audio { ... on Blob { hash } } } }",
+            json!({ "hash": HELLO }),
+        ),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_renamed_member_of_a_blob_is_refused() {
+    let refused = |members: &str, alias: &str| {
+        Request {
+            request: format!("query {{ Recording {{ audio {{ {members} }} }} }}").into(),
+            expected_data: json!(null),
+            expected_error: Some(format!(
+                "a member of a Blob cannot be renamed. Field: Recording.audio, Alias: {alias}"
+            )),
+            ..Default::default()
+        }
+        .into()
+    };
+    case(vec![
+        add(recording(None)),
+        hello_recording(),
+        refused("s: size", "s"),
+        refused(
+            "hash a: bytes(offset: 0, length: 2) b: bytes(offset: 2, length: 2)",
+            "a",
+        ),
+    ])
+    .execute();
+}
+
+/// Only the collection tells a Blob from a related document with fields of these names.
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_related_document_with_the_fields_of_a_blob_keeps_its_whole_selection() {
+    case(vec![
+        add("type Author { hash: String size: Int books: [Book] }
+             type Book { title: String author: Author }"
+            .to_owned()),
+        AddDoc {
+            collection: "Author".into(),
+            doc_map: Some(json!({ "hash": "h", "size": 3 })),
+            common: Common {
+                capture: captures([("author", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({ "title": "Dune", "author": m::r("author") })),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Book { author { x: hash ...F } } } fragment F on Author { size }"
+                .into(),
+            expected_data: json!({ "Book": [{ "author": { "x": "h", "size": 3 } }] }),
             common: Common {
                 compare: Some(true),
                 ..Default::default()
