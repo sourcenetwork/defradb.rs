@@ -139,19 +139,22 @@ fn drive(config: Config, parker: Parker, parks: bool) -> crate::Result<(Pool, Dr
 }
 
 impl Driver {
-    /// Runs one round of the worker: its inbox, its ready tasks, its hook
-    /// and its due timers. Returns how much it did; 0 means idle, and the
-    /// pool's waker fires when there is more.
+    /// Runs the worker until one round makes progress or it can rest.
+    /// Returns how much it did; 0 means idle or finished. The pool's waker
+    /// fires when an idle worker has more to do.
     pub fn turn(&mut self) -> usize {
         let Some(worker) = self.worker.as_mut() else {
             return 0;
         };
         worker.shared().signal.running();
-        let done = worker.turn();
-        if done == 0 && !worker.finished() {
-            worker.rest();
+        loop {
+            let done = worker.turn();
+            if done != 0 || worker.rest() || worker.finished() {
+                return done;
+            }
+            // A push while running owes us no wake. The final check saw
+            // work and left us running, so look again before returning 0.
         }
-        done
     }
 
     /// How long until a timer needs a turn though nothing woke the pool.

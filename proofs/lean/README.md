@@ -187,6 +187,10 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+Driven worker idle check (`DrivenRest`): `lostWake` uses no axioms.
+`finishedStops` and `busyYields` depend only on `propext`. A refused park retries an
+empty round, but shutdown and productive rounds still return to the caller.
+
 Worker auto sizing (`WorkerAutoCount`):
 
 - `never_zero`, `within_usable`, `at_most_performance`, `efficiency_absorbs`, `performance_gives_rest`, `no_performance`: `[propext]`

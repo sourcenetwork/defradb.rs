@@ -5,6 +5,18 @@
 
 A Rust node configured without any node identity returns JSON `null` from `GET /api/v0/node/identity` and `client node-identity`, and the in-process client observes the same absence. It does not return an object whose identity fields are null or invent an identity. A node that has an identity still returns its DID and public key as `go.node.identity` describes. This covers Rust's optional identity; Go's ordinary node configuration always creates an identity.
 
+# `defra.node.driven_ready`: A driven worker does not lose a submission while going idle
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pool::tests::a_submission_after_the_last_pop_does_not_need_a_second_wake", "pool::tests::a_driven_pool_runs_on_the_callers_thread_when_woken", "pool::tests::a_driven_pool_yields_after_one_productive_round"]
+- **Scope:** "Rust embedders driving their own worker; no remote client operation"
+
+A caller may stop calling `Driver::turn` at zero and await the next wake
+or deadline. A job submitted between the last queue check and parking
+runs without a second submission. A productive round returns control
+without draining later batches. A genuinely idle driver returns zero,
+wakes on the next submission and stops once shutdown finishes.
+
 # `defra.node.p2p_application_topics`: An embedder publishes and subscribes to application P2P topics
 
 - **Parents:** ["defra"]

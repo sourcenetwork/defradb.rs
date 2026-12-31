@@ -589,6 +589,92 @@ impl Wake for Count {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node.driven_ready")]
+fn a_submission_after_the_last_pop_does_not_need_a_second_wake() {
+    use regolith::sync::OnceCell;
+
+    // The hook runs after the last empty pop, before the signal is parked.
+    // Submit there without a clock, a sleeping thread or a second wake.
+    struct SubmitOnce {
+        pool: Option<Arc<OnceCell<Pool>>>,
+        result: Arc<AtomicUsize>,
+    }
+
+    impl Hook for SubmitOnce {
+        fn poll(&mut self, _budget: usize) -> HookProgress {
+            if let Some(pool) = self.pool.take() {
+                let result = self.result.clone();
+                let job = pool
+                    .get()
+                    .unwrap()
+                    .try_submit_with(Target::Worker(0), Submit::default(), move || async move {
+                        result.fetch_add(42, Ordering::SeqCst);
+                    })
+                    .unwrap();
+                drop(job);
+            }
+            HookProgress::default()
+        }
+
+        fn idle(&mut self, _waker: &Waker) {}
+    }
+
+    let slot = Arc::new(OnceCell::new());
+    let result = Arc::new(AtomicUsize::new(0));
+    let wakes = Arc::new(Count(AtomicUsize::new(0)));
+    let config = Config {
+        hook: Some(Arc::new({
+            let pool = slot.clone();
+            let result = result.clone();
+            move |_| {
+                Box::new(SubmitOnce {
+                    pool: Some(pool.clone()),
+                    result: result.clone(),
+                })
+            }
+        })),
+        ..small(1)
+    };
+    let (pool, mut driver) = Pool::driven(config, Waker::from(wakes.clone())).unwrap();
+    assert!(slot.set(pool.clone()).is_ok());
+
+    assert!(driver.turn() > 0);
+    assert_eq!(result.load(Ordering::SeqCst), 42);
+    assert_eq!(driver.turn(), 0);
+    assert_eq!(driver.next_due(), None);
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+
+    pool.shutdown();
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+    while driver.turn() > 0 {}
+    assert!(driver.finished());
+    assert_eq!(driver.turn(), 0);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node.driven_ready")]
+fn a_driven_pool_yields_after_one_productive_round() {
+    let config = Config {
+        run_batch: 1,
+        ..small(1)
+    };
+    let (pool, mut driver) = Pool::driven(config, Waker::noop().clone()).unwrap();
+    let first = crate::spawn_local(async { 1 }).unwrap();
+    let second = crate::spawn_local(async { 2 }).unwrap();
+
+    assert!(driver.turn() > 0);
+    assert_ne!(first.is_finished(), second.is_finished());
+    assert!(driver.turn() > 0);
+    assert!(first.is_finished() && second.is_finished());
+    assert_eq!(driver.turn(), 0);
+
+    pool.shutdown();
+    while driver.turn() > 0 {}
+    assert!(driver.finished());
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node.driven_ready")]
 fn a_driven_pool_runs_on_the_callers_thread_when_woken() {
     let wakes = Arc::new(Count(AtomicUsize::new(0)));
     let (pool, mut driver) = Pool::driven(small(4), Waker::from(wakes.clone())).unwrap();
