@@ -179,7 +179,7 @@ fn whole_document_put_preserves_only_untouched_legacy_registers() {
             .unwrap();
         assert_eq!(
             saved_doc.get("content"),
-            Some(&NormalValue::Bytes(vec![3, 4]))
+            Some(&NormalValue::Blob(defra_core::BlobValue::inline(vec![3, 4])))
         );
         assert_eq!(saved_doc.get("numbers"), doc.get("numbers"));
 

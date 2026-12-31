@@ -795,13 +795,21 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(text).ok()
 }
 
-/// The Blob an older version stored as bytes or as their hex text. That version did
-/// not check the text, so one that is not hex is kept as its own bytes.
+/// The Blob an older version stored as bytes, as a list of them or as their hex text.
+/// The text was not checked then, so one that is not hex is kept as its own bytes.
 pub fn stored_blob(value: NormalValue) -> NormalValue {
     let bytes = match value {
         NormalValue::Bytes(bytes) | NormalValue::NillableBytes(Some(bytes)) => bytes,
         NormalValue::String(text) | NormalValue::NillableString(Some(text)) => {
             decode_hex_blob(&text).unwrap_or_else(|| text.into_bytes())
+        }
+        NormalValue::JsonArray(items) if items.is_empty() => Vec::new(),
+        NormalValue::IntArray(items) => {
+            let bytes: Option<Vec<u8>> = items.iter().map(|&n| u8::try_from(n).ok()).collect();
+            match bytes {
+                Some(bytes) => bytes,
+                None => return NormalValue::IntArray(items),
+            }
         }
         other => return other,
     };
