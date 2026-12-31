@@ -51,6 +51,13 @@ An embedder may give a node a `query::access_hooks::WriteValidator` (`AccessHook
 
 An autocommit `add`, `update` (by DocID or by filter) or `delete` asks the write validator once, while the request is prepared, and runs with that approval: its first attempt finds the answer and does not end asking for it again. This holds per mutation: a request of several, such as two `add_Note`, or an `update_Note` and an `add_Note` the validator refuses, asks once for each. A refusal is asked once too and fails the mutation with the validator's message, such as `a note needs a body`. The validator is asked again only when the attempt's question differs from the one preparation asked: an update of a document created earlier in the same request (preparation does not know that document's ID yet, so the attempt asks with it), other target documents, or another collection version.
 
+# `defra.node_options.rejected_attempt`: Rejected scoped retry I/O runs the supplied abort work
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["backends::regolith::retry::retry_read_tests::scoped_io_return_aborts_with_a_retained_iterator_and_commits_after_drop"]
+- **Scope:** "Native test in crates/engine/storage/src/backends/regolith/retry.rs: Testo cannot hold a view across the return of scoped retry I/O or register native transaction callbacks."
+
+A rejected return dispatches each synchronous and asynchronous abort callback once. It neither commits nor runs commit callbacks. A retained iterator still gives `retry transaction still has retained views or iterators`. Dropping it before the return allows the attempt to commit.
 # `defra.write_validator.truncate`: Truncate validation
 
 - **Parents:** ["defra.write_validator"]

@@ -825,6 +825,7 @@ impl DB {
         // Before anything can ask for a sweep.
         self.record_piece_uses().await?;
         self.resume_index_drops().await?;
+        self.resume_vector_epoch_cleanups().await?;
         // Interrupted backfills resume once the database is up
         // (DB::start_resumed_index_backfills): an open that waited for them
         // would wait on a build held at a gate only its caller can open.
