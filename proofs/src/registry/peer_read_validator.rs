@@ -36,7 +36,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Peer read validator",
         name: "INV_NoRefusedDocumentServed on a chunk collection",
         axis: Tla,
-        anchor: "crates/surfaces/p2p-adapter/src/peer_read_gate.rs DbPeerReadGate::parent_of_chunk, DbPeerReadGate::deciding_docs, DbPeerReadGate::answer",
+        anchor: "crates/surfaces/p2p-adapter/src/peer_read_gate.rs DbPeerReadGate::parent_of_chunk, DbPeerReadGate::parents_of_chunk_doc, DbPeerReadGate::answer",
         model_ref: "MC_PeerReadValidator_{Green,Red_ChunkAsksItself}.cfg",
         tiers: &[Boundary],
         bound_by: "",
