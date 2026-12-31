@@ -347,4 +347,132 @@ mod tests {
             serde_json::json!({ "offset": 1, "length": null })
         );
     }
+
+    /// Every view source query the parser makes holds names only where the
+    /// conversion writes one, and no more.
+    mod view_source_names {
+        use serde_json::Value;
+
+        use crate::{parse_query_with_limits, QueryLimits};
+
+        use super::*;
+
+        const BAD: &str = "a } b { c";
+
+        const VIEW_QUERIES: &[&str] = &[
+            "Users { name }",
+            "Users { n: name age }",
+            "Users(order: {name: ASC}) { name }",
+            "Users(groupBy: [age]) { age }",
+            "Users(groupBy: [age], limit: 2, offset: 1) { age }",
+            "Users { name books { title } }",
+            "Users { name b: books(order: {rating: DESC}) { t: title } }",
+            "Users { name total: COUNT(books: {}) }",
+            "Users { name COUNT(books: {filter: {rating: {_gt: 1}}, limit: 2, offset: 1}) }",
+            "Users { SUM(field: age) }",
+            "Users { AVG(field: age) }",
+            "Users { MIN(field: age) }",
+            "Users { MAX(field: age) }",
+            "Users { COUNT(field: age) }",
+            "Users { name SUM(books: {field: rating}) }",
+            "Users { AVG(books: {field: rating, order: ASC}) }",
+            "Users { MIN(books: {field: rating, order: {rating: DESC}}) }",
+            "Users { MAX(books: {field: rating, order: DESC, limit: 1, groupBy: [rating]}) }",
+            "Users { s: SUM(books: {field: rating}) c: COUNT(books: {}) }",
+            "Users { top: AVG(field: age) books { COUNT(field: title) } }",
+        ];
+
+        fn converted(query: &str) -> Value {
+            let wrapped = format!("query {{ {query} }}");
+            let select = parse_query_with_limits(&wrapped, None, QueryLimits::default())
+                .unwrap_or_else(|error| panic!("{query}: {error}"))
+                .remove(0);
+            select_to_go_json(&select)
+        }
+
+        /// The positions of `value` that hold a name, as paths a mutation can
+        /// reach: the keys the conversion writes names under, and the fields
+        /// of an order condition or a group.
+        fn name_positions(value: &Value, path: &mut Vec<String>, found: &mut Vec<Vec<String>>) {
+            match value {
+                Value::Object(object) => {
+                    for (key, child) in object {
+                        path.push(key.clone());
+                        let name_key = matches!(
+                            key.as_str(),
+                            "Name" | "Alias" | "HostName" | "ChildName" | "Target"
+                        );
+                        if name_key && child.as_str().is_some_and(|name| !name.is_empty()) {
+                            found.push(path.clone());
+                        }
+                        if let (true, Value::Array(fields)) = (key == "Fields", child) {
+                            for (index, field) in fields.iter().enumerate() {
+                                if field.as_str().is_some_and(|name| !name.is_empty()) {
+                                    let mut at = path.clone();
+                                    at.push(index.to_string());
+                                    found.push(at);
+                                }
+                            }
+                        }
+                        name_positions(child, path, found);
+                        path.pop();
+                    }
+                }
+                Value::Array(items) => {
+                    for (index, item) in items.iter().enumerate() {
+                        path.push(index.to_string());
+                        name_positions(item, path, found);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn replaced(value: &mut Value, path: &[String]) {
+            let mut at = value;
+            for step in path {
+                at = match at {
+                    Value::Object(object) => object.get_mut(step).expect("a key"),
+                    Value::Array(items) => items
+                        .get_mut(step.parse::<usize>().expect("an index"))
+                        .expect("an item"),
+                    _ => panic!("no step {step}"),
+                };
+            }
+            *at = Value::String(BAD.to_string());
+        }
+
+        #[test]
+        fn a_view_query_the_parser_makes_is_not_refused() {
+            for query in VIEW_QUERIES {
+                assert_eq!(
+                    schema::query_select_refusal(&converted(query)),
+                    None,
+                    "{query}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_bad_name_in_any_position_of_a_view_query_is_refused() {
+            let mut positions = 0;
+            for query in VIEW_QUERIES {
+                let value = converted(query);
+                let mut found = Vec::new();
+                name_positions(&value, &mut Vec::new(), &mut found);
+                for path in found {
+                    let mut hostile = value.clone();
+                    replaced(&mut hostile, &path);
+                    assert_eq!(
+                        schema::query_select_refusal(&hostile),
+                        Some(schema::name_refusal(BAD)),
+                        "{query}: {path:?}"
+                    );
+                    positions += 1;
+                }
+            }
+            assert!(positions >= 80, "{positions} positions were tried");
+        }
+    }
 }
