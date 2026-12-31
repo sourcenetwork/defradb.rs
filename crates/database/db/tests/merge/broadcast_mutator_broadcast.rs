@@ -492,7 +492,7 @@ fn a_commit_that_waits_for_room_is_not_idle() {
         let add = QueryRequest::new(r#"mutation { add_User(input: {name: "Ada"}) { name } }"#);
 
         let txn = node.runner.begin_txn(false).await.unwrap();
-        let added = node.runner.execute_in_txn(add.clone(), &txn).await;
+        let added = node.runner.execute_in_txn(add, &txn).await;
         assert!(!added.has_errors(), "{:?}", added.errors);
         let hold = node.fill();
         let commit = Box::pin(node.runner.commit_txn(&txn));
@@ -508,6 +508,7 @@ fn a_commit_that_waits_for_room_is_not_idle() {
         node.sync.room_to_announce().await;
         let abandoned = node.runner.begin_txn(false).await.unwrap();
         // Only a commit with something to announce waits.
+        let add = QueryRequest::new(r#"mutation { add_User(input: {name: "Grace"}) { name } }"#);
         let added = node.runner.execute_in_txn(add, &abandoned).await;
         assert!(!added.has_errors(), "{:?}", added.errors);
         let hold = node.fill();
