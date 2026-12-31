@@ -22,7 +22,7 @@ use regolith::sync::{ArrayQueue, UnboundedReceiver, UnboundedSender};
 use web_time::Instant;
 
 use super::idle::expired;
-use super::{Shared, TxnId};
+use super::{OwnerKey, Shared, TxnId};
 use crate::txn::fence::{CommitToken, Landing};
 
 /// A request's work on the transaction, given it by value: it puts the
@@ -67,6 +67,14 @@ pub(super) enum Message<T> {
     },
 }
 
+impl<T> Message<T> {
+    /// Whether it comes from whoever took the transaction out of the table,
+    /// after which nothing more is queued.
+    fn is_takers(&self) -> bool {
+        matches!(self, Self::Finish { .. } | Self::Abandon)
+    }
+}
+
 /// A request's work, its signature fixed for every lifetime of the slot.
 pub(super) fn work<T, F>(work: F) -> Work<T>
 where
@@ -75,7 +83,8 @@ where
     Box::new(work)
 }
 
-/// Runs the transaction waiting in `idle`, named `id`, on worker `worker`
+/// Runs the transaction waiting in `idle`, named `id` and begun by a peer if
+/// `remote`, on worker `worker`
 /// until a message ends it, it is abandoned, or every sender of its mailbox
 /// is gone.
 /// Dropping `txn` is how it ends without a commit: its holder discards it
@@ -85,12 +94,13 @@ pub(super) async fn own<T, K>(
     idle: Arc<ArrayQueue<T>>,
     id: TxnId,
     worker: usize,
+    remote: bool,
     mailbox: UnboundedReceiver<Message<T>>,
     shared: Weak<Shared<T, K>>,
     _status: Arc<std::sync::atomic::AtomicU8>,
 ) where
     T: MaybeSend + 'static,
-    K: Clone + PartialEq + Send + Sync + 'static,
+    K: OwnerKey,
 {
     let _drain = Drain(&mailbox);
     let mut active = Instant::now();
@@ -98,13 +108,16 @@ pub(super) async fn own<T, K>(
     // it is queued before this or finds no transaction. A message left in the
     // mailbox would keep its reply open until kovan reclaims the channel, so
     // each is dropped here and its sender hears the transaction is gone.
-    // Says whether this task took the entry out of the table.
+    // Says whether nothing more will come: this task took the entry out of the
+    // table, or the message of whoever did was among those dropped.
     let leave = || {
-        let took = shared
+        let mut last_seen = shared
             .upgrade()
             .is_some_and(|shared| shared.tables[worker].take(id).is_some());
-        while mailbox.try_recv().is_some() {}
-        took
+        while let Some(message) = mailbox.try_recv() {
+            last_seen |= message.is_takers();
+        }
+        last_seen
     };
     // Whether the loop ended on the message of whoever took the entry out of
     // the table: a commit, a discard or an abandon.
@@ -120,16 +133,13 @@ pub(super) async fn own<T, K>(
             Message::Finish { last, fence, begun } => {
                 taker_seen = true;
                 if !begun && fence.abandoned() {
-                    if let Some(shared) = shared.upgrade() {
-                        shared.outcomes[worker].mark(id, super::Outcome::Aborted, Instant::now());
-                    }
                     break;
                 }
                 let Some(txn) = idle.pop() else { break };
                 leave();
                 last(txn, fence.token()).await;
                 if let Some(shared) = shared.upgrade() {
-                    shared.outcomes[worker].touch(id, Instant::now());
+                    shared.outcomes[worker].of(remote).touch(id, Instant::now());
                 }
                 // Landed or failed: only now may what began after its caller
                 // stopped waiting go ahead.
@@ -138,9 +148,6 @@ pub(super) async fn own<T, K>(
             }
             Message::Abandon => {
                 taker_seen = true;
-                if let Some(shared) = shared.upgrade() {
-                    shared.outcomes[worker].mark(id, super::Outcome::Aborted, Instant::now());
-                }
                 break;
             }
             Message::Expire { max_idle, reply } => {
@@ -149,14 +156,18 @@ pub(super) async fn own<T, K>(
                     let _ = reply.try_send(stale);
                 }
                 if stale {
-                    if let Some(shared) = shared.upgrade() {
-                        shared.outcomes[worker].mark(id, super::Outcome::Aborted, Instant::now());
-                    }
                     break;
                 }
             }
         }
         mailbox_budget.spend(1).await;
+    }
+    // No commit ran: that returns above. A record left open would be kept for
+    // good, as a live transaction's is.
+    if let Some(shared) = shared.upgrade() {
+        shared.outcomes[worker]
+            .of(remote)
+            .mark(id, super::Outcome::Aborted, Instant::now());
     }
     // Ended before the mailbox empties, so a request still queued behind the
     // end is told "not found" only once the transaction is already gone.
@@ -166,7 +177,7 @@ pub(super) async fn own<T, K>(
         // dropped here, so its reply and its commit's fence are let go now,
         // not when the channel is reclaimed.
         while let Some(message) = mailbox.recv_async().await {
-            if matches!(message, Message::Finish { .. } | Message::Abandon) {
+            if message.is_takers() {
                 break;
             }
         }

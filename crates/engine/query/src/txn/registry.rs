@@ -727,11 +727,11 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         .into())
     }
 
-    /// Let go of a transaction without committing its writes, at once and
+    /// Let go of a transaction the request `context` serves owns, without committing its writes, at once and
     /// without waiting: no later request finds it, and it ends after the
     /// requests already queued for it. Must be idempotent and work without
     /// an async runtime (a guard's destructor calls it).
-    fn abandon(&self, handle: &TransactionHandle);
+    fn abandon(&self, context: &RequestContext, handle: &TransactionHandle);
 }
 
 fn erase_job<T>(job: TxnJob<T>) -> TxnJob<TxnOutput>
@@ -827,7 +827,7 @@ pub struct NoOpTransactionRegistry;
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl TransactionRegistry for NoOpTransactionRegistry {
-    fn abandon(&self, _handle: &TransactionHandle) {}
+    fn abandon(&self, _: &RequestContext, _handle: &TransactionHandle) {}
 
     async fn begin(&self, _readonly: bool) -> crate::Result<TransactionHandle> {
         Err(

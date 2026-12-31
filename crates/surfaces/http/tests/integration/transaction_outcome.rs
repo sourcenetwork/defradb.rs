@@ -36,7 +36,7 @@ impl OutcomeExecutor {
 
 #[async_trait]
 impl QueryExecutor for OutcomeExecutor {
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn add_collection_as(
         &self,

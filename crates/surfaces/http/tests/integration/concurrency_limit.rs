@@ -52,7 +52,7 @@ struct HeldExecutor(Arc<Held>);
 
 #[async_trait]
 impl QueryExecutor for HeldExecutor {
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn execute(&self, _request: QueryRequest) -> QueryResponse {
         let arrival = self.0.arrivals.fetch_add(1, Ordering::SeqCst);

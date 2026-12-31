@@ -17,7 +17,7 @@ struct HeldCommit {
 
 #[async_trait::async_trait]
 impl QueryExecutor for HeldCommit {
-    fn abandon_txn(&self, _handle: &TransactionHandle) {
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {
         self.abandoned.store(true, Ordering::SeqCst);
         self.abandoned_event.set();
     }

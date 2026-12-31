@@ -109,6 +109,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Transaction & merge-queue concurrency",
+        name: "INV_EndIsRecorded / PROP_AbandonEnds: a transaction let go while requests wait for it is recorded as aborted, and its task ends",
+        axis: Tla,
+        anchor: "crates/database/db/src/txn/owner/table.rs Table::abandon, Table::send_request; crates/database/db/src/txn/owner/actor.rs own; crates/database/db/src/txn/owner/mod.rs OutcomeStore::mark",
+        model_ref: "MC_TxnAbandon_{Green,Red_NoMark,Red_Swallow}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Transaction & merge-queue concurrency",
         name: "embedder_admits_every / byIdentity_admits_iff / byIdentity_turns_away_stranger / admits_beginner / default_is_byIdentity",
         axis: Lean,
         anchor: "crates/database/db/src/txn/registry/mod.rs TxnOwnership, DbTransactionRegistry::caller; crates/database/db/src/txn/owner/table.rs Table::admits",

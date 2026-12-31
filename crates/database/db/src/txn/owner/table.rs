@@ -17,7 +17,7 @@ use rapidhash::fast::RandomState;
 use regolith::sync::{ArrayQueue, HopscotchMap, UnboundedSender};
 
 use super::actor::Message;
-use super::TxnId;
+use super::{Openers, OwnerKey, TxnId};
 
 /// One transaction's place in its owner's table.
 pub(super) struct Entry<T, K>
@@ -62,7 +62,7 @@ where
 impl<T, K> Table<T, K>
 where
     T: MaybeSend + 'static,
-    K: Clone + PartialEq + Send + 'static,
+    K: OwnerKey,
 {
     pub(super) fn new() -> Self {
         Self {
@@ -113,10 +113,12 @@ where
         }
     }
 
-    /// Queues one message, built per transaction, for every transaction here.
-    pub(super) fn send_all(&self, mut message: impl SendAllCallback<T>) -> usize {
+    /// Queues one message, built per transaction, for every transaction here
+    /// that `openers` names.
+    pub(super) fn send_all(&self, openers: Openers, mut message: impl SendAllCallback<T>) -> usize {
         self.entries
             .iter()
+            .filter(|(_, entry)| openers.include(entry.key.remote()))
             .filter(|(_, entry)| entry.mailbox.try_send(message()).is_ok())
             .count()
     }
@@ -129,12 +131,28 @@ where
 
     /// Takes transaction `id` out of the table and lets it go: an idle
     /// transaction is dropped here and now, one a request is using is dropped
-    /// by its task once that request is done.
-    pub(super) fn abandon(&self, id: TxnId) {
-        if let Some(entry) = self.take(id) {
-            drop(entry.idle.pop());
-            let _ = entry.mailbox.try_send(Message::Abandon);
-        }
+    /// by its task once that request is done. Says whether it was here.
+    pub(super) fn abandon(&self, id: TxnId) -> bool {
+        let Some(entry) = self.take(id) else {
+            return false;
+        };
+        drop(entry.idle.pop());
+        let _ = entry.mailbox.try_send(Message::Abandon);
+        true
+    }
+
+    /// [`abandon`](Self::abandon) for every transaction here `key` owns.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn abandon_all_of(&self, key: &K) -> usize {
+        let owned: Vec<(u64, u64)> = self
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| (entry.key == *key).then_some(id))
+            .collect();
+        owned
+            .into_iter()
+            .filter(|id| self.abandon(TxnId::from_key(*id)))
+            .count()
     }
 
     /// [`abandon`](Self::abandon) for every transaction here.

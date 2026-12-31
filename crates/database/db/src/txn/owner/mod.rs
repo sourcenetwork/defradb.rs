@@ -140,6 +140,38 @@ impl TryFrom<u8> for Outcome {
     }
 }
 
+/// Who a transaction is kept for: a caller with another key is told it does
+/// not exist.
+pub(crate) trait OwnerKey: Clone + PartialEq + Send + Sync + 'static {
+    /// Whether a peer began the transaction. Peers' transactions are swept by
+    /// themselves, and their outcomes never crowd out the node's own.
+    fn remote(&self) -> bool;
+}
+
+/// Which transactions a sweep looks at, by who began them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Openers {
+    All,
+    /// Those begun on the node itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    Local,
+    /// Those peers began.
+    #[cfg(not(target_arch = "wasm32"))]
+    Peers,
+}
+
+impl Openers {
+    fn include(self, remote: bool) -> bool {
+        match (self, remote) {
+            (Openers::All, _) => true,
+            #[cfg(not(target_arch = "wasm32"))]
+            (Openers::Local, remote) => !remote,
+            #[cfg(not(target_arch = "wasm32"))]
+            (Openers::Peers, remote) => remote,
+        }
+    }
+}
+
 /// Every worker's table, shared by the registry and the requests on their
 /// way; actors hold it weakly, so dropping the registry ends every
 /// transaction it owns.
@@ -149,7 +181,47 @@ where
     K: 'static,
 {
     tables: Box<[Table<T, K>]>,
-    outcomes: Box<[OutcomeStore<K>]>,
+    outcomes: Box<[Outcomes<K>]>,
+}
+
+/// One worker's retained outcomes, apart for the node's own transactions and
+/// for peers', so a peer that begins and ends transactions evicts only what
+/// peers left.
+struct Outcomes<K>
+where
+    K: 'static,
+{
+    local: OutcomeStore<K>,
+    peers: OutcomeStore<K>,
+}
+
+impl<K> Outcomes<K>
+where
+    K: OwnerKey,
+{
+    fn new() -> Self {
+        let retention = Duration::from_secs(600);
+        Self {
+            local: OutcomeStore::new("local", retention, OUTCOME_CAP),
+            peers: OutcomeStore::new("peers", retention, PEER_OUTCOME_CAP),
+        }
+    }
+
+    fn of(&self, remote: bool) -> &OutcomeStore<K> {
+        match remote {
+            true => &self.peers,
+            false => &self.local,
+        }
+    }
+
+    fn expire(&self, openers: Openers, retention: Duration, now: Instant) {
+        for remote in [false, true] {
+            if openers.include(remote) {
+                self.of(remote).set_retention(retention);
+                self.of(remote).expire(now);
+            }
+        }
+    }
 }
 
 /// What one transaction's ID last said, and when the record may go.
@@ -161,6 +233,8 @@ struct OutcomeRecord<K> {
 }
 
 const OUTCOME_CAP: usize = 4096;
+/// What each worker keeps for all peers together.
+const PEER_OUTCOME_CAP: usize = 1024;
 
 /// One worker's retained outcomes, keyed by the transaction's full ID.
 struct OutcomeStore<K>
@@ -173,19 +247,22 @@ where
     /// The size at which an insert scans for final results to drop.
     next_evict: AtomicUsize,
     cap: usize,
+    /// Whose outcomes these are, for the log.
+    openers: &'static str,
 }
 
 impl<K> OutcomeStore<K>
 where
-    K: Clone + PartialEq + Send + Sync + 'static,
+    K: OwnerKey,
 {
-    fn new(retention: Duration, cap: usize) -> Self {
+    fn new(openers: &'static str, retention: Duration, cap: usize) -> Self {
         Self {
             records: HopscotchMap::with_hasher(RandomState::default()),
             retention_nanos: AtomicU64::new(retention.as_nanos() as u64),
             evictions: AtomicU64::new(0),
             next_evict: AtomicUsize::new(cap),
             cap,
+            openers,
         }
     }
 
@@ -248,6 +325,7 @@ where
             live,
             total,
             cap = self.cap,
+            openers = self.openers,
             "transaction outcome store is full; the oldest final outcomes were dropped before their retention ended"
         );
     }
@@ -338,7 +416,7 @@ where
 pub(crate) struct Owners<T, K>
 where
     T: MaybeSend + 'static,
-    K: Clone + PartialEq + Send + Sync + 'static,
+    K: OwnerKey,
 {
     #[cfg(not(target_family = "wasm"))]
     pool: Pool,
@@ -351,7 +429,7 @@ where
 impl<T, K> Owners<T, K>
 where
     T: MaybeSend + 'static,
-    K: Clone + PartialEq + Send + Sync + 'static,
+    K: OwnerKey,
 {
     /// The transactions of a registry on the workers of `pool`, their
     /// commits fenced in `fences` when a caller stops waiting.
@@ -360,9 +438,7 @@ where
         let tables = (0..pool.workers())
             .map(|_| Table::new())
             .collect::<Box<_>>();
-        let outcomes = (0..pool.workers())
-            .map(|_| OutcomeStore::new(Duration::from_secs(600), OUTCOME_CAP))
-            .collect();
+        let outcomes = (0..pool.workers()).map(|_| Outcomes::new()).collect();
         Self {
             pool,
             start_token: TxnId::start_token(random()),
@@ -385,7 +461,7 @@ where
             start_token: TxnId::start_token(random()),
             shared: Arc::new(Shared {
                 tables: Box::new([Table::new()]),
-                outcomes: Box::new([OutcomeStore::new(Duration::from_secs(600), OUTCOME_CAP)]),
+                outcomes: Box::new([Outcomes::new()]),
             }),
             fences,
         }
@@ -470,8 +546,7 @@ where
     /// Opens a transaction with `open`, given its ID, on the least loaded
     /// worker, which owns it from then on for the caller `key` names, and
     /// returns the ID. An error from `open` comes back as is. A caller that
-    /// stops waiting leaves a transaction nobody knows the ID of; the idle
-    /// sweep ends it.
+    /// stops waiting never learns the ID, so the transaction ends unused.
     pub(crate) async fn begin<O, Fut, E>(
         &self,
         key: K,
@@ -485,7 +560,7 @@ where
         let shared = Arc::downgrade(&self.shared);
         let workers = self.workers();
         let start_token = self.start_token;
-        self.place(Target::LeastLoaded, "txn.begin", move || async move {
+        let begun = self.place(Target::LeastLoaded, "txn.begin", move || async move {
             let worker = here()?;
             let sequence = match shared.upgrade() {
                 Some(tables) => tables.tables[worker].draw(),
@@ -500,6 +575,7 @@ where
             let (mailbox, inbox) = unbounded();
             let idle = Arc::new(ArrayQueue::new(1));
             let status = Arc::new(AtomicU8::new(Outcome::Open as u8));
+            let remote = key.remote();
             let outcome = OutcomeRecord {
                 status: Arc::clone(&status),
                 owner: key.clone(),
@@ -519,18 +595,20 @@ where
                     ending: false,
                 },
             );
-            tables.outcomes[worker].insert(id, outcome);
+            tables.outcomes[worker].of(remote).insert(id, outcome);
             drop(tables);
-            if let Err(error) = start(actor::own(idle, id, worker, inbox, shared.clone(), status)) {
+            let actor = actor::own(idle, id, worker, remote, inbox, shared.clone(), status);
+            if let Err(error) = start(actor) {
                 if let Some(tables) = shared.upgrade() {
-                    tables.tables[worker].take(id);
-                    tables.outcomes[worker].remove(id);
+                    // Emptied too: the table lets go of an entry only later.
+                    tables.tables[worker].abandon(id);
+                    tables.outcomes[worker].of(remote).remove(id);
                 }
                 return Err(Unavailable::Pool(error));
             }
-            Ok(Ok(id))
-        })
-        .await?
+            Ok(Ok(Unclaimed { id, worker, shared }))
+        });
+        Ok(begun.await??.map(Unclaimed::claim))
     }
 
     /// Runs `work` on transaction `id`, on its owner, after every request for
@@ -793,19 +871,38 @@ where
         })
     }
 
-    /// Lets go of transaction `id` without finishing it, at once and without
+    /// Lets go of transaction `id` of caller `key` without finishing it, at once and without
     /// waiting: it leaves its owner's table, so no later request finds it and
     /// it no longer counts, and its owner ends it unfinished after the
-    /// requests already queued for it. Safe from any thread and with no
-    /// runtime (a guard's destructor).
-    pub(crate) fn abandon(&self, id: TxnId) {
-        self.table(id).abandon(id);
+    /// requests already queued for it. A caller whose `key` does not own it
+    /// changes nothing. Safe from any thread and with no runtime (a guard's
+    /// destructor).
+    pub(crate) fn abandon(&self, id: TxnId, key: &K) {
+        let table = self.table(id);
+        if table.admits(id, key) {
+            table.abandon(id);
+        }
     }
 
-    /// Ends every transaction no request has used for at least `max_idle`,
+    /// [`abandon`](Self::abandon) for every transaction `key` owns, and says
+    /// how many it let go.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn abandon_all_of(&self, key: &K) -> usize {
+        self.shared
+            .tables
+            .iter()
+            .map(|table| table.abandon_all_of(key))
+            .sum()
+    }
+
+    /// Ends every transaction `openers` names that no request has used for at least `max_idle`,
     /// each after the requests queued before this sweep reached it, and says
     /// how many ended.
-    pub(crate) async fn expire_idle(&self, max_idle: Duration) -> Result<usize, Unavailable> {
+    pub(crate) async fn expire_idle(
+        &self,
+        openers: Openers,
+        max_idle: Duration,
+    ) -> Result<usize, Unavailable> {
         let sweeps = (0..self.workers()).map(|worker| {
             let shared = Arc::downgrade(&self.shared);
             self.place(Target::Worker(worker), "txn.sweep", move || async move {
@@ -813,13 +910,12 @@ where
                     return 0;
                 };
                 let (reply, answers) = unbounded();
-                let asked = shared.tables[worker].send_all(|| Message::Expire {
+                let asked = shared.tables[worker].send_all(openers, || Message::Expire {
                     max_idle,
                     reply: Some(reply.clone()),
                 });
                 drop(reply);
-                shared.outcomes[worker].set_retention(max_idle);
-                shared.outcomes[worker].expire(Instant::now());
+                shared.outcomes[worker].expire(openers, max_idle, Instant::now());
                 drop(shared);
                 let mut ended = 0;
                 for _ in 0..asked {
@@ -848,13 +944,12 @@ where
     /// retained result. A stranger and an ID from another start find nothing.
     pub(crate) fn outcome(&self, id: TxnId, key: &K) -> Option<Outcome> {
         let owner = id.owner(self.workers());
+        let outcomes = self.shared.outcomes[owner].of(key.remote());
         if self.shared.tables[owner].admits(id, key) {
-            return self.shared.outcomes[owner]
-                .status(id)
-                .or(Some(Outcome::Open));
+            return outcomes.status(id).or(Some(Outcome::Open));
         }
-        if self.shared.outcomes[owner].admitted(id, key) {
-            return self.shared.outcomes[owner].status(id);
+        if outcomes.admitted(id, key) {
+            return outcomes.status(id);
         }
         None
     }
@@ -867,6 +962,7 @@ where
             return None;
         }
         self.shared.outcomes[owner]
+            .of(key.remote())
             .records
             .get(&id.key())
             .map(|record| Arc::clone(&record.status))
@@ -931,7 +1027,7 @@ where
 impl<T, K> Drop for Owners<T, K>
 where
     T: MaybeSend + 'static,
-    K: Clone + PartialEq + Send + Sync + 'static,
+    K: OwnerKey,
 {
     /// A registry that goes ends every transaction it owns.
     fn drop(&mut self) {
@@ -966,6 +1062,41 @@ fn named(name: &'static str) -> Submit {
     }
 }
 
+/// A transaction whose ID is on its way to the caller that began it. Dropped
+/// on the way, nobody can ever name the transaction, so it ends.
+struct Unclaimed<T, K>
+where
+    T: MaybeSend + 'static,
+    K: OwnerKey,
+{
+    id: TxnId,
+    worker: usize,
+    shared: Weak<Shared<T, K>>,
+}
+
+impl<T, K> Unclaimed<T, K>
+where
+    T: MaybeSend + 'static,
+    K: OwnerKey,
+{
+    fn claim(mut self) -> TxnId {
+        self.shared = Weak::new();
+        self.id
+    }
+}
+
+impl<T, K> Drop for Unclaimed<T, K>
+where
+    T: MaybeSend + 'static,
+    K: OwnerKey,
+{
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.tables[self.worker].abandon(self.id);
+        }
+    }
+}
+
 /// The index of the calling worker, which owns what it begins.
 #[cfg(not(target_family = "wasm"))]
 fn here() -> Result<usize, Unavailable> {
@@ -989,7 +1120,7 @@ pub(crate) enum Ending<T, R> {
 fn reinstate<T, K>(shared: &Weak<Shared<T, K>>, id: TxnId, key: K, txn: T)
 where
     T: MaybeSend + 'static,
-    K: Clone + PartialEq + Send + Sync + 'static,
+    K: OwnerKey,
 {
     let Some(tables) = shared.upgrade() else {
         return;
@@ -999,6 +1130,7 @@ where
     let idle = Arc::new(ArrayQueue::new(1));
     // The slot is new and holds one: the push cannot find it full.
     let _ = idle.push(txn);
+    let remote = key.remote();
     tables.tables[worker].insert(
         id,
         Entry {
@@ -1009,10 +1141,15 @@ where
         },
     );
     let status = tables.outcomes[worker]
+        .of(remote)
         .cell(id)
         .unwrap_or_else(|| Arc::new(AtomicU8::new(Outcome::Open as u8)));
-    if start(actor::own(idle, id, worker, inbox, shared.clone(), status)).is_err() {
-        tables.tables[worker].take(id);
+    let actor = actor::own(idle, id, worker, remote, inbox, shared.clone(), status);
+    if start(actor).is_err() {
+        tables.tables[worker].abandon(id);
+        tables.outcomes[worker]
+            .of(remote)
+            .mark(id, Outcome::Aborted, Instant::now());
     }
 }
 
@@ -1184,7 +1321,7 @@ fn finish_run_after<T, R>(
 pub(crate) struct PreparedRun<T, K, R>
 where
     T: MaybeSend + 'static,
-    K: Clone + PartialEq + Send + Sync + 'static,
+    K: OwnerKey,
     R: MaybeSend + 'static,
 {
     id: TxnId,

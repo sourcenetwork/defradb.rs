@@ -32,7 +32,7 @@ struct Registry {
 
 #[async_trait]
 impl TransactionRegistry for Registry {
-    fn abandon(&self, _handle: &TransactionHandle) {}
+    fn abandon(&self, _: &RequestContext, _handle: &TransactionHandle) {}
 
     async fn begin(&self, _readonly: bool) -> query::Result<TransactionHandle> {
         Err(TransactionError::not_supported("transactions are not supported").into())

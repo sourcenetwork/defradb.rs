@@ -35,7 +35,7 @@ impl MockExecutor {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl crate::QueryExecutor for MockExecutor {
-    fn abandon_txn(&self, _handle: &TransactionHandle) {
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {
         self.rolled_back.store(true, Ordering::SeqCst);
     }
 
@@ -87,7 +87,7 @@ impl FailingCommitExecutor {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl crate::QueryExecutor for FailingCommitExecutor {
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, _: &defra_core::RequestContext, _handle: &TransactionHandle) {}
 
     async fn execute(&self, _request: crate::QueryRequest) -> crate::QueryResponse {
         crate::QueryResponse::success(serde_json::json!({"mock": true}))
