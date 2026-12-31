@@ -145,6 +145,11 @@ branch order. It does not model deduplication or group flushing. The TLA+
 model and the `branch_order_cannot_choose_the_first_row` scenario cover
 those cases.
 
+Scoped retry handoff (`ScopedReturn`): a rejected return dispatches both aborts and cannot commit its stand-in.
+See `crates/engine/storage/src/backends/regolith/retry.rs`.
+
+- `retained`, `foreignHandle`, `returned`: *(no axioms)*
+
 Relation aggregate predicates (`AggregatePredicate`):
 
 - `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`
