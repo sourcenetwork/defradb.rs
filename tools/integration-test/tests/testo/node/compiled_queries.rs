@@ -669,7 +669,7 @@ fn a_closed_node_leaves_its_compiled_query_directory_free() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store");
         for cycle in 0..2 {
-            let node = defra_node::Node::builder()
+            let node = integration_test::node_builder()
                 .data_path(&path)
                 .build()
                 .await
@@ -729,7 +729,7 @@ fn a_slow_compile_does_not_fail_a_shutdown() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store");
         let gate = Arc::new(HeldWrite::default());
-        let node = defra_node::Node::builder()
+        let node = integration_test::node_builder()
             .data_path(&path)
             .with_compiled_query_gate(gate.clone())
             .build()
