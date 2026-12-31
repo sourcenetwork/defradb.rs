@@ -127,7 +127,7 @@ resources:
             1,
             json!({ "Users": [{ "name": "Alice" }] }),
         ),
-        compiled(json!({ "enabled": true, "answered": 3 })),
+        compiled(json!({ "enabled": true, "answered": 3, "repeated": 1 })),
     ];
     let mut case = TestCase::from_actions(actions);
     case.client_types = Some(&[ClientType::InProcess]);

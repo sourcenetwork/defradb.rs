@@ -41,7 +41,6 @@ const MAX_FAST_PATH_DEPTH: usize = 16;
 pub(crate) const MAX_PRELOAD_VISIBILITY_BYTES: usize = 32 * 1024 * 1024;
 
 static PRELOAD_FALLBACK_COUNT: AtomicU64 = AtomicU64::new(0);
-static PRELOAD_BYTES_ALLOCATED: AtomicU64 = AtomicU64::new(0);
 
 /// Returns `true` iff `target_rel` is the very first direct leaf evaluated by
 /// `expr` within bounded acyclic depth (with zero preceding sibling arms or
@@ -678,7 +677,8 @@ impl ReadAccessSession for ZanzibarReadSession {
                     Ok(Some(Some(((engine, fp), denied, complex, used_bytes)))) => {
                         self.engine = Some(engine);
                         self.fast_paths = Some(fp);
-                        PRELOAD_BYTES_ALLOCATED.fetch_add(used_bytes as u64, Ordering::Relaxed);
+                        #[cfg(not(test))]
+                        let _ = used_bytes;
                         if denied.is_empty() && complex.is_empty() {
                             return Ok(AccessPlan::AllowAll);
                         }

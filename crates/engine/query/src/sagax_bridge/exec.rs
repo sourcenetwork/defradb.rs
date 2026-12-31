@@ -773,20 +773,6 @@ pub fn eval_single_doc_raw(
             "eval_single_doc_raw refused on policied collection without explicit access gating",
         ));
     }
-    let binding = runtime.binding(collection)?;
-    let spec = sagax::decode_plan(plan_bytes)
-        .map_err(|e| QueryError::execution(format!("sagax single-doc plan decode error: {e}")))?;
-    let snap = runtime.bindings.load();
-    if super::sharing::plan_touches_policied_collection(&spec.root, &snap) {
-        return Err(QueryError::execution(
-            "eval_single_doc_raw refused: plan touches a policied collection",
-        ));
-    }
-    if !super::sharing::plan_targets_only_collection(&spec.root, binding.id) {
-        return Err(QueryError::execution(
-            "eval_single_doc_raw refused: plan does not exclusively target the supplied collection",
-        ));
-    }
     let entry = RowEntry {
         key: &[],
         value: raw_bytes,
@@ -803,6 +789,21 @@ pub fn eval_single_doc_raw(
             {
                 return eval_single_doc_with_cached_plan(&mut cached.prep, params, &entry);
             }
+        }
+        let binding = runtime.binding(collection)?;
+        let spec = sagax::decode_plan(plan_bytes).map_err(|e| {
+            QueryError::execution(format!("sagax single-doc plan decode error: {e}"))
+        })?;
+        let snap = runtime.bindings.load();
+        if super::sharing::plan_touches_policied_collection(&spec.root, &snap) {
+            return Err(QueryError::execution(
+                "eval_single_doc_raw refused: plan touches a policied collection",
+            ));
+        }
+        if !super::sharing::plan_targets_only_collection(&spec.root, binding.id) {
+            return Err(QueryError::execution(
+                "eval_single_doc_raw refused: plan does not exclusively target the supplied collection",
+            ));
         }
         let mut local_prep = runtime
             .prepare_kept(plan_bytes)

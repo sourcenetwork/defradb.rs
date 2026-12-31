@@ -509,6 +509,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Sagax query bridge",
+        name: "first_direct_leaf_implies_engine_allow",
+        axis: Lean,
+        anchor: "crates/engine/acp/src/zanzibar/acp/session.rs PolicyFastPaths, is_first_direct_leaf",
+        model_ref: "AcpFastPath (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/engine/acp/src/zanzibar/acp/session.rs differential_randomized_policies_and_tuples_match_check_doc_access",
+    },
+    Property {
+        family: "Sagax query bridge",
         name: "fast_allow_implies_engine_allow",
         axis: Lean,
         anchor: "crates/engine/acp/src/zanzibar/acp/session.rs PolicyFastPaths, collect_safe_direct_grants",

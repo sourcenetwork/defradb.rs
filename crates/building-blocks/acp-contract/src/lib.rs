@@ -17,6 +17,5 @@ pub use error::{ReadAccessError, ReadAccessResult};
 pub use identity::Identity;
 pub use permission::DocumentPermission;
 pub use session::{
-    AccessCandidate, AccessPlan, AllowAllSession, DenseShortIdMask, DenyAllSession,
-    ReadAccessScope, ReadAccessSession, ShortIdMask,
+    AccessCandidate, AccessPlan, DenseShortIdMask, ReadAccessScope, ReadAccessSession, ShortIdMask,
 };

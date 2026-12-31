@@ -75,8 +75,8 @@ pub mod zanzibar;
 
 pub use acp_contract::{
     clear_mask, get_bit, set_all_bits, set_bit, words_for, AccessCandidate, AccessPlan,
-    AllowAllSession, DenseShortIdMask, DenyAllSession, DocumentPermission, Identity,
-    ReadAccessError, ReadAccessResult, ReadAccessScope, ReadAccessSession, ShortIdMask,
+    DenseShortIdMask, DocumentPermission, Identity, ReadAccessError, ReadAccessResult,
+    ReadAccessScope, ReadAccessSession, ShortIdMask,
 };
 pub use auth_error::normalize_auth_error;
 pub use commit_registrations::{CommitRegistration, CommitRegistrations};

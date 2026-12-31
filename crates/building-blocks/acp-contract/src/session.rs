@@ -5,8 +5,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use defra_core::thread_bounds::{MaybeSend, MaybeSendSync};
 
-use crate::bitmask::{clear_mask, get_bit, set_all_bits, set_bit, words_for};
-use crate::error::{ReadAccessError, ReadAccessResult};
+use crate::bitmask::{clear_mask, set_bit, words_for};
+use crate::error::ReadAccessResult;
 use crate::identity::Identity;
 
 /// Request scope binding a [`ReadAccessSession`] once per query.
@@ -178,79 +178,12 @@ pub trait ReadAccessSession: MaybeSend {
         candidates: &[AccessCandidate<'_>],
         out_mask: &mut [u64],
     ) -> ReadAccessResult<()>;
-
-    /// Convenience single-document check backed by [`Self::evaluate_mask`].
-    async fn allows_one(&mut self, short_id: u64, doc_id: Option<&str>) -> ReadAccessResult<bool> {
-        let mut word = [0u64; 1];
-        self.evaluate_mask(&[AccessCandidate { short_id, doc_id }], &mut word)
-            .await?;
-        Ok(get_bit(&word, 0))
-    }
-}
-
-/// Trivial session allowing every document without I/O.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct AllowAllSession;
-
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl ReadAccessSession for AllowAllSession {
-    async fn plan(&mut self) -> ReadAccessResult<AccessPlan> {
-        Ok(AccessPlan::AllowAll)
-    }
-
-    fn requires_doc_ids(&self) -> bool {
-        false
-    }
-
-    async fn evaluate_mask(
-        &mut self,
-        candidates: &[AccessCandidate<'_>],
-        out_mask: &mut [u64],
-    ) -> ReadAccessResult<()> {
-        if out_mask.len() < words_for(candidates.len()) {
-            return Err(ReadAccessError::Internal(
-                "access mask buffer too small".into(),
-            ));
-        }
-        set_all_bits(out_mask, candidates.len());
-        Ok(())
-    }
-}
-
-/// Trivial session denying every document without I/O.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct DenyAllSession;
-
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl ReadAccessSession for DenyAllSession {
-    async fn plan(&mut self) -> ReadAccessResult<AccessPlan> {
-        Ok(AccessPlan::DenyAll)
-    }
-
-    fn requires_doc_ids(&self) -> bool {
-        false
-    }
-
-    async fn evaluate_mask(
-        &mut self,
-        candidates: &[AccessCandidate<'_>],
-        out_mask: &mut [u64],
-    ) -> ReadAccessResult<()> {
-        if out_mask.len() < words_for(candidates.len()) {
-            return Err(ReadAccessError::Internal(
-                "access mask buffer too small".into(),
-            ));
-        }
-        clear_mask(out_mask, candidates.len());
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bitmask::get_bit;
 
     #[test]
     fn dense_short_id_mask_bounds_and_masking() {

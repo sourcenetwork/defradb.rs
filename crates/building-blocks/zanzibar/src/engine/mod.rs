@@ -97,46 +97,6 @@ impl std::fmt::Display for StepResult {
     }
 }
 
-/// Reusable per-query check session holding one parsed policy snapshot while
-/// giving each `(object_id, relation)` check its own fresh [`CheckCache`] and
-/// evaluation budget so cross-document caching never distorts depth or step limits.
-pub struct CheckSession {
-    engine: PermissionEngine,
-}
-
-impl CheckSession {
-    /// Borrow the policy lookup table bound to this session.
-    pub fn lookup(&self) -> &PolicyLookupTable {
-        &self.engine.lookup
-    }
-
-    /// Whether `subject` holds any one of `relations` on `object_id`, isolating
-    /// each relation check's evaluation cache and depth/step budget to match
-    /// independent [`PermissionEngine::check`] calls.
-    pub async fn check_any<'relation, Relations>(
-        &mut self,
-        policy_id: &str,
-        resource: &str,
-        object_id: &str,
-        relations: Relations,
-        subject: &Did,
-    ) -> Result<bool>
-    where
-        Relations: IntoIterator<Item = &'relation str>,
-    {
-        for relation in relations {
-            if self
-                .engine
-                .check(policy_id, resource, object_id, relation, subject)
-                .await?
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-}
-
 #[derive(Clone)]
 pub struct PermissionEngine {
     store: Arc<dyn ZanzibarStore>,
@@ -345,14 +305,6 @@ impl PermissionEngine {
             }
         }
         Ok(false)
-    }
-
-    /// Create a reusable per-query check session holding this engine's policy
-    /// snapshot while isolating each check's cache and depth/step budget.
-    pub fn session(&self) -> CheckSession {
-        CheckSession {
-            engine: self.clone(),
-        }
     }
 
     async fn check_with_cache(

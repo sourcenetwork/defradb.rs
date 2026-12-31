@@ -29,7 +29,7 @@ impl TransactionZanzibarStore {
         }
     }
 
-    /// Result of a single keys-only prefix scan over an object's tuples.
+    /// Point lookup for whether a raw Zanzibar key exists in the transaction snapshot.
     pub(crate) async fn has_raw_key(&self, key: &[u8]) -> Result<bool> {
         self.has_value(key).await
     }

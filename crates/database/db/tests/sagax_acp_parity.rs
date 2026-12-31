@@ -784,10 +784,36 @@ fn remembered_query_preserves_ambient_dac_bypass_denied_and_strict_reads() {
 
         // 2. Runner bound with `strict_access_reads` must fail closed on a remembered
         //    query when the ACP provider errors, even if `request.context` is non-strict.
-        struct FailingReadAcp;
+        #[derive(Clone)]
+        struct FailingReadAcp {
+            open_sessions: Arc<std::sync::atomic::AtomicUsize>,
+            strict_sessions: Arc<std::sync::atomic::AtomicUsize>,
+        }
 
         #[async_trait::async_trait]
         impl DocumentACP for FailingReadAcp {
+            fn supports_transactions(&self) -> bool {
+                true
+            }
+            fn bind_transaction(
+                &self,
+                _view: datastore::NamespaceView,
+            ) -> Option<Arc<dyn DocumentACP>> {
+                Some(Arc::new(self.clone()))
+            }
+            fn open_read_session(
+                &self,
+                scope: &acp::ReadAccessScope,
+                _acpstore: Option<datastore::NamespaceView>,
+            ) -> Option<Box<dyn acp::ReadAccessSession>> {
+                self.open_sessions
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if scope.strict {
+                    self.strict_sessions
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                None
+            }
             async fn register_doc_object(
                 &self,
                 _: &Did,
@@ -840,22 +866,105 @@ fn remembered_query_preserves_ambient_dac_bypass_denied_and_strict_reads() {
             }
         }
 
-        let failing_runner = QueryRunner::with_provider(
+        let failing_acp = Arc::new(FailingReadAcp {
+            open_sessions: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            strict_sessions: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+
+        let embedded_rt = Arc::new(
+            SagaxRuntime::new(SagaxConfig {
+                compile_policy: CompilePolicy::FirstRun,
+                enable_graphql_cache: true,
+                ..SagaxConfig::default()
+            })
+            .unwrap(),
+        );
+        let embedded_warm_runner = QueryRunner::with_provider(
             LensedAutoCommitFetcher::new(db.clone()),
             DbCollectionProvider::new_arc(db.clone()),
         )
-        .with_acp(Arc::new(FailingReadAcp))
-        .with_sagax(rt.clone())
-        .for_request(RequestContext::default().with_strict_access_reads());
-
-        let mut strict_req = QueryRequest::new(gql);
-        strict_req.identity = Some(dave());
-        strict_req.context = RequestContext::default();
-        let strict_resp = failing_runner.execute(strict_req).await;
-        assert!(
-            strict_resp.has_errors(),
-            "ambient strict_access_reads must fail the remembered query on ACP unavailability"
+        .with_acp(acp.clone())
+        .with_sagax(embedded_rt.clone());
+        let embedded_warm = run_as(&embedded_warm_runner, gql, Some(alice()), false).await;
+        assert_eq!(
+            embedded_warm,
+            serde_json::json!({ "User": [{ "name": "secret-row" }] })
         );
+        assert_eq!(embedded_rt.remembered_len(), 1);
+
+        let runners = [
+            (
+                rt.clone(),
+                QueryRunner::with_arc_registry_and_provider(
+                    LensedAutoCommitFetcher::new(db.clone()),
+                    DbCollectionProvider::new_arc(db.clone()),
+                    Arc::new(DbTransactionRegistry::new(db.clone())),
+                )
+                .with_acp(failing_acp.clone())
+                .with_sagax(rt.clone()),
+            ),
+            (
+                embedded_rt.clone(),
+                QueryRunner::with_provider(
+                    LensedAutoCommitFetcher::new(db.clone()),
+                    DbCollectionProvider::new_arc(db.clone()),
+                )
+                .with_acp(failing_acp.clone())
+                .with_sagax(embedded_rt.clone()),
+            ),
+        ];
+
+        for (runner_rt, base_failing_runner) in runners {
+            let repeated_before = runner_rt.stats().repeated;
+            let opens_before = failing_acp
+                .open_sessions
+                .load(std::sync::atomic::Ordering::SeqCst);
+            let strict_before = failing_acp
+                .strict_sessions
+                .load(std::sync::atomic::Ordering::SeqCst);
+
+            let mut non_strict_req = QueryRequest::new(gql);
+            non_strict_req.identity = Some(dave());
+            let non_strict_resp = base_failing_runner.execute(non_strict_req).await;
+            assert!(!non_strict_resp.has_errors(), "{:?}", non_strict_resp.errors);
+            assert_eq!(non_strict_resp.data, Some(serde_json::json!({ "User": [] })));
+            assert_eq!(runner_rt.stats().repeated, repeated_before + 1);
+            assert_eq!(
+                failing_acp
+                    .open_sessions
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                opens_before + 1
+            );
+            assert_eq!(
+                failing_acp
+                    .strict_sessions
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                strict_before
+            );
+
+            let strict_runner = base_failing_runner
+                .for_request(RequestContext::default().with_strict_access_reads());
+            let mut strict_req = QueryRequest::new(gql);
+            strict_req.identity = Some(dave());
+            strict_req.context = RequestContext::default();
+            let strict_resp = strict_runner.execute(strict_req).await;
+            assert!(
+                strict_resp.has_errors(),
+                "ambient strict_access_reads must fail the remembered query on ACP unavailability"
+            );
+            assert_eq!(
+                failing_acp
+                    .open_sessions
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                opens_before + 2
+            );
+            assert_eq!(
+                failing_acp
+                    .strict_sessions
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                strict_before + 1
+            );
+        }
     })
     .unwrap();
 }
