@@ -313,6 +313,12 @@ Convergence:
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
+Nullable PostgreSQL pages (`SqlPageBounds`): A missing cap and a missing skip are independent. Zero still requests an empty page.
+See `crates/database/pg-compat/src/bridge/dml.rs`.
+
+- `suffix`: *(no axioms)*
+- `prefixRows`, `allRows`, `zeroRows`: `[propext]`
+
 Generic `CrdtField` core:
 
 - `CrdtField.swap`: *(no axioms)*

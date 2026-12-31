@@ -169,6 +169,14 @@ Parentheses around a literal or signed parameter preserve its value. Mixed unary
 
 In ordinary single-quoted patterns, `%` is a wildcard and `"` is literal. Explicit `ESCAPE`, any backslash (including `\b`, `\%` and `\_`) and the single-character wildcard `_` fail with `42601`. This includes `_` in numeric operands such as `1_0` and `CAST(1_0 AS TEXT)`. Escape strings (`E'…'`), dollar-quoted strings and Unicode escape strings (`U&'…'`) are outside this pattern contract.
 
+# `defra.pg_compat.null_window`: A NULL page bound is omitted independently
+
+- **Parents:** ["defra.pg_compat.parameters"]
+- **Scenarios:** ["pg_compat::prepared::null_page_bounds_are_omitted_independently"]
+
+For an ordinary or joined `SELECT`, a literal or bound `LIMIT NULL` leaves rows uncapped and `OFFSET NULL` skips no rows. Each preserves the other bound. When both are null all matching rows remain. `LIMIT 0` returns no rows, and `OFFSET 0` skips none. Invalid numeric bounds are still refused.
+
+
 # `defra.pg_compat.where.nulls`: Negation does not turn an unknown predicate into a match
 
 - **Parents:** ["defra"]
