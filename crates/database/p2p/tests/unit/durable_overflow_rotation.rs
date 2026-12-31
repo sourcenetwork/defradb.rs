@@ -492,6 +492,11 @@ impl MergeHandler for YieldOn {
     }
 }
 
+/// Lists the roots the pending map holds now.
+trait PendingRoots: Fn() -> Vec<Cid> + Send + Sync {}
+
+impl<Pending> PendingRoots for Pending where Pending: Fn() -> Vec<Cid> + Send + Sync {}
+
 /// Merges as `merge` does, and keeps the roots the pending map held when it was
 /// first handed `root`. A root served and merged at its first dispatch keeps its
 /// entry until then, so these are the roots that shared the map with it.
@@ -506,7 +511,7 @@ struct HeldWhenHanded<Handler, Pending> {
 impl<Handler, Pending> MergeHandler for HeldWhenHanded<Handler, Pending>
 where
     Handler: MergeHandler + Send + Sync,
-    Pending: Fn() -> Vec<Cid> + Send + Sync,
+    Pending: PendingRoots,
 {
     type Error = Handler::Error;
 
