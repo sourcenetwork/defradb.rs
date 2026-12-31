@@ -28,6 +28,14 @@ Go runs a mutation sent as a GET, so the refusals diverge under go-http (`.githu
 
 With the HTTPS server feature enabled, the native HTTP client offers `X25519MLKEM768` (X25519 + ML-KEM-768) first in TLS 1.3. The HTTPS server supports that group and negotiates it when the client prefers it. A TLS 1.3 client that offers only classical X25519 can still connect and make an HTTPS request. TLS 1.2 remains available for existing clients.
 
+# `defra.http.sse_accept`: A subscription streams only when the client accepts event streams
+
+- **Parents:** ["defra.http"]
+- **Scenarios:** ["graphql_sse_recovery::subscriptions_accept_positive_sse_across_field_lines", "graphql_sse_recovery::subscriptions_refuse_zero_quality_and_lookalikes", "graphql_sse_recovery::a_read_does_not_switch_to_sse"]
+- **Scope:** "Native tests in crates/surfaces/http/tests/integration/graphql_sse_recovery.rs: Testo cannot set repeated Accept fields or observe the negotiated subscription transport."
+
+For a valid subscription on `POST /graphql`, an explicit `text/event-stream` range with positive quality selects the event stream. Splitting or combining the Accept list does not change that choice. A zero quality, a different subtype, a quoted reference or no offer does not opt in: a subscription that requires streaming returns 406. Ordinary reads still return JSON.
+
 # `defra.http.outbound_hybrid_key_exchange`: Every outbound TLS client prefers hybrid key exchange
 
 - **Parents:** ["defra.http.hybrid_key_exchange"]
