@@ -412,3 +412,50 @@ fn a_related_document_with_the_fields_of_a_blob_keeps_its_whole_selection() {
     ])
     .execute();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn related_documents_with_the_fields_of_a_blob_keep_their_arguments() {
+    let book = |size: i64| {
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({ "size": size, "author": m::r("author") })),
+            ..Default::default()
+        }
+        .into()
+    };
+    let answers = |arguments: &str, sizes: &[i64]| {
+        let books: Vec<_> = sizes.iter().map(|size| json!({ "size": size })).collect();
+        Request {
+            request: format!("query {{ Author {{ books({arguments}) {{ size }} }} }}").into(),
+            expected_data: json!({ "Author": [{ "books": books }] }),
+            common: Common {
+                compare: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    case(vec![
+        add("type Author { name: String books: [Book] }
+             type Book { size: Int author: Author }"
+            .to_owned()),
+        AddDoc {
+            collection: "Author".into(),
+            doc_map: Some(json!({ "name": "Frank" })),
+            common: Common {
+                capture: captures([("author", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        book(1),
+        book(2),
+        book(3),
+        answers("order: {size: DESC}, limit: 1", &[3]),
+        answers("filter: {size: {_eq: 2}}", &[2]),
+    ])
+    .execute();
+}
