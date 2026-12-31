@@ -58,7 +58,7 @@ fn read_own_blobs(
         let read = blob.read(&collection.name);
         for document in documents.iter_mut() {
             if let Some(value) = document.get_mut(blob.field.output_name()) {
-                let (projected, refusal) = project_blob_partial(value, &read);
+                let (projected, refusal) = project_blob_partial(value, &read, None);
                 *value = projected;
                 refusals.extend(refusal.map(QueryError::from));
             }
