@@ -512,7 +512,11 @@ impl Document {
                 _ => return Err(Error::CborDecode("map key must be text".into())),
             };
 
-            let normal_value = cbor_to_normal_value(v)?;
+            let mut normal_value = cbor_to_normal_value(v)?;
+            let definition = doc.collection.field_by_name(&key);
+            if definition.is_some_and(|field| field.kind.is_blob()) {
+                normal_value = crate::encoding::stored_blob(normal_value);
+            }
             doc.load(key, normal_value);
         }
 
