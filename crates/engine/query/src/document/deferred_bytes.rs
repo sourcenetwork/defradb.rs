@@ -112,6 +112,14 @@ pub(crate) fn slice_of(value: &JsonValue, start: u64, end: u64) -> Option<JsonVa
     ))
 }
 
+/// How many bytes `value` stands for, when it is a placeholder for bytes.
+pub(crate) fn deferred_len(value: &JsonValue) -> Option<u64> {
+    match parse(value)?.ask {
+        Ask::Bytes { start, end } => Some(end.saturating_sub(start)),
+        Ask::Local => None,
+    }
+}
+
 /// Replace every placeholder left in `row` with the base64 of its bytes, or the
 /// answer to its locality question.
 pub(crate) async fn fill(
@@ -309,6 +317,7 @@ mod tests {
                 Ask::Bytes { start: 12, end: 15 },
             ))
         );
+        assert_eq!(deferred_len(&sliced), Some(3));
         assert_eq!(
             slice_of(&real, 10, 20),
             Some(JsonValue::String(String::new()))
