@@ -4,6 +4,8 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error("signature verification failed")]
+    SignatureVerification(#[source] crypto::Error),
     #[error(
         "compiled query cache size must be at least {} bytes; turn compiled queries off instead",
         crate::compiled_queries::MIN_CACHE_BYTES
@@ -382,6 +384,10 @@ pub enum Error {
         field: String,
         source: chunk_split::Error,
     },
+
+    /// A `@chunk` cutter returned a chunk whose hash is not its text's.
+    #[error("@chunk cutter for {field} returned a chunk whose hash {hash} is not its text's")]
+    CutterMisreportedHash { field: String, hash: String },
 
     /// A view names a lens transform CID with no committed lens config.
     #[error("lens CID not found: {0}")]

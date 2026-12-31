@@ -78,22 +78,6 @@ fn generate_index_name(
     }
 }
 
-/// Check if an index name is valid per Go's rules.
-///
-/// Must start with a letter or underscore, and contain only alphanumeric characters
-/// and underscores. Matches Go's `isValidIndexName()`.
-fn is_valid_index_name(name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    let mut chars = name.chars();
-    let first = chars.next().unwrap();
-    if !first.is_ascii_alphabetic() && first != '_' {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// Reject the unset doc short ID (0): index maintenance requires a mapped document.
 fn require_doc_short_id(doc_short_id: u64) -> Result<()> {
     if doc_short_id == 0 {
@@ -455,6 +439,12 @@ impl IndexManager {
                 fields.len()
             )));
         }
+        if fields[0].descending {
+            return Err(Error::Other(format!(
+                "vector index cannot have a direction. Field: {}",
+                fields[0].name
+            )));
+        }
         Ok(IndexKind::Vector(vector.normalized()))
     }
 
@@ -522,7 +512,7 @@ impl IndexManager {
             name
         };
 
-        if !is_valid_index_name(&name) {
+        if !schema::is_name(&name) {
             return Err(Error::Other(format!(
                 "index with invalid name. Name: {}",
                 name
@@ -546,7 +536,10 @@ impl IndexManager {
             let errs = if restore {
                 vector.restore_errors(&name)
             } else {
-                vector.creation_errors(&name)
+                let mut errs = vector.creation_errors(&name);
+                // Declaring an index is the one moment a browser can still say no.
+                errs.extend(vector.browser_creation_errors(&name));
+                errs
             };
             if !errs.is_empty() {
                 return Err(Error::Other(errs.join("; ")));

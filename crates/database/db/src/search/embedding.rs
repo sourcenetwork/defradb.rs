@@ -1,7 +1,9 @@
 use crate::error::{Error, Result as DbResult};
 use crate::search::EmbeddingClientConfig;
 use document::{Document, NormalValue};
-use inputs::embeddings::{call_embedding_fitting, EmbeddingCallError, EMBEDDING_TIMEOUT};
+use inputs::embeddings::{
+    call_embedding_fitting, normalized_embedding_url, EmbeddingCallError, EMBEDDING_TIMEOUT,
+};
 use rapidhash::RapidHashSet;
 use schema::VectorEmbeddingDescription;
 use serde::{Deserialize, Serialize};
@@ -134,7 +136,7 @@ fn embedding_keys(
             provider: embedding.provider.clone(),
             url: resolved_config.url.to_string(),
             model: resolved_config.model.to_string(),
-            api_key: embedding_config.api_key.clone(),
+            api_key: api_key_for_url(embedding, embedding_config, resolved_config.url),
             max_tokens: embedding.max_tokens,
             text: source_text(embedding, doc),
             generation: doc.collection().embedding_generation.clone(),
@@ -259,7 +261,7 @@ pub(crate) fn prepared_embedding_request(
         provider: embedding.provider.clone(),
         url: resolved.url.to_string(),
         model: resolved.model.to_string(),
-        api_key: config.api_key.clone(),
+        api_key: api_key_for_url(embedding, config, resolved.url),
         max_tokens: embedding.max_tokens,
         text: source_text(embedding, doc),
         generation: doc.collection().embedding_generation.clone(),
@@ -269,6 +271,32 @@ pub(crate) fn prepared_embedding_request(
         query::prepared::PreparedInputKind::Embedding,
         bytes,
     ))
+}
+
+/// The node credential is sent only to its configured endpoint, or to the
+/// selected provider's default when the node configured no URL. A different
+/// URL introduced by a collection or field is not trusted with it.
+fn api_key_for_url(
+    embedding: &VectorEmbeddingDescription,
+    config: &EmbeddingClientConfig,
+    resolved_url: &str,
+) -> String {
+    let configured = config.url.trim();
+    let trusted_url = if configured.is_empty() {
+        match embedding.provider.as_str() {
+            "ollama" => DEFAULT_OLLAMA_URL,
+            "openai" => DEFAULT_OPENAI_URL,
+            _ => "",
+        }
+    } else {
+        configured
+    };
+    let trusted_url = normalized_embedding_url(trusted_url);
+    if !trusted_url.is_empty() && normalized_embedding_url(resolved_url) == trusted_url {
+        config.api_key.clone()
+    } else {
+        String::new()
+    }
 }
 
 /// One prepared embedding request, straight to the provider: the path the
@@ -547,5 +575,44 @@ mod prepared_input_tests {
             assert_eq!(provider_calls.load(Ordering::SeqCst), 2);
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_write_sends_the_node_key_only_to_the_nodes_endpoint() {
+        let mut doc = Document::new(crate::common::schema::open_collection(&["text"]));
+        doc.set("text", "source").unwrap();
+        let config = EmbeddingClientConfig::new()
+            .with_url("https://node.example/v1")
+            .with_model("test-model")
+            .with_api_key("node-secret");
+        let mut embedding = VectorEmbeddingDescription {
+            field_name: "vector".to_string(),
+            fields: vec!["text".to_string()],
+            model: "test-model".to_string(),
+            provider: "openai".to_string(),
+            template: String::new(),
+            url: " https://schema.example/v1/ ".to_string(),
+            max_tokens: None,
+        };
+
+        let request = prepared_embedding_request(&embedding, &doc, &config).unwrap();
+        assert!(EmbeddingInput::decode(request.exact_request())
+            .unwrap()
+            .api_key
+            .is_empty());
+
+        embedding.url = "https://node.example/v1/".to_string();
+        let request = prepared_embedding_request(&embedding, &doc, &config).unwrap();
+        assert_eq!(
+            EmbeddingInput::decode(request.exact_request())
+                .unwrap()
+                .api_key,
+            "node-secret"
+        );
+        let config = EmbeddingClientConfig::new().with_api_key("node-secret");
+        embedding.provider = "unknown".to_string();
+        for url in ["", " ", "/", " / "] {
+            assert!(api_key_for_url(&embedding, &config, url).is_empty());
+        }
     }
 }

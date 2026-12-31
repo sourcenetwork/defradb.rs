@@ -82,6 +82,13 @@ pub struct P2pReplicatorForgetArgs {
 }
 
 impl P2pReplicatorArgs {
+    pub(super) fn requires_inline_identity(&self) -> bool {
+        matches!(
+            &self.command,
+            P2pReplicatorCommand::Add(args) if !args.addresses.is_empty()
+        )
+    }
+
     /// Execute the replicator subcommand
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         match &self.command {

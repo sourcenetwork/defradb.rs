@@ -19,13 +19,13 @@ type Spec = string | {
 };
 type Table = Record<string, Spec>;
 type Manifest = {
-  package?: { name?: string };
+  package?: { name?: string; version?: string | { workspace?: boolean } };
   features?: Record<string, string[]>;
   dependencies?: Table;
   "dev-dependencies"?: Table;
   "build-dependencies"?: Table;
   target?: Record<string, { dependencies?: Table; "dev-dependencies"?: Table; "build-dependencies"?: Table }>;
-  workspace?: { dependencies?: Table };
+  workspace?: { dependencies?: Table; package?: { version?: string } };
   patch?: Record<string, Table>;
 };
 
@@ -52,20 +52,33 @@ const appliesTo = (cfg: string, target: Target) => {
   return target === "wasm32" ? wasmOnly : !wasmOnly;
 };
 
-// The package names of the crates under a workspace root, by directory.
+// The package names of the crates under a workspace root, by directory. A
+// workspace can hold several packages with one name at different versions, so
+// each is also keyed `name@version`; a bare name is present when unique.
 export async function workspacePackages(root = ".") {
-  const dirs = new Map<string, string>();
+  const top = Bun.TOML.parse(await Bun.file(join(root, "Cargo.toml")).text()) as Manifest;
+  const workspaceVersion = top.workspace?.package?.version;
   const manifests = [
     ...new Bun.Glob("crates/*/*/Cargo.toml").scanSync(root),
     ...new Bun.Glob("tools/*/Cargo.toml").scanSync(root),
     ...new Bun.Glob("vendor/*/Cargo.toml").scanSync(root),
     ...(await Bun.file(join(root, "proofs/Cargo.toml")).exists() ? ["proofs/Cargo.toml"] : []),
   ];
+  const packages: { name: string; version?: string; dir: string }[] = [];
   for (const manifest of manifests) {
     const dir = manifest.replace(/\/Cargo\.toml$/, "");
     const text = await Bun.file(join(root, manifest)).text();
-    const name = (Bun.TOML.parse(text) as Manifest).package?.name;
-    if (name) dirs.set(name, dir);
+    const pkg = (Bun.TOML.parse(text) as Manifest).package;
+    if (!pkg?.name) continue;
+    const version = typeof pkg.version === "string" ? pkg.version : pkg.version?.workspace ? workspaceVersion : undefined;
+    packages.push({ name: pkg.name, version, dir });
+  }
+  const dirs = new Map<string, string>();
+  const counts = new Map<string, number>();
+  for (const { name } of packages) counts.set(name, (counts.get(name) ?? 0) + 1);
+  for (const { name, version, dir } of packages) {
+    if ((counts.get(name) ?? 0) === 1) dirs.set(name, dir);
+    if (version) dirs.set(`${name}@${version}`, dir);
   }
   return dirs;
 }
@@ -210,14 +223,27 @@ export async function closure(builds: Build[], target: Target = "native", root =
     }
   };
 
+  // A `-p name@version` spec names one package where the workspace holds
+  // several with that name; cargo uses the same syntax in manifests and CI.
+  const locate = (spec: string) => {
+    const direct = names.get(spec);
+    if (direct) return direct;
+    const at = spec.lastIndexOf("@");
+    if (at > 0) {
+      const name = spec.slice(0, at);
+      const version = spec.slice(at + 1);
+      return names.get(`${name}@${version}`);
+    }
+    return undefined;
+  };
   for (const build of builds) {
-    const dir = names.get(build.name);
+    const dir = locate(build.name);
     if (!dir) throw new Error(`no workspace package ${build.name}`);
     const wanted = [...(build.features ?? [])];
     if (build.defaultFeatures !== false) wanted.push("default");
     turnOn(dir, wanted, build.dev);
     for (const [crate, feature] of build.crateFeatures ?? []) {
-      const crateDir = names.get(crate);
+      const crateDir = locate(crate);
       if (crateDir) turnOn(crateDir, [feature]);
     }
   }
@@ -264,8 +290,10 @@ export function buildsOf(job: unknown): Build[] {
         return [crate, name];
       });
     for (const name of packages) {
-      // `package/feature` on this package is one of its own features.
-      const ownCrate = crateFeatures.filter(([crate]) => crate === name).map(([, feature]) => feature);
+      // `package/feature` on this package is one of its own features, whether
+      // the `-p` spec names it bare or as `name@version`.
+      const base = name.split("@")[0];
+      const ownCrate = crateFeatures.filter(([crate]) => crate === base).map(([, feature]) => feature);
       builds.push({ name, features: [...own, ...ownCrate], defaultFeatures, dev, crateFeatures });
     }
   }

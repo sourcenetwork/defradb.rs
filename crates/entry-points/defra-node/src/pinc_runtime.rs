@@ -34,10 +34,11 @@ where
     let max_txn_retries = database.options().max_txn_retries();
     let retry_schedule = config.sync.retry_schedule()?;
 
-    let seed = match (start_peer_key, &config.peer_key) {
-        (Some(start_key), _) => start_key.seed().clone(),
+    let seeds = match (start_peer_key, &config.peer_key) {
+        (Some(start_key), _) => start_key.seeds()?,
         (None, PeerKeySource::File) => {
-            defra_pinc::load_or_generate_seed(config.secret_key_path.as_deref()).await?
+            defra_pinc::load_or_generate_seeds(scope.edge(), config.secret_key_path.as_deref())
+                .await?
         }
         (None, PeerKeySource::Store) => {
             crate::peer_key::load_with_keyring(
@@ -49,11 +50,12 @@ where
             .await?
         }
     };
-    let mut endpoint = defra_pinc::PincEndpointConfig::new(seed, config.bind);
+    let mut endpoint = defra_pinc::PincEndpointConfig::new(seeds, config.bind);
     endpoint.public_addrs = config.public_addrs.clone();
     endpoint.allowlist = config.allowlist.clone();
     endpoint.node_identity = node_identity;
     endpoint.max_connections = config.max_connections;
+    endpoint.max_topics = config.max_topics;
     endpoint.block_sync_timeout = config.block_sync_timeout;
     endpoint.hubs = config.hubs.clone();
     endpoint.hub_ca = config.hub_ca.clone();

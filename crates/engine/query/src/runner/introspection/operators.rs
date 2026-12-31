@@ -1,4 +1,4 @@
-use async_graphql::dynamic::*;
+use super::schema_model::{InputObjectDef as InputObject, InputValueDef as InputValue, TypeRef};
 
 /// Generates a `pub(super) fn build_*() -> InputObject` for scalar operator blocks.
 macro_rules! scalar_operator_block {

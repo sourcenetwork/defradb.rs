@@ -56,7 +56,7 @@ impl HostedNode {
     }
 
     /// Wait for a verified successor that prevents this host from serving as active.
-    pub async fn superseded_at_start(&self) -> TermCertificate {
+    pub async fn superseded_at_start(&self) -> TermAuthorization {
         if !self.is_active().await {
             return std::future::pending().await;
         }
@@ -67,22 +67,20 @@ impl HostedNode {
     }
 
     /// Preserve the former holder's transport proof and report the certified successor.
-    pub async fn prepare_superseded_restart(&self, certificate: TermCertificate) -> HostError {
+    pub async fn prepare_superseded_restart(&self, certificate: TermAuthorization) -> HostError {
         let cache = async {
             let slot = self.held.read().await;
             let Some(node) = slot.node.as_ref() else {
                 return;
             };
-            if let Err(error) = node.cache_follow_transport(&certificate.change).await {
+            if let Err(error) = node.cache_follow_transport(certificate.change()).await {
                 tracing::warn!(%error, "could not cache the former holder's transport proof");
             }
         };
         if let Err(error) = self.edge.timeout(self.stop_deadline, cache).await {
             tracing::warn!(%error, "could not finish caching the former holder's transport proof");
         }
-        HostError::Start(EmbedError::Term(vera_node::TermRefusal::Superseded(
-            Box::new(certificate),
-        )))
+        HostError::Start(EmbedError::Term(certificate.superseded()))
     }
 
     /// Whether the node runs as the deployment's validator: as its only
@@ -273,7 +271,7 @@ impl HostedNode {
     /// later term, with that term's certificate; the host then calls
     /// [`follow`](Self::follow). It watches whichever node runs, across
     /// switches, and resolves to `None` once the node is stopped.
-    pub async fn demoted(&self) -> Option<TermCertificate> {
+    pub async fn demoted(&self) -> Option<TermAuthorization> {
         self.held.watch(|node, _| Box::pin(node.demoted())).await
     }
 

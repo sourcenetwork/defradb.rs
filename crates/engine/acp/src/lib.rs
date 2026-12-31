@@ -50,6 +50,7 @@ mod local;
 pub mod nac;
 mod object_registration;
 pub mod outbox;
+mod owed_create;
 pub mod pending;
 mod permission;
 mod policy_cache;
@@ -102,6 +103,7 @@ pub use outbox::{
     PreparedRequest, RequestOutcome, StageArchive, StageRelationship, StageTransfer, Staged,
     StagedCount, Submission, TransactionOutbox,
 };
+pub use owed_create::{CertifiedCheck, CreateBasis, OwedAnswer, OwedCreate};
 pub use pending::{PendingRegistration, PendingRegistrations};
 pub use permission::DocumentPermission;
 #[cfg(not(target_arch = "wasm32"))]

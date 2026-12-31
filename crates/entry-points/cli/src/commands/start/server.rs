@@ -24,11 +24,12 @@ impl Node {
     pub(super) async fn init_store_and_server(
         store: Arc<storage::DynStore>,
         config: &Config,
-        peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
+        peer_seed: Option<defra_pinc::PeerSeeds>,
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         acp_store: Arc<dyn acp::AcpStore>,
         zanzibar_store: Arc<dyn acp::ZanzibarStore>,
         node_identity: Option<Arc<identity::RawIdentity>>,
+        hardware_owner: Option<&identity::Did>,
         se_key: Option<[u8; 32]>,
         store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
@@ -169,6 +170,7 @@ impl Node {
 
         let nac = Self::setup_nac_manager(
             config,
+            hardware_owner,
             user_did.as_ref(),
             database.store().clone(),
             database.pool(),
@@ -338,7 +340,8 @@ impl Node {
         #[cfg(feature = "postgres")]
         let (pg_scope, pg_server) = {
             let pg_scope = edge.scope();
-            let pg_server = Self::build_pg_server(client, config, &query_setup, pg_scope.edge())?;
+            let pg_server =
+                Self::build_pg_server(client, config, &query_setup, pg_scope.edge()).await?;
             (pg_scope, pg_server)
         };
 

@@ -218,7 +218,8 @@ impl DbDocMutator {
         register_update_event_callback(
             txn,
             self.db.event_bus(),
-            self.broadcaster.as_ref(),
+            // A dagless write has no block for a peer.
+            self.broadcaster.as_ref().filter(|_| !doc_block.is_empty()),
             self.db.local_commit_release(),
             collection_name,
             collection_id,
@@ -599,8 +600,12 @@ impl DocMutator for DbDocMutator {
             doc_short_id,
             doc_id: &doc_id_text,
         };
-        let heads =
-            crate::write::autocommit::helpers::load_update_heads(&datastore, doc_short_id).await?;
+        let heads = crate::write::autocommit::helpers::load_update_heads(
+            &collection,
+            &datastore,
+            doc_short_id,
+        )
+        .await?;
         crate::chunk::sync::keep_written(&mut chunk_plans, &modified_fields);
         crate::chunk::sync::inherit_encryption(
             &mut chunk_plans,
@@ -778,32 +783,36 @@ impl DocMutator for DbDocMutator {
             let collection_version_id = collection.version_id();
             let sign_config = context.signing();
 
-            let block_result = write_delete_block_with_inputs(
-                &blockstore,
-                &headstore,
-                &canonical_doc_id.to_string(),
-                DocRef::new(collection.resolved_root_id(), doc_short_id),
-                collection_version_id,
-                sign_config,
-                context.batch_session(),
-                Some(&self.prepared_inputs),
-                None,
-                Some(&self.db.owed.requests),
-            )
-            .await
-            .map_err(|error| {
-                error.into_query_error_in(&format!(
-                    "failed to write delete block for transaction delete on collection {collection_name}"
-                ))
-            })?;
-
-            crate::docid::map::set_block_doc_id_mapping(
-                &systemstore,
-                &block_result.cid.to_string(),
-                &canonical_doc_id.to_string(),
-            )
-            .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+            let block_result = if collection.schema().is_dagless {
+                crate::write::dagless::changed(&canonical_doc_id.to_string(), 0)?
+            } else {
+                let block_result = write_delete_block_with_inputs(
+                    &blockstore,
+                    &headstore,
+                    &canonical_doc_id.to_string(),
+                    DocRef::new(collection.resolved_root_id(), doc_short_id),
+                    collection_version_id,
+                    sign_config,
+                    context.batch_session(),
+                    Some(&self.prepared_inputs),
+                    None,
+                    Some(&self.db.owed.requests),
+                )
+                .await
+                .map_err(|error| {
+                    error.into_query_error_in(&format!(
+                        "failed to write delete block for transaction delete on collection {collection_name}"
+                    ))
+                })?;
+                crate::docid::map::set_block_doc_id_mapping(
+                    &systemstore,
+                    &block_result.cid.to_string(),
+                    &canonical_doc_id.to_string(),
+                )
+                .await
+                .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+                block_result
+            };
 
             let col_block_data = write_branchable_collection_block(
                 &self.db,

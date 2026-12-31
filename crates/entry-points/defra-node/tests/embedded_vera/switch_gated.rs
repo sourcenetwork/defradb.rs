@@ -11,7 +11,7 @@ use super::STRANGER;
 
 /// A book's author is an `author` the creator must be allowed to publish
 /// for, and a reader of that author reads the book.
-const LIBRARY: &str = "\
+pub(super) const LIBRARY: &str = "\
 name: library
 resources:
   - name: author
@@ -50,7 +50,7 @@ resources:
       create: author->publish
 ";
 
-fn library(policy: &str) -> String {
+pub(super) fn library(policy: &str) -> String {
     format!(
         r#"
         type Author @policy(id: "{policy}", resource: "author") {{
@@ -64,14 +64,14 @@ fn library(policy: &str) -> String {
     )
 }
 
-fn add(collection: &str, input: &str, creator: &identity::Did) -> QueryRequest {
+pub(super) fn add(collection: &str, input: &str, creator: &identity::Did) -> QueryRequest {
     QueryRequest::new(format!(
         "mutation {{ add_{collection}(input: {{{input}}}) {{ _docID }} }}"
     ))
     .with_identity(Some(creator.clone()))
 }
 
-fn created(response: defra_node::QueryResponse, collection: &str) -> String {
+pub(super) fn created(response: defra_node::QueryResponse, collection: &str) -> String {
     assert!(!response.has_errors(), "{:?}", response.errors);
     response.data.expect("data")[format!("add_{collection}")][0]["_docID"]
         .as_str()

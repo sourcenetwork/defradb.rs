@@ -21,6 +21,7 @@ mod json_exact_scan_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use conditions::prefer_ordered_sibling;
 pub use conditions::{
     can_be_ordered_by_filtered_index, can_be_ordered_by_index, can_use_index,
     extract_field_conditions, filtered_index_order_prefix, select_best_index,

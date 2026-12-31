@@ -5,6 +5,24 @@ pub(super) const CRATES: &str = "document, query";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Float JSON boundary",
+        name: "INV_GroupedSumExactValue / INV_GroupedSumSignedRange / INV_RoundedIntMaxStaysSigned — top-level SUM uses the same whole-Float narrowing interval",
+        axis: Tla,
+        anchor: "crates/engine/query/src/sagax_bridge/exec.rs format_top_level_aggregate; crates/engine/query/src/plan/aggregate/sum.rs SumOp::sum_to_json",
+        model_ref: "MC_GroupedSumJsonBoundary_{Green,Red_InclusiveUpperBound,Red_OmittingLowerBound,Red_IgnoringSourceKind}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/sagax_parity.rs top_level_sum_keeps_the_signed_boundary_in_both_executors; tools/integration-test/tests/testo/query/float_json_boundary.rs top_level_sum_signed_boundary, top_level_sum_signed_boundary_volcano",
+    },
+    Property {
+        family: "Float JSON boundary",
+        name: "upper_boundary / signed_range / rounded_int_max_stays_signed — top-level SUM preserves finite whole totals",
+        axis: Lean,
+        anchor: "crates/engine/query/src/sagax_bridge/exec.rs format_top_level_aggregate",
+        model_ref: "GroupedSumJsonBoundary.upper_boundary / signed_range / rounded_int_max_stays_signed",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/sagax_parity.rs top_level_sum_keeps_the_signed_boundary_in_both_executors",
+    },
+    Property {
+        family: "Float JSON boundary",
         name: "INV_ExactValue / INV_UnsignedBoundary / INV_SignedZero / INV_SignedRange",
         axis: Tla,
         anchor: "crates/building-blocks/document/src/encoding.rs float64_to_json; crates/building-blocks/document/src/encoding_cbor.rs cbor_value_to_json; crates/engine/query/src/json_convert.rs normal_value_to_json; crates/engine/query/src/sagax_bridge/lower.rs ColumnRender::Projection; crates/engine/query/src/sagax_bridge/exec.rs f64_to_defradb_json",

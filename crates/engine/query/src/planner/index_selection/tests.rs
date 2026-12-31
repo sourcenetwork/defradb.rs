@@ -769,6 +769,80 @@ fn test_select_best_index_with_partial_estimates_uses_shape() {
 }
 
 #[test]
+fn ordered_sibling_cannot_displace_a_cheaper_scan_or_retarget_a_cursor() {
+    let mut collections =
+        crate::parse_sdl("type Event { room: String seq: Int state: String }").unwrap();
+    let collection = &mut collections[0];
+    collection.indexes = vec![
+        IndexDescription::new("jobs")
+            .with_field("room", false)
+            .with_field("state", false),
+        IndexDescription::new("timeline")
+            .with_field("room", false)
+            .with_field("seq", false),
+    ];
+    let mut selects = crate::query_parse::parse_query(
+        r#"{ Event(filter: {room: {_eq: null}}, order: {seq: ASC}, limit: 10) { seq } }"#,
+    )
+    .unwrap();
+    let select = &mut selects[0];
+    let tied = estimates(&[("jobs", 1024), ("timeline", 1024)]);
+    let fewer = estimates(&[("jobs", 2), ("timeline", 3)]);
+    let winner = |select: &crate::mapper::Select, costs: &IndexEstimates| {
+        prefer_ordered_sibling(select, collection, costs)
+            .unwrap()
+            .name
+            .as_str()
+    };
+    assert_eq!(winner(select, &tied), "timeline");
+    assert_eq!(winner(select, &fewer), "jobs");
+    assert_eq!(winner(select, &estimates(&[("jobs", 2)])), "jobs");
+    for seek in ["", r#", after: "opaque""#] {
+        let cursor = crate::query_parse::parse_query(&format!(
+            r#"{{ _cursor {{ Event(first: 10{seek}, filter: {{room: {{_eq: "a"}}}}, order: {{seq: ASC}}) {{ seq }} }} }}"#,
+        ))
+        .unwrap();
+        assert!(cursor[0].is_cursor);
+        assert_eq!(winner(&cursor[0], &tied), "jobs");
+    }
+    select.order_by = None;
+    assert_eq!(winner(select, &tied), "jobs");
+
+    // Neither a grouped page nor a full scan shares an equality-bounded page.
+    for query in [
+        r#"{ Event(filter: {room: {_eq: null}}, groupBy: [seq], order: {seq: ASC}) { seq } }"#,
+        r#"{ Event(filter: {room: {_ne: "x"}}, order: [{room: ASC}, {seq: ASC}]) { seq } }"#,
+    ] {
+        let parsed = crate::query_parse::parse_query(query).unwrap();
+        assert_eq!(winner(&parsed[0], &tied), "jobs");
+    }
+
+    // Scalar-array indexes store one entry per element rather than whole-array order.
+    let mut array_collections =
+        crate::parse_sdl("type Item { room: String state: String scores: [Int] }").unwrap();
+    let items = &mut array_collections[0];
+    items.indexes = vec![
+        IndexDescription::new("jobs")
+            .with_field("room", false)
+            .with_field("state", false),
+        IndexDescription::new("by_scores")
+            .with_field("room", false)
+            .with_field("scores", false),
+    ];
+    let array_query = crate::query_parse::parse_query(
+        r#"{ Item(filter: {room: {_eq: "a"}}, order: {scores: ASC}, limit: 1) { scores } }"#,
+    )
+    .unwrap();
+    let array_tied = estimates(&[("jobs", 1024), ("by_scores", 1024)]);
+    assert_eq!(
+        prefer_ordered_sibling(&array_query[0], items, &array_tied)
+            .unwrap()
+            .name,
+        "jobs"
+    );
+}
+
+#[test]
 fn ordering_skips_only_equality_fixed_index_fields() {
     let index = composite_index(&["node", "session", "sequence", "key"]);
     for (filter, order, expected) in [

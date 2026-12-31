@@ -189,6 +189,7 @@ fn test_keyring_backend_display_roundtrip() {
         KeyringBackend::File,
         KeyringBackend::System,
         KeyringBackend::SystemdCreds,
+        KeyringBackend::YubiKey,
     ] {
         let display = backend.to_string();
         let parsed: KeyringBackend = display.parse().unwrap();
@@ -202,6 +203,7 @@ fn test_keyring_backend_serde_roundtrip() {
         (KeyringBackend::File, "\"file\""),
         (KeyringBackend::System, "\"system\""),
         (KeyringBackend::SystemdCreds, "\"systemd-creds\""),
+        (KeyringBackend::YubiKey, "\"yubikey\""),
     ] {
         let serialized = serde_json::to_string(&variant).unwrap();
         assert_eq!(serialized, expected_str);

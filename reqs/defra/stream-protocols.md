@@ -2,7 +2,7 @@
 
 - **Parents:** ["defra"]
 
-An application embedding a node registers stream protocols on `NodeBuilder::with_stream_protocol` and opens them with `Node::open_p2p_stream`. Their streams ride the pinc connection the node already shares with each peer, under the same inbound allowlist, revocations and per-priority budgets as Defra's own protocols. The pinc pumps and deadline race stay on the endpoint thread; handler tasks run on the edge pool through bounded channels in both directions. It is an embedder API with no HTTP, CLI or Go surface, so its scenarios run under the in-process client.
+An application embedding a node registers stream protocols on `NodeBuilder::with_stream_protocol` (or `with_stream_protocol_with` when the handler needs the node) and opens them with `Node::open_p2p_stream`. Their streams ride the pinc connection the node already shares with each peer, under the same inbound allowlist, revocations and per-priority budgets as Defra's own protocols. The pinc pumps and deadline race stay on the endpoint thread; handler tasks run on the edge pool through bounded channels in both directions. It is an embedder API with no HTTP, CLI or Go surface, so its scenarios run under the in-process client.
 
 # `defra.stream_protocols.registration`: Only a protocol the node can serve is registered or opened
 
@@ -102,6 +102,15 @@ An open that the opener's endpoint refuses for want of room for the stream's tas
 
 After `deny_p2p_peer`, a stream the revoked peer holds open to a hung handler ends with an error on the peer's side.
 
+# `defra.stream_protocols.application_code`: A handler can end a stream with an application code
+
+- **Parents:** ["defra.stream_protocols"]
+- **Scenarios:** ["net::stream_protocols::a_handler_ends_a_stream_with_an_application_code", "tests::protocol_streams::a_handler_resets_a_stream_with_its_application_code", "tests::protocol_streams::a_handler_stops_an_upload_with_its_application_code", "tests::protocol_streams::reserved_and_unencodable_codes_are_refused_and_leave_the_stream_usable", "tests::protocol_streams::a_reset_abandons_a_write_blocked_on_the_stream_window"]
+
+A handler ending a stream with `ProtocolSendStream::reset(code)` or `ProtocolRecvStream::stop(code)` gives the other side that code in `Error::StreamReset`: the opener's read sees a reply reset, and its pending write sees a stopped upload. Each call ends only the half it is called on, and a reset abandons a write still in flight rather than waiting on it. Codes below `APP_CODE_MIN` are reserved for the node and are refused with `stream code <code> is reserved; application codes start at 16`; codes above `APP_CODE_MAX` (2^63 - 1) cannot be encoded and are refused with `stream code <code> is too large; application codes end at 9223372036854775807`. A refused code sends nothing and leaves the half usable. Codes in between pass through unchanged. A second call after one that succeeded does nothing. The `StreamProtocol` documentation lists the node's codes and the range left to applications.
+
+If cancellation wins before the pump accepts a stop, the handler does not receive a successful acknowledgement. Repeated calls still validate their codes.
+
 # `defra.stream_protocols.shutdown`: Closing the serving node cuts its streams
 
 - **Parents:** ["defra.stream_protocols"]
@@ -115,3 +124,12 @@ When the serving node shuts down, a stream an opener holds open to a hung handle
 - **Scenarios:** ["net::stream_protocols::a_peer_cannot_open_more_streams_than_the_protocol_allows", "tests::protocol_streams::a_protocol_limit_resets_excess_streams_busy_before_the_handler", "tests::stream_protocols::a_zero_stream_limit_is_refused"]
 
 Each protocol declares `max_streams_per_peer`, which defaults to `DEFAULT_MAX_STREAMS_PER_PEER` and must be at least one; zero is refused at registration with `allows no concurrent streams per peer; the limit is at least 1`. A peer may hold at most that many streams of one protocol open at once. A stream past the limit is reset with `stream reset by the peer with code 4` before its handler runs, and its slot is freed once the handler returns. The node does not budget reply bytes; with this per-peer stream limit and the protocol's own reply bound, an application bounds the reply memory a peer can hold until the deadline.
+
+# `defra.stream_protocols.handler_context`: A handler gets its node and local peer ID without a cell
+
+- **Parents:** ["defra.stream_protocols"]
+- **Scenarios:** ["net::stream_protocols::a_handler_gets_its_node_and_local_peer_id", "stream_protocols::tests::a_pending_handler_resets_before_install_and_serves_afterwards", "stream_protocols::stream_context_names_the_node_and_its_handler_is_freed_with_the_node", "stream_protocols::a_node_given_an_edge_frees_its_handler_when_dropped", "stream_protocols::the_context_refuses_once_the_node_shuts_down", "stream_protocols::a_held_handle_refuses_once_the_node_is_dropped"]
+
+Dropping the node marks it stopped before tearing down its network or database fields. Keeping a clone of `Node::p2p_system()` does not keep the node's handler running after node drop. A handler forwarding an authenticated peer's request must set `QueryRequest::identity`; the context alone does not select the caller.
+
+`NodeBuilder::with_stream_protocol_with(protocol, make)` builds the handler inside `build`, after the node is assembled, and gives `make` a `StreamContext`. The context holds a `NodeHandle` weakly, so `StreamContext::node` returns a handle to the node's request path while it is alive and `None` once shutdown starts or the node is dropped; `NodeHandle::execute` and `NodeHandle::execute_request` run queries through that path, as the node unless the request names an identity, and `StreamContext::local_peer_id` names the serving node and matches `InboundStream::local` and the peer ID an opener dials. A handle taken before the node shuts down or is dropped reports `is_shutdown` and answers every request with `the node is shutting down` from then on. A handler needs no caller-filled cell. A stream whose handler task runs before the handler is installed is reset, its upload stopped as cancelled first, so the opener's finish fails rather than reading as handled; one that runs after is served. The endpoint owns the handler and a handler must not retain an `Arc<Node>`: the node owns the endpoint that owns the handler, so a strong handle forms a cycle. Dropping a correctly built node frees its handler, on a runtime the node started and on one given with `with_edge`.

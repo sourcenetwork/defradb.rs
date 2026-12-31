@@ -120,14 +120,15 @@ pub fn json_to_normal_value_with_kind(
     value: &JsonValue,
     field_kind: Option<&FieldKind>,
 ) -> Result<document::NormalValue> {
-    json_to_normal_value_with_kind_and_time(value, field_kind, None)
+    json_to_normal_value_with_kind_and_time(value, field_kind, None, None)
 }
 
 /// Convert a JSON value to a document NormalValue with schema-aware type coercion
 /// and an optional pre-computed request time for UTC_NOW resolution.
-pub fn json_to_normal_value_with_kind_and_time(
+pub(super) fn json_to_normal_value_with_kind_and_time(
     value: &JsonValue,
     field_kind: Option<&FieldKind>,
+    field_name: Option<&str>,
     request_time: Option<DateTime<FixedOffset>>,
 ) -> Result<document::NormalValue> {
     use document::NormalValue;
@@ -170,21 +171,22 @@ pub fn json_to_normal_value_with_kind_and_time(
                     )
                 }
                 // Float fields: convert integers to the declared float representation.
-                ScalarKind::NillableFloat64 | ScalarKind::NillableFloat32 => {
-                    document::encoding::json_to_normal_value_for_kind(value, scalar).ok_or_else(
-                        || {
-                            QueryError::execution(format!(
-                                "Expected number for {} field, got: {:?}",
-                                if scalar.base_kind() == ScalarKind::NillableFloat64 {
-                                    "Float64"
-                                } else {
-                                    "Float32"
-                                },
-                                value
-                            ))
-                        },
-                    )
+                ScalarKind::NillableFloat32 => {
+                    let number = value.as_f64().ok_or_else(|| {
+                        QueryError::execution(format!(
+                            "Expected number for Float32 field, got: {value:?}"
+                        ))
+                    })?;
+                    checked_float32(number, field_name, None).map(NormalValue::Float32)
                 }
+                ScalarKind::NillableFloat64 => document::encoding::json_to_normal_value_for_kind(
+                    value, scalar,
+                )
+                .ok_or_else(|| {
+                    QueryError::execution(format!(
+                        "Expected number for Float64 field, got: {value:?}"
+                    ))
+                }),
                 // Blob: production stores hex text as String (Go parity). When
                 // DEFRA_TEST_BLOB_AS_BYTES is set, hex-decode into Bytes so e2e
                 // tests can exercise NormalValue::Bytes JSON converters (#1294).
@@ -222,7 +224,7 @@ pub fn json_to_normal_value_with_kind_and_time(
             // ScalarArray fields
             FieldKind::ScalarArray(array_kind) => match value {
                 JsonValue::Array(arr) => {
-                    json_array_to_normal_value_with_kind(arr, *array_kind, request_time)
+                    json_array_to_normal_value_with_kind(arr, *array_kind, field_name, request_time)
                 }
                 _ => Err(QueryError::execution(format!(
                     "Expected array, got: {:?}",
@@ -261,10 +263,29 @@ fn array_date_time(
     })
 }
 
+fn checked_float32(number: f64, field: Option<&str>, index: Option<usize>) -> Result<f32> {
+    let narrowed = number as f32;
+    if narrowed.is_finite() {
+        return Ok(narrowed);
+    }
+
+    use std::fmt::Write;
+    let mut message = String::new();
+    if let Some(name) = field {
+        let _ = write!(message, r#"In field "{name}": "#);
+    }
+    if let Some(i) = index {
+        let _ = write!(message, "In element #{i}: ");
+    }
+    let _ = write!(message, r#"Expected type "Float32", found {number:e}."#);
+    Err(QueryError::invalid_argument(message))
+}
+
 /// Convert a JSON array to NormalValue using schema-aware type coercion.
 fn json_array_to_normal_value_with_kind(
     arr: &[JsonValue],
     array_kind: ScalarArrayKind,
+    field_name: Option<&str>,
     request_time: Option<DateTime<FixedOffset>>,
 ) -> Result<document::NormalValue> {
     use document::NormalValue;
@@ -374,8 +395,8 @@ fn json_array_to_normal_value_with_kind(
         ScalarArrayKind::Float32Array => {
             let mut floats = Vec::with_capacity(arr.len());
             for (i, v) in arr.iter().enumerate() {
-                match v {
-                    JsonValue::Number(n) => floats.push(n.as_f64().unwrap_or(0.0) as f32),
+                match v.as_f64() {
+                    Some(number) => floats.push(checked_float32(number, field_name, Some(i))?),
                     _ => {
                         return Err(QueryError::execution(format!(
                             "Array element at index {} is not a number (found {:?})",
@@ -389,9 +410,11 @@ fn json_array_to_normal_value_with_kind(
         ScalarArrayKind::NillableFloat32Array => {
             let mut floats = Vec::with_capacity(arr.len());
             for (i, v) in arr.iter().enumerate() {
-                match v {
-                    JsonValue::Number(n) => floats.push(Some(n.as_f64().unwrap_or(0.0) as f32)),
-                    JsonValue::Null => floats.push(None),
+                match v.as_f64() {
+                    Some(number) => {
+                        floats.push(Some(checked_float32(number, field_name, Some(i))?))
+                    }
+                    None if v.is_null() => floats.push(None),
                     _ => {
                         return Err(QueryError::execution(format!(
                             "Array element at index {} is not a number (found {:?})",
