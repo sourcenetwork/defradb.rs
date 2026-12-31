@@ -5,16 +5,19 @@
 \* text and, once chunks get vectors, the vector that decides what a search
 \* finds. So a chunk is an update of its article.
 \*
-\* Alice writes the text, and her node sends its chunk to R. Bob is a peer
-\* that syncs with R. At R he may be granted the right to update the article,
-\* and that right may be taken away again. Bob can send R a chunk of the
-\* article at any time, signed by him or not signed at all; he cannot sign as
-\* Alice. The article itself may reach R before or after any chunk.
+\* Alice writes the text, and her node signs the chunk and sends it to R. Bob
+\* is a peer that syncs with R. At R he may be granted the right to update the
+\* article, and that right may be taken away again. Bob can send R a chunk of
+\* the article at any time, signed by him or not signed at all; he cannot sign
+\* as Alice. The article itself may reach R before or after any chunk.
 \*
-\* Once R holds a chunk, a peer can also send a later update of that chunk,
-\* such as the vector-only update that carries its embedding. Such an update
-\* is still a change to the protected parent, so the fixed merge checks its
-\* signer against the parent on every update, not only on the first block.
+\* The node that saved the text computes a chunk's vector, and it signs that
+\* later update with its own background identity: the article's
+\* owner, which needs no grant, or another identity, which needs the update
+\* permission on the article at R like any other signer. A later update is
+\* still a change to the protected parent, so the merge checks its signer
+\* against the parent on every update, not only on the first block, and a
+\* provider outside the transaction makes that check before it.
 \*
 \* R merges a chunk in a transaction. With the fix, the transaction reads
 \* whether the article has arrived and whether the chunk's signer may update
@@ -45,7 +48,9 @@
 \*     the stored version and deletion marker), linked_parent (the source
 \*     link, decrypted when encrypted), prepare_chunk_merge
 \*     (a chunk whose parent has not arrived waits, indexed under the parent's
-\*     DocID; the signer check before the transaction, for a provider outside it)
+\*     DocID; the signer check before the transaction, for a provider outside
+\*     it, on a chunk's first block and on a later block of it), first_chunk_block
+\*     (a later block names no parent: the chunk's first block does), parent_held
 \*   crates/database/db/src/merge/governance/judge.rs  release_merged_composite
 \*     (the parent's first merge re-drives the chunks waiting for it)
 \*   crates/database/db/src/merge/merge_handler/protected_update.rs  check_signed_update
@@ -91,7 +96,8 @@ ASSUME Rebuild \in BOOLEAN
 \* The number of grants and revokes is a natural number.
 ASSUME MaxFlips \in Nat
 
-\* Who can sign a chunk: Alice, Bob, or nobody when it is unsigned.
+\* Who can sign a chunk, or a later update of one: Alice, Bob, or nobody
+\* when it is unsigned.
 Signers == {"alice", "bob", "none"}
 
 \* A chunk document: whose text it holds and who signed it. Its ID is its
@@ -219,8 +225,11 @@ Commit ==
                /\ UNCHANGED <<inflight, refused, laterStage, laterDoc, laterSaw, rogueLater>>           \* nothing else
        /\ UNCHANGED <<arrived, updaters, flips, laterStage, laterDoc, laterSaw, rogueLater>>            \* R's other state stays
 
-\* Once R holds a chunk of Alice's article and the article is here, a peer
-\* can send a later update of that chunk, signed by Alice, Bob, or nobody.
+\* Once R holds a chunk of Alice's article and the article is here, a later
+\* update of that chunk can come. Signed by Alice, it is the vector of a node
+\* that runs as the article's owner. Signed by Bob, it is the vector of a node
+\* with an identity of its own, or a forged one: R cannot tell them apart, only
+\* the grant can. It can also be unsigned.
 LaterSends ==
   /\ laterStage = "idle"                                    \* no later update sent
   /\ arrived                                                \* the article is here

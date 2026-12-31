@@ -155,8 +155,26 @@ impl DbMergeHandler {
             }
         }
         let genesis = block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
-        if (!genesis && !is_late_old_gen) || payload.status == 2 {
+        if payload.status == 2 {
             return Ok(None);
+        }
+        if !genesis && !is_late_old_gen {
+            // A later block names no parent of its own: the chunk's first block does.
+            let judged = self.composite_merge_hook().is_some_and(|hook| {
+                hook.guards_protected_updates() && !hook.supports_transactions()
+            });
+            if !judged {
+                return Ok(None);
+            }
+            let Some(parent) = crate::chunk::access::parent_collection(&self.db, chunks)
+                .map_err(MergeError::Database)?
+            else {
+                return Ok(None);
+            };
+            let first = self.first_chunk_block(block).await?;
+            return self
+                .prepare_chunk_signer_before_txn(cid, block, &first, &parent, metadata, doc_id)
+                .await;
         }
         let Some(parent) = crate::chunk::access::parent_collection(&self.db, chunks)
             .map_err(MergeError::Database)?
@@ -191,6 +209,24 @@ impl DbMergeHandler {
                 }
             }
         }
+        self.prepare_chunk_signer_before_txn(cid, block, block, &parent, metadata, doc_id)
+            .await
+    }
+
+    /// Before its transaction opens: a chunk of a protected parent that has not
+    /// arrived waits for it, indexed under the parent's DocID so the parent's
+    /// first merge re-drives it. A provider that cannot join the transaction
+    /// has the signer of `block` judged here, as an update of `parent`, whose
+    /// ID `names_parent` gives.
+    async fn prepare_chunk_signer_before_txn(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        names_parent: &Block,
+        parent: &Collection,
+        metadata: &BlockMetadata<'_>,
+        doc_id: &str,
+    ) -> std::result::Result<Option<CompositeMergePreparation>, MergeError> {
         let Some(hook) = self
             .composite_merge_hook()
             .filter(|hook| hook.guards_protected_updates())
@@ -200,10 +236,10 @@ impl DbMergeHandler {
         let Some(policy) = parent.schema().policy.as_ref() else {
             return Ok(None);
         };
-        let Some(parent_id) = self.linked_parent(block, metadata).await? else {
+        let Some(parent_id) = self.linked_parent(names_parent, metadata).await? else {
             return Ok(None);
         };
-        if !self.parent_held(&parent, &parent_id).await? {
+        if !self.parent_held(parent, &parent_id).await? {
             let awaited = WaitKey::Document(parent_id.clone());
             self.index_deferred(
                 cid,
@@ -213,7 +249,7 @@ impl DbMergeHandler {
             );
             // The parent may have merged, and released its waiters, before
             // the chunk was indexed: then the chunk re-drives itself.
-            if self.parent_held(&parent, &parent_id).await? {
+            if self.parent_held(parent, &parent_id).await? {
                 self.deferred.release([awaited]);
             }
             return Ok(Some(CompositeMergePreparation::Complete(
@@ -236,6 +272,21 @@ impl DbMergeHandler {
                 },
             },
         }))
+    }
+
+    /// The first block of the chunk's history: the one that names its parent.
+    async fn first_chunk_block(&self, block: &Block) -> std::result::Result<Block, MergeError> {
+        let mut first = block.clone();
+        while let Some(previous) = first.heads.as_deref().and_then(<[Cid]>::first).copied() {
+            first = self.cached_block(&previous).await?;
+        }
+        // `linked_parent` reads a missing parent field as no parent, and that would pass.
+        for link in first.links.iter().flatten() {
+            if link.name == CHUNK_SOURCE_ID_FIELD {
+                self.cached_block(&link.link).await?;
+            }
+        }
+        Ok(first)
     }
 
     /// Snapshot classification of a chunk block's version against the active

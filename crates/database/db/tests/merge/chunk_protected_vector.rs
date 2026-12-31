@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
+use blockstore::Blockstore as _;
 use crypto::{Key as _, PrivateKey as _};
 use db::collection::Collection;
 use db::merge::acp_merge_handler::AcpCompositeMergeHook;
+use defra_core::block::Block;
 use defra_core::merge::MergeOutcome;
 use defra_core::signing::{SigningConfig, SigningKeyType};
 use document::{DocID, Document, NormalValue};
@@ -35,6 +37,129 @@ fn signing() -> (SigningConfig, Did) {
 fn protect(node: &Node) {
     let hook = Arc::new(AcpCompositeMergeHook::new(None));
     hook.set_document_acp(node.acp.clone());
+    node.handler.set_composite_merge_hook(hook);
+}
+
+/// The node's provider as one that cannot join the merge's transaction: every
+/// answer is its own, only `supports_transactions` is false.
+struct NoTransaction(Arc<dyn acp::DocumentACP>);
+
+#[async_trait::async_trait]
+impl acp::DocumentACP for NoTransaction {
+    fn supports_transactions(&self) -> bool {
+        false
+    }
+
+    async fn register_doc_object(
+        &self,
+        identity: &Did,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+        relationships: &[acp::DerivedRelationship],
+    ) -> acp::Result<()> {
+        self.0
+            .register_doc_object(identity, policy, resource, doc, relationships)
+            .await
+    }
+
+    async fn is_doc_registered(
+        &self,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+    ) -> acp::Result<bool> {
+        self.0.is_doc_registered(policy, resource, doc).await
+    }
+
+    async fn get_doc_owner(
+        &self,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+    ) -> acp::Result<Option<Did>> {
+        self.0.get_doc_owner(policy, resource, doc).await
+    }
+
+    async fn check_doc_access(
+        &self,
+        identity: &acp::Identity,
+        permission: acp::DocumentPermission,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+    ) -> acp::Result<bool> {
+        self.0
+            .check_doc_access(identity, permission, policy, resource, doc)
+            .await
+    }
+
+    async fn add_actor_relationship(
+        &self,
+        requestor: &Did,
+        target: &Did,
+        policy: &str,
+        collection: &str,
+        doc: &str,
+        relation: &str,
+        managing: &[String],
+    ) -> acp::Result<bool> {
+        self.0
+            .add_actor_relationship(
+                requestor, target, policy, collection, doc, relation, managing,
+            )
+            .await
+    }
+
+    async fn delete_actor_relationship(
+        &self,
+        requestor: &Did,
+        target: &Did,
+        policy: &str,
+        collection: &str,
+        doc: &str,
+        relation: &str,
+        managing: &[String],
+    ) -> acp::Result<bool> {
+        self.0
+            .delete_actor_relationship(
+                requestor, target, policy, collection, doc, relation, managing,
+            )
+            .await
+    }
+
+    async fn unregister_doc_object(
+        &self,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+    ) -> acp::Result<()> {
+        self.0.unregister_doc_object(policy, resource, doc).await
+    }
+
+    async fn document_registration(
+        &self,
+        policy: &str,
+        resource: &str,
+        object: &str,
+    ) -> acp::Result<acp::DocumentRegistration> {
+        self.0.document_registration(policy, resource, object).await
+    }
+}
+
+fn protect_without_transactions(node: &Node) {
+    let hook = Arc::new(AcpCompositeMergeHook::new(None));
+    hook.set_document_acp(Arc::new(NoTransaction(node.acp.clone())));
+    node.handler.set_composite_merge_hook(hook);
+}
+
+/// Strict access is on, so the node's own reads are judged too.
+fn protect_as(node: &Node, identity: Did) {
+    let hook = Arc::new(AcpCompositeMergeHook::new(Some(
+        acp::Identity::Authenticated(identity),
+    )));
+    hook.set_document_acp(node.acp.clone());
+    hook.set_strict_replicated_doc_access(true);
     node.handler.set_composite_merge_hook(hook);
 }
 
@@ -130,16 +255,147 @@ async fn vector_of(node: &Node, id: &DocID) -> Option<Vec<f64>> {
     }
 }
 
+/// The article's owner may send `peer` a later vector update; a stranger may not.
+async fn later_updates_need_the_parent_update_permission(
+    peer: Node,
+    owner_signing: &SigningConfig,
+    owner_did: Did,
+) {
+    let (stranger_signing, stranger_did) = signing();
+    let author = node_with_sdl(SDL).await;
+
+    let created = peer
+        .run(
+            r#"mutation { add_Article(input: { body: "" }) { _docID } }"#,
+            Some(owner_did.clone()),
+        )
+        .await;
+    let parent = created["add_Article"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    peer.acp
+        .register_doc_object(&owner_did, "chunk-policy", "articles", &parent, &[])
+        .await
+        .unwrap();
+    let (_, short_id, chunk) = create_chunk(&author, &parent, BODY, Some(owner_signing)).await;
+    let chunk_id = chunk.doc_id.clone();
+    let chunks = author.chunks();
+    let outcome = merge_outcome_in(
+        &author,
+        &peer,
+        &chunk.cid,
+        &chunk_id,
+        author.chunks().collection_id(),
+    )
+    .await
+    .unwrap();
+    assert!(outcome.is_merged(), "{outcome:?}");
+
+    let id = DocID::from_string(&chunk_id).unwrap();
+    let owner_update = signed_vector_update(
+        &author,
+        &chunks,
+        &id,
+        short_id,
+        [1.0, 0.0],
+        Some(owner_signing),
+    )
+    .await;
+    let outcome = merge_outcome_in(
+        &author,
+        &peer,
+        &owner_update,
+        &chunk_id,
+        author.chunks().collection_id(),
+    )
+    .await
+    .unwrap();
+    assert!(outcome.is_merged(), "{outcome:?}");
+    assert_eq!(vector_of(&peer, &id).await, Some(vec![1.0, 0.0]));
+
+    let stranger_update = signed_vector_update(
+        &author,
+        &chunks,
+        &id,
+        short_id,
+        [0.0, 1.0],
+        Some(&stranger_signing),
+    )
+    .await;
+    let refused = merge_outcome_in(
+        &author,
+        &peer,
+        &stranger_update,
+        &chunk_id,
+        author.chunks().collection_id(),
+    )
+    .await
+    .unwrap();
+    let MergeOutcome::Rejected { reason } = refused else {
+        panic!("expected a rejection, got {refused:?}");
+    };
+    assert!(
+        reason.contains("its signer may not update its parent")
+            && reason.contains(stranger_did.as_str()),
+        "{reason}"
+    );
+    assert_eq!(vector_of(&peer, &id).await, Some(vec![1.0, 0.0]));
+    // The refusal left no head or commit of the stranger's block behind.
+    let heads = composite_heads(&peer, &chunk_id).await;
+    assert!(!heads.contains(&stranger_update), "{heads:?}");
+    let commits = commit_cids(&peer, &chunk_id, owner_did.clone()).await;
+    assert!(
+        !commits.contains(&stranger_update.to_string()),
+        "{commits:?}"
+    );
+}
+
 #[test]
 #[mantra_macros::req_test("defra.chunk.replicate.protected")]
 fn a_vector_only_peer_update_needs_the_parent_update_permission() {
     workers::block_on(async {
         let (owner_signing, owner_did) = signing();
-        let (stranger_signing, stranger_did) = signing();
-        let author = node_with_sdl(SDL).await;
         let peer = node_with_sdl(SDL).await;
         protect(&peer);
+        later_updates_need_the_parent_update_permission(peer, &owner_signing, owner_did).await;
+    })
+    .unwrap()
+}
 
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.protected")]
+fn a_later_update_is_judged_when_the_provider_cannot_join_the_transaction() {
+    workers::block_on(async {
+        let (owner_signing, owner_did) = signing();
+        let peer = node_with_sdl(SDL).await;
+        protect_without_transactions(&peer);
+        later_updates_need_the_parent_update_permission(peer, &owner_signing, owner_did).await;
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.protected")]
+fn a_signer_that_is_the_articles_owner_needs_no_grant() {
+    workers::block_on(async {
+        let (owner_signing, owner_did) = signing();
+        let peer = node_with_sdl(SDL).await;
+        protect_as(&peer, owner_did.clone());
+        later_updates_need_the_parent_update_permission(peer, &owner_signing, owner_did).await;
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.protected")]
+fn a_later_update_does_not_pass_when_the_block_naming_its_parent_is_gone() {
+    workers::block_on(async {
+        let (owner_signing, owner_did) = signing();
+        let (stranger_signing, _) = signing();
+        let author = node_with_sdl(SDL).await;
+        let peer = node_with_sdl(SDL).await;
+        protect_without_transactions(&peer);
         let created = peer
             .run(
                 r#"mutation { add_Article(input: { body: "" }) { _docID } }"#,
@@ -155,42 +411,30 @@ fn a_vector_only_peer_update_needs_the_parent_update_permission() {
             .await
             .unwrap();
         let (_, short_id, chunk) = create_chunk(&author, &parent, BODY, Some(&owner_signing)).await;
-        let chunk_id = chunk.doc_id.clone();
         let chunks = author.chunks();
         let outcome = merge_outcome_in(
             &author,
             &peer,
             &chunk.cid,
-            &chunk_id,
-            author.chunks().collection_id(),
+            &chunk.doc_id,
+            chunks.collection_id(),
         )
         .await
         .unwrap();
         assert!(outcome.is_merged(), "{outcome:?}");
 
-        let id = DocID::from_string(&chunk_id).unwrap();
-        let owner_update = signed_vector_update(
-            &author,
-            &chunks,
-            &id,
-            short_id,
-            [1.0, 0.0],
-            Some(&owner_signing),
-        )
-        .await;
-        let outcome = merge_outcome_in(
-            &author,
-            &peer,
-            &owner_update,
-            &chunk_id,
-            author.chunks().collection_id(),
-        )
-        .await
-        .unwrap();
-        assert!(outcome.is_merged(), "{outcome:?}");
-        assert_eq!(vector_of(&peer, &id).await, Some(vec![1.0, 0.0]));
+        let first = peer.blockstore.get(&chunk.cid).await.unwrap().unwrap();
+        let first = Block::from_dag_cbor(&first).unwrap();
+        let source = first
+            .links
+            .iter()
+            .flatten()
+            .find(|link| link.name == "_sourceID")
+            .expect("the first block names the parent");
+        peer.blockstore.delete(&source.link).await.unwrap();
 
-        let stranger_update = signed_vector_update(
+        let id = DocID::from_string(&chunk.doc_id).unwrap();
+        let update = signed_vector_update(
             &author,
             &chunks,
             &id,
@@ -199,32 +443,17 @@ fn a_vector_only_peer_update_needs_the_parent_update_permission() {
             Some(&stranger_signing),
         )
         .await;
-        let refused = merge_outcome_in(
+        let error = merge_outcome_in(
             &author,
             &peer,
-            &stranger_update,
-            &chunk_id,
-            author.chunks().collection_id(),
+            &update,
+            &chunk.doc_id,
+            chunks.collection_id(),
         )
         .await
-        .unwrap();
-        let MergeOutcome::Rejected { reason } = refused else {
-            panic!("expected a rejection, got {refused:?}");
-        };
-        assert!(
-            reason.contains("its signer may not update its parent")
-                && reason.contains(stranger_did.as_str()),
-            "{reason}"
-        );
-        assert_eq!(vector_of(&peer, &id).await, Some(vec![1.0, 0.0]));
-        // The refusal left no head or commit of the stranger's block behind.
-        let heads = composite_heads(&peer, &chunk_id).await;
-        assert!(!heads.contains(&stranger_update), "{heads:?}");
-        let commits = commit_cids(&peer, &chunk_id, owner_did.clone()).await;
-        assert!(
-            !commits.contains(&stranger_update.to_string()),
-            "{commits:?}"
-        );
+        .unwrap_err();
+        assert!(error.to_string().contains("not found"), "{error}");
+        assert_eq!(vector_of(&peer, &id).await, None);
     })
     .unwrap()
 }
