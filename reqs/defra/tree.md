@@ -9,14 +9,14 @@ An app that embeds the node keeps files and folders in the database and works on
 - **Parents:** ["defra.tree"]
 - **Scenarios:** ["tree::a_collection_without_the_fields_is_no_tree"]
 
-A tree lives in a collection with the fields `name: String`, `parent: String`, `folder: Boolean` and `content: Blob`, and an index on `parent` and `name`. `parent` is the `_docID` of the folder the entry is in, and the empty string at the top. A collection may have more fields, and a policy, and the library leaves them alone. A collection that lacks one of the four, or has it with another kind, is refused when the tree is opened: `not a file tree. Collection: Notes, Field: content`. A name is not empty, is not `.` or `..`, and has no `/` and no zero byte; any other is refused before anything is stored: `not a file name: a/b`. A path that does not begin with `/` or has an empty step is refused as `not a path: music//a`.
+A tree lives in a collection with the fields `name: String`, `parent: String`, `folder: Boolean`, `content: Blob` and `nonce: String`, and an index on `parent` and `name`. `nonce` is a random text every new entry gets, because a document's ID is made from its first content: without it a name that was renamed or removed could not be used again. `parent` is the `_docID` of the folder the entry is in, and the empty string at the top. A collection may have more fields, and a policy, and the library leaves them alone. A collection that lacks one of the five, or has it with another kind, is refused when the tree is opened: `not a file tree. Collection: Notes, Field: content`. A name is not empty, is not `.` or `..`, and has no `/` and no zero byte; any other is refused before anything is stored: `not a file name: a/b`. A path that does not begin with `/` or has an empty step is refused as `not a path: music//a`.
 
 # `defra.tree.path`: A path names an entry from the top
 
 - **Parents:** ["defra.tree"]
 - **Scenarios:** ["tree::a_path_that_leads_nowhere_or_through_a_file_is_refused"]
 
-`/music/2026/talk.wav` is the entry `talk.wav` in the folder `2026` in the folder `music` at the top, and each step is one lookup in the index. A path that leads nowhere is refused with the path as it was asked: `no such file or folder: /music/2027`. A path through a file is refused as `not a folder: /music/2026/talk.wav`. A folder the caller may not read leads nowhere for that caller, as any document it may not read is absent.
+`/music/2026/talk.wav` is the entry `talk.wav` in the folder `2026` in the folder `music` at the top, and each step is one lookup in the index. A path that leads nowhere is refused with the path as it was asked: `no such file or folder: /music/2027`. A path through a file is refused as `not a folder: /music/2026/talk.wav`. A folder the caller may not read leads nowhere for that caller, as any document it may not read is absent. A path may begin with the `_docID` of an entry in place of the top, which reaches a stray and what is in it: `bae-1a2b…/talk.wav`.
 
 # `defra.tree.list`: Listing a folder reads that folder only
 
@@ -57,4 +57,4 @@ Two people move, rename and remove while they are apart, and after they sync eve
 - One moves the folder `1` into `2` while the other moves `2` into `1`. The two now lead to each other. The one with the smaller `_docID` is a stray and the other stays in it. The same holds for a longer ring: one folder of it is a stray, and the others keep their places.
 - Both create `/music/talk.wav`. Both files stay. The one with the smaller `_docID` is found by that name, and the other is shown as `talk (<first 8 characters of its _docID after bae->).wav` and found by that name.
 
-The strays are listed on their own, as a folder the tree does not store, and listing them reads the whole tree's names and parents. A stray is read, moved, renamed and removed like any entry. Moving any folder out of a ring also writes the place of the ring's stray, so that nothing but the moved folder changes its place.
+The strays are listed on their own, as a folder the tree does not store, and listing them reads the whole tree's names and parents. A stray is read, moved, renamed and removed like any entry. Moving a folder out of a ring also puts the ring's stray at the top, or it would follow the moved folder.

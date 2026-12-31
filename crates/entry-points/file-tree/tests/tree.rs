@@ -121,7 +121,7 @@ fn a_path_that_leads_nowhere_or_through_a_file_is_refused() {
         let who = caller();
         let tree = tree(&node, &who).await;
         tree.create_folder("/music").await.unwrap();
-        put(&tree, "/a.txt", b"hello").await;
+        let a = put(&tree, "/a.txt", b"hello").await;
 
         let refused = tree
             .find("/none")
@@ -159,6 +159,21 @@ fn a_path_that_leads_nowhere_or_through_a_file_is_refused() {
         assert_eq!(refused.to_string(), "not a folder: /a.txt");
 
         assert!(tree.find("/").await.unwrap().is_none());
+
+        let found = tree
+            .find(&a.id)
+            .await
+            .unwrap()
+            .expect("the entry by its ID");
+        assert_eq!(found.id, a.id);
+        assert_eq!(found.name, "a.txt");
+
+        let refused = tree
+            .find("bae-none/x")
+            .await
+            .err()
+            .expect("a path from an ID that is no entry leads nowhere");
+        assert_eq!(refused.to_string(), "no such file or folder: bae-none/x");
 
         node.shutdown().await.unwrap();
     })
@@ -219,16 +234,17 @@ fn one_name_twice_shows_the_second_apart() {
         let mut ids = Vec::new();
         let query =
             "mutation($input: FilesMutationInputArg!) { add_Files(input: $input) { _docID } }";
-        for (index, seed) in [4u64, 5].into_iter().enumerate() {
-            let held = put(&tree, &format!("/seed/{index}"), &xorshift(seed, 100))
-                .await
-                .content
-                .expect("a file holds content");
+        let held = put(&tree, "/seed/held", &xorshift(4, 100))
+            .await
+            .content
+            .expect("a file holds content");
+        for nonce in ["1", "2"] {
             let input = serde_json::json!({
                 "name": "talk.wav",
                 "parent": "",
                 "folder": false,
                 "content": { "hash": held.hash, "size": held.size },
+                "nonce": nonce,
             });
             let request =
                 QueryRequest::new(query).with_variables(serde_json::json!({ "input": input }));
@@ -319,12 +335,17 @@ fn a_name_that_is_taken_is_refused() {
 #[mantra_macros::req_test("defra.tree.shape")]
 fn a_collection_without_the_fields_is_no_tree() {
     workers::block_on(async {
-        let cases: [(&str, Option<&str>, &str); 3] = [
+        let cases: [(&str, Option<&str>, &str); 4] = [
             ("Notes", Some("type Notes { name: String }"), "parent"),
             (
                 "Notes",
                 Some("type Notes { name: String parent: String folder: Boolean content: String }"),
                 "content",
+            ),
+            (
+                "Notes",
+                Some("type Notes { name: String parent: String folder: Boolean content: Blob }"),
+                "nonce",
             ),
             ("Nothing", None, "name"),
         ];

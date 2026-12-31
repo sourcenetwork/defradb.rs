@@ -83,19 +83,31 @@ impl<'n> FileTree<'n> {
 
     /// The entry at `path`; `None` for the top, which is no document.
     pub async fn find(&self, path: &str) -> Result<Option<Entry>> {
-        let steps = name::steps(path)?;
-        if steps.is_empty() {
-            return Ok(None);
-        }
-        let mut parent = String::new();
+        let (start, steps) = name::start(path)?;
+        let mut parent = match start {
+            None => String::new(),
+            Some(id) => {
+                let Some(entry) = rows::by_id(&self.scope, &self.collection, id).await? else {
+                    return Err(Error::NoEntry(path.to_string()));
+                };
+                if steps.is_empty() {
+                    return Ok(Some(entry));
+                }
+                if !entry.folder {
+                    return Err(Error::NotAFolder(id.to_string()));
+                }
+                entry.id
+            }
+        };
         let mut found = None;
         for (index, step) in steps.iter().enumerate() {
             let Some(entry) = self.child(&parent, step).await? else {
                 return Err(Error::NoEntry(path.to_string()));
             };
             if index + 1 < steps.len() && !entry.folder {
+                let beginning = start.unwrap_or_default();
                 let upto = steps[..=index].join("/");
-                return Err(Error::NotAFolder(format!("/{upto}")));
+                return Err(Error::NotAFolder(format!("{beginning}/{upto}")));
             }
             parent = entry.id.clone();
             found = Some(entry);

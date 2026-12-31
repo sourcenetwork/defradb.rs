@@ -111,11 +111,18 @@ impl<'n> FileTree<'n> {
 
     /// The ID of the folder the last step goes in, and the last step.
     async fn place(&self, path: &str) -> Result<(String, String)> {
-        let steps = name::steps(path)?;
+        let (start, steps) = name::start(path)?;
         let Some((last, above)) = steps.split_last() else {
-            return Err(Error::Exists("/".to_string()));
+            return match start {
+                None => Err(Error::Exists("/".to_string())),
+                Some(_) => Err(Error::NotAPath(path.to_string())),
+            };
         };
-        let folder = format!("/{}", above.join("/"));
+        let folder = match start {
+            None => format!("/{}", above.join("/")),
+            Some(id) if above.is_empty() => id.to_string(),
+            Some(id) => format!("{id}/{}", above.join("/")),
+        };
         Ok((self.folder(&folder).await?, (*last).to_string()))
     }
 }

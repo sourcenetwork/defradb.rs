@@ -61,6 +61,20 @@ pub fn steps(path: &str) -> Result<Vec<&str>> {
     Ok(out)
 }
 
+/// Where a path begins, an entry's ID or the top, and the steps from there.
+pub(crate) fn start(path: &str) -> Result<(Option<&str>, Vec<&str>)> {
+    if !path.starts_with(PREFIX) {
+        return Ok((None, steps(path)?));
+    }
+    let Some(slash) = path.find('/') else {
+        return Ok((Some(path), Vec::new()));
+    };
+    match steps(&path[slash..]) {
+        Ok(steps) => Ok((Some(&path[..slash]), steps)),
+        Err(_) => Err(Error::NotAPath(path.to_string())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +172,23 @@ mod tests {
             "/a\0b",
         ] {
             assert!(matches!(steps(refused), Err(Error::NotAPath(path)) if path == refused));
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.tree.path")]
+    fn start_reads_where_a_path_begins() {
+        assert!(matches!(start("/a/b"), Ok((None, steps)) if steps == ["a", "b"]));
+        assert!(matches!(start("bae-1"), Ok((Some("bae-1"), steps)) if steps.is_empty()));
+        assert!(matches!(start("bae-1/x/y"), Ok((Some("bae-1"), steps)) if steps == ["x", "y"]));
+        assert!(matches!(start("bae-1/"), Ok((Some("bae-1"), steps)) if steps.is_empty()));
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.tree.path")]
+    fn start_refuses_what_is_not_a_path() {
+        for refused in ["bae-1//x", "music"] {
+            assert!(matches!(start(refused), Err(Error::NotAPath(path)) if path == refused));
         }
     }
 }
