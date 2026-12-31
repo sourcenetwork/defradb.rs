@@ -351,12 +351,13 @@ async fn doc_sync_hides_a_document_whose_heads_have_no_readable_block() {
 #[nuclei::test(threads = 0)]
 async fn a_document_with_no_heads_is_left_alone() {
     let transport = NoopTransport::new();
+    let gate = TestGate::governing(&[], PeerReadVerdict::Refused);
     let coordinator = coordinator_with(
         empty_blockstore(),
         transport.clone(),
         AccessMode::Open,
         Arc::new(DocHeads(Vec::new())),
-        TestGate::governing(&[], PeerReadVerdict::Refused),
+        gate.clone(),
     )
     .await;
 
@@ -371,6 +372,7 @@ async fn a_document_with_no_heads_is_left_alone() {
         .expect("a DocSync reply was sent")
         .results
         .is_empty());
+    assert!(gate.asked().is_empty(), "{:?}", gate.asked());
     coordinator.shutdown().await;
 }
 
