@@ -241,6 +241,11 @@ fn failed(peer: &PeerId, reason: &str) -> Outcome {
     Outcome::Failed
 }
 
+fn bad_bytes(peer: &PeerId, name: &Cid) -> Outcome {
+    tracing::debug!(%peer, "piece bytes do not hash to the piece name. Name: {name}");
+    Outcome::BadBytes
+}
+
 async fn bring_list(
     link: Arc<dyn PeerLink>,
     db: Weak<db::DB>,
@@ -259,7 +264,7 @@ async fn bring_list(
         Err(outcome) => return outcome,
     };
     if ListRoot::of(&bytes) != wanted.root {
-        return Outcome::BadBytes;
+        return bad_bytes(&peer, &wanted.root.to_cid());
     }
     let Some(db) = db.upgrade() else {
         return Outcome::NotStored("the database is closing".into());
@@ -309,13 +314,13 @@ async fn bring_piece(
             Err(outcome) => return outcome,
         };
         if bytes.len() != len {
-            return Outcome::BadBytes;
+            return bad_bytes(&peer, &hash.to_cid());
         }
         joined.extend_from_slice(&bytes);
         start = end;
     }
     if PieceHash::of(&joined) != hash {
-        return Outcome::BadBytes;
+        return bad_bytes(&peer, &hash.to_cid());
     }
     let Some(db) = db.upgrade() else {
         return Outcome::NotStored("the database is closing".into());
