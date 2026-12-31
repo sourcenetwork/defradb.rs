@@ -32,6 +32,9 @@ pub struct State {
     pub pending_patch: PendingPatch,
     /// The P2P address each node a `CallPeer` named was last known by.
     pub peer_addresses: RapidHashMap<String, String>,
+    /// The nodes `CallPeer` and its kin name by peer ID alone, so a relay hub
+    /// is the only way to reach them.
+    pub peer_id_only: rapidhash::RapidHashSet<String>,
     /// The subscriptions the test opened, by name, until it reads them.
     pub subscriptions: crate::actions::Subscriptions,
     /// Subscriptions and event streams the test keeps open on peers.

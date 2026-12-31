@@ -19,6 +19,7 @@ mod p2p_rpc_backup;
 mod p2p_rpc_limits;
 mod p2p_rpc_network;
 mod p2p_rpc_node;
+mod p2p_rpc_relay;
 mod p2p_rpc_schema;
 mod p2p_rpc_sign;
 mod parked_head_hint;

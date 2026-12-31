@@ -38,7 +38,7 @@ fn peers() -> Vec<Actions> {
     ]
 }
 
-fn users_as(node: &str, identity: Option<u64>) -> Actions {
+pub(super) fn users_as(node: &str, identity: Option<u64>) -> Actions {
     AddCollection {
         sdl: "type Users { name: String }".into(),
         common: on(node, identity),
@@ -61,7 +61,7 @@ fn add(node: &str, name: &str) -> Actions {
     .into()
 }
 
-fn holds(node: &str, names: &[&str]) -> Actions {
+pub(super) fn holds(node: &str, names: &[&str]) -> Actions {
     let users: Vec<Value> = names.iter().map(|name| json!({ "name": name })).collect();
     Request {
         request: READ.into(),
@@ -76,7 +76,7 @@ fn export(file: &str, parents: &[&str], documents: u64) -> Actions {
     export_of(file, parents, documents).into()
 }
 
-fn export_of(file: &str, parents: &[&str], documents: u64) -> ExportFromPeer {
+pub(super) fn export_of(file: &str, parents: &[&str], documents: u64) -> ExportFromPeer {
     ExportFromPeer {
         target: "target".into(),
         file: file.into(),
@@ -91,7 +91,7 @@ fn export_of(file: &str, parents: &[&str], documents: u64) -> ExportFromPeer {
     }
 }
 
-fn import(target: &str, file: &str) -> ImportToPeer {
+pub(super) fn import(target: &str, file: &str) -> ImportToPeer {
     ImportToPeer {
         target: target.into(),
         file: file.into(),
