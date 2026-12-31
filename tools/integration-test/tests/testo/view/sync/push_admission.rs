@@ -13,7 +13,8 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDoc, AddView, AddViewToSync, ConnectPeers, GetCollections, NewNode,
-    ReceiveView, RefreshViews, Request, UpdateDoc, ViewBuildStatus, WaitForViewBuild,
+    ReceiveView, RefreshViews, Request, UpdateDoc, ViewBuildStatus, WaitForGroupHeads,
+    WaitForViewBuild,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -315,4 +316,28 @@ fn a_push_whose_history_was_never_received_is_served() {
     actions.extend(refresh("db0"));
     actions.push(comes_to_serve("db2", &["Johnny"]));
     run(integration_test::scenario_id!(), RUST_CLIENTS, actions);
+}
+
+/// The version pushed after one db2 never received replaces the one db2
+/// serves, since db2 fetches the header between them: the group is not split.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.admission.ancestry_fetch")]
+fn a_push_whose_history_was_never_received_replaces_what_it_follows() {
+    let mut actions = pulled();
+    actions.push(rename("db0", "john", "Jon"));
+    actions.extend(refresh("db0"));
+    actions.push(replicate("db0"));
+    actions.push(rename("db0", "john", "Jonathan"));
+    actions.extend(refresh("db0"));
+    actions.push(comes_to_serve("db2", &["Jonathan"]));
+    actions.push(
+        WaitForGroupHeads {
+            view: "UserView".into(),
+            heads: 1,
+            common: on("db2"),
+            ..Default::default()
+        }
+        .into(),
+    );
+    run(integration_test::scenario_id!(), LARGE_CLIENTS, actions);
 }

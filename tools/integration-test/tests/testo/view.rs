@@ -17,6 +17,7 @@ mod generation {
     mod activation;
     mod cleanup;
     mod follow_up;
+    mod source_migration;
     mod truncate;
 }
 mod sync {
@@ -24,12 +25,14 @@ mod sync {
     mod embedded_types;
     mod large_items;
     mod maintained;
+    mod missing_history;
     mod pull;
     mod push;
     mod push_admission;
     mod refused_switch;
     mod role_in_a_set;
     mod switch;
+    mod untrusted_history;
     mod view_only;
 }
 mod settings {

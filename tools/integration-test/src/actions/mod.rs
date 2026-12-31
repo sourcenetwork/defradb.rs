@@ -302,6 +302,13 @@ client_actions! {
         ExpectViewStatus,
         ReceiveView,
         SyncView,
+        ExpectForgedHistoryTaken,
+        ExpectHeldViewPushes,
+        HoldViewPushes,
+        OpenViewPull,
+        ReadViewPull,
+        ServeForgedHistory,
+        WaitForGroupHeads,
         WaitForViewBuild,
     ],
 }

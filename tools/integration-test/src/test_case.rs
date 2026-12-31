@@ -41,6 +41,8 @@ pub struct State {
     pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
     /// Root-only pushers kept connected for the rest of the test.
     pub pushers: crate::actions::KeptPushers,
+    /// Peers a test keeps while they take part in a view's sync.
+    pub view_peers: crate::actions::KeptViewPeers,
     /// The block backup files the test wrote, by name.
     pub backups: crate::actions::BackupFiles,
     /// How many nodes the test has started, Go's next node index.

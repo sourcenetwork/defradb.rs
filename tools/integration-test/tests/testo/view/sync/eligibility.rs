@@ -5,9 +5,10 @@
 
 use integration_test::actions::shared::{Lens, LensModule};
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddLens, AddView, AddViewToSync, ExpectLog,
-    ListP2PCollections, ListReplicators, NewNode, PatchCollection, SyncView, Truncate,
-    ViewGrouping, ViewSyncRefusal,
+    Actions, AddCollection, AddDACPolicy, AddDoc, AddLens, AddView, AddViewToSync,
+    ExpectHeldViewPushes, ExpectLog, HoldViewPushes, ListP2PCollections, ListReplicators, NewNode,
+    OpenViewPull, PatchCollection, ReadViewPull, RefreshViews, SyncView, Truncate, ViewGrouping,
+    ViewSyncRefusal,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -641,6 +642,134 @@ fn a_view_whose_source_gains_a_policy_stops_syncing_at_that_commit() {
             p2p_collections("db0", 1),
         ],
     );
+}
+
+/// db0 with `UserView` over a collection a policy can be bound to.
+fn unbound_view(names: &[&str]) -> Vec<Actions> {
+    let mut actions = vec![
+        node("db0"),
+        policy("db0"),
+        collection(
+            "db0",
+            r#"type User @governed(root: "users-root") { name: String }"#,
+        ),
+    ];
+    for name in names {
+        actions.push(
+            AddDoc {
+                collection: "User".into(),
+                doc_map: Some(json!({"name": name})),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions
+}
+
+/// Binds the policy to `User`.
+fn bind_policy() -> Actions {
+    PatchCollection {
+        patch: Text::concat([
+            Text::from(r#"[{"op":"add","path":"/User/Policy","value":{"ID":""#),
+            Text::reference("policy"),
+            Text::from(r#"","ResourceName":"users"}}]"#),
+        ]),
+        common: Common {
+            identity_seed: Some(1),
+            ..on("db0")
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+fn run_in_process(id: &'static str, actions: Vec<Actions>) {
+    TestCase {
+        id,
+        client_types: Some(&[ClientType::InProcess]),
+        without_db: true,
+        actions: actions.into_iter().map(Into::into).collect(),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A pull that was open when the view stopped being eligible gets nothing
+/// more of it.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.becomes_ineligible")]
+fn an_open_pull_of_a_view_whose_source_gains_a_policy_gets_nothing_more() {
+    let read = |items| -> Actions {
+        ReadViewPull {
+            view: "UserView".into(),
+            items,
+            common: on("db0"),
+        }
+        .into()
+    };
+    let mut actions = unbound_view(&["John"]);
+    actions.extend([
+        user_view("db0"),
+        OpenViewPull {
+            view: "UserView".into(),
+            common: on("db0"),
+        }
+        .into(),
+        read(1),
+        bind_policy(),
+        read(0),
+    ]);
+    run_in_process(integration_test::scenario_id!(), actions);
+}
+
+/// Of the versions one page wrote, those not yet pushed when the view stops
+/// being eligible are not pushed.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility.becomes_ineligible")]
+fn a_page_being_pushed_when_its_source_gains_a_policy_is_not_pushed_further() {
+    let mut actions = unbound_view(&[]);
+    actions.extend([
+        user_view("db0"),
+        HoldViewPushes {
+            view: "UserView".into(),
+            common: on("db0"),
+        }
+        .into(),
+    ]);
+    for name in ["John", "Fred", "Ada"] {
+        actions.push(
+            AddDoc {
+                collection: "User".into(),
+                doc_map: Some(json!({"name": name})),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
+        RefreshViews {
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        ExpectHeldViewPushes {
+            pushes: 1,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        bind_policy(),
+        ExpectHeldViewPushes {
+            pushes: 1,
+            release: true,
+            common: on("db0"),
+        }
+        .into(),
+    ]);
+    run_in_process(integration_test::scenario_id!(), actions);
 }
 
 /// Activating a definition of a synced view whose scope is not Single makes

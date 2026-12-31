@@ -1,8 +1,12 @@
 //! A truncated view serves a new, empty generation until a build completes;
 //! a build that fails keeps serving what the view served.
 
-use integration_test::actions::{AddCollection, AddDoc, AddView, RefreshViews, Request, Truncate};
+use integration_test::actions::{
+    AddCollection, AddDoc, AddView, GetCollections, PatchCollection, RefreshViews, Request,
+    SetActiveCollectionVersion, Truncate,
+};
 use integration_test::failing_view_build;
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -129,6 +133,54 @@ fn a_failed_refresh_keeps_serving_the_previous_build() {
         RefreshViews {
             collection_name: Some("Output".into()),
             expected_error: Some(failing_view_build::BUILD_ERROR.into()),
+            ..Default::default()
+        }
+        .into(),
+        output(json!([{"value": 7}])).into(),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: actions.into_iter().map(Into::into).collect(),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// Activating the definition a truncated view already has active builds it
+/// again; a patch of another collection does not.
+#[test]
+#[mantra_macros::req_test("defra.view.truncate.view")]
+#[mantra_macros::req_test("defra.view.generation.activation")]
+fn activating_a_truncated_views_active_definition_builds_it() {
+    let mut actions = source(7);
+    actions.extend([
+        GetCollections {
+            collection_name: Some("Output".into()),
+            filtered: true,
+            common: Common {
+                capture: captures([("definition", "/collections/0/VersionID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        output(json!([{"value": 7}])).into(),
+        Truncate {
+            collection: "Output".into(),
+            ..Default::default()
+        }
+        .into(),
+        PatchCollection {
+            patch: r#"[{"op": "add", "path": "/Source/Fields/-",
+                "value": {"Name": "note", "Kind": "String"}}]"#
+                .into(),
+            ..Default::default()
+        }
+        .into(),
+        output(json!([])).into(),
+        SetActiveCollectionVersion {
+            version_id: Text::reference("definition"),
             ..Default::default()
         }
         .into(),

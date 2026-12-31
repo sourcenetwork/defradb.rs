@@ -5364,6 +5364,7 @@ dependencies = [
  "p2p",
  "paste",
  "pinc-crypto",
+ "prolly",
  "query",
  "rapidhash",
  "rcgen",

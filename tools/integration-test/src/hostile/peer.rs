@@ -7,7 +7,10 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use defra_pinc::{spawn_endpoint, PeerSeeds, PincEndpointConfig, PincTransport};
+use defra_pinc::{
+    format_public_listen_addrs, spawn_endpoint, PeerSeeds, PincEndpointConfig, PincTransport,
+    StreamRegistration,
+};
 use p2p::transport::{P2PTransport, PeerId};
 use p2p::{PushLogReply, PushLogRequest};
 
@@ -29,11 +32,20 @@ impl HostilePeer {
     /// a fetch for blocks it is missing, stays open and unanswered until the
     /// peer drops, so a fetch from it runs to its own timeout.
     pub async fn dial(p2p_addrs: &[String]) -> Self {
+        Self::dial_serving(p2p_addrs, PeerSeeds::generate().expect("seeds"), Vec::new()).await
+    }
+
+    /// [`dial`](Self::dial) as the peer `seeds` name, serving `protocols` to
+    /// the node.
+    pub async fn dial_serving(
+        p2p_addrs: &[String],
+        seeds: PeerSeeds,
+        protocols: Vec<StreamRegistration>,
+    ) -> Self {
         // On loopback, where the harness binds its nodes.
-        let config = PincEndpointConfig::new(
-            PeerSeeds::generate().expect("seeds"),
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-        );
+        let mut config =
+            PincEndpointConfig::new(seeds, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
+        config.stream_protocols = protocols;
         let edge = edge::testing::edge();
         let (transport, mut events, _replicators, endpoint) = spawn_endpoint(config, edge.clone())
             .await
@@ -88,6 +100,26 @@ impl HostilePeer {
             _drain: drain,
             _endpoint: endpoint,
         }
+    }
+
+    /// The peer's transport.
+    pub fn transport(&self) -> &PincTransport {
+        &self.transport
+    }
+
+    /// The node this peer dialed.
+    pub fn target(&self) -> &PeerId {
+        &self.target
+    }
+
+    /// The addresses other nodes reach this peer at.
+    pub async fn addresses(&self) -> Vec<String> {
+        let listening = self
+            .transport
+            .listen_addresses()
+            .await
+            .expect("the peer lists its addresses");
+        format_public_listen_addrs(self.transport.local_peer_id(), &listening)
     }
 
     /// This peer's own ID, in the form the node's sync status reports a

@@ -219,5 +219,12 @@ registry! {
     ExpectViewStatus => [v("viewSync.awaitStatus")],
     ReceiveView => [v("viewSync.receiveView")],
     SyncView => [v("viewSync.syncView")],
+    ExpectForgedHistoryTaken => [v("viewSync.expectForgedHistoryTaken")],
+    ExpectHeldViewPushes => [v("viewSync.expectHeldPushes")],
+    HoldViewPushes => [v("viewSync.holdPushes")],
+    OpenViewPull => [v("viewSync.openPull")],
+    ReadViewPull => [v("viewSync.readPull")],
+    ServeForgedHistory => [v("viewSync.serveForgedHistory")],
+    WaitForGroupHeads => [v("viewSync.awaitGroupHeads")],
     WaitForViewBuild => [v("viewSync.awaitBuild")],
 }
