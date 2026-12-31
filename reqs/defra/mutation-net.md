@@ -369,7 +369,7 @@ After two disconnected writers set the same `DateTime` to `2024-01-15T10:30:00.5
 - **Parents:** ["defra.crdt.lww_projection"]
 - **Scenarios:** ["mutation::update::field_kinds::register_values::blob_array_ties_match_local_bytes"]
 
-At equal priority, Blob `02` wins over Blob `01` whichever writer receives the other value as an array of bytes.
+At equal priority two writers keep the same Blob, whichever of them receives the other's value as an array of bytes: of Blob `01` and Blob `02` both keep `02`. The order is that of the hashes and says nothing about the bytes.
 
 # `defra.crdt.lww_projection.index`: Unique indexes compare stored Float32 values
 
