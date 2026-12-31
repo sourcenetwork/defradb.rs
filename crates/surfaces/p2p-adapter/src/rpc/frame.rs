@@ -383,6 +383,22 @@ pub enum FrameError {
     Stream(#[from] defra_pinc::Error),
 }
 
+impl FrameError {
+    /// Whether a failed read proves that no byte of the peer's came: no reset
+    /// of the peer's, no message that cannot be read, no message that ended
+    /// half way. One that does not outranks what the request half ended with,
+    /// since after a word of the peer no refusal says it ran nothing. A stream
+    /// that fails with some of a message already held says so through
+    /// [`Reader::holds_bytes`]: this is the error alone.
+    pub(crate) fn says_nothing(&self) -> bool {
+        match self {
+            Self::TooLarge(..) | Self::Codec(_) => false,
+            Self::Stream(defra_pinc::Error::UnexpectedEof { received, .. }) => *received == 0,
+            Self::Stream(error) => !matches!(error.reach(), defra_pinc::Reach::Reset(_)),
+        }
+    }
+}
+
 impl<O> Call<O> {
     /// Reads a stream's first message, refusing another version by its number
     /// and one that is not a call by why.
@@ -516,6 +532,12 @@ where
         Ok(())
     }
 
+    /// Whether bytes of a message that is not whole have arrived: the peer
+    /// has said something, whatever the stream came to.
+    pub(crate) fn holds_bytes(&self) -> bool {
+        !self.arrived.is_empty()
+    }
+
     /// The room held for bytes that arrived.
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
@@ -527,3 +549,7 @@ where
         let _ = self.recv.borrow_mut().read_to_end(0).await;
     }
 }
+
+#[cfg(test)]
+#[path = "frame_tests.rs"]
+mod tests;

@@ -582,7 +582,7 @@ fn a_write_whose_answer_is_lost_is_not_sent_again() {
             .into(),
             refused(
                 ask(None, PeerOperation::Request(WRITE.into())),
-                "no answer from peer ",
+                "could not reach peer ",
             ),
             Start {
                 node_identity_seed: Some(1),

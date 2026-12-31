@@ -8,6 +8,7 @@ use p2p::error::Error as P2pError;
 use p2p::transport::{PeerAddr, PeerId};
 
 use super::addr::{parse_node_id, socket_addrs};
+use super::admission_probe::Unconnected;
 use super::endpoint::Node;
 use super::protocol_stream::{bridge, ProtocolRecvStream, ProtocolSendStream};
 use super::requests::OPEN_STREAM_TIMEOUT;
@@ -42,7 +43,13 @@ where
             .into());
         }
         let peer = parse_node_id(peer_id.as_str()).map_err(Error::InvalidPeerId)?;
-        let connection = self.connection(&peer, socket_addrs(&addrs)).await?;
+        let connection =
+            self.connection(&peer, socket_addrs(&addrs))
+                .await
+                .map_err(|unconnected| match unconnected {
+                    Unconnected::Here(error) => Error::NotSent(error),
+                    Unconnected::There(error) => Error::NotConnected(error),
+                })?;
         let (mut send, recv) =
             p2p::rt::time::timeout(OPEN_STREAM_TIMEOUT, connection.open_bi_tagged(protocol.tag))
                 .await
@@ -60,7 +67,7 @@ where
             futures::join!(pump_send, pump_recv);
         };
         if self.spawn(pumps).is_none() {
-            return Err(P2pError::Transport("the pinc endpoint is busy".to_owned()).into());
+            return Err(Error::EndpointBusy);
         }
         send.write_vec(wire::frame(&request)?).await?;
         Ok((send, recv))

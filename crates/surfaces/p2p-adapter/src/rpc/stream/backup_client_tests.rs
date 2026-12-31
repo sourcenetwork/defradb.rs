@@ -13,6 +13,7 @@ use p2p::P2PTransport;
 use serde_bytes::ByteBuf;
 
 use super::*;
+use crate::rpc::client::refusal_tests::reader_holding;
 use crate::rpc::client::tests::endpoint;
 use crate::rpc::sign_wire::Ask;
 
@@ -186,12 +187,19 @@ fn a_reset_for_want_of_a_place_is_busy_only_before_any_frame_of_the_peer() {
     edge::testing::edge()
         .block_on(async {
             let (client, _streams) = scripted(Script::Stays).await;
-            let before = client.lost_after(reset(RESET_BUSY), false, false);
+            let empty = reader_holding(&[]).await;
+            let some = reader_holding(&[0, 0, 0, 9]).await;
+            let before = client.lost_reading(reset(RESET_BUSY), false, false, &empty);
             assert!(matches!(before, CallError::Busy { .. }), "{before:?}");
-            let after = client.lost_after(reset(RESET_BUSY), false, true);
+            let after = client.lost_reading(reset(RESET_BUSY), false, true, &empty);
             assert!(
                 matches!(after, CallError::NoAnswer { outcome: None, .. }),
                 "{after:?}"
+            );
+            let held = client.lost_reading(reset(RESET_BUSY), false, false, &some);
+            assert!(
+                matches!(held, CallError::NoAnswer { outcome: None, .. }),
+                "bytes held: {held:?}"
             );
         })
         .unwrap()
@@ -203,8 +211,11 @@ fn an_import_reset_after_pieces_were_sent_is_indeterminate_unless_nothing_could_
     edge::testing::edge()
         .block_on(async {
             let (client, _streams) = scripted(Script::Stays).await;
+            let empty = reader_holding(&[]).await;
             let outcome = |error: CallError| match error {
-                CallError::NoAnswer { outcome, .. } => outcome,
+                CallError::NoAnswer { outcome, .. } | CallError::NotServed { outcome, .. } => {
+                    outcome
+                }
                 other => panic!("{other:?}"),
             };
             for (code, sent, expected) in [
@@ -220,11 +231,14 @@ fn an_import_reset_after_pieces_were_sent_is_indeterminate_unless_nothing_could_
                 (RESET_STALLED, false, WriteOutcome::Aborted),
                 (defra_pinc::RESET_CANCELLED, false, WriteOutcome::Aborted),
             ] {
-                let error = client.cut(reset(code), true, sent);
+                let error = client.cut(reset(code), &empty, true, sent);
                 assert_eq!(outcome(error), Some(expected), "code {code}, sent {sent}");
             }
             // An export runs nothing that writes.
-            assert_eq!(outcome(client.cut(reset(RESET_STALLED), false, true)), None);
+            assert_eq!(
+                outcome(client.cut(reset(RESET_STALLED), &empty, false, true)),
+                None
+            );
         })
         .unwrap()
 }
@@ -266,20 +280,187 @@ fn an_upload_whose_source_failed_does_not_wait_for_an_end_of_the_stream_it_knows
         .unwrap()
 }
 
+/// After a write that failed, a read that is the peer's word stands, a reset or
+/// bytes that cannot be read; a read that says nothing leaves the write's
+/// failure to say it.
 #[test]
 #[mantra_macros::req_test("defra.net.p2p_rpc.lost_answer")]
-fn a_connection_closed_at_open_ran_nothing() {
+fn a_failed_write_gives_way_only_to_a_read_that_is_the_peers_word() {
     edge::testing::edge()
         .block_on(async {
             let (client, _streams) = scripted(Script::Stays).await;
-            for (may_write, expected) in [(true, Some(WriteOutcome::Aborted)), (false, None)] {
-                let closed = defra_pinc::Error::ConnectionClosed { source: None };
-                let error = client.open_failed(closed, may_write);
+            let empty = reader_holding(&[]).await;
+            let some = reader_holding(&[0, 0, 0, 9]).await;
+            assert!(some.holds_bytes() && !empty.holds_bytes());
+            let reset = |code| {
+                FrameError::Stream(defra_pinc::Error::StreamReset {
+                    code,
+                    source: pinc::Error::new(pinc::ErrorKind::Reset(code), "reset"),
+                })
+            };
+            let garbled =
+                || FrameError::Codec(defra_core::cbor::from_slice::<u32>(&[0xff]).unwrap_err());
+            let closed =
+                || FrameError::Stream(defra_pinc::Error::ConnectionClosed { source: None });
+            for sent in [false, true] {
+                let busy =
+                    |error| client.after_write(error, &empty, Some(reset(RESET_BUSY)), true, sent);
+                let not_served = |error| {
+                    client.after_write(
+                        error,
+                        &empty,
+                        Some(reset(RESET_UNKNOWN_SERVICE)),
+                        true,
+                        sent,
+                    )
+                };
                 assert!(
-                    matches!(&error, CallError::NoAnswer { outcome, .. } if *outcome == expected),
-                    "{error:?}"
+                    matches!(busy(FrameError::TooLarge(2, 1)), CallError::NoAnswer { .. }),
+                    "too large"
+                );
+                assert!(
+                    matches!(not_served(garbled()), CallError::NoAnswer { .. }),
+                    "garbled"
+                );
+                assert!(
+                    matches!(busy(reset(RESET_STALLED)), CallError::NoAnswer { .. }),
+                    "its own reset"
+                );
+                let partial = || {
+                    FrameError::Stream(defra_pinc::Error::UnexpectedEof {
+                        expected: 4,
+                        received: 2,
+                    })
+                };
+                assert!(
+                    matches!(busy(partial()), CallError::NoAnswer { .. }),
+                    "half a message"
+                );
+                let held = client.after_write(closed(), &some, Some(reset(RESET_BUSY)), true, sent);
+                assert!(
+                    matches!(&held, CallError::NoAnswer { reason, .. } if reason == "connection closed"),
+                    "bytes held, and the read is what it says: {held:?}"
+                );
+                for code in [RESET_BUSY, RESET_UNKNOWN_SERVICE] {
+                    let told = client.after_write(reset(code), &some, None, true, sent);
+                    assert!(
+                        matches!(told, CallError::NoAnswer { .. }),
+                        "reset {code} after bytes held: {told:?}"
+                    );
+                }
+                assert!(matches!(busy(closed()), CallError::Busy { .. }), "silent");
+                assert!(
+                    matches!(not_served(closed()), CallError::NotServed { .. }),
+                    "silent"
                 );
             }
+        })
+        .unwrap()
+}
+
+/// A peer that said part of a message and then nothing, to an upload whose
+/// write was refused, is a lost stream: the write's refusal is not kept once
+/// bytes of the peer are held, when the wait for the peer's last word ends.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.lost_answer")]
+fn a_silent_peer_that_sent_part_of_a_message_does_not_leave_the_writes_refusal() {
+    edge::testing::edge()
+        .block_on(async {
+            let (client, _streams) = scripted(Script::Stays).await;
+            for (code, bytes, busy) in [
+                (RESET_BUSY, &[0, 0, 0, 9][..], false),
+                (RESET_UNKNOWN_SERVICE, &[0, 0, 0, 9][..], false),
+                (RESET_BUSY, &[][..], true),
+            ] {
+                let mut reader = reader_holding(bytes).await;
+                let stopped = Stopped::Write {
+                    error: Some(reset(code)),
+                    sent: false,
+                    ended: false,
+                };
+                let Settled::Failed(told) = client.settle(stopped, &mut reader, true).await else {
+                    panic!("the peer answered");
+                };
+                let refused = matches!(told, CallError::Busy { .. } | CallError::NotServed { .. });
+                assert_eq!(refused, busy, "reset {code}: {told:?}");
+            }
+        })
+        .unwrap()
+}
+
+/// A `client`'s export whose replies are read through `replies`, before any.
+async fn export_reading(client: &RpcClient, replies: Reader) -> RpcExport {
+    let (send, _) = client
+        .open_backup(StreamOperation::BackupExportChain)
+        .await
+        .unwrap();
+    RpcExport {
+        client: client.clone(),
+        _send: send,
+        replies,
+        first: None,
+        started: false,
+        over: false,
+    }
+}
+
+/// The same peer in the other paths a stream is lost in: the answer to an
+/// upload, a read that stopped it, and the next piece of an export.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.lost_answer")]
+fn a_stream_lost_after_part_of_a_message_is_no_refusal_in_any_path() {
+    edge::testing::edge()
+        .block_on(async {
+            let (client, _streams) = scripted(Script::Stays).await;
+            for (bytes, busy) in [(&[0, 0, 0, 9][..], false), (&[][..], true)] {
+                let told = |error: CallError, lost: Option<WriteOutcome>| match error {
+                    CallError::Busy { .. } if busy => {}
+                    CallError::NoAnswer { outcome, .. } if !busy && outcome == lost => {}
+                    other => panic!("busy {busy}, lost {lost:?}: {other:?}"),
+                };
+                // No piece of an import was sent, so it is `aborted`; an
+                // export is a read and has no outcome.
+                let aborted = Some(WriteOutcome::Aborted);
+                let held = reader_holding(bytes).await;
+                told(
+                    client
+                        .answer(Err(reset(RESET_BUSY)), &held, false)
+                        .unwrap_err(),
+                    aborted,
+                );
+                let mut held = reader_holding(bytes).await;
+                let stopped = Stopped::Read(reset(RESET_BUSY), false);
+                let Settled::Failed(error) = client.settle(stopped, &mut held, true).await else {
+                    panic!("the peer answered");
+                };
+                told(error, aborted);
+                let mut export = export_reading(&client, reader_holding(bytes).await).await;
+                told(
+                    export.piece(Err(reset(RESET_BUSY))).unwrap().unwrap_err(),
+                    None,
+                );
+            }
+        })
+        .unwrap()
+}
+
+/// Once a piece of an export arrived the peer has run it, so a reset that would
+/// say it had no place is a lost stream, though nothing of a next message is
+/// held.
+#[test]
+#[mantra_macros::req_test("defra.net.p2p_rpc.lost_answer")]
+fn an_export_reset_after_a_piece_is_no_refusal() {
+    edge::testing::edge()
+        .block_on(async {
+            let (client, _streams) = scripted(Script::Stays).await;
+            let mut export = export_reading(&client, reader_holding(&[]).await).await;
+            let piece = export.piece(Ok(Reply::Chunk(ByteBuf::from(vec![9u8; 10]))));
+            assert_eq!(piece.unwrap().unwrap(), vec![9u8; 10]);
+            let error = export.piece(Err(reset(RESET_BUSY))).unwrap().unwrap_err();
+            assert!(
+                matches!(error, CallError::NoAnswer { outcome: None, .. }),
+                "{error:?}"
+            );
         })
         .unwrap()
 }
@@ -290,6 +471,7 @@ enum Expect {
     Busy,
     Refused(u16, Option<WriteOutcome>),
     NoAnswer(Option<WriteOutcome>),
+    NotServed(Option<WriteOutcome>),
     Answered,
 }
 
@@ -323,14 +505,14 @@ fn an_upload_that_stopped_is_decided_in_one_place_from_what_the_peer_last_said()
             write(Some(RESET_UNKNOWN_SERVICE), true, false),
             Script::Stays,
             true,
-            Expect::NoAnswer(Some(Aborted)),
+            Expect::NotServed(Some(Aborted)),
         ),
         (
             "unserved end write after pieces",
             write(Some(RESET_UNKNOWN_SERVICE), true, true),
             Script::Stays,
             true,
-            Expect::NoAnswer(Some(Aborted)),
+            Expect::NotServed(Some(Aborted)),
         ),
         (
             "stalled write after pieces",
@@ -393,7 +575,7 @@ fn an_upload_that_stopped_is_decided_in_one_place_from_what_the_peer_last_said()
             write(Some(RESET_UNKNOWN_SERVICE), true, false),
             Script::Stays,
             false,
-            Expect::NoAnswer(None),
+            Expect::NotServed(None),
         ),
         (
             "the peer's own reset over the write's",
@@ -414,7 +596,7 @@ fn an_upload_that_stopped_is_decided_in_one_place_from_what_the_peer_last_said()
             Stopped::Read(reset(RESET_UNKNOWN_SERVICE), true),
             Script::Stays,
             true,
-            Expect::NoAnswer(Some(Aborted)),
+            Expect::NotServed(Some(Aborted)),
         ),
         (
             "a reply that is no refusal before the end",
@@ -441,6 +623,10 @@ fn an_upload_that_stopped_is_decided_in_one_place_from_what_the_peer_last_said()
                     (
                         Settled::Failed(CallError::NoAnswer { outcome, .. }),
                         Expect::NoAnswer(want),
+                    ) => outcome == want,
+                    (
+                        Settled::Failed(CallError::NotServed { outcome, .. }),
+                        Expect::NotServed(want),
                     ) => outcome == want,
                     _ => false,
                 };

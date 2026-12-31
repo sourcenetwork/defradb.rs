@@ -14,14 +14,14 @@ use std::fmt::Display;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use defra_pinc::{DefraProtocol, ProtocolSendStream, RESET_BUSY, RESET_UNKNOWN_SERVICE};
+use defra_pinc::{DefraProtocol, ProtocolSendStream};
 use futures::future::{select, Either};
 use futures::{Stream, StreamExt};
 use query::txn::WriteOutcome;
 
 use super::backup_wire::Upload;
 use super::{BackupExportRequest, StreamOperation, WRITE_LIMIT};
-use crate::rpc::client::{is_reset, CallError, RpcClient, LAST_READ};
+use crate::rpc::client::{CallError, RpcClient, LAST_READ};
 use crate::rpc::frame::{self, Call, Failure, FrameError, Reader, Reply, CHUNK, VERSION};
 
 /// A block backup being exported from a peer. It holds both halves of its
@@ -129,10 +129,10 @@ impl RpcClient {
         let answer = match uploaded {
             Ok(()) => {
                 let read = replies.read::<Reply>().await;
-                self.answer(read, sent)
+                self.answer(read, &replies, sent)
             }
             Err(stopped) => match self.settle(stopped, &mut replies, true).await {
-                Settled::Answered(reply) => self.answer(Ok(reply), sent),
+                Settled::Answered(reply) => self.answer(Ok(reply), &replies, sent),
                 Settled::Failed(error) => Err(error),
             },
         };
@@ -146,14 +146,30 @@ impl RpcClient {
     }
 
     /// What the peer's reply to a whole upload comes to.
-    fn answer(&self, read: Result<Reply, FrameError>, sent: bool) -> Result<(), CallError> {
+    fn answer(
+        &self,
+        read: Result<Reply, FrameError>,
+        replies: &Reader,
+        sent: bool,
+    ) -> Result<(), CallError> {
         let outcome = import_outcome(sent);
         match read {
             Ok(Reply::Ok(_)) => Ok(()),
             Ok(Reply::Error(failure)) => Err(CallError::Refused(decided(failure, outcome))),
             Ok(_) => Err(self.no_answer("a malformed result", Some(outcome))),
-            Err(error) => Err(self.cut(error, true, sent)),
+            Err(error) => Err(self.cut(error, replies, true, sent)),
         }
+    }
+
+    /// A backup call that did not open. Only the call was handed over, at
+    /// most, so a lost connection ran nothing: an import it opens restores
+    /// nothing without bytes.
+    pub(in crate::rpc) fn backup_not_opened(
+        &self,
+        error: defra_pinc::Error,
+        may_write: bool,
+    ) -> CallError {
+        self.open_failed(error, may_write, may_write.then_some(WriteOutcome::Aborted))
     }
 
     async fn open_backup(
@@ -177,18 +193,8 @@ impl RpcClient {
                 body,
             )
             .await
-            .map_err(|error| self.open_failed(error, may_write))?;
+            .map_err(|error| self.backup_not_opened(error, may_write))?;
         Ok((send, Reader::new(recv)))
-    }
-
-    /// A stream that did not open. Only the call was handed over, at most, so
-    /// a lost connection and a refused open alike ran nothing: an import it
-    /// opens restores nothing without bytes. A peer with no place is busy.
-    fn open_failed(&self, error: defra_pinc::Error, may_write: bool) -> CallError {
-        match error {
-            error if is_reset(&error, RESET_BUSY) => self.busy(),
-            error => self.no_answer(error, may_write.then_some(WriteOutcome::Aborted)),
-        }
     }
 
     /// What an upload that stopped came to, decided here for every way it
@@ -211,7 +217,7 @@ impl RpcClient {
                 CallError::Refused(refused(failure, sent))
             }
             Stopped::Replied(_, sent) => self.no_answer("a malformed message", outcome(sent)),
-            Stopped::Read(error, sent) => self.cut(error, import, sent),
+            Stopped::Read(error, sent) => self.cut(error, replies, import, sent),
             Stopped::Source(reason, sent) => CallError::Source {
                 reason,
                 outcome: outcome(sent),
@@ -224,18 +230,8 @@ impl RpcClient {
                     }
                     (Ok(Ok(reply)), _) if ended => return Settled::Answered(reply),
                     (Ok(Ok(_)), _) => self.no_answer("a malformed message", outcome(sent)),
-                    (Ok(Err(read)), write) => {
-                        // A reset of the peer is its word; anything else leaves the write's.
-                        let reset = matches!(
-                            &read,
-                            FrameError::Stream(defra_pinc::Error::StreamReset { .. })
-                        );
-                        match (reset, write) {
-                            (false, Some(write)) => self.cut(write, import, sent),
-                            _ => self.cut(read, import, sent),
-                        }
-                    }
-                    (Err(_), Some(write)) => self.cut(write, import, sent),
+                    (Ok(Err(read)), write) => self.after_write(read, replies, write, import, sent),
+                    (Err(_), Some(write)) => self.cut(write, replies, import, sent),
                     (Err(_), None) => {
                         let reason = format!("the peer took nothing for {WRITE_LIMIT:?}");
                         self.no_answer(reason, outcome(sent))
@@ -246,14 +242,34 @@ impl RpcClient {
         Settled::Failed(failed)
     }
 
-    /// A stream that ended without its answer. For an import, `aborted` while
+    /// A write that failed, and then a read of `replies` that failed. What the
+    /// peer's own last word says stands, a reset or bytes that are no whole
+    /// message; a read that says nothing leaves the failure of the write to say
+    /// it. Both are told through [`Self::cut`], which asks `replies` whether the
+    /// peer has said anything.
+    fn after_write(
+        &self,
+        read: FrameError,
+        replies: &Reader,
+        write: Option<FrameError>,
+        import: bool,
+        sent: bool,
+    ) -> CallError {
+        match write {
+            Some(write) if read.says_nothing() && !replies.holds_bytes() => {
+                self.cut(write, replies, import, sent)
+            }
+            _ => self.cut(read, replies, import, sent),
+        }
+    }
+
+    /// A stream that ended without its answer, read through `replies`. For an import, `aborted` while
     /// no piece was sent, and `indeterminate` once one was, whatever the
     /// reset says, since the peer may have taken the pieces: only a peer that
-    /// does not serve the protocol is known to have run nothing.
-    fn cut(&self, error: FrameError, import: bool, sent: bool) -> CallError {
-        let unserved =
-            matches!(&error, FrameError::Stream(error) if is_reset(error, RESET_UNKNOWN_SERVICE));
-        match self.lost(error, import) {
+    /// does not serve the protocol is known to have run nothing, and
+    /// [`Self::lost_reading`] says that as `NotServed`.
+    fn cut(&self, error: FrameError, replies: &Reader, import: bool, sent: bool) -> CallError {
+        match self.lost_reading(error, import, false, replies) {
             CallError::NoAnswer {
                 peer,
                 reason,
@@ -261,7 +277,7 @@ impl RpcClient {
             } if import => CallError::NoAnswer {
                 peer,
                 reason,
-                outcome: Some(match sent && !unserved {
+                outcome: Some(match sent {
                     true => WriteOutcome::Indeterminate,
                     false => WriteOutcome::Aborted,
                 }),
@@ -397,18 +413,28 @@ impl RpcExport {
             Some(reply) => Ok(reply),
             None => self.replies.read::<Reply>().await,
         };
-        self.started |= read.is_ok();
-        let piece = match read {
-            Ok(Reply::Chunk(piece)) => Some(Ok(piece.into_vec())),
-            Ok(Reply::End) => None,
-            Ok(Reply::Error(failure)) => Some(Err(CallError::Refused(failure))),
-            Ok(_) => Some(Err(self.client.no_answer("a malformed message", None))),
-            Err(error) => Some(Err(self.client.lost_after(error, false, self.started))),
-        };
+        let piece = self.piece(read);
         if !matches!(piece, Some(Ok(_))) {
             self.over = true;
         }
         piece
+    }
+
+    /// What a read of the next reply came to.
+    fn piece(&mut self, read: Result<Reply, FrameError>) -> Option<Result<Vec<u8>, CallError>> {
+        self.started |= read.is_ok();
+        match read {
+            Ok(Reply::Chunk(piece)) => Some(Ok(piece.into_vec())),
+            Ok(Reply::End) => None,
+            Ok(Reply::Error(failure)) => Some(Err(CallError::Refused(failure))),
+            Ok(_) => Some(Err(self.client.no_answer("a malformed message", None))),
+            Err(error) => Some(Err(self.client.lost_reading(
+                error,
+                false,
+                self.started,
+                &self.replies,
+            ))),
+        }
     }
 }
 

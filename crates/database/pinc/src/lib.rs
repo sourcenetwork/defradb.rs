@@ -112,7 +112,7 @@ mod tests;
 
 pub use admission::{check_allowed_peer, AdmissionAuthority};
 pub use config::{PincAllowlistConfig, PincEndpointConfig};
-pub use error::{Error, Result};
+pub use error::{Error, Reach, Result};
 pub use identity::peer_id_from_seeds;
 pub use inbound_budget::peer_share_bytes;
 pub use p2p::transport::PeerId;

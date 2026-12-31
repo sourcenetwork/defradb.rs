@@ -25,6 +25,7 @@ mod request_write;
 mod revocation;
 mod send_ahead;
 mod sticky_disconnect;
+mod stream_open_refusals;
 mod tcp_carrier;
 mod topics;
 mod two_stream;
