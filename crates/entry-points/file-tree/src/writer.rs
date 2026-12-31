@@ -30,19 +30,19 @@ enum Target {
         name: String,
     },
     /// The file with this ID, wherever it is by then.
-    Id(String),
+    Id { path: String, id: String },
 }
 
 impl<'n> FileTree<'n> {
     /// Makes the folder at `path`.
     pub async fn create_folder(&self, path: &str) -> Result<Entry> {
-        let (parent, name) = self.place(path).await?;
         let txn = self.scope.clone().new_txn(false).await?;
+        let placed = self.place(&txn, path).await;
+        let (txn, (parent, name)) = keep(txn, placed).await?;
         let named = rows::named(&txn, &self.collection, &parent, &name).await;
         let (txn, named) = keep(txn, named).await?;
         if !named.is_empty() {
-            let _ = txn.discard().await;
-            return Err(Error::Exists(path.to_string()));
+            return refuse(txn, Error::Exists(path.to_string())).await;
         }
         let input = Map::from_iter([
             ("name".to_string(), json!(name)),
@@ -57,14 +57,17 @@ impl<'n> FileTree<'n> {
 
     /// Opens a writer for the file at `path`, to be made when there is none.
     pub async fn write(&self, path: &str) -> Result<FileWriter<'n>> {
-        let (parent, name) = self.place(path).await?;
-        let file = self.child(&parent, &name).await?;
+        let (parent, name) = self.place(&self.scope, path).await?;
+        let file = self.child(&self.scope, &parent, &name).await?;
         if file.as_ref().is_some_and(|entry| entry.folder) {
             return Err(Error::NotAFile(path.to_string()));
         }
         let stream = self.scope.write_blob(&self.collection, CONTENT).await?;
         let target = match file {
-            Some(entry) => Target::Id(entry.id),
+            Some(entry) => Target::Id {
+                path: path.to_string(),
+                id: entry.id,
+            },
             None => Target::Name {
                 path: path.to_string(),
                 parent,
@@ -80,7 +83,7 @@ impl<'n> FileTree<'n> {
 
     /// Opens a writer that keeps the file at `path` up to `at` and from `resume` on.
     pub async fn edit(&self, path: &str, at: u64, resume: u64) -> Result<FileWriter<'n>> {
-        let entry = self.file(path).await?;
+        let entry = self.file(&self.scope, path).await?;
         let edit = self
             .scope
             .edit_blob(&self.collection, &entry.id, CONTENT, None, at, resume)
@@ -88,13 +91,16 @@ impl<'n> FileTree<'n> {
         Ok(FileWriter {
             tree: self.clone(),
             bytes: Bytes::Edit(Box::new(edit)),
-            target: Target::Id(entry.id),
+            target: Target::Id {
+                path: path.to_string(),
+                id: entry.id,
+            },
         })
     }
 
     /// Opens a reader of the file at `path`.
     pub async fn read(&self, path: &str) -> Result<BlobSeekReader> {
-        let entry = self.file(path).await?;
+        let entry = self.file(&self.scope, path).await?;
         self.scope
             .read_blob(&self.collection, &entry.id, CONTENT, None)
             .await
@@ -102,15 +108,21 @@ impl<'n> FileTree<'n> {
     }
 
     /// The entry at `path`, which must be a file.
-    pub(crate) async fn file(&self, path: &str) -> Result<Entry> {
-        match self.find(path).await? {
+    pub(crate) async fn file<N>(&self, node: &N, path: &str) -> Result<Entry>
+    where
+        N: rows::Runs,
+    {
+        match self.find_in(node, path).await? {
             Some(entry) if !entry.folder => Ok(entry),
             _ => Err(Error::NotAFile(path.to_string())),
         }
     }
 
     /// The ID of the folder the last step goes in, and the last step.
-    pub(crate) async fn place(&self, path: &str) -> Result<(String, String)> {
+    pub(crate) async fn place<N>(&self, node: &N, path: &str) -> Result<(String, String)>
+    where
+        N: rows::Runs,
+    {
         let (start, steps) = name::start(path)?;
         let Some((last, above)) = steps.split_last() else {
             return match start {
@@ -123,7 +135,7 @@ impl<'n> FileTree<'n> {
             Some(id) if above.is_empty() => id.to_string(),
             Some(id) => format!("{id}/{}", above.join("/")),
         };
-        Ok((self.folder(&folder).await?, (*last).to_string()))
+        Ok((self.folder(node, &folder).await?, (*last).to_string()))
     }
 }
 
@@ -153,26 +165,42 @@ impl FileWriter<'_> {
             "size": written.id.size(),
         });
         match target {
-            Target::Id(id) => {
+            Target::Id { path, id } => {
                 let txn = tree.scope.clone().new_txn(false).await?;
+                let found = rows::by_id(&txn, &tree.collection, &id)
+                    .await
+                    .and_then(|entry| entry.ok_or_else(|| Error::NoEntry(path.clone())));
+                let (txn, _) = keep(txn, found).await?;
                 let input = json!({ "content": content });
-                let updated = rows::update(&txn, &tree.collection, &id, input).await;
+                let updated = rows::update(&txn, &tree.collection, &id, input)
+                    .await
+                    .and_then(|entry| entry.ok_or_else(|| Error::NoEntry(path.clone())));
                 let (txn, entry) = keep(txn, updated).await?;
                 txn.commit().await?;
                 Ok(entry)
             }
             Target::Name { path, parent, name } => {
                 let txn = tree.scope.clone().new_txn(false).await?;
+                let parent_is_folder = if parent.is_empty() {
+                    Ok(())
+                } else {
+                    rows::by_id(&txn, &tree.collection, &parent)
+                        .await
+                        .and_then(|entry| match entry {
+                            Some(entry) if entry.folder => Ok(()),
+                            _ => Err(Error::NoEntry(path.clone())),
+                        })
+                };
+                let (txn, ()) = keep(txn, parent_is_folder).await?;
                 let named = rows::named(&txn, &tree.collection, &parent, &name).await;
                 let (txn, named) = keep(txn, named).await?;
                 match named.into_iter().next() {
-                    Some(entry) if entry.folder => {
-                        let _ = txn.discard().await;
-                        Err(Error::NotAFile(path))
-                    }
+                    Some(entry) if entry.folder => refuse(txn, Error::NotAFile(path)).await,
                     Some(entry) => {
                         let input = json!({ "content": content });
-                        let updated = rows::update(&txn, &tree.collection, &entry.id, input).await;
+                        let updated = rows::update(&txn, &tree.collection, &entry.id, input)
+                            .await
+                            .and_then(|entry| entry.ok_or_else(|| Error::NoEntry(path.clone())));
                         let (txn, entry) = keep(txn, updated).await?;
                         txn.commit().await?;
                         Ok(entry)
@@ -195,13 +223,16 @@ impl FileWriter<'_> {
     }
 }
 
+/// Discards the transaction and answers `error`, which says more than a failed discard.
+pub(crate) async fn refuse<T>(txn: TxnNode<'_>, error: Error) -> Result<T> {
+    let _ = txn.discard().await;
+    Err(error)
+}
+
 /// Keeps the transaction of a request if it answered, and discards it if not.
 pub(crate) async fn keep<'x, T>(txn: TxnNode<'x>, result: Result<T>) -> Result<(TxnNode<'x>, T)> {
     match result {
         Ok(value) => Ok((txn, value)),
-        Err(error) => {
-            let _ = txn.discard().await;
-            Err(error)
-        }
+        Err(error) => refuse(txn, error).await,
     }
 }

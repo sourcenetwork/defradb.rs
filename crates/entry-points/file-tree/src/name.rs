@@ -53,9 +53,10 @@ pub fn steps(path: &str) -> Result<Vec<&str>> {
     }
     let mut out = Vec::new();
     for step in rest.split('/') {
-        if step.is_empty() || check(step).is_err() {
+        if step.is_empty() {
             return Err(Error::NotAPath(path.to_string()));
         }
+        check(step)?;
         out.push(step);
     }
     Ok(out)
@@ -71,7 +72,8 @@ pub(crate) fn start(path: &str) -> Result<(Option<&str>, Vec<&str>)> {
     };
     match steps(&path[slash..]) {
         Ok(steps) => Ok((Some(&path[..slash]), steps)),
-        Err(_) => Err(Error::NotAPath(path.to_string())),
+        Err(Error::NotAPath(_)) => Err(Error::NotAPath(path.to_string())),
+        Err(error) => Err(error),
     }
 }
 
@@ -162,16 +164,11 @@ mod tests {
     #[test]
     #[mantra_macros::req_test("defra.tree.path")]
     fn steps_refuses_what_is_not_a_path() {
-        for refused in [
-            "music",
-            "",
-            "//",
-            "/music//talk",
-            "/./talk",
-            "/../talk",
-            "/a\0b",
-        ] {
+        for refused in ["music", "", "//", "/music//talk"] {
             assert!(matches!(steps(refused), Err(Error::NotAPath(path)) if path == refused));
+        }
+        for (refused, step) in [("/./talk", "."), ("/../talk", ".."), ("/a\0b", "a\0b")] {
+            assert!(matches!(steps(refused), Err(Error::NotAName(name)) if name == step));
         }
     }
 

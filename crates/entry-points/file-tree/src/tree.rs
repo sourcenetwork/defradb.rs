@@ -83,11 +83,18 @@ impl<'n> FileTree<'n> {
 
     /// The entry at `path`; `None` for the top, which is no document.
     pub async fn find(&self, path: &str) -> Result<Option<Entry>> {
+        self.find_in(&self.scope, path).await
+    }
+
+    pub(crate) async fn find_in<N>(&self, node: &N, path: &str) -> Result<Option<Entry>>
+    where
+        N: rows::Runs,
+    {
         let (start, steps) = name::start(path)?;
         let mut parent = match start {
             None => String::new(),
             Some(id) => {
-                let Some(entry) = rows::by_id(&self.scope, &self.collection, id).await? else {
+                let Some(entry) = rows::by_id(node, &self.collection, id).await? else {
                     return Err(Error::NoEntry(path.to_string()));
                 };
                 if steps.is_empty() {
@@ -101,7 +108,7 @@ impl<'n> FileTree<'n> {
         };
         let mut found = None;
         for (index, step) in steps.iter().enumerate() {
-            let Some(entry) = self.child(&parent, step).await? else {
+            let Some(entry) = self.child(node, &parent, step).await? else {
                 return Err(Error::NoEntry(path.to_string()));
             };
             if index + 1 < steps.len() && !entry.folder {
@@ -117,8 +124,11 @@ impl<'n> FileTree<'n> {
 
     /// The entry called `step` in the folder `parent`, shown by another name when
     /// it is apart from another of its folder.
-    pub(crate) async fn child(&self, parent: &str, step: &str) -> Result<Option<Entry>> {
-        if let Some(entry) = rows::named(&self.scope, &self.collection, parent, step)
+    pub(crate) async fn child<N>(&self, node: &N, parent: &str, step: &str) -> Result<Option<Entry>>
+    where
+        N: rows::Runs,
+    {
+        if let Some(entry) = rows::named(node, &self.collection, parent, step)
             .await?
             .into_iter()
             .next()
@@ -128,7 +138,7 @@ impl<'n> FileTree<'n> {
         let Some(base) = name::stored(step) else {
             return Ok(None);
         };
-        let mut found = rows::named(&self.scope, &self.collection, parent, &base)
+        let mut found = rows::named(node, &self.collection, parent, &base)
             .await?
             .into_iter()
             .skip(1)
@@ -140,8 +150,11 @@ impl<'n> FileTree<'n> {
     }
 
     /// The ID of the folder at `path`, empty at the top.
-    pub(crate) async fn folder(&self, path: &str) -> Result<String> {
-        match self.find(path).await? {
+    pub(crate) async fn folder<N>(&self, node: &N, path: &str) -> Result<String>
+    where
+        N: rows::Runs,
+    {
+        match self.find_in(node, path).await? {
             None => Ok(String::new()),
             Some(entry) if entry.folder => Ok(entry.id),
             Some(_) => Err(Error::NotAFolder(path.to_string())),
@@ -152,20 +165,31 @@ impl<'n> FileTree<'n> {
     /// part of the entries of one name. The next page is the one `after` the last
     /// entry's `name`.
     pub async fn list(&self, path: &str, after: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
-        let parent = self.folder(path).await?;
+        let parent = self.folder(&self.scope, path).await?;
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut entries = rows::page(&self.scope, &self.collection, &parent, after, limit).await?;
-        if entries.len() == limit {
-            let last = entries[limit - 1].name.clone();
-            while entries
-                .last()
-                .is_some_and(|entry| entry.name == last.as_str())
-            {
-                entries.pop();
+        let mut entries = rows::page(
+            &self.scope,
+            &self.collection,
+            &parent,
+            after,
+            limit.saturating_add(1),
+        )
+        .await?;
+        if entries.len() > limit {
+            let cut = entries[limit].name == entries[limit - 1].name;
+            entries.truncate(limit);
+            if cut {
+                let last = entries[limit - 1].name.clone();
+                while entries
+                    .last()
+                    .is_some_and(|entry| entry.name == last.as_str())
+                {
+                    entries.pop();
+                }
+                entries.extend(rows::named(&self.scope, &self.collection, &parent, &last).await?);
             }
-            entries.extend(rows::named(&self.scope, &self.collection, &parent, &last).await?);
         }
         show_apart(&mut entries);
         Ok(entries)

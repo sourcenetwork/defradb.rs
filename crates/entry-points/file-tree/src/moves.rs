@@ -10,21 +10,23 @@ use crate::error::{Error, Result};
 use crate::rows;
 use crate::strays::{stray_of, Step, WayUp};
 use crate::tree::{Entry, FileTree};
-use crate::writer::keep;
+use crate::writer::{keep, refuse};
 
 impl<'n> FileTree<'n> {
     /// Renames or moves the entry at `from` to the path `to`. What is below it comes along.
     pub async fn rename(&self, from: &str, to: &str) -> Result<Entry> {
-        let Some(entry) = self.find(from).await? else {
-            return Err(Error::IntoItself("/".to_string()));
-        };
-        let (parent, name) = self.place(to).await?;
         let txn = self.scope.clone().new_txn(false).await?;
+        let found = self.find_in(&txn, from).await;
+        let (txn, found) = keep(txn, found).await?;
+        let Some(entry) = found else {
+            return refuse(txn, Error::TheTop(from.to_string())).await;
+        };
+        let placed = self.place(&txn, to).await;
+        let (txn, (parent, name)) = keep(txn, placed).await?;
         let named = rows::named(&txn, &self.collection, &parent, &name).await;
         let (txn, named) = keep(txn, named).await?;
         if named.iter().any(|other| other.id != entry.id) {
-            let _ = txn.discard().await;
-            return Err(Error::Exists(to.to_string()));
+            return refuse(txn, Error::Exists(to.to_string())).await;
         }
         if named.iter().any(|same| same.id == entry.id) {
             let _ = txn.discard().await;
@@ -38,7 +40,9 @@ impl<'n> FileTree<'n> {
             self.untangle(txn, &entry).await?
         };
         let input = json!({ "name": name, "parent": parent });
-        let updated = rows::update(&txn, &self.collection, &entry.id, input).await;
+        let updated = rows::update(&txn, &self.collection, &entry.id, input)
+            .await
+            .and_then(|entry| entry.ok_or_else(|| Error::NoEntry(from.to_string())));
         let (txn, updated) = keep(txn, updated).await?;
         txn.commit().await?;
         Ok(updated)
@@ -46,14 +50,15 @@ impl<'n> FileTree<'n> {
 
     /// Makes a file at `to` with the content of the file at `from`.
     pub async fn copy(&self, from: &str, to: &str) -> Result<Entry> {
-        let source = self.file(from).await?;
-        let (parent, name) = self.place(to).await?;
         let txn = self.scope.clone().new_txn(false).await?;
+        let source = self.file(&txn, from).await;
+        let (txn, source) = keep(txn, source).await?;
+        let placed = self.place(&txn, to).await;
+        let (txn, (parent, name)) = keep(txn, placed).await?;
         let named = rows::named(&txn, &self.collection, &parent, &name).await;
         let (txn, named) = keep(txn, named).await?;
         if !named.is_empty() {
-            let _ = txn.discard().await;
-            return Err(Error::Exists(to.to_string()));
+            return refuse(txn, Error::Exists(to.to_string())).await;
         }
         let mut input = Map::from_iter([
             ("name".to_string(), json!(name)),
@@ -74,20 +79,27 @@ impl<'n> FileTree<'n> {
 
     /// Removes a file, or a folder with nothing in it.
     pub async fn remove(&self, path: &str) -> Result<()> {
-        let Some(entry) = self.find(path).await? else {
-            return Err(Error::NotEmpty("/".to_string()));
+        let txn = self.scope.clone().new_txn(false).await?;
+        let found = self.find_in(&txn, path).await;
+        let (mut txn, found) = keep(txn, found).await?;
+        let Some(entry) = found else {
+            return refuse(txn, Error::TheTop(path.to_string())).await;
         };
-        let mut txn = self.scope.clone().new_txn(false).await?;
         if entry.folder {
             let below = rows::below(&txn, &self.collection, std::slice::from_ref(&entry.id)).await;
             let (kept, below) = keep(txn, below).await?;
             if !below.is_empty() {
-                let _ = kept.discard().await;
-                return Err(Error::NotEmpty(path.to_string()));
+                return refuse(kept, Error::NotEmpty(path.to_string())).await;
             }
             txn = kept;
         }
-        let deleted = rows::delete(&txn, &self.collection, &entry.id).await;
+        let deleted = rows::delete(&txn, &self.collection, &entry.id)
+            .await
+            .and_then(|deleted| {
+                deleted
+                    .then_some(())
+                    .ok_or_else(|| Error::NoEntry(path.to_string()))
+            });
         let (txn, ()) = keep(txn, deleted).await?;
         txn.commit().await?;
         Ok(())
@@ -95,10 +107,12 @@ impl<'n> FileTree<'n> {
 
     /// Removes a file, or a folder with all that is below it, or nothing.
     pub async fn remove_all(&self, path: &str) -> Result<()> {
-        let Some(entry) = self.find(path).await? else {
-            return Err(Error::NotEmpty("/".to_string()));
+        let txn = self.scope.clone().new_txn(false).await?;
+        let found = self.find_in(&txn, path).await;
+        let (mut txn, found) = keep(txn, found).await?;
+        let Some(entry) = found else {
+            return refuse(txn, Error::TheTop(path.to_string())).await;
         };
-        let mut txn = self.scope.clone().new_txn(false).await?;
         let mut seen: RapidHashSet<String> = RapidHashSet::new();
         seen.insert(entry.id.clone());
         let mut ordered = vec![entry.id.clone()];
@@ -117,7 +131,13 @@ impl<'n> FileTree<'n> {
             level = next;
         }
         for id in ordered.iter().rev() {
-            let deleted = rows::delete(&txn, &self.collection, id).await;
+            let deleted = rows::delete(&txn, &self.collection, id)
+                .await
+                .and_then(|deleted| {
+                    deleted
+                        .then_some(())
+                        .ok_or_else(|| Error::NoEntry(path.to_string()))
+                });
             let (kept, ()) = keep(txn, deleted).await?;
             txn = kept;
         }
@@ -167,8 +187,7 @@ impl<'n> FileTree<'n> {
             None => way.ids(),
         };
         if above.iter().any(|seen| seen == &entry.id) {
-            let _ = txn.discard().await;
-            return Err(Error::IntoItself(from.to_string()));
+            return refuse(txn, Error::IntoItself(from.to_string())).await;
         }
         Ok(txn)
     }
@@ -194,7 +213,9 @@ impl<'n> FileTree<'n> {
             return Ok(txn);
         }
         let input = json!({ "parent": "" });
-        let updated = rows::update(&txn, &self.collection, stray, input).await;
+        let updated = rows::update(&txn, &self.collection, stray, input)
+            .await
+            .and_then(|entry| entry.ok_or_else(|| Error::NoEntry(stray.to_string())));
         let (txn, _shown) = keep(txn, updated).await?;
         Ok(txn)
     }

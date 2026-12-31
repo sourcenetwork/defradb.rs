@@ -7,10 +7,10 @@ pub enum Error {
     /// A name is empty, `.`, `..`, or holds `/` or a zero byte.
     #[error("not a file name: {0}")]
     NotAName(String),
-    /// A path does not begin with `/`, has an empty step, or a step is not a name.
+    /// A path does not begin with `/` or has an empty step.
     #[error("not a path: {0}")]
     NotAPath(String),
-    /// The collection lacks one of the four fields, or has it with another kind.
+    /// The collection lacks one of the five fields, or has it with another kind.
     #[error("not a file tree. Collection: {collection}, Field: {field}")]
     NotATree { collection: String, field: String },
     /// No entry at the path asked for.
@@ -31,6 +31,9 @@ pub enum Error {
     /// A folder is removed with what is in it only when asked.
     #[error("folder is not empty: {0}")]
     NotEmpty(String),
+    /// The top is no entry, so nothing moves or removes it.
+    #[error("the top of the tree stays: {0}")]
+    TheTop(String),
     /// The node answered with an error.
     #[error("{0}")]
     Node(String),

@@ -98,7 +98,12 @@ where
 }
 
 /// Changes the fields in `input` of the entry `id` and answers it.
-pub(crate) async fn update<N>(node: &N, collection: &str, id: &str, input: Value) -> Result<Entry>
+pub(crate) async fn update<N>(
+    node: &N,
+    collection: &str,
+    id: &str,
+    input: Value,
+) -> Result<Option<Entry>>
 where
     N: Runs,
 {
@@ -108,10 +113,7 @@ where
     let variables = json!({ "ids": [id], "input": input });
     let request = QueryRequest::new(query).with_variables(variables);
     let field = format!("update_{collection}");
-    rows(node.run(request).await, &field)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error::Node("the write answered no document".into()))
+    Ok(rows(node.run(request).await, &field)?.into_iter().next())
 }
 
 /// The entry with this ID.
@@ -158,7 +160,7 @@ where
 }
 
 /// Deletes the entry with this ID.
-pub(crate) async fn delete<N>(node: &N, collection: &str, id: &str) -> Result<()>
+pub(crate) async fn delete<N>(node: &N, collection: &str, id: &str) -> Result<bool>
 where
     N: Runs,
 {
@@ -167,10 +169,21 @@ where
     let variables = json!({ "ids": [id] });
     let request = QueryRequest::new(query).with_variables(variables);
     let response = node.run(request).await;
-    match response.errors.first() {
-        Some(error) => Err(Error::Node(error.message.clone())),
-        None => Ok(()),
+    if let Some(error) = response.errors.first() {
+        return Err(Error::Node(error.message.clone()));
     }
+    let field = format!("delete_{collection}");
+    let answered = response
+        .data
+        .as_ref()
+        .and_then(|data| data.get(&field))
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .any(|row| row.get("_docID").and_then(Value::as_str).is_some())
+        })
+        .unwrap_or(false);
+    Ok(answered)
 }
 
 fn rows(response: QueryResponse, field: &str) -> Result<Vec<Entry>> {
