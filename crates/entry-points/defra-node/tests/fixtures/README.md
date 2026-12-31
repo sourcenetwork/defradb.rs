@@ -80,3 +80,27 @@ deleted one book. `legacy_expected.json` holds each query
 stores contain identical documents. The generator was a test file added to a scratch
 checkout of main for the purpose and is not kept in the tree; each archive is
 `tar --sort=name --mtime=@0 -C <store> -cf - . | zstd -19 | base64 -w 76`.
+
+# A store whose Blobs are text
+
+`main_blobs.regolith.tar.zst.b64` is a regolith store written by the `defradb`
+binary of main at `277f6f55e2`, before a Blob was named by its hash and size. It
+kept a Blob as the text it was given and indexed that text (index format 8). It
+holds:
+
+```graphql
+type Recording {
+  title: String @index
+  audio: Blob @index
+  cover: Blob
+}
+
+type Clip {
+  name: String
+  data: Blob @index(unique: true)
+}
+```
+
+Four recordings: `hello` (`48656c6c6f`), `world` (`776F726C64`, updated once),
+`not hex` (the text `not hex!`, which main accepted) and `none` (no value). One
+clip: `6869`. `old_blob_store.rs` opens it.
