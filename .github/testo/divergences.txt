@@ -175,6 +175,8 @@ testo txn::unique_isolation::a_self_colliding_update_rolls_back_only_its_stateme
 # Go writes a field with no heads in plaintext (store.go:91); Rust gives it a document key when every field of the document is encrypted.
 testo encryption::new_field::doc_encryption_new_field_on_encrypted_doc_is_encrypted
 testo encryption::new_field::doc_encryption_new_field_when_every_written_field_was_listed_is_encrypted
+# When Author stores the link and neither author nor _authorID is selected, Go groups both books together; Rust looks up the author ID and returns one group per author.
+testo query::one_to_many::with_group_relation_identity::reverse_author_id_is_available_without_a_projection
 # Go drops the whole logical filter when it contains a secondary relation ID and a scalar sibling.
 testo query::one_to_one::with_filter_nested_secondary_relation_id::or_with_secondary_relation_id_and_sibling_matches_either
 # Go loses the relation joins inside a logical filter that contains a secondary relation ID.

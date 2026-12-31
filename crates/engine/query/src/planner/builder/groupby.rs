@@ -4,7 +4,7 @@
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
-use crate::mapper::{AggregateType, Filter, Requestable, Select};
+use crate::mapper::{AggregateType, Filter, GroupBy, Requestable, Select};
 use crate::plan::aggregate::field_index_stores_floats;
 use crate::plan::groupby::ChildSelectMeta;
 use crate::plan::{
@@ -32,7 +32,6 @@ impl super::Planner {
     ) -> Result<Box<dyn PlanNode>> {
         let has_group_by = select.group_by.is_some();
         let mut groups_keep_source_order = true;
-        let host_collection = self.get_collection(&select.collection_name);
 
         if has_group_by {
             // WITH GROUP BY: GroupByNode → Aggregates → OrderBy → Limit
@@ -40,7 +39,12 @@ impl super::Planner {
             // 4b. Apply GroupBy
             // Use scan_mapping because the upstream plan produces docs with schema indices
             if let Some(ref group_by) = select.group_by {
-                let mut group_node = GroupByNode::new(plan, group_by.clone(), scan_mapping.clone())
+                let collection = self
+                    .get_collection(&select.collection_name)
+                    .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?;
+                // Only the key reads the ID. Keep the selected relation's render mapping.
+                let keys = GroupBy::new(group_by.resolved_fields(&collection)?);
+                let mut group_node = GroupByNode::new(plan, keys, scan_mapping.clone())
                     .with_collection_name(select.collection_name.clone());
 
                 // Extract _group alias definitions and inner groupBy/aggregate info.
@@ -103,14 +107,9 @@ impl super::Planner {
                                             aggregate_type: inner_agg.aggregate_type,
                                             output_key: inner_agg.output_name().to_string(),
                                             field_index,
-                                            // Read the physical field, not a child alias shadowing its name.
-                                            float: host_collection.as_deref().is_some_and(
-                                                |collection| {
-                                                    field_index_stores_floats(
-                                                        collection,
-                                                        field_index,
-                                                    )
-                                                },
+                                            float: field_index_stores_floats(
+                                                &collection,
+                                                field_index,
                                             ),
                                         });
                                     }
@@ -167,14 +166,10 @@ impl super::Planner {
                                                             .output_name()
                                                             .to_string(),
                                                         field_index,
-                                                        float: host_collection
-                                                            .as_deref()
-                                                            .is_some_and(|collection| {
-                                                                field_index_stores_floats(
-                                                                    collection,
-                                                                    field_index,
-                                                                )
-                                                            }),
+                                                        float: field_index_stores_floats(
+                                                            &collection,
+                                                            field_index,
+                                                        ),
                                                     });
                                                 }
                                             }

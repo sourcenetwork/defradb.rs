@@ -237,6 +237,11 @@ Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
+Grouping by a to-one relation (`RelationGroupKey`):
+
+- `RelationGroupKey.spelling`, `reject_many`, `membership`: `[propext]`. A relation and its ID select the same key; lists cannot be keys.
+- `RelationGroupKey.projection`: `[propext, Quot.sound]`. Changing which author fields are displayed does not change the groups.
+
 Piece list (`PieceList`):
 
 - `Cbor.decodeBytes_canonical`, `Cbor.entryWire_sizes`, `neg_decode_reads_empty_entry`: `[propext]`

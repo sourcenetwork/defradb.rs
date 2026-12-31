@@ -294,6 +294,7 @@ impl QueryRunner {
             || has_relation_aggregates
             || has_nested
             || filter_has_relations
+            || select.needs_group_join(&collection)
             || order_has_relations
             || has_similarity
             || has_fulltext_search

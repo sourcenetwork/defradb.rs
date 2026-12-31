@@ -11,7 +11,7 @@ use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::fetcher::DocFetcher;
 use crate::limits::QueryLimits;
-use crate::mapper::{AggregateType, Filter, Requestable, Select};
+use crate::mapper::{AggregateType, Filter, GroupBy, Requestable, Select};
 use crate::plan::{
     AcpRead, AllDocsNode, ChildSelectMeta, GroupAlias, GroupByNode, LimitNode, OrderByNode,
     PermissionFilterNode, ScanNode, SelectNode,
@@ -114,10 +114,10 @@ pub(crate) fn build_mapping(
         }
     }
 
-    // Add GROUP BY fields (they need to be in mapping for grouping)
-    if let Some(ref group_by) = select.group_by {
-        for field_name in &group_by.fields {
-            if mapping.first_index_of_name(field_name).is_none() {
+    // A hidden group key needs a scan slot but no render key.
+    if let Some(group_by) = &select.group_by {
+        for field_name in group_by.resolved_fields(collection)? {
+            if mapping.first_index_of_name(&field_name).is_none() {
                 let index = mapping.next_index();
                 mapping.add(index, field_name);
                 // Don't add render_key - they may or may not be selected
@@ -353,7 +353,8 @@ pub(crate) fn build_plan(
 
         // Add GroupByNode
         if let Some(ref group_by) = select.group_by {
-            let mut group_node = GroupByNode::new(plan, group_by.clone(), mapping.clone())
+            let keys = GroupBy::new(group_by.resolved_fields(collection)?);
+            let mut group_node = GroupByNode::new(plan, keys, mapping.clone())
                 .with_collection_name(select.collection_name.clone());
             // Extract _group alias definitions with per-alias filter/limit/order
             let group_indices = mapping

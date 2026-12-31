@@ -46,6 +46,11 @@ impl Planner {
                     .map(|filter| filter.referenced_fields())
                     .unwrap_or_default(),
             )
+            .chain(
+                select
+                    .secondary_group_relations(parent_collection)
+                    .map(CollectionVersion::relation_id_field_name),
+            )
             .collect::<BTreeSet<_>>();
 
         for field_name in field_names {
