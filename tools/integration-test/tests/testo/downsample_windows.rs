@@ -301,6 +301,74 @@ fn an_unfinished_tail_keeps_its_first_child() {
     .execute();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.downsample.series.removal")]
+fn truncating_rollups_allows_a_new_owner_for_the_same_series() {
+    use integration_test::actions::{shared::Filter, Truncate};
+
+    let mut actions = vec![
+        AddCollection {
+            sdl: METRIC_SDL.into(),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Metric".into(),
+            doc_map: Some(json!({"label":"cpu","ts":"2020-01-01T00:00:00.250Z","value":7})),
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            query: METRIC_QUERY.into(),
+            sdl: ROLLUP_SDL.into(),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    // Changing only a passthrough field keeps the series and sample fixed
+    // but forces a different genesis when the deleted summary is rebuilt.
+    for (label, filtered) in [("second", true), ("third", false)] {
+        actions.push(
+            Request {
+                request: format!(
+                    r#"mutation {{ update_Metric(input: {{label: "{label}"}}) {{ label }} }}"#
+                )
+                .into(),
+                expected_data: json!({"update_Metric":[{"label":label}]}),
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(
+            Truncate {
+                collection: "MetricRollup".into(),
+                filter: filtered.then(|| Filter {
+                    kind: "map".into(),
+                    value: Some(json!({"label":{"_eq":"cpu"}})),
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(Request {
+            request: "query { MetricRollup { label count sum source_height } }".into(),
+            expected_data: json!({"MetricRollup":[{"label":label,"count":1,"sum":7,"source_height":1}]}),
+            common: Common {
+                eventually: Some(Eventually { timeout_millis: Some(15_000), ..Default::default() }),
+                ..Default::default()
+            },
+            ..Default::default()
+        }.into());
+    }
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions,
+        client_types: Some(CLIENTS),
+        ..Default::default()
+    }
+    .execute();
+}
+
 fn seed_integer_series() -> AddDoc {
     AddDoc {
         collection: "Metric".into(),
