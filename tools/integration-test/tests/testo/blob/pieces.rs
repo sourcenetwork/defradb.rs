@@ -237,7 +237,7 @@ fn a_large_value_reads_through_a_related_record_a_group_and_a_view() {
         )
         .into(),
         AddView {
-            query: format!("Recording {{ audio {{ bytes(offset: {}, length: 6) }} }}", LARGE - 9),
+            query: format!("Recording {{ audio {{ bytes(offset: {}, length: 6) }} }}", LARGE - 9).into(),
             sdl: "type TailView @materialized(if: false) { audio: Blob }".into(),
             ..Default::default()
         }
