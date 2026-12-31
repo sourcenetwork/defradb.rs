@@ -84,7 +84,7 @@ fn extract_collections(data: &Option<JsonValue>) -> Result<Vec<String>> {
     Ok(collections)
 }
 
-/// Get the field names for a collection (excluding relations for simplicity)
+/// What a whole document of `collection` is read with. Relations are left out.
 pub(crate) async fn get_collection_fields(
     ctx: &ClientContext,
     collection: &str,
@@ -97,8 +97,10 @@ pub(crate) async fn get_collection_fields(
       name
       type {{
         kind
+        name
         ofType {{
           kind
+          name
         }}
       }}
     }}
@@ -135,46 +137,38 @@ pub(crate) async fn get_collection_fields(
         .and_then(|f| f.as_array())
         .ok_or_else(|| Error::CollectionNotFound(collection.to_string()))?;
 
-    let scalar_fields: Vec<String> = fields
-        .iter()
-        .filter_map(|f| {
-            let name = f.get("name")?.as_str()?;
+    let selection: Vec<String> = fields.iter().filter_map(selected_field).collect();
 
-            // Skip aggregate fields that require arguments
-            if is_aggregate_field(name) {
-                return None;
-            }
-
-            let type_info = f.get("type")?;
-            let kind = type_info.get("kind").and_then(|k| k.as_str())?;
-
-            if kind == "SCALAR" {
-                return Some(name.to_string());
-            }
-
-            if kind == "NON_NULL" {
-                if let Some(of_type) = type_info.get("ofType") {
-                    if let Some(inner_kind) = of_type.get("kind").and_then(|k| k.as_str()) {
-                        if inner_kind == "SCALAR" {
-                            return Some(name.to_string());
-                        }
-                    }
-                }
-            }
-
-            None
-        })
-        .collect();
-
-    if scalar_fields.is_empty() {
+    if selection.is_empty() {
         eprintln!(
-            "Warning: No queryable scalar fields found for collection '{}'. Only _docID will be returned.",
+            "Warning: No queryable fields found for collection '{}'. Only _docID will be returned.",
             collection
         );
         eprintln!("Use 'defra client query' for full control over field selection.");
         Ok(vec!["_docID".to_string()])
     } else {
-        Ok(scalar_fields)
+        Ok(selection)
+    }
+}
+
+/// A Blob is an object, and reads only as its members.
+fn selected_field(field: &JsonValue) -> Option<String> {
+    let name = field.get("name")?.as_str()?;
+    // Aggregates need arguments.
+    if is_aggregate_field(name) {
+        return None;
+    }
+    let declared = field.get("type")?;
+    let named = match declared.get("kind")?.as_str()? {
+        "NON_NULL" => declared.get("ofType")?,
+        _ => declared,
+    };
+    match named.get("kind")?.as_str()? {
+        "SCALAR" => Some(name.to_string()),
+        "OBJECT" if named.get("name")?.as_str()? == "Blob" => {
+            Some(format!("{name} {{ hash size bytes }}"))
+        }
+        _ => None,
     }
 }
 
@@ -272,5 +266,58 @@ mod tests {
         assert!(validate_identifier("User_Posts").is_ok());
         assert!(validate_identifier("").is_err());
         assert!(validate_identifier("123Users").is_err());
+    }
+
+    #[test]
+    fn a_whole_document_selects_scalars_and_blob_members() {
+        let scalar = json!({
+            "name": "title",
+            "type": { "kind": "SCALAR", "name": "String", "ofType": null }
+        });
+        let non_null_scalar = json!({
+            "name": "title",
+            "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": { "kind": "SCALAR", "name": "String", "ofType": null }
+            }
+        });
+        let blob = json!({
+            "name": "audio",
+            "type": { "kind": "OBJECT", "name": "Blob", "ofType": null }
+        });
+        let non_null_blob = json!({
+            "name": "audio",
+            "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": { "kind": "OBJECT", "name": "Blob", "ofType": null }
+            }
+        });
+        let relation = json!({
+            "name": "author",
+            "type": { "kind": "OBJECT", "name": "Author", "ofType": null }
+        });
+        let list = json!({
+            "name": "tags",
+            "type": {
+                "kind": "LIST",
+                "name": null,
+                "ofType": { "kind": "SCALAR", "name": "String", "ofType": null }
+            }
+        });
+
+        assert_eq!(selected_field(&scalar), Some("title".to_string()));
+        assert_eq!(selected_field(&non_null_scalar), Some("title".to_string()));
+        assert_eq!(
+            selected_field(&blob),
+            Some("audio { hash size bytes }".to_string())
+        );
+        assert_eq!(
+            selected_field(&non_null_blob),
+            Some("audio { hash size bytes }".to_string())
+        );
+        assert_eq!(selected_field(&relation), None);
+        assert_eq!(selected_field(&list), None);
     }
 }
