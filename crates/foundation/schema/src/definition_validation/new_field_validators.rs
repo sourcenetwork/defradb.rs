@@ -148,14 +148,14 @@ pub(super) fn validate_new_field_kind_given(
         .collect()
 }
 
-/// Matches Go: an added field has a name.
+/// Matches Go: an added field is named by a GraphQL `Name`.
 pub(super) fn validate_new_field_named(
     new_state: &DefinitionState,
     old_state: &DefinitionState,
 ) -> Vec<String> {
     new_fields(new_state, old_state)
         .into_iter()
-        .filter(|(col, field)| !is_relation_id_field(col, field) && field.name.is_empty())
-        .map(|_| r#"Names must match /^[_a-zA-Z][_a-zA-Z0-9]*$/ but "" does not."#.to_string())
+        .filter(|(_, field)| !crate::is_name(&field.name))
+        .map(|(_, field)| crate::name_refusal(&field.name))
         .collect()
 }

@@ -11,7 +11,7 @@ use super::executor::{await_with_timeout, check_nac_scoped};
 use super::nac_scope::ScopedCheck;
 use super::turn::request_actor;
 use super::{CollectionProvider, DocFetcher, QueryRunner};
-use crate::executor::{QueryRequest, QueryResponse, QueryResponseError};
+use crate::executor::{QueryRequest, QueryResponse};
 use crate::mapper::Select;
 use crate::sagax_bridge::remembered::{RememberedQuery, RequestView};
 use crate::txn::TxnTurn;
@@ -73,9 +73,7 @@ impl QueryRunner {
             Ok(Some(value)) => value,
             Ok(None) => return None,
             Err(error) => {
-                return Some(QueryResponse::error(QueryResponseError::from_query_error(
-                    error,
-                )));
+                return Some(QueryResponse::from_query_error(error));
             }
         };
         Some(response_of(remembered, value))
@@ -114,9 +112,7 @@ impl QueryRunner {
             Ok(Some(value)) => value,
             Ok(None) => return None,
             Err(error) => {
-                return Some(QueryResponse::error(QueryResponseError::from_query_error(
-                    error,
-                )));
+                return Some(QueryResponse::from_query_error(error));
             }
         };
         Some(response_of(remembered, value))
