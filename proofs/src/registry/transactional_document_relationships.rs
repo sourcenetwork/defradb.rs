@@ -215,7 +215,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Transactional document relationships",
         name: "INV_NoFalseAuthority",
         axis: Tla,
-        anchor: "crates/surfaces/http/src/handlers/acp.rs own_documents; crates/engine/query/src/runner/owners.rs observe_owners",
+        anchor: "crates/database/db/src/client/serve/document_access.rs own_documents; crates/engine/query/src/runner/owners.rs observe_owners",
         model_ref: "MC_OwnerSelfObservation_{Green,Red_*}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/entry-points/defra-node/tests/unit/http_acp.rs http_owner_registration_matches_executed_model, http_relationships_and_owner_observation_use_the_authenticated_transaction",

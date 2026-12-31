@@ -1,6 +1,7 @@
 //! The node API over P2P, below the client: raw messages, and every operation.
 
 use super::*;
+use defra_p2p_adapter::rpc::access::Access;
 use defra_p2p_adapter::rpc::frame::{Call, Failure, Operation, Reply, Truncation};
 use defra_p2p_adapter::rpc::{CallError, RpcClient};
 use defra_pinc::DefraProtocol;
@@ -23,13 +24,116 @@ const NO_DOCUMENT: &str = "bae-00000000-0000-0000-0000-000000000000";
 const LENS: &str =
     r#"{"SourceCollectionVersionID":"a","DestinationCollectionVersionID":"b","Lenses":[]}"#;
 
+/// Who asks in an operation that names its caller.
+pub(super) const CALLER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+
+/// Every access control operation, with arguments that pass the checks made
+/// before the core is reached; a new one does not compile until it is listed.
+fn access_operations() -> Vec<Access> {
+    use db::client::wire::{
+        CollectionRelationshipBody, DocDecisionBody, DocRelationshipBody, NodeRelationshipBody,
+        OwnDocumentsBody,
+    };
+    let on_document = || DocRelationshipBody {
+        collection: "Users".into(),
+        doc_id: NO_DOCUMENT.into(),
+        relation: "reader".into(),
+        target_actor: CALLER.into(),
+    };
+    let on_node = || NodeRelationshipBody {
+        relation: "admin".into(),
+        target_actor: "*".into(),
+    };
+    let on_collection = || CollectionRelationshipBody {
+        collection: "Users".into(),
+        relation: "reader".into(),
+        target_actor: CALLER.into(),
+    };
+    let listed = vec![
+        Access::AddPolicy {
+            policy: "name: test".into(),
+            nonce: None,
+        },
+        Access::ListPolicies,
+        Access::GetPolicy { id: "none".into() },
+        Access::DocumentAcpStatus,
+        Access::DecideDocAccess(DocDecisionBody {
+            actor: CALLER.into(),
+            permission: "read".into(),
+            policy_id: "none".into(),
+            resource_name: "users".into(),
+            doc_id: NO_DOCUMENT.into(),
+        }),
+        Access::OwnDocuments(OwnDocumentsBody {
+            collection: "Users".into(),
+            doc_ids: vec![NO_DOCUMENT.into()],
+        }),
+        Access::AddDocRelationship(on_document()),
+        Access::AddDocRelationships(vec![on_document()]),
+        Access::DeleteDocRelationship(on_document()),
+        Access::HasDocRelationship(on_document()),
+        Access::ListDocRelationships {
+            collection: "Users".into(),
+            doc_id: NO_DOCUMENT.into(),
+        },
+        Access::NodeAcpStatus,
+        Access::ExplainNodeAcp {
+            subject: "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH".into(),
+        },
+        Access::EnableNodeAcp {
+            owner_did: CALLER.into(),
+        },
+        Access::DisableNodeAcp,
+        Access::ReEnableNodeAcp,
+        Access::AddNodeRelationship(on_node()),
+        Access::AddNodeRelationships(vec![on_node()]),
+        Access::DeleteNodeRelationship(on_node()),
+        Access::ChangeSourcePermission(query::txn::SourcePermission {
+            permission: "list-index".into(),
+            parent_source: None,
+            subject_kind: "actor".into(),
+            subject: CALLER.into(),
+            delete: false,
+        }),
+        Access::AddCollectionRelationship(on_collection()),
+        Access::DeleteCollectionRelationship(on_collection()),
+    ];
+    for operation in &listed {
+        match operation {
+            Access::AddPolicy { .. }
+            | Access::ListPolicies
+            | Access::GetPolicy { .. }
+            | Access::DocumentAcpStatus
+            | Access::DecideDocAccess(_)
+            | Access::OwnDocuments(_)
+            | Access::AddDocRelationship(_)
+            | Access::AddDocRelationships(_)
+            | Access::DeleteDocRelationship(_)
+            | Access::HasDocRelationship(_)
+            | Access::ListDocRelationships { .. }
+            | Access::NodeAcpStatus
+            | Access::ExplainNodeAcp { .. }
+            | Access::EnableNodeAcp { .. }
+            | Access::DisableNodeAcp
+            | Access::ReEnableNodeAcp
+            | Access::AddNodeRelationship(_)
+            | Access::AddNodeRelationships(_)
+            | Access::DeleteNodeRelationship(_)
+            | Access::ChangeSourcePermission(_)
+            | Access::AddCollectionRelationship(_)
+            | Access::DeleteCollectionRelationship(_) => {}
+        }
+    }
+    listed
+}
+
 /// Every operation, with arguments that pass the checks made before the core
 /// is reached; a new one does not compile until it is listed.
 pub(super) fn operations() -> Vec<Operation> {
     let index = || -> db::client::wire::CreateIndexBody {
         serde_json::from_str(r#"{"Name":"by_name","Fields":[{"Name":"name"}]}"#).unwrap()
     };
-    let listed = vec![
+    let mut listed = vec![
         Operation::Graphql {
             query: "query { __typename }".into(),
             operation_name: None,
@@ -124,9 +228,11 @@ pub(super) fn operations() -> Vec<Operation> {
         },
         Operation::GcDownsampleHistories { names: None },
     ];
+    listed.extend(access_operations().into_iter().map(Operation::Access));
     for operation in &listed {
         match operation {
-            Operation::Graphql { .. }
+            Operation::Access(_)
+            | Operation::Graphql { .. }
             | Operation::BeginTransaction { .. }
             | Operation::CommitTransaction
             | Operation::DiscardTransaction
@@ -187,6 +293,7 @@ fn failure(reply: Reply) -> Failure {
 
 #[test]
 #[mantra_macros::req_test("defra.net.p2p_rpc.serving")]
+#[mantra_macros::req_test("defra.net.p2p_rpc.serving.enable")]
 fn every_operation_is_refused_while_access_control_is_off() {
     edge::testing::edge()
         .block_on(async {
