@@ -62,11 +62,11 @@ fn view_top_level_arguments_are_stored_and_applied() {
                 "type OrderedUsersView @storage(mode: OnDemand) { name: String }",
             ),
             add_view(
-                "User(limit: 2) { name }",
+                "User(order: {name: ASC}, limit: 2) { name }",
                 "type LimitedUsersView @storage(mode: OnDemand) { name: String }",
             ),
             add_view(
-                "User(offset: 2) { name }",
+                "User(order: {name: ASC}, offset: 2) { name }",
                 "type OffsetUsersView @storage(mode: OnDemand) { name: String }",
             ),
             add_view(
@@ -78,11 +78,11 @@ fn view_top_level_arguments_are_stored_and_applied() {
                 "type MaterializedOrderedUsersView @storage(mode: Materialized) { name: String }",
             ),
             add_view(
-                "User(limit: 2) { name }",
+                "User(order: {name: ASC}, limit: 2) { name }",
                 "type MaterializedLimitedUsersView @storage(mode: Materialized) { name: String }",
             ),
             add_view(
-                "User(offset: 2) { name }",
+                "User(order: {name: ASC}, offset: 2) { name }",
                 "type MaterializedOffsetUsersView @storage(mode: Materialized) { name: String }",
             ),
             add_view(
@@ -125,14 +125,14 @@ fn view_top_level_arguments_are_stored_and_applied() {
             request(
                 "query { LimitedUsersView { name } }",
                 json!({ "LimitedUsersView": [
-                    { "name": "Cat" },
                     { "name": "Ann" },
+                    { "name": "Bob" },
                 ] }),
             ),
             request(
                 "query { OffsetUsersView { name } }",
                 json!({ "OffsetUsersView": [
-                    { "name": "Bob" },
+                    { "name": "Cat" },
                     { "name": "Dan" },
                 ] }),
             ),
@@ -156,14 +156,14 @@ fn view_top_level_arguments_are_stored_and_applied() {
             request(
                 "query { MaterializedLimitedUsersView { name } }",
                 json!({ "MaterializedLimitedUsersView": [
-                    { "name": "Cat" },
                     { "name": "Ann" },
+                    { "name": "Bob" },
                 ] }),
             ),
             request(
                 "query { MaterializedOffsetUsersView { name } }",
                 json!({ "MaterializedOffsetUsersView": [
-                    { "name": "Bob" },
+                    { "name": "Cat" },
                     { "name": "Dan" },
                 ] }),
             ),
