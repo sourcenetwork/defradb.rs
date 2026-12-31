@@ -10,12 +10,12 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use serde_json::Value as JsonValue;
 use tracing::instrument;
 
-use crate::document::{BlobRead, DocumentMapping};
+use crate::document::{BlobBytes, BlobRead, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
 use crate::mapper::{
-    AggregateType, BlobSelection, BlobSlice, Field as SelectField, GeneralJoin, Limit, Mutation,
-    Requestable, Select,
+    AggregateType, BlobMember, BlobSelection, BlobSlice, Field as SelectField, GeneralJoin, Limit,
+    Mutation, Requestable, Select,
 };
 
 use super::aggregates::{parse_aggregate_field, parse_group_by_value, parse_top_level_aggregate};
@@ -1273,28 +1273,25 @@ fn parse_blob_field<'source>(
         &mut members,
         visiting,
     )?;
+    let mut is_read = false;
     for member in members {
-        if member
-            .alias
-            .as_ref()
-            .is_some_and(|alias| *alias != member.name)
-        {
+        if !member.selection_set.items.is_empty() {
             return Ok(None);
         }
-        match member.name.as_str() {
-            "hash" if member.selection_set.items.is_empty() => blob = blob.with_hash(),
-            "size" if member.selection_set.items.is_empty() => blob = blob.with_size(),
-            "local" if member.selection_set.items.is_empty() => blob = blob.with_local(),
-            "bytes" if member.selection_set.items.is_empty() => {
-                blob = blob.with_bytes(parse_blob_slice(member, variables)?)
-            }
+        let asked = match member.name.as_str() {
+            "hash" => BlobMember::Hash,
+            "size" => BlobMember::Size,
+            "local" => BlobMember::Local,
+            "bytes" => BlobMember::Bytes(
+                parse_blob_slice(member, variables)?.map_or(BlobBytes::Whole, BlobBytes::Slice),
+            ),
+            "__typename" => BlobMember::TypeName,
             _ => return Ok(None),
-        }
+        };
+        is_read |= asked != BlobMember::TypeName;
+        blob = blob.with_member(member.alias.as_ref().unwrap_or(&member.name), asked);
     }
-    Ok(
-        (blob.hash || blob.size || blob.local || blob.bytes || blob.slice.is_some())
-            .then_some(blob),
-    )
+    Ok(is_read.then_some(blob))
 }
 
 fn blob_member_field(field: &graphql_parser::query::Field<'_, String>) -> SelectField {

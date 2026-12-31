@@ -2,7 +2,7 @@
 
 use schema::CollectionVersion;
 
-use crate::document::{BlobRead, DocumentMapping};
+use crate::document::{BlobBytes, BlobRead, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::mapper::cursor::{CursorAliases, CursorPageInfoFields, CursorParams};
 use crate::mapper::filter::Filter;
@@ -311,6 +311,35 @@ impl BlobSlice {
     }
 }
 
+/// One member of a Blob a selection asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobMember {
+    Hash,
+    Size,
+    Local,
+    Bytes(BlobBytes),
+    TypeName,
+}
+
+impl BlobMember {
+    pub fn field_name(self) -> &'static str {
+        match self {
+            Self::Hash => "hash",
+            Self::Size => "size",
+            Self::Local => "local",
+            Self::Bytes(_) => "bytes",
+            Self::TypeName => "__typename",
+        }
+    }
+}
+
+/// A member under the name its answer has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedMember {
+    pub name: String,
+    pub member: BlobMember,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlobSelection {
     pub field: Field,
@@ -322,6 +351,8 @@ pub struct BlobSelection {
     /// The most bytes one response carries; `0` caps nothing.
     pub cap: u64,
     pub handle: bool,
+    /// The members asked for under another name, and `__typename`.
+    pub named: Vec<NamedMember>,
 }
 
 impl BlobSelection {
@@ -335,6 +366,7 @@ impl BlobSelection {
             slice: None,
             cap: crate::limits::DEFAULT_MAX_BLOB_RESPONSE_BYTES,
             handle: false,
+            named: Vec::new(),
         }
     }
 
@@ -365,6 +397,24 @@ impl BlobSelection {
         self
     }
 
+    pub fn with_member(mut self, name: &str, member: BlobMember) -> Self {
+        if name == member.field_name() {
+            match member {
+                BlobMember::Hash => return self.with_hash(),
+                BlobMember::Size => return self.with_size(),
+                BlobMember::Local => return self.with_local(),
+                BlobMember::Bytes(BlobBytes::Whole) => return self.with_bytes(None),
+                BlobMember::Bytes(BlobBytes::Slice(slice)) => return self.with_bytes(Some(slice)),
+                BlobMember::TypeName => {}
+            }
+        }
+        self.named.push(NamedMember {
+            name: name.to_string(),
+            member,
+        });
+        self
+    }
+
     pub fn read(&self, collection: &str) -> BlobRead {
         BlobRead::of(self, collection)
     }
@@ -383,6 +433,13 @@ impl BlobSelection {
         }
         if self.bytes || self.slice.is_some() {
             select.fields.push(Requestable::Field(Field::new("bytes")));
+        }
+        for NamedMember { name, member } in self.named {
+            let field = match member.field_name() {
+                own if own == name => Field::new(own),
+                own => Field::with_alias(own, name),
+            };
+            select.fields.push(Requestable::Field(field));
         }
         select
     }

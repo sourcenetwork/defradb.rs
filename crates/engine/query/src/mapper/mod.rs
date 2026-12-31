@@ -19,7 +19,7 @@ pub use mutation::{parse_mutation_name, Mutation, MutationType};
 pub use mutation_selection::single_document_mutation_target;
 pub use mutation_selection::valid_unaliased_doc_id_selection;
 pub use types::{
-    Aggregate, AggregateTarget, AggregateType, BlobSelection, BlobSlice, Field, FullTextSearch,
-    GeneralJoin, GroupBy, Limit, OrderBy, OrderCondition, OrderDirection, Requestable, Select,
-    SelectionType, Similarity,
+    Aggregate, AggregateTarget, AggregateType, BlobMember, BlobSelection, BlobSlice, Field,
+    FullTextSearch, GeneralJoin, GroupBy, Limit, NamedMember, OrderBy, OrderCondition,
+    OrderDirection, Requestable, Select, SelectionType, Similarity,
 };

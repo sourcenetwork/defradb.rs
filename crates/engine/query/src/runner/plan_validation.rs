@@ -311,14 +311,6 @@ pub(crate) fn validate_select_in(
                 if field.kind.is_blob() {
                     let names = || nested.fields.iter().map(Requestable::field_name);
                     let unknown = names().find(|name| !BLOB_MEMBERS.contains(name));
-                    let alias = nested.fields.iter().find_map(|member| match member {
-                        Requestable::Field(member) => member.alias.as_deref(),
-                        _ => None,
-                    });
-                    if let (None, Some(alias)) = (unknown, alias) {
-                        let field = format!("{}.{}", collection.name, field.name);
-                        return Err(QueryError::blob_member_alias(&field, alias));
-                    }
                     let unknown = unknown.or_else(|| names().next()).unwrap_or_default();
                     return Err(QueryError::undefined_field(unknown, "Blob"));
                 }

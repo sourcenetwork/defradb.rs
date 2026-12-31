@@ -1,7 +1,7 @@
 //! A `Blob` field reads back as `{hash size bytes}` and writes as base64
 //! (`defra.blob.read`, `defra.blob.write`).
 
-use integration_test::actions::{Actions, AddDoc, Request};
+use integration_test::actions::{Actions, AddDoc, AddView, Request};
 use integration_test::m;
 use integration_test::scenario::{captures, Common};
 use integration_test::test_case::TestCase;
@@ -350,26 +350,62 @@ fn a_blobs_members_may_come_through_fragments() {
 
 #[test]
 #[mantra_macros::req_test("defra.blob.read")]
-fn a_renamed_member_of_a_blob_is_refused() {
-    let refused = |members: &str, alias: &str| {
-        Request {
-            request: format!("query {{ Recording {{ audio {{ {members} }} }} }}").into(),
-            expected_data: json!(null),
-            expected_error: Some(format!(
-                "a member of a Blob cannot be renamed. Field: Recording.audio, Alias: {alias}"
-            )),
-            ..Default::default()
-        }
-        .into()
-    };
+fn a_blobs_members_answer_under_the_names_they_are_given() {
     case(vec![
         add(recording(None)),
         hello_recording(),
-        refused("s: size", "s"),
-        refused(
-            "hash a: bytes(offset: 0, length: 2) b: bytes(offset: 2, length: 2)",
-            "a",
+        hello_answers(
+            "query { Recording { audio { hash s: size here: local } } }",
+            json!({ "hash": HELLO, "s": 5, "here": true }),
         ),
+        hello_answers(
+            "query { Recording { audio {
+                a: bytes(offset: 0, length: 2)
+                b: bytes(offset: 2, length: 2)
+                bytes
+            } } }",
+            json!({ "a": "aGU=", "b": "bGw=", "bytes": "aGVsbG8=" }),
+        ),
+        hello_answers(
+            "query { Recording { audio { __typename size } } }",
+            json!({ "__typename": "Blob", "size": 5 }),
+        ),
+        Request {
+            request: "query { Recording { audio { a: bytes(offset: 9) } } }".into(),
+            expected_data: json!(null),
+            expected_error: Some(
+                "bytes offset is past the end. Field: Recording.audio, Offset: 9, Size: 5".into(),
+            ),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_view_whose_source_renames_a_member_of_a_blob_is_refused() {
+    case(vec![
+        add(recording(None)),
+        hello_recording(),
+        AddView {
+            query: "Recording { audio { s: size } }".into(),
+            sdl: "type SizeView @materialized(if: false) { audio: Blob }".into(),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { SizeView { audio { size } } }".into(),
+            expected_data: json!(null),
+            expected_error: Some(
+                "the source of a view cannot rename a member of a Blob. \
+                 Field: Recording.audio, Alias: s"
+                    .into(),
+            ),
+            ..Default::default()
+        }
+        .into(),
     ])
     .execute();
 }

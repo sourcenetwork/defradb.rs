@@ -746,7 +746,7 @@ impl QueryError {
     /// `field` is named with its collection, as `Recording.audio`.
     pub fn blob_member_alias(field: &str, alias: &str) -> Self {
         Self::UnknownField(format!(
-            "a member of a Blob cannot be renamed. Field: {field}, Alias: {alias}"
+            "the source of a view cannot rename a member of a Blob. Field: {field}, Alias: {alias}"
         ))
     }
 

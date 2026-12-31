@@ -212,6 +212,17 @@ fn blob_members(blob: &crate::mapper::BlobSelection) -> Vec<serde_json::Value> {
         }
         members.push(serde_json::Value::Object(bytes));
     }
+    // A view refuses such a source by the name, so it is stored without arguments.
+    for named in &blob.named {
+        if named.member != crate::mapper::BlobMember::TypeName {
+            let mut renamed = member(named.member.field_name());
+            renamed.insert(
+                "Alias".into(),
+                serde_json::Value::String(named.name.clone()),
+            );
+            members.push(serde_json::Value::Object(renamed));
+        }
+    }
     members
 }
 
