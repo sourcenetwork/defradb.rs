@@ -455,7 +455,15 @@ impl SagaxRuntime {
     pub fn close(&self) -> Result<()> {
         self.engine
             .close()
-            .map_err(|e| QueryError::execution(format!("compiled queries could not close: {e}")))
+            .map_err(|e| QueryError::execution(format!("compiled queries could not close: {e}")))?;
+        // `close` returns at once when a background job holds the cache, and that job finishes the
+        // close later: until then the directory is still locked.
+        if !self.engine.is_closed() {
+            return Err(QueryError::execution(
+                "compiled queries could not close: a background job still holds the cache",
+            ));
+        }
+        Ok(())
     }
 
     /// Run one pending background job; `false` when none is queued.
