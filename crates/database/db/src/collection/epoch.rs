@@ -8,6 +8,7 @@
 
 use crate::collection::Collection;
 use crate::collection::CollectionMap;
+use crate::read::lensed::generation_cache::GenerationCache;
 use kovan::Atom;
 use regolith::sync::Notify;
 use std::sync::Arc;
@@ -26,6 +27,13 @@ pub(crate) struct EpochedCollections {
     map: Atom<VersionedMap>,
     changed: Notify,
     on_change: Atom<Option<ChangeHook>>,
+    /// The collections read-only transactions loaded, by registered name, for
+    /// one committed schema version. That version names every definition,
+    /// index status and lens a load reads, so a snapshot that sees the same
+    /// version would load the same collection. The map above follows the
+    /// commits of this process instead, and may be ahead of a snapshot
+    /// (`proofs/tla/CommittedHandles.tla`).
+    pub(crate) committed: GenerationCache<Collection>,
 }
 
 impl EpochedCollections {
@@ -34,6 +42,7 @@ impl EpochedCollections {
             map: Atom::new(VersionedMap { map, epoch: 0 }),
             changed: Notify::new(),
             on_change: Atom::new(None),
+            committed: GenerationCache::default(),
         }
     }
 
