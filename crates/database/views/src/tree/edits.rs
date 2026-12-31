@@ -68,13 +68,13 @@ impl TreeEdits {
         };
         let mut nodes = TxnNodes::new(headstore);
         let mut tree = Tree::from_root(root, DEFAULT_TARGET);
-        for (key, value) in self.changes {
-            match value {
-                Some(value) => tree.insert(&mut nodes, key.to_vec(), value).await,
-                None => tree.remove(&mut nodes, &key).await,
-            }
+        let changes = self
+            .changes
+            .into_iter()
+            .map(|(key, value)| (key.to_vec(), value));
+        tree.apply(&mut nodes, changes)
+            .await
             .map_err(Error::ViewTree)?;
-        }
         let written = nodes.write(tree.root()).await?;
         if tree.root() != root {
             write_root(headstore, view, generation, tree.root()).await?;

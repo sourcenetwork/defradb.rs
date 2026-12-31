@@ -9,15 +9,16 @@ pub(super) const PROPERTIES: &[Property] = &[
         // its open chunk, the byte cap that bounds the open chunk
         // (`open_bounded`), `build` over a sorted list, the one-pass
         // `Builder`, the windowed edit level by level and walked up to the
-        // root with the single-child `collapse`, `diff`'s walk against a
+        // root with the single-child `collapse`, many edits merged and cut in
+        // one pass, `diff`'s walk against a
         // per-key comparison, the injective node encoding, and its decoder,
         // which reads a node's bytes back and refuses bytes after them. SHA-256 is
         // trusted collision-free; an edit's window is any run of chunks that
         // holds the change, where Rust finds it by key.
         family: "Prolly tree catch-up",
-        name: "chunks_append / closes_append / chunks_flatten / chunks_nonempty / chunks_shrink / open_bounded / build / sorted_insert / sorted_erase / eq_of_same_entries / build_same_entries / insert_comm / erase_insert_comm / insert_insert / canon_chunks / rewrite_level_refines / rewrite_level_up / walk_levels / edit_root / builder_root / diff_eq / mergeDiff_spec / encode_injective / decode_encode / decode_refuses_trailing",
+        name: "chunks_append / closes_append / chunks_flatten / chunks_nonempty / chunks_shrink / open_bounded / build / sorted_insert / sorted_erase / eq_of_same_entries / build_same_entries / insert_comm / erase_insert_comm / insert_insert / canon_chunks / rewrite_level_refines / rewrite_level_up / walk_levels / edit_root / merge_eq_changes / cuts_refine / batch_levels / batch_root / builder_root / diff_eq / mergeDiff_spec / encode_injective / decode_encode / decode_refuses_trailing",
         axis: Lean,
-        anchor: "crates/foundation/prolly/src/chunk.rs Chunker::push, Chunker::finish, chunk; crates/foundation/prolly/src/hash.rs is_boundary; crates/foundation/prolly/src/tree.rs Tree::build, raise, collapse; crates/foundation/prolly/src/build.rs Builder::push, Builder::finish, Builder::feed, Builder::close; crates/foundation/prolly/src/edit.rs Tree::edit, rewrite_level, splice; crates/foundation/prolly/src/diff.rs diff, Walk::open, Walk::take; crates/foundation/prolly/src/node.rs Node::encode, Node::decode, Item::encoded_len, MAX_CHUNK_BYTES",
+        anchor: "crates/foundation/prolly/src/chunk.rs Chunker::push, Chunker::finish, chunk; crates/foundation/prolly/src/hash.rs is_boundary; crates/foundation/prolly/src/tree.rs Tree::build, raise, collapse; crates/foundation/prolly/src/build.rs Builder::push, Builder::finish, Builder::feed, Builder::close; crates/foundation/prolly/src/edit.rs Tree::edit, rewrite_level, splice; crates/foundation/prolly/src/batch.rs Tree::apply, rewrite_window, Merge::chunk, Merge::rest; crates/foundation/prolly/src/diff.rs diff, Walk::open, Walk::take; crates/foundation/prolly/src/node.rs Node::encode, Node::decode, Item::encoded_len, MAX_CHUNK_BYTES",
         model_ref: "ProllyTree (lake build)",
         tiers: &[Boundary],
         bound_by: "",
