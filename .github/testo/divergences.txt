@@ -348,6 +348,10 @@ testo blob::read::a_long_value_reads_back_as_its_whole_base64_with_no_line_break
 # Go keeps a Blob's text in one badger entry, limited to 1 MiB, so it cannot store the value this test reads; Rust stores it and refuses only the oversized read.
 testo blob::read::a_value_over_the_cap_is_refused_and_hash_and_size_still_answer
 # Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
+testo blob::read::a_view_reads_the_blob_of_a_related_document
+# Go keeps a Blob's text in one badger entry, limited to 1 MiB, so it cannot store the value this test reads.
+testo blob::read::a_whole_document_read_leaves_out_bytes_over_the_cap
+# Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
 testo blob::read::bytes_alone_is_the_whole_value_in_padded_base64
 # Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
 testo blob::write::a_create_answers_the_blob_object_the_query_reads_back
