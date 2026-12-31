@@ -317,7 +317,7 @@ impl RegolithStore {
     /// compacted since it opened (what an earlier run left is not known, and
     /// a store that is already compact compacts in microseconds) or has been
     /// written, since the last compaction began, with at least a
-    /// [`WRITTEN_FRACTION`]th of its table bytes: the most superseded data
+    /// `WRITTEN_FRACTION`th of its table bytes: the most superseded data
     /// those writes can have left behind. Writes that are still in the
     /// memtable count, and so do writes that landed while that compaction ran.
     pub fn compaction_due(&self) -> bool {
