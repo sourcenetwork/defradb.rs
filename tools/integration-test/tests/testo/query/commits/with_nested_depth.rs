@@ -193,3 +193,67 @@ fn commits_nested_selections_keep_their_order_filter_and_typename() {
         }),
     );
 }
+
+#[test]
+#[mantra_macros::req_test("defra.query.commits.nested_depth")]
+fn nested_commit_filter_keeps_what_the_commits_filter_keeps() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: "type Users @branchable { title: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "title": "Dune" })),
+                common: Common {
+                    capture: captures([("doc", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            UpdateDoc {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc"),
+                doc_map: json!({ "title": "Emma" }),
+                expected_data: json!({}),
+                ..Default::default()
+            }
+            .into(),
+            // A collection commit's `fieldName` is null, and so is its head's.
+            Request {
+                request: r#"query {
+                    collection: _commits(filter: {fieldName: {_eq: null}}, order: {height: DESC}, limit: 1) {
+                        height
+                        neq: heads(filter: {fieldName: {_neq: "title"}}) { height fieldName }
+                        nin: heads(filter: {fieldName: {_nin: ["title"]}}) { height fieldName }
+                        unnamed: heads(filter: {fieldName: {_eq: null}}) { height fieldName }
+                        titled: heads(filter: {fieldName: {_eq: "title"}}) { height fieldName }
+                    }
+                    title: _commits(filter: {fieldName: {_eq: "title"}}, order: {height: DESC}, limit: 1) {
+                        neq: heads(filter: {fieldName: {_neq: "title"}}) { height fieldName }
+                        titled: heads(filter: {fieldName: {_eq: "title"}}) { height fieldName }
+                    }
+                }"#
+                .into(),
+                expected_data: json!({
+                    "collection": [{
+                        "height": 2,
+                        "neq": [{ "height": 1, "fieldName": null }],
+                        "nin": [{ "height": 1, "fieldName": null }],
+                        "unnamed": [{ "height": 1, "fieldName": null }],
+                        "titled": [],
+                    }],
+                    "title": [{ "neq": [], "titled": [{ "height": 1, "fieldName": "title" }] }],
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}

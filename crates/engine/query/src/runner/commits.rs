@@ -3,8 +3,7 @@
 //! Contains methods for executing _commits system collection queries:
 //! - `execute_commits_query()` - Main commits query handler
 //! - `render_commit()` / `render_nested()` / `render_document_fields()` / `fetch_version_data()`
-//! - `generate_commit_group_key()` / `json_value_to_key()` / `build_commits_mapping()`
-//! - `commit_to_fields()` / `compare_json_values()`
+//! - `generate_commit_group_key()` / `json_value_to_key()` / `compare_json_values()`
 
 use std::sync::Arc;
 
@@ -27,6 +26,7 @@ use super::commits_numeric::{
 };
 
 mod aggregate;
+mod filter;
 mod grouping;
 mod rendering;
 
@@ -258,14 +258,14 @@ impl QueryRunner {
             commits.retain(|_| keep.next().unwrap_or(false));
         }
 
-        // Build a mapping for commit fields (needed for filter evaluation)
-        let mapping = Self::build_commits_mapping();
-
         // Apply filter if present
         if let Some(ref filter) = select.filter {
             commits.retain(|commit| {
-                let fields = Self::commit_to_fields(commit, &mapping);
-                filter.matches(&fields, &mapping).unwrap_or(true)
+                filter::commit_matches(filter, |name| {
+                    commit
+                        .get(name)
+                        .and_then(|value| crate::json_convert::normal_value_to_json(value).ok())
+                })
             });
         }
 

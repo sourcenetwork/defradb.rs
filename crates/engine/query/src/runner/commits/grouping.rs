@@ -54,47 +54,6 @@ impl QueryRunner {
         }
     }
 
-    /// Build a DocumentMapping for commit fields.
-    pub(super) fn build_commits_mapping() -> crate::document::DocumentMapping {
-        let mut mapping = crate::document::DocumentMapping::new();
-        mapping.add(0, "cid");
-        mapping.add(1, "height");
-        mapping.add(2, "fieldName");
-        mapping.add(3, "docID");
-        mapping.add(4, "delta");
-        mapping.add(5, "collectionVersionId");
-        mapping.add(6, "links");
-        mapping.add(7, "heads");
-        mapping.add(8, "signature");
-        mapping
-    }
-
-    /// Convert a commit document to a fields array for filter evaluation.
-    pub(super) fn commit_to_fields(
-        commit: &document::CommitRow,
-        _mapping: &crate::document::DocumentMapping,
-    ) -> Vec<Option<JsonValue>> {
-        let field_names = [
-            "cid",
-            "height",
-            "fieldName",
-            "docID",
-            "delta",
-            "collectionVersionId",
-            "links",
-            "heads",
-            "signature",
-        ];
-        field_names
-            .iter()
-            .map(|name| {
-                commit
-                    .get(name)
-                    .and_then(|v| crate::json_convert::normal_value_to_json(v).ok())
-            })
-            .collect()
-    }
-
     /// Compare two JSON values for ordering.
     pub(super) fn compare_json_values(
         a: Option<&document::NormalValue>,

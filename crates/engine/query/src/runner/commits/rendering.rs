@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::mapper::{OrderBy, OrderDirection, Requestable, Select};
 
 use super::super::{DocFetcher, QueryRunner};
+use super::filter::commit_matches;
 
 impl QueryRunner {
     /// Render a Document's fields as a JSON object using only the fields requested by a Select.
@@ -175,10 +176,9 @@ impl QueryRunner {
                 let mut kept: Vec<&JsonValue> = items
                     .iter()
                     .filter(|item| {
-                        select
-                            .filter
-                            .as_ref()
-                            .is_none_or(|filter| filter.matches_json_object(item).unwrap_or(false))
+                        select.filter.as_ref().is_none_or(|filter| {
+                            commit_matches(filter, |name| item.get(name).cloned())
+                        })
                     })
                     .collect();
                 if let Some(order_by) = &select.order_by {
