@@ -106,9 +106,10 @@ If two indexed branches match ages 55 and 19, ascending order returns 19 first a
 # `go.index.order.composite`: `order` against a composite index
 
 - **Parents:** ["go.index.order"]
-- **Scenarios:** ["index.order-query-with-composite-index-order-mismatch-asc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-asc-and-desc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-desc-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-end-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-middle-should-not-use-index"]
+- **Scenarios:** ["index::composite_order_only::order_only_scans_forward_and_backward_but_sorts_a_partial_match", "index::composite_order_only::order_only_with_compiled_queries_off", "index.order-query-with-composite-index-order-mismatch-asc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-asc-and-desc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-desc-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-end-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-middle-should-not-use-index"]
 
-A multi-field `order` whose directions match neither the composite index nor its exact reverse, or that puts a non-indexed field in the middle or end, does not use the index (0 index fetches) and still returns correctly ordered results.
+An unfiltered `order` on the fields of a composite index in index order scans forward when all directions match and backward when all are reversed. Both return ties on the first field in the requested order of the second, with one index fetch per document and no separate sort.
+A multi-field `order` whose directions match neither the composite index nor its exact reverse, or that puts a non-indexed field in the middle or end, does not use the index (0 index fetches) and still returns correctly ordered results. For an index on `name ASC, age DESC`, ordering by `name ASC, age ASC` requires a separate sort.
 
 # `go.index.order.relation`: `order` on related or relation ID fields
 
@@ -585,6 +586,24 @@ A `CodesOnly` index over a collection any version of whose history came through 
 - **Scenarios:** ["vector_drop_pending::dropping_a_vector_index_reclaims_its_pending_entries"]
 
 Dropping a vector index removes it from the collection's index list. When the drop's storage cleanup finishes, none of that index's stored build entries, deferred writes, or DiskANN pending-log entries remain. The pending log's append position is left unchanged, and other indexes keep their definitions and stored entries.
+
+# `defra.collection.truncate.vector-epoch`: Truncating a collection retires vector epochs in bounded transactions
+
+- **Parents:** ["go.collection.truncate.basic"]
+- **Scenarios:** ["a_surviving_document_keeps_the_live_epoch", "vector_epoch::truncate_retires_the_old_build_and_keeps_new_writes", "vector_epoch::reopen_resumes_retired_epoch_cleanup", "vector_epoch::drop_reclaims_retired_and_live_epochs", "vector_epoch::client::truncate_then_write_through_explicit_clients", "vector_epoch::cleanup_keeps_storage_full_and_latched_errors_typed"]
+
+Empty vector indexes keep their current epoch. A full collection truncate switches each populated vector index to a fresh live epoch in one durable transaction, then removes the retired epoch's graph keys and pending log in bounded pages. Searches and writes see either the whole old build or the whole new build, never a half-cleared graph. Writes that commit after the switch land in the new epoch and survive cleanup. If cleanup stops, its marker resumes from the last committed page; a discarded switch leaves the old pointer, graph and pending log unchanged.
+
+Opening the database resumes recorded cleanup without requiring another truncate. Dropping the index removes its live and retired builds and epoch metadata; append heads retain their monotonic positions. Cleanup propagates typed storage failures unchanged. A truncate does not retire a vector build while documents that survived its purge still exist.
+
+# `defra.index.vector.epoch_identity`: Cached vectors and merge plans belong to one epoch
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["vector_epoch::cache_reads_and_merge_plans_do_not_cross_epochs", "vector_epoch::reindex_clear_retains_epoch_and_counts_bounded_pages"]
+
+A DiskANN search never uses loaded codes or a pending-log copy from another epoch, even when graph generations, node IDs and log positions repeat. Old snapshots may still read their own epoch. Applying a merge plan prepared for a retired epoch does not change the live epoch's graph or pending log, including when that live graph is already trained. These properties do not depend on a post-truncate process-local cache reset.
+
+Paged clearing for a reindex retains the live epoch pointer; only destruction of the index removes it. Pages count the actual graph and log entries removed, across the retired and live builds together.
 
 # `defra.index.vector.diskann_merge_bounded`: A DiskANN merge always commits, and a backlog of any size drains
 

@@ -8,10 +8,17 @@
         ],
         annotations: [
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
+            // Only the FFI fixture can drain the one-slot queue before polling.
+            { path: "crates/entry-points/ffi/src/query/exec/", source: "content", pattern: "*/exec/tests.rs" },
             // Only the builder fixtures can hand a write a bad memoized signature,
             // or a remote signer registered without its public key.
             { path: "crates/database/db/src/block/builder/", source: "content", pattern: "**/builder/mod.rs" },
             { path: "crates/database/db/tests/block/", source: "content", pattern: "**/builder_tests.rs" },
+            // Native optional lists can contain numbers no JSON client can send.
+            { path: "crates/building-blocks/document/tests/integration/", source: "content", pattern: "*/encoding_tests.rs" },
+            // Sync queries have no client surface yet (#4044), so their
+            // tests drive the database API.
+            { path: "crates/database/db/tests/sync_query/", source: "content", pattern: "*.rs" },
             // The signer key's one spelling: the embedded client builders and their
             // evidence verifiers, the session's refusal before any wave, and the FFI
             // registration take a key through one check no testo client reaches
@@ -29,13 +36,12 @@
             { path: "crates/database/db/tests/read/", source: "content", pattern: "*/float32_reopen.rs" },
             // Deferred index fixtures check pending keys on cleanup and
             // legacy whole-key position records during a drain or rebuild.
+            { path: "crates/database/db/src/collection/ops/truncate/", source: "content", pattern: "*/deferred.rs" },
             { path: "crates/database/db/src/index/deferred/", source: "content", pattern: "*.rs" },
             // These DB tests cover arrival retention, marking and visibility.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
             { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
-            // A direct ID selector refreshes one of two stored view caches.
-            { path: "crates/database/db/tests/view/", source: "content", pattern: "*/ops.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
             // Unit tests that prove a requirement nothing in the integration
@@ -90,12 +96,12 @@
             // prepared operation into a native create.
             { path: "crates/database/db/src/read/", source: "content", pattern: "*/versioned_replay_tests.rs" },
             { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/document_parts.rs" },
-            // A native patch exposes the assigned IDs as well as the old document's values.
-            { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/copied_field.rs" },
             { path: "crates/database/db/tests/index/", source: "content", pattern: "*/legacy_json.rs" },
             { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
+            // Testo cannot inspect the raw CRDT byte before collection validation.
+            { path: "crates/foundation/schema/src/", source: "content", pattern: "*/ctype.rs" },
             // BLS is refused by three verifiers no integration client speaks:
             // a Postgres cleartext password, a pinc peer-identity challenge,
             // and a P2P management actor token.
