@@ -24,6 +24,10 @@ A view over another view (`OuterView` over `UserView`) is refused too, after its
 A view over another view does not know which documents its rows came from, so its node stores
 its rows without groups and has nothing to send.
 
+A view over a `@dagless` collection is refused last of all. Such a collection keeps no commits,
+and what was read of a document is recorded by its commits, so its node stores the view's rows
+without groups too (`ViewDaglessSource.lean`) and has nothing to send.
+
 Two things the rule does not look at:
 - encryption: every view skips any source document whose composite block, or a block of a
   field the view reads, is encrypted (`ViewEncryptedSkip.lean`), so an encrypted field never
@@ -106,7 +110,8 @@ Rust this stands for:
   `AddP2PCollections`, the replicator's collection check and `SyncDocuments` through
   `crates/database/db/src/view/sync_eligibility.rs` `DB::view_sync_refusal`; it reads the
   active definition's scope from `crates/database/views/src/grouping/mod.rs` `view_scope`, and
-  whether its query reads another view from `view_source` there (`overView` here), which
+  whether its query reads another view or a `@dagless` collection from `ungrouped_source`
+  there (`overView` and `overDagless` here), which
   `crates/database/db/src/view/output.rs` `DB::build_output` also reads to store rows without groups. The
   send and admission paths call it as they are built (stage 4), with `generation_refusal`, the
   scope of the generation each of them works on (`ViewEligibility`'s `GenOk`);
@@ -133,9 +138,12 @@ structure Defs (C : Type) where
   single : C → Bool
   -- Whether the query of this node's active definition of a view reads another view.
   overView : C → Bool
+  -- Whether the query of this node's active definition of a view reads a `@dagless` collection.
+  overDagless : C → Bool
 
 -- Why a view is not eligible: a source it reaches has a policy, named `{collection}`, or its
--- active definition is not Single scope, or its query reads another view.
+-- active definition is not Single scope, or its query reads another view or a `@dagless`
+-- collection.
 inductive Reason (C : Type) where
   -- The source with a policy that is named.
   | sourcePolicy (c : C)
@@ -143,6 +151,8 @@ inductive Reason (C : Type) where
   | scope
   -- The view's source is itself a view, whose sync is not built yet.
   | viewSource
+  -- The view's source keeps no commits, so there are no versions of the view to send.
+  | daglessSource
   deriving DecidableEq
 
 -- Any collection names.
@@ -322,8 +332,11 @@ def refusal (d : Defs C) (v : C) : Option (Reason C) :=
   match policyRefusal d v with
   -- A source with a policy: that is the reason.
   | some r => some r
-  -- No policy: the scope decides, then whether the source is a view.
-  | none => if d.single v then (if d.overView v then some .viewSource else none) else some .scope
+  -- No policy: the scope decides, then whether the source is a view, then whether it is dagless.
+  | none =>
+    if d.single v then
+      (if d.overView v then some .viewSource else if d.overDagless v then some .daglessSource else none)
+    else some .scope
 
 -- A view is eligible when no reason refuses it.
 def eligible (d : Defs C) (v : C) : Bool := (refusal d v).isNone
@@ -357,18 +370,21 @@ theorem policyRefusal_none_iff (d : Defs C) (v : C) :
     have := hall m hm.1; simp_all
 
 -- No reason at all exactly when there is no policy reason, the view is Single and it reads
--- no other view.
+-- no other view and no `@dagless` collection.
 theorem refusal_none_iff (d : Defs C) (v : C) :
-    refusal d v = none ↔ policyRefusal d v = none ∧ d.single v = true ∧ d.overView v = false := by
+    refusal d v = none ↔ policyRefusal d v = none ∧ d.single v = true ∧ d.overView v = false ∧
+      d.overDagless v = false := by
   -- Unfold the two steps.
   unfold refusal
   -- Every case of the policy reason, the scope and the source.
-  cases hp : policyRefusal d v <;> cases hs : d.single v <;> cases ho : d.overView v <;> simp
+  cases hp : policyRefusal d v <;> cases hs : d.single v <;> cases ho : d.overView v <;>
+    cases hd : d.overDagless v <;> simp
 
 -- The rule: eligible exactly when no reached source has a policy, the view is Single and it
--- reads no other view.
+-- reads no other view and no `@dagless` collection.
 theorem eligible_iff (d : Defs C) (v : C) :
-    eligible d v = true ↔ (∀ c ∈ d.reach v, d.policy c = false) ∧ d.single v = true ∧ d.overView v = false := by
+    eligible d v = true ↔ (∀ c ∈ d.reach v, d.policy c = false) ∧ d.single v = true ∧ d.overView v = false ∧
+      d.overDagless v = false := by
   -- Eligible means no reason; no reason means no policy reason, Single and no view read.
   rw [eligible, Option.isNone_iff_eq_none, refusal_none_iff, policyRefusal_none_iff]
 
@@ -380,7 +396,8 @@ theorem refusal_source (d : Defs C) (v c : C) (h : refusal d v = some (.sourcePo
   -- What the policies said.
   cases hp : policyRefusal d v with
   -- Nothing: then the reason is the scope or a view read, never a policy.
-  | none => rw [hp] at h; cases hs : d.single v <;> cases ho : d.overView v <;> simp [hs, ho] at h
+  | none => rw [hp] at h; cases hs : d.single v <;> cases ho : d.overView v <;>
+    cases hd : d.overDagless v <;> simp [hs, ho, hd] at h
   -- A policy reason: it is the one given.
   | some r => rw [hp] at h; exact h
 
@@ -416,9 +433,19 @@ theorem view_source_refusal (d : Defs C) (v : C) (hpub : ∀ c ∈ d.reach v, d.
   -- The scope is Single, so the source decides, and it is a view.
   simp [refusal, hp, hs, ho]
 
+-- A Single view over public sources whose query reads a `@dagless` collection, and no view, is
+-- refused for that.
+theorem dagless_source_refusal (d : Defs C) (v : C) (hpub : ∀ c ∈ d.reach v, d.policy c = false)
+    (hs : d.single v = true) (ho : d.overView v = false) (hd : d.overDagless v = true) :
+    refusal d v = some .daglessSource := by
+  -- No policy reason.
+  have hp := (policyRefusal_none_iff d v).2 hpub
+  -- The scope is Single and the source is no view, so the last check decides: it is dagless.
+  simp [refusal, hp, hs, ho, hd]
+
 -- One node's definitions hold at least what another's do: every policy of the first is in
 -- the second, the second reaches at least as much, and the view is Single, or reads no other
--- view, on the second only if it does on the first.
+-- view and no `@dagless` collection, on the second only if it does on the first.
 def Grows (d d' : Defs C) (v : C) : Prop :=
   -- Policies only added.
   (∀ c, d.policy c = true → d'.policy c = true) ∧
@@ -427,16 +454,19 @@ def Grows (d d' : Defs C) (v : C) : Prop :=
   -- Single scope only lost.
   (d'.single v = true → d.single v = true) ∧
   -- A source that is a view only gained.
-  (d'.overView v = false → d.overView v = false)
+  (d'.overView v = false → d.overView v = false) ∧
+  -- A dagless source only gained.
+  (d'.overDagless v = false → d.overDagless v = false)
 
 -- Adding a policy or a reached source, losing Single scope or reading a view never makes a view eligible:
 -- if it is eligible after, it was eligible before.
 theorem eligible_mono (d d' : Defs C) (v : C) (hg : Grows d d' v) (h : eligible d' v = true) :
     eligible d v = true := by
-  -- No reached source has a policy after, and the view is Single and reads no view after.
-  obtain ⟨h', hs', ho'⟩ := (eligible_iff d' v).1 h
-  -- Show all three for before: the last two from after.
-  refine (eligible_iff d v).2 ⟨fun c hc => ?_, hg.2.2.1 hs', hg.2.2.2 ho'⟩
+  -- No reached source has a policy after, and the view is Single and reads no view and no
+  -- dagless collection after.
+  obtain ⟨h', hs', ho', hd'⟩ := (eligible_iff d' v).1 h
+  -- Show all four for before: the last three from after.
+  refine (eligible_iff d v).2 ⟨fun c hc => ?_, hg.2.2.1 hs', hg.2.2.2.1 ho', hg.2.2.2.2 hd'⟩
   -- Whether it had a policy.
   cases hp : d.policy c
   -- It had none.
@@ -472,7 +502,8 @@ theorem activation_not_single_ineligible (d : Defs C) (v : C) (hs : d.single v =
 -- that agree there decide alike, and name the same source.
 theorem refusal_local (d d' : Defs C) (v : C) (hr : d.reach v = d'.reach v)
     (hp : ∀ c ∈ d.reach v, d.policy c = d'.policy c) (hn : ∀ c ∈ d.reach v, d.name c = d'.name c)
-    (hs : d.single v = d'.single v) (ho : d.overView v = d'.overView v) :
+    (hs : d.single v = d'.single v) (ho : d.overView v = d'.overView v)
+    (hd : d.overDagless v = d'.overDagless v) :
     refusal d v = refusal d' v := by
   -- The sources with a policy are the same list on both.
   have hf : (d.reach v).filter d.policy = (d'.reach v).filter d'.policy := by
@@ -509,15 +540,15 @@ theorem refusal_local (d d' : Defs C) (v : C) (hr : d.reach v = d'.reach v)
     -- Same filtered list, same pick.
     rw [hf, hpick _ (fun c hc => hn c (by rw [hr]; exact (List.mem_filter.1 hc).1))]
   -- And the scope and the source agree, so the whole rule does.
-  unfold refusal; rw [hpr, hs, ho]
+  unfold refusal; rw [hpr, hs, ho, hd]
 
 -- Two nodes can disagree about one view, when one holds a policy the other does not.
 theorem nodes_may_disagree :
     ∃ (d d' : Defs Nat), eligible d 0 = true ∧ eligible d' 0 = false := by
   -- View 0 reaches source 1 and is Single on both; one node has no policies, the other a
   -- policy on source 1.
-  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true, fun _ => false⟩,
-    ⟨fun c => c == 1, fun _ => [], fun _ => [1], fun _ => true, fun _ => false⟩, ?_, ?_⟩
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true, fun _ => false, fun _ => false⟩,
+    ⟨fun c => c == 1, fun _ => [], fun _ => [1], fun _ => true, fun _ => false, fun _ => false⟩, ?_, ?_⟩
   -- The first node finds no reason.
   · rfl
   -- The second finds source 1's policy.
@@ -557,7 +588,8 @@ theorem refusal_first_by_name (d : Defs C) (v c : C) (h : refusal d v = some (.s
 -- planner reached the sources in.
 theorem refusal_order_free (d d' : Defs C) (v : C) (hpol : d.policy = d'.policy) (hname : d.name = d'.name)
     (hperm : (d.reach v).Perm (d'.reach v)) (hinj : ∀ a ∈ d.reach v, ∀ b ∈ d.reach v, d.name a = d.name b → a = b)
-    (hs : d.single v = d'.single v) (ho : d.overView v = d'.overView v) :
+    (hs : d.single v = d'.single v) (ho : d.overView v = d'.overView v)
+    (hd : d.overDagless v = d'.overDagless v) :
     refusal d v = refusal d' v := by
   -- The policy reasons agree.
   have hpr : policyRefusal d v = policyRefusal d' v := by
@@ -569,7 +601,7 @@ theorem refusal_order_free (d d' : Defs C) (v : C) (hpol : d.policy = d'.policy)
     rw [pickLeast_same_members d.name _ _ (fun c => (hperm.filter d.policy).mem_iff)
       (fun a ha b hb => hinj a (List.mem_filter.1 ha).1 b (List.mem_filter.1 hb).1)]
   -- And the scope and the source agree, so the whole rule does.
-  unfold refusal; rw [hpr, hs, ho]
+  unfold refusal; rw [hpr, hs, ho, hd]
 
 /-! ## RED: the old rule that refused encrypted reads -/
 
@@ -582,7 +614,7 @@ def oldEligible (d : Defs C) (encReads : C → Bool) (v : C) : Bool := eligible 
 theorem red_old_rule_refuses_encrypted_reads :
     ∃ (d : Defs Nat) (encReads : Nat → Bool), eligible d 0 = true ∧ oldEligible d encReads 0 = false := by
   -- No policies anywhere, view 0 Single; it reads an encrypted field.
-  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true, fun _ => false⟩, fun _ => true, ?_, ?_⟩
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true, fun _ => false, fun _ => false⟩, fun _ => true, ?_, ?_⟩
   -- Eligible under the rule.
   · rfl
   -- Refused under the old rule.
@@ -598,7 +630,7 @@ def eligibleIgnoringScope (d : Defs C) (v : C) : Bool := (policyRefusal d v).isN
 theorem red_scope_unchecked :
     ∃ (d : Defs Nat), eligibleIgnoringScope d 0 = true ∧ eligible d 0 = false := by
   -- No policies anywhere; view 0 is not Single.
-  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => false, fun _ => false⟩, ?_, ?_⟩
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => false, fun _ => false, fun _ => false⟩, ?_, ?_⟩
   -- The policies alone pass it.
   · rfl
   -- The rule refuses it for its scope.
@@ -614,8 +646,24 @@ def eligibleIgnoringViewSource (d : Defs C) (v : C) : Bool := (policyRefusal d v
 theorem red_view_source_unchecked :
     ∃ (d : Defs Nat), eligibleIgnoringViewSource d 0 = true ∧ eligible d 0 = false := by
   -- No policies anywhere; view 0 is Single and reads another view.
-  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true, fun _ => true⟩, ?_, ?_⟩
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true, fun _ => true, fun _ => false⟩, ?_, ?_⟩
   -- The policies and the scope pass it.
+  · rfl
+  -- The rule refuses it for its source.
+  · rfl
+
+-- The rule without its last check.
+def eligibleIgnoringDagless (d : Defs C) (v : C) : Bool :=
+  -- The policies, the scope and whether the source is a view, and nothing more.
+  (policyRefusal d v).isNone && d.single v && !d.overView v
+
+-- RED: a rule without the last check counts a Single view over a `@dagless` collection
+-- eligible. Its node stores no groups for it, so it would be added and then never sent.
+theorem red_dagless_source_unchecked :
+    ∃ (d : Defs Nat), eligibleIgnoringDagless d 0 = true ∧ eligible d 0 = false := by
+  -- No policies anywhere; view 0 is Single and reads a dagless collection.
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true, fun _ => false, fun _ => true⟩, ?_, ?_⟩
+  -- The policies, the scope and the view check pass it.
   · rfl
   -- The rule refuses it for its source.
   · rfl
@@ -640,8 +688,8 @@ def deliveredSendOnly (s _r : Defs C) (v : C) : Bool := eligible s v
 theorem red_send_only_check_admits_ineligible :
     ∃ (s r : Defs Nat), deliveredSendOnly s r 0 = true ∧ eligible r 0 = false := by
   -- The sender holds source 1 public; the receiver holds it under a policy; Single on both.
-  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true, fun _ => false⟩,
-    ⟨fun c => c == 1, fun _ => [], fun _ => [1], fun _ => true, fun _ => false⟩, ?_, ?_⟩
+  refine ⟨⟨fun _ => false, fun _ => [], fun _ => [1], fun _ => true, fun _ => false, fun _ => false⟩,
+    ⟨fun c => c == 1, fun _ => [], fun _ => [1], fun _ => true, fun _ => false, fun _ => false⟩, ?_, ?_⟩
   -- The sender sends.
   · rfl
   -- The view is not eligible on the receiver.

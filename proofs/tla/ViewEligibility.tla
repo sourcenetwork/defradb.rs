@@ -4,10 +4,10 @@
 \* source collections (read by its query directly, through a relation, or
 \* through a migration) has a policy. Until every scope's sync is built, the
 \* view must also be Single scope: one output group per source document. A view
-\* whose query reads another view does not sync yet either: it is stored without
-\* those groups. Both causes come from a view definition and behave alike on
-\* every path, so this model has one flag for the two and calls it the scope: "not
-\* Single scope" below stands for either. The
+\* whose query reads another view does not sync yet either, nor one that reads a
+\* @dagless collection: both are stored without those groups. These causes come from a view definition and behave alike on
+\* every path, so this model has one flag for them all and calls it the scope: "not
+\* Single scope" below stands for any of them. The
 \* scope comes from the view's active definition, so a node that activates a
 \* definition of another scope stops syncing the view, as a policy stops it.
 \* Every path also reads the scope of the generation it works on: a node that
@@ -92,7 +92,8 @@
 \*                                                  own definitions: the view, every source through
 \*                                                  the query, relations and source views, and the
 \*                                                  active definition's scope and whether its query
-\*                                                  reads another view, from views::grouping,
+\*                                                  reads another view or a @dagless collection,
+\*                                                  from views::grouping,
 \*                                                  the query's shape and the lens modules'
 \*                                                  shared_state exports; then OnDemand, then the
 \*                                                  truncated mark); generation_refusal (GenOk:
@@ -194,7 +195,8 @@ ASSUME GenCheck \in {"Generation", "ActiveOnly"}
 \* What a view's eligibility reads: the view itself, its direct source, a
 \* source it reaches through a relation, one it reaches through a migration,
 \* and "scope", the view's active definition, which counts as refusing when
-\* its scope is not Single or its query reads another view. A policy and a wrong scope refuse the same way.
+\* its scope is not Single or its query reads another view or a @dagless
+\* collection. A policy and a wrong scope refuse the same way.
 Sources == {"view", "direct", "related", "migrated", "scope"}
 \* What the check reads about sources: everything, or, in the bug, the view,
 \* its direct source and its scope.

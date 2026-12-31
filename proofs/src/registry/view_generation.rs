@@ -202,4 +202,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        family: "View generations",
+        name: "by_heads_fresh / rows_fresh: a refresh of a view over a @dagless collection, stored as rows, shows every update",
+        axis: Lean,
+        anchor: "crates/database/db/src/view/output.rs DB::build_output; crates/database/views/src/grouping/mod.rs ungrouped_source; crates/database/db/src/view/member_heads.rs StoreHeads::read; crates/database/views/src/single/page.rs Target::write_group",
+        model_ref: "ViewDaglessSource (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/dagless/query.rs a_stored_view_shows_updates_after_a_refresh",
+    },
 ];

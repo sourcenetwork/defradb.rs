@@ -42,6 +42,13 @@ fn refusal_texts_are_the_requirements_words() {
         "view OuterView does not sync: it reads the view UserView"
     );
     assert_eq!(
+        ViewSyncRefusal::DaglessSource {
+            collection: "User".into()
+        }
+        .text("V"),
+        "view V does not sync: it reads User, which is @dagless"
+    );
+    assert_eq!(
         ViewSyncRefusal::NotMaterialized.text("V"),
         "view V is not materialized; only materialized views sync"
     );

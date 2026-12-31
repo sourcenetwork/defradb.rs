@@ -91,19 +91,34 @@ pub async fn view_scope(
     scope_of(&source.query, source.transform.as_deref(), lenses).await
 }
 
-/// The view that `view`'s query reads, when its source is one by `held`, the
-/// collection versions that resolve queries here. The rows of a view over a
-/// view do not say which documents they came from, so it is stored without
-/// groups whatever its scope (`defra.view.grouping.view_source`,
-/// `ViewEligibilityRule.overView`).
-pub fn view_source<'held>(
+/// A source whose rows cannot be grouped by the document they came from, so a
+/// stored view over it keeps plain rows whatever its scope.
+#[derive(Debug, Clone, Copy)]
+pub enum UngroupedSource<'held> {
+    /// Another view: its rows do not say which documents they came from
+    /// (`defra.view.grouping.view_source`, `ViewEligibilityRule.overView`).
+    View(&'held CollectionVersion),
+    /// A `@dagless` collection: its documents have no heads, so nothing
+    /// records what an output was made from (`defra.dagless.query`,
+    /// `ViewDaglessSource`).
+    Dagless(&'held CollectionVersion),
+}
+
+/// The source `view`'s query reads, by `held`, the collection versions that
+/// resolve queries here, when the view's outputs cannot be grouped by it.
+pub fn ungrouped_source<'held>(
     view: &CollectionVersion,
     held: &'held [CollectionVersion],
-) -> Option<&'held CollectionVersion> {
-    let source = view.query.as_ref()?.query.get("Name")?.as_str()?;
-    held.iter()
-        .find(|collection| collection.name == source)
-        .filter(|collection| collection.query.is_some())
+) -> Option<UngroupedSource<'held>> {
+    let name = view.query.as_ref()?.query.get("Name")?.as_str()?;
+    let source = held.iter().find(|collection| collection.name == name)?;
+    if source.query.is_some() {
+        Some(UngroupedSource::View(source))
+    } else if source.is_dagless {
+        Some(UngroupedSource::Dagless(source))
+    } else {
+        None
+    }
 }
 
 /// Reads the scope of view `name`'s definition received from a peer, once its

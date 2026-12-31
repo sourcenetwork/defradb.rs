@@ -14,8 +14,8 @@ use crate::txn::LentTxn;
 
 /// A view's output, computed on one snapshot.
 pub(super) enum BuildOutput {
-    /// A view of any scope but Single, or one over another view: its rows, in
-    /// order.
+    /// A view of any scope but Single, or one over another view or a
+    /// `@dagless` collection: its rows, in order.
     Rows(Vec<Vec<u8>>),
     /// A Single view over a collection: its groups, encrypted source documents left out.
     Groups(Vec<SourceGroup>),
@@ -42,7 +42,7 @@ impl crate::database::DB {
             .filter(|held| held.is_active && registered.contains(&held.version_id))
             .cloned()
             .collect();
-        let grouped = views::grouping::view_source(view, &held).is_none()
+        let grouped = views::grouping::ungrouped_source(view, &held).is_none()
             && views::grouping::view_scope(view, lenses.as_ref())
                 .await?
                 .is_single();

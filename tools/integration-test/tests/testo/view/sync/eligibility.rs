@@ -857,3 +857,28 @@ fn a_view_over_another_view_is_refused() {
         ],
     );
 }
+
+/// `UserView` reads `User`, which keeps no commits, so it is refused for the
+/// P2P and a replicator's collections and for `SyncDocuments`.
+#[test]
+#[mantra_macros::req_test("defra.view.sync.eligibility")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.dagless_source_refusal")]
+fn a_view_over_a_dagless_collection_is_refused() {
+    let refusal = ViewSyncRefusal::DaglessSource {
+        collection: "User".into(),
+    };
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            node("db0"),
+            node("db1"),
+            collection("db0", "type User @dagless { name: String }"),
+            user_view("db0"),
+            add("db0", "UserView", Some(refusal.clone())),
+            p2p_collections("db0", 0),
+            add_to_replicator("db0", "db1", "UserView", Some(refusal.clone())),
+            no_replicators("db0"),
+            sync("db0", "UserView", refusal),
+        ],
+    );
+}

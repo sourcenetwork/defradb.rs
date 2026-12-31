@@ -3,7 +3,7 @@
 //!
 //! A view syncs when, by this node's own definitions, no source its query
 //! reads has a policy, its active definition is Single scope and reads no
-//! other view, it is stored, and it is not truncated. The first cause that applies, in that order, is
+//! other view and no `@dagless` collection, it is stored, and it is not truncated. The first cause that applies, in that order, is
 //! the one a refused call and the listing's `Sync` give.
 
 mod refusal;
@@ -17,7 +17,7 @@ use schema::CollectionVersion;
 use serde::Serialize;
 
 use crate::error::{Error, Result};
-use crate::grouping::{view_scope, view_source};
+use crate::grouping::{ungrouped_source, view_scope, UngroupedSource};
 use crate::reach::Reach;
 
 /// Whether `view` syncs on this node, and if not, why
@@ -47,7 +47,7 @@ pub async fn view_sync_eligibility(
 
 /// The causes this node's definitions give, before the view's storage here:
 /// a source under a policy, then a scope that does not sync yet, then a
-/// source that is itself a view.
+/// source that is itself a view or is `@dagless`.
 pub async fn definition_refusal(
     view: &CollectionVersion,
     held: &[CollectionVersion],
@@ -65,7 +65,8 @@ pub async fn definition_refusal(
 /// Why the generation of the view definition `definition` does not sync on
 /// this node: its scope is not Single (`defra.view.sync.eligibility.scope_refusal`),
 /// or by `held` it reads another view
-/// (`defra.view.sync.eligibility.view_source_refusal`): `ViewEligibility`'s
+/// (`defra.view.sync.eligibility.view_source_refusal`) or a `@dagless` collection
+/// (`defra.view.sync.eligibility.dagless_source_refusal`): `ViewEligibility`'s
 /// `GenOk`. Every send, admit and pull-answer path reads
 /// it for the generation it works on, the served one or the one being built,
 /// on top of the active definition's eligibility: a node serving the output
@@ -83,10 +84,17 @@ pub async fn generation_refusal(
             scope,
         }));
     }
+    let view = definition.name.clone();
     Ok(
-        view_source(definition, held).map(|source| SyncRefusal::ViewSource {
-            view: definition.name.clone(),
-            source_view: source.name.clone(),
+        ungrouped_source(definition, held).map(|source| match source {
+            UngroupedSource::View(source) => SyncRefusal::ViewSource {
+                view,
+                source_view: source.name.clone(),
+            },
+            UngroupedSource::Dagless(source) => SyncRefusal::DaglessSource {
+                view,
+                collection: source.name.clone(),
+            },
         }),
     )
 }
