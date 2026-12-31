@@ -819,7 +819,7 @@ async fn a_failed_block_read_answers_missing_and_not_a_refusal() {
 
     let reply = h
         .server
-        .answer(&peer(), request(doc_id, created.audio_block, Want::List))
+        .answer(&peer(), request(doc_id, &created, Want::List))
         .await;
 
     assert_eq!(reply, PieceReply::Missing);
