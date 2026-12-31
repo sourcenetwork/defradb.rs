@@ -89,14 +89,14 @@ impl ClientDeleteSignatures {
         let bytes = block
             .to_dag_cbor()
             .map_err(|_| ClientDeleteError::InvalidGraph)?;
+        let public =
+            crypto::public_key_from_canonical_hex(crypto::KeyType::Ed25519, &signer.public_key_hex)
+                .ok_or(ClientDeleteError::InvalidGraph)?;
         let (_, encoded) = compute_signature(&block, signer)
             .map_err(|error| ClientDeleteError::Build(error.to_string()))?
             .ok_or(ClientDeleteError::InvalidGraph)?;
         let signature =
             Signature::from_dag_cbor(&encoded).map_err(|_| ClientDeleteError::InvalidGraph)?;
-        let public =
-            crypto::public_key_from_string(crypto::KeyType::Ed25519, &signer.public_key_hex)
-                .map_err(|_| ClientDeleteError::InvalidGraph)?;
         if signature.header.identity != signer.public_key_hex.as_bytes()
             || !public
                 .verify(&bytes, &signature.value)
