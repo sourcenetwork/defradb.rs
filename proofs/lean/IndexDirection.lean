@@ -5,7 +5,7 @@ The CLI first checks how many colon-separated parts a field has.
 Rust: crates/database/db/src/index/manager/mod.rs IndexManager::requested_kind;
 crates/database/db/src/index/client.rs DB::create_index_as;
 crates/surfaces/http/src/handlers/index/go_api.rs go_create_index;
-crates/entry-points/cli/src/commands/client/index.rs IndexNewArgs::indexed_fields.
+crates/entry-points/cli/src/commands/client/index_fields.rs parse.
 -/
 namespace IndexDirection
 

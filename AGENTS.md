@@ -437,6 +437,16 @@ that is correct but slower is not done.
   retries per layer, p50 and p99 at 1, 4, 16 and 64 writers on creates, shared updates and counters with indexes,
   plus allocations per operation. No change may raise the conflict rate or lower throughput.
 
+### Dependencies: upstream the change, bump the version
+
+- Never copy a dependency's source into this repository, under `vendor/` or anywhere else, and never point a path
+  dependency or a `[patch]` entry at a copy, not even temporarily. A copy misses upstream's fixes, its changes reach
+  nobody else, and its own tests stop running.
+- A dependency that lacks something gets it upstream: open the PR in its repository, with its tests, then bump the
+  version here once it is released. The work that needs it waits for that release, or for the pin below.
+- A git dependency on the upstream repository itself, pinned by `rev` or `tag`, is not a copy. It is for a change that
+  is in that repository and not yet released; the comment on a new pin says what removes it.
+
 ### Code shape
 
 - Trait bounds go in a `where` clause, on functions, impls, types and traits alike, never inline in the generic
@@ -785,7 +795,9 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   format check`. `ci:unit-test` runs the Linux unit tests alone; `ci:macos` runs
   the macOS unit tests. `cache:kache` compiles the PR's Linux jobs through kache
   instead of sccache (the `COMPILER_CACHE` repository variable switches every
-  run); it adds no jobs, so it leaves a single PR single. `ci:nextest-archive`
+  run); it adds no jobs, so it leaves a single PR single. `ci:code-shape` runs
+  `Code shape` alone on a single PR, with none of the suite; the queue and a PR
+  with `ci:full` run it regardless. `ci:nextest-archive`
   (a prototype) makes the Linux unit tests compile once into a nextest archive
   that the groups run from; it adds no job, so it needs `ci:full` or `ci:unit-test`
   to run the unit tests at all, and the merge queue never uses it.
@@ -891,8 +903,9 @@ each PR still merges on its own.
 - A failed run ejects the stack. Find the PR that broke it by testing prefixes
   of the stack locally, or by taking the PRs above a PR out of the stack so that
   PR is the top, then putting a `ci:<job>` label on it (or `ci:full` when the
-  failed job has no label: Code shape and Wizard run only under `ci:full`;
-  Unit tests takes `ci:unit-test` and in-process Testo `ci:testo-in-process`).
+  failed job has no label: Wizard runs only under `ci:full`; Unit tests takes
+  `ci:unit-test`, in-process Testo `ci:testo-in-process` and Code shape
+  `ci:code-shape`).
   Fix it in that PR with a new commit and merge it up the stack, or take the PR
   out of the stack (it stays open), and queue it again.
 - A queued PR's branch can't be pushed: dequeue the stack first. A PR from a

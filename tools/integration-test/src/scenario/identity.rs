@@ -143,9 +143,17 @@ pub fn peer_key_seed(seed: u64) -> [u8; 32] {
     key
 }
 
+/// The independent ML-DSA-65 seed paired with [`peer_key_seed`] in tests.
+pub fn peer_ml_dsa_seed(seed: u64) -> [u8; 32] {
+    let mut seed_bytes = [0x60; 32];
+    seed_bytes[24..].copy_from_slice(&seed.to_be_bytes());
+    seed_bytes
+}
+
 /// The hybrid pinc peer ID of peer key `seed`, as the transport derives it.
 pub fn peer_id(seed: u64) -> String {
-    defra_pinc::peer_id_from_seed(&peer_key_seed(seed))
-        .expect("a 32-byte seed derives a pinc identity")
+    let seeds = defra_pinc::PeerSeeds::from_arrays(peer_key_seed(seed), peer_ml_dsa_seed(seed));
+    defra_pinc::peer_id_from_seeds(&seeds)
+        .expect("two 32-byte seeds make a pinc identity")
         .to_string()
 }

@@ -24,7 +24,7 @@ impl Node {
     pub(super) async fn init_store_and_server(
         store: Arc<storage::DynStore>,
         config: &Config,
-        peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
+        peer_seed: Option<defra_pinc::PeerSeeds>,
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         acp_store: Arc<dyn acp::AcpStore>,
         zanzibar_store: Arc<dyn acp::ZanzibarStore>,
@@ -340,7 +340,8 @@ impl Node {
         #[cfg(feature = "postgres")]
         let (pg_scope, pg_server) = {
             let pg_scope = edge.scope();
-            let pg_server = Self::build_pg_server(client, config, &query_setup, pg_scope.edge())?;
+            let pg_server =
+                Self::build_pg_server(client, config, &query_setup, pg_scope.edge()).await?;
             (pg_scope, pg_server)
         };
 

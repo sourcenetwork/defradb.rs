@@ -11,6 +11,22 @@ use defra_core::vector::NORM_THRESHOLD;
 
 const METRICS: [Metric; 3] = [Metric::Cosine, Metric::Euclidean, Metric::NegativeDot];
 
+#[test]
+fn cosine_scales_before_narrowing() {
+    let metric = Metric::Cosine;
+    let x = 7.071067811865476e-16_f64;
+    assert!(!metric.has_direction(&[f32::narrow(x); 2]));
+    assert!(!metric.has_direction(&[x / 2.0; 2]));
+    for value in [x, 1e100] {
+        let vector = [value, value, 0.0, 0.0];
+        assert!(metric.has_direction(&vector));
+        let stored = metric.prepare(&vector);
+        assert!((squared_norm(&stored) - 1.0).abs() < tolerance::<f32>());
+        let query = metric.prepare(&[1.0, 1.0, 0.0, 0.0]);
+        assert!(metric.distance_stored(&stored, &query) < tolerance::<f32>());
+    }
+}
+
 /// Runs `check` for the widths that can hold a scaled unit vector. Anything
 /// about normalization belongs here rather than in [`for_every_width`].
 macro_rules! for_float_widths {
