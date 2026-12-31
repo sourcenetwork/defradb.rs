@@ -46,6 +46,7 @@ mod branchable_batch;
 mod delete_relation_filter;
 mod doc_id_with_filter;
 mod error_code;
+mod float32_overflow;
 mod json_depth;
 mod delete {
     mod with_filter_unknown;

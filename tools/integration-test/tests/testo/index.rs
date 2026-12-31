@@ -16,6 +16,7 @@ mod backfill_unique_txn;
 mod build_in_background;
 mod composite_in_order;
 mod composite_none;
+mod composite_order_only;
 mod crdt;
 mod ddl_under_writes;
 mod delete;
