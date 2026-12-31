@@ -39,6 +39,7 @@ impl DB {
             name.unwrap_or(""),
             &fields,
             kind.clone(),
+            false,
         )?;
         let index = self
             .stage_index_definition(

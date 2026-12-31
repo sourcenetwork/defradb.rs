@@ -50,7 +50,7 @@ impl NodeCore<'_> {
         }
 
         let (ops, sdl, context) = (
-            self.node.schema_ops.clone(),
+            self.node.state().schema_ops.clone(),
             sdl.to_owned(),
             self.node.txn_owner(&context),
         );
@@ -170,7 +170,7 @@ impl NodeCore<'_> {
         collection_name: &str,
     ) -> Result<usize> {
         self.node.admit(context)?;
-        let ops = self.node.schema_ops.clone();
+        let ops = self.node.state().schema_ops.clone();
         let context = context.clone();
         let name = collection_name.to_owned();
         run_on_pool!(self.node.pool(), async move {

@@ -167,14 +167,17 @@ impl DefraQueryHandler {
             table: root.table_name,
             selector: root.selector,
         };
+        let references = self
+            .references_still_held(root.references, txn_id, caller)
+            .await?;
         let mut plan = CascadePlan::start(&parent);
-        self.cascade_children(&root.references, &parent, &mut plan, txn_id, caller)
+        self.cascade_children(&references, &parent, &mut plan, txn_id, caller)
             .await?;
 
         // Retain each discovery filter for deletion in the same order.
         let mut order = Vec::new();
         while let Some(child) = plan.pending.pop_front() {
-            self.cascade_children(&root.references, &child, &mut plan, txn_id, caller)
+            self.cascade_children(&references, &child, &mut plan, txn_id, caller)
                 .await?;
             order.push(child);
         }
@@ -203,6 +206,49 @@ impl DefraQueryHandler {
             }
         }
         Ok(response)
+    }
+
+    /// The references whose tables are the collections they were registered
+    /// for, as the delete's transaction sees them. A name that now means
+    /// another collection is not followed: the reference was allowed for the
+    /// one it meant. The cascade's deletes then run as the session that
+    /// deletes, so they need that session's own delete permissions, whatever
+    /// the reference says.
+    async fn references_still_held(
+        &self,
+        references: Vec<ForeignKeyInfo>,
+        txn_id: &str,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Vec<ForeignKeyInfo>> {
+        let handle = txn_id
+            .parse()
+            .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
+        let collections = self
+            .executor
+            .collections_in_txn(session_context(caller), &handle)
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
+        let mut now = RapidHashMap::default();
+        for fk in &references {
+            for table in [&fk.from_table, &fk.to_table] {
+                if !now.contains_key(table) {
+                    let collection = collections
+                        .get_collection(table)
+                        .await
+                        .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
+                    now.insert(
+                        table.clone(),
+                        collection.map(|collection| collection.collection_id.clone()),
+                    );
+                }
+            }
+        }
+        let held = |bound: &Option<String>, table: &String| bound.is_none() || *bound == now[table];
+        Ok(references
+            .into_iter()
+            .filter(|fk| {
+                held(&fk.from_collection, &fk.from_table) && held(&fk.to_collection, &fk.to_table)
+            })
+            .collect())
     }
 
     async fn cascade_children<'a>(
@@ -249,6 +295,8 @@ mod tests {
             to_table: "Stores".into(),
             to_column: "code".into(),
             on_delete_cascade: true,
+            from_collection: None,
+            to_collection: None,
         }];
         let mut plan = CascadePlan::default();
         let rows = json!([
@@ -293,6 +341,8 @@ mod tests {
             to_table: "Branch".into(),
             to_column: "key".into(),
             on_delete_cascade: true,
+            from_collection: None,
+            to_collection: None,
         };
         let left = edge("a");
         let right = edge("b");

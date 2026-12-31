@@ -22,7 +22,7 @@ async fn node_built_with_vera_enforces_verified_document_access() {
             keyring::FileKeyring::open(directory.path().join("keys"), b"test-password").unwrap(),
         );
         let owner = helpers::funded_identity();
-        let node = defra_node::Node::builder()
+        let node = integration_test::node_builder()
             .with_vera(defra_node::VeraConfig {
                 rpc_address: hub.node(0).rpc_url(),
                 home: None,
@@ -80,7 +80,7 @@ async fn node_built_with_a_host_provider_enforces_verified_document_access() {
             .await
             .expect("provider"),
         );
-        let node = defra_node::Node::builder()
+        let node = integration_test::node_builder()
             .with_document_acp_provider(defra_node::DocumentAcpProvider::new(provider))
             .build()
             .await

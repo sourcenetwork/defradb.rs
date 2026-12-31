@@ -1,6 +1,8 @@
+use std::ops::ControlFlow;
+
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, OrderByKind,
-    SelectItem, SetExpr, Statement, TableObject, Value,
+    SelectItem, SetExpr, Statement, TableObject, Value, Visit, Visitor,
 };
 
 use crate::error::PgCompatError;
@@ -14,8 +16,8 @@ use super::join;
 use super::params::statement_table;
 use super::set_ops;
 use super::{
-    extract_table_name, object_name_to_string, DeleteSelector, FieldTypeMap, MutationKind,
-    SqlStatement, UpsertRow,
+    extract_table_name, graphql_name, object_name_to_string, DeleteSelector, FieldTypeMap,
+    MutationKind, SqlStatement, UpsertRow,
 };
 
 pub(crate) enum DescribeTarget {
@@ -49,6 +51,54 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         Some(table) => DescribeTarget::Table(table),
         None => DescribeTarget::Synthetic,
     })
+}
+
+/// The columns named by the clauses of a SELECT that is not translated, which
+/// it is run without. They are GraphQL names as any other column is.
+struct ColumnNames;
+
+impl Visitor for ColumnNames {
+    type Break = PgCompatError;
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+        let column = match expr {
+            Expr::Identifier(ident) => ident,
+            Expr::CompoundIdentifier(parts) => match parts.last() {
+                Some(ident) => ident,
+                None => return ControlFlow::Continue(()),
+            },
+            _ => return ControlFlow::Continue(()),
+        };
+        match graphql_name(&column.value) {
+            Ok(_) => ControlFlow::Continue(()),
+            Err(error) => ControlFlow::Break(error),
+        }
+    }
+}
+
+/// A statement's `DISTINCT ON`, `WITH`, and a `GROUP BY` or `HAVING`
+/// that no aggregate reads are not part of the request, but the names they
+/// hold are refused as the names of any clause are.
+fn refuse_unread_names(
+    query: &sqlparser::ast::Query,
+    select: &sqlparser::ast::Select,
+) -> Result<(), PgCompatError> {
+    let aggregated = aggregate::has_group_by(select)
+        && (select.having.is_some() || aggregate::is_aggregate_query(select));
+    let visit = || -> ControlFlow<PgCompatError> {
+        let mut names = ColumnNames;
+        select.distinct.visit(&mut names)?;
+        query.with.visit(&mut names)?;
+        if !aggregated {
+            select.group_by.visit(&mut names)?;
+            select.having.visit(&mut names)?;
+        }
+        ControlFlow::Continue(())
+    };
+    match visit() {
+        ControlFlow::Break(error) => Err(error),
+        ControlFlow::Continue(()) => Ok(()),
+    }
 }
 
 pub(crate) fn translate_query(
@@ -91,6 +141,8 @@ pub(crate) fn translate_query(
             "exactly one FROM table is required".into(),
         ));
     }
+
+    refuse_unread_names(query, select)?;
 
     // Validate grouped HAVING even when no recognized aggregate is projected.
     if select.having.is_some() && aggregate::has_group_by(select) {
@@ -181,7 +233,7 @@ pub(super) fn translate_insert(
     field_types: Option<&FieldTypeMap>,
 ) -> Result<SqlStatement, PgCompatError> {
     let table_name = match &insert.table {
-        TableObject::TableName(name) => object_name_to_string(name),
+        TableObject::TableName(name) => graphql_name(&object_name_to_string(name))?.to_owned(),
         _ => {
             return Err(PgCompatError::UnsupportedSql(
                 "only simple table names are supported for INSERT".into(),
@@ -195,7 +247,11 @@ pub(super) fn translate_insert(
         ));
     }
 
-    let col_names: Vec<&str> = insert.columns.iter().map(|c| c.value.as_str()).collect();
+    let col_names = insert
+        .columns
+        .iter()
+        .map(|c| graphql_name(&c.value))
+        .collect::<Result<Vec<_>, _>>()?;
     let rows = extract_insert_values(insert)?;
     for row in rows {
         if row.len() != col_names.len() {
@@ -230,7 +286,7 @@ pub(super) fn translate_insert(
         format!("[{}]", input_objects.join(", "))
     };
 
-    let return_fields = translate_returning(&insert.returning);
+    let return_fields = translate_returning(&insert.returning)?;
     let mutation_name = format!("add_{}", table_name);
 
     let graphql = format!(
@@ -322,7 +378,7 @@ fn translate_upsert(
 
     let mut target = Vec::with_capacity(conflict_cols.len());
     for col in conflict_cols {
-        let name = col.value.as_str();
+        let name = graphql_name(&col.value)?;
         let Some(index) = col_names.iter().position(|c| *c == name) else {
             return Err(PgCompatError::UnsupportedSql(format!(
                 "ON CONFLICT column `{name}` is not in the INSERT column list"
@@ -331,7 +387,7 @@ fn translate_upsert(
         target.push((name, index));
     }
 
-    let return_fields = translate_returning(&insert.returning);
+    let return_fields = translate_returning(&insert.returning)?;
     let insert_mutation_name = format!("add_{}", table_name);
     let update_mutation_name = format!("update_{}", table_name);
     let mut rows = Vec::with_capacity(values_rows.len());
@@ -418,7 +474,7 @@ pub(super) fn translate_update(
 
     args.push(format!("input: {}", input_str));
 
-    let return_fields = translate_returning(&returning.map(|s| s.to_vec()));
+    let return_fields = translate_returning(&returning.map(|s| s.to_vec()))?;
     let mutation_name = format!("update_{}", table_name);
 
     let graphql = format!(
@@ -459,7 +515,7 @@ pub(super) fn translate_delete(
             None => DeleteSelector::Filter(bind_where(expr, field_types)?),
         },
     };
-    let return_fields = translate_returning(&delete.returning);
+    let return_fields = translate_returning(&delete.returning)?;
     let mutation_name = format!("delete_{table_name}");
     let graphql = selector.operation("mutation", &table_name, &mutation_name, &return_fields);
 
@@ -507,7 +563,9 @@ fn try_extract_docid(expr: &Expr) -> Option<&str> {
 
 fn assignment_target_name(target: &AssignmentTarget) -> Result<String, PgCompatError> {
     match target {
-        AssignmentTarget::ColumnName(name) => Ok(object_name_to_string(name)),
+        AssignmentTarget::ColumnName(name) => {
+            graphql_name(&object_name_to_string(name)).map(str::to_owned)
+        }
         _ => Err(PgCompatError::UnsupportedSql(
             "only simple column assignments are supported".into(),
         )),
@@ -526,19 +584,23 @@ fn validate_assignment_value(col: &str, value: &Expr) -> Result<(), PgCompatErro
     }
 }
 
-fn translate_returning(returning: &Option<Vec<SelectItem>>) -> String {
+fn translate_returning(returning: &Option<Vec<SelectItem>>) -> Result<String, PgCompatError> {
     match returning {
         Some(items) if !items.is_empty() => {
-            let fields: Vec<String> = items
+            let fields = items
                 .iter()
                 .map(|item| match item {
-                    SelectItem::UnnamedExpr(Expr::Identifier(ident)) => ident.value.clone(),
-                    SelectItem::Wildcard(_) => "*".to_string(),
-                    other => format!("{}", other),
+                    SelectItem::UnnamedExpr(Expr::Identifier(ident)) => {
+                        graphql_name(&ident.value).map(str::to_owned)
+                    }
+                    SelectItem::Wildcard(_) => Ok("*".to_string()),
+                    other => Err(PgCompatError::UnsupportedSql(format!(
+                        "unsupported RETURNING item: {other}"
+                    ))),
                 })
-                .collect();
-            fields.join(" ")
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(fields.join(" "))
         }
-        _ => "_docID".to_string(),
+        _ => Ok("_docID".to_string()),
     }
 }

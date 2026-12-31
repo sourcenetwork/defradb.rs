@@ -19,6 +19,14 @@ Adding an SDL type (empty, with scalar fields, with inline arrays, several types
 
 `@crdt(type: pncounter)` and `@crdt(type: pcounter)` are accepted on `Int` and float fields (`Float`, `Float32`, `Float64`); on a `String` field they fail with `CRDT type pncounter can't be assigned to field kind String` (resp. `pcounter`); an unknown type fails with `Argument "type" has invalid value "invalid"`.
 
+# `defra.collection_version.define.crdt_byte`: A numeric JSON CRDT type fits one byte
+
+- **Parents:** ["go.collection_version.patch.add_field.crdt"]
+- **Scenarios:** ["collection_version::crdt_byte::a_patch_cannot_wrap_a_crdt_code", "ctype::tests::numeric_codes_keep_every_byte_including_unknown_types", "ctype::tests::a_crdt_code_cannot_wrap_into_a_different_field_type", "ctype::tests::a_custom_type_carries_its_name_beside_code_eight"]
+- **Scope:** "Testo checks the patch refusal. Native schema tests observe the raw byte and custom name before collection validation."
+
+In JSON a numeric `CType`, including a field's `Typ`, is a byte from 0 to 255. Unknown bytes retain their number for validation. Values from 256 through `18446744073709551615` fail with `CType must fit in one byte`. A patch with `Typ: 257` must not add a field of type 1. A number that cannot be read as an unsigned 64-bit integer, such as `18446744073709551616`, fails with `CType must be a positive integer`. The number `8` alone remains unknown; a named custom type has the form `{"custom":"maxreg"}`.
+
 # `go.collection_version.define.branchable`: `@branchable` directive
 
 - **Parents:** ["go.collection_version.define"]
@@ -64,9 +72,9 @@ When one operation in a patch fails (`no type found for given name. Type: 111`),
 # `go.collection_version.patch.add_field.validation`: Added field validation
 
 - **Parents:** ["go.collection_version.patch.add_field"]
-- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-field", "collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-of-existing-field", "collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-of-existing-field-multiple", "collection_version.updates.add.field.collection-version-updates-add-field-simple-without-name"]
+- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-field", "collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-of-existing-field", "collection_version.updates.add.field.collection-version-updates-add-field-simple-duplicate-of-existing-field-multiple", "collection_version.updates.add.field.collection-version-updates-add-field-simple-without-name", "collection_version.names.collection-version-patch-add-field-name-is-not-a-graphql-name", "collection_version.names.collection-version-patch-view-source-query-name-is-not-a-graphql-name"]
 
-An added field without a name fails with `Names must match /^[_a-zA-Z][_a-zA-Z0-9]*$/ but "" does not.`; a name that duplicates an existing or another added field fails with `duplicate field. Name: name`.
+Collection and field names are GraphQL names, `/^[_a-zA-Z][_a-zA-Z0-9]*$/`, however a definition arrives: by a patch, by adding a collection, from a peer or by a backup import. An added field without a name, or with any other name, fails with `Names must match /^[_a-zA-Z][_a-zA-Z0-9]*$/ but "<name>" does not.` and the patch applies none of its operations. A peer's definition with such a name is rejected as an invalid definition is, and a backup import stops with that reason. The names a view's source query holds (its selected fields, aliases, relation fields and their nested selections, aggregate targets, grouping and ordering fields) are GraphQL names too, in a view's definition, a patch that replaces its query and a peer's definition (the empty host and child of a field aggregate and the empty field of a scalar order, which the query makes itself, are not names it holds): the first refused name is reported as above, and a view whose stored query holds another is not filled from it. A definition is checked where it is stored (only the placeholder a migration makes, with no name and inactive, has no name to check), and a peer's definition that inherits a name that is not a GraphQL name from the version it extends is rejected too, so every path that stores one is held to this, including a patch that updates a version in place or adds a version of a collection, and setting a version active. A patch refused for a name is a 422 over HTTP whichever name it is, as an added field without a name always was. A store that already holds such a name opens, and a REST read that would write such a name into its query (the collection's name, or the name of a scalar field the read selects) is refused with the same message, a 400 in a transaction as outside one: a read is not a definition that was submitted, so the two statuses are not one. A collection that holds such a name refuses every patch whose resulting version still holds the name (so a patch that renames or removes the field is the way out), and a patch that rewrites another collection holding one is refused as any patch of a bad name is, with a 422. A name that duplicates an existing or another added field fails with `duplicate field. Name: name`.
 
 # `go.collection_version.patch.add_field.non_nillable`: Non-nillable fields cannot be added
 
@@ -162,9 +170,11 @@ Copying or moving a field onto another position fails with `moving fields is not
 # `go.collection_version.patch.copy_field`: Copying a field as a new field
 
 - **Parents:** ["go.collection_version.patch"]
-- **Scenarios:** ["collection_version.updates.copy.field.collection-version-updates-copy-field-and-replace-name-and-invalid-kind-substitution", "collection_version.updates.copy.field.collection-version-updates-copy-field-introspection-with-remove-id-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-replace-name-and-kind-substitution", "collection_version::updates::copy::field::existing::copying_a_field_does_not_copy_existing_values", "db::definition::copied_field::a_copy_with_the_original_id_gets_independent_storage"]
+- **Scenarios:** ["collection_version.updates.copy.field.collection-version-updates-copy-field-and-replace-name-and-invalid-kind-substitution", "collection_version.updates.copy.field.collection-version-updates-copy-field-introspection-with-remove-id-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-and-replace-name", "collection_version.updates.copy.field.collection-version-updates-copy-field-with-replace-name-and-kind-substitution", "collection_version::updates::copy::field::existing::copying_a_field_does_not_copy_existing_values", "collection_version::updates::copy::field::existing::a_copy_with_the_original_id_gets_independent_storage"]
 
-Copying a field to the end of the field list and renaming it (optionally replacing its kind by name) adds a new queryable field with no values for existing documents; an invalid substituted kind fails with `no type found for given name. Field: Age, Kind: NotAValidKind`.
+Copying a field to the end of the field list and renaming it (optionally replacing its kind by name) adds a new queryable field with no values for existing documents. Writing the copy leaves the original field's value intact. Where the original field was never written, both fields read as `null` until written. An invalid substituted kind fails with `no type found for given name. Field: Age, Kind: NotAValidKind`.
+
+When the patch leaves the original `FieldID` on the renamed copy, Rust assigns the copy a distinct, non-empty `FieldID` and keeps the source ID unchanged. Go refuses this patch as a mutation of an existing field.
 
 # `go.collection_version.patch.immutable_identity`: IDs and sources are immutable
 
@@ -606,6 +616,17 @@ If both the outcome read and its reconciliation transaction fail, the durable ba
 
 When an indeterminate commit landed without dispatching its commit callbacks, both operations restore the collection cache from durable state before publishing COMPLETED for every recovered action, including when the first outcome read fails. A missing durable action record must not silently suppress completion events. A failed cache reload does not announce completion or undo the landed operation.
 
+# `defra.view.refresh.by_id`: Refresh one materialized view by ID
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::simple::refresh_selectors::refresh_by_collection_and_version_id_updates_only_the_patched_view"]
+
+After a patch, a materialized view's collection ID and active version ID are
+different. Refreshing by `collection_id` alone or by `version_id` alone with
+the corresponding ID updates only that view to the source rows at refresh
+time. Another view of the same source keeps its previous rows, and neither
+view reflects later source writes until refreshed.
+
 # `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
 
 - **Scenarios:** ["view::simple::refresh_atomic::failed_refresh_preserves_previous_rows", "view::simple::refresh_atomic::refresh_replaces_previous_rows"]
@@ -750,6 +771,14 @@ A rename patch that defines a placeholder updates the definition's name. Collect
 
 Go resolves the renamed collection by its new name instead.
 
+# `defra.collection.delete.first_selector`: Repeated deletion selectors use the first value
+
+- **Parents:** ["go.collection.delete.versions"]
+- **Scenarios:** ["collection::delete_selectors::later_selectors_cannot_change_the_collection_or_scope", "handlers::collections::tests::delete_collections_uses_each_first_query_value", "handlers::collections::tests::invalid_delete_selectors_never_reach_collection_management"]
+- **Scope:** "The HTTP query string can repeat a selector. The router test records the exact batch and whether the service received a call. Native tests in crates/surfaces/http/src/handlers/collections_tests.rs observe the service boundary that Testo cannot inspect."
+
+`DELETE /api/v0/collections` uses the first `name` and the first `active-only` independently. `name=Users&name=Books&active-only=true&active-only=false` deletes only the active Users version. A first value of `Users,Books` selects both, and omitting `active-only` selects every version. With `active-only=bad&active-only=true`, the request returns HTTP 400 (`'active-only' must be true or false, got 'bad'`) without deleting anything. A later name cannot replace an empty first value or a first value consisting only of commas.
+
 # `go.collection.delete.with_documents`: Collections with documents cannot be deleted
 
 - **Parents:** ["go.collection.delete"]
@@ -797,10 +826,11 @@ With collection ownership enabled, the replacement belongs to its creator. Reade
 - **Parents:** ["go.view"]
 - **Scenarios:** ["downsample_windows::value_wins_in_either_selection_order", "downsample_windows::a_passthrough_field_is_not_a_measure", "downsample_windows::a_missing_or_ambiguous_measure_is_refused"]
 
-A raw `@downsample` source uses the selected numeric field `value` regardless
-of selection order. Otherwise exactly one selected numeric field must remain
-after excluding the timestamp and fields copied through to the target.
-With none or more than one, adding the view fails with `downsample source
+A raw `@downsample` source excludes the timestamp, nonnumeric fields and
+fields copied through to the target, even a copied `value`. Among the
+remaining selected numeric fields, `value` wins regardless of selection
+order. Without an eligible `value`, exactly one field must remain.
+If none or more than one remain, adding the view fails with `downsample source
 '<collection>' must select exactly one numeric measure field`.
 
 # `defra.downsample.refresh.background`: A node refreshes `@downsample` views itself
@@ -841,3 +871,13 @@ an `Int` target over an existing such window fails with
 - **Scenarios:** ["downsample_windows::a_reverse_bucket_history_is_refused_before_publication"]
 
 If a later commit falls in an earlier window than its predecessor, the refresh refuses that series before publishing any of its pending windows, even if only one has closed. For example, a second reading that moves back by one window reports `downsample source 'Metric' moves back to an earlier window at commit height 2`. Backfilling the same history again reports the same error. Readings within one window may arrive in any order.
+
+# `defra.downsample.series.removal`: A removed rollup no longer owns its series
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::truncating_rollups_allows_a_new_owner_for_the_same_series"]
+
+Purging a rollup, including by filtered or full truncate, releases its claim to
+the source series. The next refresh can rebuild the rollup with a different
+document ID. Removal leaves another owner's claim and other views alone.
+Only one live document may own a series in a view.
