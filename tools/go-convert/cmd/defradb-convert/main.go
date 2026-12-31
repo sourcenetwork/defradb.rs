@@ -90,12 +90,13 @@ an archived relationship, and a relationship the Rust node's import would
 refuse against its policy (an actor that is not a DID the Rust node accepts,
 among them). With --lock-broken-access the store converts instead, and every
 document such a rule is on is carried locked: its only relationship is its
-owner, the node identity the Go node's keyring holds (node-identity-key), so
-it is never public and belongs to no user. A Rust node started on that keyring
-has that identity as its own. --locked-owner <did> names another owner, such
-as the identity of the node the backup is restored into, and hands the locked
-documents to whoever holds that DID's key; it must be the did:key of a public
-key. With neither, a locking conversion is refused. A collection under a
+owner, the node identity the Go node's keyring holds (node-identity-key), and
+who reads it on the restored node follows from that. A Rust node started on
+that keyring has that identity as its own. --locked-owner <did> names another
+owner, such as the identity of the node the backup is restored into, and hands
+the locked documents to whoever holds that DID's key; it must be the did:key a
+node derives from a public key. With neither, a locking conversion is refused.
+A collection under a
 policy that cannot be carried is restored under the policy the Rust node uses
 when it holds none (owner, admin, reader, updater, deleter), under the same
 ID, with all its documents locked.

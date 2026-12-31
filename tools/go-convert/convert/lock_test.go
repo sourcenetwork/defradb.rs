@@ -301,7 +301,7 @@ func TestTheRefusalNamesWhatTheLockFlagWouldAlsoLock(t *testing.T) {
 // one nothing broken is on with its Go relationships, and each one a broken
 // rule is on registered to the node's own identity, as the Go node reported
 // it, with no other relationship (a grant to every actor dropped with the
-// rest, so a locked document is never public); Note's policy, which the Rust
+// rest); Note's policy, which the Rust
 // node refuses, is carried as the Rust node's own stand-in under the same ID;
 // and the report names the owner and each locked document with the rule on
 // it.

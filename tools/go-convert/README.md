@@ -97,18 +97,14 @@ secp256k1 and P-256, of the uncompressed point on its curve), checked on every
 run. With neither (a Go node that ran without a keyring), a locking conversion
 is refused.
 
-On the node the backup is restored into, a locked document is never public, and
-with the default owner belongs to no user: no identity but the owning one (not
-its owner on the Go node, its readers, strangers nor no identity) reads,
-updates or deletes any of it, in queries or `_commits`, beyond an identity a
-node administrator granted `bypass-dac` with node access control on, which
-reads every policied document. A broken policy a collection is under is
-carried under the same ID as the Rust node's own default policy for the
-collection's resource (`owner`, `admin`, `reader`, `updater`, `deleter`), and
-every object under it
-is locked; a broken policy no collection is under is dropped. The converter
-prints the owner, each locked object with the rules on it, each policy it
-carried as the default policy, and each policy it dropped.
+The backup holds each locked document registered to its owner with no other
+relationship, and who reads, updates or deletes it on the node the backup is
+restored into follows from that registration. A broken policy a collection is
+under is carried under the same ID as the Rust node's own default policy for
+the collection's resource (`owner`, `admin`, `reader`, `updater`, `deleter`),
+and every object under it is locked; a broken policy no collection is under is
+dropped. The converter prints the owner, each locked object with the rules on
+it, each policy it carried as the default policy, and each policy it dropped.
 
 The lock holds where every restored rule does: on a node on local document
 ACP, for the documents the restore creates. A node that already holds one of

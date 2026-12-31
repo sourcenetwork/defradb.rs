@@ -22,9 +22,8 @@ import (
 // object to, with no other relationship: named, when the caller names one
 // (checked by CheckLockedOwner), else the node's own identity, the key Go
 // keeps in its keyring under `node-identity-key`, which a Rust node started
-// on that keyring takes as its own. Only whoever holds that identity's key
-// reads, writes or shares a locked object, so it is never public; with
-// neither, a locking conversion is refused.
+// on that keyring takes as its own. With neither, a locking conversion is
+// refused.
 func lockedOwner(s *store.Store, named string) (string, error) {
 	if named != "" {
 		return named, nil
