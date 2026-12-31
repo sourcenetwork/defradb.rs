@@ -244,7 +244,7 @@ A refresh of an All-scope view while a build of it runs queues one follow-up bui
 
 - **Parents:** ["defra.view.refresh"]
 
-A migration of a source collection rewrites a stored source document the first time a transaction that commits reads it, and a build of a view reads a document as it is stored. A refresh of a stored Single view keeps the version, and so the output, of every document whose fields nobody has written since the version was made. With `Numbers` holding `value` `10`, a stored view over it, and a migration that doubles `value`, a refresh after the stored document was migrated succeeds, and queries of the view still return `10`: this is a known limit (#5090), as a full rebuild would return `20`. Truncating the view and refreshing it returns `20`, and so does a refresh after the next write to that document's `value`. The refresh never leaves a view whose queries fail.
+A migration of a source collection rewrites a stored source document the first time a transaction that commits reads it, and a build of a view reads a document as it is stored. A refresh of a `Dagless` view rebuilds every row, so it returns what the documents hold now. A refresh of a `Materialized` Single view keeps the version, and so the output, of every document whose fields nobody has written since the version was made. With `Numbers` holding `value` `10`, a `Materialized` view over it, and a migration that doubles `value`, a refresh after the stored document was migrated succeeds, and queries of the view still return `10`: this is a known limit (#5090), as a full rebuild would return `20`. Truncating the view and refreshing it returns `20`, and so does a refresh after the next write to that document's `value`. The refresh never leaves a view whose queries fail.
 
 # `defra.view.truncate`: Truncate and views
 
@@ -310,7 +310,7 @@ A collection version carries `ViewStorage` in place of `IsMaterialized` in every
 
 - **Parents:** ["defra.view.settings.storage"]
 
-A view stored `OnDemand` stores nothing: each query runs the view's query and lens over the source documents this node holds at that moment, so it always reflects every committed write, and in an explicit transaction that transaction's own writes too. It is never refused for lack of source documents: on a node that holds a source collection's definition but none of its documents it returns nothing. It has no build and no owed maintenance; a truncate of it only sets the truncated mark (`defra.view.truncate.view`).
+A view stored `OnDemand` stores nothing: each query runs the view's query and lens over the source documents this node holds at that moment, so it always reflects every committed write, and in an explicit transaction that transaction's own writes too. It is never refused for lack of source documents: on a node that holds a source collection's definition but none of its documents it returns nothing. On a node that does not hold a source collection's definition a query of it fails, naming the collection (`collection not found: Users`), until the collection is added or the view is patched to `Materialized` and pulled from a peer (`defra.view.sync.view_only.role`). It has no build and no owed maintenance; a truncate of it only sets the truncated mark (`defra.view.truncate.view`).
 
 # `defra.view.settings.storage.materialized`: `Dagless` and `Materialized` store the view
 

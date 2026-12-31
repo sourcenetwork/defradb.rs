@@ -222,8 +222,7 @@ fn patching_an_inactive_sibling_retires_the_active_refresh() {
                 ..Default::default()
             }.into(),
             RefreshViews {
-                // The displaced version selected note, which its sibling never had.
-                expected_error: Some(r#"Cannot query field "note" on type "UserView"."#.into()),
+                expected_error: Some("collection not found. collection version: ".into()),
                 ..Default::default()
             }.into_async(),
             ListActions {
@@ -308,7 +307,7 @@ fn deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling(
             }
             .into(),
             RefreshViews {
-                expected_error: Some("collection not found: UserView".into()),
+                expected_error: Some(format!("collection not found. collection version: {VIEW}")),
                 ..Default::default()
             }
             .into_async(),
@@ -363,7 +362,6 @@ fn deleting_a_view_retires_the_running_refresh() {
     };
     TestCase {
         id: integration_test::scenario_id!(),
-        // The action is visible before the refresh resolves its view by name.
         client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         actions: vec![
             AddCollection {
@@ -382,9 +380,7 @@ fn deleting_a_view_retires_the_running_refresh() {
             }
             .into(),
             RefreshViews {
-                expected_error: Some(
-                    "failed to execute view query: collection not found: UserView".into(),
-                ),
+                expected_error: Some(format!("collection not found. collection version: {VIEW}")),
                 ..Default::default()
             }
             .into_async(),

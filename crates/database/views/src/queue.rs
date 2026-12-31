@@ -10,7 +10,22 @@ use std::sync::Arc;
 use rapidhash::fast::RandomState;
 use regolith::sync::{Atom, Event, HopscotchMap, OnceCell};
 
+use schema::CollectionVersion;
+
+use crate::error::abandoned_since;
 use crate::switch_wait::SwitchWait;
+
+/// What a build registered under. A later activation or patch of its view
+/// changes one of them.
+#[derive(Clone, Debug)]
+pub struct Fence {
+    /// The definition it builds.
+    pub version_id: String,
+    /// The view's refresh generation.
+    pub generation: u64,
+    /// The storage the view had.
+    pub storage: schema::ViewStorage,
+}
 
 /// One build's outcome, shared by every request that waits on it.
 pub struct Ticket {
@@ -18,7 +33,7 @@ pub struct Ticket {
     outcome: OnceCell<Result<(), String>>,
     /// The definition (version ID) and refresh generation the build
     /// registered under, once it has.
-    fence: OnceCell<(String, u64)>,
+    fence: OnceCell<Fence>,
     /// The switch the build started or joined instead, on a view-only peer.
     switch: OnceCell<Arc<SwitchWait>>,
     /// How many requests joined this build after it was queued.
@@ -162,25 +177,21 @@ impl BuildQueue {
         }
     }
 
-    /// Ends the running build of the view `view` at once with `reason` when
-    /// it registered under another definition or refresh generation than
-    /// `version_id` and `generation`: an activation or a patch fenced it, so
-    /// the build asked for next need not wait for it
-    /// (`defra.view.generation.latest_wins`). `reason` says why, given the
-    /// definition the build is of. The fenced build goes on until
+    /// Ends the running build of the view whose active version is `active` at
+    /// once, with why, when it registered under another definition or refresh
+    /// generation than that version and `generation`: an activation or a
+    /// patch fenced it, so the build asked for next need not wait for it
+    /// (`defra.view.generation.latest_wins`). The fenced build goes on until
     /// it notices; its own end changes nothing here.
-    pub fn abandon_fenced<F>(&self, view: &str, version_id: &str, generation: u64, reason: F)
-    where
-        F: Fn(&str) -> String,
-    {
-        let Some(slot) = self.slots.get(view) else {
+    pub fn abandon_fenced(&self, active: &CollectionVersion, generation: u64) {
+        let Some(slot) = self.slots.get(&active.collection_id) else {
             return;
         };
         let mut abandoned = None;
         slot.rcu(|current| {
             abandoned = current.running.clone().filter(|running| {
-                running.fence.get().is_some_and(|(version, registered)| {
-                    version != version_id || *registered != generation
+                running.fence.get().is_some_and(|fence| {
+                    fence.version_id != active.version_id || fence.generation != generation
                 })
             });
             if abandoned.is_none() {
@@ -192,8 +203,10 @@ impl BuildQueue {
             }
         });
         if let Some(ticket) = abandoned {
-            let fenced = ticket.fence.get().map_or("", |(version, _)| version);
-            ticket.finish(Err(reason(fenced)));
+            if let Some(fence) = ticket.fence.get() {
+                let why = abandoned_since(active, &fence.version_id, fence.storage);
+                ticket.finish(Err(why.to_string()));
+            }
         }
     }
 
@@ -265,10 +278,9 @@ impl Turn {
         }
     }
 
-    /// Records the definition and refresh generation the build registered
-    /// under, which [`BuildQueue::abandon_fenced`] compares.
-    pub fn fence(&self, version_id: &str, generation: u64) {
-        let _ = self.ticket.fence.set((version_id.to_owned(), generation));
+    /// Records what the build registered under, which [`BuildQueue::abandon_fenced`] compares.
+    pub fn fence(&self, fence: Fence) {
+        let _ = self.ticket.fence.set(fence);
     }
 
     /// Records the switch the build started or joined, which every request

@@ -51,6 +51,19 @@ fn refresh() -> Actions {
 #[test]
 #[mantra_macros::req_test("defra.view.refresh")]
 fn a_refresh_after_a_source_migration_leaves_the_view_readable() {
+    refresh_after_a_migration(integration_test::scenario_id!(), "Materialized", 20);
+}
+
+/// A `Dagless` view keeps no versions, so its refresh takes every value anew.
+#[test]
+#[mantra_macros::req_test("defra.view.refresh.migrated_source")]
+fn a_refresh_of_a_dagless_view_shows_a_source_migration() {
+    refresh_after_a_migration(integration_test::scenario_id!(), "Dagless", 25);
+}
+
+/// The view over a document migrated from 20 to 25 returns `refreshed` after
+/// a refresh, and 25 after a truncate and another.
+fn refresh_after_a_migration(id: &'static str, storage: &str, refreshed: i64) {
     let actions: Vec<Actions> = vec![
         AddCollection {
             sdl: "type Users { points: Int }".into(),
@@ -66,7 +79,7 @@ fn a_refresh_after_a_source_migration_leaves_the_view_readable() {
         .into(),
         AddView {
             query: "Users { points }".into(),
-            sdl: "type UserView { points: Int }".into(),
+            sdl: format!("type UserView @storage(mode: {storage}) {{ points: Int }}").into(),
             ..Default::default()
         }
         .into(),
@@ -101,7 +114,7 @@ fn a_refresh_after_a_source_migration_leaves_the_view_readable() {
         .into(),
         TxnCommit::default().into(),
         refresh(),
-        rows("UserView", 20),
+        rows("UserView", refreshed),
         Truncate {
             collection: "UserView".into(),
             ..Default::default()
@@ -111,7 +124,7 @@ fn a_refresh_after_a_source_migration_leaves_the_view_readable() {
         rows("UserView", 25),
     ];
     TestCase {
-        id: integration_test::scenario_id!(),
+        id,
         client_types: Some(RUST_CLIENTS),
         actions: actions.into_iter().map(Into::into).collect(),
         ..Default::default()

@@ -184,3 +184,23 @@ impl From<Error> for query::QueryError {
 
 /// The result of a view operation.
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Why a build of the definition `built`, started when the view was stored as
+/// `storage`, was abandoned, given `active`, the view's active version since:
+/// by a change of its storage when that differs for the same definition, else
+/// by an activation.
+pub fn abandoned_since(
+    active: &schema::CollectionVersion,
+    built: &str,
+    storage: schema::ViewStorage,
+) -> Error {
+    let reason = if active.version_id == built && active.view_storage != storage {
+        AbandonReason::Storage(active.view_storage)
+    } else {
+        AbandonReason::Activated(active.version_id.clone())
+    };
+    Error::Abandoned {
+        view: active.name.clone(),
+        reason,
+    }
+}

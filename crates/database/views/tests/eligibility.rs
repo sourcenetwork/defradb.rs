@@ -427,3 +427,19 @@ fn a_generation_is_refused_by_its_own_definitions_scope() {
         })
     );
 }
+
+/// A build abandoned by a storage patch says so; one fenced while the view
+/// is stored as before was abandoned by an activation, even of its own
+/// definition.
+#[test]
+fn an_abandoned_build_names_the_storage_only_when_it_changed() {
+    let mut view = view("UserView", "User { name }");
+    let version = view.version_id.clone();
+    view.view_storage = ViewStorage::Dagless;
+    let why = |built: &str, storage| views::abandoned_since(&view, built, storage).to_string();
+    let changed = "the view's storage was changed to Dagless";
+    assert!(why(&version, ViewStorage::Materialized).ends_with(changed));
+    let activated = format!("definition {version} was activated");
+    assert!(why(&version, ViewStorage::Dagless).ends_with(&activated));
+    assert!(why("another", ViewStorage::Materialized).ends_with(&activated));
+}

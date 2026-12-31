@@ -7,10 +7,10 @@
 
 use integration_test::actions::{
     AddCollection, AddDoc, AddView, ConnectPeers, DisconnectPeers, GetCollections, NewNode,
-    ReceiveView, RefreshViews, Request, Restart, SetActiveCollectionVersion, ViewBuildStatus,
-    WaitForViewBuild,
+    PatchCollection, ReceiveView, RefreshViews, Request, Restart, SetActiveCollectionVersion,
+    ViewBuildStatus, WaitForViewBuild,
 };
-use integration_test::scenario::{captures, Common, Text};
+use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -176,6 +176,77 @@ fn a_view_only_peer_switches_and_rebuilds_once_it_holds_the_source() {
             .into(),
             build(ViewBuildStatus::NotListed).into(),
             served("db1", &["Ada"]).into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A received view is stored `OnDemand`, so it takes nothing from its peers
+/// until this node asks for it, by a patch of the view it activated.
+#[test]
+#[mantra_macros::req_test("defra.net.sync.view_storage")]
+#[mantra_macros::req_test("defra.view.sync.view_only.role")]
+fn a_received_view_is_pulled_once_it_is_patched_to_materialized() {
+    let network = |node: &str| NewNode {
+        network: true,
+        common: on(node),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        without_db: true,
+        actions: vec![
+            network("db0").into(),
+            network("db1").into(),
+            users("db0").into(),
+            user("db0", "John").into(),
+            AddView {
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
+                query: "Users { name }".into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            ConnectPeers {
+                target: "db1".into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            ReceiveView {
+                from: "db0".into(),
+                view: "UserView".into(),
+                storage: Some("OnDemand".into()),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                expected_data: json!(null),
+                expected_error: Some("collection not found: Users".into()),
+                ..served("db1", &[])
+            }
+            .into(),
+            PatchCollection {
+                patch: r#"[{"op": "replace", "path": "/UserView/ViewStorage", "value": "Materialized"}]"#
+                    .into(),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                common: Common {
+                    eventually: Some(Eventually {
+                        timeout_millis: Some(30_000),
+                        ..Default::default()
+                    }),
+                    ..on("db1")
+                },
+                ..served("db1", &["John"])
+            }
+            .into(),
         ],
         ..Default::default()
     }

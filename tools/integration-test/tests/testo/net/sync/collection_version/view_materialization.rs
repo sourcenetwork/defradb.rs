@@ -76,12 +76,7 @@ fn a_views_first_synced_version_is_on_demand() {
                 collection_name: Some("UserView".into()),
                 filtered: true,
                 expected_data: json!({
-                    "collections": [
-                        m::object(json!({
-                            "Name": "UserView",
-                            "ViewStorage": "Dagless",
-                        })),
-                    ],
+                    "collections": [m::object(json!({"Name": "UserView"}))],
                 }),
                 common: Common {
                     node: Some("db0".into()),

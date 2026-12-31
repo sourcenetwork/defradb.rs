@@ -98,8 +98,15 @@ impl crate::database::DB {
             return error;
         };
         match self.find_collection_by_id(&gone.view.collection_id) {
-            Ok(Some(active)) => {
-                super::builds::abandoned_for(active.schema(), &gone.view.version_id).into()
+            Ok(Some(active))
+                if active.schema().version_id == gone.view.version_id
+                    && active.schema().view_storage != gone.view.view_storage =>
+            {
+                views::Error::Abandoned {
+                    view: gone.view.name.clone(),
+                    reason: AbandonReason::Storage(active.schema().view_storage),
+                }
+                .into()
             }
             _ => error,
         }

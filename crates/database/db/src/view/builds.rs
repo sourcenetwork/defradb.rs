@@ -245,12 +245,7 @@ impl crate::database::DB {
                 let generation =
                     crate::database::action::refresh_generation(&systemstore, &view.collection_id)
                         .await?;
-                self.view_builds.abandon_fenced(
-                    &view.collection_id,
-                    &view.version_id,
-                    generation,
-                    |fenced| abandoned_for(view, fenced).to_string(),
-                );
+                self.view_builds.abandon_fenced(view, generation);
                 let record = views::generation::read_record(&headstore, view.root_id).await?;
                 if restart && Self::resumes_switch(&systemstore, view, &record).await? {
                     continue;
@@ -313,8 +308,17 @@ impl crate::database::DB {
         }
         for action in &actions {
             let turn = turns.iter().find(|(id, _)| id == action.collection_id());
-            if let (Some((_, turn)), Some(generation)) = (turn, action.refresh_generation()) {
-                turn.fence(action.subject(), generation);
+            let target = targets
+                .iter()
+                .find(|view| view.collection_id == action.collection_id());
+            if let (Some((_, turn)), Some(view), Some(generation)) =
+                (turn, target, action.refresh_generation())
+            {
+                turn.fence(views::queue::Fence {
+                    version_id: action.subject().to_owned(),
+                    generation,
+                    storage: view.view_storage,
+                });
             }
         }
         self.publish_refresh_actions(&actions).await;
@@ -448,20 +452,5 @@ impl crate::database::DB {
             })
         })
         .await
-    }
-}
-
-/// Why a build of the definition `built` was abandoned, given `active`, the
-/// view's active version since: by an activation when that is another
-/// definition, else by a change of the view's storage.
-pub(super) fn abandoned_for(active: &CollectionVersion, built: &str) -> views::Error {
-    let reason = if active.version_id == built {
-        views::AbandonReason::Storage(active.view_storage)
-    } else {
-        views::AbandonReason::Activated(active.version_id.clone())
-    };
-    views::Error::Abandoned {
-        view: active.name.clone(),
-        reason,
     }
 }
