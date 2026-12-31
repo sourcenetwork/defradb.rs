@@ -14,6 +14,9 @@ pub const BLOCK: u64 = 64 * 1024;
 /// The bytes a block grows by: its 12-byte nonce and 16-byte tag.
 const OVERHEAD: u64 = 28;
 
+/// The nonce in front of a block's text.
+const NONCE: usize = crypto::types::AES_NONCE_SIZE;
+
 /// The plain bytes of a full block.
 const PLAIN: u64 = BLOCK - OVERHEAD;
 
@@ -30,25 +33,19 @@ pub fn plain_len(stored: u64) -> Option<u64> {
 
 /// The stored bytes of `plain`, sealed with `key`.
 pub fn seal_blocks(plain: &[u8], key: &PieceKey) -> crate::Result<Vec<u8>> {
-    let mut stored = Vec::with_capacity(sealed_len(plain.len() as u64) as usize);
-    let mut seal = |number: u64, block: &[u8]| -> crate::Result<()> {
+    let mut stored = vec![0; sealed_len(plain.len() as u64) as usize];
+    let mut texts = plain.chunks(PLAIN as usize);
+    for (number, block) in stored.chunks_mut(BLOCK as usize).enumerate() {
+        // An empty value has one block with no text.
+        let text = texts.next().unwrap_or_default();
+        block[NONCE..NONCE + text.len()].copy_from_slice(text);
         // The number keeps a block from opening in another block's place.
-        let (sealed, _nonce) = crypto::encryption::aes::encrypt_aes(
+        crypto::encryption::aes::encrypt_aes_in_place(
             block,
             key.as_bytes(),
-            &number.to_be_bytes(),
-            true,
+            &(number as u64).to_be_bytes(),
         )
         .map_err(PieceError::Seal)?;
-        stored.extend_from_slice(&sealed);
-        Ok(())
-    };
-    if plain.is_empty() {
-        seal(0, &[])?;
-    } else {
-        for (number, block) in plain.chunks(PLAIN as usize).enumerate() {
-            seal(number as u64, block)?;
-        }
     }
     Ok(stored)
 }

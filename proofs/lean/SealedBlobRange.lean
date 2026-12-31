@@ -23,7 +23,8 @@ What must never happen:
 * a byte of a block's nonce or tag answered as if it were the value's;
 * the stored length telling anything of the value but its plain length;
 * a stored value too short to hold a block's nonce and a tag being read as a value;
-* a range that starts at the value's end or later being answered;
+* a range that starts at the value's end or later being answered, an empty value
+  asked for bytes among them;
 * a changed block changing a block of the value it did not touch.
 
 Rust anchors: `crates/engine/storage/src/stores/sealed_range.rs` `read_sealed`,
@@ -62,7 +63,9 @@ def count (B size : Nat) : Nat := max 1 ((size + B - 1) / B)
 def block (B : Nat) (v : List Byte) (i : Nat) : List Byte := (v.drop (i * B)).take B
 
 /-- A cipher: seals one block under its number, opens it back when the number
-    matches the one sealed in, and never changes its length but by the overhead. -/
+    matches the one sealed in, and never changes its length but by the overhead.
+    It has no law that a block sealed under one number stays shut under another;
+    that rests on the crate's tests. -/
 structure Cipher where
   /-- Seal one block of plain bytes under its block number. -/
   «seal» : Nat → List Byte → List Byte
@@ -122,8 +125,8 @@ def readRange (C : Cipher) (B : Nat) (s : List Byte) (offset len : Nat) : Option
   -- Not a sealed value at all.
   | none => none
   | some size =>
-    -- An empty value read at its start answers the empty range.
-    if offset = 0 ∧ size = 0 then some []
+    -- An empty value asked for nothing answers the empty range.
+    if offset = 0 ∧ size = 0 ∧ len = 0 then some []
     -- No byte of the value is there.
     else if size ≤ offset then none
     -- Nothing asked for answers nothing.
@@ -443,7 +446,7 @@ theorem range_is_the_plain_range (C : Cipher) (B : Nat) (Bpos : 0 < B)
   unfold readRange
   rw [hplain]
   dsimp only
-  have h1 : ¬ (offset = 0 ∧ v.length = 0) := by omega
+  have h1 : ¬ (offset = 0 ∧ v.length = 0 ∧ len = 0) := by omega
   have h2 : ¬ (v.length ≤ offset) := by omega
   rw [if_neg h1, if_neg h2]
   by_cases hlen0 : len = 0
@@ -487,11 +490,12 @@ theorem range_is_the_plain_range (C : Cipher) (B : Nat) (Bpos : 0 < B)
       List.take_eq_take_iff, List.length_drop]
     omega
 
-/-- A range that starts at the value's end or later is refused, so a block's tag
-    is never answered as bytes of the value. -/
+/-- A range that starts at the value's end or later is refused, and so is a range of
+    an empty value that asks for bytes, so a block's tag is never answered as bytes
+    of the value. -/
 theorem past_the_end_is_refused (C : Cipher) (B : Nat) (Bpos : 0 < B)
     (v : List Byte) (offset len : Nat)
-    (outside : v.length ≤ offset) (asks : 0 < offset ∨ 0 < v.length) :
+    (outside : v.length ≤ offset) (asks : 0 < offset ∨ 0 < len) :
     readRange C B (stored C B v) offset len = none := by
   -- The stored length tells the plain length, and `offset` is not inside it.
   unfold readRange
@@ -499,7 +503,7 @@ theorem past_the_end_is_refused (C : Cipher) (B : Nat) (Bpos : 0 < B)
   dsimp only
   rw [if_neg (by omega), if_pos outside]
 
-/-- An empty value read at its start answers the empty range, as a value in the
+/-- An empty value asked for nothing answers the empty range, as a value in the
     clear does. -/
 theorem an_empty_value_answers_nothing (C : Cipher) (B : Nat) (Bpos : 0 < B) :
     readRange C B (stored C B []) 0 0 = some [] := by
@@ -507,7 +511,9 @@ theorem an_empty_value_answers_nothing (C : Cipher) (B : Nat) (Bpos : 0 < B) :
   simp [readRange, size_from_stored C B Bpos []]
 
 /-- Two values of one length that agree on block `j` store the same bytes there:
-    changing another block leaves block `j` alone. -/
+    changing another block leaves block `j` alone. The nonces are fixed here: the
+    crate draws a new one for every block it seals, so sealing a value again changes
+    them all. -/
 theorem a_changed_block_leaves_the_others (C : Cipher) (B : Nat) (Bpos : 0 < B)
     (u w : List Byte) (j : Nat)
     (sameLen : u.length = w.length) (agrees : block B u j = block B w j)
