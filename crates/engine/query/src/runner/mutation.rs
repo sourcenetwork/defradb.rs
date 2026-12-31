@@ -1119,12 +1119,16 @@ impl QueryRunner {
                 Box::new(node)
             }
             MutationType::Upsert => {
-                let mut node =
-                    UpsertNode::new(&mutation.collection_name, mutator.clone(), mapping.clone())
-                        .with_context(context.clone())
-                        .with_collection(collection.clone())
-                        .with_request_time(request_time)
-                        .with_prepared_writes(prepared.cloned());
+                let mut node = UpsertNode::new(
+                    &mutation.collection_name,
+                    mutator.clone(),
+                    fetcher.clone(),
+                    mapping.clone(),
+                )
+                .with_context(context.clone())
+                .with_collection(collection.clone())
+                .with_request_time(request_time)
+                .with_prepared_writes(prepared.cloned());
                 if let Some(doc_id) = named_doc_id.clone() {
                     node = node.with_named_doc_id(doc_id);
                 }

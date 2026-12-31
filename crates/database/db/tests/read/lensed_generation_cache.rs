@@ -38,6 +38,30 @@ fn a_value_is_published_only_at_its_generation_or_after_an_older_one() {
     assert_eq!(cache.get(2, "c").as_deref(), Some(&3));
 }
 
+/// Values published together join the ones their generation holds, replace an
+/// older generation whole, and are refused whole under a newer one.
+#[test]
+fn values_published_together_follow_the_rules_of_one() {
+    let cache = GenerationCache::default();
+    let pair = |key: &str, tag| (key.to_owned(), value(tag));
+    assert!(cache.publish(1, "a", &value(1)));
+    assert!(cache.publish_all(1, &[pair("b", 2), pair("c", 3)]));
+    assert_eq!(snapshot(&cache), (1, 3));
+    assert_eq!(cache.get(1, "a").as_deref(), Some(&1));
+    assert_eq!(cache.get(1, "c").as_deref(), Some(&3));
+
+    assert!(cache.publish_all(2, &[pair("d", 4), pair("e", 5)]));
+    assert_eq!(snapshot(&cache), (2, 2));
+    assert!(cache.get(1, "a").is_none());
+    assert!(!cache.publish_all(1, &[pair("d", 6), pair("e", 7)]));
+    assert_eq!(snapshot(&cache), (2, 2));
+    assert_eq!(cache.get(2, "d").as_deref(), Some(&4));
+    assert_eq!(cache.get(2, "e").as_deref(), Some(&5));
+
+    assert!(cache.publish_all(3, &[]));
+    assert_eq!(snapshot(&cache), (2, 2), "nothing to add starts nothing");
+}
+
 #[test]
 fn a_published_snapshot_never_changes() {
     let one = Snapshot::default().with(1, "a", &value(1)).unwrap();

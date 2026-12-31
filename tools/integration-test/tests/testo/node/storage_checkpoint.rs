@@ -125,7 +125,7 @@ impl Action for CheckpointRoundTrip {
 
         drop(source);
         state.block_on(async {
-            let restored = Node::builder()
+            let restored = integration_test::node_builder()
                 .data_path(&destination)
                 .build()
                 .await
