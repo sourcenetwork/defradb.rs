@@ -877,6 +877,7 @@ fn a_view_made_ineligible_right_after_a_reopen_is_reported() {
         let db = DB::open_from_arc(store).await.unwrap();
         let refusal = views::eligibility::SyncRefusal::NotMaterialized {
             view: view.name.clone(),
+            storage: schema::ViewStorage::OnDemand,
         };
         let logged = db
             .view_sync_watch

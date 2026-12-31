@@ -79,6 +79,11 @@ impl crate::database::DB {
             } else if old_schema.is_active {
                 systemstore.delete(&name_key.bytes()).await?;
             }
+            // Between plain rows and view blocks, the view is built again.
+            let changes_form = new_schema.query.is_some()
+                && old_schema.view_storage.is_stored()
+                && new_schema.view_storage.is_stored()
+                && old_schema.view_storage != new_schema.view_storage;
             if !old_schema.is_active && new_schema.is_active {
                 crate::database::action::retire_active_refresh(
                     &systemstore,
@@ -88,6 +93,7 @@ impl crate::database::DB {
             } else if !new_schema.is_active
                 || old_schema.query != new_schema.query
                 || crate::is_refreshable_view(old_schema) != crate::is_refreshable_view(&new_schema)
+                || changes_form
             {
                 crate::database::action::retire_view_refresh(&systemstore, old_schema).await?;
             }
@@ -120,22 +126,10 @@ impl crate::database::DB {
                 self.sweep_view_generations_on_commit(&txn.datastore()?)
                     .await?;
             }
-            // Between the two stored variants only the view-level tree
-            // changes: kept and edited, or built per pull.
-            if new_schema.is_active
-                && new_schema.query.is_some()
-                && old_schema.view_storage.is_stored()
-                && new_schema.view_storage.is_stored()
-                && old_schema.view_storage != new_schema.view_storage
-            {
-                views::tree::change_storage(
-                    &txn.headstore()?,
-                    &txn.datastore()?,
-                    new_schema.root_id,
-                    &new_schema.version_id,
-                    new_schema.view_storage,
-                )
-                .await?;
+            if new_schema.is_active && old_schema.is_active && changes_form {
+                views::generation::change_form(&txn.headstore()?, new_schema.root_id).await?;
+                self.sweep_view_generations_on_commit(&txn.datastore()?)
+                    .await?;
             }
         }
         let has_transform = |schema: &CollectionVersion| {

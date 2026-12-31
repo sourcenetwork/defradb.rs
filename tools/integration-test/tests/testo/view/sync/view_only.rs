@@ -87,7 +87,7 @@ fn a_view_only_peer_switches_and_rebuilds_once_it_holds_the_source() {
             users("db0").into(),
             user("db0", "John").into(),
             AddView {
-                sdl: "type UserView { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 query: "Users { name }".into(),
                 common: on("db0"),
                 ..Default::default()

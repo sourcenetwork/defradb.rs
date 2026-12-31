@@ -133,7 +133,7 @@ fn two_producers_and_a_view_only_peer() -> Vec<Action> {
         user("db0", "John"),
         user("db0", "Fred"),
         AddView {
-            sdl: "type UserView { name: String }".into(),
+            sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
             query: "Users { name }".into(),
             common: on("db0"),
             ..Default::default()

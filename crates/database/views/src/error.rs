@@ -21,6 +21,14 @@ pub enum Error {
     /// A row of the view's output could not be serialized.
     #[error("failed to serialize view item: {0}")]
     SerializeItem(#[source] serde_json::Error),
+    /// A `Dagless` view reads a collection this node does not hold
+    /// (`defra.view.settings.storage.dagless`).
+    #[error(
+        "view {0} cannot be built: this node does not hold every collection it reads, and its \
+         ViewStorage is Dagless; add the collections, or set ViewStorage to Materialized to pull \
+         the view from peers"
+    )]
+    SourcesNotHeld(String),
     /// The view's stored source query has no field list.
     #[error("view QuerySource.Query missing 'Fields' array")]
     MissingSourceFields,
@@ -139,8 +147,8 @@ pub enum AbandonReason {
     Activated(String),
     /// The view was truncated.
     Truncated,
-    /// The view's storage was changed to `OnDemand`.
-    OnDemand,
+    /// The view's storage was changed to this one.
+    Storage(schema::ViewStorage),
     /// The view's active version was deleted.
     Deleted,
     /// The view was deactivated, and no other version activated.
@@ -152,7 +160,11 @@ impl std::fmt::Display for AbandonReason {
         match self {
             Self::Activated(version_id) => write!(f, "definition {version_id} was activated"),
             Self::Truncated => write!(f, "the view was truncated"),
-            Self::OnDemand => write!(f, "the view's storage was changed to OnDemand"),
+            Self::Storage(storage) => write!(
+                f,
+                "the view's storage was changed to {}",
+                schema::ViewSetting::name(*storage)
+            ),
             Self::Deleted => write!(f, "the view was deleted"),
             Self::Deactivated => write!(f, "the view was deactivated"),
         }

@@ -35,9 +35,11 @@ pub(crate) async fn serves_on_demand(systemstore: &NamespaceView, name: &str) ->
 
 impl DB {
     /// Settles the generations of `view` in the transaction that activates it:
-    /// a build of another definition is abandoned, and the output it already
-    /// serves keeps a view-level tree as its storage says, which may have
-    /// changed while it was inactive. Nothing for a collection that is no view.
+    /// a build of another definition is abandoned. Output it already serves in
+    /// another form than its storage asks for, which may have changed while it
+    /// was inactive, is built again after the commit
+    /// (`views::generation::owes_build`). Nothing for a collection that is no
+    /// view.
     pub(crate) async fn activate_view_generation(
         &self,
         txn: &DbTxn,
@@ -54,14 +56,6 @@ impl DB {
             &view.version_id,
             view.view_storage,
             replaces_on_demand,
-        )
-        .await?;
-        views::tree::change_storage(
-            &headstore,
-            &datastore,
-            view.root_id,
-            &view.version_id,
-            view.view_storage,
         )
         .await?;
         self.sweep_view_generations_on_commit(&datastore).await

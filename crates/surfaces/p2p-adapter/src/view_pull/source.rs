@@ -9,8 +9,7 @@ use cid::Cid;
 use defra_pinc::prolly_pull::{node_cid, node_hash, NodeSource, TreeSource};
 use p2p::message::{ViewPullAnswer, ViewPullRequest};
 use p2p::transport::PeerId;
-use prolly::{Hash, MemStore};
-use views::tree::TreeNodes;
+use prolly::Hash;
 use workers::Target;
 
 use super::ViewPullExchange;
@@ -32,7 +31,6 @@ pub struct ViewPullNodes {
     db: Arc<db::DB>,
     collection: String,
     definition: Cid,
-    memory: Option<MemStore>,
 }
 
 fn failed<E>(what: &str, error: E) -> defra_pinc::Error
@@ -65,10 +63,6 @@ impl TreeSource for ViewPullSource {
         let Some((_, answer)) = answer else {
             return Ok((ViewPullAnswer::none(), None));
         };
-        let memory = match answer.tree.nodes {
-            TreeNodes::Persisted => None,
-            TreeNodes::Memory(store) => Some(store),
-        };
         Ok((
             ViewPullAnswer::serving(
                 answer.tree.root.as_ref().map(node_cid),
@@ -79,7 +73,6 @@ impl TreeSource for ViewPullSource {
                 db: Arc::clone(&self.db),
                 collection,
                 definition: answer.definition,
-                memory,
             }),
         ))
     }
@@ -97,33 +90,17 @@ impl ViewPullNodes {
         cids: Vec<Cid>,
         limit: usize,
     ) -> defra_pinc::Result<db::ViewPullPage> {
-        let mut memory = Vec::new();
-        let stored = match &self.memory {
-            Some(store) => {
-                for hash in &hashes {
-                    let node = prolly::Store::get(store, hash).await?;
-                    memory.push(node.map(|node| node.encode()));
-                }
-                Vec::new()
-            }
-            None => hashes,
-        };
         let db = Arc::clone(&self.db);
         let pool = db.pool().cloned();
         let (collection, definition) = (self.collection.clone(), self.definition);
         let page = workers::run_on(pool.as_ref(), Target::LeastLoaded, move || async move {
-            db.view_pull_page(&collection, definition, stored, cids, limit)
+            db.view_pull_page(&collection, definition, hashes, cids, limit)
                 .await
         })
         .await
         .map_err(|error| failed("reading a page", error))?
         .map_err(|error| failed("reading a page", error))?;
-        let mut page =
-            page.ok_or_else(|| failed("reading a page", "the view does not sync here any more"))?;
-        if self.memory.is_some() {
-            page.nodes = memory;
-        }
-        Ok(page)
+        page.ok_or_else(|| failed("reading a page", "the view does not sync here any more"))
     }
 }
 

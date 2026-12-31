@@ -91,7 +91,7 @@ fn without_book_the_view_switches(
 fn a_node_without_one_collection_of_a_set_is_view_only_for_a_view_that_reads_it() {
     without_book_the_view_switches(
         integration_test::scenario_id!(),
-        "type UserView { name: String books: [BookOf] } interface BookOf { title: String }",
+        "type UserView @storage(mode: Materialized) { name: String books: [BookOf] } interface BookOf { title: String }",
         "Author { name books { title } }",
         ViewGrouping::RootDocument,
     );
@@ -104,7 +104,7 @@ fn a_node_without_one_collection_of_a_set_is_view_only_for_a_view_that_reads_it(
 fn a_node_without_the_collection_an_aggregate_counts_is_view_only_for_the_view() {
     without_book_the_view_switches(
         integration_test::scenario_id!(),
-        "type UserView { name: String bookCount: Int }",
+        "type UserView @storage(mode: Materialized) { name: String bookCount: Int }",
         "Author { name bookCount: COUNT(books: {}) }",
         ViewGrouping::AggregateHost,
     );

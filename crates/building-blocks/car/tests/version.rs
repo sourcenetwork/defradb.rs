@@ -736,7 +736,7 @@ fn a_views_settings_round_trip_and_an_absent_key_reads_as_none() {
     let version = record_cid(b"version").expect("cid");
     let plain = VersionState::new(collection, version, true, Vec::new(), Vec::new(), None);
     let view = plain.clone().with_view(ViewState {
-        storage: "MaterializedPerPull".into(),
+        storage: "Dagless".into(),
         head_merge: "ReExecute".into(),
         source_retention: "PreserveHistory".into(),
     });

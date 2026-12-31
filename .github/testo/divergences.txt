@@ -345,9 +345,6 @@ testo query::simple::with_version_nested::version_renders_the_commit_signature
 # Go refuses to dematerialize a view that holds data until it is truncated; defradb.rs
 # changes a stored view to OnDemand whether or not it holds output (defra.view.settings.storage.change).
 testo collection_version::updates::replace::materialized::col_version_update_replace_is_materialized_given_false_and_view_errors_if_not_truncated
-# Go stores a view version received over P2P as not materialized; defradb.rs gives a first
-# version the default ViewStorage, Materialized (defra.view.settings.local).
-testo net::sync::collection_version::view::sync_col_version_with_view
 
 # A view's query sorts by docID where its order ties, and with no order at all
 # unless the view is OnDemand, its query is not All scope and its lens is Single
@@ -365,8 +362,6 @@ testo view::query_arguments::view_group_window_is_applied_once
 # Go caches a materialized view's relations in the view's field order and reads them back by position in the order the
 # request selects them, so a request in another order swaps them; Rust returns each relation under its own field.
 testo view::selection_aliases::view_relation_selected_twice_fills_both_aliases
-# Go marks a view's first synced version non-materialized; Rust gives it the default ViewStorage, Materialized (defra.net.sync.view_storage).
-testo net::sync::collection_version::view_materialization::a_views_first_synced_version_has_the_default_storage
 # Rust canonicalizes arithmetic NaN bits; Go's default Wasmtime engine retains the input payload.
 testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_a_registered_lens
 testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_an_inverse_migration

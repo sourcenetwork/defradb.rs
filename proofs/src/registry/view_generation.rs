@@ -72,15 +72,16 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
-        // A storage change starts a build or drops the persisted tree. Each
-        // version has its own setting; an activation goes by the new one's.
+        // Plain rows and view blocks are built apart, so a change between them
+        // builds again. Each version has its own setting; an activation goes by
+        // the new one's.
         family: "View generations",
-        name: "INV_TreesLive: only a served or building generation has a live view-level tree root, and the active definition's have one exactly under Materialized",
+        name: "INV_TreesLive / INV_FormFollowsStorage: only a served or building generation has a live view-level tree root, a build has one exactly under Materialized, and once nothing is left to build a stored view serves its output in the form its storage asks for",
         axis: Tla,
-        anchor: "crates/database/db/src/definition/patch/in_place.rs DB::update_version_in_place; crates/database/db/src/view/activation.rs DB::activate_view_generation; crates/database/views/src/tree/from_positions.rs change_storage",
-        model_ref: "MC_ViewGeneration_{Green_Storage,Green_ActivateStorage,Red_TreeEveryStorage}.cfg",
+        anchor: "crates/database/db/src/definition/patch/in_place.rs DB::update_version_in_place; crates/database/db/src/view/activation.rs DB::activate_view_generation; crates/database/db/src/view/builds.rs DB::owed_view_builds; crates/database/views/src/generation/build.rs change_form, owes_build; crates/database/views/src/tree/root_key.rs serves_form",
+        model_ref: "MC_ViewGeneration_{Green_Storage,Green_StorageBack,Green_StorageTruncated,Green_ActivateStorage,Red_TreeEveryStorage,Red_StorageAnyForm}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/database/db/tests/view/view_tree.rs reclaim_keeps_a_kept_tree_and_patching_storage_builds_or_drops_it, an_activated_version_keeps_a_tree_as_its_storage_says",
+        bound_by: "crates/database/db/tests/view/view_tree.rs patching_the_storage_builds_the_view_in_its_form, an_activated_version_is_built_in_its_form",
     },
     Property {
         // Versions of one view can differ in storage, so an activation can
@@ -119,10 +120,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // A build is asked for in one transaction and started in another, and
         // a storage patch may commit between or beside them.
         family: "View generations",
-        name: "INV_TreeFollowsSetting: a build's generation keeps a view-level tree exactly when the view's storage says so, whenever a patch of the storage lands around the build's start",
+        name: "INV_TreeFollowsSetting / INV_OutputFollowsTree: a build's generation keeps a view-level tree exactly when the view's storage says so, whenever a patch of the storage lands around the build's start, and its output is written in the form that goes with the tree",
         axis: Tla,
-        anchor: "crates/database/views/src/tree/root_key.rs start_active; crates/database/views/src/tree/from_positions.rs change_storage; crates/database/db/src/view/paged.rs DB::start_builds; crates/database/db/src/view/switch.rs DB::start_view_switch; crates/database/db/src/definition/patch/in_place.rs DB::update_version_in_place",
-        model_ref: "MC_ViewBuildStorage_{Green,Red_SettingAtRequest,Red_NoValidation}.cfg",
+        anchor: "crates/database/views/src/tree/root_key.rs start_active; crates/database/views/src/generation/build.rs change_form; crates/database/db/src/view/paged.rs DB::start_builds, DB::view_output; crates/database/db/src/view/switch.rs DB::start_view_switch; crates/database/db/src/definition/patch/in_place.rs DB::update_version_in_place",
+        model_ref: "MC_ViewBuildStorage_{Green,Red_SettingAtRequest,Red_NoValidation,Red_PatchKeeps,Red_WriteAtRequest}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/view/view_tree.rs a_build_starts_its_tree_under_the_storage_the_view_has_by_then",
     },

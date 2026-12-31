@@ -143,16 +143,12 @@ pub struct CollectionVersion {
     /// `IsMaterialized` reads its flag: true is `Materialized`, false
     /// `OnDemand`.
     ///
-    /// # Changing a large view to `Materialized`
+    /// # Changing it
     ///
-    /// Patching a view from `MaterializedPerPull` to `Materialized` builds the
-    /// tree peers sync from inside the patch: the patch takes longer and uses
-    /// more memory the more output the view holds, and fails, changing nothing,
-    /// if the tree is over the store's limit of 1 GiB per transaction. If the
-    /// view is too large for that, patch it to `OnDemand` and then to
-    /// `Materialized`, which rebuilds its output a page at a time. Until that
-    /// rebuild completes, queries of the view run live and it does not sync
-    /// with peers.
+    /// Patching a view between `Dagless` and `Materialized` builds its output
+    /// again in the new form, a page at a time. Until that build completes,
+    /// queries read the output stored before, and the view does not sync with
+    /// peers.
     #[serde(rename = "ViewStorage", alias = "IsMaterialized", default)]
     pub view_storage: ViewStorage,
 
@@ -732,7 +728,7 @@ impl CollectionVersion {
                     self.name
                 )));
             }
-            if !self.view_storage.is_stored() {
+            if self.view_storage != ViewStorage::Materialized {
                 return Err(SchemaError::InvalidDownsample(format!(
                     "downsampled collections must be materialized. Collection: {}",
                     self.name

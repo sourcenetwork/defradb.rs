@@ -49,8 +49,12 @@ fn refusal_texts_are_the_requirements_words() {
         "view V does not sync: it reads User, which is @dagless"
     );
     assert_eq!(
-        ViewSyncRefusal::NotMaterialized.text("V"),
-        "view V is not materialized; only materialized views sync"
+        ViewSyncRefusal::NotMaterialized {
+            storage: "OnDemand".into(),
+        }
+        .text("V"),
+        "view V does not sync: its ViewStorage is OnDemand; set it to Materialized, with \
+         @storage(mode: Materialized) or a patch"
     );
     assert_eq!(
         ViewSyncRefusal::SyncedWhole.text("V"),
@@ -119,7 +123,10 @@ fn a_status_wait_checks_only_the_fields_it_names() {
     assert!(!status_matches(&status_step(
         &[(
             field::SYNC,
-            ViewSyncRefusal::NotMaterialized.listing_sync("UserView")
+            ViewSyncRefusal::NotMaterialized {
+                storage: "OnDemand".into(),
+            }
+            .listing_sync("UserView")
         )],
         Value::Null,
     )));
@@ -275,7 +282,7 @@ fn producer_and_peer() -> Vec<Actions> {
         }
         .into(),
         AddView {
-            sdl: "type UserView { name: String }".into(),
+            sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
             query: "Users { name }".into(),
             common: on("db0"),
             ..Default::default()

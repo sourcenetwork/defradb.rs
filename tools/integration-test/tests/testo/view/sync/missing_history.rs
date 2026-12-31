@@ -160,7 +160,7 @@ fn a_lagging_peer() -> Vec<Actions> {
         user("db0", "John", "john"),
         AddView {
             query: "User { name }".into(),
-            sdl: "type UserView { name: String }".into(),
+            sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
             common: on("db0"),
             ..Default::default()
         }

@@ -544,7 +544,7 @@ pub(super) fn validate_view_settings_on_views(
         let misplaced = [
             (
                 crate::ViewStorage::FIELD,
-                col.view_storage == crate::ViewStorage::MaterializedPerPull,
+                col.view_storage == crate::ViewStorage::Dagless,
             ),
             (
                 crate::ViewHeadMerge::FIELD,

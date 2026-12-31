@@ -181,7 +181,7 @@ fn pulled() -> Vec<Actions> {
         user("db1", "John", "john1"),
         AddView {
             query: "User { name }".into(),
-            sdl: "type UserView { name: String }".into(),
+            sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
             common: on("db0"),
             ..Default::default()
         }

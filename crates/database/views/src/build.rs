@@ -27,7 +27,7 @@ pub async fn run_view_query<F>(
 where
     F: DocFetcher + 'static,
 {
-    let rows = run(fetcher, view, collections, registered, lenses, false).await?;
+    let rows = run(fetcher, view, collections, registered, lenses, false, true).await?;
     rows.iter().map(output_bytes).collect()
 }
 
@@ -43,18 +43,30 @@ fn output_bytes(output: &Value) -> Result<Vec<u8>> {
 
 /// Runs `view`'s query as [`run_view_query`] does, and returns each output
 /// with the docID of the source document it came from. Only a Single view's
-/// outputs each come from one source document.
+/// outputs each come from one source document. With `ordered` they come in the
+/// view's order, for a build that stores them as they come
+/// (`defra.view.order`); view blocks have an order of their own.
 pub async fn run_view_query_by_source<F>(
     fetcher: F,
     view: &CollectionVersion,
     collections: &[CollectionVersion],
     registered: &RapidHashSet<String>,
     lenses: Arc<dyn lens::TransformStore>,
+    ordered: bool,
 ) -> Result<Vec<(String, Vec<u8>)>>
 where
     F: DocFetcher + 'static,
 {
-    let rows = run(fetcher, view, collections, registered, lenses, true).await?;
+    let rows = run(
+        fetcher,
+        view,
+        collections,
+        registered,
+        lenses,
+        true,
+        ordered,
+    )
+    .await?;
     rows.into_iter()
         .map(|row| {
             let Value::Object(fields) = row else {
@@ -89,6 +101,7 @@ async fn run<F>(
     registered: &RapidHashSet<String>,
     lenses: Arc<dyn lens::TransformStore>,
     sources: bool,
+    ordered: bool,
 ) -> Result<Vec<Value>>
 where
     F: DocFetcher + 'static,
@@ -119,7 +132,8 @@ where
     let mut runner = QueryRunner::new(fetcher, live_collections).with_lens_store(lenses);
     if sources {
         runner = runner.with_view_sources();
-    } else {
+    }
+    if ordered {
         runner = runner.with_ordered_view();
     }
     let results = runner

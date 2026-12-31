@@ -3,7 +3,7 @@
 //!
 //! A view syncs when, by this node's own definitions, no source its query
 //! reads has a policy, its active definition is Single scope and reads no
-//! other view and no `@dagless` collection, it is stored, and it is not truncated. The first cause that applies, in that order, is
+//! other view and no `@dagless` collection, it is stored `Materialized`, and it is not truncated. The first cause that applies, in that order, is
 //! the one a refused call and the listing's `Sync` give.
 
 mod refusal;
@@ -13,7 +13,7 @@ pub use refusal::{grouping, SyncRefusal};
 pub use watch::{SyncCauses, SyncWatch};
 
 use lens::TransformStore;
-use schema::CollectionVersion;
+use schema::{CollectionVersion, ViewStorage};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
@@ -35,14 +35,21 @@ pub async fn view_sync_eligibility(
     if let Some(refusal) = definition_refusal(view, held, lenses).await? {
         return Ok(Some(refusal));
     }
-    if !view.view_storage.is_stored() {
-        return Ok(Some(SyncRefusal::NotMaterialized {
-            view: view.name.clone(),
-        }));
+    if let Some(refusal) = storage_refusal(view) {
+        return Ok(Some(refusal));
     }
     Ok(truncated.then(|| SyncRefusal::Truncated {
         view: view.name.clone(),
     }))
+}
+
+/// Why the view's storage on this node keeps it from syncing: only a
+/// `Materialized` view has view blocks (`defra.view.sync.on_demand`).
+pub fn storage_refusal(view: &CollectionVersion) -> Option<SyncRefusal> {
+    (view.view_storage != ViewStorage::Materialized).then(|| SyncRefusal::NotMaterialized {
+        view: view.name.clone(),
+        storage: view.view_storage,
+    })
 }
 
 /// The causes this node's definitions give, before the view's storage here:

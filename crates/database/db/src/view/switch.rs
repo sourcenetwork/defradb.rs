@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use defra_core::{Action, ActionExecution, ActionStatus};
-use schema::CollectionVersion;
+use schema::{CollectionVersion, ViewStorage};
 use storage::corekv::{Key, OnCommit};
 use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey};
 use views::generation::{Generation, GenerationRecord, SwitchStart};
@@ -39,7 +39,9 @@ impl crate::database::DB {
 
     /// Splits `targets`, read in `txn` when their builds start, into the
     /// views this node maintains and those it is a view-only peer for
-    /// (`defra.view.sync.view_only.role`).
+    /// (`defra.view.sync.view_only.role`). A `Dagless` view does not sync, so
+    /// this node builds it or its build fails with why
+    /// (`defra.view.settings.storage.dagless`).
     pub(crate) async fn split_by_role(
         &self,
         txn: &LentTxn,
@@ -49,6 +51,10 @@ impl crate::database::DB {
         let mut maintained = Vec::with_capacity(targets.len());
         let mut view_only = Vec::new();
         for view in targets {
+            if view.view_storage == ViewStorage::Dagless {
+                maintained.push(view);
+                continue;
+            }
             match view_role(&view, &held)? {
                 ViewRole::Maintains => maintained.push(view),
                 ViewRole::ViewOnly => view_only.push(view),

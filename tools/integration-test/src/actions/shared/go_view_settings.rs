@@ -1,6 +1,7 @@
 //! A view's settings as a Go node spells them: `ViewStorage` and `@storage`
 //! are Go's `IsMaterialized` and `@materialized`, with `OnDemand` where Go
-//! says not materialized. A value Go has no spelling for is not mapped, and
+//! says not materialized and `Dagless`, like `Materialized`, where it says
+//! materialized. A value Go has no spelling for is not mapped, and
 //! the scenario does not run on a Go node.
 
 use serde_json::{Map, Value};
@@ -30,8 +31,8 @@ pub fn view_setting_directive(sdl: &str) -> Option<&str> {
 }
 
 /// `sdl`, a view's SDL, as a Go node reads it: `@storage(mode: OnDemand)` is
-/// `@materialized(if: false)`, `@storage(mode: Materialized)` is
-/// `@materialized(if: true)`, and a default `@headMerge` or `@sourceRetention`
+/// `@materialized(if: false)`, `@storage(mode: Dagless)` and
+/// `@storage(mode: Materialized)` are `@materialized(if: true)`, and a default `@headMerge` or `@sourceRetention`
 /// is dropped.
 pub fn sdl_for_go(sdl: &str) -> crate::Result<String> {
     Ok(map_sdl(sdl)?)
@@ -50,7 +51,7 @@ fn map_sdl(sdl: &str) -> Result<String, Unmapped> {
             .ok_or_else(|| Unmapped(format!("@{} without a single plain mode", directive.name)))?;
         let replacement = match (directive.name, mode) {
             ("storage", "OnDemand") => "@materialized(if: false)",
-            ("storage", "Materialized") => "@materialized(if: true)",
+            ("storage", "Dagless" | "Materialized") => "@materialized(if: true)",
             ("headMerge", "Off") | ("sourceRetention", "NoHistory") => "",
             (name, mode) => {
                 return Err(Unmapped(format!(
@@ -95,7 +96,7 @@ fn name(sdl: &str, from: usize) -> Option<(&str, usize)> {
 }
 
 /// `patch`, a collection patch, as a Go node reads it: `ViewStorage`
-/// `OnDemand` is `IsMaterialized` false and `Materialized` true, and a default
+/// `OnDemand` is `IsMaterialized` false and the others true, and a default
 /// `ViewHeadMerge` or `ViewSourceRetention` in a replaced object is dropped.
 /// A patch that is not JSON goes as it is, for Go to refuse.
 pub fn patch_for_go(patch: &str) -> crate::Result<String> {
@@ -210,7 +211,7 @@ fn setting_field(path: &str) -> Option<&'static str> {
 fn go_materialized(storage: &str) -> Option<bool> {
     match storage {
         "OnDemand" => Some(false),
-        "Materialized" => Some(true),
+        "Dagless" | "Materialized" => Some(true),
         _ => None,
     }
 }
@@ -239,7 +240,7 @@ mod tests {
     #[test]
     fn values_go_cannot_spell_are_unmapped() {
         for sdl in [
-            "type V @storage(mode: MaterializedPerPull) { a: Int }",
+            "type V @storage(mode: Cached) { a: Int }",
             "type V @headMerge(mode: ReExecute) { a: Int }",
             "type V @sourceRetention(mode: PreserveHistory) { a: Int }",
             "type V @storage { a: Int }",
@@ -267,7 +268,7 @@ mod tests {
     #[test]
     fn patches_go_cannot_spell_are_unmapped() {
         for patch in [
-            r#"[{"op":"replace","path":"/V/ViewStorage","value":"MaterializedPerPull"}]"#,
+            r#"[{"op":"replace","path":"/V/ViewStorage","value":"Cached"}]"#,
             r#"[{"op":"replace","path":"/V/ViewHeadMerge","value":"Off"}]"#,
             r#"[{"op":"replace","path":"/V/IsMaterialized","value":false}]"#,
         ] {

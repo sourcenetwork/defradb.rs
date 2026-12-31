@@ -17,19 +17,16 @@ pub struct PullAnswer {
     pub definition: Cid,
     /// The serving generation's entry count, from `h/vn/`.
     pub count: u64,
-    /// The serving generation's view-level tree, kept or built for the pull.
+    /// The serving generation's view-level tree.
     pub tree: ServedTree,
 }
 
 /// The answer to a pull of the view `view`, from snapshot reads: `None`
 /// while the node serves no generation of it, as a view-only peer before its
-/// first switch completes, or a node rebuilding it for the first time.
-pub async fn pull_answer(
-    headstore: &NamespaceView,
-    datastore: &NamespaceView,
-    view: u32,
-) -> Result<Option<PullAnswer>> {
-    let Some(tree) = served_tree(headstore, datastore, view).await? else {
+/// first switch completes, or a node building it for the first time or for
+/// the first time as view blocks.
+pub async fn pull_answer(headstore: &NamespaceView, view: u32) -> Result<Option<PullAnswer>> {
+    let Some(tree) = served_tree(headstore, view).await? else {
         return Ok(None);
     };
     let definition = Cid::try_from(tree.generation.version_id.as_str())

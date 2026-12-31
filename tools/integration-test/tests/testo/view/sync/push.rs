@@ -63,7 +63,7 @@ fn user_view() -> [Actions; 3] {
     [
         AddView {
             query: "User { name }".into(),
-            sdl: "type UserView { name: String }".into(),
+            sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
             common: on("db0"),
             ..Default::default()
         }
@@ -360,13 +360,13 @@ fn a_replicator_for_every_collection_keeps_a_view_that_does_not_sync_and_sends_n
     actions.extend(view_as(
         "UserView",
         "User { name }",
-        "type UserView { name: String }",
+        "type UserView @storage(mode: Materialized) { name: String }",
         "view",
     ));
     actions.extend(view_as(
         "ShelfView",
         "User { name books { title } }",
-        "type ShelfView { name: String books: [ShelfBook] } interface ShelfBook { title: String }",
+        "type ShelfView @storage(mode: Materialized) { name: String books: [ShelfBook] } interface ShelfBook { title: String }",
         "shelf",
     ));
     actions.extend([

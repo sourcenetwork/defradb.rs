@@ -32,26 +32,26 @@ namespace BackupViewSettings
 
 /-- How a view's output is held. -/
 inductive Storage where
+  /-- The output is stored as plain rows, which do not sync. -/
+  | dagless
   /-- Nothing is stored: each query runs live. -/
   | onDemand
-  /-- The output is stored, and the sync tree is built at each pull. -/
-  | perPull
-  /-- The output is stored, and so is the sync tree. -/
+  /-- The output is stored as view blocks, which sync. -/
   | stored
 deriving DecidableEq, Repr
 
 /-- The name a record gives a storage. -/
 def Storage.name : Storage → String
   -- Each value has the name a collection version shows.
+  | .dagless => "Dagless"
   | .onDemand => "OnDemand"
-  | .perPull => "MaterializedPerPull"
   | .stored => "Materialized"
 
 /-- The storage a name names, if any. -/
 def Storage.parse (name : String) : Option Storage :=
   -- Compare with each name in turn; a name of none of them is refused.
-  if name = "OnDemand" then some .onDemand
-  else if name = "MaterializedPerPull" then some .perPull
+  if name = "Dagless" then some .dagless
+  else if name = "OnDemand" then some .onDemand
   else if name = "Materialized" then some .stored
   else none
 
@@ -96,11 +96,11 @@ theorem unknown_name_is_refused (name : String)
     (unknown : ∀ storage : Storage, storage.name ≠ name) :
     held none (some name) = none := by
   -- The name differs from each of the three known ones.
+  have rows := unknown .dagless
   have live := unknown .onDemand
-  have perPull := unknown .perPull
   have stored := unknown .stored
   -- So every comparison in the reader fails.
-  simp only [Storage.name] at live perPull stored
-  simp [held, read, Storage.parse, Ne.symm live, Ne.symm perPull, Ne.symm stored]
+  simp only [Storage.name] at rows live stored
+  simp [held, read, Storage.parse, Ne.symm rows, Ne.symm live, Ne.symm stored]
 
 end BackupViewSettings

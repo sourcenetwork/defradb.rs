@@ -18,8 +18,8 @@ pub enum ViewSyncRefusal {
     ViewSource { source: String },
     /// The view reads `collection`, which is `@dagless`.
     DaglessSource { collection: String },
-    /// The view is stored `OnDemand`.
-    NotMaterialized,
+    /// The view is stored as `storage`, `Dagless` or `OnDemand`.
+    NotMaterialized { storage: String },
     /// The view is truncated; only the listing's `Sync` gives this text.
     Truncated,
     /// `SyncDocuments` named the view with docIDs.
@@ -75,9 +75,10 @@ impl ViewSyncRefusal {
             Self::DaglessSource { collection } => {
                 format!("view {view} does not sync: it reads {collection}, which is @dagless")
             }
-            Self::NotMaterialized => {
-                format!("view {view} is not materialized; only materialized views sync")
-            }
+            Self::NotMaterialized { storage } => format!(
+                "view {view} does not sync: its ViewStorage is {storage}; set it to Materialized, \
+                 with @storage(mode: Materialized) or a patch"
+            ),
             Self::Truncated => format!(
                 "view {view} is truncated; it syncs again once a refresh or an activation completes"
             ),

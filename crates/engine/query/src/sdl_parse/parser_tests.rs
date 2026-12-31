@@ -489,7 +489,7 @@ fn view_setting_directives_set_the_three_settings() {
 fn a_view_without_directives_gets_the_defaults() {
     let view = &parse_view_sdl("type CachedView { data: String }").unwrap()[0];
 
-    assert_eq!(view.view_storage, schema::ViewStorage::Materialized);
+    assert_eq!(view.view_storage, schema::ViewStorage::Dagless);
     assert_eq!(view.view_head_merge, schema::ViewHeadMerge::Off);
     assert_eq!(
         view.view_source_retention,
@@ -502,7 +502,7 @@ fn an_invalid_view_setting_mode_is_refused_with_the_allowed_values() {
     for (sdl, refusal) in [
         (
             "type V @storage(mode: Cached) { data: String }",
-            "invalid @storage mode 'Cached': expected one of OnDemand, MaterializedPerPull, Materialized",
+            "invalid @storage mode 'Cached': expected one of Dagless, OnDemand, Materialized",
         ),
         (
             "type V @headMerge(mode: Always) { data: String }",
@@ -512,8 +512,14 @@ fn an_invalid_view_setting_mode_is_refused_with_the_allowed_values() {
             "type V @sourceRetention(mode: All) { data: String }",
             "invalid @sourceRetention mode 'All': expected one of PreserveHistory, NoHistory",
         ),
-        ("type V @storage { data: String }", "@storage directive requires a 'mode' argument"),
-        ("type V @headMerge { data: String }", "@headMerge directive requires a 'mode' argument"),
+        (
+            "type V @storage { data: String }",
+            "@storage directive requires a 'mode' argument",
+        ),
+        (
+            "type V @headMerge { data: String }",
+            "@headMerge directive requires a 'mode' argument",
+        ),
         (
             "type V @sourceRetention { data: String }",
             "@sourceRetention directive requires a 'mode' argument",
@@ -545,7 +551,7 @@ fn the_materialized_directive_is_refused_naming_its_replacement() {
         let error = parse_view_sdl(sdl).unwrap_err().to_string();
         assert_eq!(
             error,
-            "@materialized is replaced by @storage: use @storage(mode: Materialized) or \
+            "@materialized is replaced by @storage: use @storage(mode: Dagless) or \
              @storage(mode: OnDemand). Collection: UserView"
         );
     }

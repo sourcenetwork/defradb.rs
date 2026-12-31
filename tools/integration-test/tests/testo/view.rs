@@ -36,6 +36,7 @@ mod sync {
     mod view_only;
 }
 mod settings {
+    mod dagless;
     mod directives;
     mod live_until_built;
     mod nesting;

@@ -3,8 +3,7 @@
 
 use integration_test::actions::{
     AddCollection, AddDoc, AddView, ConnectPeers, GetCollections, NewNode, PatchCollection,
-    RefreshViews, Request, SetActiveCollectionVersion, SyncCollectionVersions, ViewBuildStatus,
-    WaitForViewBuild,
+    Request, SetActiveCollectionVersion, SyncCollectionVersions,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -38,7 +37,7 @@ fn query_views(expected: serde_json::Value) -> Request {
 
 #[test]
 #[mantra_macros::req_test("defra.net.sync.view_storage")]
-fn a_views_first_synced_version_has_the_default_storage() {
+fn a_views_first_synced_version_is_on_demand() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![
@@ -80,16 +79,13 @@ fn a_views_first_synced_version_has_the_default_storage() {
                     "collections": [
                         m::object(json!({
                             "Name": "UserView",
-                            "ViewStorage": "Materialized",
+                            "ViewStorage": "Dagless",
                         })),
                     ],
                 }),
                 common: Common {
                     node: Some("db0".into()),
-                    capture: captures([
-                        ("version1", "/collections/0/VersionID"),
-                        ("view", "/collections/0/CollectionID"),
-                    ]),
+                    capture: captures([("version1", "/collections/0/VersionID")]),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -116,7 +112,7 @@ fn a_views_first_synced_version_has_the_default_storage() {
                         m::object(json!({
                             "Name": "UserView",
                             "IsActive": false,
-                            "ViewStorage": "Materialized",
+                            "ViewStorage": "OnDemand",
                         })),
                     ],
                 }),
@@ -139,7 +135,7 @@ fn a_views_first_synced_version_has_the_default_storage() {
                         m::object(json!({
                             "Name": "UserView",
                             "IsActive": true,
-                            "ViewStorage": "Materialized",
+                            "ViewStorage": "OnDemand",
                         })),
                     ],
                 }),
@@ -147,21 +143,8 @@ fn a_views_first_synced_version_has_the_default_storage() {
                 ..Default::default()
             }
             .into(),
-            WaitForViewBuild {
-                collection_id: Text::reference("view"),
-                status: ViewBuildStatus::NotListed,
-                common: on("db1"),
-                ..Default::default()
-            }
-            .into(),
             query_views(json!([{ "name": "John" }])).into(),
             add_user("Shahzad").into(),
-            RefreshViews {
-                collection_name: Some("UserView".into()),
-                common: on("db1"),
-                ..Default::default()
-            }
-            .into(),
             query_views(json!([{ "name": "John" }, { "name": "Shahzad" }])).into(),
         ],
         without_db: true,

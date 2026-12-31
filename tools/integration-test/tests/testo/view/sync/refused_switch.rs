@@ -70,7 +70,7 @@ fn a_refused_switch_lists_why_and_follows_a_policy_change() {
             }
             .into(),
             AddView {
-                sdl: "type UserView { name: String books: [BookOf] } \
+                sdl: "type UserView @storage(mode: Materialized) { name: String books: [BookOf] } \
                       interface BookOf { title: String }"
                     .into(),
                 query: "Author { name books { title } }".into(),

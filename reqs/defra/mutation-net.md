@@ -508,9 +508,9 @@ When `SyncCollectionVersions` fetches a view version whose query source names a 
 # `defra.net.sync.view_storage`: A synced view is stored as the receiving node stores it
 
 - **Parents:** ["go.net.sync.collection_version_view"]
-- **Scenarios:** ["net::sync::collection_version::view_materialization::a_views_first_synced_version_has_the_default_storage", "net::sync::collection_version::view_materialization::a_synced_patched_view_keeps_the_active_versions_storage"]
+- **Scenarios:** ["net::sync::collection_version::view_materialization::a_views_first_synced_version_is_on_demand", "net::sync::collection_version::view_materialization::a_synced_patched_view_keeps_the_active_versions_storage"]
 
-A collection definition block carries a view's query, not how its origin node stores the view. Every view version received over P2P, a patch included, arrives inactive, with this node's own settings (`defra.view.settings.local`): those of the version active here, or, for a view's first version, the defaults, so `ViewStorage` `Materialized`. Activating a stored version builds its output from the sources this node holds, and a node that holds none of them takes the output from its peers (`defra.view.sync.view_only`). This deliberately diverges from Go, where a view's first received version is non-materialized and refreshing it is a no-op until a local patch materializes it.
+A collection definition block carries a view's query, not how its origin node stores the view. Every view version received over P2P, a patch included, arrives inactive, with this node's own settings (`defra.view.settings.local`): those of the version active here, or, for a view's first version, `ViewStorage` `OnDemand`, so activating it runs its queries live and stores nothing. Patching it to `Dagless` or `Materialized` stores it. Activating a stored version builds its output from the sources this node holds, and a node that lacks any of their collections takes the output of a `Materialized` one from its peers (`defra.view.sync.view_only`). As in Go, a view's first received version is not materialized, and refreshing it is a no-op until a local patch stores it.
 
 # `defra.net.migrated_counter_merge`: An old-version counter update merges through a lens once
 

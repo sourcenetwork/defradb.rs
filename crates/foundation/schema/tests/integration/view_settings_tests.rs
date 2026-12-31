@@ -17,8 +17,10 @@ fn each_name_parses_back_to_its_value() {
 }
 
 #[test]
-fn the_defaults_are_materialized_off_and_no_history() {
+fn the_defaults_are_as_the_requirements_say() {
     assert_eq!(ViewStorage::default(), ViewStorage::Materialized);
+    assert_eq!(ViewStorage::ADDED, ViewStorage::Dagless);
+    assert_eq!(ViewStorage::RECEIVED, ViewStorage::OnDemand);
     assert_eq!(ViewHeadMerge::default(), ViewHeadMerge::Off);
     assert_eq!(
         ViewSourceRetention::default(),
@@ -30,7 +32,7 @@ fn the_defaults_are_materialized_off_and_no_history() {
 fn a_value_outside_the_enum_is_refused_naming_every_allowed_name() {
     assert_eq!(
         ViewStorage::patch_refusal("Cached"),
-        "ViewStorage 'Cached' is not one of OnDemand, MaterializedPerPull, Materialized"
+        "ViewStorage 'Cached' is not one of Dagless, OnDemand, Materialized"
     );
     assert_eq!(
         ViewHeadMerge::patch_refusal("Always"),

@@ -174,7 +174,7 @@ fn producer_and_view_only_peer() -> Vec<Action> {
         }
         .into(),
         AddView {
-            sdl: "type UserView { name: String }".into(),
+            sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
             query: "Users { name }".into(),
             transform_cid: Some(Text::reference("lens")),
             common: on("db0"),
@@ -253,7 +253,7 @@ fn a_switch_no_peer_serves_waits_and_completes_once_one_does() {
         collection("db0", "Users"),
         doc("db0", "Users", "John"),
         AddView {
-            sdl: "type UserView { name: String }".into(),
+            sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
             query: "Users { name }".into(),
             common: on("db0"),
             ..Default::default()

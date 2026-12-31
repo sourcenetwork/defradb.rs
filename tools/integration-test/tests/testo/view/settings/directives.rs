@@ -68,7 +68,7 @@ fn a_view_without_directives_gets_the_defaults() {
             GetCollections {
                 collection_name: Some("UserView".into()),
                 expected_data: json!({"collections": [m::object(json!({
-                    "ViewStorage": "Materialized",
+                    "ViewStorage": "Dagless",
                     "ViewHeadMerge": "Off",
                     "ViewSourceRetention": "NoHistory",
                 }))]}),
@@ -113,7 +113,7 @@ fn refused(sdl: &str, error: &str) {
 fn an_unknown_storage_mode_is_refused() {
     refused(
         "type UserView @storage(mode: Cached) { name: String }",
-        "view SDL parse error: invalid @storage mode 'Cached': expected one of OnDemand, MaterializedPerPull, Materialized",
+        "view SDL parse error: invalid @storage mode 'Cached': expected one of Dagless, OnDemand, Materialized",
     );
 }
 
@@ -149,7 +149,7 @@ fn a_directive_without_a_mode_is_refused() {
 fn materialized_is_refused_in_favour_of_storage() {
     refused(
         "type UserView @materialized(if: false) { name: String }",
-        "view SDL parse error: @materialized is replaced by @storage: use @storage(mode: Materialized) or @storage(mode: OnDemand). Collection: UserView",
+        "view SDL parse error: @materialized is replaced by @storage: use @storage(mode: Dagless) or @storage(mode: OnDemand). Collection: UserView",
     );
 }
 

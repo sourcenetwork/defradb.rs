@@ -1,14 +1,14 @@
-//! A Single view's full build, with and without its view-level tree.
+//! A Single view's full build, as plain rows and as view blocks.
 //!
 //! ```text
 //! cargo bench -p benches --bench view_build
 //! ```
 //!
-//! `refresh_views` rebuilds the view into a new generation: its query, its
-//! view blocks and position keys, a page per transaction. Under
-//! `Materialized` each page also edits the generation's kept view-level tree;
-//! under `MaterializedPerPull` it keeps none, as every build did before the
-//! tree existed, so the gap between the two is the tree's cost.
+//! `refresh_views` rebuilds the view into a new generation, a page per
+//! transaction. Under `Dagless` a page is its output rows; under
+//! `Materialized` it is view blocks, position keys and edits of the
+//! generation's view-level tree, so the gap between the two is what being
+//! able to sync costs.
 //!
 //! Each build leaves the generation it replaced to the sweep. It is swept
 //! between builds, outside the time measured, so no build runs beside the
@@ -26,7 +26,7 @@ use storage::RegolithStore;
 mod common;
 
 const SOURCES: [usize; 2] = [256, 2048];
-const MODES: [&str; 2] = ["MaterializedPerPull", "Materialized"];
+const MODES: [&str; 2] = ["Dagless", "Materialized"];
 const USERS: &str = "type Users { name: String }";
 
 /// A node holding `sources` users and a Single view over their names.

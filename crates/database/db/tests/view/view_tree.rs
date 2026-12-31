@@ -1,7 +1,7 @@
 //! Each generation's view-level tree (The view-level tree in #3647,
-//! `ViewTreeEntry`): kept and edited under `Materialized`, built from the
-//! position keys under `MaterializedPerPull`, the same root either way, and
-//! the same on two nodes holding the same sources.
+//! `ViewTreeEntry`): edited as the position keys move, with the root they
+//! build, the same on two nodes holding the same sources; and none for a
+//! `Dagless` view, whose generations hold plain rows.
 
 use std::sync::Arc;
 
@@ -134,40 +134,51 @@ fn two_nodes_with_the_same_sources_have_equal_roots() {
     .unwrap();
 }
 
-#[test]
-fn a_per_pull_view_keeps_no_tree_and_builds_the_same_root() {
-    workers::block_on(async {
-        let names = names(40);
-        let (kept, kept_view) = node(&names, "Materialized").await;
-        let (per_pull, per_pull_view) = node(&names, "MaterializedPerPull").await;
-        let generation = serving(&per_pull, &per_pull_view).await;
-        assert_eq!(
-            kept_root(&per_pull, &per_pull_view, generation).await,
-            PersistedRoot::None
-        );
-        assert_eq!(stored_nodes(&per_pull).await, 0);
-        let kept_generation = serving(&kept, &kept_view).await;
-        assert_eq!(
-            kept_root(&kept, &kept_view, kept_generation).await,
-            built_root(&per_pull, &per_pull_view, generation).await
-        );
-        let txn = per_pull.new_txn(true).await.unwrap();
-        let served = tree::served_tree(
-            &txn.headstore().unwrap(),
-            &txn.datastore().unwrap(),
-            per_pull_view.root_id,
-        )
+/// How many keys the store holds under `prefix`.
+async fn keys(db: &DB, prefix: Vec<u8>) -> usize {
+    let txn = db.store().new_txn(true).await.unwrap();
+    let mut iter = txn
+        .iterator(IterOptions::new().with_prefix(prefix).with_keys_only(true))
         .await
-        .unwrap()
-        .expect("the view serves a generation");
-        assert_eq!(served.generation.id, generation);
-        assert!(matches!(served.nodes, tree::TreeNodes::Memory(_)));
-        let root = served.root.expect("a tree with entries");
-        assert!(served
-            .node(&txn.headstore().unwrap(), &root)
+        .unwrap();
+    let mut count = 0;
+    while iter.next().await.unwrap().is_some() {
+        count += 1;
+    }
+    iter.close().await.unwrap();
+    txn.discard();
+    count
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.settings.storage.dagless")]
+fn a_dagless_view_writes_no_blocks_positions_or_tree() {
+    workers::block_on(async {
+        let (db, _) = node(&names(40), "OnDemand").await;
+        let blocks = keys(&db, b"b".to_vec()).await;
+        let (db, view) = node(&names(40), "Dagless").await;
+        db.refresh_views(CollectionSelector::default())
+            .await
+            .unwrap();
+        let generation = serving(&db, &view).await;
+        assert_eq!(kept_root(&db, &view, generation).await, PersistedRoot::None);
+        assert_eq!(stored_nodes(&db).await, 0);
+        assert_eq!(keys(&db, b"b".to_vec()).await, blocks, "no view block");
+        let txn = db.new_txn(true).await.unwrap();
+        let (headstore, datastore) = (txn.headstore().unwrap(), txn.datastore().unwrap());
+        assert!(tree::served_tree(&headstore, view.root_id)
             .await
             .unwrap()
-            .is_some());
+            .is_none());
+        let mut positions = datastore
+            .iterator(
+                IterOptions::new()
+                    .with_prefix(ViewPositionKey::generation_prefix(view.root_id, generation)),
+            )
+            .await
+            .unwrap();
+        assert!(positions.next().await.unwrap().is_none());
+        positions.close().await.unwrap();
     })
     .unwrap();
 }
@@ -240,45 +251,11 @@ fn a_one_group_change_rewrites_one_path() {
 }
 
 #[test]
-fn reclaim_keeps_a_kept_tree_and_patching_storage_builds_or_drops_it() {
+fn reclaim_keeps_a_kept_tree() {
     workers::block_on(async {
-        let (db, view) = node(&names(100), "Materialized").await;
-        let generation = serving(&db, &view).await;
-        let nodes = stored_nodes(&db).await;
-        assert!(nodes > 0);
+        let (db, _) = node(&names(100), "Materialized").await;
+        assert!(stored_nodes(&db).await > 0);
         assert_eq!(reclaim(&db).await, 0, "every node of a kept tree is live");
-        let PersistedRoot::Kept(root) = kept_root(&db, &view, generation).await else {
-            panic!("a Materialized view keeps its tree");
-        };
-
-        let patch = |storage: &str| {
-            json!([{"op": "replace", "path": "/UserView/ViewStorage", "value": storage}])
-                .to_string()
-        };
-        db.patch_collection(
-            &defra_core::RequestContext::ambient(),
-            &patch("MaterializedPerPull"),
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(serving(&db, &view).await, generation, "no build");
-        assert_eq!(kept_root(&db, &view, generation).await, PersistedRoot::None);
-        assert_eq!(reclaim(&db).await, nodes, "a dropped tree is reclaimed");
-
-        db.patch_collection(
-            &defra_core::RequestContext::ambient(),
-            &patch("Materialized"),
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(serving(&db, &view).await, generation, "no build");
-        assert_eq!(
-            kept_root(&db, &view, generation).await,
-            PersistedRoot::Kept(root)
-        );
-        assert_eq!(stored_nodes(&db).await, nodes);
     })
     .unwrap();
 }
@@ -293,26 +270,65 @@ async fn patch(db: &Arc<DB>, path: &str, value: serde_json::Value) {
     .unwrap();
 }
 
-/// A version's storage may change while it is inactive, which saves only the
-/// value. Activated again, the generation it still serves follows it.
+/// The generation `view` serves once it is another than `before`.
+async fn serves_after(db: &DB, view: &CollectionVersion, before: u64) -> u64 {
+    for _ in 0..500 {
+        let now = serving(db, view).await;
+        if now != before {
+            return now;
+        }
+        workers::sleep(std::time::Duration::from_millis(20))
+            .unwrap()
+            .await;
+    }
+    panic!("no build of the view completed");
+}
+
+/// Plain rows and view blocks are two forms of a generation, so a patch
+/// between them builds a new one, and one to the storage it has builds none.
 #[test]
 #[mantra_macros::req_test("defra.view.settings.storage.change")]
-fn an_activated_version_keeps_a_tree_as_its_storage_says() {
+fn patching_the_storage_builds_the_view_in_its_form() {
     workers::block_on(async {
-        let (db, view) = node(&[], "MaterializedPerPull").await;
-        let generation = serving(&db, &view).await;
+        let (db, view) = node(&names(100), "Materialized").await;
+        let first = serving(&db, &view).await;
+        let root = kept_root(&db, &view, first).await;
+
+        patch(&db, "/UserView/ViewStorage", json!("Dagless")).await;
+        let rows = serves_after(&db, &view, first).await;
+        assert_eq!(kept_root(&db, &view, rows).await, PersistedRoot::None);
+        assert!(db.drain_view_sweep().await.unwrap() > 0);
+        assert!(reclaim(&db).await > 0, "the tree goes with its generation");
+        assert_eq!(stored_nodes(&db).await, 0);
+
+        patch(&db, "/UserView/ViewStorage", json!("Materialized")).await;
+        let blocks = serves_after(&db, &view, rows).await;
+        assert_eq!(kept_root(&db, &view, blocks).await, root);
+    })
+    .unwrap();
+}
+
+/// A version's storage may change while it is inactive, which saves only the
+/// value. Activated again, the view is built in the form it asks for.
+#[test]
+#[mantra_macros::req_test("defra.view.settings.storage.change")]
+fn an_activated_version_is_built_in_its_form() {
+    workers::block_on(async {
+        let (db, view) = node(&[], "Dagless").await;
         let by_id = |field: &str| format!("/{}/{field}", view.version_id);
         for (storage, kept) in [
             ("Materialized", PersistedRoot::Kept(None)),
-            ("MaterializedPerPull", PersistedRoot::None),
+            ("Dagless", PersistedRoot::None),
         ] {
+            let generation = serving(&db, &view).await;
             let before = kept_root(&db, &view, generation).await;
             patch(&db, &by_id("IsActive"), json!(false)).await;
             patch(&db, &by_id("ViewStorage"), json!(storage)).await;
+            assert_eq!(serving(&db, &view).await, generation, "no build");
             assert_eq!(kept_root(&db, &view, generation).await, before);
             patch(&db, &by_id("IsActive"), json!(true)).await;
-            assert_eq!(serving(&db, &view).await, generation, "no build");
-            assert_eq!(kept_root(&db, &view, generation).await, kept);
+            let built = serves_after(&db, &view, generation).await;
+            assert_eq!(kept_root(&db, &view, built).await, kept);
         }
     })
     .unwrap();
@@ -325,12 +341,8 @@ fn an_activated_version_keeps_a_tree_as_its_storage_says() {
 fn a_build_starts_its_tree_under_the_storage_the_view_has_by_then() {
     workers::block_on(async {
         for (asked, now, kept) in [
-            ("Materialized", "MaterializedPerPull", PersistedRoot::None),
-            (
-                "MaterializedPerPull",
-                "Materialized",
-                PersistedRoot::Kept(None),
-            ),
+            ("Materialized", "Dagless", PersistedRoot::None),
+            ("Dagless", "Materialized", PersistedRoot::Kept(None)),
         ] {
             let (db, view) = node(&names(3), asked).await;
             patch(&db, "/UserView/ViewStorage", json!(now)).await;

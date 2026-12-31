@@ -185,7 +185,7 @@ impl crate::database::DB {
 
     /// Builds every active stored view that owes one after a commit changed
     /// definitions: an activation of a definition it does not serve, or a
-    /// change of its storage from `OnDemand` (`defra.view.generation.activation`,
+    /// change of its storage to another stored one (`defra.view.generation.activation`,
     /// `defra.view.settings.storage.change`). Each view is built and switched on
     /// its own (`defra.view.generation.failed_build`). Returns once they end.
     pub(crate) async fn build_owed_views(self: &Arc<Self>) {
@@ -245,15 +245,11 @@ impl crate::database::DB {
                 let generation =
                     crate::database::action::refresh_generation(&systemstore, &view.collection_id)
                         .await?;
-                let abandoned = views::Error::Abandoned {
-                    view: view.name.clone(),
-                    reason: views::AbandonReason::Activated(view.version_id.clone()),
-                };
                 self.view_builds.abandon_fenced(
                     &view.collection_id,
                     &view.version_id,
                     generation,
-                    &abandoned.to_string(),
+                    |fenced| abandoned_for(view, fenced).to_string(),
                 );
                 let record = views::generation::read_record(&headstore, view.root_id).await?;
                 if restart && Self::resumes_switch(&systemstore, view, &record).await? {
@@ -268,7 +264,12 @@ impl crate::database::DB {
                         &view.collection_id,
                     )
                     .await?;
-                if unstarted || views::generation::owes_build(&record, &view.version_id, restart) {
+                let formed =
+                    views::tree::serves_form(&headstore, view.root_id, &record, view.view_storage)
+                        .await?;
+                if unstarted
+                    || views::generation::owes_build(&record, &view.version_id, formed, restart)
+                {
                     owed.push(BuildAsk::of(view));
                 }
             }
@@ -447,5 +448,20 @@ impl crate::database::DB {
             })
         })
         .await
+    }
+}
+
+/// Why a build of the definition `built` was abandoned, given `active`, the
+/// view's active version since: by an activation when that is another
+/// definition, else by a change of the view's storage.
+pub(super) fn abandoned_for(active: &CollectionVersion, built: &str) -> views::Error {
+    let reason = if active.version_id == built {
+        views::AbandonReason::Storage(active.view_storage)
+    } else {
+        views::AbandonReason::Activated(active.version_id.clone())
+    };
+    views::Error::Abandoned {
+        view: active.name.clone(),
+        reason,
     }
 }

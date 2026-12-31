@@ -55,7 +55,11 @@ fn view(node: &str, query: &str, sdl: &str) -> Actions {
 }
 
 fn user_view(node: &str) -> Actions {
-    view(node, "User { name }", "type UserView { name: String }")
+    view(
+        node,
+        "User { name }",
+        "type UserView @storage(mode: Materialized) { name: String }",
+    )
 }
 
 /// Commits the user policy on `node` as identity 1, captured as `policy`.
@@ -255,7 +259,7 @@ fn a_view_over_relations_is_refused_as_grouped_by_its_root_document() {
     refused_for_scope(
         integration_test::scenario_id!(),
         "Author { name books { title } }",
-        "type UserView { name: String books: [BookOf] } interface BookOf { title: String }",
+        "type UserView @storage(mode: Materialized) { name: String books: [BookOf] } interface BookOf { title: String }",
         ViewGrouping::RootDocument,
     );
 }
@@ -280,13 +284,13 @@ fn a_view_of_a_relations_id_is_refused_as_grouped_by_its_root_document() {
             view(
                 "db0",
                 "Book { title publisherID: _publisherID }",
-                "type BookView { title: String publisherID: String }",
+                "type BookView @storage(mode: Materialized) { title: String publisherID: String }",
             ),
             add("db0", "BookView", refusal.clone()),
             view(
                 "db0",
                 "Publisher { name bookID: _bookID }",
-                "type PublisherView { name: String bookID: String }",
+                "type PublisherView @storage(mode: Materialized) { name: String bookID: String }",
             ),
             add("db0", "PublisherView", refusal),
             p2p_collections("db0", 0),
@@ -315,7 +319,7 @@ fn a_view_of_an_id_a_collection_under_a_policy_stores_is_refused_for_the_policy(
             view(
                 "db0",
                 "Book { title publisherID: _publisherID }",
-                "type BookView { title: String publisherID: String }",
+                "type BookView @storage(mode: Materialized) { title: String publisherID: String }",
             ),
             add(
                 "db0",
@@ -346,13 +350,13 @@ fn a_json_path_filter_and_an_inline_array_aggregate_are_refused() {
             view(
                 "db0",
                 r#"Log(filter: {data: {topic: {_eq: "x"}}}) { address }"#,
-                "type TopicView { address: String }",
+                "type TopicView @storage(mode: Materialized) { address: String }",
             ),
             add("db0", "TopicView", scope(ViewGrouping::RootDocument)),
             view(
                 "db0",
                 "Log { address topicCount: COUNT(topics: {}) }",
-                "type TopicCountView { address: String topicCount: Int }",
+                "type TopicCountView @storage(mode: Materialized) { address: String topicCount: Int }",
             ),
             add("db0", "TopicCountView", scope(ViewGrouping::AggregateHost)),
             p2p_collections("db0", 0),
@@ -366,7 +370,7 @@ fn a_view_with_one_aggregate_host_is_refused() {
     refused_for_scope(
         integration_test::scenario_id!(),
         "Author { name bookCount: COUNT(books: {}) }",
-        "type CountView { name: String bookCount: Int }",
+        "type CountView @storage(mode: Materialized) { name: String bookCount: Int }",
         ViewGrouping::AggregateHost,
     );
 }
@@ -378,7 +382,7 @@ fn a_view_with_aggregates_on_two_selections_is_refused() {
     refused_for_scope(
         integration_test::scenario_id!(),
         "Author { name bookCount: COUNT(books: {}) books { title tagCount: COUNT(tags: {}) } }",
-        "type CountsView { name: String bookCount: Int books: [CountedBook] } \
+        "type CountsView @storage(mode: Materialized) { name: String bookCount: Int books: [CountedBook] } \
          interface CountedBook { title: String tagCount: Int }",
         ViewGrouping::AggregateHosts,
     );
@@ -391,7 +395,7 @@ fn a_group_by_view_is_refused_as_grouped_by_its_values() {
     refused_for_scope(
         integration_test::scenario_id!(),
         "Book(groupBy: [title]) { title }",
-        "type TitleView { title: String }",
+        "type TitleView @storage(mode: Materialized) { title: String }",
         ViewGrouping::GroupBy,
     );
 }
@@ -403,7 +407,7 @@ fn an_ordered_view_is_refused_as_all_scope() {
     refused_for_scope(
         integration_test::scenario_id!(),
         "Author(order: {name: ASC}) { name }",
-        "type SortedView { name: String }",
+        "type SortedView @storage(mode: Materialized) { name: String }",
         ViewGrouping::All,
     );
 }
@@ -414,7 +418,7 @@ fn a_view_over_the_whole_collection_is_refused_as_all_scope() {
     refused_for_scope(
         integration_test::scenario_id!(),
         "Author(limit: 1) { name }",
-        "type FirstView { name: String }",
+        "type FirstView @storage(mode: Materialized) { name: String }",
         ViewGrouping::All,
     );
 }
@@ -438,7 +442,7 @@ fn shinzos_log_view_is_refused_as_grouped_by_its_root_document() {
             view(
                 "db0",
                 "Log { address topics data transactionHash blockNumber transaction { hash from to } }",
-                "type LogView { address: String topics: [String] data: String \
+                "type LogView @storage(mode: Materialized) { address: String topics: [String] data: String \
                  transactionHash: String blockNumber: Int transaction: LogTransaction } \
                  interface LogTransaction { hash: String from: String to: String }",
             ),
@@ -474,7 +478,7 @@ fn lens_as(name: &str, capture: &str) -> Actions {
 fn lensed_user_view() -> Actions {
     AddView {
         query: "User { name }".into(),
-        sdl: "type UserView { name: String }".into(),
+        sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
         transform_cid: Some(Text::reference("lens0")),
         common: on("db0"),
         ..Default::default()
@@ -517,12 +521,14 @@ fn a_single_view_over_a_single_lens_is_added() {
     );
 }
 
-/// A view stored `OnDemand` is refused for sync and for `SyncDocuments`.
-#[test]
-#[mantra_macros::req_test("defra.view.sync.on_demand")]
-fn an_on_demand_view_is_never_synced() {
+/// A view not stored `Materialized` is refused for sync and for
+/// `SyncDocuments`, and added once it is patched to `Materialized`.
+fn never_synced(id: &'static str, directive: &str, storage: &str) {
+    let refusal = || ViewSyncRefusal::NotMaterialized {
+        storage: storage.into(),
+    };
     run(
-        integration_test::scenario_id!(),
+        id,
         vec![
             node("db0"),
             node("db1"),
@@ -530,19 +536,39 @@ fn an_on_demand_view_is_never_synced() {
             view(
                 "db0",
                 "User { name }",
-                "type UserView @storage(mode: OnDemand) { name: String }",
+                &format!("type UserView{directive} {{ name: String }}"),
             ),
-            add("db0", "UserView", Some(ViewSyncRefusal::NotMaterialized)),
-            add_to_replicator(
-                "db0",
-                "db1",
-                "UserView",
-                Some(ViewSyncRefusal::NotMaterialized),
-            ),
+            add("db0", "UserView", Some(refusal())),
+            add_to_replicator("db0", "db1", "UserView", Some(refusal())),
             p2p_collections("db0", 0),
-            sync("db0", "UserView", ViewSyncRefusal::NotMaterialized),
+            sync("db0", "UserView", refusal()),
+            PatchCollection {
+                patch: r#"[{"op": "replace", "path": "/UserView/ViewStorage", "value": "Materialized"}]"#
+                    .into(),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            add("db0", "UserView", None),
+            p2p_collections("db0", 1),
         ],
     );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.on_demand")]
+fn an_on_demand_view_is_never_synced() {
+    never_synced(
+        integration_test::scenario_id!(),
+        " @storage(mode: OnDemand)",
+        "OnDemand",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.sync.on_demand")]
+fn a_view_added_without_a_directive_is_never_synced() {
+    never_synced(integration_test::scenario_id!(), "", "Dagless");
 }
 
 /// A truncated view stays in the P2P collections, and a `SyncDocuments` of

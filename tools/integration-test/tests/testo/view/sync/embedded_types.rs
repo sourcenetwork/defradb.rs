@@ -127,9 +127,10 @@ fn a_view_only_peer_holds_the_views_embedded_output_types() {
             }
             .into(),
             AddView {
-                sdl: "type UserView { name: String books: [BookView] } \
+                sdl:
+                    "type UserView @storage(mode: Materialized) { name: String books: [BookView] } \
                       interface BookView { title: String }"
-                    .into(),
+                        .into(),
                 query: "Users { name }".into(),
                 common: on("db0"),
                 ..Default::default()
@@ -273,7 +274,7 @@ fn a_view_only_peer_resolves_a_view_embedding_a_related_collection_it_lacks() {
             }
             .into(),
             AddView {
-                sdl: "type AuthorView { name: String books: [BookView] } \
+                sdl: "type AuthorView @storage(mode: Materialized) { name: String books: [BookView] } \
                       interface BookView { name: String }"
                     .into(),
                 query: "Author { name books { name } }".into(),
@@ -353,7 +354,7 @@ fn user_view_received(first: Vec<Actions>) -> Vec<Actions> {
         }
         .into(),
         AddView {
-            sdl: "type UserView { name: String books: [BookView] } \
+            sdl: "type UserView @storage(mode: Materialized) { name: String books: [BookView] } \
                   interface BookView { title: String }"
                 .into(),
             query: "Users { name }".into(),

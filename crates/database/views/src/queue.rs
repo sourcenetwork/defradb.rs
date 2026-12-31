@@ -166,9 +166,13 @@ impl BuildQueue {
     /// it registered under another definition or refresh generation than
     /// `version_id` and `generation`: an activation or a patch fenced it, so
     /// the build asked for next need not wait for it
-    /// (`defra.view.generation.latest_wins`). The fenced build goes on until
+    /// (`defra.view.generation.latest_wins`). `reason` says why, given the
+    /// definition the build is of. The fenced build goes on until
     /// it notices; its own end changes nothing here.
-    pub fn abandon_fenced(&self, view: &str, version_id: &str, generation: u64, reason: &str) {
+    pub fn abandon_fenced<F>(&self, view: &str, version_id: &str, generation: u64, reason: F)
+    where
+        F: Fn(&str) -> String,
+    {
         let Some(slot) = self.slots.get(view) else {
             return;
         };
@@ -188,7 +192,8 @@ impl BuildQueue {
             }
         });
         if let Some(ticket) = abandoned {
-            ticket.finish(Err(reason.to_owned()));
+            let fenced = ticket.fence.get().map_or("", |(version, _)| version);
+            ticket.finish(Err(reason(fenced)));
         }
     }
 

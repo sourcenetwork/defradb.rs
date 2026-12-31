@@ -60,7 +60,7 @@ fn translate_text(text: &str) -> Option<String> {
     }
     let text = text
         .replace("@materialized(if: false)", "@storage(mode: OnDemand)")
-        .replace("@materialized(if: true)", "@storage(mode: Materialized)");
+        .replace("@materialized(if: true)", "@storage(mode: Dagless)");
     Some(translate_patch_paths(&text))
 }
 

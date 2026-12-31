@@ -103,7 +103,7 @@ fn relations_and_views_read_it() {
 #[test]
 #[mantra_macros::req_test("defra.dagless.query")]
 fn a_stored_view_shows_updates_after_a_refresh() {
-    for mode in ["Materialized", "MaterializedPerPull"] {
+    for mode in ["Dagless", "Materialized"] {
         run(vec![
             collection("type User @dagless { name: String }"),
             add("User", "john", json!({ "name": "John" })),

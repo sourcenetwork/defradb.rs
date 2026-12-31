@@ -3,7 +3,9 @@ use serde_json::{json, Value};
 use testo::prelude::*;
 
 use super::children::{on, run_child};
-use crate::actions::{Actions, GetCollections, SetActiveCollectionVersion, SyncCollectionVersions};
+use crate::actions::{
+    Actions, GetCollections, PatchCollection, SetActiveCollectionVersion, SyncCollectionVersions,
+};
 use crate::scenario::{captures, Common, Failure, Op, Text};
 use crate::test_case::State;
 
@@ -11,8 +13,10 @@ use crate::test_case::State;
 const VERSION: &str = "viewSync.receiveView.versionID";
 
 /// Makes the node a view-only peer of `view`: it fetches the view's active
-/// definition from the connected node `from` by collection version sync and
-/// activates it, unless `inactive`. The node gets none of the view's source
+/// definition from the connected node `from` by collection version sync, sets
+/// its `ViewStorage`, `Materialized` unless `storage` names another, since a
+/// received view is stored `OnDemand` and does not sync, and activates it,
+/// unless `inactive`. The node gets none of the view's source
 /// collections, so a scenario that adds none of them leaves it holding the
 /// view's definition alone. Answers `{"versionID": <view CID>}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -20,6 +24,8 @@ const VERSION: &str = "viewSync.receiveView.versionID";
 pub struct ReceiveView {
     pub from: String,
     pub view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inactive: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -78,6 +84,23 @@ impl Op for ReceiveView {
             state,
             SyncCollectionVersions {
                 version_ids: vec![Text::from(version.as_str())],
+                common: on(node, identity),
+                ..Default::default()
+            }
+            .into(),
+        );
+        let storage = self.storage.as_deref().unwrap_or("Materialized");
+        run_child(
+            state,
+            PatchCollection {
+                patch: Text::from(
+                    json!([{
+                        "op": "replace",
+                        "path": format!("/{version}/ViewStorage"),
+                        "value": storage,
+                    }])
+                    .to_string(),
+                ),
                 common: on(node, identity),
                 ..Default::default()
             }

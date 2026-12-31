@@ -8,8 +8,8 @@ mod sweep;
 mod switch;
 
 pub use build::{
-    abandon_build, activate, building_record, complete_build, fail_build, owes_build, pages,
-    run_live_until_built, start_build, truncate, write_page, PAGE_MAX_BYTES, PAGE_MAX_ROWS,
+    abandon_build, activate, building_record, change_form, complete_build, fail_build, owes_build,
+    pages, run_live_until_built, start_build, truncate, write_page, PAGE_MAX_BYTES, PAGE_MAX_ROWS,
 };
 pub use record::{
     delete_record, read_record, runs_live, serving_generation, write_record, Generation,

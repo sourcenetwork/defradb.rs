@@ -37,7 +37,7 @@ async fn refresh(db: &DB, view: u32, id: u64, count: usize) {
         view,
         "View",
         generation(id),
-        schema::ViewStorage::MaterializedPerPull,
+        schema::ViewStorage::Dagless,
         &rows(count),
     )
     .await

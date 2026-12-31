@@ -55,7 +55,8 @@ pub(super) struct ParsedTypeDef {
 #[derive(Debug, Default)]
 pub(super) struct ParsedTypeDirectives {
     pub(super) indexes: Vec<CompositeIndex>,
-    /// `@storage`, `@headMerge` and `@sourceRetention`, the defaults where absent.
+    /// `@storage` (or a view's `@dagless`), `@headMerge` and
+    /// `@sourceRetention`, the defaults where absent.
     pub(super) view_settings: schema::ViewSettings,
     pub(super) downsample_interval: Option<String>,
     pub(super) downsample_time_field: Option<String>,

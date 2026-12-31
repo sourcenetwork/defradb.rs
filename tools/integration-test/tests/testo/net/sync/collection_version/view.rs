@@ -371,7 +371,7 @@ fn sync_col_version_with_view() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "ViewStorage": "Materialized",
+                            "ViewStorage": "OnDemand",
                             "IsBranchable": false,
                             "Name": "UserView",
                             "PreviousVersion": null,
@@ -407,7 +407,6 @@ fn sync_col_version_with_view() {
             .into(),
         ],
         without_db: true,
-        // Deviates from Go: Go stores a view version received over P2P as not materialized; defradb.rs gives it the settings of the version active on the receiving node, or the defaults, Materialized, for a first version (defra.view.settings.local).
         ..Default::default()
     }
     .execute();

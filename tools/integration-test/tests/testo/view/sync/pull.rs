@@ -152,7 +152,7 @@ fn producer_and_view_only_peer() -> Vec<Action> {
         user("db0", "John"),
         user("db0", "Fred"),
         AddView {
-            sdl: "type UserView { name: String }".into(),
+            sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
             query: "Users { name }".into(),
             common: on("db0"),
             ..Default::default()
@@ -272,7 +272,7 @@ fn a_peer_serving_no_definition_of_the_view_pulls_nothing() {
         users("db0"),
         user("db0", "John"),
         AddView {
-            sdl: "type UserView { name: String }".into(),
+            sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
             query: "Users { name }".into(),
             common: on("db0"),
             ..Default::default()

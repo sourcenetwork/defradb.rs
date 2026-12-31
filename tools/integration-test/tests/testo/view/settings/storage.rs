@@ -1,11 +1,7 @@
-//! `Materialized` and `MaterializedPerPull` store a view alike: they differ
-//! only in how the node keeps the view-level tree a pull is answered from,
-//! so on a node without view sync every query returns the same, and
-//! switching between them changes no result and starts no build.
+//! `Dagless` and `Materialized` both store a view: a query reads what the last
+//! build stored, and returns the same from either.
 
-use integration_test::actions::{
-    AddCollection, AddDoc, AddView, PatchCollection, RefreshViews, Request,
-};
+use integration_test::actions::{AddCollection, AddDoc, AddView, RefreshViews, Request};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -33,16 +29,6 @@ fn names(names: &[&str]) -> Request {
     Request {
         request: "query { UserView(order: {name: ASC}) { name } }".into(),
         expected_data: json!({ "UserView": rows }),
-        ..Default::default()
-    }
-}
-
-fn storage(value: &str) -> PatchCollection {
-    PatchCollection {
-        patch: format!(
-            r#"[{{"op": "replace", "path": "/UserView/ViewStorage", "value": "{value}"}}]"#
-        )
-        .into(),
         ..Default::default()
     }
 }
@@ -87,33 +73,6 @@ fn a_materialized_view_serves_its_stored_output_until_refreshed() {
 
 #[test]
 #[mantra_macros::req_test("defra.view.settings.storage.materialized")]
-fn a_per_pull_view_serves_its_stored_output_until_refreshed() {
-    stores_its_output(integration_test::scenario_id!(), "MaterializedPerPull");
-}
-
-#[test]
-#[mantra_macros::req_test("defra.view.settings.storage.materialized")]
-#[mantra_macros::req_test("defra.view.settings.storage.change")]
-fn switching_between_the_stored_variants_changes_no_result_and_builds_nothing() {
-    let mut actions = actions("Materialized");
-    actions.extend([
-        storage("MaterializedPerPull").into(),
-        names(&["John"]).into(),
-        storage("Materialized").into(),
-        names(&["John"]).into(),
-        RefreshViews {
-            ..Default::default()
-        }
-        .into(),
-        names(&["Fred", "John"]).into(),
-        storage("MaterializedPerPull").into(),
-        names(&["Fred", "John"]).into(),
-    ]);
-    TestCase {
-        id: integration_test::scenario_id!(),
-        client_types: Some(RUST_CLIENTS),
-        actions: actions.into_iter().map(Into::into).collect(),
-        ..Default::default()
-    }
-    .execute();
+fn a_dagless_view_serves_its_stored_output_until_refreshed() {
+    stores_its_output(integration_test::scenario_id!(), "Dagless");
 }

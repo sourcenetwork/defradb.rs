@@ -393,6 +393,10 @@ pub enum Error {
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),
 
+    /// A build or a switch of a view was abandoned, with why.
+    #[error(transparent)]
+    ViewAbandoned(Box<views::Error>),
+
     /// A view's lens declares a scope this node refuses.
     #[error(transparent)]
     ViewLensScope(lens::Error),
@@ -857,6 +861,7 @@ impl From<views::Error> for Error {
             views::Error::Datastore(source) => Self::Datastore(source),
             views::Error::Storage(source) => Self::Storage(source),
             views::Error::LensScope(source) => Self::ViewLensScope(source),
+            abandoned @ views::Error::Abandoned { .. } => Self::ViewAbandoned(Box::new(abandoned)),
             other => Self::Other(other.to_string()),
         }
     }

@@ -180,15 +180,31 @@ pub async fn activate(
     write_record(headstore, view, &record).await
 }
 
+/// The active version of the view changes between `Dagless` and
+/// `Materialized` (`ViewBuildStorage`'s `PatchCommit`): a running build fills
+/// its generation in the old form, so it is abandoned. What is served stays
+/// served, and the build in the new form starts after the commit
+/// ([`owes_build`]).
+pub async fn change_form(headstore: &NamespaceView, view: u32) -> Result<()> {
+    abandon_build(headstore, view, false).await
+}
+
 /// Whether a stored view whose active definition is `version_id` owes a
-/// build: none of that definition runs, and it serves no output of it, or its
+/// build: none of that definition runs, and it serves no output of it, or
+/// serves it in another form than its storage asks for (`formed`,
+/// [`serves_form`](crate::tree::serves_form)), or its
 /// record marks a build as owed (`defra.view.generation.activation`,
 /// `defra.view.settings.storage.change`). A running build of another
 /// definition is one the latest activation abandoned, so it builds nothing
 /// this view waits for (`defra.view.generation.latest_wins`). After a restart,
 /// a build the record names as running is owed too, as nothing runs it any
 /// more.
-pub fn owes_build(record: &GenerationRecord, version_id: &str, after_restart: bool) -> bool {
+pub fn owes_build(
+    record: &GenerationRecord,
+    version_id: &str,
+    formed: bool,
+    after_restart: bool,
+) -> bool {
     if record
         .building
         .as_ref()
@@ -197,6 +213,7 @@ pub fn owes_build(record: &GenerationRecord, version_id: &str, after_restart: bo
         return after_restart;
     }
     record.build_owed
+        || !formed
         || record
             .serving
             .as_ref()

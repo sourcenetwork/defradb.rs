@@ -9,6 +9,8 @@ use schema::CollectionVersion;
 use storage::corekv::{OnCommit, Store};
 use views::generation::{self, Generation};
 use views::single::{single_pages, write_single_page, SourceGroup};
+use views::tree::{persisted_root, PersistedRoot};
+use views::AbandonReason;
 
 use super::output::BuildOutput;
 
@@ -23,6 +25,17 @@ const VIEW_GENERATION_SEQUENCE: &[u8] = b"s/seq/view-generation";
 struct Build {
     view: CollectionVersion,
     generation: u64,
+}
+
+/// The action of `actions` that `view`'s build runs under.
+fn owner<'actions>(
+    actions: &'actions [ActionExecutionLease],
+    view: &CollectionVersion,
+) -> &'actions ActionExecutionLease {
+    actions
+        .iter()
+        .find(|action| action.collection_id() == view.collection_id.as_str())
+        .expect("claimed view has its action")
 }
 
 impl crate::database::DB {
@@ -51,10 +64,45 @@ impl crate::database::DB {
         }
         let builds = Arc::new(builds);
         let built = Box::pin(self.run_builds(context, builds.clone(), actions)).await;
-        if built.is_err() {
-            Box::pin(self.fail_builds(builds)).await;
+        match built {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let error = self.why_abandoned(&builds, error);
+                Box::pin(self.fail_builds(builds)).await;
+                Err(error)
+            }
         }
-        built
+    }
+
+    /// `error`, which ended the batch, naming the change of storage that
+    /// abandoned a build where one did: the generation record says only that
+    /// the build is gone (`defra.view.refresh`).
+    fn why_abandoned(&self, builds: &[Build], error: Error) -> Error {
+        let gone = match &error {
+            Error::ViewAbandoned(abandoned) => match &**abandoned {
+                views::Error::Abandoned {
+                    view,
+                    reason: AbandonReason::Activated(definition),
+                } => builds.iter().find(|build| {
+                    build.view.name == *view
+                        && (definition.is_empty() || *definition == build.view.version_id)
+                }),
+                _ => None,
+            },
+            Error::CollectionVersionNotFound(version) => builds
+                .iter()
+                .find(|build| build.view.version_id == *version),
+            _ => None,
+        };
+        let Some(gone) = gone else {
+            return error;
+        };
+        match self.find_collection_by_id(&gone.view.collection_id) {
+            Ok(Some(active)) => {
+                super::builds::abandoned_for(active.schema(), &gone.view.version_id).into()
+            }
+            _ => error,
+        }
     }
 
     async fn run_builds(
@@ -63,7 +111,7 @@ impl crate::database::DB {
         builds: Arc<Vec<Build>>,
         actions: Arc<Vec<ActionExecutionLease>>,
     ) -> Result<()> {
-        Box::pin(self.start_builds(context, builds.clone())).await?;
+        Box::pin(self.start_builds(context, builds.clone(), actions.clone())).await?;
         for build in builds.iter() {
             Box::pin(self.fill_generation(build)).await?;
         }
@@ -74,12 +122,14 @@ impl crate::database::DB {
         self: &Arc<Self>,
         context: Option<defra_core::RequestContext>,
         builds: Arc<Vec<Build>>,
+        actions: Arc<Vec<ActionExecutionLease>>,
     ) -> Result<()> {
         let db = self.clone();
         self.transact_db_with_txn(move |txn| {
             let db = db.clone();
             let context = context.clone();
             let builds = builds.clone();
+            let actions = actions.clone();
             Box::pin(async move {
                 if let Some(context) = &context {
                     db.check_node_access_in_txn(
@@ -91,7 +141,19 @@ impl crate::database::DB {
                 }
                 let headstore = txn.headstore()?;
                 let datastore = txn.datastore()?;
+                let systemstore = txn.systemstore()?;
                 for build in builds.iter() {
+                    // Fenced since it registered, the build would record a
+                    // generation its switch then refuses, in place of the one
+                    // the fence owes.
+                    if !owner(&actions, &build.view)
+                        .owns_view_refresh(&systemstore, build.view.root_id, &build.view.version_id)
+                        .await?
+                    {
+                        return Err(Error::CollectionVersionNotFound(
+                            build.view.version_id.clone(),
+                        ));
+                    }
                     generation::start_build(
                         &headstore,
                         build.view.root_id,
@@ -104,7 +166,7 @@ impl crate::database::DB {
                     .await?;
                     views::tree::start_active(
                         &headstore,
-                        &txn.systemstore()?,
+                        &systemstore,
                         &build.view,
                         build.generation,
                     )
@@ -122,7 +184,7 @@ impl crate::database::DB {
     /// build's generation, a page per transaction. A page whose build was
     /// abandoned fails with why.
     async fn fill_generation(self: &Arc<Self>, build: &Build) -> Result<()> {
-        match Box::pin(self.view_output(&build.view)).await? {
+        match Box::pin(self.view_output(build)).await? {
             BuildOutput::Rows(rows) => self.fill_rows(build, Arc::new(rows)).await,
             BuildOutput::Groups(groups) => self.fill_groups(build, Arc::new(groups)).await,
         }
@@ -200,9 +262,14 @@ impl crate::database::DB {
         Ok(())
     }
 
-    async fn view_output(&self, view: &CollectionVersion) -> Result<BuildOutput> {
+    /// The build's output, in the form its generation was started in, whatever
+    /// the view's storage was when the build was asked for
+    /// (`ViewBuildStorage`'s `Write`).
+    async fn view_output(&self, build: &Build) -> Result<BuildOutput> {
+        let view = &build.view;
         let txn = Arc::new(self.new_txn(true).await?);
         let output = async {
+            let root = persisted_root(&txn.headstore()?, view.root_id, build.generation).await?;
             let collections = self.get_all_collection_versions_with_txn(&txn).await?;
             let registered = super::ops::registered_version_ids(&txn).await?;
             Box::pin(self.build_output(
@@ -211,6 +278,7 @@ impl crate::database::DB {
                 &collections,
                 &registered,
                 self.lens_store().clone(),
+                root != PersistedRoot::None,
             ))
             .await
         }
@@ -264,11 +332,7 @@ impl crate::database::DB {
                     let headstore = txn.headstore()?;
                     for build in builds.iter() {
                         let view = &build.view;
-                        let action = actions
-                            .iter()
-                            .find(|action| action.collection_id() == view.collection_id.as_str())
-                            .expect("claimed view has its action");
-                        if !action
+                        if !owner(&actions, view)
                             .owns_view_refresh(&txn.systemstore()?, view.root_id, &view.version_id)
                             .await?
                         {

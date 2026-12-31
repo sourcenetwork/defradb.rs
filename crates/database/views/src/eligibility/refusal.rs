@@ -1,6 +1,8 @@
 //! Why a view does not sync on this node, worded as
 //! `defra.view.sync.eligibility.*` and `defra.view.sync.on_demand` give it.
 
+use schema::{ViewSetting, ViewStorage};
+
 use crate::grouping::ViewScope;
 
 /// Why a view does not sync on this node, the first cause in the order
@@ -50,11 +52,17 @@ pub enum SyncRefusal {
         /// The name of the collection it reads.
         collection: String,
     },
-    /// The view is stored `OnDemand` (`defra.view.sync.on_demand`).
-    #[error("view {view} is not materialized; only materialized views sync")]
+    /// The view is stored `Dagless` or `OnDemand` (`defra.view.sync.on_demand`).
+    #[error(
+        "view {view} does not sync: its ViewStorage is {}; set it to Materialized, with \
+         @storage(mode: Materialized) or a patch",
+        .storage.name()
+    )]
     NotMaterialized {
         /// The view's name.
         view: String,
+        /// How this node stores it.
+        storage: ViewStorage,
     },
     /// The view is truncated (`defra.view.sync.eligibility.truncated`).
     #[error("view {view} is truncated; it syncs again once a refresh or an activation completes")]

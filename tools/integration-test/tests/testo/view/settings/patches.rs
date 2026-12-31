@@ -83,7 +83,7 @@ fn patch_refused(path: &str, value: &str, error: &str) {
             GetCollections {
                 collection_name: Some("UserView".into()),
                 expected_data: json!({"collections": [m::object(json!({
-                    "ViewStorage": "Materialized",
+                    "ViewStorage": "Dagless",
                     "ViewHeadMerge": "Off",
                     "ViewSourceRetention": "NoHistory",
                 }))]}),
@@ -102,7 +102,7 @@ fn an_unknown_storage_value_is_refused() {
     patch_refused(
         "/UserView/ViewStorage",
         "Cached",
-        "invalid patch: ViewStorage 'Cached' is not one of OnDemand, MaterializedPerPull, Materialized",
+        "invalid patch: ViewStorage 'Cached' is not one of Dagless, OnDemand, Materialized",
     );
 }
 
@@ -128,7 +128,7 @@ fn an_unknown_source_retention_value_is_refused() {
 
 #[test]
 #[mantra_macros::req_test("defra.view.settings.patch_refusals")]
-fn a_collection_refuses_on_demand_storage_and_view_only_settings() {
+fn a_collection_refuses_view_storage_and_view_only_settings() {
     TestCase {
         id: integration_test::scenario_id!(),
         client_types: Some(RUST_CLIENTS),
@@ -138,6 +138,12 @@ fn a_collection_refuses_on_demand_storage_and_view_only_settings() {
                 "/User/ViewStorage",
                 "OnDemand",
                 Some("non-materialized collections are not supported. Collection: User"),
+            )
+            .into(),
+            replace(
+                "/User/ViewStorage",
+                "Dagless",
+                Some("invalid patch: ViewStorage is only allowed on a view. Collection: User"),
             )
             .into(),
             replace(

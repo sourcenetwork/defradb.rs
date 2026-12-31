@@ -60,19 +60,25 @@ pub trait ViewSetting: Copy + Eq + Default + 'static {
 /// [`CollectionVersion::view_storage`](crate::CollectionVersion::view_storage).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ViewStorage {
+    /// The output is stored as plain rows. The view does not sync with peers.
+    Dagless,
     /// Nothing is stored: each query runs the view live, and the view does not
     /// sync with peers.
     OnDemand,
-    /// The output is stored. The tree peers sync from is built in memory each
-    /// time a peer pulls the view, so writes do less work and pulls more.
-    MaterializedPerPull,
-    /// The output is stored, and so is the tree peers sync from, which is
-    /// updated as the output is written.
+    /// The output is stored as blocks with a tree over them, which is what
+    /// syncs with peers and takes many times the space of plain rows. Also
+    /// what a collection that is not a view reports.
     #[default]
     Materialized,
 }
 
 impl ViewStorage {
+    /// What a view added on this node is stored as when nothing says.
+    pub const ADDED: Self = Self::Dagless;
+    /// What a view's first version received from a peer is stored as: nothing,
+    /// so no node stores another's view without being told to.
+    pub const RECEIVED: Self = Self::OnDemand;
+
     /// Whether this node stores the view's output.
     pub fn is_stored(self) -> bool {
         self != Self::OnDemand
@@ -82,16 +88,12 @@ impl ViewStorage {
 impl ViewSetting for ViewStorage {
     const FIELD: &'static str = "ViewStorage";
     const DIRECTIVE: &'static str = "storage";
-    const ALL: &'static [Self] = &[
-        Self::OnDemand,
-        Self::MaterializedPerPull,
-        Self::Materialized,
-    ];
+    const ALL: &'static [Self] = &[Self::Dagless, Self::OnDemand, Self::Materialized];
 
     fn name(self) -> &'static str {
         match self {
+            Self::Dagless => "Dagless",
             Self::OnDemand => "OnDemand",
-            Self::MaterializedPerPull => "MaterializedPerPull",
             Self::Materialized => "Materialized",
         }
     }

@@ -34,11 +34,6 @@ enum Edit {
     BenchmarkFactor { factor: u64 },
     /// Every step of op `op` succeeds rather than failing with Go's error.
     ExpectSuccess { op: &'static str },
-    /// Every expected `ViewStorage` of a step of op `op` is `storage`.
-    ViewStorage {
-        op: &'static str,
-        storage: &'static str,
-    },
 }
 
 const BRANCHABLE: &[Edit] = &[
@@ -93,25 +88,11 @@ const DEMATERIALIZE_WITH_DATA_REASON: &str = "Go refuses to dematerialize a view
      until it is truncated; defradb.rs changes a stored view to OnDemand whether or not it holds \
      output and removes the output in the background (defra.view.settings.storage.change).";
 
-const SYNCED_VIEW_STORAGE: &[Edit] = &[Edit::ViewStorage {
-    op: "collection.listFiltered",
-    storage: "Materialized",
-}];
-
-const SYNCED_VIEW_STORAGE_REASON: &str = "Go stores a view version received over P2P as not \
-     materialized; defradb.rs gives it the settings of the version active on the receiving node, \
-     or the defaults, Materialized, for a first version (defra.view.settings.local).";
-
 const ENTRIES: &[(&str, &[Edit], &str)] = &[
     (
         "collection_version.updates.replace.col-version-update-replace-is-materialized-given-false-and-view-errors-if-not-truncated",
         DEMATERIALIZE_WITH_DATA,
         DEMATERIALIZE_WITH_DATA_REASON,
-    ),
-    (
-        "net.sync.collection_version.sync-col-version-with-view",
-        SYNCED_VIEW_STORAGE,
-        SYNCED_VIEW_STORAGE_REASON,
     ),
     (
         "acp.dac.p2p.subscribe_grant_race.acp_p2_p_subscribe_multi_block_doc_non_creator_reads_after_grants_land_remote_dac",
@@ -224,14 +205,6 @@ fn edit_step(edit: &Edit, step: &mut Value) {
         Edit::ExpectSuccess { op: target } if op == *target => {
             map.remove("expectError");
         }
-        Edit::ViewStorage {
-            op: target,
-            storage,
-        } if op == *target => {
-            if let Some(expect) = map.get_mut("expect") {
-                view_storage(expect, storage);
-            }
-        }
         Edit::SigningNode { node } if op.starts_with("node.open") => {
             if map.get("node").and_then(Value::as_str) != Some(*node) {
                 return;
@@ -242,25 +215,6 @@ fn edit_step(edit: &Edit, step: &mut Value) {
             );
             map.remove("network");
             map.remove("enableSigning");
-        }
-        _ => {}
-    }
-}
-
-fn view_storage(value: &mut Value, storage: &str) {
-    match value {
-        Value::Object(map) => {
-            if let Some(field) = map.get_mut("ViewStorage") {
-                *field = Value::String(storage.to_owned());
-            }
-            for child in map.values_mut() {
-                view_storage(child, storage);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                view_storage(item, storage);
-            }
         }
         _ => {}
     }

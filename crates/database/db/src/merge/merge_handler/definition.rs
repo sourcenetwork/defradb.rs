@@ -686,8 +686,8 @@ impl DbMergeHandler {
 
 /// The local settings of the version of `collection_id` active on this node,
 /// read with validated gets, so a patch of them that commits first aborts the
-/// merge and its re-run copies the patched values. The defaults when no
-/// version is active here, as for a view's first version received.
+/// merge and its re-run copies the patched values. With no version active here,
+/// as for a view's first version received, `ViewSettings.received`.
 async fn active_view_settings(
     systemstore: &datastore::NamespaceView,
     collection_id: &str,
@@ -703,7 +703,10 @@ async fn active_view_settings(
             head_merge: version.view_head_merge,
             source_retention: version.view_source_retention,
         })
-        .unwrap_or_default())
+        .unwrap_or(schema::ViewSettings {
+            storage: schema::ViewStorage::RECEIVED,
+            ..Default::default()
+        }))
 }
 
 /// The collection ID a definition block's initial version carries.

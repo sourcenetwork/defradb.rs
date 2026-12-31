@@ -33,7 +33,7 @@ fn served_document() -> Value {
                             "properties": m::object(json!({
                                 "ViewStorage": m::object(json!({
                                     "type": "string",
-                                    "enum": ["OnDemand", "MaterializedPerPull", "Materialized"],
+                                    "enum": ["Dagless", "OnDemand", "Materialized"],
                                     "default": "Materialized",
                                 })),
                             })),

@@ -14,7 +14,9 @@ Who acts: a user setting or patching a value; the node receiving or creating
 a new version of the view. What can happen: any string is offered as a value;
 a new version arrives on any branch of the definition chain. What must never
 happen: a valid name is refused or misread, an invalid one accepted, an old
-`IsMaterialized` value read as the wrong storage, a new version taking its
+`IsMaterialized` value read as the wrong storage, a view another node made
+stored here before this node's user asked for it, `@dagless` on a view taken
+for anything but its storage, a new version taking its
 local values from a version this node never used, or a version delivered twice
 losing what this node patched on it in between.
 
@@ -23,10 +25,16 @@ We prove:
 * each enum's names parse back to their value and only to it
   (`parse_print_*`, `print_parse_*`), and a value outside the enum is refused
   naming the setting, the value and every allowed name (`check_refuses`);
-* the defaults are `Materialized`, `Off` and `NoHistory` (`defaults`);
+* a view added here starts `Dagless` and one received from a peer starts
+  `OnDemand`, both with `Off` and `NoHistory` (`defaults_are`), so neither
+  syncs until a user says so (`defaults_do_not_sync`), and a received one
+  stores nothing (`received_stores_nothing`);
+* `@dagless` on a view gives the storage `@storage(mode: Dagless)` gives
+  (`dagless_is_shorthand`), and is refused beside any other mode and no other
+  time (`dagless_refused_iff`);
 * `IsMaterialized` maps to `ViewStorage` (true → `Materialized`, false →
   `OnDemand`) and back wherever it can (`toIs_ofIs`, `ofIs_toIs`), but not for
-  `MaterializedPerPull`, which has no flag of its own (`perPull_not_roundtrip`);
+  `Dagless`, which has no flag of its own (`dagless_not_roundtrip`);
   the two schema validators refuse exactly what they refused before
   (`no_query_refused_same`, `policy_refused_same`);
 * a new version's local values are this node's previously active version's,
@@ -47,7 +55,8 @@ validators in `crates/foundation/schema/src/definition_validation/global_validat
 (`validate_collection_materialized`, `validate_materialized_has_no_policy`,
 `validate_view_settings_on_views`), the `@storage`, `@headMerge` and
 `@sourceRetention` directives in `crates/engine/query/src/sdl_parse/fields.rs`
-(`parse_view_setting`), the patch check in
+(`parse_view_setting`, `view_storage`, which settles `@dagless` and the
+default of an added view), the patch check in
 `crates/database/db/src/definition/patch/validate.rs` (`check_view_settings`),
 and the merge handler that copies a received version's local values from the
 version active here, and returns early for a version this node already holds,
@@ -62,11 +71,11 @@ namespace ViewSettings
 
 /-- How this node holds a view's output. -/
 inductive Storage where
-  -- Nothing stored: each query runs live.
+  -- The output stored as plain rows; never syncs.
+  | dagless
+  -- Nothing stored: each query runs live; never syncs.
   | onDemand
-  -- Items stored; the view-level tree built per pull.
-  | materializedPerPull
-  -- Items stored; the view-level tree kept and edited.
+  -- The output stored as view blocks with a tree over them; syncs.
   | materialized
   deriving DecidableEq, Repr
 
@@ -87,7 +96,7 @@ inductive Retention where
   deriving DecidableEq, Repr
 
 /-- Every storage value, in declaration order. -/
-def storages : List Storage := [.onDemand, .materializedPerPull, .materialized]
+def storages : List Storage := [.dagless, .onDemand, .materialized]
 /-- Every head merge value. -/
 def headMerges : List HeadMerge := [.off, .reExecute]
 /-- Every retention value. -/
@@ -95,8 +104,8 @@ def retentions : List Retention := [.preserveHistory, .noHistory]
 
 /-- The name a storage value is written as. -/
 def printStorage : Storage → String
+  | .dagless => "Dagless"
   | .onDemand => "OnDemand"
-  | .materializedPerPull => "MaterializedPerPull"
   | .materialized => "Materialized"
 
 /-- The name a head merge value is written as. -/
@@ -194,27 +203,73 @@ structure Local where
   retention : Retention
   deriving DecidableEq, Repr
 
-/-- The values a view starts with on a node when nothing sets them. -/
-def defaults : Local := ⟨.materialized, .off, .noHistory⟩
+/-- The values a view added on this node starts with when nothing sets them. -/
+def added : Local := ⟨.dagless, .off, .noHistory⟩
+/-- The values a view's first version received from a peer starts with. -/
+def received : Local := ⟨.onDemand, .off, .noHistory⟩
 
-/-- **The defaults are as #3647 states.** -/
+/-- **The defaults are as #5852 states.** -/
 theorem defaults_are :
-    defaults.storage = .materialized ∧ defaults.headMerge = .off ∧
-      defaults.retention = .noHistory := ⟨rfl, rfl, rfl⟩
+    added = ⟨.dagless, .off, .noHistory⟩ ∧ received = ⟨.onDemand, .off, .noHistory⟩ :=
+  ⟨rfl, rfl⟩
+
+/-- Whether a view with this storage may sync. -/
+def syncs : Storage → Bool
+  -- Only view blocks travel, and only `Materialized` writes them.
+  | .materialized => true
+  | .dagless => false
+  | .onDemand => false
+
+/-- Whether this storage keeps any of the view's output on this node. -/
+def stores : Storage → Bool
+  | .onDemand => false
+  | .dagless => true
+  | .materialized => true
+
+/-- **Syncing is chosen, never a default.** -/
+theorem defaults_do_not_sync : syncs added.storage = false ∧ syncs received.storage = false :=
+  ⟨rfl, rfl⟩
+
+/-- **A node stores no output of another node's view until told to.** -/
+theorem received_stores_nothing : stores received.storage = false := rfl
+
+/-! ## `@dagless` on a view -/
+
+/-- The storage an added view's directives give: `dagless` says whether `@dagless`
+    is there, and `mode` is what `@storage` names, if it is there. `none` is a refusal. -/
+def viewStorage (dagless : Bool) (mode : Option Storage) : Option Storage :=
+  match dagless, mode with
+  -- `@dagless` alone means `Dagless`.
+  | true, none => some .dagless
+  -- Beside `@storage`, both must say the same.
+  | true, some m => if m = .dagless then some .dagless else none
+  -- `@storage` alone means what it names.
+  | false, some m => some m
+  -- Neither: the default of an added view.
+  | false, none => some added.storage
+
+/-- **`@dagless` is `@storage(mode: Dagless)`.** -/
+theorem dagless_is_shorthand : viewStorage true none = viewStorage false (some .dagless) := rfl
+
+/-- **It is refused beside another mode, and at no other time.** -/
+theorem dagless_refused_iff (d : Bool) (m : Option Storage) :
+    viewStorage d m = none ↔ d = true ∧ ∃ s, m = some s ∧ s ≠ .dagless := by
+  -- Every combination of the two directives, one by one.
+  cases d <;> rcases m with _ | s <;> (try cases s) <;> simp [viewStorage]
 
 /-! ## `IsMaterialized` in stored and wire data -/
 
 /-- Read an old `IsMaterialized` flag as a storage value. -/
 def ofIs : Bool → Storage
-  -- Materialized: stored, with the tree kept.
+  -- Materialized: stored.
   | true => .materialized
   -- Not materialized: computed live.
   | false => .onDemand
 
 /-- The `IsMaterialized` flag a storage value implies: anything stored is materialized. -/
 def toIs : Storage → Bool
+  | .dagless => true
   | .onDemand => false
-  | .materializedPerPull => true
   | .materialized => true
 
 /-- **Old flags survive.** Reading a flag and writing it back gives the same flag. -/
@@ -222,15 +277,15 @@ theorem toIs_ofIs (b : Bool) : toIs (ofIs b) = b := by
   cases b <;> rfl
 
 /-- **Storage values with a flag of their own survive.** -/
-theorem ofIs_toIs (v : Storage) (h : v ≠ .materializedPerPull) : ofIs (toIs v) = v := by
+theorem ofIs_toIs (v : Storage) (h : v ≠ .dagless) : ofIs (toIs v) = v := by
   cases v
-  · rfl
   · exact (h rfl).elim
   · rfl
+  · rfl
 
-/-- `MaterializedPerPull` has no flag of its own: through the flag it comes back
+/-- `Dagless` has no flag of its own: through the flag it comes back
     as `Materialized`. -/
-theorem perPull_not_roundtrip : ofIs (toIs .materializedPerPull) ≠ .materializedPerPull := by
+theorem dagless_not_roundtrip : ofIs (toIs .dagless) ≠ .dagless := by
   decide
 
 /-- Old rule: a collection with no query cannot be non-materialized. -/
@@ -246,7 +301,7 @@ theorem no_query_refused_same (v : Storage) (q : Bool) :
 /-- Old rule: a materialized view cannot have a policy. -/
 def oldPolicyRefused (isMaterialized hasQuery hasPolicy : Bool) : Bool :=
   isMaterialized && hasQuery && hasPolicy
-/-- New rule: a view stored in either materialized variant cannot have a policy. -/
+/-- New rule: a view stored either way cannot have a policy. -/
 def newPolicyRefused (v : Storage) (hasQuery hasPolicy : Bool) : Bool :=
   !decide (v = .onDemand) && hasQuery && hasPolicy
 
@@ -272,12 +327,12 @@ structure Node where
   active : Option Nat
 
 /-- The values a new version starts with on this node: the previously active
-    version's, or the defaults when no version was active. -/
+    version's, or a received view's when no version was active. -/
 def carry (n : Node) (_v : Version) : Local :=
   -- Only the active version is consulted; the parent is not.
   match n.active.bind n.locals with
   | some l => l
-  | none => defaults
+  | none => received
 
 /-- **The parent chain is ignored.** Two versions that differ only in their
     parent start with the same local values. -/
@@ -293,12 +348,12 @@ theorem carry_active (n : Node) (v : Version) (a : Nat) (l : Local)
 def carryParent (n : Node) (v : Version) : Local :=
   match v.parent.bind n.locals with
   | some l => l
-  | none => defaults
+  | none => received
 
 /-- A node with two versions of a view, on sibling branches. -/
 def siblingNode : Node :=
-  -- Version 1 holds the defaults; version 2, active, was set to `OnDemand`.
-  ⟨fun i => if i = 1 then some defaults
+  -- Version 1 is `Materialized`; version 2, active, was set to `OnDemand`.
+  ⟨fun i => if i = 1 then some ⟨.materialized, .off, .noHistory⟩
       else if i = 2 then some ⟨.onDemand, .off, .noHistory⟩ else none, some 2⟩
 
 /-- **The guard is needed.** On `siblingNode`, a version 3 received on a sibling

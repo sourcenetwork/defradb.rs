@@ -1,5 +1,5 @@
 //! A generation's root key `h/vp/`: present only while the generation keeps
-//! a persisted tree, holding its root node's hash, or nothing for an empty
+//! a tree, as one of a `Materialized` view does, holding its root node's hash, or nothing for an empty
 //! tree. Every node a stored root reaches is kept by the prolly-node
 //! reclaim; removing the key lets the reclaim drop the tree's nodes.
 
@@ -12,11 +12,13 @@ use storage::keys::CollectionKey;
 use storage::stores::prolly_nodes::node_key;
 
 use crate::error::{Error, Result};
+use crate::generation::GenerationRecord;
 
 /// What a generation's root key says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PersistedRoot {
-    /// The generation keeps no tree: its view is stored `MaterializedPerPull`.
+    /// The generation keeps no tree: it holds plain rows, as its view was
+    /// stored `Dagless` when its build started.
     None,
     /// The generation keeps a tree with this root, `None` when it is empty.
     Kept(Option<Hash>),
@@ -35,6 +37,22 @@ pub async fn persisted_root(
         None => Ok(PersistedRoot::None),
         Some(bytes) => decode(&key, &bytes).map(PersistedRoot::Kept),
     }
+}
+
+/// Whether the view `view` serves its output in the form `storage`, a stored
+/// one, asks for: with a tree under `Materialized`, as plain rows without one
+/// under `Dagless` (`ViewGeneration`'s `Formed`). True when it serves nothing.
+pub async fn serves_form(
+    headstore: &NamespaceView,
+    view: u32,
+    record: &GenerationRecord,
+    storage: ViewStorage,
+) -> Result<bool> {
+    let Some(serving) = &record.serving else {
+        return Ok(true);
+    };
+    let root = persisted_root(headstore, view, serving.id).await?;
+    Ok((root != PersistedRoot::None) == (storage == ViewStorage::Materialized))
 }
 
 /// Starts `generation`'s tree, empty, when its view is stored
@@ -56,7 +74,7 @@ pub async fn start(
 /// the storage `view`'s definition has now: a patch may have changed it since
 /// `view` was read. The definition is read with a validated get, so a patch
 /// that commits first aborts this transaction, and one that commits later
-/// finds the generation recorded and changes its tree itself. A definition
+/// finds the generation recorded and abandons its build. A definition
 /// deleted since is left to the build's query, which fails with why.
 pub async fn start_active(
     headstore: &NamespaceView,
@@ -117,18 +135,6 @@ pub(crate) async fn write_root(
     let value = root.map(|root| root.0.to_vec()).unwrap_or_default();
     headstore
         .set(&ViewTreeRootKey::new(view, generation).bytes(), &value)
-        .await?;
-    Ok(())
-}
-
-/// Removes `generation`'s root key.
-pub(crate) async fn delete_root(
-    headstore: &NamespaceView,
-    view: u32,
-    generation: u64,
-) -> Result<()> {
-    headstore
-        .delete(&ViewTreeRootKey::new(view, generation).bytes())
         .await?;
     Ok(())
 }

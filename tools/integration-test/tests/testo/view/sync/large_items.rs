@@ -73,7 +73,7 @@ fn a_view_item_of_two_mib_reaches_a_view_only_peer() {
             }
             .into(),
             AddView {
-                sdl: "type UserView { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 query: "Users { name }".into(),
                 common: on("db0"),
                 ..Default::default()

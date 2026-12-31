@@ -8,7 +8,7 @@
 \*
 \* Who acts:
 \*   - a user, who activates a view definition, refreshes the view, truncates
-\*     it, or changes its storage (OnDemand, MaterializedPerPull, Materialized);
+\*     it, or changes its storage (Dagless, OnDemand, Materialized);
 \*     a refresh's caller may also stop waiting when its deadline passes;
 \*   - source writes, each leaving an owed note for the view;
 \*   - the drain, which turns owed notes into view writes, after the source
@@ -30,7 +30,8 @@
 \* completes becomes the served generation in one write; a build that fails
 \* leaves the served generation as it was; truncating the view switches it to a
 \* new, empty, served generation with the truncated mark; changing the storage
-\* starts a build or drops the persisted tree, and a change to OnDemand clears
+\* to another stored form, plain rows (Dagless) or blocks with a tree
+\* (Materialized), starts a build in that form, and a change to OnDemand clears
 \* the truncated mark, so the view runs live at once; the REFRESH_DATASTORE action
 \* record of a build lives exactly as long as the build runs, or, when the build
 \* fails, turns ERRORED and stays until the view's next build starts, or until a
@@ -42,7 +43,8 @@
 \* it. So an activation can change the definition and the storage at once, and it
 \* goes by the version it activates: one stored OnDemand runs live at once, with
 \* no build, and what was stored is swept; a stored one is built, and until then
-\* queries read the served generation or, when the version before stored nothing,
+\* (one whose form was patched while it was inactive is built again, though its
+\* definition is served already) queries read the served generation or, when the version before stored nothing,
 \* run live under the new definition.
 \* The key h/vg/ remembers that such a view still runs live, until a build of it
 \* completes or a truncate empties it: "nothing served" alone does not say so,
@@ -159,7 +161,7 @@ CONSTANTS
   InactivePatch, \* "SaveOnly": patching an inactive version's storage only saves it | "Applies": it acts on the served view at once
   TreeStorage,   \* "Materialized": a new generation gets a tree only under Materialized | "Every": under any storage
   PatchMark,     \* "Clear": patching the active version to OnDemand clears the truncated mark | "Keep": it stays
-  Owes,          \* "Definition": an activation owes a build unless its own definition is being built, or is served and not truncated | "NoneRuns" (bug): it owes none while any build runs | "NotServed" (bug): it owes none once its definition is served, truncated or not
+  Owes,          \* "Definition": an activation owes a build unless its own definition is being built, or is served in the form its storage asks for and not truncated | "AnyForm" (bug): neither an activation nor a patch looks at the form | "NoneRuns" (bug): it owes none while any build runs | "NotServed" (bug): it owes none once its definition is served, truncated or not
   LiveUntil      \* "Built": a view that ran live goes on until its first stored output is built | "PatchDrops": a patch to a stored setting ends it at once | "ActivateDrops": an activation does | "Always": every view with nothing served runs live
 
 \* A slot number for "no generation".
@@ -167,7 +169,7 @@ None == 0
 \* The generation slots.
 Gens == 1..G
 \* The three storage settings a node can choose for the view.
-Storages == {"OnDemand", "PerPull", "Materialized"}
+Storages == {"Dagless", "OnDemand", "Materialized"}
 \* A transaction that has not read h/vg/ yet holds this instead of a read.
 NoSnap == [s |-> -1, b |-> -1, t |-> FALSE, o |-> FALSE, l |-> FALSE]
 \* A waiting refresh names this instead of a generation while it waits for the queued follow-up.
@@ -200,7 +202,7 @@ ASSUME ActivateStorage \in {"New", "Old"}
 ASSUME InactivePatch \in {"SaveOnly", "Applies"}
 ASSUME TreeStorage \in {"Materialized", "Every"}
 ASSUME PatchMark \in {"Clear", "Keep"}
-ASSUME Owes \in {"Definition", "NoneRuns", "NotServed"}
+ASSUME Owes \in {"Definition", "AnyForm", "NoneRuns", "NotServed"}
 ASSUME LiveUntil \in {"Built", "PatchDrops", "ActivateDrops", "Always"}
 
 VARIABLES
@@ -302,7 +304,7 @@ Init ==
   /\ vg = [s |-> None, b |-> 1, t |-> FALSE, o |-> FALSE, l |-> FALSE]
   \* The first definition is active.
   /\ active = Def0
-  \* Every version is Materialized by default.
+  \* Every version starts Materialized; a Dagless one differs only in keeping no tree.
   /\ setting = [d \in Defs |-> "Materialized"]
   \* Slot 1 is in use; the rest are free.
   /\ status = [g \in Gens |-> IF g = 1 THEN "live" ELSE "free"]
@@ -411,9 +413,9 @@ AbandonedWith(b) == IF b # None THEN abandoned \cup {b} ELSE abandoned
 \* The live tree roots when slot keep stays and slot new starts: keep's tree stays as it is, and
 \* new gets one when the active version is Materialized.
 Trees(keep, new) == (treeLive \cap {keep}) \cup (IF storage = "Materialized" \/ TreeStorage = "Every" THEN {new} \ {None} ELSE {})
-\* The live tree roots among slots H once definition d's storage is st: d's own generations follow
-\* st, and another definition's keep the tree they have.
-TreesSet(H, d, st) == {g \in H \ {None} : IF gdef[g] = d THEN st = "Materialized" ELSE g \in treeLive}
+\* Whether slot g holds its output in the form storage st asks for: blocks with a tree under
+\* Materialized, plain rows and no tree under Dagless. (In the bug nobody looks.)
+Formed(g, st) == Owes = "AnyForm" \/ (g \in treeLive <=> st = "Materialized")
 
 \* ---------------------------------------------------------------------------
 \* Source writes.
@@ -643,15 +645,16 @@ Activate(d) ==
             \* d is already being built: nothing changes. (In the bug, any running build is taken
             \* for d's, so d is never built.)
             UNCHANGED <<vg, status, gdef, cnt, split, level, record, job, cstate, treeLive, abandoned, queued, lastFailed, errored>>
-     ELSE IF vg.s # None /\ gdef[vg.s] = d /\ (~vg.t \/ Owes = "NotServed") THEN
-            \* d is the one served, and not truncated (the bug does not look at the mark): any other build is abandoned and nothing is built. Its tree
-            \* follows d's storage, which may have been patched while d was inactive. d is stored, so
+     ELSE IF vg.s # None /\ gdef[vg.s] = d /\ (~vg.t \/ Owes = "NotServed") /\ Formed(vg.s, setting[d]) THEN
+            \* d is the one served, and not truncated (the bug does not look at the mark), in the form d's
+            \* storage asks for, which may have been patched while d was inactive: any other build is
+            \* abandoned and nothing is built. d is stored, so
             \* a mark left from an OnDemand truncate no longer counts as one made while OnDemand.
             /\ vg' = [vg EXCEPT !.b = None, !.o = FALSE]
             /\ record' = RecordDropped(vg.b)
             /\ cstate' = CallersDropped(vg.b)
             /\ abandoned' = AbandonedWith(vg.b)
-            /\ treeLive' = TreesSet({vg.s}, d, setting[d])
+            /\ treeLive' = treeLive \cap {vg.s}
             /\ queued' = FALSE
             /\ lastFailed' = FALSE
             /\ errored' = ErroredSettled
@@ -673,7 +676,8 @@ Activate(d) ==
                /\ job' = JobWith(None, n)
                /\ cstate' = CallersDropped(vg.b)
                /\ abandoned' = AbandonedWith(vg.b)
-               /\ treeLive' = TreesSet({vg.s}, d, setting[d])
+               \* The served generation keeps its form; the new one takes d's.
+               /\ treeLive' = (treeLive \cap {vg.s})
                                   \cup (IF setting[d] = "Materialized" THEN {n} ELSE {})
                /\ queued' = FALSE
                /\ lastFailed' = FALSE
@@ -822,7 +826,7 @@ SetStorage(d, st) ==
             \* An inactive version: only its value is saved, for when it is activated.
             UNCHANGED <<vg, status, gdef, cnt, split, level, record, job, cstate, treeLive, abandoned, lastFailed, errored>>
        [] (d = active \/ InactivePatch = "Applies") /\ setting[d] = "OnDemand" ->
-            \* From OnDemand to a materialized variant: a full build starts.
+            \* From OnDemand to a stored form: a full build starts.
             /\ FreeGens # {}
             /\ LET n == Alloc IN
                \* The view is stored now: a mark from an OnDemand truncate stops counting as one made
@@ -852,12 +856,41 @@ SetStorage(d, st) ==
             /\ errored' = ErroredSettled
             /\ UNCHANGED <<status, gdef, cnt, split, level, job>>
        [] OTHER ->
-            \* Between the materialized variants only the tree is built or dropped, of d's own
-            \* generations: a served one of another definition keeps the tree it has.
-            /\ treeLive' = TreesSet(Named(vg), d, st)
-            /\ UNCHANGED <<vg, status, gdef, cnt, split, level, record, job, cstate, abandoned, lastFailed, errored>>
+            \* Between Dagless and Materialized, with something stored either way.
+            IF Owes = "AnyForm" THEN
+               \* The bug: nobody notices that the output has another form now.
+               UNCHANGED <<vg, status, gdef, cnt, split, level, record, job, cstate, treeLive, abandoned, lastFailed, errored>>
+            ELSE IF vg.s # None /\ gdef[vg.s] = active /\ ~vg.t /\ Formed(vg.s, st) THEN
+               \* Patched back before the rebuild was served: what is served has the form already, so the
+               \* rebuild is abandoned and nothing is built.
+               /\ vg' = [vg EXCEPT !.b = None]
+               /\ record' = RecordDropped(vg.b)
+               /\ cstate' = CallersDropped(vg.b)
+               /\ abandoned' = AbandonedWith(vg.b)
+               /\ treeLive' = treeLive \cap {vg.s}
+               /\ lastFailed' = FALSE
+               /\ errored' = ErroredSettled
+               /\ UNCHANGED <<status, gdef, cnt, split, level, job>>
+            ELSE
+               \* Otherwise a running build, which has the old form, is abandoned and a build in the new
+               \* form starts. What is served stays served, in its old form, until that build completes.
+               /\ FreeGens # {}
+               /\ LET n == Alloc IN
+                  /\ vg' = [vg EXCEPT !.b = n]
+                  /\ status' = StatusBorn(n)
+                  /\ gdef' = GdefBorn(n, active)
+                  /\ cnt' = CntBorn(n)
+                  /\ split' = SplitBorn(n)
+                  /\ level' = LevelBorn(n)
+                  /\ record' = RecordStarted(vg.b, active)
+                  /\ job' = JobWith(None, n)
+                  /\ cstate' = CallersDropped(vg.b)
+                  /\ abandoned' = AbandonedWith(vg.b)
+                  /\ treeLive' = (treeLive \cap {vg.s}) \cup (IF st = "Materialized" THEN {n} ELSE {})
+                  /\ lastFailed' = FALSE
+                  /\ errored' = ErroredStarted(active)
   \* A queued follow-up is dropped when the build it follows is abandoned.
-  /\ queued' = IF st = "OnDemand" /\ (d = active \/ InactivePatch = "Applies") THEN FALSE ELSE queued
+  /\ queued' = IF Owes # "AnyForm" /\ (d = active \/ InactivePatch = "Applies") THEN FALSE ELSE queued
   \* Callers that returned wait for nothing.
   /\ Forgotten(cgen)
   \* Nothing else changes.
@@ -995,10 +1028,16 @@ INV_NoLostChange == (Noted /\ vg.s # None /\ vg.s \notin truncGen) => level[vg.s
 \* An All-scope refresh never returns output older than the sources at its call.
 INV_RefreshFresh == ~staleReturn
 
-\* Only a served or building generation has a live tree root, and the active definition's have one
-\* exactly when its version is Materialized.
+\* Only a served or building generation has a live tree root, and a build has one exactly when the
+\* active version is Materialized: it is filled in the form the storage asks for.
 INV_TreesLive == /\ treeLive \subseteq Named(vg)
-                 /\ \A g \in Named(vg) : gdef[g] = active => (g \in treeLive <=> storage = "Materialized")
+                 /\ vg.b # None => (vg.b \in treeLive <=> storage = "Materialized")
+
+\* Once nothing builds and the last build did not fail, a stored view serves its output in the form
+\* its storage asks for: no view is left Materialized over rows, which cannot sync, or Dagless over
+\* blocks, which it was told not to keep.
+INV_FormFollowsStorage ==
+  (storage # "OnDemand" /\ vg.b = None /\ ~lastFailed) => (vg.s \in treeLive <=> storage = "Materialized")
 
 \* Once nothing builds and the last build did not fail, a stored view serves a generation, and it
 \* is the active definition's: no stored view is left with nothing served and nothing on its way.
@@ -1020,7 +1059,7 @@ INV_NewViewNotLive == storeLeft = StoreChanges => Answer # "live"
 Safety == /\ INV_ServingComplete /\ INV_AbandonedNeverServes /\ INV_SweepSafe /\ INV_DeadGenEmpty
           /\ INV_CountsScoped /\ INV_OneBuild /\ INV_RecordIffBuilding /\ INV_BuildingIsActive
           /\ INV_TruncatedServesEmpty /\ INV_MarkMeansEmpty /\ INV_NoLostChange /\ INV_RefreshFresh
-          /\ INV_TreesLive /\ INV_ServesActive /\ INV_OnDemandLive /\ INV_FailureListed
+          /\ INV_TreesLive /\ INV_FormFollowsStorage /\ INV_ServesActive /\ INV_OnDemandLive /\ INV_FailureListed
           /\ INV_OnDemandMarkOwn /\ INV_NewViewNotLive
 
 \* A view that runs live never turns empty by itself: only a truncate makes it return nothing, and

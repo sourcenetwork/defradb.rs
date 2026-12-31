@@ -327,7 +327,8 @@ fn an_on_demand_view_comes_before_a_truncate() {
     view.view_storage = ViewStorage::OnDemand;
     assert_eq!(
         text(&view, &[user()], true),
-        "view UserView is not materialized; only materialized views sync"
+        "view UserView does not sync: its ViewStorage is OnDemand; set it to Materialized, with \
+         @storage(mode: Materialized) or a patch"
     );
 }
 

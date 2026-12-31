@@ -110,9 +110,7 @@ impl DB {
         let view = collection.schema().root_id;
         let txn = self.new_txn(true).await?;
         let result = async {
-            let Some(answer) =
-                views::sync::pull_answer(&txn.headstore()?, &txn.datastore()?, view).await?
-            else {
+            let Some(answer) = views::sync::pull_answer(&txn.headstore()?, view).await? else {
                 return Ok(None);
             };
             let refusal = self

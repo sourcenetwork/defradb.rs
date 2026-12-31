@@ -5,10 +5,10 @@
 //! a view becoming ineligible once.
 
 use rapidhash::RapidHashMap;
-use schema::CollectionVersion;
+use schema::{CollectionVersion, ViewStorage};
 use views::eligibility::{
-    definition_refusal, generation_refusal, view_sync_eligibility, SyncCauses, SyncRefusal,
-    SyncStatus,
+    definition_refusal, generation_refusal, storage_refusal, view_sync_eligibility, SyncCauses,
+    SyncRefusal, SyncStatus,
 };
 
 use crate::collection::ops::registered_collection_names;
@@ -91,9 +91,10 @@ impl crate::database::DB {
     /// definition gives, a source under a policy, a scope that does not sync
     /// yet or a source that is a view, then those of that generation's
     /// definition when it is live. The
-    /// view's storage here does not refuse it, so a switch still pulls a
-    /// truncated or `OnDemand` view (`defra.view.sync.eligibility.truncated`,
-    /// `defra.view.sync.on_demand`).
+    /// view being truncated or `OnDemand` here does not refuse it, so a switch
+    /// still pulls one (`defra.view.sync.eligibility.truncated`,
+    /// `defra.view.sync.on_demand`); being `Dagless` does, as the output pulled
+    /// before is then only served.
     pub(super) async fn view_take_refusal_in(
         &self,
         txn: &DbTxn,
@@ -110,6 +111,9 @@ impl crate::database::DB {
         if let Some(refusal) = definition_refusal(active, &held, self.lens_store().as_ref()).await?
         {
             return Ok(Some(refusal));
+        }
+        if active.view_storage == ViewStorage::Dagless {
+            return Ok(storage_refusal(active));
         }
         self.live_generation_refusal_in(txn, &versions, &held, view, definition)
             .await

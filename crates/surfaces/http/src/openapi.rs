@@ -107,7 +107,7 @@ pub fn document() -> Value {
 pub(crate) const DIVERGED: &[(&str, &str)] =
     &[("post", "/backup/export"), ("post", "/backup/import")];
 
-const VIEW_STORAGE_DESCRIPTION: &str = "How this node holds a view's output; `Materialized` on a collection that is not a view. `OnDemand` stores nothing: each query runs the view live. `Materialized` and `MaterializedPerPull` store the output, and queries read it; they differ in when the tree that peers sync from is built. `Materialized` keeps it and updates it as the output is written; `MaterializedPerPull` builds it in memory each time a peer pulls the view. Patching a view from `MaterializedPerPull` to `Materialized` builds the tree inside the patch: the patch takes longer and uses more memory the more output the view holds, and fails, changing nothing, if the tree is over the store's limit of 1 GiB per transaction. If the view is too large for that, patch it to `OnDemand` and then to `Materialized`, which rebuilds its output a page at a time. Until that rebuild completes, queries of the view run live and it does not sync with peers.";
+const VIEW_STORAGE_DESCRIPTION: &str = "How this node holds a view's output; `Materialized` on a collection that is not a view. `Dagless`, a new view's default, stores the output as plain rows and `Materialized` as view blocks, which take many times the space and are what syncs with peers; queries read either. `OnDemand`, the default of a view received from a peer, stores nothing: each query runs the view live. Patching a view between `Dagless` and `Materialized` builds its output again; until that build completes, queries read the output stored before and the view does not sync with peers.";
 
 const VIEW_HEAD_MERGE_DESCRIPTION: &str = "Whether this node merges competing versions of a view's output by running the view again; `Off` on a collection that is not a view. It has no effect yet: the value is stored and returned, and `ReExecute` behaves as `Off`, which serves one of the competing versions, the same on every node.";
 
@@ -716,7 +716,7 @@ mod tests {
         for (field, values, default) in [
             (
                 "ViewStorage",
-                json!(["OnDemand", "MaterializedPerPull", "Materialized"]),
+                json!(["Dagless", "OnDemand", "Materialized"]),
                 "Materialized",
             ),
             ("ViewHeadMerge", json!(["Off", "ReExecute"]), "Off"),

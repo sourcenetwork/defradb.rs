@@ -91,8 +91,8 @@ fn a_materialized_view_larger_than_one_page_returns_every_row_in_order() {
 
 #[test]
 #[mantra_macros::req_test("defra.view.query.streaming_cache")]
-fn a_per_pull_view_larger_than_one_page_returns_every_row_in_order() {
-    every_row_in_order("MaterializedPerPull");
+fn a_dagless_view_larger_than_one_page_returns_every_row_in_order() {
+    every_row_in_order("Dagless");
 }
 
 #[test]
