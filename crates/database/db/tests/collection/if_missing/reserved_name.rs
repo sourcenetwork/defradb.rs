@@ -128,8 +128,18 @@ fn adding_again_in_a_transaction_keeps_a_collection_from_before() {
         let kept = add_in_txn(&db, COMMIT, IfExists::KeepSame)
             .await
             .unwrap_or_else(|error| panic!("the stored collection was judged again: {error}"));
-        assert_eq!(version_ids(&kept), [stored.version_id]);
+        assert_eq!(version_ids(&kept), std::slice::from_ref(&stored.version_id));
         assert_eq!(db.list_collections().unwrap().len(), 1);
+
+        let beside = add_in_txn(
+            &db,
+            &format!("{COMMIT} type Note {{ about: Commit }}"),
+            IfExists::KeepSame,
+        )
+        .await
+        .unwrap();
+        assert_eq!(beside[0].version_id, stored.version_id);
+        assert_eq!(db.list_collections().unwrap().len(), 2);
     })
     .unwrap()
 }

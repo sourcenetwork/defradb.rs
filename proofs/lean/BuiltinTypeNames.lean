@@ -8,11 +8,13 @@ schema: the later one replaces the earlier, and queries on it break.
 
 Who acts: a client defining collections (an SDL add or a view), a client
 adding its SDL again only if missing, a client patching a placeholder into a
-concrete collection (renamed or not), and a client activating a version that
-arrived by P2P or from a backup. Three checks guard those doors with one
-fixed list of reserved names:
-`reserved_name_errors` for new collections, `validate_collection_name_reserved`
-for patches, and `DB::stage_collection_version` for activations.
+concrete collection (renamed or not), a client activating a version that is
+stored but not active, and an import restoring the versions a backup records
+as active. Three checks guard those doors with one fixed list of reserved
+names: `reserved_name_errors` for new collections,
+`validate_collection_name_reserved` for patches, and
+`DB::stage_collection_version` for activations. An import is let through the
+last one: it gives back what a node already served, so its names are not new.
 
 An activated version is served under two names, which a placeholder rename
 leaves different: the one its definition carries, which its types take, and
@@ -23,13 +25,15 @@ and a store may already hold a collection active under a reserved name from
 before the checks existed.
 
 What must never happen:
-- a collection becoming active under a reserved name is accepted
+- a client making a collection newly active under a reserved name is accepted
   (`refuses_new_reserved`);
 - a collection under any other name is refused for its name
   (`accepts_unreserved`);
-- a version is activated while one of the names it would be served under is
-  reserved and new (`activation_refuses_any_new_reserved`,
+- a client activates a version while one of the names it would be served under
+  is reserved and new (`activation_refuses_any_new_reserved`,
   `activation_accepts`);
+- an import is refused for the name of a version its backup records as active
+  (`restore_accepts`);
 - an add without if-missing, or one naming a reserved name no active concrete
   collection holds, is accepted (`add_refuses_without_if_missing`,
   `add_if_missing_refuses_unheld`), or an add with if-missing refuses the
@@ -40,8 +44,10 @@ What must never happen:
 
 The model keeps only names: the reserved list, the names a concrete version
 of the same collection held before the change (empty for a new collection or
-a placeholder), and the names a collection is served under after it. Left out: every other field of a definition, which other
-checks judge.
+a placeholder), the names a collection is served under after it, and whether
+an import is restoring it. Left out: every other field of a definition, and
+whether another collection holds the name (refused to clients and imports
+alike), which other checks judge.
 
 Rust anchors:
 * `crates/foundation/schema/src/definition_validation/reserved_names.rs`: `is_reserved_collection_name`;
@@ -121,12 +127,14 @@ theorem add_if_missing_refuses_unheld (reserved concrete : List String) (name : 
   -- the same case as a new collection
   simp [refuses, addHeld, List.contains_iff_mem, hr, hn]
 
--- An activation is refused when any name it would be served under is.
-def refusesActivation (reserved old served : List String) : Bool :=
-  -- the same check, once per served name
-  served.any (refuses reserved old)
+-- An activation is refused when any name it would be served under is, unless
+-- an import is restoring the version (`restoring`).
+def refusesActivation (restoring : Bool) (reserved old served : List String) : Bool :=
+  -- an import is never refused for a name; a client gets the same check, once
+  -- per served name
+  !restoring && served.any (refuses reserved old)
 
--- One reserved, new name among those served refuses the activation.
+-- One reserved, new name among those served refuses a client's activation.
 theorem activation_refuses_any_new_reserved
     (reserved old served : List String) (name : String)
     -- the version would be served under this name
@@ -135,15 +143,17 @@ theorem activation_refuses_any_new_reserved
     (hr : name ∈ reserved)
     -- and nothing of this collection was active under it before
     (hn : name ∉ old) :
-    refusesActivation reserved old served = true := by
-  -- `name` is the witness that some served name is refused
+    refusesActivation false reserved old served = true := by
+  -- no import is restoring, so only the served names decide, and `name` is the
+  -- witness that one of them is refused
   exact List.any_eq_true.mpr ⟨name, hs, refuses_new_reserved reserved old name hr hn⟩
 
--- An activation whose every served name is unreserved or already held passes.
+-- A client's activation whose every served name is unreserved or already held
+-- passes.
 theorem activation_accepts (reserved old served : List String)
     -- each served name is fine one way or the other
     (h : ∀ name ∈ served, name ∉ reserved ∨ name ∈ old) :
-    refusesActivation reserved old served = false := by
+    refusesActivation false reserved old served = false := by
   -- it is enough that no served name is refused
   refine List.any_eq_false.mpr fun name hs => ?_
   -- look at why this one is fine
@@ -152,5 +162,12 @@ theorem activation_accepts (reserved old served : List String)
   | inl hr => simp [accepts_unreserved reserved old name hr]
   -- it was already held
   | inr ho => simp [keeps_already_active reserved old name ho]
+
+-- An import is never refused for a name, reserved and new ones included, so a
+-- restore activates what its backup records.
+theorem restore_accepts (reserved old served : List String) :
+    refusesActivation true reserved old served = false := by
+  -- an import is restoring, which settles the check before any name is read
+  rfl
 
 end BuiltinTypeNames

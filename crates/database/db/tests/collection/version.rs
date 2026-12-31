@@ -1,9 +1,16 @@
+#[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+use crate::{DbCollectionProvider, LensedAutoCommitFetcher};
 use crate::{Error, DB};
 use defra_core::RequestContext;
+#[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+use query::{QueryExecutor, QueryRequest, QueryRunner};
 use schema::CollectionVersion;
 use std::sync::Arc;
 use storage::corekv::Key;
-use storage::keys::{datastore::ViewCacheKey, systemstore::CollectionNameKey};
+use storage::keys::{
+    datastore::ViewCacheKey,
+    systemstore::{CollectionKey, CollectionNameKey},
+};
 use storage::RegolithStore;
 
 async fn mixed_versions() -> (Arc<DB>, CollectionVersion, CollectionVersion) {
@@ -251,7 +258,13 @@ async fn development_node() -> Arc<DB> {
 /// check of its name.
 async fn node_with_commit_from_before() -> (Arc<DB>, CollectionVersion) {
     let db = development_node().await;
-    let schema = query::sdl_parse::SdlParser::new("type Commit { name: String }")
+    let stored = add_from_before(&db, "type Commit { name: String }").await;
+    (db, stored)
+}
+
+/// Store the collection `sdl` declares without the check of its name.
+async fn add_from_before(db: &DB, sdl: &str) -> CollectionVersion {
+    let schema = query::sdl_parse::SdlParser::new(sdl)
         .parse()
         .unwrap()
         .remove(0);
@@ -261,7 +274,8 @@ async fn node_with_commit_from_before() -> (Arc<DB>, CollectionVersion) {
         .await
         .unwrap();
     txn.commit().await.unwrap();
-    (db, stored)
+    db.load_collections().await.unwrap();
+    stored
 }
 
 #[test]
@@ -289,38 +303,133 @@ fn a_collection_from_before_switches_between_its_own_versions() {
     .unwrap();
 }
 
-/// An import activates what it restores, so it meets the activation's check:
-/// a backup of a collection from before is refused by a node that does not
-/// serve that collection, and its version stays inactive.
+/// A version stored but not served is what a sync leaves: activating it would
+/// put a new collection in place of a built-in type.
+#[test]
+#[mantra_macros::req_test("defra.collection_version.define.builtin_type_names")]
+fn activating_a_reserved_name_the_node_does_not_serve_is_refused() {
+    workers::block_on(async {
+        let (db, mut stored) = node_with_commit_from_before().await;
+        stored.is_active = false;
+        let txn = db.new_txn(false).await.unwrap();
+        let system = txn.systemstore().unwrap();
+        system
+            .set(
+                &CollectionKey::new(&stored.version_id).bytes(),
+                &serde_json::to_vec(&stored).unwrap(),
+            )
+            .await
+            .unwrap();
+        system
+            .delete(&CollectionNameKey::new("Commit").bytes())
+            .await
+            .unwrap();
+        drop(system);
+        txn.commit().await.unwrap();
+        db.load_collections().await.unwrap();
+
+        let error = db
+            .set_active_collection_version(&stored.version_id)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "schema type already exists. Name: Commit"
+        );
+        assert!(!db.has_collection("Commit").unwrap());
+    })
+    .unwrap();
+}
+
+/// Export `source` and import the file into `target`.
+#[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+async fn restore(source: &Arc<DB>, target: &Arc<DB>) -> crate::Result<()> {
+    let mut file = crate::backup::export_backup(source, Default::default())
+        .await
+        .unwrap();
+    let mut upload = crate::backup::import_backup(target).await.unwrap();
+    while let Some(chunk) = file.next().await.unwrap() {
+        upload.push(chunk).await.unwrap();
+    }
+    upload.finish().await.map(drop)
+}
+
+/// Run `request` as a GraphQL client would, and answer its data.
+#[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+async fn data(db: &Arc<DB>, request: &str) -> serde_json::Value {
+    let runner = QueryRunner::with_provider(
+        LensedAutoCommitFetcher::new(Arc::clone(db)),
+        DbCollectionProvider::new_arc(Arc::clone(db)),
+    )
+    .with_mutator(Arc::new(crate::write::autocommit::AutoCommitMutator::new(
+        Arc::clone(db),
+    )));
+    let response = runner.execute(QueryRequest::new(request.to_owned())).await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    response.data.unwrap_or_default()
+}
+
+/// A restore gives back what the backup records, a collection from before
+/// included: it is not a new collection taking the name.
 #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
 #[test]
 #[mantra_macros::req_test("defra.collection_version.define.builtin_type_names")]
-fn restoring_a_collection_from_before_is_refused() {
+#[mantra_macros::req_test("defra.backup.car.import.faithful")]
+fn restoring_a_collection_from_before_activates_it() {
+    const DOCUMENTS: &str = "query { Commit { _docID name } Note { _docID about } }";
     workers::block_on(async {
-        let (source, stored) = node_with_commit_from_before().await;
-        let mut file = crate::backup::export_backup(&source, Default::default())
+        let (source, commit) = node_with_commit_from_before().await;
+        let note = source
+            .add_collection(&RequestContext::ambient(), "type Note { about: String }")
             .await
-            .unwrap();
+            .unwrap()
+            .remove(0);
+        data(
+            &source,
+            r#"mutation { add_Commit(input: {name: "first"}) { _docID } }"#,
+        )
+        .await;
+        data(
+            &source,
+            r#"mutation { add_Note(input: {about: "second"}) { _docID } }"#,
+        )
+        .await;
+        let documents = data(&source, DOCUMENTS).await;
+        assert_eq!(documents["Commit"][0]["name"], "first");
+        assert_eq!(documents["Note"][0]["about"], "second");
+
         let target = development_node().await;
-        let mut upload = crate::backup::import_backup(&target).await.unwrap();
-        while let Some(chunk) = file.next().await.unwrap() {
-            upload.push(chunk).await.unwrap();
+        restore(&source, &target).await.unwrap();
+
+        for (name, version) in [("Commit", &commit), ("Note", &note)] {
+            let served = target.require_collection(name).unwrap();
+            assert_eq!(served.version_id(), version.version_id);
+            assert!(served.schema().is_active, "{name}");
         }
-        let error = upload.finish().await.unwrap_err();
+        assert_eq!(data(&target, DOCUMENTS).await, documents);
+    })
+    .unwrap();
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
+#[test]
+#[mantra_macros::req_test("defra.collection_version.define.builtin_type_names")]
+fn restoring_over_another_collection_under_a_reserved_name_is_refused() {
+    workers::block_on(async {
+        let (source, _) = node_with_commit_from_before().await;
+        let target = development_node().await;
+        let held = add_from_before(&target, "type Commit { title: String }").await;
+        let error = restore(&source, &target).await.unwrap_err();
         assert!(
             error
                 .to_string()
-                .ends_with("schema type already exists. Name: Commit"),
+                .ends_with("collection Commit exists with a different collection ID"),
             "{error}"
         );
-        let restored: Vec<_> = target
-            .get_all_collection_versions()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|version| (version.version_id, version.is_active))
-            .collect();
-        assert_eq!(restored, [(stored.version_id, false)]);
+        assert_eq!(
+            target.require_collection("Commit").unwrap().version_id(),
+            held.version_id
+        );
     })
     .unwrap();
 }

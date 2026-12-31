@@ -439,13 +439,14 @@ impl crate::database::DB {
                 }
             }
 
-            // A synced or restored version reaches here without the checks a
-            // new collection passes. It is served under two names, which a
+            // A synced version reaches here without the checks a new
+            // collection passes. It is served under two names, which a
             // placeholder rename leaves different: `name` for lookups and its
             // definition's for its types. Neither may put it in place of a
             // built-in type, but a concrete collection already served under
             // one from before this check may switch between its own versions.
-            if !target_schema.is_active {
+            // A restore takes no name: it gives back what the backup records.
+            if !restoring && !target_schema.is_active {
                 let newly_reserved = [name.as_str(), target_schema.name.as_str()]
                     .into_iter()
                     .find(|served| {
