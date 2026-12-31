@@ -298,6 +298,7 @@ where
     config.datastore.store = cli::config::DatastoreType::Memory;
     config.net.p2p_disabled = true;
     config.keyring.disabled = true;
+    integration_test::unpin_workers(&mut config);
     let http_address = http_listener.local_addr().unwrap();
     let pg_reservation = TcpListener::bind("127.0.0.1:0").unwrap();
     let pg_address = pg_reservation.local_addr().unwrap();

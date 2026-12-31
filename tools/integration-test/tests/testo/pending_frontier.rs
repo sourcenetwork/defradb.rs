@@ -3,7 +3,6 @@ use std::sync::Arc;
 use blockstore::{Blockstore, DefraBlockstore};
 use cid::Cid;
 use defra_core::Block;
-use defra_node::Node;
 use integration_test::test_case::State;
 use p2p::message::PushLogBroadcast;
 use p2p::sync::{PeerStateTracker, SyncConfig, SyncEvent, SyncManager};
@@ -39,7 +38,7 @@ fn ordinary_document_heads_refill_their_own_pending_windows() {
 }
 
 async fn check_pending_windows(root_slots: usize) {
-    let source = Node::builder().build().await.unwrap();
+    let source = integration_test::node_builder().build().await.unwrap();
     source
         .add_collection("type Note { title: String body: String label: String }")
         .await

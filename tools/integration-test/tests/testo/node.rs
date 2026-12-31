@@ -24,3 +24,4 @@ mod truncate_validator;
 mod vector_cache_reclamation;
 mod vector_memory_budget;
 mod version;
+mod worker_placement;
