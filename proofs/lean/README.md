@@ -48,7 +48,9 @@ The model proves:
 | `lwwState_merge_comm`, `lwwState_merge_assoc`, `lwwState_merge_idem` | LWW is a join over the deterministic priority/value key. | `crates/building-blocks/crdt/src/field/lww.rs` |
 | `word64Add_comm`, `word64Add_assoc` | Int64 counter accumulation is order-independent under wrapping addition. | `crates/building-blocks/crdt/src/field/counter.rs` |
 | `word64Add_not_idempotent` | Raw counter merge is not idempotent. Duplicate suppression is not local to `CounterField::merge`. | `crates/building-blocks/crdt/src/field/counter.rs` |
+| `OptionalList.present` / `missing` / `reject` | A present optional list uses the required-list number tokens and errors. An absent list, not a failed conversion, renders as null. | `crates/building-blocks/document/src/encoding.rs` |
 | `appliedSet_merge_*` | The durable merged-CID/applied set is the idempotent layer used for duplicate suppression. | `crates/database/db/src/merge/merge_handler/field_ops.rs` |
+| `CTypeByte.keep` / `refuse` / `noAlias` | A JSON CRDT code must fit a byte. An unknown byte stays intact; a wider code cannot alias a field type. | `crates/foundation/schema/src/ctype.rs` |
 | `composite_merge_*` | Composite local state merges componentwise from the LWW and applied-set components. | `crates/building-blocks/crdt/src/stored.rs` |
 | `CrdtField.swap` / `two_converge` / `three_converge` | Generic reusable core (`DefraConvergence/CrdtField.lean`): for ANY commutative-associative merge, the fold is order-independent (replicas applying the same multiset converge). | — (field-agnostic) |
 | `CrdtField.dup_absorb` / `nonidem_has_dup_witness` | Idempotence is the dedup dividing line: idempotent ⇒ re-delivery-safe (no dedup); ¬idempotent ⇒ a duplicate changes the result (must dedup). | — |
@@ -59,14 +61,16 @@ The model proves:
 | `VectorMemoryBudget.take_within_limit` / `take_conserves` / `replace_within_limit` / `replace_conserves` | A vector-budget charge and a replacement of one copy's charge by another's never pass the limit, and the counter changes by exactly the room taken or replaced. | `crates/database/db/src/index/vector/budget.rs` |
 | `VectorCacheReclamation.run_accounted` / `run_within` / `read_table_is_counted` / `no_room_while_read` / `readers_drain` / `freed_table_frees_nothing` / `reload_reserves` | Through any order of reclaiming, readers leaving, other caches taking and giving room, and reloads: the budget's counter is exactly what is in memory and never passes the limit, a reclaimed code table stays counted and its room is refused to others while a search reads it, its bytes leave the counter once when the last reader lets go, and a reload afterwards takes room again only if it fits. | `crates/database/db/src/index/vector/engine/diskann/cache.rs`; `crates/database/db/src/index/vector/budget.rs` |
 | `VectorDropPending.page_is_ordered_prefix` / `page_within_cap` / `runs_delete_only_selected_positions` / `sparse_page_work_within_cap` | A vector cleanup page takes the ordinary keys first and gives the pending log only the room left; inclusive truncations cover exactly the picked rows, so holes do not spend any of the page. | `crates/database/db/src/index/vector/store/kv.rs` |
-| `OrderedUnion.noPrefix` / `keepPrefix` / `swap` | A union of index scans supplies no ordered prefix. A single scan keeps its prefix. For two matching ages, swapping the branches changes neither the ascending nor the descending winner. `swap` uses `propext`. | `crates/engine/query/src/planner/builder/mod.rs`; `crates/engine/query/src/planner/builder/index_methods.rs` |
+| `ViewRefusal.refusal` / `released` | A refused commit awaits the direct abort list; a successful commit invokes only the success list. | `crates/engine/datastore/src/txn.rs` |
+| `StoreCompactionSlices.tile_exactly_once` / `merge_neighbours_exactly_once` / `splice_ascending` / `halving_ascending` | The slices a store compacts in cover every key exactly once, with no gap and no overlap: for any ascending cuts, after merging any neighbours, and after cutting a slice in two at a point between its first and last key. | `crates/engine/storage/src/backends/regolith/compaction/slices.rs` |
+| `OrderedUnion.noPrefix` / `keepPrefix` / `swap` | A union of index scans supplies no ordered prefix. A single scan keeps its prefix. For two matching ages, swapping the branches changes neither the ascending nor the descending winner. | `crates/engine/query/src/planner/builder/mod.rs`; `crates/engine/query/src/planner/builder/index_methods.rs` |
 | `DocumentMaterialization.active_age_after_delete_keeps_deleted` / `delete_active_age_converge` | Document status is a component of materialization: active field rematerialization may update retained bytes, but cannot clear a tombstone. | `crates/database/db/src/merge/merge_handler/composite_persist.rs`; `crates/foundation/defra-core/src/block_delta.rs` |
 | `RetrySchedule.new_valid` / `new_accepts_valid` / `cap_mem` / `cap_positive` / `cap_follows_ladder` / `cap_repeats_last` / `default_accepted` | A replicator retry ladder is accepted exactly when it is non-empty and positive, kept as given, and every retry waits one of its rungs: rung `n` for attempt `n`, then the last rung for every attempt past it. | `crates/engine/storage/src/stores/retry_info.rs` |
 | `HttpClient.credentials_stay_with_their_origin` / `at_most_limit_plus_one_exchanges` / `endless_redirects_fail` / `same_origin_redirect_keeps_credentials` / `cross_origin_redirect_strips_credentials` | Across any chain of redirects, a credential from the request or the client's defaults is sent only to the request's own origin (scheme, host and port), a proxy credential only on its own hop; a request makes at most eleven exchanges. The witnesses `per_hop_defaults_leak`, `host_only_downgrade_leaks`, `host_only_port_leaks` and `unlimited_runs_past_the_limit` show each guard is needed. | `crates/building-blocks/net/src/http/client.rs` |
 | `HttpClient.BodyDeadline.ends_after_timeout` / `at_most_one_timeout` / `deadline_wins_over_a_ready_piece` / `never_waits_past_the_deadline` / `no_timeout_before_the_deadline` / `no_limit_no_timeout` | A body stream gives one timeout once the limit passes, even with a piece ready, then only its end; `old_reads_after_timeout` and `late_reads_past_the_deadline` are the code before each fix. | `crates/building-blocks/net/src/http/response.rs` |
 | `RetrySchedule.restart_rung_le_one` / `restart_never_later` / `restart_within_first_rung` / `restart_respects_backpressure` / `bump_climbs` | A delivery returns a peer's retry clock to the first rung at most, never later than its deadline, and never before the receiver's backpressure deadline; a failed pass climbs one rung. | `crates/engine/storage/src/stores/retry_info.rs` |
 | `TxnAdmission.embedder_admits_every` / `byIdentity_admits_iff` / `byIdentity_turns_away_stranger` / `admits_beginner` / `default_is_byIdentity` | An embedder registry lets every request into its transactions; an identity registry, the default, lets in exactly the identity that began one; the beginner always gets in. | `crates/database/db/src/txn/registry/mod.rs` |
-| `PincHybridIdentity.invalid_ed25519_half_is_refused` / `invalid_ml_dsa_65_half_is_refused` / `missing_hybrid_public_key_is_refused` / `mismatched_hybrid_public_key_is_refused` / `mismatched_legacy_public_key_is_refused` / `mismatch_is_checked_before_length` / `legacy_origin_without_key_still_verifies` / `hybrid_node_id_encoding` / `legacy_node_id_encoding` / `context_is_the_domain_separator` / `same_seed_same_identity` | A hybrid origin needs both signatures, its source key and a key binding to the node id; a legacy origin needs only its Ed25519 half and may omit its key, but a key it carries must bind to its node id. A key that does not bind is refused before any length check. A hybrid node id prints as `04.` and 64 hex characters, a legacy one without the prefix. The derivation uses the exact Rust domain separator and is deterministic for one seed. | `crates/database/pinc/src/identity.rs`, `crates/database/pinc/src/serve.rs`, `crates/database/pinc/src/topics.rs` |
+| `PincHybridIdentity.invalid_ed25519_half_is_refused` / `invalid_ml_dsa_65_half_is_refused` / `missing_hybrid_public_key_is_refused` / `mismatched_hybrid_public_key_is_refused` / `mismatched_legacy_public_key_is_refused` / `mismatch_is_checked_before_length` / `legacy_origin_without_key_still_verifies` / `hybrid_node_id_encoding` / `legacy_node_id_encoding` / `same_seeds_same_identity` / `different_ml_dsa_seed_different_identity` / `independent_ml_dsa_seed_is_kept` | A hybrid origin needs both signatures, its source key and a key binding to the node id; a legacy origin needs only its Ed25519 half and may omit its key, but a key it carries must bind to its node id. A key that does not bind is refused before any length check. A hybrid node id prints as `04.` and 64 hex characters, a legacy one without the prefix. The same two stored seeds name the same identity, changing only the ML-DSA-65 seed changes it, and that seed is kept as stored. | `crates/database/pinc/src/identity.rs`, `crates/database/pinc/src/serve.rs`, `crates/database/pinc/src/topics.rs` |
 | `ProviderHealth.rank_perm` / `rank_keeps_healthy_source_first` / `rank_all_healthy` / `next_delay_in_range` / `stale_starts_over` / `forget_keeps_fresh` / `forget_drops_stale` | Ranking a root's fetch providers only reorders them and keeps a healthy announcer first; a fast-failure cool-down stays within 2..30 s, starts over once stale, and pruning drops exactly the stale entries. | `crates/database/p2p/src/sync/coordinator/provider_health.rs` |
 | `LocalFetchPermit.released_before_send` / `release_preserves_queue` | A locally complete fetch returns its peer permit before waiting to send its merge event, without changing queue occupancy. | `crates/database/p2p/src/sync/coordinator/dag_fetcher.rs` |
 | `UniqueRefusal.autocommit_loser_is_unique` / `explicit_loser_is_conflict` / `code_injective` / `message_injective` / `modes_differ` | The loser of a unique race is told by its commit mode: an explicit transaction hears `transaction conflict. Please retry` with no code, an autocommit write a unique violation with `UNIQUE_CONSTRAINT_VIOLATION`; the two refusals differ in code and message. `Conformance.lean` binds them to the Rust constants. | `crates/engine/query/src/executor.rs`, `crates/database/db/src/error/mod.rs` |
@@ -105,6 +109,8 @@ version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
 
 - `SelectedRowOwnership.same_result`, `rejected_no_copy`, `moved_no_copy`, `take_first_copies_rejected`: *(no axioms)*; `never_more_copies`: `[propext]`. Filtering first preserves results and avoids copying rejected rows.
 
+- `Ed25519KeyAdmission.first_bytes_are_one_then_zeros`: *(no axioms)*; `first_refused`, `small_order_refused`, `admit_sound`: `[propext, Quot.sound]`; `accept_needs_admission`, `small_order_accepts_nothing`: `[propext]`. Bytes become an Ed25519 public key only when they are a canonical, non-small-order point, and no signature is accepted for a refused key.
+
 Downsample refresh order (`WindowHeightPrefix`):
 
 - `orderedPair`, `reverse`, `sameBucket`: `[propext]`.
@@ -137,11 +143,37 @@ HTTP body deadline (`HttpClient.BodyDeadline`):
 - `HttpClient.BodyDeadline.deadline_wins_over_a_ready_piece`, `never_waits_past_the_deadline`, `no_timeout_before_the_deadline`, `no_limit_no_timeout`: `[propext]`
 - `HttpClient.BodyDeadline.old_reads_after_timeout`, `keep_times_out_twice`, `late_reads_past_the_deadline`, `shipped_times_out_once`: *(no axioms)*
 
+Index union ordering (`OrderedUnion`):
+
+- `noPrefix`, `keepPrefix`: *(no axioms)*
+- `swap`: `[propext]`
+
+The Lean model checks the prefix choice and the winner of two ages in either
+branch order. It does not model deduplication or group flushing. The TLA+
+model and the `branch_order_cannot_choose_the_first_row` scenario cover
+those cases.
+
+Scoped retry handoff (`ScopedReturn`): a rejected return dispatches both aborts and cannot commit its stand-in.
+See `crates/engine/storage/src/backends/regolith/retry.rs`.
+
+- `retained`, `foreignHandle`, `returned`: *(no axioms)*
+
+Subscription transport (`HttpSseAccept`): Combining Accept fields preserves the search for an explicit positive range.
+See `crates/surfaces/http/src/handlers/graphql/query.rs`.
+
+- `regroup`: `[propext]`
+- `excluded`, `ordinary`: *(no axioms)*
+
 Relation aggregate predicates (`AggregatePredicate`):
 
 - `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`
 - `AggregatePredicate.error_stays_error`: `[propext]`
 - `AggregatePredicate.wrong_dispatch`: *(no axioms)*
+
+GraphQL reply presence (`QueryEnvelope`): A CLI caller receives a real result or errors, never invented data.
+See `crates/entry-points/cli/src/commands/client/http_client/types.rs`.
+
+- `missing`, `explicit`, `errors`: *(no axioms)*
 
 Provider ranking (`ProviderHealth.Ranking`):
 
@@ -154,6 +186,10 @@ DAG fetch arbitration (`Arbitration`, 48 theorems):
 - `div_mono`, `record_first`, `expected_useful_le`: `[propext]`
 - `keep_mono`, `div_add_le`, `share_le`, `share_ge`, `troll_full`, `sum_shift`, `dither_mean`, `decay_step`, `decay_geometric`, `weight_full_after_silence`, `weight_zero_gap`, `bucket_keeps_order`, `inversion_within_quantum`, `rearmed_root_goes_behind`, `bucket_apart_keeps_order`, `inversion_within_bucket`: `[propext, Quot.sound]`
 - `roll_between_up`, `roll_between_down`, `roll_le_bound`, `troll_between_up`, `troll_between_down`, `troll_le_bound`, `troll_decay_up`, `troll_decay_down`, `iter_stays_below`, `iter_monotone_up`, `decay_step_up`, `decay_step_down`: `[propext, Classical.choice, Quot.sound]`
+
+Retained datastore views (`ViewRefusal`):
+
+- `refusal`, `released`: *(no axioms)*
 
 Collection cache (`CollectionCacheLayers`):
 
@@ -177,10 +213,20 @@ Postgres JSONB results (`PgJsonbResult`):
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
+Peer key loading (`PeerKeyLoad`):
+
+- `start_key_is_used`, `start_key_leaves_store`, `plain_after_start_key`: *(no axioms)*
+- `lost_seed_is_refused`: `[Quot.sound]`
+- `keyring_start_records_the_pair`, `recorded_pair_is_used`, `keyring_restart_keeps_the_pair`: `[propext, Quot.sound]`
+
+Numeric CRDT codes (`CTypeByte`):
+
+- `keep`, `refuse`, `noAlias`: *(no axioms)*
+
 Hybrid pinc identity (`PincHybridIdentity`):
 
-- `context_is_the_domain_separator`, `same_seed_same_identity`: *(no axioms)*
-- `hybrid_node_id_encoding`, `legacy_node_id_encoding`, `missing_hybrid_public_key_is_refused`, `mismatched_hybrid_public_key_is_refused`, `mismatched_legacy_public_key_is_refused`: `[propext]`
+- `same_seeds_same_identity`, `independent_ml_dsa_seed_is_kept`: *(no axioms)*
+- `hybrid_node_id_encoding`, `legacy_node_id_encoding`, `missing_hybrid_public_key_is_refused`, `mismatched_hybrid_public_key_is_refused`, `mismatched_legacy_public_key_is_refused`, `different_ml_dsa_seed_different_identity`: `[propext]`
 - `mismatch_is_checked_before_length`, `invalid_ed25519_half_is_refused`, `invalid_ml_dsa_65_half_is_refused`, `legacy_origin_without_key_still_verifies`: `[propext, Quot.sound]`
 
 Local-link identity (`PincLocalLinkIdentity`): `roundtrip` and
@@ -201,6 +247,11 @@ Explain prediction (`ExplainPrediction`):
 - `rows_bounded`, `doc_fetches_match_rows`, `scan_uses_plan_rows`, `index_uses_index_rows`: *(no axioms)*
 - `rows_covered_by_field_fetches`: `[propext]`
 
+First collection selector (`CollectionDeleteSelector`): A later query parameter cannot replace the first value.
+See `crates/surfaces/http/src/handlers/collections.rs`.
+
+- `found`, `unrelated`, `stable`: `[propext]`
+
 Piece list (`PieceList`):
 
 - `Cbor.decodeBytes_canonical`, `Cbor.entryWire_sizes`, `neg_decode_reads_empty_entry`: `[propext]`
@@ -210,6 +261,11 @@ Piece list (`PieceList`):
 - `decode_encode`, `spec_survives_decode`, `encode_injective`, `decode_refuses_empty_entry`, `decode_refuses_over_ceiling`, `locate_iff`, `locate_inside`, `region_some_iff`, `region_first_le_last`, `region_inside`, `root_commits`: `[propext, Classical.choice, Quot.sound]`
 - `neg_constant_digest_collides`, `cuts_whole`: `[propext]`
 - `valueId_cut_independent`: *(no axioms)*
+
+Optional float lists (`OptionalList`):
+
+- `present`, `missing`: *(no axioms)*
+- `reject`: `[propext, Quot.sound]`
 
 Retry ladder (`RetrySchedule.Ladder`):
 
@@ -231,6 +287,11 @@ Convergence:
 - `composite_merge_assoc`: `[propext]`
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
+
+Concurrent index refusal (`ConcurrentIndex`): An unsupported build cannot reserve a catalog name.
+See `crates/database/pg-compat/src/handler/execute.rs`.
+
+- `refused`, `distinct`, `reusable`: *(no axioms)*
 
 Generic `CrdtField` core:
 
@@ -276,6 +337,9 @@ Field instantiations:
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_conserves`: *(no axioms)*
 - `VectorDropPending.page_is_ordered_prefix`, `page_within_cap`, `runs_delete_only_selected_positions`, `sparse_page_work_within_cap`: `[propext, Quot.sound]`
+- `StoreCompactionSlices.tile_exactly_once`, `merge_neighbours_exactly_once`, `splice_ascending`: `[propext, Quot.sound]`
+- `StoreCompactionSlices.halving_ascending`: `[propext, Quot.sound]`
+- `StoreCompactionSlices.ascending_of_sublist`: *(no axioms)*
 - `Float32Range.same_rows`: `[propext, Classical.choice, Quot.sound]`; `Float32Range.strict_loses`: `[propext]`
 - `FloatJsonBoundary.signed_range`, `FloatJsonBoundary.outside_range`: `[propext, Quot.sound]`
 - `FloatJsonBoundary.exact_boundary`, `FloatJsonBoundary.saturating_boundary_loses_value`: `[propext]`
