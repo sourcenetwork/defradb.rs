@@ -35,6 +35,10 @@
 //! # }
 //! ```
 
+// The next trait solver goes deeper than the default limit of 128 to prove `Send` for the future that builds the node
+// in the first `edge.spawn` of `client_signed_gents_agent_commits_before_http_relationship_grants`.
+#![cfg_attr(test, recursion_limit = "256")]
+
 #[cfg(feature = "p2p")]
 mod access_hooks;
 mod acp_ops;
@@ -56,6 +60,7 @@ pub mod dense_search;
 mod embedded_signer;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera;
+mod erased;
 #[cfg(feature = "embedded-vera")]
 pub use embedded_vera::{read_embedded_validator_transport_key, EmbeddedVeraRecovery};
 #[cfg(feature = "embedded-vera")]
@@ -243,7 +248,39 @@ pub use zeroize::Zeroizing;
 use network::NodeEdge;
 
 /// An embedded DefraDB node with query execution and event subscription.
-pub struct Node {
+///
+/// Its state sits behind a trait object declared `Send + Sync`, so a crate
+/// that names `Node` in a `Send` or `Sync` bound does not walk its fields.
+pub struct Node(erased::Erased<NodeState>);
+
+const _: () = {
+    const fn assert_send_sync<T>()
+    where
+        T: Send + Sync,
+    {
+    }
+    assert_send_sync::<Node>();
+    assert_send_sync::<erased::Erased<std::rc::Rc<()>>>();
+};
+
+impl Node {
+    pub(crate) fn from_state(state: NodeState) -> Self {
+        Self(erased::Erased::new(state))
+    }
+
+    /// Borrow the erased state. Do not hold across an `.await`: capturing
+    /// `&NodeState` in a future re-exposes its fields to `Send` checks.
+    pub(crate) fn state(&self) -> &NodeState {
+        self.0.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state_mut(&mut self) -> &mut NodeState {
+        self.0.get_mut()
+    }
+}
+
+pub(crate) struct NodeState {
     // Fields drop in declaration order. Refuse new stream requests before
     // tearing down the executor, network, or the peer that owns the handler.
     #[cfg(feature = "p2p")]
@@ -448,12 +485,13 @@ impl Node {
 
     /// This node's request path, borrowed.
     fn request_path(&self) -> request_path::RequestPath<'_> {
+        let state = self.state();
         request_path::RequestPath {
-            runner: &self.runner,
-            node_signs: self.node_signs,
-            node_identity_did: self.node_identity_did.as_deref(),
-            node_query_identity: self.node_query_identity.as_ref(),
-            requests: self.network.as_ref().map(NodeEdge::requests),
+            runner: &state.runner,
+            node_signs: state.node_signs,
+            node_identity_did: state.node_identity_did.as_deref(),
+            node_query_identity: state.node_query_identity.as_ref(),
+            requests: state.network.as_ref().map(NodeEdge::requests),
         }
     }
 
@@ -473,13 +511,15 @@ impl Node {
 
     /// The database's worker pool, when one is running.
     pub(crate) fn pool(&self) -> Option<&workers::Pool> {
-        self.pool.as_ref()
+        self.state().pool.as_ref()
     }
 
     /// The worker pool for document ACP calls: the database's pool when the
     /// ACP is the node's own store, `None` when the ACP is a remote provider.
     pub(crate) fn acp_pool(&self) -> Option<&workers::Pool> {
-        (!self.remote_acp).then_some(self.pool.as_ref()).flatten()
+        (!self.state().remote_acp)
+            .then_some(self.state().pool.as_ref())
+            .flatten()
     }
 
     /// The context the node's own operations run in, and the owner of the
@@ -504,14 +544,17 @@ impl Node {
     /// node that signs with it, no one on an identity-only node or a node
     /// without an identity.
     fn node_principal(&self) -> Option<String> {
-        self.node_query_identity.as_ref().map(ToString::to_string)
+        self.state()
+            .node_query_identity
+            .as_ref()
+            .map(ToString::to_string)
     }
 
     /// The node's identity DID, when configured: the DID it signs with, or
     /// on an identity-only node the DID it keeps for P2P, the KMS and NAC
     /// without signing.
     pub fn node_identity_did(&self) -> Option<&str> {
-        self.node_identity_did.as_deref()
+        self.state().node_identity_did.as_deref()
     }
 
     /// Ensure a named nonunique ordinary index, preserving the collection's
@@ -523,7 +566,7 @@ impl Node {
         name: &str,
         fields: Vec<schema::IndexedFieldDescription>,
     ) -> Result<schema::IndexDescription> {
-        let (ops, context) = (self.schema_ops.clone(), self.node_context());
+        let (ops, context) = (self.state().schema_ops.clone(), self.node_context());
         let (collection, name) = (collection.to_owned(), name.to_owned());
         run_on_pool!(self.pool(), async move {
             ops.ensure_ordinary_index(&context, &collection, &name, fields)
@@ -536,14 +579,14 @@ impl Node {
     /// Useful for idempotent schema-bootstrap flows that need to decide whether
     /// to call [`Self::add_collection`] (create) or [`Self::patch_collection`] (evolve).
     pub fn list_collections(&self) -> Result<Vec<String>> {
-        self.schema_ops.list_collections()
+        self.state().schema_ops.list_collections()
     }
 
     /// Fetch the active schema definition for a collection by name.
     ///
     /// Returns `Ok(None)` if no active collection with that name exists.
     pub fn get_collection(&self, name: &str) -> Result<Option<CollectionVersion>> {
-        self.schema_ops.get_collection(name)
+        self.state().schema_ops.get_collection(name)
     }
 
     /// Fetch a collection schema by its version ID, including inactive versions.
@@ -555,7 +598,7 @@ impl Node {
         &self,
         version_id: &str,
     ) -> Result<Option<CollectionVersion>> {
-        let (ops, version) = (self.schema_ops.clone(), version_id.to_owned());
+        let (ops, version) = (self.state().schema_ops.clone(), version_id.to_owned());
         run_on_pool!(self.pool(), async move {
             ops.get_collection_by_version_id(&version).await
         })
@@ -563,7 +606,7 @@ impl Node {
 
     /// Return every collection version known to the node, active and inactive.
     pub async fn get_all_collection_versions(&self) -> Result<Vec<CollectionVersion>> {
-        let ops = self.schema_ops.clone();
+        let ops = self.state().schema_ops.clone();
         run_on_pool!(self.pool(), async move {
             ops.get_all_collection_versions().await
         })
@@ -572,13 +615,13 @@ impl Node {
     /// Subscribe to DefraDB events. The subscription ends when the node shuts
     /// down: [`Node::shutdown`] closes the event bus.
     pub fn subscribe(&self, event_names: &[EventName]) -> events::Subscription {
-        self.event_bus.subscribe(event_names)
+        self.state().event_bus.subscribe(event_names)
     }
 
     /// Subscribe to bounded current-state invalidations without retaining every
     /// historical revision. Subscribe before the initial query to avoid gaps.
     pub fn subscribe_document_changes(&self) -> events::DocumentChangeSubscription {
-        self.event_bus.subscribe_document_changes()
+        self.state().event_bus.subscribe_document_changes()
     }
 
     /// [`Self::subscribe_document_changes`] limited to the given collections,
@@ -589,13 +632,15 @@ impl Node {
         &self,
         collection_ids: impl IntoIterator<Item = String>,
     ) -> events::DocumentChangeSubscription {
-        self.event_bus
+        self.state()
+            .event_bus
             .subscribe_collection_changes(collection_ids.into_iter().collect())
     }
 
     #[cfg(feature = "p2p")]
     fn application_topics(&self) -> Result<&defra_p2p_adapter::ApplicationTopics> {
-        self.application_topics
+        self.state()
+            .application_topics
             .as_ref()
             .ok_or(Error::P2pTopicTransport)
     }
@@ -646,7 +691,7 @@ impl Node {
         context: RequestContext,
         readonly: bool,
     ) -> query::Result<transaction::OwnedTransaction> {
-        let runner = Arc::clone(&self.runner);
+        let runner = Arc::clone(&self.state().runner);
         self.as_request(async move {
             let handle = runner.begin_txn_as(&context, readonly).await?;
             Ok(transaction::OwnedTransaction::new(runner, handle))
@@ -661,12 +706,12 @@ impl Node {
     /// node's signing context and default ACP identity. Use [`Self::execute`]
     /// or [`TxnNode::execute_request`] for document reads and writes.
     pub fn runner(&self) -> &Arc<dyn QueryExecutor> {
-        &self.runner
+        &self.state().runner
     }
 
     /// Access the event bus directly.
     pub fn event_bus(&self) -> &Arc<dyn events::Bus> {
-        &self.event_bus
+        &self.state().event_bus
     }
 
     /// Access the raw document ACP handle (Go: `node.DB.DocumentACP()`).
@@ -677,19 +722,20 @@ impl Node {
     /// [`Self::add_dac_actor_relationship`], and
     /// [`Self::delete_dac_actor_relationship`].
     pub fn document_acp(&self) -> Arc<dyn acp::DocumentACP> {
-        self.document_acp.clone()
+        self.state().document_acp.clone()
     }
 
     /// Access the resolved node-level embedding runtime config.
     pub fn embedding_config(&self) -> &db::EmbeddingClientConfig {
-        &self.embedding_config
+        &self.state().embedding_config
     }
 
     /// What the node's compiled queries have done since it started, or `None`
     /// when the node runs without them.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn compiled_query_stats(&self) -> Option<CompiledQueryStats> {
-        self.compiled_queries
+        self.state()
+            .compiled_queries
             .as_ref()
             .map(|runtime| runtime.stats())
     }
@@ -697,7 +743,8 @@ impl Node {
     /// Capture backend-neutral transaction conflict and commit-gate diagnostics.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn transaction_stats(&self) -> Option<storage::TransactionStatsSnapshot> {
-        self.transaction_stats
+        self.state()
+            .transaction_stats
             .as_ref()
             .map(storage::TransactionStatsHandle::snapshot)
     }
@@ -710,30 +757,36 @@ impl Node {
     /// Access P2P operations (if P2P is enabled and configured).
     #[cfg(feature = "managed-p2p")]
     pub fn p2p(&self) -> Option<&dyn defra_p2p_adapter::P2POperations> {
-        self.p2p.as_deref().map(|system| system.ops().as_ref())
+        self.state()
+            .p2p
+            .as_deref()
+            .map(|system| system.ops().as_ref())
     }
 
     /// Cloneable P2P operations handle for background tasks.
     #[cfg(feature = "managed-p2p")]
     pub fn p2p_arc(&self) -> Option<Arc<dyn defra_p2p_adapter::P2POperations>> {
-        self.p2p.as_ref().map(|system| Arc::clone(system.ops()))
+        self.state()
+            .p2p
+            .as_ref()
+            .map(|system| Arc::clone(system.ops()))
     }
 
     /// The managed P2P system: transport kind, replicator push options, the
     /// retry trigger and the management requester.
     #[cfg(feature = "managed-p2p")]
     pub fn p2p_system(&self) -> Option<&Arc<ManagedP2PSystem>> {
-        self.p2p.as_ref()
+        self.state().p2p.as_ref()
     }
 
     /// The database the node runs on.
     pub fn database(&self) -> &Arc<db::DB> {
-        &self.database
+        &self.state().database
     }
 
     /// The registry of the node's explicit transactions.
     pub fn txn_registry(&self) -> &Arc<db::DbTransactionRegistry> {
-        &self.txn_registry
+        &self.state().txn_registry
     }
 
     /// The node access control manager: off until enabled.
@@ -744,25 +797,25 @@ impl Node {
     /// the same store. Enabling it here on a node built without it guards the
     /// database now and the edge routes from the next build.
     pub fn nac_manager(&self) -> &Arc<dyn db::NacManagerApi> {
-        &self.nac_manager
+        &self.state().nac_manager
     }
 
     /// The local document-ACP policy store; `None` under Vera ACP.
     pub fn local_zanzibar_store(&self) -> Option<&Arc<dyn acp::ZanzibarStore>> {
-        self.local_zanzibar_store.as_ref()
+        self.state().local_zanzibar_store.as_ref()
     }
 
     /// The Vera document ACP; `None` under local ACP.
     #[cfg(feature = "vera")]
     pub fn vera_acp(&self) -> Option<&Arc<vera::VeraDocumentACP>> {
-        self.vera_acp.as_ref()
+        self.state().vera_acp.as_ref()
     }
 
     /// What another node of the same account needs to verify against the
     /// Vera deployment this node runs; `None` when it runs none.
     #[cfg(feature = "embedded-vera")]
     pub fn embedded_vera_trust(&self) -> Option<&EmbeddedVeraTrust> {
-        self.embedded_vera_trust.as_ref()
+        self.state().embedded_vera_trust.as_ref()
     }
 
     /// The Vera node this node runs for document ACP, for a host that moves
@@ -771,13 +824,13 @@ impl Node {
     /// leaves running. `None` when this node runs no Vera node.
     #[cfg(feature = "embedded-vera")]
     pub fn embedded_vera(&self) -> Option<&EmbeddedVeraNode> {
-        self.embedded_vera.as_ref()
+        self.state().embedded_vera.as_ref()
     }
 
     /// The address bound at startup when the hosted Vera deployment serves JSON-RPC.
     #[cfg(feature = "embedded-vera")]
     pub fn embedded_vera_rpc_addr(&self) -> Option<std::net::SocketAddr> {
-        self.embedded_vera_rpc_addr
+        self.state().embedded_vera_rpc_addr
     }
 
     /// The address the hosted Vera node's consensus listener is bound to,
@@ -788,7 +841,8 @@ impl Node {
     /// Vera node.
     #[cfg(feature = "embedded-vera")]
     pub fn embedded_vera_consensus_addr(&self) -> Option<std::net::SocketAddr> {
-        self.embedded_vera
+        self.state()
+            .embedded_vera
             .as_ref()
             .map(vera_embedded::HostedNode::consensus_addr)
     }
@@ -797,25 +851,26 @@ impl Node {
     /// its external document ACP provider, split between retryable and parked
     /// entries. Returns zeros under local ACP.
     pub async fn owed_acp_count(&self) -> Result<acp::OwedCount> {
-        let acp = Arc::clone(&self.document_acp);
+        let acp = Arc::clone(&self.state().document_acp);
         run_on_pool!(self.acp_pool(), async move { Ok(acp.owed_count().await?) })
     }
 
     /// The limits queries on this node run under.
     pub fn query_limits(&self) -> QueryLimits {
-        self.query_limits
+        self.state().query_limits
     }
 
     /// The tasks the node owns; stopping them frees the database to close.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn background_tasks(&self) -> Arc<BackgroundTasks> {
-        Arc::clone(&self.background_tasks)
+        Arc::clone(&self.state().background_tasks)
     }
 
     /// Returns true once [`Node::shutdown`] has been initiated; it
     /// does not say the teardown has finished.
     pub fn is_shutdown(&self) -> bool {
-        self.shutdown_started
+        self.state()
+            .shutdown_started
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -885,6 +940,7 @@ impl Node {
         defra_pinc::ProtocolRecvStream,
     )> {
         let transport = self
+            .state()
             .p2p
             .as_ref()
             .ok_or(Error::P2pDisabled)?
@@ -916,38 +972,41 @@ impl Node {
         // The first caller tears the node down; a concurrent caller waits for
         // that teardown, so `shutdown().await` always means it has finished.
         if self
+            .state()
             .shutdown_started
             .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
             self.wait_for_shutdown().await;
             return self.recorded_shutdown();
         }
-        self.teardown().await
+        self.teardown(true).await
     }
 
-    /// The teardown [`Node::shutdown`]'s first caller runs.
-    async fn teardown(&self) -> Result<()> {
+    /// The teardown [`Node::shutdown`]'s first caller runs. `compact` says
+    /// whether the store is compacted as it closes: not for one about to be
+    /// wiped.
+    async fn teardown(&self, compact: bool) -> Result<()> {
         tracing::info!("node shutdown: begin");
 
         #[cfg(not(target_arch = "wasm32"))]
-        self.background_tasks.shutdown().await;
+        self.state().background_tasks.shutdown().await;
 
         // Requests first: no new signed query, in-process query, transaction
         // commit or HTTP request is admitted, and those in flight finish while
         // P2P still records their writes' durable head markers.
-        if let Some(network) = &self.network {
+        if let Some(network) = &self.state().network {
             network.drain_requests().await;
         }
 
         // The transport and the tasks around it stop next and are awaited, so
         // none still reaches storage when the drain and the close come.
         #[cfg(feature = "managed-p2p")]
-        if let Some(p2p) = &self.p2p {
+        if let Some(p2p) = &self.state().p2p {
             p2p.stop_transport().await;
         }
         // An embedder may still hold a subscription: its `recv` ends now.
         #[cfg(feature = "p2p")]
-        if let Some(topics) = &self.application_topics {
+        if let Some(topics) = &self.state().application_topics {
             topics.close();
         }
 
@@ -957,7 +1016,7 @@ impl Node {
         // A failed stop is returned once the rest of the teardown has run: the
         // Vera node may still hold its directory.
         #[cfg(feature = "embedded-vera")]
-        let vera_stopped = match &self.embedded_vera {
+        let vera_stopped = match &self.state().embedded_vera {
             Some(vera) => vera.stop().await,
             None => Ok(()),
         };
@@ -969,7 +1028,7 @@ impl Node {
 
         // Stop accepting the rest of the node's network work and drain what is
         // in flight.
-        if let Some(network) = &self.network {
+        if let Some(network) = &self.state().network {
             network.drain().await;
         }
 
@@ -978,6 +1037,7 @@ impl Node {
         // their owners' workers still run, so the store's close does not
         // wait out its timeout for them.
         match self
+            .state()
             .txn_registry
             .cleanup_stale_transactions(Duration::ZERO)
             .await
@@ -997,25 +1057,26 @@ impl Node {
         // No request or peer opens a subscription or writes through the node
         // any more: the event bus closes, so a subscription an embedder still
         // holds ends instead of waiting for an update that cannot come.
-        self.event_bus.close();
-
-        // Nothing reaches the compiled queries any more: the job task is stopped and its round
-        // waited for (`defra.node_options.compiled_queries.cache`), every request is drained and
-        // every task that could wake a job has stopped, so release the directory now. A node built
-        // over the same store directory in this process must find it free as soon as shutdown
-        // returns (`defra.node.close.releases_compiled_query_cache`), and the runtime is still held
-        // by the query runner, so waiting for the drop would not do. A failure is returned after
-        // the rest of the teardown has run: the directory would otherwise stay locked for the next
-        // open.
-        #[cfg(not(target_arch = "wasm32"))]
-        let compiled_queries_closed = match &self.compiled_queries {
-            Some(runtime) => runtime.close().map_err(Error::from),
-            None => Ok(()),
-        };
+        self.state().event_bus.close();
 
         // Nothing reaches the data path any more: the worker pool finishes
         // what it admitted and stops, then the store closes.
-        let closed = self.database.close().await;
+        let closed = if compact {
+            self.state().database.close().await
+        } else {
+            self.state().database.close_without_compaction().await
+        };
+
+        // The compiled queries close after the pool stopped, not before: a round that outlasted
+        // the wait in `background_tasks.shutdown` has then ended, where an earlier close would
+        // meet it and be refused (`defra.node.close.releases_compiled_query_cache`, #5441). The
+        // query runner still holds the runtime, so waiting for its drop would not free the
+        // directory. A failure is returned after the rest of the teardown has run.
+        #[cfg(not(target_arch = "wasm32"))]
+        let compiled_queries_closed = match &self.state().compiled_queries {
+            Some(runtime) => runtime.close().map_err(Error::from),
+            None => Ok(()),
+        };
 
         // Flush buffered spans / metrics. Done after P2P shutdown so trailing
         // shutdown spans are still captured. Go DefraDB never calls provider
@@ -1025,8 +1086,9 @@ impl Node {
         // thread (up to ~5 s, double with metrics), so run it on a blocking
         // thread of the network runtime rather than stalling the caller.
         #[cfg(feature = "otel")]
-        if let Some(handle) = self.telemetry.pop() {
+        if let Some(handle) = self.state().telemetry.pop() {
             let runtime = self
+                .state()
                 .network
                 .as_ref()
                 .map(|network| Ok(network.runtime().clone()))
@@ -1062,7 +1124,7 @@ impl Node {
 
         // Last: a runtime the node started itself goes once nothing of the
         // node runs on it.
-        if let Some(network) = &self.network {
+        if let Some(network) = &self.state().network {
             network.stop_owned().await;
         }
 
@@ -1074,19 +1136,21 @@ impl Node {
         // Kept before the waiters wake, so a concurrent or later caller
         // returns the failure instead of `Ok`.
         if let Err(error) = &outcome {
-            let _ = self.shutdown_failure.set(error.to_string());
+            let _ = self.state().shutdown_failure.set(error.to_string());
         }
-        self.shutdown_finished
+        self.state()
+            .shutdown_finished
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.shutdown_notify.notify_waiters();
+        self.state().shutdown_notify.notify_waiters();
         tracing::info!("node shutdown: complete");
         outcome
     }
 
     async fn wait_for_shutdown(&self) {
         loop {
-            let notified = self.shutdown_notify.notified();
+            let notified = self.state().shutdown_notify.notified();
             if self
+                .state()
                 .shutdown_finished
                 .load(std::sync::atomic::Ordering::SeqCst)
             {
@@ -1098,7 +1162,7 @@ impl Node {
 
     /// The outcome a caller that waited for another's teardown returns.
     fn recorded_shutdown(&self) -> Result<()> {
-        match self.shutdown_failure.get() {
+        match self.state().shutdown_failure.get() {
             Some(failure) => Err(Error::Shutdown(failure.clone())),
             None => Ok(()),
         }

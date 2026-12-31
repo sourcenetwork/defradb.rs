@@ -9,6 +9,9 @@
 \* snapshot taken after the registration. A purged document has lost the
 \* mapping from its short ID to its ID, so the drain finds its ID in the
 \* query's member index, which lists the documents in the tree.
+\* Registration refuses the collections whose creates, updates and deletes
+\* note nothing: views, embedded types and `@dagless` collections
+\* (refuse_unnoted in crates/database/db/src/sync_query/api.rs).
 \*
 \* The drain works in pages: it plans a page on a snapshot (reads the log or
 \* the documents and decides each entry), then applies it in a transaction
