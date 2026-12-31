@@ -424,10 +424,15 @@ fn who_may_not_write_documents_edits_nothing() {
             .add_collection("type Recording { title: String audio: Blob }")
             .await
             .unwrap();
-        node.with_identity(owner.clone())
-            .add_nac_actor_relationship("reader", &reader.to_string())
-            .await
-            .unwrap();
+        for permission in [
+            acp::nac::NodePermission::DocumentRead,
+            acp::nac::NodePermission::CollectionGet,
+        ] {
+            node.with_identity(owner.clone())
+                .add_nac_actor_relationship(permission.as_str(), reader.as_ref())
+                .await
+                .unwrap();
+        }
         let doc_id = create(&node, &owner, "talk", &xorshift(19, 100_000)).await;
 
         node.with_identity(reader.clone())
@@ -442,7 +447,8 @@ fn who_may_not_write_documents_edits_nothing() {
             .expect("an edit was opened")
             .to_string();
         assert!(
-            refused.contains("not authorized to perform operation"),
+            refused.contains("not authorized to perform operation")
+                && refused.contains("Permission: update-document"),
             "{refused}"
         );
         node.shutdown().await.unwrap();
