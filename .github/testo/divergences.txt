@@ -14,6 +14,9 @@ testo index::float32_range::rounded_endpoints_match_the_unindexed_filter
 # upsert adds after ACP hides its raw match; Go conflicts on the crossing write.
 testo index::update_filter_candidates::acp::a_hidden_index_match_does_not_block_an_upsert_add
 
+# Both reject 257. Go names its uint8 struct field; Rust reports the byte
+# bound in the shared CType decoder, including outside collection patches.
+testo collection_version::crdt_byte::a_patch_cannot_wrap_a_crdt_code
 # Go refuses indexes on accumulated counter fields, so it cannot create the
 # schema for the indexed truncate case. The unindexed case still runs on Go.
 testo collection::truncate::under_writers::truncate_finishes_while_writers_update_the_collection
@@ -335,6 +338,12 @@ testo net::sync::collection_version::view_materialization::a_synced_patched_mate
 # Rust canonicalizes arithmetic NaN bits; Go's default Wasmtime engine retains the input payload.
 testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_a_registered_lens
 testo collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_an_inverse_migration
+# Go refuses a renamed copy that keeps the source FieldID as a field mutation.
+# Rust assigns the copy a new ID and preserves the source field.
+testo collection_version::updates::copy::field::existing::a_copy_with_the_original_id_gets_independent_storage
 # Go also lists a parent as an orphan when its child's foreign key is indexed only
 # as the first field of a composite index, so John comes back twice; Rust once.
 testo index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans
+# Go stores the source query a patch gives a view without checking its names; Rust
+# refuses one that is not a GraphQL name, as both refuse such a field name.
+testo collection_version::names::collection_version_patch_view_source_query_name_is_not_a_graphql_name

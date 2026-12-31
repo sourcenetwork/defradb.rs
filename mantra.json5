@@ -8,10 +8,14 @@
         ],
         annotations: [
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
+            // Only the FFI fixture can drain the one-slot queue before polling.
+            { path: "crates/entry-points/ffi/src/query/exec/", source: "content", pattern: "*/exec/tests.rs" },
             // Only the builder fixtures can hand a write a bad memoized signature,
             // or a remote signer registered without its public key.
             { path: "crates/database/db/src/block/builder/", source: "content", pattern: "**/builder/mod.rs" },
             { path: "crates/database/db/tests/block/", source: "content", pattern: "**/builder_tests.rs" },
+            // Native optional lists can contain numbers no JSON client can send.
+            { path: "crates/building-blocks/document/tests/integration/", source: "content", pattern: "*/encoding_tests.rs" },
             // The signer key's one spelling: the embedded client builders and their
             // evidence verifiers, the session's refusal before any wave, and the FFI
             // registration take a key through one check no testo client reaches
@@ -88,12 +92,12 @@
             // prepared operation into a native create.
             { path: "crates/database/db/src/read/", source: "content", pattern: "*/versioned_replay_tests.rs" },
             { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/document_parts.rs" },
-            // A native patch exposes the assigned IDs as well as the old document's values.
-            { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/copied_field.rs" },
             { path: "crates/database/db/tests/index/", source: "content", pattern: "*/legacy_json.rs" },
             { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
+            // Testo cannot inspect the raw CRDT byte before collection validation.
+            { path: "crates/foundation/schema/src/", source: "content", pattern: "*/ctype.rs" },
             // BLS is refused by three verifiers no integration client speaks:
             // a Postgres cleartext password, a pinc peer-identity challenge,
             // and a P2P management actor token.
