@@ -937,7 +937,9 @@ impl DB {
             .await?;
         self.validate_downsamples_with_txn(txn, &collections)
             .await?;
-        self.check_blob_members_named(txn, &collections).await?;
+        let known = self.get_all_collection_versions_with_txn(txn).await?;
+        let views: Vec<&CollectionVersion> = collections.iter().collect();
+        crate::view::selection::check_blob_members_named(&views, &known)?;
         let created = self
             .stage_new_collections(
                 txn,
