@@ -9,7 +9,6 @@ use cid::Cid;
 use db::merge::merge_handler::DbMergeHandler;
 use defra_core::block::Block;
 use defra_core::merge::{BlockMetadata, MergeHandler};
-use defra_node::Node;
 use integration_test::test_case::State;
 use serde::Serialize;
 use serde_json::json;
@@ -67,12 +66,12 @@ impl Cutter for Telling {
 }
 
 async fn rebuilt_chunk_is_refused() {
-    let author = Node::builder()
+    let author = integration_test::node_builder()
         .with_cutter(CUTTER, |config: ChunkConfig| Telling { config, lie: false })
         .build()
         .await
         .unwrap();
-    let peer = Node::builder()
+    let peer = integration_test::node_builder()
         .with_cutter(CUTTER, |config: ChunkConfig| Telling { config, lie: true })
         .build()
         .await

@@ -145,9 +145,20 @@ A collection `filter` (string or integer `_eq`, `_gt`, `_and`, `_or`, `_in`, a J
 # `go.explain.default.index`: Indexed filter and order plans
 
 - **Parents:** ["go.explain.default"]
-- **Scenarios:** ["explain.default.default-explain-with-index-on-filter", "explain.default.default-explain-with-index-on-order", "explain.default.default-explain-with-index-on-subquery-nested-relation-order", "explain.simple.simple-explain-with-index-on-filter", "explain.simple.simple-explain-with-index-on-order", "explain.simple.simple-explain-with-index-on-subquery-nested-relation-order", "explain::default::with_index_shape::indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::go_indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::explain_relation_filter_uses_the_indexed_child_scan", "explain::default::with_index_shape::simple_indexed_scan_reports_no_index_fetches", "explain::default::with_index_shape::go_simple_indexed_scan_reports_no_index_fetches"]
+- **Scenarios:** ["explain.default.default-explain-with-index-on-filter", "explain.default.default-explain-with-index-on-order", "explain.default.default-explain-with-index-on-subquery-nested-relation-order", "explain.simple.simple-explain-with-index-on-filter", "explain.simple.simple-explain-with-index-on-order", "explain.simple.simple-explain-with-index-on-subquery-nested-relation-order", "explain::default::with_index_shape::indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::go_indexed_scan_explains_the_selected_index", "explain::default::with_index_shape::explain_relation_filter_uses_the_indexed_child_scan", "explain::default::with_index_shape::simple_indexed_scan_reports_no_index_fetches", "explain::default::with_index_shape::go_simple_indexed_scan_reports_no_index_fetches", "explain::simple::index_name::an_age_filter_names_the_age_index", "explain::simple::index_name::ordering_by_age_names_the_age_index"]
 
 On a collection with `@index` on `age`, filtering on or ordering by `age` explains as `selectTopNode > selectNode > scanNode` with no `orderNode`. The plan scan names the collection and shows the selecting filter and root prefix. Rust also includes the selected index (`indexName`, `indexLimit`, `indexOffset`); Go omits those fields. Neither reports `indexFetches`, a runtime count only `execute` explain shows. Ordering a child by an indexed field of a related collection with `limit: 2` puts a `limitNode` but no `orderNode` in the child plan. Holds for default and `simple` types.
+
+# `defra.explain.scenario_shape`: Scenario checks follow a cursor or an all-documents group
+
+- **Parents:** ["go.explain.default.index", "go.explain.execute.scan"]
+- **Scenarios:** ["matchers::explain_preserves_cursor_and_all_docs_from_real_plans", "matchers::explain_ignores_attributes_even_if_they_look_like_nodes", "matchers::explain_scan_reads_the_cursor_source"]
+
+A plan with a `cursorNode` or `allDocsNode` must not match an empty plan.
+An explain pattern keeps the node and its children but ignores attributes
+such as `pageSize`. A target check can still find the scan below the node.
+A scan check reads the source counters, not the requested page size. An
+attribute with a name ending in `Node` does not by itself identify a child.
 
 # `go.explain.default.group.selection`: Group node attributes for filters and docIDs
 
@@ -402,6 +413,13 @@ Signing behaviour beyond what Go's integration suite checks.
 - **Scenarios:** ["signature::public_key::invalid_hex_reports_a_whole_character_prefix", "keys_tests::public_key_preview_respects_the_byte_budget"]
 
 When a caller supplies non-hex public-key text to `GET /api/v0/block/verify-signature` or `defradb client block verify-signature`, Rust refuses verification with `invalid public key: crypto error: invalid hex string: …, input: …`. The `input:` preview shows the longest whole-character prefix within 64 bytes. Only longer inputs get `...(truncated, length: N)`, where `N` is the original byte length. For 63 ASCII letters followed by `€`, it shows the 63 letters and reports length 66. A short input such as `-abc` appears whole. Go instead reports `failed to parse ephemeral public key` without this preview.
+
+# `defra.signature.ed25519_strict`: Ed25519 keys are small-order free and signatures are verified strictly
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::public_key::small_order_ed25519_public_keys_are_refused", "keys::ed25519::tests::a_small_order_point_is_refused_as_a_public_key", "keys::ed25519::tests::every_small_order_point_is_refused_as_a_public_key", "keys::ed25519::tests::a_signature_against_a_small_order_key_is_refused", "keys::ed25519::tests::ordinary_keys_and_signatures_still_verify", "ed25519_stored_signatures::stored_go_signature_vectors_verify_strictly", "ed25519_stored_signatures::a_stored_go_signature_block_verifies_strictly"]
+
+An Ed25519 public key that is a small-order point is refused wherever a key is read from bytes, with `public key is not a valid Ed25519 key`; all eight such points are. `GET /api/v0/block/verify-signature` and `defradb client block verify-signature` then refuse verification with `invalid public key: public key is not a valid Ed25519 key`. Ed25519 signatures are verified under the strict rules: a signature that fails them is refused, as one against a small-order key is. Keys and signatures an honest signer produces are unaffected, and the Ed25519 signatures already stored in the repo's Go-generated fixtures verify under the strict rules, their keys accepted. Go accepts such keys; Rust deliberately does not.
 
 # `defra.signature.per_op_enable`: `enableSigning: true` signs on a node that does not sign
 

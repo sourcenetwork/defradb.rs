@@ -511,12 +511,7 @@ impl crate::database::DB {
             target_schema.is_active = true;
 
             // Store the updated target schema
-            let target_data = serde_json::to_vec(&target_schema).map_err(|e| {
-                Error::collection_schema_json(
-                    format!("failed to serialize schema for version_id '{}'", version_id),
-                    e,
-                )
-            })?;
+            let target_data = crate::definition::stored_definition(&target_schema)?;
             systemstore
                 .set(&collection_key.bytes(), &target_data)
                 .await

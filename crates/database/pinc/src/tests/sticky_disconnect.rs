@@ -9,7 +9,7 @@ use p2p::transport::{DisconnectGateSnapshot, P2PTransport, PeerId, TransportEven
 use super::super::admission::Allowlist;
 use super::super::disconnect_gate::{DisconnectGate, Insert, PeerFifo, PincAdmission};
 use super::super::{PincAllowlistConfig, PincEndpointConfig, PincTransport};
-use super::{connect, loopback, run, seed, TestNode, IO_TIMEOUT};
+use super::{connect, loopback, run, TestNode, IO_TIMEOUT};
 
 fn node(n: u8) -> NodeId {
     pinc::Identity::from_seed(&[n; 32]).unwrap().node_id()
@@ -152,7 +152,7 @@ fn peer_exchange_dials_neither_side_back() {
 #[test]
 fn the_peer_hung_up_on_keeps_away_from_a_restarted_node() {
     run(async {
-        let a_seed = seed();
+        let a_seed = super::seeds();
         let config = |seed| {
             let mut config = PincEndpointConfig::new(seed, loopback());
             config.max_connections = 8;

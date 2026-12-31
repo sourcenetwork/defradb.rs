@@ -53,6 +53,7 @@ mod bm25 {
 mod cyclic_fragments;
 mod exact_sum;
 mod export_directive;
+mod filtered_totals;
 mod float_json_boundary;
 mod general_join;
 mod mutation_introspection;
@@ -128,6 +129,7 @@ mod numeric_comparison;
 mod one_to_many {
     mod one_sided;
     mod simple;
+    mod with_aggregate_relation_match;
     mod with_average;
     mod with_cid_doc_id;
     mod with_cid_historical_relation;
@@ -232,6 +234,7 @@ mod simple {
     mod with_count_groupby;
     mod with_deleted_field;
     mod with_doc_id;
+    mod with_doc_id_exclusions;
     mod with_doc_id_filter;
     mod with_doc_ids;
     mod with_filter_unknown;
