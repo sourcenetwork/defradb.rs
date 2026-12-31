@@ -22,6 +22,8 @@ testo cursor::errors::first_and_last_together_fail #2651
 testo cursor::errors::two_collections_in_one_block_fail #2651
 testo cursor::filter_index::a_filter_index_and_an_order_index_page_consistently #2651
 testo cursor::filter_index::order_ties_keep_their_order_across_a_page_boundary #2651
+testo cursor::json_boundary::a_boolean_token_does_not_repeat_its_boundary #2651
+testo cursor::json_boundary::an_object_token_resumes_in_both_directions #2651
 testo cursor::page_info::a_block_alias_is_ignored #2651
 testo cursor::page_info::field_aliases_are_ignored #2651
 testo cursor::page_info::only_the_selected_fields_appear #2651

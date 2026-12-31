@@ -25,6 +25,7 @@ impl NodeCore<'_> {
         }
         let created = self
             .node
+            .state()
             .schema_ops
             .add_collection(
                 &context

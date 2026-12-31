@@ -10,6 +10,26 @@ use schema::CollectionVersion;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::txn::DbTxn;
+use crate::DB;
+
+impl DB {
+    /// A view added today names a Blob's members, as a query has to.
+    pub(crate) async fn check_blob_members_named(
+        &self,
+        txn: &DbTxn,
+        views: &[CollectionVersion],
+    ) -> Result<()> {
+        let collections = self.get_all_collection_versions_with_txn(txn).await?;
+        for source in views.iter().filter_map(|view| view.query.as_ref()) {
+            let mut selected = source.query.clone();
+            if let Some(field) = query::select_blob_members(&mut selected, collections.as_slice()) {
+                return Err(query::QueryError::blob_needs_subfields(&field).into());
+            }
+        }
+        Ok(())
+    }
+}
 
 /// The field list of the query that fills `view`'s cache, from its stored
 /// source `query` (a Select JSON). It is query text, so every name it is made
