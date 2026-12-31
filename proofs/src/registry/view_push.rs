@@ -61,4 +61,25 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        // History is fetched from one peer after another, a bounded amount
+        // from each, and never waited for.
+        family: "View push",
+        name: "INV_TakenBounded / INV_HeldBounded / INV_Compared / PROP_Admitted: a peer that forges history fills no memory and hides no other peer's, and a version is admitted without the history nobody has",
+        axis: Tla,
+        anchor: "crates/surfaces/p2p-adapter/src/view_pull/history.rs History::fetch_from; crates/surfaces/p2p-adapter/src/view_pull/puller.rs Run::admit, Run::ask_others; crates/surfaces/p2p-adapter/src/view_push/intake.rs PushIntake::ancestors",
+        model_ref: "MC_ViewHistoryFetch_{Green,Green_Missing,Green_Long,Red_NoLimit,Red_KeepsJunk,Red_FirstPeerOnly,Red_WaitsForHistory}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // The view's eligibility is read before each message, not once.
+        family: "View push",
+        name: "INV_AtMostOneLate: once a source has a policy, at most the page or push already on its way goes out",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/pull.rs DB::view_pull_page; crates/surfaces/p2p-adapter/src/view_pull/source.rs ViewPullNodes::page; crates/surfaces/p2p-adapter/src/view_push/sender.rs ViewPusher::send",
+        model_ref: "MC_ViewSendCheck_{Green,Red_Once}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];

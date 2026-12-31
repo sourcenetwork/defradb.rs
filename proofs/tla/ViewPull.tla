@@ -124,7 +124,8 @@
 \*   crates/foundation/prolly/src/diff.rs and the pinc prolly pull, a page of
 \*   differences at a time; an entry only the local tree has is never acted
 \*   on: ActOnAbsence = FALSE), Run::fetch (items and headers without
-\*   recursion), Run::admit (the ancestry headers, fetched at the edge before
+\*   recursion), Run::admit (the ancestry headers, fetched at the edge by
+\*   view_pull/history.rs History, modeled in ViewHistoryFetch.tla, before
 \*   the admission transaction: Walk = "Fetch"); ViewPuller::sync, the
 \*   sync_documents call (it completes only once every entry is admitted or
 \*   superseded: CompletionTest = "Snapshot").

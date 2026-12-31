@@ -20,7 +20,7 @@ mod switch_run;
 mod sync_eligibility;
 
 pub use client::ViewError;
-pub use pull::{LocalTree, PulledView};
+pub use pull::{LocalTree, PulledView, ViewPullPage};
 pub use push::{PushArrival, ViewVersionSender, WrittenVersions};
 pub use staging::TakenVersion;
 pub use switch_run::{RunningSwitch, ViewSwitchDriver};

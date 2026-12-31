@@ -203,6 +203,9 @@ impl crate::database::DB {
     }
 
     async fn build_owed_views_after(self: &Arc<Self>, restart: bool) {
+        // The commit may have changed which views sync, whether or not one
+        // owes a build.
+        self.observe_view_sync().await;
         let asks = match self.owed_view_builds(restart).await {
             Ok(asks) => asks,
             Err(error) => {

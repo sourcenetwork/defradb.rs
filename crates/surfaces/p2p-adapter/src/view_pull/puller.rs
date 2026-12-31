@@ -8,23 +8,23 @@
 //! headers their comparison needs, missing history first, and admits them
 //! (`defra.view.sync.admission`).
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
 use cid::Cid;
 use db::{LocalTree, PulledView, RunningSwitch};
-use defra_core::view_block::GroupHeader;
+use defra_core::view_block::GroupShape;
 use defra_pinc::prolly_pull::{Pull, PullWalk};
 use defra_pinc::{MessageSigner, PincTransport};
-use p2p::message::{ViewPullRequest, ViewRef};
+use p2p::message::{ViewPullAnswer, ViewPullRequest, ViewRef};
 use p2p::transport::PeerId;
 use prolly::MemStore;
-use views::sync::{check_ancestor, Admitted, Assembly, ReceivedVersion};
+use views::sync::{Admitted, Assembly, ReceivedVersion};
 use workers::Target;
 
-use super::{view_pull_protocol, ViewPullExchange};
+use super::{view_pull_protocol, History, ViewPullExchange};
 use crate::{P2PError, P2PResult};
 
 /// How many differences one step of the walk hands over.
@@ -38,10 +38,10 @@ const BATCH_BYTES: usize = 64 << 20;
 /// How many of the peer's nodes the walk holds beyond its open path.
 const WALK_FRONTIER: NonZeroUsize = NonZeroUsize::new(64).expect("64 is not zero");
 
-/// The most rounds of header fetches one batch's comparison takes: each
-/// round fetches the headers the last one showed missing, one level of
-/// history further down.
-const MAX_ANCESTRY_ROUNDS: usize = 64;
+/// How long another peer has to give the history the answering one lacks, at
+/// most, and never past half of the time the pull itself has: a peer that does
+/// not answer keeps no version from being admitted.
+const HISTORY_LIMIT: Duration = Duration::from_secs(20);
 
 /// How long a call waits before asking its peers again once none of them
 /// completed a pull.
@@ -52,7 +52,9 @@ const RETRY_DELAY: Duration = Duration::from_millis(250);
 pub struct PeerPull {
     /// Whether the peer served a definition this node serves or builds.
     pub served: bool,
-    /// Whether every entry of the peer's answer was admitted or superseded.
+    /// Whether every entry of the peer's answer was admitted or superseded,
+    /// history that no connected peer has left out
+    /// (`defra.view.sync.admission.ancestry_fetch`).
     pub complete: bool,
     /// How many versions became heads.
     pub admitted: usize,
@@ -122,7 +124,8 @@ impl ViewPuller {
                 if remaining.is_zero() {
                     break 'rounds;
                 }
-                match p2p::rt::time::timeout(remaining, self.pull_from(peer, view)).await {
+                match p2p::rt::time::timeout(remaining, self.pull_from(peer, view, remaining)).await
+                {
                     Ok(Ok(pull)) => {
                         admitted += pull.admitted;
                         if pull.complete {
@@ -148,21 +151,39 @@ impl ViewPuller {
     }
 
     /// One pull of `view` from `peer`, into the generations of the
-    /// definition it answers with, if this node serves or builds it.
-    pub async fn pull_from(&self, peer: &PeerId, view: &PulledView) -> P2PResult<PeerPull> {
-        Box::pin(self.pull(peer, PullInto::View(view))).await
+    /// definition it answers with, if this node serves or builds it. The
+    /// caller ends it after `limit`.
+    pub async fn pull_from(
+        &self,
+        peer: &PeerId,
+        view: &PulledView,
+        limit: Duration,
+    ) -> P2PResult<PeerPull> {
+        Box::pin(self.pull(peer, PullInto::View(view), limit)).await
     }
 
     /// One attempt of `switch`'s full pull from `peer`
     /// (`defra.view.sync.view_only.switch`): only an answer for the
     /// definition it switches to is taken, compared with the switch's own
     /// generation, and the switch's status counts the answer's entries as
-    /// they are admitted (`defra.view.sync.view_only.switch_status`).
-    pub async fn pull_switch(&self, peer: &PeerId, switch: &RunningSwitch) -> P2PResult<PeerPull> {
-        Box::pin(self.pull(peer, PullInto::Switch(switch))).await
+    /// they are admitted (`defra.view.sync.view_only.switch_status`). The
+    /// caller ends it after `limit`.
+    pub async fn pull_switch(
+        &self,
+        peer: &PeerId,
+        switch: &RunningSwitch,
+        limit: Duration,
+    ) -> P2PResult<PeerPull> {
+        Box::pin(self.pull(peer, PullInto::Switch(switch), limit)).await
     }
 
-    async fn pull(&self, peer: &PeerId, into: PullInto<'_>) -> P2PResult<PeerPull> {
+    async fn pull(
+        &self,
+        peer: &PeerId,
+        into: PullInto<'_>,
+        limit: Duration,
+    ) -> P2PResult<PeerPull> {
+        let history_until = web_time::Instant::now() + limit / 2;
         let (view, collection, definition, shape) = match &into {
             PullInto::View(view) => (
                 view.view,
@@ -181,19 +202,7 @@ impl ViewPuller {
         let Some(definition) = definition else {
             return Ok(PeerPull::default());
         };
-        let request = ViewPullRequest::new(ViewRef {
-            collection,
-            definition,
-        });
-        let (answer, pull) = Pull::open::<ViewPullExchange>(
-            &self.transport,
-            peer,
-            Vec::new(),
-            &view_pull_protocol(),
-            &self.signer,
-            request,
-        )
-        .await?;
+        let (answer, pull) = self.open(peer, &collection, definition).await?;
         let Some(served) = answer.served() else {
             pull.finish().await?;
             return Ok(PeerPull::default());
@@ -225,7 +234,10 @@ impl ViewPuller {
             puller: self,
             peer,
             view,
+            collection,
             definition: served.view,
+            others: None,
+            history_until,
             walk,
             assembly: Assembly::new(served.view, shape),
             switch,
@@ -250,6 +262,28 @@ impl ViewPuller {
             result.invalid.get_or_insert(cid);
         }
         Ok(result)
+    }
+
+    /// Opens a pull of `definition` of the view `collection` from `peer`.
+    async fn open(
+        &self,
+        peer: &PeerId,
+        collection: &str,
+        definition: Cid,
+    ) -> P2PResult<(ViewPullAnswer, Pull)> {
+        let request = ViewPullRequest::new(ViewRef {
+            collection: collection.to_owned(),
+            definition,
+        });
+        Ok(Pull::open::<ViewPullExchange>(
+            &self.transport,
+            peer,
+            Vec::new(),
+            &view_pull_protocol(),
+            &self.signer,
+            request,
+        )
+        .await?)
     }
 
     async fn switch_local(&self, switch: RunningSwitch) -> P2PResult<Option<LocalTree>> {
@@ -356,7 +390,13 @@ struct Run<'pull> {
     puller: &'pull ViewPuller,
     peer: &'pull PeerId,
     view: u32,
+    collection: String,
     definition: Cid,
+    /// The other connected peers, once their history was needed, without
+    /// those that failed to give any.
+    others: Option<Vec<PeerId>>,
+    /// When no other peer is asked for history any more.
+    history_until: web_time::Instant,
     walk: PullWalk<'pull, MemStore>,
     assembly: Assembly,
     switch: Option<&'pull RunningSwitch>,
@@ -429,66 +469,30 @@ impl Run<'_> {
             .await
     }
 
-    /// Fetches the headers comparing `versions` needs, round by round, then
-    /// admits them in one transaction.
+    /// Fetches the headers comparing `versions` needs, from this peer and
+    /// then from the others, and admits the versions in one transaction, with
+    /// or without the history nobody gave.
     async fn admit(&mut self, versions: Vec<ReceivedVersion>) -> P2PResult<()> {
-        let asked: Arc<Vec<(Cid, GroupHeader)>> = Arc::new(
+        let mut history = History::new(
+            Arc::downgrade(&self.puller.db),
+            self.view,
+            self.definition.to_string(),
             versions
                 .iter()
                 .map(|version| (version.header_cid, version.header.clone()))
                 .collect(),
+            BATCH_BYTES,
         );
+        let shape = self.assembly.shape().clone();
+        history
+            .fetch_from(self.peer, &mut self.walk, &shape)
+            .await?;
+        self.ask_others(&mut history, &shape).await?;
         let versions = Arc::new(versions);
-        let shape = versions
-            .first()
-            .map(|_| self.shape())
-            .unwrap_or(defra_core::view_block::GroupShape::Source);
-        let mut fetched: Vec<(Cid, Vec<u8>)> = Vec::new();
-        let mut headers: Vec<(Cid, GroupHeader)> = Vec::new();
-        let mut unavailable = BTreeSet::new();
-        let mut compared = false;
-        for _ in 0..MAX_ANCESTRY_ROUNDS {
-            let missing: Vec<Cid> = self
-                .missing(Arc::clone(&asked), Arc::new(headers.clone()))
-                .await?
-                .into_iter()
-                .filter(|cid| !unavailable.contains(&cid.to_bytes()))
-                .collect();
-            if missing.is_empty() {
-                compared = true;
-                break;
-            }
-            let got = self.walk.fetch_blocks(missing.clone()).await?;
-            for cid in missing {
-                let header = got
-                    .iter()
-                    .find(|(held, _)| *held == cid)
-                    .map(|(_, bytes)| (bytes, check_ancestor(&cid, bytes, &shape)));
-                match header {
-                    Some((bytes, Ok(header))) => {
-                        fetched.push((cid, bytes.clone()));
-                        headers.push((cid, header));
-                    }
-                    Some((_, Err(refusal))) => {
-                        tracing::warn!(peer = %self.peer, %cid, reason = %refusal, "view header refused");
-                        unavailable.insert(cid.to_bytes());
-                    }
-                    None => {
-                        unavailable.insert(cid.to_bytes());
-                    }
-                }
-            }
-        }
-        if !compared || !unavailable.is_empty() {
-            // The versions are admitted without the history this peer did not
-            // give, so the call asks its other peers too
-            // (`defra.view.sync.admission.ancestry_fetch`).
-            self.result.complete = false;
-        }
+        let fetched = Arc::new(history.into_blocks());
         let db = Arc::clone(&self.puller.db);
         let (view, definition) = (self.view, self.definition.to_string());
         let target = admission_target(self.view);
-        let fetched = Arc::new(fetched);
         let outcomes = self
             .puller
             .on_worker(target, move || async move {
@@ -517,22 +521,50 @@ impl Run<'_> {
         Ok(())
     }
 
-    async fn missing(
-        &self,
-        versions: Arc<Vec<(Cid, GroupHeader)>>,
-        headers: Arc<Vec<(Cid, GroupHeader)>>,
-    ) -> P2PResult<Vec<Cid>> {
-        let db = Arc::clone(&self.puller.db);
-        let (view, definition) = (self.view, self.definition.to_string());
-        self.puller
-            .on_worker(Target::LeastLoaded, move || async move {
-                db.view_missing_ancestors(view, definition, versions, headers)
-                    .await
-            })
-            .await
-    }
-
-    fn shape(&self) -> defra_core::view_block::GroupShape {
-        self.assembly.shape().clone()
+    /// Asks the other connected peers in turn for the history this one did
+    /// not give, until none is missing, every one was asked, or the pull's
+    /// time for it is over (`defra.view.sync.admission.ancestry_fetch`).
+    async fn ask_others(&mut self, history: &mut History, shape: &GroupShape) -> P2PResult<()> {
+        if history.is_whole().await? {
+            return Ok(());
+        }
+        let others = match self.others.take() {
+            Some(others) => others,
+            None => {
+                let mut others = self.puller.connected_peers().await?;
+                others.retain(|peer| peer != self.peer);
+                others
+            }
+        };
+        let mut serving = Vec::with_capacity(others.len());
+        for peer in others {
+            let left = self
+                .history_until
+                .saturating_duration_since(web_time::Instant::now());
+            if left.is_zero() || history.is_full() || history.is_whole().await? {
+                serving.push(peer);
+                continue;
+            }
+            let ask = async {
+                let (_, mut pull) = self
+                    .puller
+                    .open(&peer, &self.collection, self.definition)
+                    .await?;
+                history.fetch_from(&peer, &mut pull, shape).await?;
+                pull.finish().await?;
+                Ok::<_, P2PError>(())
+            };
+            match p2p::rt::time::timeout(left.min(HISTORY_LIMIT), ask).await {
+                Ok(Ok(())) => serving.push(peer),
+                Ok(Err(error)) => {
+                    tracing::debug!(%peer, view = self.view, %error, "a peer gave no view history");
+                }
+                Err(_) => {
+                    tracing::debug!(%peer, view = self.view, "a peer gave no view history in time");
+                }
+            }
+        }
+        self.others = Some(serving);
+        Ok(())
     }
 }

@@ -29,7 +29,6 @@
 //! Everything here runs at the network edge; each database read and
 //! transaction crosses to a database worker.
 
-use std::collections::BTreeSet;
 use std::hash::BuildHasher;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -46,14 +45,13 @@ use rapidhash::fast::RandomState;
 use regolith::sync::{HopscotchMap, OnceCell};
 use telemetry::StagedDrop;
 use views::sync::{
-    check_ancestor, Admitted, PushedBlocks, PushedVersion, ReceivedVersion, Staged, StagedMarker,
-    Verdict,
+    Admitted, PushedBlocks, PushedVersion, ReceivedVersion, Staged, StagedMarker, Verdict,
 };
 use workers::Target;
 
 use super::group::fetch_page;
 use super::wait::FetchWait;
-use crate::view_pull::{admission_target, view_pull_protocol, ViewPullExchange};
+use crate::view_pull::{admission_target, view_pull_protocol, History, ViewPullExchange};
 use crate::{P2PError, P2PResult};
 
 /// The first backoff after a fetch round no peer could answer.
@@ -67,8 +65,11 @@ const MAX_BACKOFF: Duration = Duration::from_secs(600);
 /// is admitted without the rest (`OnMissing` = "Compete").
 const ANCESTRY_LIMIT: Duration = Duration::from_secs(20);
 
-/// The most rounds of header fetches one admission takes with one peer.
-const MAX_ANCESTRY_ROUNDS: usize = 64;
+/// How many bytes of headers one admission takes from one peer, and keeps: a
+/// header of a Single view is about 200 bytes, so some 20,000 versions. With
+/// one reply of up to 16 MiB past it for each of [`MAX_ACTIVE_FETCHES`], the
+/// history of pushed versions holds 320 MiB at most.
+const HISTORY_BYTES: usize = 4 << 20;
 
 /// The most staged versions fetched, or admitted, at once: the others wait
 /// their turn, holding nothing in memory.
@@ -103,13 +104,6 @@ pub struct PushIntake {
 struct Fetch {
     collection: String,
     wait: Arc<FetchWait>,
-}
-
-/// The headers fetched so far to compare one version.
-#[derive(Default)]
-struct Fetched {
-    blocks: Vec<(Cid, Vec<u8>)>,
-    headers: Vec<(Cid, GroupHeader)>,
 }
 
 /// The peer that sent `staged`, as its marker names it.
@@ -599,10 +593,28 @@ impl PushIntake {
 
     /// The headers comparing `staged` with its group's heads needs that
     /// this node lacks, fetched from its sender and then, while any is still
-    /// missing, from every other connected peer, round by round within
-    /// [`ANCESTRY_LIMIT`] each; whatever no peer gave is left out.
+    /// missing, from every other connected peer, within [`ANCESTRY_LIMIT`] and
+    /// [`HISTORY_BYTES`] each; whatever no peer gave is left out.
     async fn ancestors(&self, staged: &Staged) -> Vec<(Cid, Vec<u8>)> {
-        let mut fetched = Fetched::default();
+        let mut history = History::new(
+            self.db.clone(),
+            staged.view,
+            staged.header.view.to_string(),
+            vec![(staged.header_cid, staged.header.clone())],
+            HISTORY_BYTES,
+        );
+        if let Err(error) = self.fetch_history(staged, &mut history).await {
+            tracing::debug!(header = %staged.header_cid, %error, "a view version's history was not fetched");
+        }
+        history.into_blocks()
+    }
+
+    async fn fetch_history(&self, staged: &Staged, history: &mut History) -> P2PResult<()> {
+        if history.is_whole().await? {
+            return Ok(());
+        }
+        let collection = staged.marker.collection.as_str();
+        let shape = self.shape(collection).await?;
         let peers = match self.peers(staged).await {
             Ok(peers) => peers,
             Err(error) => {
@@ -611,84 +623,26 @@ impl PushIntake {
             }
         };
         for peer in &peers {
-            let walk = self.walk_ancestors(peer, staged, &mut fetched);
-            let whole = self
-                .edge
-                .timeout(ANCESTRY_LIMIT, walk)
-                .await
-                .unwrap_or_else(|_| Err(P2PError::transport("the ancestry fetch ran out of time")));
-            match whole {
-                Ok(true) => break,
-                Ok(false) => {}
-                Err(error) => {
+            let ask = async {
+                let mut pull = self.open_pull(peer, collection, staged.header.view).await?;
+                history.fetch_from(peer, &mut pull, &shape).await?;
+                pull.finish().await?;
+                Ok::<_, P2PError>(())
+            };
+            match self.edge.timeout(ANCESTRY_LIMIT, ask).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
                     tracing::debug!(%peer, header = %staged.header_cid, %error, "a view version's history was fetched in part");
                 }
+                Err(_) => {
+                    tracing::debug!(%peer, header = %staged.header_cid, "a view version's history was not fetched in time");
+                }
             }
-        }
-        fetched.blocks
-    }
-
-    /// Asks `peer` for the headers still missing, adding those it gives to
-    /// `fetched`; returns whether none is missing any more.
-    async fn walk_ancestors(
-        &self,
-        peer: &PeerId,
-        staged: &Staged,
-        fetched: &mut Fetched,
-    ) -> P2PResult<bool> {
-        let versions = Arc::new(vec![(staged.header_cid, staged.header.clone())]);
-        let (view, definition) = (staged.view, staged.header.view);
-        let collection = staged.marker.collection.as_str();
-        let shape = self.shape(collection).await?;
-        let mut whole = false;
-        let mut unavailable = BTreeSet::new();
-        let mut pull: Option<Pull> = None;
-        for _ in 0..MAX_ANCESTRY_ROUNDS {
-            let db = self.db()?;
-            let (asked, known) = (Arc::clone(&versions), Arc::new(fetched.headers.clone()));
-            let missing: Vec<Cid> = self
-                .on_worker(Target::LeastLoaded, move || async move {
-                    db.view_missing_ancestors(view, definition.to_string(), asked, known)
-                        .await
-                })
-                .await?;
-            whole = missing.is_empty();
-            let missing: Vec<Cid> = missing
-                .into_iter()
-                .filter(|cid| !unavailable.contains(&cid.to_bytes()))
-                .collect();
-            if missing.is_empty() {
+            if history.is_full() || history.is_whole().await? {
                 break;
             }
-            let got = match pull.as_mut() {
-                Some(pull) => pull.fetch_blocks(missing.clone()).await?,
-                None => {
-                    let mut opened = self.open_pull(peer, collection, definition).await?;
-                    let got = opened.fetch_blocks(missing.clone()).await?;
-                    pull = Some(opened);
-                    got
-                }
-            };
-            for cid in missing {
-                let header = got
-                    .iter()
-                    .find(|(held, _)| *held == cid)
-                    .map(|(_, bytes)| (bytes, check_ancestor(&cid, bytes, &shape)));
-                match header {
-                    Some((bytes, Ok(header))) => {
-                        fetched.blocks.push((cid, bytes.clone()));
-                        fetched.headers.push((cid, header));
-                    }
-                    _ => {
-                        unavailable.insert(cid.to_bytes());
-                    }
-                }
-            }
         }
-        if let Some(pull) = pull {
-            pull.finish().await?;
-        }
-        Ok(whole)
+        Ok(())
     }
 
     /// The blocks `cids` names, as `peer` serves them on a pull's stream of
@@ -724,18 +678,16 @@ impl PushIntake {
         Ok(pull)
     }
 
-    /// The group shape of the view `collection`'s active definition.
+    /// The group shape of the active definition of the view whose collection
+    /// ID is `collection`.
     async fn shape(&self, collection: &str) -> P2PResult<defra_core::view_block::GroupShape> {
         let db = self.db()?;
         let collection = collection.to_owned();
-        let pulled = self
-            .on_worker(Target::LeastLoaded, move || async move {
-                db.view_to_pull(&collection).await
-            })
-            .await?;
-        pulled
-            .map(|view| view.shape)
-            .ok_or_else(|| P2PError::transport("the view is not held here"))
+        self.on_worker(Target::LeastLoaded, move || async move {
+            db.view_group_shape(&collection).await
+        })
+        .await?
+        .ok_or_else(|| P2PError::transport("the view is not held here"))
     }
 
     /// Waits a jittered backoff, doubling from [`FIRST_BACKOFF`] up to

@@ -46,6 +46,17 @@ pub struct LocalTree {
     pub nodes: MemStore,
 }
 
+/// What one page of a pull reads: an entry per node and per block asked for,
+/// in order, `None` for one that is not served.
+#[derive(Clone, Debug, Default)]
+pub struct ViewPullPage {
+    /// The encodings of the tree nodes.
+    pub nodes: Vec<Option<Vec<u8>>>,
+    /// The bytes of the view blocks; fewer than were asked for once they
+    /// reach the page's limit.
+    pub blocks: Vec<Option<Vec<u8>>>,
+}
+
 impl DB {
     /// The view named `name`, if `name` names a view this node holds, with
     /// the definitions its generation record names, from a snapshot read.
@@ -118,17 +129,58 @@ impl DB {
         result
     }
 
-    /// The encodings of the kept view-level tree nodes `hashes` names, in
-    /// order; `None` for a node the prolly-node store lacks.
-    pub async fn view_tree_nodes(&self, hashes: Vec<Hash>) -> Result<Vec<Option<Vec<u8>>>> {
+    /// The kind and key form every group of the active definition of the view
+    /// whose collection ID is `collection_id` has; `None` when this node holds
+    /// no such view.
+    pub async fn view_group_shape(&self, collection_id: &str) -> Result<Option<GroupShape>> {
+        let Some(collection) = self.find_collection_by_id(collection_id)? else {
+            return Ok(None);
+        };
+        let version = collection.schema().clone();
+        if version.query.is_none() {
+            return Ok(None);
+        }
+        self.group_shape(&version).await.map(Some)
+    }
+
+    /// What one page of a pull of `definition` of the view `collection_id`
+    /// sends: the encodings of the kept view-level tree nodes `hashes` names,
+    /// and the bytes of each of `cids` that is a view block of the
+    /// definition, as [`Self::view_blocks`] reads them up to `limit` bytes.
+    /// `None` when the view is no longer eligible here in that generation, by
+    /// the snapshot the page is read from, so a policy that commits while a
+    /// pull runs sends none of the pages after it
+    /// (`defra.view.sync.eligibility.becomes_ineligible`,
+    /// `proofs/tla/ViewSendCheck.tla`).
+    pub async fn view_pull_page(
+        &self,
+        collection_id: &str,
+        definition: Cid,
+        hashes: Vec<Hash>,
+        cids: Vec<Cid>,
+        limit: usize,
+    ) -> Result<Option<ViewPullPage>> {
         let txn = self.new_txn(true).await?;
         let result = async {
+            let refusal = self
+                .view_generation_refusal_in(&txn, collection_id, &definition.to_string())
+                .await?;
+            if let Some(refusal) = refusal {
+                tracing::debug!(collection_id, %refusal, "an open pull of a view that became ineligible is ended");
+                return Ok(None);
+            }
             let headstore = txn.headstore()?;
             let mut nodes = Vec::with_capacity(hashes.len());
             for hash in &hashes {
                 nodes.push(views::tree::read_node(&headstore, hash).await?);
             }
-            Ok(nodes)
+            let blocks = if cids.is_empty() {
+                Vec::new()
+            } else {
+                let blockstore = headstore.sibling(storage::namespace::Namespace::Blockstore);
+                views::sync::served_blocks(&blockstore, &definition, &cids, limit).await?
+            };
+            Ok(Some(ViewPullPage { nodes, blocks }))
         }
         .await;
         let _ = txn.discard();

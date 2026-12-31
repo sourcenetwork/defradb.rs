@@ -146,18 +146,11 @@ impl ViewPusher {
             .is_some_and(|collection| collection.schema().query.is_some()))
     }
 
-    async fn send(&self, written: db::WrittenVersions) {
-        match self
-            .eligible(&written.collection_id, written.definition.to_string())
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => {
-                tracing::warn!(view = %written.name, %error, "could not read whether a view syncs; its versions are not pushed");
-                return;
-            }
-        }
+    /// Broadcasts and pushes `written`'s versions, one at a time, until one of
+    /// them may not be sent any more: whether the view syncs is read before
+    /// each message, so a policy that commits meanwhile lets at most the one
+    /// on its way go out (`proofs/tla/ViewSendCheck.tla`).
+    async fn send(&self, mut written: db::WrittenVersions) {
         let replicators = match self.replicators(&written.collection_id).await {
             Ok(replicators) => replicators,
             Err(error) => {
@@ -165,7 +158,10 @@ impl ViewPusher {
                 Vec::new()
             }
         };
-        for blocks in written.versions {
+        for blocks in std::mem::take(&mut written.versions) {
+            if !self.may_send(&written).await {
+                return;
+            }
             let push = ViewPush::of_version(
                 ViewRef {
                     collection: written.collection_id.clone(),
@@ -179,6 +175,9 @@ impl ViewPusher {
                 tracing::debug!(view = %written.name, %error, "a view broadcast was not published");
             }
             for peer in &replicators {
+                if !self.may_send(&written).await {
+                    return;
+                }
                 match Box::pin(self.push_to(peer, &push)).await {
                     Ok(None) => {}
                     Ok(Some(reason)) => {
@@ -194,6 +193,21 @@ impl ViewPusher {
                         tracing::debug!(view = %written.name, %peer, %error, "a view push failed");
                     }
                 }
+            }
+        }
+    }
+
+    /// Whether `written`'s versions may be sent now; not when that cannot be
+    /// read.
+    async fn may_send(&self, written: &db::WrittenVersions) -> bool {
+        match self
+            .eligible(&written.collection_id, written.definition.to_string())
+            .await
+        {
+            Ok(eligible) => eligible,
+            Err(error) => {
+                tracing::warn!(view = %written.name, %error, "could not read whether a view syncs; its versions are not pushed");
+                false
             }
         }
     }

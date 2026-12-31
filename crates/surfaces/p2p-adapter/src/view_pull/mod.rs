@@ -10,6 +10,7 @@
 //! admission transaction cross to a database worker once per page or batch
 //! (`db::DB::view_pull_answer` and its siblings).
 
+mod history;
 mod puller;
 mod source;
 mod switch;
@@ -21,6 +22,7 @@ use defra_pinc::prolly_pull::{stream_protocol, PullHandler, RootExchange};
 use defra_pinc::{MessageSigner, StreamProtocol, StreamRegistration};
 use p2p::message::{ViewPullAnswer, ViewPullRequest};
 
+pub(crate) use history::History;
 pub(crate) use puller::admission_target;
 pub use puller::{refuse_doc_ids, PeerPull, ViewPuller};
 pub use source::ViewPullSource;

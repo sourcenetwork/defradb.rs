@@ -213,7 +213,10 @@ impl SwitchPull {
         for peer in peers {
             let pull = self
                 .edge
-                .timeout(PEER_ATTEMPT_LIMIT, self.puller.pull_switch(&peer, switch))
+                .timeout(
+                    PEER_ATTEMPT_LIMIT,
+                    self.puller.pull_switch(&peer, switch, PEER_ATTEMPT_LIMIT),
+                )
                 .await;
             let pull = match pull {
                 Ok(Ok(pull)) => pull,

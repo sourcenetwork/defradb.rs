@@ -138,7 +138,7 @@ fn users() -> Actions {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.backup.car.import")]
+#[mantra_macros::req_test("defra.backup.car.import.views")]
 fn an_imported_stored_view_serves_its_output() {
     let mut actions = vec![node("db0"), users(), user("Ada"), view("Materialized")];
     actions.extend(moved_to_db1());
@@ -147,7 +147,7 @@ fn an_imported_stored_view_serves_its_output() {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.backup.car.import")]
+#[mantra_macros::req_test("defra.backup.car.import.views")]
 #[mantra_macros::req_test("defra.view.settings.local")]
 fn an_imported_view_keeps_its_storage() {
     for mode in ["OnDemand", "MaterializedPerPull"] {

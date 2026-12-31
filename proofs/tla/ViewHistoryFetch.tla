@@ -24,7 +24,7 @@
 \*
 \* Code it models:
 \*   crates/surfaces/p2p-adapter/src/view_pull/history.rs  History::fetch_from (Take, Junk),
-\*                                                         History::is_full, Comparison::missing
+\*                                                         History::is_full, History::missing
 \*   crates/surfaces/p2p-adapter/src/view_pull/puller.rs   Run::admit, Run::ask_others (NextPeer,
 \*                                                         Admit) for a pull
 \*   crates/surfaces/p2p-adapter/src/view_push/intake.rs   PushIntake::ancestors (the same) for a push

@@ -30,6 +30,7 @@ impl ViewPullSource {
 /// The nodes of one answered tree, and the view blocks of its definition.
 pub struct ViewPullNodes {
     db: Arc<db::DB>,
+    collection: String,
     definition: Cid,
     memory: Option<MemStore>,
 }
@@ -54,8 +55,9 @@ impl TreeSource for ViewPullSource {
         let db = Arc::clone(&self.db);
         let pool = db.pool().cloned();
         let collection = request.view.collection.clone();
+        let named = collection.clone();
         let answer = workers::run_on(pool.as_ref(), Target::LeastLoaded, move || async move {
-            db.view_pull_answer(&collection).await
+            db.view_pull_answer(&named).await
         })
         .await
         .map_err(|error| failed("reading the served tree", error))?
@@ -75,6 +77,7 @@ impl TreeSource for ViewPullSource {
             ),
             Some(ViewPullNodes {
                 db: Arc::clone(&self.db),
+                collection,
                 definition: answer.definition,
                 memory,
             }),
@@ -83,58 +86,61 @@ impl TreeSource for ViewPullSource {
 }
 
 impl ViewPullNodes {
-    /// The encodings of the nodes `hashes` names: from memory for a tree
-    /// built for the pull, else from the prolly-node store in one read.
-    async fn nodes(&self, hashes: Vec<Hash>) -> defra_pinc::Result<Vec<Option<Vec<u8>>>> {
-        if let Some(store) = &self.memory {
-            let mut nodes = Vec::with_capacity(hashes.len());
-            for hash in &hashes {
-                let node = prolly::Store::get(store, hash).await?;
-                nodes.push(node.map(|node| node.encode()));
-            }
-            return Ok(nodes);
-        }
-        let db = Arc::clone(&self.db);
-        let pool = db.pool().cloned();
-        workers::run_on(pool.as_ref(), Target::LeastLoaded, move || async move {
-            db.view_tree_nodes(hashes).await
-        })
-        .await
-        .map_err(|error| failed("reading tree nodes", error))?
-        .map_err(|error| failed("reading tree nodes", error))
-    }
-
-    /// The view blocks of the definition `cids` names, in one read.
-    /// The blocks `cids` names, in order, until they reach `limit` bytes.
-    async fn blocks(
+    /// The encodings of the tree nodes `hashes` names, and the view blocks of
+    /// the definition `cids` names until they reach `limit` bytes, each in
+    /// order. An error once the view no longer syncs here, which ends the
+    /// pull unanswered (`defra.view.sync.eligibility.becomes_ineligible`,
+    /// `proofs/tla/ViewSendCheck.tla`).
+    async fn read(
         &self,
+        hashes: Vec<Hash>,
         cids: Vec<Cid>,
         limit: usize,
-    ) -> defra_pinc::Result<Vec<Option<Vec<u8>>>> {
+    ) -> defra_pinc::Result<db::ViewPullPage> {
+        let mut memory = Vec::new();
+        let stored = match &self.memory {
+            Some(store) => {
+                for hash in &hashes {
+                    let node = prolly::Store::get(store, hash).await?;
+                    memory.push(node.map(|node| node.encode()));
+                }
+                Vec::new()
+            }
+            None => hashes,
+        };
         let db = Arc::clone(&self.db);
         let pool = db.pool().cloned();
-        let definition = self.definition;
-        workers::run_on(pool.as_ref(), Target::LeastLoaded, move || async move {
-            db.view_blocks(definition, cids, limit).await
+        let (collection, definition) = (self.collection.clone(), self.definition);
+        let page = workers::run_on(pool.as_ref(), Target::LeastLoaded, move || async move {
+            db.view_pull_page(&collection, definition, stored, cids, limit)
+                .await
         })
         .await
-        .map_err(|error| failed("reading view blocks", error))?
-        .map_err(|error| failed("reading view blocks", error))
+        .map_err(|error| failed("reading a page", error))?
+        .map_err(|error| failed("reading a page", error))?;
+        let mut page =
+            page.ok_or_else(|| failed("reading a page", "the view does not sync here any more"))?;
+        if self.memory.is_some() {
+            page.nodes = memory;
+        }
+        Ok(page)
     }
 }
 
 #[async_trait]
 impl NodeSource for ViewPullNodes {
     async fn node(&mut self, hash: &Hash) -> defra_pinc::Result<Option<Vec<u8>>> {
-        Ok(self.nodes(vec![*hash]).await?.pop().flatten())
+        let mut page = self.read(vec![*hash], Vec::new(), usize::MAX).await?;
+        Ok(page.nodes.pop().flatten())
     }
 
     async fn block(&mut self, cid: &Cid) -> defra_pinc::Result<Option<Vec<u8>>> {
-        Ok(self.blocks(vec![*cid], usize::MAX).await?.pop().flatten())
+        let mut page = self.read(Vec::new(), vec![*cid], usize::MAX).await?;
+        Ok(page.blocks.pop().flatten())
     }
 
-    /// Reads the request's nodes in one read and its blocks in another, then
-    /// pages them as the default does.
+    /// Reads the request's nodes and blocks in one read, then pages them as
+    /// the default does.
     async fn page(
         &mut self,
         cids: &[Cid],
@@ -146,18 +152,9 @@ impl NodeSource for ViewPullNodes {
             .filter(|cid| node_hash(cid).is_none())
             .copied()
             .collect();
-        let mut nodes = if hashes.is_empty() {
-            Vec::new()
-        } else {
-            self.nodes(hashes).await?
-        }
-        .into_iter();
-        let mut blocks = if others.is_empty() {
-            Vec::new()
-        } else {
-            self.blocks(others, budget).await?
-        }
-        .into_iter();
+        let read = self.read(hashes, others, budget).await?;
+        let mut nodes = read.nodes.into_iter();
+        let mut blocks = read.blocks.into_iter();
         let mut page = Vec::new();
         let mut bytes = 0;
         for cid in cids {
