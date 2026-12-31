@@ -72,6 +72,15 @@ How a write that would put a second document on a unique index value is refused.
 
 A GraphQL mutation refused by a unique index reports `extensions.code` `UNIQUE_CONSTRAINT_VIOLATION` beside its message, which is unchanged: `can not index a doc's field(s) that violates unique index. DocID: <writer's DocID>, name: alice` for `add_User`, and `failed to update index: can not index a doc's field(s) that violates unique index. DocID: <writer's DocID>, name: alice. IndexName: User_name_ASC` for an `update_User` that changes `name` to a value another document holds. The REST document API (`POST /collections/User` with `{"name": "alice", "age": 2}`) answers the same refusal with status 409 and the body `{"error": <message>, "code": "UNIQUE_CONSTRAINT_VIOLATION"}`, stores nothing, and the Rust HTTP client returns it as a unique violation with the message unchanged. Go reports no code; the CLI prints only the message, without the `server returned error: ` prefix it printed before this requirement.
 
+# `defra.index.unique.batch-rollback`: A late unique refusal rolls back the whole create list
+
+- **Parents:** ["defra.index.unique"]
+- **Scenarios:** ["index::unique_batch_rollback::graphql_add_rolls_back_on_a_late_unique_refusal", "index::unique_batch_rollback::document_add_rolls_back_on_a_late_unique_refusal"]
+
+With `type User { name: String @index(unique: true) age: Int }` and a stored `{name: "Alice", age: 1}`, adding `[{name: "Bob", age: 3}, {name: "Alice", age: 2}]` through either `add_User` or the document API fails with `can not index a doc's field(s) that violates unique index. DocID: <second document's DocID>, name: Alice`. The in-process and Rust HTTP document clients also report `UNIQUE_CONSTRAINT_VIOLATION`.
+
+The full collection and the lookup by name still return only the original Alice with her original DocID and age. No unique index entry remains for Bob: an execution explanation of the lookup by name reports zero `indexFetches` before retry. Retrying the same Bob with `{name: "Carol", age: 4}` succeeds. The lookup for Bob now fetches one index entry. The full collection and each name lookup return the original Alice and the two new users with their returned DocIDs and ages.
+
 # `defra.txn.cooperative-requests`: Queued transaction requests share a worker
 
 - **Parents:** ["defra.txn"]

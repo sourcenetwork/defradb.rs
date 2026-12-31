@@ -1,4 +1,5 @@
 mod blocks_absent;
+mod leave_unsettled;
 mod parked_chunk_replay;
 mod receive_collection_version;
 mod stage_doc_sync;
@@ -13,6 +14,7 @@ use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
 
 pub use blocks_absent::BlocksAbsent;
+pub use leave_unsettled::LeaveUnsettled;
 pub use parked_chunk_replay::ParkedChunkReplay;
 pub use receive_collection_version::ReceiveCollectionVersion;
 pub use stage_doc_sync::StageDocSync;
