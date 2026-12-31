@@ -33,6 +33,7 @@
             { path: "crates/database/db/tests/read/", source: "content", pattern: "*/float32_reopen.rs" },
             // Deferred index fixtures check pending keys on cleanup and
             // legacy whole-key position records during a drain or rebuild.
+            { path: "crates/database/db/src/collection/ops/truncate/", source: "content", pattern: "*/deferred.rs" },
             { path: "crates/database/db/src/index/deferred/", source: "content", pattern: "*.rs" },
             // These DB tests cover arrival retention, marking and visibility.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
@@ -96,6 +97,8 @@
             { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
+            // Testo cannot inspect the raw CRDT byte before collection validation.
+            { path: "crates/foundation/schema/src/", source: "content", pattern: "*/ctype.rs" },
             // BLS is refused by three verifiers no integration client speaks:
             // a Postgres cleartext password, a pinc peer-identity challenge,
             // and a P2P management actor token.

@@ -73,19 +73,10 @@ impl<'de> Deserialize<'de> for CType {
             serde_json::Value::Number(n) => {
                 let kind = n
                     .as_u64()
-                    .ok_or_else(|| de::Error::custom("CType must be a positive integer"))?
-                    as u8;
-                Ok(match kind {
-                    0 => CType::None,
-                    1 => CType::LwwRegister,
-                    2 => CType::Object,
-                    3 => CType::Composite,
-                    4 => CType::PnCounter,
-                    5 => CType::PCounter,
-                    6 => CType::Text,
-                    7 => CType::Json,
-                    _ => CType::Unknown(kind), // Preserve unknown for validation
-                })
+                    .ok_or_else(|| de::Error::custom("CType must be a positive integer"))?;
+                u8::try_from(kind)
+                    .map(CType::from_u8)
+                    .map_err(|_| de::Error::custom("CType must fit in one byte"))
             }
             // String format (for human-readable configs)
             serde_json::Value::String(s) => match s.as_str() {
@@ -286,6 +277,7 @@ mod tests {
     }
 
     #[test]
+    #[mantra_macros::req_test("defra.collection_version.define.crdt_byte")]
     fn a_custom_type_carries_its_name_beside_code_eight() {
         let custom = CType::Custom(CrdtName::new("maxreg").unwrap());
         assert_eq!(custom.to_u8(), 8);
@@ -351,6 +343,39 @@ mod tests {
         assert_eq!(serde_json::to_string(&CType::Composite).unwrap(), "3");
         assert_eq!(serde_json::to_string(&CType::PnCounter).unwrap(), "4");
         assert_eq!(serde_json::to_string(&CType::PCounter).unwrap(), "5");
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.collection_version.define.crdt_byte")]
+    fn numeric_codes_keep_every_byte_including_unknown_types() {
+        for code in 0..=u8::MAX {
+            let ty: CType = serde_json::from_str(&code.to_string()).unwrap();
+            assert_eq!(ty, CType::from_u8(code));
+            assert_eq!(ty.to_u8(), code);
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.collection_version.define.crdt_byte")]
+    fn a_crdt_code_cannot_wrap_into_a_different_field_type() {
+        let description = |code| serde_json::json!({"Name": "score", "Kind": 4, "Typ": code});
+        let field: crate::FieldDescription = serde_json::from_value(description(1)).unwrap();
+        assert_eq!(field.crdt_type, CType::LwwRegister);
+        for code in [256, 257, 511, u64::MAX] {
+            let direct = serde_json::from_str::<CType>(&code.to_string()).unwrap_err();
+            let nested =
+                serde_json::from_value::<crate::FieldDescription>(description(code)).unwrap_err();
+            for error in [direct, nested] {
+                assert!(
+                    error.to_string().contains("CType must fit in one byte"),
+                    "{code}: {error}"
+                );
+            }
+        }
+        let wider = serde_json::from_str::<CType>("18446744073709551616").unwrap_err();
+        assert!(wider
+            .to_string()
+            .contains("CType must be a positive integer"));
     }
 
     #[test]
