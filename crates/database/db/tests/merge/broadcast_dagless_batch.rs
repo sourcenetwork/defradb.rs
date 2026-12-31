@@ -12,7 +12,7 @@ use p2p::sync::{SyncConfig, SyncCoordinator};
 use query::mutator::DocMutator;
 use storage::RegolithStore;
 
-use super::push_docs_replay::ConnectedPeerTransport;
+use super::connected_peer::ConnectedPeerTransport;
 
 const SDL: &str = "type Reading @dagless { value: Int }";
 

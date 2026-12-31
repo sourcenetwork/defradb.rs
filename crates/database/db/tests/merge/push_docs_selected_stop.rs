@@ -3,7 +3,7 @@
 //! bounded by the work already started
 //! (`SelectedPushIsolation.tla`, `DocumentPush.lean` `serialRun`).
 
-use super::push_docs_replay::{ConnectedPeerTransport, ReplyScript};
+use super::connected_peer::{ConnectedPeerTransport, ReplyScript};
 use db::merge::push_docs_replay::{
     DEFAULT_MAX_CONCURRENT_REPLAY_SENDS, DEFAULT_REPLAY_RATE_LIMIT_BURST,
     DEFAULT_REPLAY_RATE_LIMIT_RATE,

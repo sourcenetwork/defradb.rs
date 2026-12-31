@@ -39,9 +39,9 @@ where
 type OutcomeKept<T> = fn(&T) -> bool;
 
 impl DbTransactionRegistry {
-    /// Runs `commit` once its announcements have room and the database's
-    /// commit gate, if it has one, lets it through, and tells the gate when it
-    /// has its outcome.
+    /// Runs `commit` once its announcements, if it has any, have room and the
+    /// database's commit gate, if it has one, lets it through, and tells the
+    /// gate when it has its outcome.
     async fn gated<F>(&self, context: &RequestContext, id: TxnId, commit: F) -> F::Output
     where
         F: std::future::Future,
@@ -63,15 +63,23 @@ impl DbTransactionRegistry {
     {
         // The waits below are not idleness: the sweep leaves the transaction
         // until the commit has its outcome or its caller leaves.
-        let _hold = self
+        let hold = self
             .owners()
             .ok()
             .and_then(|owners| owners.hold(id, &self.caller(context)));
         // On the caller's side: the owner finishes a commit it began even
         // when its caller left, and a caller that leaves here has committed
         // nothing (#4804).
+        //
+        // Only a commit with something to announce waits. A write still in the
+        // owner's mailbox is not seen: the commit queues behind it without
+        // waiting, and its announcement may pass the budget by what it holds.
+        // It is not lost, and no caller is told a saved write failed, since
+        // there is no wait left for it to give up in.
         if let Some(broadcaster) = &self.broadcaster {
-            broadcaster.room_to_announce().await;
+            if hold.as_ref().is_some_and(Hold::announces) {
+                broadcaster.room_to_announce().await;
+            }
         }
         let Some(gate) = self.db.options().commit_gate.clone() else {
             return commit.await;
@@ -243,7 +251,7 @@ impl TransactionRegistry for DbTransactionRegistry {
         let opened = self
             .owners()
             .map_err(|error| TransactionError::execution(error.to_string()))?
-            .begin(self.caller(context), move |id| async move {
+            .begin(self.caller(context), move |id, activity| async move {
                 report_slow_phase("begin", "queue", queued);
                 let started = Instant::now();
                 let result = db.new_txn(readonly).await;
@@ -251,6 +259,7 @@ impl TransactionRegistry for DbTransactionRegistry {
                 let mut txn = result?;
                 txn.make_explicit();
                 txn.name_handle(id.get());
+                txn.share_activity(activity);
                 OwnedTxn::new(id, txn, db, broadcaster)
             })
             .await

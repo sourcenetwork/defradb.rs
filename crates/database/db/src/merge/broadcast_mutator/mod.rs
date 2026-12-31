@@ -35,6 +35,7 @@ use self::broadcast::{
 use self::heads::{register_committed_heads, CommittedHead, DecidedBy};
 use crate::block::builder::{build_blocks_from_document, BlockResult};
 use crate::block::reader::read_latest_composite_block;
+use crate::collection::Collection;
 use crate::database::DB;
 use crate::event::emission::FollowedParent;
 use crate::merge::se_repusher::SeArtifactRepusher;
@@ -145,6 +146,23 @@ impl BroadcastMutator {
 
     fn load_se_options(&self) -> BroadcastSeOptions {
         self.se_options.load_clone()
+    }
+
+    /// Waits for room to announce a write to `collection`, before it is saved
+    /// (#4804). A `@dagless` collection has nothing to announce.
+    async fn room_for(&self, collection: &Collection) {
+        if !collection.schema().is_dagless {
+            self.sync.room_to_announce().await;
+        }
+    }
+
+    /// [`Self::room_for`] for a write whose collection only the inner mutator
+    /// looks up: a failed lookup waits, and is the write's to report.
+    async fn room_for_named(&self, collection_name: &str) {
+        match self.db.get_collection(collection_name) {
+            Ok(Some(collection)) => self.room_for(&collection).await,
+            _ => self.sync.room_to_announce().await,
+        }
     }
 
     fn generate_se_artifacts(
@@ -734,7 +752,7 @@ impl DocMutator for BroadcastMutator {
             .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
         let collection_id = collection.collection_id().to_string();
 
-        self.sync.room_to_announce().await;
+        self.room_for(&collection).await;
         // Execute the create mutation
         let result = self.inner.create_as(context, collection_name, doc).await?;
         if collection.schema().is_dagless {
@@ -911,7 +929,7 @@ impl DocMutator for BroadcastMutator {
             .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
         let collection_id = collection.collection_id().to_string();
 
-        self.sync.room_to_announce().await;
+        self.room_for(&collection).await;
         // Delegate to inner (single transaction for all docs)
         let results = self
             .inner
@@ -1169,7 +1187,7 @@ impl DocMutator for BroadcastMutator {
         modified_fields: rapidhash::RapidHashSet<String>,
     ) -> query::error::Result<UpdateResult> {
         let se_fields: Vec<String> = modified_fields.iter().cloned().collect();
-        self.sync.room_to_announce().await;
+        self.room_for_named(collection_name).await;
         let result = self
             .inner
             .update_as(context, collection_name, doc, modified_fields)
@@ -1204,7 +1222,7 @@ impl DocMutator for BroadcastMutator {
         modified_fields: rapidhash::RapidHashSet<String>,
     ) -> query::error::Result<UpdateResult> {
         let se_fields: Vec<String> = modified_fields.iter().cloned().collect();
-        self.sync.room_to_announce().await;
+        self.room_for_named(collection_name).await;
         let result = self
             .inner
             .update_if_unchanged_as(context, collection_name, expected, doc, modified_fields)
@@ -1235,7 +1253,7 @@ impl DocMutator for BroadcastMutator {
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?
             .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
         let collection_id = collection.collection_id().to_string();
-        self.sync.room_to_announce().await;
+        self.room_for(&collection).await;
         let pre_delete_document_json = match crate::block::reader::read_document_for_se(
             &self.db,
             &collection_id,

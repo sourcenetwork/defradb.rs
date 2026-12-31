@@ -13,7 +13,6 @@
 //! discard takes the entry out of the table before it is queued, so a
 //! request either is queued before the end or finds nothing.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -23,7 +22,7 @@ use regolith::sync::{ArrayQueue, UnboundedReceiver, UnboundedSender};
 use web_time::Instant;
 
 use super::idle::expired;
-use super::{Shared, TxnId};
+use super::{Activity, Shared, TxnId};
 use crate::txn::fence::{CommitToken, Landing};
 
 /// A request's work on the transaction, given it by value: it puts the
@@ -89,7 +88,7 @@ pub(super) async fn own<T, K>(
     mailbox: UnboundedReceiver<Message<T>>,
     shared: Weak<Shared<T, K>>,
     _status: Arc<std::sync::atomic::AtomicU8>,
-    holds: Arc<AtomicUsize>,
+    activity: Arc<Activity>,
 ) where
     T: MaybeSend + 'static,
     K: Clone + PartialEq + Send + Sync + 'static,
@@ -147,8 +146,7 @@ pub(super) async fn own<T, K>(
             }
             Message::Expire { max_idle, reply } => {
                 // A held one has a commit waiting on its caller's side (#4804).
-                let stale =
-                    holds.load(Ordering::SeqCst) == 0 && expired(active, Instant::now(), max_idle);
+                let stale = !activity.held() && expired(active, Instant::now(), max_idle);
                 if let Some(reply) = reply {
                     let _ = reply.try_send(stale);
                 }

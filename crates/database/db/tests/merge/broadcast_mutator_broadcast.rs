@@ -16,7 +16,7 @@ use query::{QueryExecutor, QueryRequest, QueryRunner};
 use serde_json::json;
 use storage::RegolithStore;
 
-use super::push_docs_replay::{ConnectedPeerTransport, PublishFails};
+use super::connected_peer::{ConnectedPeerTransport, PublishFails};
 
 /// A document head block, as a committed write announces it.
 fn head() -> BlockResult {
@@ -313,18 +313,18 @@ fn a_failed_broadcast_emits_p2p_broadcast_dropped() {
 
 /// How long a write that must wait for room is watched before its client
 /// gives up on it.
-const PATIENCE: Duration = Duration::from_millis(200);
+pub(super) const PATIENCE: Duration = Duration::from_millis(200);
 
 /// A P2P node serving GraphQL, whose pending gossip holds little.
-struct Node {
-    db: Arc<DB>,
-    sync: Arc<SyncCoordinator>,
+pub(super) struct Node {
+    pub(super) db: Arc<DB>,
+    pub(super) sync: Arc<SyncCoordinator>,
     registry: Arc<DbTransactionRegistry>,
-    runner: QueryRunner,
+    pub(super) runner: QueryRunner,
 }
 
 impl Node {
-    async fn new(edge: &edge::Edge) -> Self {
+    pub(super) async fn new(edge: &edge::Edge) -> Self {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let db = Arc::new(DB::from_arc(store.clone()).unwrap());
         db.set_network(edge.clone());
@@ -370,7 +370,7 @@ impl Node {
     }
 
     /// Fills the pending gossip until the returned sender is dropped.
-    fn fill(&self) -> regolith::sync::UnboundedSender<()> {
+    pub(super) fn fill(&self) -> regolith::sync::UnboundedSender<()> {
         let (hold, held) = regolith::sync::unbounded::<()>();
         self.sync
             .spawn_non_authoritative_broadcast_task("filler", 1, async move {
@@ -380,13 +380,13 @@ impl Node {
         hold
     }
 
-    async fn run(&self, query: &str) -> serde_json::Value {
+    pub(super) async fn run(&self, query: &str) -> serde_json::Value {
         let response = self.runner.execute(QueryRequest::new(query)).await;
         assert!(!response.has_errors(), "{query}: {:?}", response.errors);
         response.data.unwrap()
     }
 
-    async fn names(&self) -> serde_json::Value {
+    pub(super) async fn names(&self) -> serde_json::Value {
         self.run("{ User(order: {name: ASC}) { name } }").await["User"].clone()
     }
 }
@@ -507,6 +507,9 @@ fn a_commit_that_waits_for_room_is_not_idle() {
 
         node.sync.room_to_announce().await;
         let abandoned = node.runner.begin_txn(false).await.unwrap();
+        // Only a commit with something to announce waits.
+        let added = node.runner.execute_in_txn(add, &abandoned).await;
+        assert!(!added.has_errors(), "{:?}", added.errors);
         let hold = node.fill();
         let commit = Box::pin(node.runner.commit_txn(&abandoned));
         let Either::Right((swept, commit)) = select(commit, Box::pin(sweep())).await else {

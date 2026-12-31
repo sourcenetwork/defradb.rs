@@ -560,6 +560,8 @@ pub struct DbTxn {
     /// The ID of the handle an explicit transaction is known to its callers
     /// by, once its registry named it.
     handle_id: Option<u64>,
+    /// What an explicit transaction shares with the registry that owns it.
+    activity: Option<Arc<crate::txn::owner::Activity>>,
     /// The collections this transaction loaded, changed and created, and the
     /// branchable collection ACP registrations that must succeed before the
     /// storage commit, otherwise a protected collection could be persisted
@@ -648,6 +650,7 @@ impl DbTxn {
             txn: Some(txn),
             explicit,
             handle_id: None,
+            activity: None,
             catalog: Catalog::new(),
             schema_heads: regolith::sync::Atom::new(RapidHashMap::default()),
             vector_codes,
@@ -777,6 +780,18 @@ impl DbTxn {
     /// Name the handle this explicit transaction is known to its callers by.
     pub(crate) fn name_handle(&mut self, id: u64) {
         self.handle_id = Some(id);
+    }
+
+    /// Share `activity` with the registry that owns this transaction.
+    pub(crate) fn share_activity(&mut self, activity: Arc<crate::txn::owner::Activity>) {
+        self.activity = Some(activity);
+    }
+
+    /// This transaction registered something to announce once it commits.
+    pub(crate) fn note_announcement(&self) {
+        if let Some(activity) = &self.activity {
+            activity.note_announcement();
+        }
     }
 
     /// The ID of the handle this transaction is known to its callers by;

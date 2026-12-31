@@ -39,7 +39,7 @@ use workers::Target;
 use workers::{Pool, Submit};
 
 use actor::Message;
-pub(crate) use table::Hold;
+pub(crate) use table::{Activity, Hold};
 use table::{Entry, Table};
 
 use crate::txn::fence::{CommitFences, CommitToken, Fence, Landing};
@@ -494,14 +494,14 @@ where
             };
             let id = TxnId::new(sequence, worker, workers, start_token)
                 .ok_or(Unavailable::Unroutable)?;
-            let txn = match open(id).await {
+            let activity = Arc::<Activity>::default();
+            let txn = match open(id, Arc::clone(&activity)).await {
                 Ok(txn) => txn,
                 Err(error) => return Ok(Err(error)),
             };
             let (mailbox, inbox) = unbounded();
             let idle = Arc::new(ArrayQueue::new(1));
             let status = Arc::new(AtomicU8::new(Outcome::Open as u8));
-            let holds = Arc::default();
             let outcome = OutcomeRecord {
                 status: Arc::clone(&status),
                 owner: key.clone(),
@@ -519,7 +519,7 @@ where
                     idle: Arc::clone(&idle),
                     key,
                     ending: false,
-                    holds: Arc::clone(&holds),
+                    activity: Arc::clone(&activity),
                 },
             );
             tables.outcomes[worker].insert(id, outcome);
@@ -531,7 +531,7 @@ where
                 inbox,
                 shared.clone(),
                 status,
-                holds,
+                activity,
             )) {
                 if let Some(tables) = shared.upgrade() {
                     tables.tables[worker].take(id);
@@ -791,12 +791,15 @@ where
     {
         let shared = Arc::downgrade(&self.shared);
         let keeper = key.clone();
+        // Read before the end takes the entry out. An id with none finds no
+        // transaction, so `last` never runs.
+        let activity = self.table(id).activity(id, key).unwrap_or_default();
         self.finish(id, key, move |txn, token| {
             Box::pin(async move {
                 match last(txn, token).await {
                     Ending::Ended(answer) => answer,
                     Ending::Kept(txn, answer) => {
-                        reinstate(&shared, id, keeper, txn);
+                        reinstate(&shared, id, keeper, txn, activity);
                         answer
                     }
                 }
@@ -1004,7 +1007,7 @@ pub(crate) enum Ending<T, R> {
 /// Puts `txn` back on the calling worker, its owner, as transaction `id` of
 /// the caller `key`, with a new task and mailbox, taking no further request.
 /// A pool that cannot start the task discards it.
-fn reinstate<T, K>(shared: &Weak<Shared<T, K>>, id: TxnId, key: K, txn: T)
+fn reinstate<T, K>(shared: &Weak<Shared<T, K>>, id: TxnId, key: K, txn: T, activity: Arc<Activity>)
 where
     T: MaybeSend + 'static,
     K: Clone + PartialEq + Send + Sync + 'static,
@@ -1017,7 +1020,6 @@ where
     let idle = Arc::new(ArrayQueue::new(1));
     // The slot is new and holds one: the push cannot find it full.
     let _ = idle.push(txn);
-    let holds = Arc::default();
     tables.tables[worker].insert(
         id,
         Entry {
@@ -1025,7 +1027,7 @@ where
             idle: Arc::clone(&idle),
             key,
             ending: true,
-            holds: Arc::clone(&holds),
+            activity: Arc::clone(&activity),
         },
     );
     let status = tables.outcomes[worker]
@@ -1038,7 +1040,7 @@ where
         inbox,
         shared.clone(),
         status,
-        holds,
+        activity,
     ))
     .is_err()
     {
@@ -1079,7 +1081,7 @@ where
     Ok(())
 }
 
-pub(crate) trait BeginCallback<T, Fut, E>: FnOnce(TxnId) -> Fut
+pub(crate) trait BeginCallback<T, Fut, E>: FnOnce(TxnId, Arc<Activity>) -> Fut
 where
     T: MaybeSend + 'static,
     Fut: Future<Output = Result<T, E>> + 'static,
@@ -1092,7 +1094,7 @@ where
     T: MaybeSend + 'static,
     Fut: Future<Output = Result<T, E>> + 'static,
     E: MaybeSend + 'static,
-    CallbackImplementation: FnOnce(TxnId) -> Fut + ?Sized,
+    CallbackImplementation: FnOnce(TxnId, Arc<Activity>) -> Fut + ?Sized,
 {
 }
 

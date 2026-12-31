@@ -109,6 +109,10 @@ pub(crate) fn register_update_event_callback(
     if bus.is_none() && broadcaster.is_none() && release.is_none() {
         return Ok(());
     }
+    if broadcaster.is_some() {
+        // An explicit transaction's commit now waits for room to announce.
+        txn.note_announcement();
+    }
     let bus = bus.map(Arc::clone);
     let broadcaster = broadcaster.map(Arc::clone);
     let release = release.map(Arc::clone);

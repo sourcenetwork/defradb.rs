@@ -15,7 +15,7 @@ use rapidhash::RapidHashSet;
 use regolith::sync::Atom;
 use storage::RegolithStore;
 
-use super::push_docs_replay::ConnectedPeerTransport;
+use super::connected_peer::ConnectedPeerTransport;
 
 const SDL: &str = "type Article { body: String @chunk(maxChars: 64) }";
 const CHUNKS: &str = "Article__body_chunk";

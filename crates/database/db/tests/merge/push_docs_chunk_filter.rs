@@ -19,7 +19,7 @@ use rapidhash::RapidHashSet;
 use storage::RegolithStore;
 
 use super::chunk_filter_support::{public_only_replicator, CHUNKS, PEER, PUBLIC, SDL, SECRET};
-use super::push_docs_replay::ConnectedPeerTransport;
+use super::connected_peer::ConnectedPeerTransport;
 
 const CHUNK_TEXT: &str = "A chunk from another node.";
 /// A DocID no article on this node has.

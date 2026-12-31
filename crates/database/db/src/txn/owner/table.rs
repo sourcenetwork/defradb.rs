@@ -9,7 +9,7 @@
 //! here relies on a mailbox closing: the end of a transaction is always a
 //! message.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use defra_core::thread_bounds::MaybeSend;
@@ -33,17 +33,47 @@ where
     /// An end began and kept it: only another end (a commit or a discard)
     /// finds it, never a request.
     pub(super) ending: bool,
+    pub(super) activity: Arc<Activity>,
+}
+
+/// What the edge and a transaction's owner know about it without a message.
+#[derive(Default)]
+pub(crate) struct Activity {
     /// The holds on the transaction: while there is one the idle sweep
     /// leaves it alone.
-    pub(super) holds: Arc<AtomicUsize>,
+    holds: AtomicUsize,
+    /// The transaction registered something to announce once it commits. Set
+    /// on the owner as the write runs, never cleared.
+    announces: AtomicBool,
+}
+
+impl Activity {
+    /// The transaction's commit will announce something.
+    pub(crate) fn note_announcement(&self) {
+        self.announces.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether something keeps the transaction from the idle sweep.
+    pub(super) fn held(&self) -> bool {
+        self.holds.load(Ordering::SeqCst) != 0
+    }
 }
 
 /// Keeps a transaction from the idle sweep until dropped.
-pub(crate) struct Hold(Arc<AtomicUsize>);
+pub(crate) struct Hold(Arc<Activity>);
+
+impl Hold {
+    /// Whether the transaction's commit will announce something, going by
+    /// the requests that have run. One still in its owner's mailbox is not
+    /// counted.
+    pub(crate) fn announces(&self) -> bool {
+        self.0.announces.load(Ordering::SeqCst)
+    }
+}
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.holds.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -58,7 +88,7 @@ where
             idle: Arc::clone(&self.idle),
             key: self.key.clone(),
             ending: self.ending,
-            holds: Arc::clone(&self.holds),
+            activity: Arc::clone(&self.activity),
         }
     }
 }
@@ -112,9 +142,15 @@ where
     pub(super) fn hold(&self, id: TxnId, key: &K) -> Option<Hold> {
         let entry = self.entries.get(&id.key())?;
         (entry.key == *key).then(|| {
-            entry.holds.fetch_add(1, Ordering::SeqCst);
-            Hold(Arc::clone(&entry.holds))
+            entry.activity.holds.fetch_add(1, Ordering::SeqCst);
+            Hold(Arc::clone(&entry.activity))
         })
+    }
+
+    /// What transaction `id`, owned by `key`, shares with its owner.
+    pub(super) fn activity(&self, id: TxnId, key: &K) -> Option<Arc<Activity>> {
+        let entry = self.entries.get(&id.key())?;
+        (entry.key == *key).then(|| Arc::clone(&entry.activity))
     }
 
     /// Queues the request `message` for transaction `id`, owned by `key`;
@@ -201,7 +237,7 @@ mod admission_tests {
                 idle: Arc::new(ArrayQueue::new(1)),
                 key: "owner",
                 ending,
-                holds: Arc::default(),
+                activity: Arc::default(),
             },
             inbox,
         )

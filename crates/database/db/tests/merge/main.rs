@@ -7,6 +7,8 @@ mod acp_merge_handler;
 mod acp_protected_update;
 mod blob_pieces;
 #[cfg(feature = "p2p")]
+mod broadcast_announce_backlog;
+#[cfg(feature = "p2p")]
 mod broadcast_chunk_filter;
 #[cfg(feature = "p2p")]
 mod broadcast_dagless_batch;
@@ -36,6 +38,8 @@ mod collection_guard_race;
 #[cfg(feature = "p2p")]
 mod collection_heads;
 mod collection_predecessor;
+#[cfg(feature = "p2p")]
+mod connected_peer;
 mod deferred_vector_limit;
 mod definition_names;
 mod field_definition_overlay;

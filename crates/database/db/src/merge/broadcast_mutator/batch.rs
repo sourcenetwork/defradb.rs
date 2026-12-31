@@ -755,7 +755,9 @@ impl MutationBatchController for BroadcastBatchMutator {
     /// callers must not interpret it as a rolled-back mutation and retry the
     /// logical write blindly.
     async fn commit(&self) -> query::error::Result<()> {
-        self.sync.room_to_announce().await;
+        if !self.pending_broadcasts.is_empty() {
+            self.sync.room_to_announce().await;
+        }
         if let Err(err) = self.inner_controller.commit().await {
             self.drain_pending_broadcasts();
             return Err(err);
@@ -781,3 +783,7 @@ impl MutationBatchController for BroadcastBatchMutator {
         discard_result
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/merge/batch_commit_wait.rs"]
+mod commit_wait_tests;

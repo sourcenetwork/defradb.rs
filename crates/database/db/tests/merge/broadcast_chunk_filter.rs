@@ -14,7 +14,7 @@ use rapidhash::RapidHashSet;
 use regolith::sync::Atom;
 use storage::RegolithStore;
 
-use super::push_docs_replay::ConnectedPeerTransport;
+use super::connected_peer::ConnectedPeerTransport;
 
 use super::chunk_filter_support::{public_only_replicator, CHUNKS, PEER, PUBLIC, SDL, SECRET};
 
