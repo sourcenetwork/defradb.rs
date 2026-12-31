@@ -245,6 +245,20 @@ impl Planner {
                         }
                     }
 
+                    // Without a member selection the scan can be narrower than the
+                    // schema. A GROUP predicate also reads fields it never renders.
+                    if !needs_joins && target.host_name == "GROUP" {
+                        if let Some(filter) = &target.filter {
+                            for name in filter.referenced_fields() {
+                                if !scan_mapping.has_field(&name)
+                                    && collection.field_by_name(&name).is_some()
+                                {
+                                    scan_mapping.add(scan_mapping.next_index(), name);
+                                }
+                            }
+                        }
+                    }
+
                     // For inline array aggregates (e.g., _count(favouriteIntegers: {})),
                     // the host_name refers to an inline array field, not a relation.
                     // We need to render the field data so compute_relation_aggregates()
