@@ -38,8 +38,8 @@
 \*     BuilderStreamProtocol, DeferredStreamProtocol, BuiltStreamProtocol;
 \*   crates/entry-points/defra-node/src/node_builder.rs
 \*     NodeBuilder::with_stream_protocol_with, NodeBuilder::build;
-\*   crates/entry-points/defra-node/src/lib.rs Node._stream_node_stop drops first;
-\*   crates/entry-points/defra-node/src/assemble.rs Node.stream_node;
+\*   crates/entry-points/defra-node/src/lib.rs NodeState._stream_node_stop drops first;
+\*   crates/entry-points/defra-node/src/assemble.rs NodeState.stream_node;
 \*   crates/entry-points/defra-node/src/managed_p2p.rs ManagedP2PSystem::close_scope;
 \*   crates/database/pinc/src/stream_protocols.rs InboundStream::local.
 EXTENDS Naturals

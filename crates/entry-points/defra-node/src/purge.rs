@@ -74,14 +74,17 @@ impl Node {
     /// (`NodeBuilder::with_development`), then a [`PurgeHandler`]
     /// (`NodeBuilder::with_purge_handler`); answered before anything is wiped.
     pub async fn purge_as(&self, context: &RequestContext) -> Result<()> {
-        let (database, context) = (self.database.clone(), self.admitted_caller(context)?);
+        let (database, context) = (
+            self.state().database.clone(),
+            self.admitted_caller(context)?,
+        );
         crate::run_on_pool!(self.pool(), async move {
             database
                 .check_node_access_as(&context, NodePermission::DocumentUpdate)
                 .await
                 .map_err(Error::from)
         })?;
-        self.purge.request()
+        self.state().purge.request()
     }
 
     /// Checks the wipe target, shuts the node down, then wipes its store:
@@ -94,13 +97,13 @@ impl Node {
     /// The store's directory stays locked until the node is dropped, so
     /// `self` must be the last handle to the node.
     pub async fn shutdown_and_wipe(self: Arc<Self>) -> Result<()> {
-        let target = self.wipe_target.clone();
+        let target = self.state().wipe_target.clone();
         let checked = target.clone();
         edge::on_demand()?
             .spawn_blocking(move || storage::check_wipe(&checked))
             .await?
             .map_err(Error::Wipe)?;
-        if self.shutdown_started.swap(true, Ordering::SeqCst) {
+        if self.state().shutdown_started.swap(true, Ordering::SeqCst) {
             self.wait_for_shutdown().await;
             return Err(Error::WipeAfterShutdown);
         }
