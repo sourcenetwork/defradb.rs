@@ -140,8 +140,8 @@ impl crate::database::DB {
     }
 
     /// Set the deletion marker of a chunk of documents in one engine-retried
-    /// transaction. It reads nothing and puts only markers, which no update
-    /// writes, so an update never makes it run again.
+    /// transaction. It checks for prior markers, not the documents writers
+    /// update, so a concurrent update cannot make it run again.
     async fn mark_chunk_deleted(
         self: &Arc<Self>,
         context: &RequestContext,

@@ -24,7 +24,7 @@ impl Node {
     pub(super) async fn init_store_and_server(
         store: Arc<storage::DynStore>,
         config: &Config,
-        peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
+        peer_seed: Option<defra_pinc::PeerSeeds>,
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         acp_store: Arc<dyn acp::AcpStore>,
         zanzibar_store: Arc<dyn acp::ZanzibarStore>,

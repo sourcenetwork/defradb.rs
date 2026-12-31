@@ -844,6 +844,9 @@ impl Planner {
         {
             index_scan
                 .as_ref()
+                // Concatenating individually ordered branches guarantees no
+                // common prefix. A later branch can still win the first page.
+                .filter(|scan| !index_methods::is_merged(scan))
                 .and_then(|scan| {
                     let index = collection
                         .indexes
