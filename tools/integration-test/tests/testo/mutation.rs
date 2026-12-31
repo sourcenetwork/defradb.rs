@@ -46,6 +46,7 @@ mod branchable_batch;
 mod delete_relation_filter;
 mod doc_id_with_filter;
 mod error_code;
+mod float32_overflow;
 mod json_depth;
 mod delete {
     mod with_filter_unknown;
@@ -73,6 +74,7 @@ mod delete {
     mod with_null_input;
 }
 mod mix {
+    mod delete_update;
     mod with_multiple_operations;
     mod with_txn;
 }
@@ -105,6 +107,7 @@ mod update {
         mod array_float;
         mod array_int;
         mod array_nillable_bool;
+        mod array_nillable_clear;
         mod array_nillable_float;
         mod array_nillable_int;
         mod array_nillable_string;
