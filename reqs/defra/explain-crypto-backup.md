@@ -414,6 +414,13 @@ Signing behaviour beyond what Go's integration suite checks.
 
 When a caller supplies non-hex public-key text to `GET /api/v0/block/verify-signature` or `defradb client block verify-signature`, Rust refuses verification with `invalid public key: crypto error: invalid hex string: …, input: …`. The `input:` preview shows the longest whole-character prefix within 64 bytes. Only longer inputs get `...(truncated, length: N)`, where `N` is the original byte length. For 63 ASCII letters followed by `€`, it shows the 63 letters and reports length 66. A short input such as `-abc` appears whole. Go instead reports `failed to parse ephemeral public key` without this preview.
 
+# `defra.signature.ed25519_strict`: Ed25519 keys are small-order free and signatures are verified strictly
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::public_key::small_order_ed25519_public_keys_are_refused", "keys::ed25519::tests::a_small_order_point_is_refused_as_a_public_key", "keys::ed25519::tests::every_small_order_point_is_refused_as_a_public_key", "keys::ed25519::tests::a_signature_against_a_small_order_key_is_refused", "keys::ed25519::tests::ordinary_keys_and_signatures_still_verify", "ed25519_stored_signatures::stored_go_signature_vectors_verify_strictly", "ed25519_stored_signatures::a_stored_go_signature_block_verifies_strictly"]
+
+An Ed25519 public key that is a small-order point is refused wherever a key is read from bytes, with `public key is not a valid Ed25519 key`; all eight such points are. `GET /api/v0/block/verify-signature` and `defradb client block verify-signature` then refuse verification with `invalid public key: public key is not a valid Ed25519 key`. Ed25519 signatures are verified under the strict rules: a signature that fails them is refused, as one against a small-order key is. Keys and signatures an honest signer produces are unaffected, and the Ed25519 signatures already stored in the repo's Go-generated fixtures verify under the strict rules, their keys accepted. Go accepts such keys; Rust deliberately does not.
+
 # `defra.signature.per_op_enable`: `enableSigning: true` signs on a node that does not sign
 
 - **Parents:** ["defra.signature"]
