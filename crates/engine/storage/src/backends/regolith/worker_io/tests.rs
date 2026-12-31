@@ -323,3 +323,29 @@ fn a_call_off_the_pool_borrows_a_workers_queue_and_is_counted() {
     assert_eq!(stats.snapshot().off_pool_calls, 2);
     pool.shutdown_blocking().unwrap();
 }
+
+/// The cached queue ID outlives its worker. Check selection without issuing
+/// a read that would wait on the stopped worker.
+#[test]
+fn a_plain_thread_stops_borrowing_the_cached_queue_after_pool_shutdown() {
+    let pool = pool(1);
+    let store = RegolithStore::in_memory().unwrap();
+    let db = store.engine_arc();
+    let stats = store.transaction_stats_handle().unwrap();
+    let io = super::StoreIo::new(Some(pool.clone()), stats.clone());
+    let queue = || workers::block_on_timeout(io.queue(db, "transaction"), DEADLINE).unwrap();
+    let read_mode =
+        || workers::block_on_timeout(io.read_mode(db, "transaction"), DEADLINE).unwrap();
+
+    let first = queue().expect("the running pool lends a queue");
+    assert_eq!(io.borrowed.get(), Some(&first));
+    assert_eq!(queue(), Some(first));
+    assert!(matches!(read_mode(), regolith::ReadMode::CacheOnly(id) if id == first));
+    let live_calls = stats.snapshot().off_pool_calls;
+    assert_eq!(live_calls, 3);
+
+    pool.shutdown_blocking().unwrap();
+    assert_eq!(queue(), None);
+    assert!(matches!(read_mode(), regolith::ReadMode::Blocking));
+    assert_eq!(stats.snapshot().off_pool_calls, live_calls);
+}
