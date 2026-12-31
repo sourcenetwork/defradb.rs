@@ -216,7 +216,7 @@ async fn a_gated_collection_admits_creators_its_policy_lets_create() {
                 .await
                 .expect("provider"),
         );
-        let node = Node::builder()
+        let node = integration_test::node_builder()
             .with_document_acp_provider(defra_node::DocumentAcpProvider::new(provider.clone()))
             .build()
             .await

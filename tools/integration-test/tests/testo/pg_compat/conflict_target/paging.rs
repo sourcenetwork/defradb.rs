@@ -213,9 +213,9 @@ impl Session for PagingLimits {
         batch.send(b'C', "Pp1\0", b"3");
         batch.suspend("closed");
         batch.bind("p2", "q");
+        batch.suspend("rebound");
+        // At capacity the literal default name must not request a named slot.
         batch.suspend("POSTGRESQL_DEFAULT_NAME");
-        // Only a genuinely unnamed execution bypasses the named paging budget.
-        batch.suspend("");
         batch.bind("overflow", "write");
         batch.send(b'E', "overflow\0\0\0\0\x01", b"E");
         batch.sync(&mut client, b"C54000").await?;
@@ -265,13 +265,12 @@ impl Session for PagingLimits {
         batch.sync(&mut client, b"C25P02").await?;
         sql(&mut client, "ROLLBACK").await?;
 
-        // Unlike the empty wire name, the literal library marker has a saved page.
-        let mut batch = Exchange::default();
-        batch.suspend("POSTGRESQL_DEFAULT_NAME");
-        batch.suspend("");
-        batch.send(b'E', "POSTGRESQL_DEFAULT_NAME\0\0\0\0\0", b"DC");
-        batch.send(b'E', "\0\0\0\0\x01", b"E");
-        batch.sync(&mut client, b"C26000").await?;
+        for unnamed in ["", "POSTGRESQL_DEFAULT_NAME"] {
+            let mut batch = Exchange::default();
+            batch.suspend(unnamed);
+            batch.send(b'E', &format!("{unnamed}\0\0\0\0\x01"), b"E");
+            batch.sync(&mut client, b"C26000").await?;
+        }
 
         // End the block with a Simple Query, before any Sync can close the
         // suspended DELETE. Neither committed nor discarded rows may resume.

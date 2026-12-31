@@ -20,7 +20,7 @@ CONSTANT Mode                                            \* Green, or one broken
 
 Slots == 2                                               \* Rust allows 128 suspended names per connection.
 MaxBytes == 2                                            \* Rust allows 1024 bytes per saved name.
-\* Only the empty wire name maps to "". The literal POSTGRESQL_DEFAULT_NAME is an ordinary named portal.
+\* Both the empty wire name and pgwire's POSTGRESQL_DEFAULT_NAME map to "" here.
 Names == {"", "a", "b", "cc", "ddd"}                     \* Unnamed, three that fit, and one too long.
 Bytes(n) == CASE n = "" -> 0 [] n = "cc" -> 2            \* These names use one byte per letter.
                  [] n = "ddd" -> 3 [] OTHER -> 1         \* Test both sides of the byte limit.

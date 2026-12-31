@@ -16,7 +16,9 @@ use net::tls::ServerTlsStream;
 use nuclei::net::TcpStream;
 use pgwire::api::portal::PortalExecutionState;
 use pgwire::api::store::PortalStore;
-use pgwire::api::{ClientInfo, ClientPortalStore, DefaultClient, PgWireConnectionState};
+use pgwire::api::{
+    ClientInfo, ClientPortalStore, DefaultClient, PgWireConnectionState, DEFAULT_NAME,
+};
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
 use pgwire::messages::extendedquery::Execute;
 use pgwire::messages::response::TransactionStatus;
@@ -186,7 +188,7 @@ impl<S> Connection<S> {
     where
         S: Clone + Send + Sync,
     {
-        let Some(name) = execute.name.as_deref() else {
+        let Some(name) = execute.name.as_deref().filter(|&name| name != DEFAULT_NAME) else {
             return Ok(None);
         };
         let (name, rows) = match self.suspended_rows.remove_entry(name) {

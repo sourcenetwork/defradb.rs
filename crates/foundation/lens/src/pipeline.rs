@@ -272,10 +272,66 @@ async fn apply_transform(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::MemoryTransformStore;
+    use crate::store::{LensDocResultStream, LensDocStream, MemoryTransformStore};
     use crate::{LensConfig, LensModule};
     use rapidhash::HashMapExt;
+    use regolith::sync::OnceCell;
     use serde_json::json;
+
+    #[derive(Default)]
+    struct RecordingStore {
+        inner: MemoryTransformStore,
+        call: OnceCell<(TransformId, LensDoc, bool)>,
+    }
+
+    #[async_trait::async_trait]
+    impl TransformStore for RecordingStore {
+        fn new_isolated_store(&self) -> Arc<dyn TransformStore> {
+            Arc::new(Self::default())
+        }
+
+        async fn add(&self, config: LensConfig) -> Result<TransformId> {
+            self.inner.add(config).await
+        }
+
+        async fn add_with_id(&self, id: TransformId, config: LensConfig) -> Result<()> {
+            self.inner.add_with_id(id, config).await
+        }
+
+        async fn list(&self) -> Result<RapidHashMap<String, Vec<LensModule>>> {
+            self.inner.list().await
+        }
+
+        fn transform(&self, id: &TransformId, docs: LensDocStream) -> Result<LensDocResultStream> {
+            self.inner.transform(id, docs)
+        }
+
+        fn inverse(&self, id: &TransformId, docs: LensDocStream) -> Result<LensDocResultStream> {
+            self.inner.inverse(id, docs)
+        }
+
+        async fn transform_doc(
+            &self,
+            id: &TransformId,
+            doc: LensDoc,
+            inverse: bool,
+        ) -> Result<LensDoc> {
+            self.call
+                .set((id.clone(), doc.clone(), inverse))
+                .expect("expected only one transform call");
+            let mut output = self.inner.transform_doc(id, doc, inverse).await?;
+            output.insert("migrated".to_string(), json!(true));
+            Ok(output)
+        }
+
+        fn has_transform(&self, id: &TransformId) -> bool {
+            self.inner.has_transform(id)
+        }
+
+        async fn remove(&self, id: &TransformId) -> Result<()> {
+            self.inner.remove(id).await
+        }
+    }
 
     #[test]
     fn test_lens_passthrough_at_target() {
@@ -324,9 +380,7 @@ mod tests {
     #[test]
     fn test_lens_transform_with_registered_migration() {
         workers::block_on(async {
-            let store = Arc::new(MemoryTransformStore::new());
-
-            // Register a transform
+            let store = Arc::new(RecordingStore::default());
             let config =
                 LensConfig::new("v1", "v2", LensModule::from_path("/path/to/transform.wasm"));
             let transform_id = store.add(config).await.unwrap();
@@ -343,16 +397,22 @@ mod tests {
                     .with_previous("v1"),
             );
 
-            let mut lens = Lens::new(store, "v2", history);
-
+            let mut lens = Lens::new(store.clone(), "v2", history);
             let mut doc = LensDoc::new();
             doc.insert("name".to_string(), json!("Alice"));
+            lens.put("v1", doc.clone()).await.unwrap();
 
-            lens.put("v1", doc).await.unwrap();
-
-            // MemoryTransformStore passes through unchanged
             let result = lens.next().await.unwrap().unwrap();
-            assert_eq!(result.get("name").unwrap(), &json!("Alice"));
+            assert_eq!(store.call.get(), Some(&(transform_id, doc, false)));
+            assert_eq!(
+                serde_json::Value::Object(result),
+                json!({"name": "Alice", "migrated": true})
+            );
+
+            let mut current = LensDoc::new();
+            current.insert("name".to_string(), json!("Bob"));
+            lens.put("v2", current.clone()).await.unwrap();
+            assert_eq!(lens.next().await.unwrap().unwrap(), current);
         })
         .unwrap()
     }
