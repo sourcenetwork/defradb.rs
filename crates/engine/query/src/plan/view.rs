@@ -432,7 +432,11 @@ impl PlanNode for ViewSourceNode {
             let Some(value) = doc.get(*index).cloned() else {
                 continue;
             };
-            let (projected, refusal) = project_blob_partial(&value, read, doc.blob_doc_id());
+            let (mut projected, refusal) = project_blob_partial(&value, read, doc.blob_doc_id());
+            if let (Some(_), Some(members)) = (&refusal, projected.as_object_mut()) {
+                // Marks the bytes as refused, so the view's own read adds no second error.
+                members.entry("bytes").or_insert(JsonValue::Null);
+            }
             doc.set(*index, projected);
             if self.is_lensed {
                 if let Some(refusal) = refusal {

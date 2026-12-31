@@ -50,6 +50,8 @@ pub enum Error {
     Stream(#[source] defra_pinc::Error),
     #[error("connected peers: {0}")]
     Peers(#[source] p2p::Error),
+    #[error("the peer went silent")]
+    Silent,
     #[error("a reply of {len} bytes, the limit is {limit}")]
     TooLong { len: usize, limit: usize },
 }
