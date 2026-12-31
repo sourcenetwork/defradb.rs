@@ -548,6 +548,13 @@ both read-only and read-write transactions on that database.
 
 A GraphQL write error carries `extensions.outcome`, and a REST write error body carries `outcome`, whenever the server knows the result. It is `aborted` for a refusal the server knows did not commit, such as invalid input, denial, a unique-index refusal, a transaction conflict, or a closed database; it is `indeterminate` when a storage failure may have followed the commit. An error whose commit state the server cannot classify carries no outcome, and no HTTP write path classifies an overload refusal because admission queues the request instead. Go sends no `outcome` and its clients discard the extra field, so this is a Rust-only addition. A client may resend an unchanged write only when the answer says `aborted`, or when its connection was never established; a retryable status alone is not enough. GraphQL reads are POSTs but are still retried on a retryable status, while the decision to resend a GraphQL write comes from its mutation operation.
 
+# `defra.txn.retained_view_abort`: A retained view does not suppress abort cleanup
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["shared_views::retained_view_refusal_awaits_direct_abort_callbacks"]
+- **Scope:** "Native test in crates/engine/datastore/tests/shared_views.rs: Testo cannot hold a namespace view across a direct datastore commit or observe its callback completion."
+
+When a view still holds a transaction, commit awaits its direct abort callbacks exactly once and returns `Cannot commit: transaction still has references`. No commit callback runs and the staged value is absent after the view drops. Releasing the view first allows the write and only the commit callbacks.
 # `defra.txn.http_commit_bound`: A live server bounds its answer on a commit
 
 - **Parents:** ["defra.txn"]
@@ -651,7 +658,7 @@ The HTTP client sends a write (a commit, a REST write, a GraphQL mutation) again
 # `defra.txn.commit_outcome.statement_atomicity`: A failed statement in an explicit transaction leaves nothing of itself
 
 - **Parents:** ["defra.txn.commit_outcome"]
-- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones"]
+- **Scenarios:** ["txn::commit_outcome::a_failed_statement_in_an_explicit_transaction_leaves_nothing_and_keeps_earlier_ones", "txn::unique_isolation::a_self_colliding_update_rolls_back_only_its_statement"]
 
 In an explicit transaction, a document created by an earlier statement stays after a later statement fails, and the failed statement leaves nothing: a second create of the same document fails with `a document with the given ID already exists`, the transaction commits, and exactly one document reads back. A statement's failure carries no commit outcome, because the transaction is still open.
 
