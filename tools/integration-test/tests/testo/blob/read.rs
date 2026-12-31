@@ -2,9 +2,11 @@
 //! (`defra.blob.read`, `defra.blob.read.bytes`, `defra.blob.read.cap`).
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use integration_test::actions::{AddDoc, AddView, RefreshViews, Request};
+use integration_test::actions::{
+    AddCollection, AddDoc, AddView, Close, HttpAuth, NewNode, RefreshViews, Request, Restart, Start,
+};
 use integration_test::m;
-use integration_test::scenario::Common;
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -190,6 +192,266 @@ fn a_view_refresh_over_the_cap_fails_and_keeps_its_rows() {
                 ..Default::default()
             }
             .into(),
+        ])
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read.slice")]
+fn a_views_slice_is_read_once_and_past_the_end_is_refused() {
+    const PAST_THE_END: &str =
+        "bytes offset is past the end. Field: Recording.audio, Offset: 1, Size: 1";
+    let refreshes = |expected_error: Option<String>| {
+        RefreshViews {
+            expected_error,
+            ..Default::default()
+        }
+        .into()
+    };
+    TestCase {
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        ..TestCase::from_actions(vec![
+            NewNode {
+                database_dir: Some(String::new()),
+                ..Default::default()
+            }
+            .into(),
+            add(recording(None)),
+            AddView {
+                query: "Recording { audio { bytes(offset: 1, length: 2) } }".into(),
+                sdl: "type PartView @materialized(if: true) { audio: Blob }".into(),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                query: "Recording { audio { bytes(offset: 1, length: 2) } }".into(),
+                sdl: "type LivePartView @materialized(if: false) { audio: Blob }".into(),
+                ..Default::default()
+            }
+            .into(),
+            Restart::default().into(),
+            AddDoc {
+                collection: "Recording".into(),
+                doc_map: Some(json!({ "title": "talk", "audio": "aGVsbG8=" })),
+                ..Default::default()
+            }
+            .into(),
+            refreshes(None),
+            Request {
+                request: "query { PartView { audio { bytes } } }".into(),
+                expected_data: json!({
+                    "PartView": [{ "audio": { "bytes": "ZWw=" } }]
+                }),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { LivePartView { audio { bytes } } }".into(),
+                expected_data: json!({
+                    "LivePartView": [{ "audio": { "bytes": "ZWw=" } }]
+                }),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { PartView { audio { bytes(offset: 1) } } }".into(),
+                expected_data: json!({
+                    "PartView": [{ "audio": { "bytes": "bA==" } }]
+                }),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { LivePartView { audio { bytes(offset: 1) } } }".into(),
+                expected_data: json!({
+                    "LivePartView": [{ "audio": { "bytes": "bA==" } }]
+                }),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Recording".into(),
+                doc_map: Some(json!({ "title": "tiny", "audio": "aA==" })),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { LivePartView { audio { bytes } } }".into(),
+                expected_error: Some(PAST_THE_END.into()),
+                ..Default::default()
+            }
+            .into(),
+            refreshes(Some(PAST_THE_END.into())),
+            Request {
+                request: "query { PartView { audio { bytes } } }".into(),
+                expected_data: json!({
+                    "PartView": [{ "audio": { "bytes": "ZWw=" } }]
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ])
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_view_reads_the_blob_of_a_related_document() {
+    let sdl = |name: &str, materialized: bool| {
+        format!(
+            "type {name} @materialized(if: {materialized}) {{ title: String author: AuthorView }}\n\
+             interface AuthorView {{ name: String avatar: Blob }}"
+        )
+    };
+    let source = "Book { title author { name avatar { hash size bytes } } }";
+    let read = |name: &str| {
+        Request {
+            request: format!(
+                "query {{ {name} {{ title author {{ name avatar {{ hash size bytes }} }} }} }}"
+            ),
+            expected_data: json!({
+                name: [{
+                    "title": "Dune",
+                    "author": {
+                        "name": "Frank",
+                        "avatar": { "hash": m::cid(), "size": 5, "bytes": "aGVsbG8=" }
+                    }
+                }]
+            }),
+            ..Default::default()
+        }
+        .into()
+    };
+    TestCase::from_actions(vec![
+        AddCollection {
+            sdl: "type Author { name: String avatar: Blob books: [Book] }\n\
+                  type Book { title: String author: Author }"
+                .into(),
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            query: source.into(),
+            sdl: sdl("BookView", true),
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            query: source.into(),
+            sdl: sdl("LiveBookView", false),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Author".into(),
+            doc_map: Some(json!({ "name": "Frank", "avatar": "aGVsbG8=" })),
+            common: Common {
+                capture: captures([("author", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({ "title": "Dune", "author": m::r("author") })),
+            ..Default::default()
+        }
+        .into(),
+        RefreshViews::default().into(),
+        read("BookView"),
+        read("LiveBookView"),
+    ])
+    .execute();
+}
+
+/// The clients that send a signed bearer token over HTTP.
+const TOKEN_CLIENTS: &[ClientType] = &[ClientType::RustHttp, ClientType::Cli, ClientType::GoHttp];
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_whole_document_read_leaves_out_bytes_over_the_cap() {
+    let over = STANDARD.encode(vec![7u8; CAP + 1]);
+    let read = |doc: &str, expected: serde_json::Value| {
+        HttpAuth {
+            get: Some(Text::concat([
+                Text::from("/api/v0/collections/Recording/document/"),
+                Text::reference(doc),
+            ])),
+            expected_data: json!({ "status": 200, "body": m::object(expected) }),
+            common: Common {
+                identity_seed: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    TestCase {
+        client_types: Some(TOKEN_CLIENTS),
+        ..TestCase::from_actions(vec![
+            Close {
+                keep_data: true,
+                ..Default::default()
+            }
+            .into(),
+            Start {
+                enable_nac: true,
+                node_identity_seed: Some(0),
+                common: Common {
+                    identity_seed: Some(1),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: recording(None).into(),
+                common: Common {
+                    identity_seed: Some(1),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Recording".into(),
+                doc_map: Some(json!({ "title": "talk", "audio": "aGVsbG8=" })),
+                common: Common {
+                    identity_seed: Some(1),
+                    capture: captures([("doc", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Recording".into(),
+                doc_map: Some(json!({ "title": "big", "audio": over })),
+                common: Common {
+                    identity_seed: Some(1),
+                    capture: captures([("big", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            read(
+                "doc",
+                json!({
+                    "title": "talk",
+                    "audio": { "hash": m::cid(), "size": 5, "bytes": "aGVsbG8=" }
+                }),
+            ),
+            read(
+                "big",
+                json!({
+                    "title": "big",
+                    "audio": { "hash": m::cid(), "size": CAP + 1 }
+                }),
+            ),
         ])
     }
     .execute();
