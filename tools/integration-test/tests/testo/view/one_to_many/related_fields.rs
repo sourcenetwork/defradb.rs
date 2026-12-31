@@ -55,10 +55,10 @@ fn run(requests: impl IntoIterator<Item = Actions>) {
     for (view, materialized) in VIEWS.into_iter().zip([false, true]) {
         actions.push(
             AddView {
-                query: "Author { name books { name publisher { name city } } }".into(),
+                query: "Author { name books { called: name publisher { name city } } }".into(),
                 sdl: format!(
                     "type {view} @materialized(if: {materialized}) {{ name: String books: [{view}Book] }}\n\
-                     interface {view}Book {{ name: String publisher: {view}Publisher }}\n\
+                     interface {view}Book {{ called: String publisher: {view}Publisher }}\n\
                      interface {view}Publisher {{ name: String city: String }}"
                 )
                 .into(),
@@ -101,7 +101,7 @@ fn renamed_fields_of_related_documents_answer_under_their_new_names() {
         [
             answers(
                 view,
-                "works: books { title: name again: name house: publisher { called: name city } }",
+                "works: books { title: called again: called house: publisher { called: name city } }",
                 json!({ "works": [{
                     "title": "To Kill a Mockingbird",
                     "again": "To Kill a Mockingbird",
@@ -129,6 +129,32 @@ fn related_documents_answer_only_what_was_asked() {
             "books { publisher { city } }",
             json!({ "books": [{ "publisher": { "city": "Philadelphia" } }] }),
         )
+    }));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.related_fields")]
+fn a_related_document_selected_twice_answers_both_selections() {
+    run(VIEWS.into_iter().flat_map(|view| {
+        let publisher = json!({ "name": "Lippincott", "city": "Philadelphia" });
+        [
+            answers(
+                view,
+                "books { called } books { publisher { name } publisher { city } }",
+                json!({ "books": [{
+                    "called": "To Kill a Mockingbird",
+                    "publisher": publisher,
+                }] }),
+            ),
+            answers(
+                view,
+                "titles: books { called } houses: books { publisher { city } }",
+                json!({
+                    "titles": [{ "called": "To Kill a Mockingbird" }],
+                    "houses": [{ "publisher": { "city": "Philadelphia" } }],
+                }),
+            ),
+        ]
     }));
 }
 

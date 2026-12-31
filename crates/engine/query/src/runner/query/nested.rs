@@ -186,14 +186,15 @@ impl QueryRunner {
         profile.scoped_fulltext_elapsed = scoped_fulltext_start.elapsed();
         profile.scoped_fulltext = scoped_fulltext;
 
-        if collection.query.is_some() {
-            super::view_fields::select_related_fields(&mut results, select);
-        }
-
         // Strip fields from relation data that were added for filter evaluation
         // but not explicitly requested in the selection set.
         let clean_filter_only_fields_start = Instant::now();
-        let results = Self::clean_filter_only_relation_fields(results, select);
+        let results = if collection.query.is_some() {
+            super::view_fields::select_related_fields(&mut results, select);
+            results
+        } else {
+            Self::clean_filter_only_relation_fields(results, select)
+        };
         profile.clean_filter_only_fields_elapsed = clean_filter_only_fields_start.elapsed();
 
         // Apply deferred limit/offset to relation fields.

@@ -630,7 +630,7 @@ view reflects later source writes until refreshed.
 # `defra.view.related_fields`: A view's related documents answer what was asked
 
 - **Parents:** ["go.view"]
-- **Scenarios:** ["view::one_to_many::related_fields::renamed_fields_of_related_documents_answer_under_their_new_names", "view::one_to_many::related_fields::related_documents_answer_only_what_was_asked", "view::one_to_many::related_fields::a_field_a_related_type_does_not_have_is_refused"]
+- **Scenarios:** ["view::one_to_many::related_fields::renamed_fields_of_related_documents_answer_under_their_new_names", "view::one_to_many::related_fields::related_documents_answer_only_what_was_asked", "view::one_to_many::related_fields::a_related_document_selected_twice_answers_both_selections", "view::one_to_many::related_fields::a_field_a_related_type_does_not_have_is_refused"]
 - **Scope:** "all Rust clients"
 
 At any depth, the related documents of a live or materialized view answer the fields a query selects and no others, each under the name the query gives it: `{ AuthorView { books { title: name } } }` answers `title`. Selecting a field the related type does not have fails with `Cannot query field "pages" on type "BookView".`, as on a collection.

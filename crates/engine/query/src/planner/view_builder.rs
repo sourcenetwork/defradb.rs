@@ -103,9 +103,13 @@ impl Planner {
                     .get("Name")
                     .and_then(|v| v.as_str())
                     .unwrap_or_default();
-                if let Some(field_index) = target_mapping.first_index_of_name(field_name) {
-                    target_mapping
-                        .set_child_at(field_index, child_mapping_from_fields(inner_fields));
+                // A query may select the relation more than once.
+                let indexes = target_mapping
+                    .indexes_of_name(field_name)
+                    .map(|indexes| indexes.to_vec())
+                    .unwrap_or_default();
+                for index in indexes {
+                    target_mapping.set_child_at(index, child_mapping_from_fields(inner_fields));
                 }
             }
         }
