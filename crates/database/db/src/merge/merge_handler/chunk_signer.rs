@@ -85,9 +85,7 @@ impl DbMergeHandler {
             .await?;
         match refusal.map(Refusal::into_outcome) {
             None => Ok(()),
-            Some(MergeOutcome::Rejected { reason }) => Err(MergeError::ChunkRejected(format!(
-                "its signer may not update its parent: {reason}"
-            ))),
+            Some(MergeOutcome::Rejected { reason }) => Err(signer_refused(&reason)),
             Some(outcome) => Err(MergeError::MergeFailed(format!(
                 "the chunk's parent update check did not pass: {outcome:?}"
             ))),
@@ -262,10 +260,16 @@ impl DbMergeHandler {
         let refusal = self
             .check_signed_update(cid, block, UPDATE_STATUS, &parent_id, parent.schema(), None)
             .await?;
+        let worded = |outcome| match outcome {
+            MergeOutcome::Rejected { reason } => MergeOutcome::Rejected {
+                reason: signer_refused(&reason).to_string(),
+            },
+            other => other,
+        };
         Ok(refusal.map(|refusal| match refusal {
-            Refusal::Outcome(outcome) => CompositeMergePreparation::Complete(outcome),
+            Refusal::Outcome(outcome) => CompositeMergePreparation::Complete(worded(outcome)),
             Refusal::Parked(outcome) => CompositeMergePreparation::Deferred {
-                outcome,
+                outcome: worded(outcome),
                 awaiting: Deferral::Parked {
                     object: WaitKey::acp_object(&policy.id, &policy.resource_name, &parent_id),
                     refused: *cid,
@@ -438,4 +442,9 @@ async fn parent_state(
     } else {
         ParentState::Missing
     })
+}
+
+/// One wording for a refused signer, whether it was judged before the transaction or in it.
+fn signer_refused(reason: &str) -> MergeError {
+    MergeError::ChunkRejected(format!("its signer may not update its parent: {reason}"))
 }

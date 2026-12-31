@@ -336,7 +336,7 @@ async fn later_updates_need_the_parent_update_permission(
         panic!("expected a rejection, got {refused:?}");
     };
     assert!(
-        reason.contains("its signer may not update its parent")
+        reason.starts_with("chunk rejected: its signer may not update its parent: ")
             && reason.contains(stranger_did.as_str()),
         "{reason}"
     );
@@ -511,7 +511,8 @@ fn an_unsigned_peer_vector_update_is_refused() {
             panic!("expected a rejection, got {refused:?}");
         };
         assert!(
-            reason.contains("its signer may not update its parent") && reason.contains("unsigned"),
+            reason.starts_with("chunk rejected: its signer may not update its parent: ")
+                && reason.contains("unsigned"),
             "{reason}"
         );
         assert_eq!(vector_of(&peer, &id).await, None);
