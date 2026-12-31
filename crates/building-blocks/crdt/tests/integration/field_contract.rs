@@ -379,6 +379,36 @@ fn lww_legacy_incumbent_ties_like_its_canonical_state() {
     );
 }
 
+/// Older versions kept a Blob as text. A document, a peer's block and a merge all
+/// read that text as the same bytes.
+#[test]
+fn lww_text_of_an_older_blob_reads_as_its_bytes() {
+    let lww = crdt(CType::LwwRegister);
+    let field = field(FieldKind::blob(), CType::LwwRegister);
+    for (text, bytes) in [
+        ("48656C6c6f", &b"Hello"[..]),
+        ("not hex!", b"not hex!"),
+        ("abc", b"abc"),
+        ("", b""),
+    ] {
+        let expected = NormalValue::Blob(defra_core::BlobValue::inline(bytes.to_vec()));
+        let old = StoredField {
+            name: field.name.clone(),
+            kind: crdt::stored::ValueKind::Lww,
+            priority: 1,
+            value: wire(&NormalValue::String(text.into())),
+        };
+        assert_eq!(lww.decode(&field, &old.value).unwrap(), expected);
+        assert_eq!(
+            old.part()
+                .materialize_for(lww, crdt::stored::PartSchema::Field(&field)),
+            Some(expected.clone())
+        );
+        let canonical = lww.block_state(&field, 1, &old.value).unwrap();
+        assert_eq!(canonical, lww_state(&field, &expected, 1));
+    }
+}
+
 /// A schema-blind fold must not retype a canonical nullable Int array. A
 /// `[null, 1]` state is JSON-shaped to a blind decoder, and re-encoding it
 /// with a float would change the bytes the register decided on.
