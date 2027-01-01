@@ -816,14 +816,6 @@ pub fn stored_blob(value: NormalValue) -> NormalValue {
     NormalValue::Blob(defra_core::BlobValue::inline(bytes))
 }
 
-/// The JSON of a Blob an older version answered as text.
-pub fn blob_text_to_json(text: &str) -> serde_json::Value {
-    match stored_blob(NormalValue::String(text.to_owned())) {
-        NormalValue::Blob(blob) => blob_to_json(&blob),
-        _ => serde_json::Value::Null,
-    }
-}
-
 fn decode_hex_blob(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
