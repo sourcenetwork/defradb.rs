@@ -36,10 +36,12 @@ Rust anchors: `chunk` in `crates/foundation/prolly/src/chunk.rs`;
 `raise` and `collapse` in `crates/foundation/prolly/src/tree.rs`;
 `Builder` in `crates/foundation/prolly/src/build.rs`;
 `Tree::edit`, `rewrite_level` and `splice` in `crates/foundation/prolly/src/edit.rs`;
+`Tree::apply`, `rewrite_window` and `Merge` in `crates/foundation/prolly/src/batch.rs`;
 `diff` and `Walk` in `crates/foundation/prolly/src/diff.rs`;
 `Node::encode` in `crates/foundation/prolly/src/node.rs`. The edit is proved level by level
 (`rewrite_level_refines`, `rewrite_level_up`) and walked up to the root, the
-single-child collapse included (`edit_root`); `Builder`'s one-pass build gives
+single-child collapse included (`edit_root`), and so are many edits made in one
+pass (`cuts_refine`, `batch_root`); `Builder`'s one-pass build gives
 the same root (`builder_root`); and `diff`'s walk reports exactly the keys
 whose values differ (`diff_eq`, `mergeDiff_spec`). Each section below says
 what it trusts. Rust finds an edit's window by key in a sorted level; here
@@ -1211,6 +1213,261 @@ theorem lvl_nil (b : List Entry → Entry → Bool) (H : List Entry → Nat) (j 
 
 
 /-!
+## Many edits in one pass
+
+The story, in plain words. A writer often has many changes at once: each sets a
+key or removes it. Making them one by one cuts the same chunk again for every
+change that falls in it. `Tree::apply` in
+`crates/foundation/prolly/src/batch.rs` takes them all, sorted by key, and goes
+through each level once. It opens a window at the first chunk a change falls in,
+merges the changes into the old items as it cuts, and ends the window where an
+old chunk ends with nothing open and the next change lies further on. The chunks
+between two windows are kept as they are. The new chunks' references are the
+changes to the level above. What must never happen: the tree differs from the
+one the same changes give one at a time. First the merge is shown to give the
+same entries, then the windows the same chunks, then every level up to the root.
+
+What this model trusts. Rust finds each window's first chunk by key; here a
+window is any run of old chunks, as long as the level between windows did not
+change. Above the bottom level a change replaces a run of references, which the
+windows' new items stand for.
+-/
+
+-- In a sorted list every key after the first is larger than it.
+theorem sorted_head (x : Entry) (t : List Entry) (h : Sorted (x :: t)) :
+    Sorted t ∧ ∀ e ∈ t, x.1 < e.1 := by
+  -- That is what `Pairwise` says of the first entry.
+  unfold Sorted at h ⊢
+  rw [List.pairwise_cons] at h
+  exact ⟨h.2, h.1⟩
+
+-- One change: a key, and its new value, or nothing to remove it.
+abbrev Change := Nat × Option Nat
+
+-- One change made alone, as `Tree::insert` or `Tree::remove` makes it.
+def change (xs : List Entry) : Change → List Entry
+  -- A value sets the key.
+  | (k, some v) => insert k v xs
+  -- No value removes it.
+  | (k, none) => erase k xs
+
+-- What a change leaves at its key: the new entry, or nothing.
+def left : Change → List Entry
+  -- A value leaves one entry.
+  | (k, some v) => [(k, v)]
+  -- A removal leaves none.
+  | (_, none) => []
+
+-- The merge of sorted changes into sorted entries (`Merge::chunk`, then
+-- `Merge::rest` for the changes after every entry).
+def merge : List Entry → List Change → List Entry
+  -- No changes left: the entries stay as they are.
+  | xs, [] => xs
+  -- No entries left: what each change leaves.
+  | [], c :: cs => left c ++ merge [] cs
+  -- An entry and a change are next.
+  | x :: xs, c :: cs =>
+    -- The entry comes first: it stays.
+    if x.1 < c.1 then x :: merge xs (c :: cs)
+    -- The same key: the change takes the entry's place.
+    else if x.1 = c.1 then left c ++ merge xs cs
+    -- The change comes first: it goes in front of the entry.
+    else left c ++ merge (x :: xs) cs
+-- Each step uses up an entry or a change.
+termination_by xs cs => xs.length + cs.length
+
+-- With no changes, the merge is the entries.
+theorem merge_nil (xs : List Entry) : merge xs [] = xs := by
+  -- Whether or not there are entries.
+  cases xs <;> simp [merge]
+
+-- An entry before every change stays in front of the merge.
+theorem merge_front (x : Entry) (xs : List Entry) (cs : List Change) (h : ∀ c ∈ cs, x.1 < c.1) :
+    merge (x :: xs) cs = x :: merge xs cs := by
+  cases cs with
+  -- No changes: nothing moves.
+  | nil => simp [merge_nil]
+  -- The first change comes after `x`, so `x` stays.
+  | cons c cs => rw [merge, if_pos (h c (by simp))]
+
+-- The first of the sorted changes can be made alone, before merging the rest.
+theorem merge_cons (c : Change) (cs : List Change) (h : ∀ d ∈ cs, c.1 < d.1) :
+    ∀ xs : List Entry, Sorted xs → merge xs (c :: cs) = merge (change xs c) cs := by
+  obtain ⟨k, v⟩ := c
+  intro xs
+  -- One entry at a time.
+  induction xs with
+  | nil =>
+    intro _
+    -- No entries: the change leaves its entry, before every later change.
+    cases v with
+    | none => simp [merge, left, change, erase]
+    | some v => simp [merge, left, change, insert, merge_front (k, v) [] cs h]
+  | cons x xs ih =>
+    intro hs
+    -- The entries after `x` are sorted, with keys above `x`'s.
+    have ht : Sorted xs := (sorted_head x xs hs).1
+    have hx : ∀ e ∈ xs, x.1 < e.1 := (sorted_head x xs hs).2
+    rw [merge]
+    by_cases hlt : x.1 < k
+    · -- `x` comes first: it stays in both, and the rest is the smaller case.
+      have hx' : ∀ d ∈ cs, x.1 < d.1 := fun d hd => Nat.lt_trans hlt (h d hd)
+      rw [if_pos hlt, ih ht]
+      cases v with
+      | none =>
+        have he : change (x :: xs) (k, none) = x :: change xs (k, none) := by
+          simp [change, erase, show ¬ x.1 = k by omega, show ¬ k = x.1 by omega]
+        rw [he, merge_front x _ cs hx']
+      | some v =>
+        have he : change (x :: xs) (k, some v) = x :: change xs (k, some v) := by
+          simp [change, insert, show ¬ k < x.1 by omega, show ¬ k = x.1 by omega,
+            show ¬ x.1 = k by omega]
+        rw [he, merge_front x _ cs hx']
+    · rw [if_neg hlt]
+      by_cases heq : x.1 = k
+      · -- The same key: the change takes the place of `x`.
+        rw [if_pos heq]
+        cases v with
+        | none => simp [left, change, erase, heq]
+        | some v =>
+          have he : change (x :: xs) (k, some v) = (k, v) :: xs := by
+            simp [change, insert, heq]
+          rw [he, merge_front (k, v) xs cs h]; rfl
+      · -- The change comes first: `x` and the rest are untouched.
+        rw [if_neg heq]
+        cases v with
+        | none =>
+          have he : change (x :: xs) (k, none) = x :: xs := by
+            -- No entry has the key, so there is nothing to remove.
+            have hn : ∀ ys : List Entry, (∀ e ∈ ys, ¬ e.1 = k) → erase k ys = ys := by
+              intro ys
+              induction ys with
+              | nil => intro _; rfl
+              | cons y ys ihy =>
+                intro hy
+                have h1 := hy y (by simp)
+                simp [erase, Ne.symm h1, ihy (fun e he => hy e (by simp [he]))]
+            apply hn
+            intro e he
+            rcases List.mem_cons.mp he with rfl | he
+            · exact heq
+            · have := hx e he; omega
+          rw [he]; rfl
+        | some v =>
+          have he : change (x :: xs) (k, some v) = (k, v) :: x :: xs := by
+            simp [change, insert, show k < x.1 by omega]
+          rw [he, merge_front (k, v) _ cs h]; rfl
+
+-- One change keeps the entries sorted.
+theorem sorted_change (c : Change) (xs : List Entry) (hs : Sorted xs) : Sorted (change xs c) := by
+  -- Setting a key does, and removing one does.
+  obtain ⟨k, v⟩ := c
+  cases v with
+  | none => exact sorted_erase k xs hs
+  | some v => exact sorted_insert k v xs hs
+
+/-- The merge gives the entries the same changes give one at a time, in key
+order. So `Tree::apply` starts from the entries that `Tree::insert` and
+`Tree::remove` would end with. -/
+theorem merge_eq_changes (cs : List Change) (hc : cs.Pairwise (fun c d => c.1 < d.1)) :
+    ∀ xs : List Entry, Sorted xs → merge xs cs = cs.foldl change xs := by
+  -- One change at a time.
+  induction cs with
+  | nil => intro xs _; simp [merge_nil]
+  | cons c cs ih =>
+    intro xs hs
+    obtain ⟨h1, h2⟩ := List.pairwise_cons.mp hc
+    -- Make the first change alone, then merge the rest.
+    rw [merge_cons c cs h1 xs hs, List.foldl_cons]
+    exact ih h2 _ (sorted_change c xs hs)
+
+/-- One level of the pass. `Cuts b O E M` says: from the old chunks `O` and the
+level's edited items `E`, the windows and the chunks kept between them give the
+chunks `M`. -/
+inductive Cuts (b : List α → α → Bool) : List (List α) → List α → List (List α) → Prop
+  -- No change left: the old chunks are kept.
+  | keep (S : List (List α)) : Cuts b S S.flatten S
+  -- The chunks `P` before the next change are kept. The window reads the old
+  -- chunks `W` (at least one) and cuts the merged items `ys`; it stops with
+  -- nothing open, and the pass goes on from the old chunks `R` after it.
+  | window (P W R : List (List α)) (ys E : List α) (M : List (List α)) (hW : W ≠ [])
+      (hy : closes b ys) (hR : Cuts b R E M) :
+      Cuts b (P ++ (W ++ R)) (P.flatten ++ (ys ++ E)) (P ++ (chunks b ys ++ M))
+  -- The window runs to the end of the level, and may leave a chunk open.
+  | last (P W : List (List α)) (ys : List α) (hW : W ≠ []) :
+      Cuts b (P ++ W) (P.flatten ++ ys) (P ++ chunks b ys)
+
+/-- Refinement of `rewrite_window`. However many windows the pass opens over a
+cut level, its chunks are those of cutting the whole edited level again. -/
+theorem cuts_refine (b : List α → α → Bool) (O : List (List α)) (E : List α) (M : List (List α))
+    (h : Cuts b O E M) : Canon b O → chunks b E = M := by
+  -- The chunks kept before a window are closed, so they come out as they were.
+  have kept : ∀ (P Q : List (List α)) (zs : List α), Canon b (P ++ Q) → Q ≠ [] →
+      chunks b (P.flatten ++ zs) = P ++ chunks b zs := by
+    intro P Q zs hc hQ
+    have hP := canon_prefix_closed b P Q hc hQ
+    rw [chunks_append b _ _ (closes_of_all_closed b P hP),
+      chunks_of_canon b P (canon_of_closed b P hP)]
+  -- One window at a time.
+  induction h with
+  -- Nothing changed: the old chunks are the cut.
+  | keep S => exact fun hc => chunks_of_canon b S hc
+  | window P W R ys E M hW hy _ ih =>
+    intro hc
+    -- `P` is kept, the window closes, and the rest is the smaller case.
+    rw [kept P (W ++ R) _ hc (by simp [hW]), chunks_append b ys E hy,
+      ih (canon_suffix b W R (canon_suffix b P (W ++ R) hc))]
+  -- `P` is kept, and the window is the rest of the level.
+  | last P W ys hW => exact fun hc => kept P W ys hc hW
+
+/-- What the pass holds after each level, as `Tree::apply` runs it.
+`Batch b H xs xs' i L E` says: it has reached level `i`, where the old tree's
+level is `L` and the pass has made the edited level's items `E`. -/
+inductive Batch (b : List Entry → Entry → Bool) (H : List Entry → Nat) (xs xs' : List Entry) :
+    Nat → List Entry → List Entry → Prop
+  -- At the bottom: the old entries, and the entries with the changes merged in.
+  | start : Batch b H xs xs' 0 xs xs'
+  -- One level's windows give its new chunks `M`; their references are the
+  -- edited level above.
+  | step (i : Nat) (L E : List Entry) (M : List (List Entry))
+      (hw : Batch b H xs xs' i L E) (hc : Cuts b (chunks b L) E M) :
+      Batch b H xs xs' (i + 1) (up b H L) (M.map (ref H))
+
+-- Every level the pass makes is the level a fresh build of the edited entries has.
+theorem batch_levels (b : List Entry → Entry → Bool) (H : List Entry → Nat) (xs xs' : List Entry)
+    (i : Nat) (L E : List Entry) (hw : Batch b H xs xs' i L E) :
+    L = lvl b H xs i ∧ E = lvl b H xs' i := by
+  -- One level at a time.
+  induction hw with
+  -- At the bottom both are the entries.
+  | start => exact ⟨rfl, rfl⟩
+  | step i L E M _ hc ih =>
+    obtain ⟨hL, hE⟩ := ih
+    -- The old level above is the references of the old level's chunks.
+    refine ⟨by rw [hL]; rfl, ?_⟩
+    -- The edited one is the references of the cut of the whole edited level.
+    show _ = up b H (lvl b H xs' i)
+    rw [← hE, up_eq_map, cuts_refine b _ E M hc (canon_chunks b L)]
+
+/-- The pass walked to the root (`Tree::apply`). Changes `cs`, sorted by key and
+merged into the entries, give the root node of a fresh build of the entries the
+same changes leave one at a time, whatever windows each level used. -/
+theorem batch_root (b : List Entry → Entry → Bool) (H : List Entry → Nat) (xs L E : List Entry)
+    (cs : List Change) (hs : Sorted xs) (hc : cs.Pairwise (fun c d => c.1 < d.1)) (h : Nat)
+    (hw : Batch b H xs (merge xs cs) h L E) (hne : cs.foldl change xs ≠ []) :
+    rootOf b H (cs.foldl change xs) (raise b H E h).1 =
+      ((raise b H (cs.foldl change xs) 0).1, build b H (cs.foldl change xs)) := by
+  -- The merged entries are those the changes leave one at a time.
+  rw [merge_eq_changes cs hc xs hs] at hw
+  -- The edited root level is the fresh level `h`.
+  obtain ⟨_, hE⟩ := batch_levels b H xs _ h L E hw
+  subst hE
+  -- `raise` goes up from it to a level that is one chunk, and comes down to the root.
+  obtain ⟨k, hk, hrk⟩ := raise_lvl b H (cs.foldl change xs) h
+  rw [hrk]
+  exact root_from b H _ hne k hk.2.1
+
+/-!
 ## Building in one pass, one open chunk per level
 
 The story, in plain words. `Builder` in `crates/foundation/prolly/src/build.rs`
@@ -1728,14 +1985,6 @@ theorem lookup_none (k : Nat) (t : List Entry) (h : ∀ e ∈ t, k < e.1) : look
     have he := h e (by simp)
     simp only [lookup, if_neg (show e.1 ≠ k by omega)]
     exact ih (fun e' he' => h e' (by simp [he']))
-
--- In a sorted list every key after the first is larger than it.
-theorem sorted_head (x : Entry) (t : List Entry) (h : Sorted (x :: t)) :
-    Sorted t ∧ ∀ e ∈ t, x.1 < e.1 := by
-  -- That is what `Pairwise` says of the first entry.
-  unfold Sorted at h ⊢
-  rw [List.pairwise_cons] at h
-  exact ⟨h.2, h.1⟩
 
 /-- The reference report means what `diff` promises: for two sorted entry lists
 it holds a key with its two values exactly when the values differ, `none`

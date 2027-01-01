@@ -39,7 +39,7 @@ fn view_one_to_many_with_alias_on_inner() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         books: [BookView]
                     }
@@ -134,7 +134,7 @@ fn view_one_to_many_with_alias_on_outer() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         fullName: String
                         books: [BookView]
                     }

@@ -33,11 +33,15 @@ impl crate::database::DB {
                     &version.collection_id,
                 )
                 .await?;
+                let replaces_on_demand =
+                    crate::view::activation::serves_on_demand(&systemstore, &version.name).await?;
                 systemstore
                     .set(
                         &CollectionNameKey::new(&version.name).bytes(),
                         version_id.as_bytes(),
                     )
+                    .await?;
+                self.activate_new_view_version(txn, &version, replaces_on_demand)
                     .await?;
             }
         }

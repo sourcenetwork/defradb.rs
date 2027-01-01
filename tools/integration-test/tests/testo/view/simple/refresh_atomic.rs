@@ -1,6 +1,7 @@
 use integration_test::actions::{
-    AddCollection, AddDoc, AddView, DeleteCollection, RefreshViews, Request, Truncate, UpdateDoc,
+    AddCollection, AddDoc, AddView, RefreshViews, Request, Truncate, UpdateDoc,
 };
+use integration_test::failing_view_build;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::{json, Value};
@@ -22,27 +23,23 @@ fn failed_refresh_preserves_previous_rows() {
                 ..Default::default()
             }
             .into(),
+            failing_view_build::add_lens("value").into(),
             AddView {
                 query: "ReceiptSource { value }".into(),
-                sdl: "type ReceiptView @materialized(if: true) { value: Int }".into(),
+                sdl: "type ReceiptView @storage(mode: Materialized) { value: Int }".into(),
+                transform_cid: failing_view_build::transform(),
                 ..Default::default()
             }
             .into(),
-            Truncate {
+            AddDoc {
                 collection: "ReceiptSource".into(),
-                ..Default::default()
-            }
-            .into(),
-            DeleteCollection {
-                names: vec!["ReceiptSource".into()],
+                doc_map: Some(json!({})),
                 ..Default::default()
             }
             .into(),
             RefreshViews {
                 collection_name: Some("ReceiptView".into()),
-                expected_error: Some(
-                    "failed to execute view query: collection not found: ReceiptSource".into(),
-                ),
+                expected_error: Some(failing_view_build::BUILD_ERROR.into()),
                 ..Default::default()
             }
             .into(),
@@ -83,7 +80,7 @@ fn refresh_replaces_previous_rows() {
             .into(),
             AddView {
                 query: "ReceiptSource { value }".into(),
-                sdl: "type ReceiptView @materialized(if: true) { value: Int }".into(),
+                sdl: "type ReceiptView @storage(mode: Materialized) { value: Int }".into(),
                 ..Default::default()
             }
             .into(),
@@ -188,7 +185,7 @@ fn named_refresh_preserves_arrays_larger_than_the_view_size_constraint() {
             .into(),
             AddView {
                 query: "User { name pointsListInt pointsListFloat32 pointsListFloat64 }".into(),
-                sdl: r#"type UserView @materialized(if: true) {
+                sdl: r#"type UserView @storage(mode: Materialized) {
                     name: String
                     pointsListInt: [Int!] @constraints(size: 2)
                     pointsListFloat32: [Float32!] @constraints(size: 2)
@@ -201,7 +198,7 @@ fn named_refresh_preserves_arrays_larger_than_the_view_size_constraint() {
             // A refresh that ignores the selector would also populate this cache.
             AddView {
                 query: "User { name }".into(),
-                sdl: "type UserNames @materialized(if: true) { name: String }".into(),
+                sdl: "type UserNames @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }
             .into(),

@@ -7,6 +7,9 @@ use super::{Marks, ProllyNodes, ReclaimPage};
 use crate::corekv::Store;
 use crate::dyn_store::DynStore;
 
+/// How long after one page a node reclaims the next.
+pub const RECLAIM_PERIOD: Duration = Duration::from_secs(60);
+
 /// Runs one page of [`ProllyNodes::reclaim`] against the stored roots every `period`
 /// on the calling worker, forever. Each page examines at most `limit` node
 /// keys and resumes where the last one stopped. A sweep marks once, from a
