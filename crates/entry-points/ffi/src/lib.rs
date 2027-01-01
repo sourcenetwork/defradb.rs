@@ -19,6 +19,7 @@ pub mod action;
 pub mod api;
 pub mod backup;
 pub mod batch;
+pub mod blob_reader;
 pub mod blob_writer;
 pub mod block;
 pub mod call;
