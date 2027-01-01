@@ -310,6 +310,7 @@ mod simple {
     mod with_group_sum_filter;
     mod with_group_sum_limit;
     mod with_group_sum_limit_offset;
+    mod with_group_target_filter;
     mod with_group_typename;
     mod with_limit_offset;
     mod with_max;
@@ -325,6 +326,7 @@ mod simple {
     mod with_operation_name;
     mod with_order;
     mod with_order_filter;
+    mod with_repeated_field;
     mod with_restart;
     mod with_similarity;
     mod with_similarity_flat_index_limits;

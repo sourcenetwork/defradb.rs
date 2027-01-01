@@ -45,7 +45,7 @@ fn view_simple_with_transform_aggregate() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserStdDev @materialized(if: false) {
+                    type UserStdDev @storage(mode: OnDemand) {
                         stddev: String
                     }
                 "#

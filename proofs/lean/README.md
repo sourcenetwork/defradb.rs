@@ -42,6 +42,7 @@ The model proves:
 |---|---|---|
 | `ProjectionContext.projection_requires_database`, `foreign_owner_refused`, `absent_owner_skips` | Only the DB's owner context projects. A foreign context is refused; an absent context skips projection. | `crates/database/db/src/document_projection.rs` |
 | `NodeSigningChoice.default_build_unchanged`, `identity_only_runs_as_caller`, `identity_only_never_signs`, `identity_only_never_refused` | A node's identity and its signing are separate: an identity-only node runs each request as its caller and never signs, and a node built without `with_identity_only` runs requests as before. | `crates/entry-points/defra-node/src/lib.rs`, `crates/entry-points/defra-node/src/assemble.rs` |
+| `SleepTicks.covers` / `first` / `bounded` | A sleep uses the first whole tick covering its duration and never wraps the deadline. | `crates/foundation/workers/src/worker/timers.rs` |
 | `NodeSigningChoice.execute_as_keeps_the_caller`, `execute_as_signs_as_the_caller`, `execute_as_unsigned_without_signing`, `execute_as_refuses_a_missing_signer` | `ScopedNode::execute` signs with the node key without making the request act as the node, keeps the caller's identity and DAC bypass, stays unsigned when signing is disabled, and refuses when the configured signer is missing. | `crates/entry-points/defra-node/src/node_core/execute.rs`, `crates/entry-points/defra-node/src/signed_query/mod.rs` |
 | `NodeSigningChoice.begin_and_execute_agree`, `owner_before_disagreed`, `default_owner_unchanged` | A transaction the node begins and every request the node runs in it, signed or not, agree on its owner: the node's principal, no one on an identity-only node. The old owner (the DID whenever the node had one) disagreed on an identity-only node; a default build owns its transactions as before. | `crates/entry-points/defra-node/src/lib.rs`, `crates/entry-points/defra-node/src/signed_query/mod.rs`, `crates/entry-points/defra-node/src/ops/request.rs` |
 | `RequestDrain.start_keeps_permit`, `finish_keeps_permit`, `dropped_waiter_keeps_permit`, `expired_task_loses_permit`, `task_guard_survives_cancellation`, `caller_guard_is_abandoned`, `begin_open_has_owner`, `abandoned_begin_is_closed` | A running worker keeps its admission, and an edge-admitted commit task owns its guard when the caller stops waiting. | `crates/entry-points/defra-node/src/signed_query/mod.rs`, `crates/entry-points/defra-node/src/transaction.rs` |
@@ -87,6 +88,7 @@ The model proves:
 | `PieceList.decode_encode` / `encode_injective` / `spec_survives_decode` / `decode_trailing` / `root_commits` / `decode_refuses_empty_entry` / `neg_decode_reads_empty_entry` / `decode_refuses_over_ceiling` | A list's layout version, its cut spec and its pieces read back from the bytes it writes, so one root names one cut of one value; bytes past the last piece are refused, and so is a piece of no bytes or one past the ceiling, which the same entry bytes would read without the check. | `crates/foundation/pieces/src/list.rs` |
 | `PieceList.locate_iff` / `locate_inside` / `locate_absolute` / `region_some_iff` / `region_first_le_last` / `region_inside` | The walk answers a byte with the piece holding it and its offset inside, and adds up the pieces before it plus that offset to exactly the byte asked for; a range names the pieces it covers, first before last, with a skip and a reach that lie inside those pieces. | `crates/foundation/pieces/src/list.rs`, `crates/foundation/pieces/src/offset.rs` |
 | `PublicationOrder.decode_encode` / `encode_injective` / `decode_refuses_other_length` / `decode_refuses_short_and_long` / `other_handle_never_stale` / `same_handle_stale_iff` / `refused_from_written_order` | The order stored beside a tree's roots (the publishing handle as 16 bytes, then its put generation as 8, each biggest byte first) reads back as the handle and generation written, so the bytes name one of each. Bytes of any other length are refused as malformed, one byte short or over included. A publication is stale only against its own handle's later generation: another handle, such as a restart, is never stale. | `crates/engine/storage/src/stores/prolly_nodes/publish.rs` |
+| `TimerDispatch.remaining` / `expired` / `saturated` | A queued timer preserves the original due tick even at the clock limit. | `crates/foundation/workers/src/pool/deadline.rs` |
 | `PieceList.Cbor.encodeBytes` / `decodeBytes_encodeBytes` / `decodeBytes_canonical` / `encodeBytes_injective` / `decodeBytes_refuses_widened` / `decodeBytes_refuses_empty_entry` / `decodeBytes_refuses_over_ceiling` / `decodeBytes_refuses_nonAscii` / `textRead_refuses_nonAscii` / `entryWire_sizes` | A list's own bytes are the only bytes that read as it: the CBOR map the crate writes — five keys, the seven of the spec, the pieces — reads back as the list it was written from, re-writing what it read refuses a number written wider than it needs and refuses a piece of no bytes or one past the cutter's ceiling as `Entry::new` does, and no other bytes read as that list, so one root names one list. A piece's entry is 36, 37, 38 or 40 bytes by how long the piece is, and the empty list is 75. Texts are the bytes Rust writes for them for every ASCII name (`chars_utf8Bytes`), which every round trip here takes its names to be: the reader reads an ASCII text only (`textRead_refuses_nonAscii`), and a list naming a non-ASCII cutter or gear table is read by the crate as UTF-8 and refused by the model (`decodeBytes_refuses_nonAscii`). | `crates/foundation/pieces/src/list.rs`, `crates/foundation/pieces/src/cutter/spec.rs` |
 | `PieceList.chars_utf8Bytes` / `ascii_length_utf8ByteSize` | A name's characters, one number each, are the bytes UTF-8 writes for it and are as many as its byte length, for every ASCII name: the model's texts and counts are Rust's DAG-CBOR texts and counts there, and a name outside ASCII is refused by the model, which states nothing about it beyond that. | `crates/foundation/pieces/src/cutter/spec.rs` |
 | `PieceList.valid_total_ge_length` / `valid_lengths_fit_the_wire` / `valueId_cut_independent` / `cuts_whole` | A valid list holds at least as many bytes as it has pieces, its lengths fit the thirty-two bits they are written in, and the value id is the digest of the whole value however it was cut: pieces of a value always add up to it. | `crates/foundation/pieces/src/value_id.rs`, `crates/foundation/pieces/src/list.rs` |
@@ -125,6 +127,11 @@ Node startup after a store rewrite (`MissingStoreRoot`):
 - `original` and `untrusted`: no axioms
 - `empty`: `[propext]`
 
+Global argument precedence (`GlobalOptionOrder`): The last explicit value wins on either side of a command.
+See `crates/entry-points/cli/src/cli.rs`.
+
+- `placement`, `fallback`: *(no axioms)*
+
 View ACP cleanup and action recovery:
 
 - `ViewAcpAbort.commit_keeps`, `abort_cleans_unused`, `abort_keeps_twin`: *(no axioms)*. Transaction aborts undo only registrations no committed view uses; commits retain their registrations.
@@ -134,6 +141,11 @@ View ACP cleanup and action recovery:
 - `ViewActionOutcome.completion_count`: `[propext]`; `completion_status`: `[propext, Quot.sound]`. Recovery reports every completed action.
 - `ViewOutcomeVisibility.eventPresenceImpliesCacheRestored`, `nonlandedDoesNotAnnounce`: `[propext]`; `failedReloadDoesNotAnnounce`: *(no axioms)*. Recovery announces only durable state whose live catalog was restored.
 - `ViewAcpCleanupGeneration.legacy_is_distinct`, `encoded_token_fits`: `[propext, Quot.sound]`; `encoding_is_injective`: `[propext]`; `allocation_order_is_preserved`: *(no axioms)*. Durable cleanup tokens remain distinct from legacy tokens and preserve engine allocation order.
+
+PostgreSQL parameter types (`PgParameterOid`): An unrecognized declaration cannot become a request for inference.
+See `crates/database/pg-compat/src/wire/process.rs`.
+
+- `accepted`, `first_bad`, `later_bad`: *(no axioms)*
 
 HTTP client redirects (`HttpClient.Redirect`):
 
@@ -184,6 +196,11 @@ See `crates/entry-points/cli/src/commands/client/http_client/types.rs`.
 
 - `missing`, `explicit`, `errors`: *(no axioms)*
 
+Named saves after migration (`MigratedNamedSave`): A patch overrides the migrated value only for supplied fields.
+See `crates/engine/query/src/plan/mutation/upsert.rs`.
+
+- `omitted`, `overrideValue`, `discard`: *(no axioms)*
+
 Provider ranking (`ProviderHealth.Ranking`):
 
 - `ProviderHealth.rank_perm`, `rank_keeps_healthy_source_first`, `stale_starts_over`, `forget_keeps_fresh`, `forget_drops_stale`: `[propext]`
@@ -193,6 +210,12 @@ Composite membership order (`MembershipOrder`):
 
 - `all_rows`, `page`: `[propext]`
 - `first_page`: *(no axioms)*
+
+Nested aggregate targets (`SubgroupTargets`): Subtotals share visible input without sharing a filter.
+See `crates/engine/query/src/plan/groupby/rendering.rs`.
+
+- `selected`: `[propext]`
+- `partition`: `[propext, Quot.sound]`
 
 DAG fetch arbitration (`Arbitration`, 48 theorems):
 
@@ -232,6 +255,11 @@ Postgres JSONB results (`PgJsonbResult`):
 - `native`: no axioms
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
+
+Worker sleep deadlines (`SleepTicks`):
+
+- `covers`, `first`: `[propext, Quot.sound]`
+- `bounded`: `[propext, Classical.choice, Quot.sound]`
 
 Peer key loading (`PeerKeyLoad`):
 
@@ -308,6 +336,12 @@ Convergence:
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
+Nullable PostgreSQL pages (`SqlPageBounds`): A missing cap and a missing skip are independent. Zero still requests an empty page.
+See `crates/database/pg-compat/src/bridge/dml.rs`.
+
+- `suffix`: *(no axioms)*
+- `prefixRows`, `allRows`, `zeroRows`: `[propext]`
+
 Generic `CrdtField` core:
 
 - `CrdtField.swap`: *(no axioms)*
@@ -352,6 +386,7 @@ Field instantiations:
 - `VectorMemoryBudget.replace_within_limit`: `[propext, Quot.sound]`
 - `VectorMemoryBudget.replace_conserves`: *(no axioms)*
 - `VectorDropPending.page_is_ordered_prefix`, `page_within_cap`, `runs_delete_only_selected_positions`, `sparse_page_work_within_cap`: `[propext, Quot.sound]`
+- `TimerDispatch.remaining`, `TimerDispatch.expired`: `[propext]`; `TimerDispatch.saturated`: *(no axioms)*.
 - `JsonCursorBoundary.resume`, `JsonCursorBoundary.backwards`: `[propext]`
 - `StoreCompactionSlices.tile_exactly_once`, `merge_neighbours_exactly_once`, `splice_ascending`: `[propext, Quot.sound]`
 - `StoreCompactionSlices.halving_ascending`: `[propext, Quot.sound]`

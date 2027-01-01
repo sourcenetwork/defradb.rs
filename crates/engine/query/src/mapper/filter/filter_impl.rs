@@ -3,7 +3,7 @@
 use serde_json::{Map, Value as JsonValue};
 use tracing::instrument;
 
-use super::eval::{eval_op, values_equal};
+use super::eval::{blob_identity, eval_op, values_equal};
 use super::op::FilterOp;
 use super::source::{EnclosingArgument, FilterSource};
 use crate::document::DocumentMapping;
@@ -346,6 +346,15 @@ impl Filter {
                 .cloned()
                 .unwrap_or(JsonValue::Null);
 
+            // A Blob compares by the identity of its bytes, not by where they
+            // are stored; a JSON field's object is still compared whole.
+            let blob = mapping.is_blob_field(key);
+            let field_value = if blob {
+                blob_identity(&field_value)
+            } else {
+                field_value
+            };
+
             // Handle null field conditions: {Name: null} is equivalent to {Name: {_eq: null}}
             if value.is_null() {
                 if !values_equal(&field_value, &JsonValue::Null) {
@@ -425,7 +434,12 @@ impl Filter {
                         QueryError::invalid_filter(format!("unknown operator: {}", op_str))
                     })?;
 
-                    if !eval_op(&field_value, op, expected)? {
+                    let matched = if blob {
+                        eval_op(&field_value, op, &blob_identity(expected))?
+                    } else {
+                        eval_op(&field_value, op, expected)?
+                    };
+                    if !matched {
                         return Ok(false);
                     }
                 }

@@ -48,7 +48,7 @@ fn nac_gates_get_collection_by_name_authorized_identity_allow_access() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": null,
                             "Fields": [

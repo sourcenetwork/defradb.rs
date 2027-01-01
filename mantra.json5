@@ -26,6 +26,8 @@
             { path: "crates/database/db/tests/block/", source: "content", pattern: "*/client_create_graph.rs" },
             { path: "crates/database/db/tests/stream/", source: "content", pattern: "*/signing_session.rs" },
             { path: "crates/entry-points/ffi/src/remote_signer/", source: "content", pattern: "*/registration_tests.rs" },
+            // No testo client calls the C API's document read.
+            { path: "crates/entry-points/ffi/src/document/", source: "content", pattern: "*/tests.rs" },
             // Testo covers an unrelated update and backfill lookup. The DB
             // fixture compares the live index with a collection rebuild.
             // Mantra matches the whole path, not just the file name.
@@ -42,6 +44,8 @@
             { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
             { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
+            // Which document a stored piece belongs to is not visible to a client.
+            { path: "crates/database/db/tests/write/", source: "content", pattern: "*/piece_owner.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
             // Stores from before built-in type names were reserved, which no
@@ -64,6 +68,8 @@
             { path: "crates/engine/query/src/planner/builder/cursor/", source: "content", pattern: "*/round_trip.rs" },
             // The transaction test pins an inactive writer during definition deletion.
             { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
+            // How a value is cut into pieces and listed is not visible to a client.
+            { path: "crates/foundation/pieces/", source: "content", pattern: "*.rs" },
             // Only the database handle distinguishes the typed error after close.
             { path: "crates/database/db/src/database/", source: "content", pattern: "*/close_tests.rs" },
             // Node tests of requirements testo cannot reach: testo cannot

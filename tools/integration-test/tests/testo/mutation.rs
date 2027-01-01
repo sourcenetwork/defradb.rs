@@ -80,6 +80,7 @@ mod mix {
 }
 mod purge;
 mod save_many;
+mod save_migrated;
 mod special {
     mod invalid_operation;
 }

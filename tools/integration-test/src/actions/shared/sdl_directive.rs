@@ -1,64 +1,89 @@
-//! The Rust-only SDL directives a Go node does not know.
+//! The SDL directives a scenario declares, and the Rust-only ones a Go node
+//! does not know.
 
 /// The `@chunk` directive.
 const CHUNK: &str = "@chunk";
 /// The `@pieces` directive.
 const PIECES: &str = "@pieces";
 
+/// One directive an SDL declares: where its `@` is, its name, and the byte
+/// just past the name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Directive<'sdl> {
+    pub at: usize,
+    pub name: &'sdl str,
+    pub name_end: usize,
+}
+
 /// The first `@chunk` or `@pieces` directive `sdl` declares, skipping comments
 /// and string literals, or `None` when it declares neither.
 pub fn rust_only_directive(sdl: &str) -> Option<&'static str> {
+    directives(sdl).find_map(|directive| match directive.name {
+        "pieces" => Some(PIECES),
+        "chunk" => Some(CHUNK),
+        _ => None,
+    })
+}
+
+/// Every directive `sdl` declares, in order, skipping comments and string
+/// literals.
+pub(crate) fn directives(sdl: &str) -> impl Iterator<Item = Directive<'_>> {
     let bytes = sdl.as_bytes();
     let mut i = 0;
+    std::iter::from_fn(move || {
+        while i < bytes.len() {
+            match bytes[i] {
+                b'#' => i = comment_end(bytes, i),
+                // A BOM is an ignored token in GraphQL too.
+                0xef if bytes[i..].starts_with(&[0xef, 0xbb, 0xbf]) => i += 3,
+                b'"' => i = string_end(bytes, i),
+                b'@' => {
+                    let at = i;
+                    // `@` and the name are separate tokens, so whitespace or a
+                    // comment may sit between them.
+                    let start = skip_ignored(bytes, i + 1);
+                    let name_end = bytes[start..]
+                        .iter()
+                        .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+                        .map_or(bytes.len(), |offset| start + offset);
+                    i = name_end.max(i + 1);
+                    return Some(Directive {
+                        at,
+                        name: &sdl[start..name_end],
+                        name_end,
+                    });
+                }
+                _ => i += 1,
+            }
+        }
+        None
+    })
+}
+
+/// Where the string or block string starting at `i` ends.
+fn string_end(bytes: &[u8], mut i: usize) -> usize {
+    if bytes[i..].starts_with(b"\"\"\"") {
+        i += 3;
+        while i < bytes.len() {
+            if bytes[i..].starts_with(b"\\\"\"\"") {
+                i += 4;
+            } else if bytes[i..].starts_with(b"\"\"\"") {
+                return i + 3;
+            } else {
+                i += 1;
+            }
+        }
+        return i;
+    }
+    i += 1;
     while i < bytes.len() {
         match bytes[i] {
-            b'#' => i = comment_end(bytes, i),
-            // A BOM is an ignored token in GraphQL too.
-            0xef if bytes[i..].starts_with(&[0xef, 0xbb, 0xbf]) => i += 3,
-            b'"' if bytes[i..].starts_with(b"\"\"\"") => {
-                i += 3;
-                while i < bytes.len() {
-                    if bytes[i..].starts_with(b"\\\"\"\"") {
-                        i += 4;
-                    } else if bytes[i..].starts_with(b"\"\"\"") {
-                        i += 3;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-            }
-            b'"' => {
-                i += 1;
-                while i < bytes.len() {
-                    match bytes[i] {
-                        b'\\' => i += 2,
-                        b'"' => {
-                            i += 1;
-                            break;
-                        }
-                        _ => i += 1,
-                    }
-                }
-            }
-            b'@' => {
-                // `@` and the name are separate tokens, so whitespace or a
-                // comment may sit between them.
-                let start = skip_ignored(bytes, i + 1);
-                let name_end = bytes[start..]
-                    .iter()
-                    .position(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
-                    .map_or(bytes.len(), |offset| start + offset);
-                match &sdl[start..name_end] {
-                    "pieces" => return Some(PIECES),
-                    "chunk" => return Some(CHUNK),
-                    _ => i = name_end.max(i + 1),
-                }
-            }
+            b'\\' => i += 2,
+            b'"' => return i + 1,
             _ => i += 1,
         }
     }
-    None
+    i
 }
 
 /// Where the comment starting at `i` ends: GraphQL ends a line on `\n` or `\r`.
@@ -70,7 +95,7 @@ fn comment_end(bytes: &[u8], mut i: usize) -> usize {
 }
 
 /// The first byte from `i` that is not whitespace, a comma or a comment.
-fn skip_ignored(bytes: &[u8], mut i: usize) -> usize {
+pub(crate) fn skip_ignored(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() {
         match bytes[i] {
             b' ' | b'\t' | b'\n' | b'\r' | b',' => i += 1,

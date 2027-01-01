@@ -373,6 +373,7 @@ impl IndexManager {
             | NormalValue::Float32(_)
             | NormalValue::String(_)
             | NormalValue::Bytes(_)
+            | NormalValue::Blob(_)
             | NormalValue::Time(_)
             | NormalValue::Document(_)
             | NormalValue::JsonLeaf(_)

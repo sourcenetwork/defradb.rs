@@ -28,7 +28,7 @@ impl QueryRunner {
     #[instrument(
         name = "query.execute_nested_select",
         level = "debug",
-        skip(self, select, fetcher, identity),
+        skip(self, select, fetcher, identity, refusals),
         fields(collection = %select.collection_name, field = %select.field.output_name())
     )]
     pub(crate) async fn execute_nested_select_with_planner(
@@ -37,6 +37,7 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
+        refusals: &mut Vec<crate::error::QueryError>,
     ) -> Result<JsonValue> {
         let mut profile = NestedQueryProfile::default();
 
@@ -44,9 +45,12 @@ impl QueryRunner {
         // Get all collections from provider for join planning
         let collections_map = self.collections_map().await?;
 
-        // Validate groupBy and field references before planning
+        // Validate groupBy, field references and Blob refusals before planning;
+        // a nested select's own filter and order are checked here too.
         let collection = self.get_collection(&select.collection_name).await?;
-        super::super::plan::validate_select(select, &collection)?;
+        let collections: Vec<CollectionVersion> =
+            collections_map.values().map(|c| (**c).clone()).collect();
+        super::super::plan::validate_select_in(select, &collection, &collections)?;
 
         let float32_targets = super::relation_aggregate::float32_relation_targets(
             select,
@@ -54,11 +58,14 @@ impl QueryRunner {
             &collections_map,
         );
 
+        // Which of a filtered related collection's fields are Blobs, so its
+        // related-document filters compare them by identity.
+        let blob_targets =
+            super::relation_aggregate::blob_relation_targets(select, &collection, &collections_map);
+
         // Create a fetcher wrapper that can be shared across plan nodes
         // We need to wrap the reference in an Arc-compatible struct
         let fetcher_arc = FetcherWrapper::new(fetcher);
-        let collections: Vec<CollectionVersion> =
-            collections_map.values().map(|c| (**c).clone()).collect();
 
         // Pre-compute FTS scores from the inverted index before planning.
         // Supports dotted relation paths like `file.name` and `functions.content`
@@ -71,6 +78,15 @@ impl QueryRunner {
         profile.precompute_fulltext_elapsed = precompute_fulltext_start.elapsed();
 
         let index_estimates = estimate_select(fetcher, &collection, select).await?;
+        let view_orders = self
+            .view_orders(&select.collection_name, &collections_map)
+            .await;
+        let live_views = super::super::live_views::live_views(
+            fetcher,
+            &select.collection_name,
+            &collections_map,
+        )
+        .await?;
 
         let plan_build_start = Instant::now();
         let mut planner = Planner::new(collections)
@@ -84,14 +100,19 @@ impl QueryRunner {
             .with_retry_inputs(self.retry_inputs.clone())
             .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_cutters(self.cutters.clone())
-            .with_index_estimates(index_estimates);
+            .with_index_estimates(index_estimates)
+            .with_live_views(live_views)
+            .with_view_orders(view_orders);
         if !fts_scores.is_empty() {
             planner = planner.with_fts_scores(fts_scores);
         }
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
         }
-        let plan_result = planner.plan_with_index_info(select)?;
+        if self.view_sources {
+            planner = planner.with_view_sources();
+        }
+        let plan_result = planner.plan_request(select)?;
         profile.plan_build_elapsed = plan_build_start.elapsed();
         warnings.extend(plan_result.warnings);
         let mut plan = plan_result.plan;
@@ -121,7 +142,11 @@ impl QueryRunner {
                 }
 
                 let doc_render_start = Instant::now();
-                let mut json = self.doc_to_json(plan.take_value(), &mapping)?;
+                let mut json = super::super::plan::doc_to_json_with_refusals(
+                    plan.take_value(),
+                    &mapping,
+                    refusals,
+                )?;
                 profile.doc_render_elapsed += doc_render_start.elapsed();
 
                 // Strip ordering-only fields from nested objects.
@@ -165,11 +190,12 @@ impl QueryRunner {
         // Post-process relation-based aggregates
         // For aggregates like _count(books: {}), compute the value from joined data
         let relation_aggregate_start = Instant::now();
-        let results = self.compute_relation_aggregates(
+        let results = Self::compute_relation_aggregates(
             results,
             select,
             &aggregate_internal_keys,
             &float32_targets,
+            &blob_targets,
         )?;
         profile.relation_aggregate_elapsed = relation_aggregate_start.elapsed();
 
@@ -178,7 +204,7 @@ impl QueryRunner {
         // while avoiding a full-corpus BM25 pass for session-scoped child queries.
         let mut scoped_fulltext = ScopedFulltextProfile::default();
         let scoped_fulltext_start = Instant::now();
-        let results = Self::apply_scoped_relation_fulltext_with_profile(
+        let mut results = Self::apply_scoped_relation_fulltext_with_profile(
             results,
             select,
             &mut scoped_fulltext,
@@ -189,7 +215,18 @@ impl QueryRunner {
         // Strip fields from relation data that were added for filter evaluation
         // but not explicitly requested in the selection set.
         let clean_filter_only_fields_start = Instant::now();
-        let results = Self::clean_filter_only_relation_fields(results, select);
+        let results = if collection.query.is_some() {
+            super::view_fields::select_related_fields(
+                &mut results,
+                select,
+                &collection,
+                &collections_map,
+                refusals,
+            )?;
+            results
+        } else {
+            Self::clean_filter_only_relation_fields(results, select)
+        };
         profile.clean_filter_only_fields_elapsed = clean_filter_only_fields_start.elapsed();
 
         // Apply deferred limit/offset to relation fields.
@@ -198,6 +235,13 @@ impl QueryRunner {
         let relation_limits_start = Instant::now();
         let results = Self::apply_relation_limits(results, select);
         profile.relation_limits_elapsed = relation_limits_start.elapsed();
+        // Row by row, so the memory budget stops the read before every value is loaded.
+        let mut checked = crate::limits::ResultRows::new(self.context().result_memory_bytes());
+        for mut row in results {
+            crate::document::fill(&mut row, fetcher, refusals).await;
+            checked.push(row)?;
+        }
+        let results = checked.into_rows();
         profile.result_count = results.len();
 
         debug!(
@@ -275,7 +319,7 @@ impl QueryRunner {
     /// the filter can evaluate on rendered JSON. This causes the relation field to
     /// appear in output even though the user didn't request it. This function
     /// retains only the fields explicitly listed in each nested Select.
-    fn clean_filter_only_relation_fields(
+    pub(crate) fn clean_filter_only_relation_fields(
         mut results: Vec<JsonValue>,
         select: &Select,
     ) -> Vec<JsonValue> {
@@ -306,6 +350,9 @@ impl QueryRunner {
                         }
                         Requestable::FullTextSearch(fts) => {
                             allowed.insert(fts.output_name().to_string());
+                        }
+                        Requestable::Blob(blob) => {
+                            allowed.insert(blob.field.output_name().to_string());
                         }
                     }
                 }
