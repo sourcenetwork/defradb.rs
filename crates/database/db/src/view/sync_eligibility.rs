@@ -29,27 +29,23 @@ impl crate::database::DB {
         refusal
     }
 
-    /// The view listing's `Sync` for the view `collection`, a name or a
-    /// collection ID (`defra.view.status.listing.fields`); `None` when it
-    /// is not an active view here.
-    pub async fn view_sync_status(&self, collection: &str) -> Result<Option<SyncStatus>> {
-        let txn = self.new_txn(true).await?;
-        let status = async {
-            let catalogue = self.catalogue(&txn).await?;
-            let Some(view) = catalogue.view(collection) else {
-                return Ok(None);
-            };
-            let refusal = match self.view_refusal(&txn, &catalogue, view).await? {
-                Some(refusal) => Some(refusal),
-                None => {
-                    served_sources_refusal(&txn, &catalogue, view.root_id, &view.version_id).await?
-                }
-            };
-            Ok(Some(SyncStatus::of(refusal.as_ref())))
-        }
-        .await;
-        let _ = txn.discard();
-        status
+    /// The view listing's `Sync` for the active view `view`
+    /// (`defra.view.status.listing.fields`): its own refusal first, then that
+    /// of the output it serves, which can be an earlier definition's.
+    pub(super) async fn view_sync_status_in(
+        &self,
+        txn: &DbTxn,
+        catalogue: &Catalogue,
+        view: &CollectionVersion,
+        serving: Option<&str>,
+    ) -> Result<SyncStatus> {
+        let refusal = match (self.view_refusal(txn, catalogue, view).await?, serving) {
+            (None, Some(serving)) => {
+                served_sources_refusal(txn, catalogue, view.root_id, serving).await?
+            }
+            (refusal, _) => refusal,
+        };
+        Ok(SyncStatus::of(refusal.as_ref()))
     }
 
     async fn view_sync_refusal_in(
@@ -227,7 +223,7 @@ impl crate::database::DB {
 /// The collection versions of one snapshot, read once for every question a
 /// check asks of them.
 pub(crate) struct Catalogue {
-    versions: Vec<CollectionVersion>,
+    pub(super) versions: Vec<CollectionVersion>,
     /// The ones that resolve queries here: active and bound to a name.
     held: Vec<CollectionVersion>,
     registered: RapidHashMap<String, String>,
@@ -244,7 +240,7 @@ impl crate::database::DB {
     /// The catalogue `txn` reads. A writing transaction reads its own, as a
     /// definition change committed meanwhile must abort what it decides; a
     /// read-only one takes the kept one of its snapshot's schema version.
-    async fn catalogue(&self, txn: &DbTxn) -> Result<Arc<Catalogue>> {
+    pub(super) async fn catalogue(&self, txn: &DbTxn) -> Result<Arc<Catalogue>> {
         let version = if txn.is_readonly()? && txn.pinned_version().is_none() {
             txn.schema_version().await?
         } else {

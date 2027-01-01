@@ -31,6 +31,9 @@ use crate::error::{Error, Result};
 /// them.
 const UNSTAGE_AT_ONCE: u64 = 256;
 
+/// How many keys [`staged_count`] reads before it lets other tasks run.
+const SCAN_SLICE: u32 = 1024;
+
 /// What brings a staged version in: the view's collection ID, which peers
 /// name it by, the peer that brings the version in, and the version's header
 /// bytes.
@@ -341,6 +344,31 @@ pub async fn staged_markers(
     }
     iter.close().await?;
     Ok(markers)
+}
+
+/// How many versions of the view `view` wait to be admitted, those being
+/// dropped left out (`defra.view.status.listing.fields`), from reads that
+/// decide nothing. It passes over the key of every item fetched for them.
+pub async fn staged_count(datastore: &NamespaceView, view: u32) -> Result<u64> {
+    let opts = IterOptions::new()
+        .with_prefix(ViewStagingKey::view_prefix(view))
+        .with_validation(false);
+    let mut iter = datastore.iterator(opts).await?;
+    let mut budget = workers::Budget::new(SCAN_SLICE);
+    let mut count = 0;
+    while let Some(pair) = iter.next().await? {
+        budget.spend(1).await;
+        let Some(key) = ViewStagingKey::parse(&pair.key) else {
+            continue;
+        };
+        if !key.is_marker() {
+            continue;
+        }
+        let marker = Marker::decode(&pair.value).ok_or_else(|| corrupt(&key))?;
+        count += u64::from(marker.state == State::Staged);
+    }
+    iter.close().await?;
+    Ok(count)
 }
 
 /// Whether `staged` is still staged as it was read: neither dropped,

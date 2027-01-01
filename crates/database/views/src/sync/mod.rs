@@ -33,7 +33,7 @@ pub use pushed::{check_pushed, version_blocks, PushedBlocks, PushedVersion, Writ
 pub use received::{check_ancestor, Assembly, ReceivedVersion};
 pub use refusal::Refusal;
 pub use staging::{
-    begin_drop, check_staged_page, drop_page, record_staged_items, stage_version, staged_markers,
-    staged_sender, staged_version, Staged, StagedItem, StagedMarker,
+    begin_drop, check_staged_page, drop_page, record_staged_items, stage_version, staged_count,
+    staged_markers, staged_sender, staged_version, Staged, StagedItem, StagedMarker,
 };
 pub use target::{pull_target, PullTarget};

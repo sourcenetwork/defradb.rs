@@ -77,6 +77,7 @@ fn listing_entry() -> Value {
         "Execution": {"CollectionID": "c1", "Action": 2, "Subject": VIEW_CID, "Status": 3, "Reason": ""},
         "Status": {
             "ServingDefinition": VIEW_CID,
+            "Root": "00ff",
             "Truncated": false,
             "Sync": {"Eligible": true, "Reason": ""},
             "SplitGroups": 0,

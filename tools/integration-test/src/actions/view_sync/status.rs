@@ -13,6 +13,7 @@ use crate::test_case::State;
 /// (`defra.view.status.listing.fields`).
 pub mod field {
     pub const SERVING_DEFINITION: &str = "ServingDefinition";
+    pub const ROOT: &str = "Root";
     pub const TRUNCATED: &str = "Truncated";
     pub const SYNC: &str = "Sync";
     pub const SPLIT_GROUPS: &str = "SplitGroups";

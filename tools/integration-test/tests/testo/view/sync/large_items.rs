@@ -3,10 +3,10 @@
 //! reply of its own, and the peer's switch completes and returns it.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, AddView, ConnectPeers, GetCollections, NewNode, ReceiveView,
-    Request, ViewBuildStatus, WaitForViewBuild,
+    Actions, AddCollection, AddDoc, AddView, ConnectPeers, ExpectViewStatus, NewNode, ReceiveView,
+    Request,
 };
-use integration_test::scenario::{captures, Common, Eventually, Text};
+use integration_test::scenario::{captures, m, Common};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -95,36 +95,22 @@ fn a_view_item_of_two_mib_reaches_a_view_only_peer() {
             ReceiveView {
                 from: "db0".into(),
                 view: "UserView".into(),
-                common: on("db1"),
-                ..Default::default()
-            }
-            .into(),
-            GetCollections {
-                collection_name: Some("UserView".into()),
-                filtered: true,
                 common: Common {
-                    capture: captures([("view", "/collections/0/CollectionID")]),
+                    capture: captures([("definition", "/versionID")]),
                     ..on("db1")
                 },
                 ..Default::default()
+            }
+            .into(),
+            ExpectViewStatus {
+                timeout_millis: Some(SWITCH_MILLIS),
+                common: on("db1"),
+                ..ExpectViewStatus::serving("UserView", m::r("definition"))
             }
             .into(),
             Request {
                 request: query.into(),
                 expected_data: rows(&name),
-                common: Common {
-                    eventually: Some(Eventually {
-                        timeout_millis: Some(SWITCH_MILLIS),
-                        ..Default::default()
-                    }),
-                    ..on("db1")
-                },
-                ..Default::default()
-            }
-            .into(),
-            WaitForViewBuild {
-                collection_id: Text::reference("view"),
-                status: ViewBuildStatus::NotListed,
                 common: on("db1"),
                 ..Default::default()
             }
