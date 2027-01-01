@@ -121,8 +121,10 @@ A malformed CID string (`"fhbnjfahfhfhanfhga"`, `"bafybeidfhbnjfahfhfhanfhga"`) 
 
 `_commits(docID: X, order: {height: ASC|DESC})` sorts commits by height (after three updates: 1,1,1,2,2,3,3,4,4 ascending); `order: {cid: ASC|DESC}` compares the bytes of the CID strings returned by GraphQL, not the decoded block identifiers.
 For example, `bafyreia4…` comes before `bafyreiah…` in ascending order even
-when both commits have height 1. Descending order reverses the whole list.
-Offset and limit select from the ordered rows.
+when both commits have height 1. Descending order puts `bafyreiah…` first.
+When `cid` is the only sort key, the Rust runner preserves the input order
+of rows with the same CID in both directions. Offset and limit select from
+the ordered rows.
 
 # `go.query.commits.paging`: Limit and offset on commits
 
