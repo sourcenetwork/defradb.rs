@@ -36,7 +36,12 @@ pub(super) fn named_op(
     request_time: Option<DateTime<FixedOffset>>,
 ) -> Result<FieldOp> {
     let value = |json| {
-        json_to_normal_value_with_kind_and_time(json, field_def.map(|f| &f.kind), request_time)
+        json_to_normal_value_with_kind_and_time(
+            json,
+            field_def.map(|f| &f.kind),
+            Some(field),
+            request_time,
+        )
     };
     let op = match op {
         InputOp::Set(json) => FieldOp::Set(value(json)?),

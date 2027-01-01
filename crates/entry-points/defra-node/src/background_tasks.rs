@@ -143,7 +143,7 @@ mod tests {
     fn prolly_reclaim_starts_with_the_node_and_stops_on_shutdown_or_drop() {
         workers::block_on(async {
             let node = crate::Node::builder().build().await.unwrap();
-            let lifecycle = Arc::clone(&node.prolly_reclaim);
+            let lifecycle = Arc::clone(&node.state().prolly_reclaim);
             workers::timeout(Duration::from_secs(5), lifecycle.started.wait())
                 .await
                 .expect("the node's reclaim task started");
@@ -157,7 +157,7 @@ mod tests {
             drop(node);
 
             let node = crate::Node::builder().build().await.unwrap();
-            let lifecycle = Arc::clone(&node.prolly_reclaim);
+            let lifecycle = Arc::clone(&node.state().prolly_reclaim);
             // Keep the workers alive so only the node's task set can stop reclaim.
             let pool = node
                 .database()

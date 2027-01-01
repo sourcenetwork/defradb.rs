@@ -69,6 +69,9 @@ serde_ipld_dagcbor.workspace = true
 serde.workspace = true
 bytes.workspace = true
 tempfile = "3.17"
+# The Go converter actions unpack a node's archive (`node.tar.zst`).
+tar = "0.4"
+zstd.workspace = true
 thiserror.workspace = true
 workers = { path = "../../crates/foundation/workers" }
 # The background-failure counter a failed DiskANN merge bumps.
@@ -115,6 +118,8 @@ required-features = ["generator"]
 
 [dev-dependencies]
 wat = "1.263"
+# The plain node builder check reads the sources as tokens, with their lines.
+proc-macro2 = { version = "1", features = ["span-locations"] }
 # The native SQL Testo scenario runs the CLI node's PostgreSQL listener in process.
 cli = { path = "../../crates/entry-points/cli", features = ["postgres"] }
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }
