@@ -19,6 +19,7 @@ mod peers;
 mod pieces;
 mod range;
 mod read;
+mod related;
 mod support;
 mod upload;
 mod value;
