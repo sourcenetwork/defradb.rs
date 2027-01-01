@@ -3,7 +3,7 @@
 
 use schema::CollectionVersion;
 
-use crate::mapper::{Requestable, Select};
+use crate::mapper::{BlobSelection, Requestable, Select};
 use crate::view_source::{selected_from, SourceCollections};
 
 pub(crate) fn is_blob_field(collection: &CollectionVersion, name: &str) -> bool {
@@ -31,38 +31,58 @@ pub(crate) fn settled<C>(
 where
     C: SourceCollections + ?Sized,
 {
-    if !has_mistaken(&select.fields, collection, collections) {
+    if !has_mistaken(&select.fields, collection, collections, false) {
         return None;
     }
     let mut settled = select.clone();
-    settle(&mut settled.fields, collection, collections);
+    settle(&mut settled.fields, collection, collections, false);
     Some(settled)
 }
 
-fn has_mistaken<C>(fields: &[Requestable], collection: &CollectionVersion, collections: &C) -> bool
+/// `in_view` says that `collection` is the type of a view's related document.
+fn is_mistaken(blob: &BlobSelection, collection: &CollectionVersion, in_view: bool) -> bool {
+    match collection.field_by_name(&blob.field.name) {
+        Some(field) => !field.kind.is_blob(),
+        // A view's source may give a Blob a name its type does not have.
+        None => !in_view,
+    }
+}
+
+fn has_mistaken<C>(
+    fields: &[Requestable],
+    collection: &CollectionVersion,
+    collections: &C,
+    in_view: bool,
+) -> bool
 where
     C: SourceCollections + ?Sized,
 {
+    let below_view = in_view || collection.query.is_some();
     fields.iter().any(|field| match field {
-        Requestable::Blob(blob) => !is_blob_field(collection, &blob.field.name),
+        Requestable::Blob(blob) => is_mistaken(blob, collection, in_view),
         Requestable::Select(nested) => read_from(nested, collection, collections)
-            .is_some_and(|target| has_mistaken(&nested.fields, target, collections)),
+            .is_some_and(|target| has_mistaken(&nested.fields, target, collections, below_view)),
         _ => false,
     })
 }
 
-fn settle<C>(fields: &mut [Requestable], collection: &CollectionVersion, collections: &C)
-where
+fn settle<C>(
+    fields: &mut [Requestable],
+    collection: &CollectionVersion,
+    collections: &C,
+    in_view: bool,
+) where
     C: SourceCollections + ?Sized,
 {
+    let below_view = in_view || collection.query.is_some();
     for field in fields {
         match field {
-            Requestable::Blob(blob) if !is_blob_field(collection, &blob.field.name) => {
+            Requestable::Blob(blob) if is_mistaken(blob, collection, in_view) => {
                 *field = Requestable::Select(Box::new((**blob).clone().into_nested_select()));
             }
             Requestable::Select(nested) => {
                 if let Some(target) = read_from(nested, collection, collections) {
-                    settle(&mut nested.fields, target, collections);
+                    settle(&mut nested.fields, target, collections, below_view);
                 }
             }
             _ => {}
@@ -70,7 +90,8 @@ where
     }
 }
 
-fn read_from<'c, C>(
+/// The collection that `nested`, a field of `collection`, reads.
+pub(crate) fn read_from<'c, C>(
     nested: &Select,
     collection: &'c CollectionVersion,
     collections: &'c C,

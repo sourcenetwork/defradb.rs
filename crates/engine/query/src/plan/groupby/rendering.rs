@@ -25,7 +25,7 @@ impl GroupRefusals {
     }
 
     /// Takes over what the joins of `doc` refused.
-    fn join(&mut self, doc: &Doc) {
+    pub(super) fn join(&mut self, doc: &Doc) {
         if !doc.refusals().is_empty() && self.joined.insert(std::ptr::from_ref(doc) as usize) {
             self.extend(doc.refusals().iter().cloned());
         }
