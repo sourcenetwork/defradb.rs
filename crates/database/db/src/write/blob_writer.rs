@@ -134,19 +134,11 @@ impl BlobWriter {
             return Ok(WrittenBlob { id, root });
         };
         let id = plain.finish();
-        let key = sealer.key();
-        let root = match uploader {
-            Some(uploader) => {
-                self.store
-                    .put_sealed_uploaded(uploader, id, closed, &list, key)
-                    .await?
-            }
-            None => {
-                let root = self.store.put_cut(closed, &list).await?;
-                self.store.put_seal(root, key).await?;
-                root
-            }
-        };
+        let uploaded = uploader.map(|uploader| (uploader, id));
+        let root = self
+            .store
+            .put_sealed(uploaded, closed, &list, sealer.key())
+            .await?;
         Ok(WrittenBlob { id, root })
     }
 
