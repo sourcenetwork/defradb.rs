@@ -62,6 +62,18 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // A commit starts its view builds beside itself and waits for them
+        // only while its caller does. A build begins ordinary transactions,
+        // which a commit whose caller left holds back until it is over.
+        family: "Transaction & merge-queue concurrency",
+        name: "INV_NeverStuck / INV_StayedMeansBuilt: a commit whose caller leaves during its view build never waits for the build that waits for it, and a caller that stays is answered only once its views are built",
+        axis: Tla,
+        anchor: "crates/database/db/src/txn/fence.rs CommitToken::caller_left, Fence::abandon, Fence::finish; crates/database/db/src/view/builds.rs DB::beside_commit, DB::build_views_on_commit, DB::build_views; crates/database/db/src/database/mod.rs DB::new_txn",
+        model_ref: "MC_PostCommitBuild_{Green,Red_WaitsForBuild,Red_LeaveSilent,Red_NoWait}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
         // A live HTTP server bounds its own wait to answer a transaction
         // commit. Past the bound, and only then, it answers "unknown"; the
         // worker-local commit keeps its ticket, so the answer never says or

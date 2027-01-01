@@ -36,7 +36,7 @@ fn view_simple_materialized_auto_updates_on_view_add() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -93,7 +93,7 @@ fn view_simple_materialized_does_not_auto_update() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: true) {
+                    type UserView @storage(mode: Materialized) {
                         name: String
                     }
                 "#
@@ -160,7 +160,7 @@ fn view_simple_materialized_refreshes_after_earlier_refresh() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: true) {
+                    type UserView @storage(mode: Materialized) {
                         name: String
                     }
                 "#

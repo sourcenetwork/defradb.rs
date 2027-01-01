@@ -8,12 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	badger "github.com/dgraph-io/badger/v4"
 	"github.com/ipfs/go-cid"
 	"github.com/sourcenetwork/defradb/client"
 
+	"github.com/sourcenetwork/defradb-rs/tools/go-convert/agekeys"
 	"github.com/sourcenetwork/defradb-rs/tools/go-convert/convert"
 	"github.com/sourcenetwork/defradb-rs/tools/go-convert/store"
 	"github.com/sourcenetwork/defradb/keyring"
@@ -69,7 +69,15 @@ func TestAnEncryptedStoreOlderThanTheKeyRotationConverts(t *testing.T) {
 	root := extract(t, filepath.Join(dir, "node.tar.zst"))
 	setSecret(t, dir)
 	// The fixture's key ages on its own, but a regenerated fixture's is new.
-	ageDataKeys(t, root, 2*badger.DefaultOptions("").EncryptionKeyRotationDuration)
+	rotation := badger.DefaultOptions("").EncryptionKeyRotationDuration
+	age, err := agekeys.Age(root, 2*rotation)
+	if err != nil {
+		t.Fatalf("age the data keys: %v", err)
+	}
+	if age <= rotation {
+		t.Fatalf("the data keys are %s old on disk, not past the %s rotation period",
+			age, rotation)
+	}
 	registry := filepath.Join(root, "data", badger.KeyRegistryFileName)
 	aged, err := os.ReadFile(registry)
 	if err != nil {
@@ -175,47 +183,6 @@ func setSecret(t *testing.T, dir string) {
 		t.Fatalf("read the fixture's secret: %v", err)
 	}
 	t.Setenv("DEFRA_KEYRING_SECRET", string(bytes.TrimSpace(secret)))
-}
-
-// ageDataKeys rewrites the key registry of the node root so that every data
-// key was created age ago.
-func ageDataKeys(t *testing.T, root string, age time.Duration) {
-	t.Helper()
-	keys, err := keyring.OpenFileKeyring(filepath.Join(root, "keys"),
-		[]byte(os.Getenv("DEFRA_KEYRING_SECRET")))
-	if err != nil {
-		t.Fatalf("open the keyring: %v", err)
-	}
-	key, err := keys.Get(store.EncryptionKeyName)
-	if err != nil {
-		t.Fatalf("read the at-rest key: %v", err)
-	}
-	options := badger.KeyRegistryOptions{
-		Dir:           filepath.Join(root, "data"),
-		ReadOnly:      true,
-		EncryptionKey: key,
-	}
-	registry, err := badger.OpenKeyRegistry(options)
-	if err != nil {
-		t.Fatalf("open the key registry: %v", err)
-	}
-	created := time.Now().Add(-age).Unix()
-	// Data key IDs count up from 1 (0 stands for plain text), and DataKey's one
-	// error is an ID the registry does not hold.
-	id := uint64(1)
-	for ; ; id++ {
-		dataKey, err := registry.DataKey(id)
-		if err != nil {
-			break
-		}
-		dataKey.CreatedAt = created
-	}
-	if id == 1 {
-		t.Fatal("the store holds no data key to age")
-	}
-	if err := badger.WriteKeyRegistry(registry, options); err != nil {
-		t.Fatalf("write the key registry: %v", err)
-	}
 }
 
 // chunkedBlocks returns the CIDs of the fixture's blocks the store split into
