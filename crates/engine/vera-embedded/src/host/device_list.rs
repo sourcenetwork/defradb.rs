@@ -225,6 +225,13 @@ impl HostedNode {
         Ok(status.transport)
     }
 
+    pub(super) async fn accepted_holder(&self) -> crate::Result<Option<alloy_primitives::B256>> {
+        Ok(self
+            .accepted_term_change()
+            .await?
+            .map(|change| change.holder))
+    }
+
     /// Attach the successor's and current holder's public transport proofs
     /// while the account certificate's cut is current.
     pub(super) async fn account_transport_authorization(
@@ -233,9 +240,9 @@ impl HostedNode {
     ) -> crate::Result<vera_node::AccountTermAuthorization> {
         let change = &certificate.change;
         let rpc = self.rpc().await?;
-        self.refresh_finality(&rpc).await?;
-        let predecessor = match self.term_certificate().await? {
-            Some(current) => current.change.holder,
+        self.catch_up_for_administration(&rpc).await?;
+        let predecessor = match self.accepted_holder().await? {
+            Some(holder) => holder,
             None => alloy_primitives::B256::from(self.home_trust_root()?.creator),
         };
         let mut devices = vec![change.holder, predecessor];

@@ -139,6 +139,8 @@ pub(in crate::host) async fn stopped_hybrid_holder(
         .await
         .expect("accepted hybrid term");
     assert_eq!(host.accepted_term_change().await.unwrap(), Some(change));
+    assert!(host.term_certificate().await.unwrap().is_none());
+    assert_eq!(host.accepted_holder().await.unwrap(), Some(change.holder));
     assert_eq!(host.term().await.unwrap(), change.term);
     let node = host.held.replace().await.node.take().expect("active slot");
     node.stop().await.expect("stop the old node");
@@ -302,4 +304,68 @@ async fn a_failed_route_restore_stops_the_restarted_node() {
     .expect("the stopped node released its directory")
     .expect("the directory claim can be probed");
     host.stop().await.expect("stop");
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_home_terms")]
+async fn account_takeover_after_a_hybrid_term() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = stopped_hybrid_holder(directory.path(), &edge).await;
+    host.complete_switch().await.unwrap();
+    let change = host
+        .hand_over(&host.config.deployment.devices[0])
+        .await
+        .unwrap();
+    let mut secret = [0; 32];
+    secret[31] = 1;
+    let key = vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).unwrap();
+    let approval = vera_client::term::approve_term(&change, 0, &key).unwrap();
+    host.take_over(vera_domain::TermCertificate::by_operators(
+        change,
+        vec![approval],
+    ))
+    .await
+    .unwrap();
+    assert_eq!(host.accepted_term_change().await.unwrap(), Some(change));
+    host.stop().await.unwrap();
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_home_terms")]
+async fn stopping_interrupts_administrative_catch_up() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = HostedNode::start_serving(config(directory.path()), None, &edge)
+        .await
+        .unwrap();
+    let rpc = host.rpc().await.unwrap();
+    let held = host.held.replace().await;
+    let catch_up = host.catch_up_for_administration(&rpc);
+    futures::pin_mut!(catch_up);
+    assert!(futures::poll!(&mut catch_up).is_pending());
+    host.stopping.set();
+    assert!(matches!(
+        catch_up.await,
+        Err(Error::Host(HostError::NotRunning))
+    ));
+    drop(held);
+    host.stop().await.unwrap();
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_home_terms")]
+async fn administrative_catch_up_observes_the_start_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let mut host = HostedNode::start_serving(config(directory.path()), None, &edge)
+        .await
+        .unwrap();
+    let rpc = host.rpc().await.unwrap();
+    host.start_deadline = std::time::Duration::from_millis(100);
+    let held = host.held.replace().await;
+    assert!(matches!(host.catch_up_for_administration(&rpc).await,
+        Err(Error::Host(HostError::Trust(reason))) if reason.contains("did not catch up")));
+    drop(held);
+    host.stop().await.unwrap();
 }

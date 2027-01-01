@@ -35,6 +35,22 @@ const RECEIPT_POLL: Duration = Duration::from_millis(100);
 const SEQUENCE_MISMATCH: &str = "deployment, sequence or expiration mismatch";
 
 impl HostedNode {
+    pub(super) async fn catch_up_for_administration(&self, rpc: &LocalRpc) -> crate::Result<()> {
+        match self.unless_stopped(self.refresh_finality(rpc)).await {
+            Bounded::Done(result) => result?,
+            Bounded::Elapsed => {
+                return Err(HostError::Trust(format!(
+                    "committee verification did not catch up within {:?}",
+                    self.start_deadline
+                ))
+                .into());
+            }
+            Bounded::Stopped => return Err(HostError::NotRunning.into()),
+            Bounded::Runtime(error) => return Err(HostError::Runtime(error).into()),
+        }
+        Ok(())
+    }
+
     /// Prepare the first enrollment of a staged command key for operator
     /// approval. The request expires at the supplied Unix timestamp.
     pub async fn hybrid_enrollment_request(
@@ -112,18 +128,7 @@ impl HostedNode {
     /// [`RemoveDevice`]: AdministrativeCommand::RemoveDevice
     pub async fn administer(&self, signed: &SignedAdministrativeRequest) -> crate::Result<()> {
         let rpc = self.rpc().await?;
-        match self.unless_stopped(self.refresh_finality(&rpc)).await {
-            Bounded::Done(result) => result?,
-            Bounded::Elapsed => {
-                return Err(HostError::Trust(format!(
-                    "committee verification did not catch up within {:?}",
-                    self.start_deadline
-                ))
-                .into());
-            }
-            Bounded::Stopped => return Err(HostError::NotRunning.into()),
-            Bounded::Runtime(error) => return Err(HostError::Runtime(error).into()),
-        }
+        self.catch_up_for_administration(&rpc).await?;
         let wire = self.carried(signed)?;
         let submission: B256 = self
             .ask(
