@@ -82,9 +82,9 @@ fn a_failed_registration_plan_cancellation_settles_the_action() {
                 .contains("view registration cancellation failed"),
             "{error}"
         );
+        // No build starts before the views commit: AddView leaves no action.
         let actions = db.list_actions().await.unwrap();
-        assert_eq!(actions.len(), 1, "{actions:?}");
-        assert_eq!(actions[0].status, ActionStatus::ERRORED, "{actions:?}");
+        assert!(actions.is_empty(), "{actions:?}");
         assert!(db.get_collection("UserView").unwrap().is_none());
         let txn = store.new_txn(true).await.unwrap();
         let mut parked = txn

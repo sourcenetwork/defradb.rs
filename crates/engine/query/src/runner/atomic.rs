@@ -242,9 +242,10 @@ impl QueryExecutor for Attempt {
         if let Some(error) = self.failed.get() {
             return QueryResponse::error(error.clone());
         }
-        let response = self.statement(request).await.unwrap_or_else(|error| {
-            QueryResponse::error(QueryResponseError::from_query_error(error))
-        });
+        let response = self
+            .statement(request)
+            .await
+            .unwrap_or_else(QueryResponse::from_query_error);
         if let Some(error) = response.errors.first() {
             let _ = self.failed.set(error.clone());
         }
@@ -252,7 +253,7 @@ impl QueryExecutor for Attempt {
     }
 
     async fn execute_in_txn(&self, _: QueryRequest, _: &TransactionHandle) -> QueryResponse {
-        QueryResponse::error(QueryResponseError::from_query_error(no_handle()))
+        QueryResponse::from_query_error(no_handle())
     }
 
     async fn begin_txn(&self, _: bool) -> Result<TransactionHandle> {

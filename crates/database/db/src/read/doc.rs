@@ -1,11 +1,10 @@
 //! Document fetcher for transaction-scoped queries.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
-use query::runner::{DocFetcher, FetchByIdsResult};
+use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
 use std::sync::Arc;
 use tracing::warn;
 
@@ -84,6 +83,15 @@ impl DbDocFetcher {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for DbDocFetcher {
+    async fn blob_bytes(
+        &self,
+        source: BlobSource,
+        offset: u64,
+        len: u64,
+    ) -> query::error::Result<Vec<u8>> {
+        self.shared_txn()?.blob_bytes(source, offset, len).await
+    }
+
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
@@ -526,35 +534,8 @@ impl DocFetcher for DbDocFetcher {
         .await
     }
 
-    async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
-        use storage::corekv::IterOptions;
-        use storage::keys::datastore::ViewCacheKey;
-
-        let datastore = self.shared_txn()?.datastore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get datastore: {}", e))
-        })?;
-
-        let prefix = ViewCacheKey::collection_prefix(collection_id);
-        let opts = IterOptions::new().with_prefix(prefix);
-        let mut iter = datastore.iterator(opts).await.map_err(|e| {
-            query::error::QueryError::execution(format!("failed to iterate view cache: {}", e))
-        })?;
-
-        let mut items = Vec::new();
-        while let Some(pair) = iter.next().await.map_err(|e| {
-            query::error::QueryError::execution(format!("view cache iteration error: {}", e))
-        })? {
-            items.push(pair.value);
-        }
-
-        iter.close().await.map_err(|e| {
-            query::error::QueryError::execution(format!(
-                "failed to close view cache iterator: {}",
-                e
-            ))
-        })?;
-
-        Ok(items)
+    async fn view_runs_live(&self, collection_id: u32) -> query::error::Result<bool> {
+        crate::read::view_cache::runs_live(&*self.shared_txn()?, collection_id).await
     }
 
     async fn open_view_cache_stream(

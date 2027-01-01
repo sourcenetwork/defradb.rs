@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,10 @@ func Open(root string) (*Store, error) {
 
 	options := badger.DefaultOptions(dataDir)
 	options.ReadOnly = true
+	// An encrypted store's newest data key older than this is rotated on open,
+	// and a read-only open cannot write the new one: Badger ends the process.
+	// This store is never written, so no age calls for a new key.
+	options.EncryptionKeyRotationDuration = math.MaxInt64
 	options.Logger = nil
 	if keys != nil {
 		key, err := keys.Get(EncryptionKeyName)

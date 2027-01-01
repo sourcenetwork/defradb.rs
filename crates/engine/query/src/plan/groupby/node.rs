@@ -7,6 +7,7 @@ use crate::error::{QueryError, Result};
 use crate::mapper::{Filter, GroupBy, OrderBy};
 use crate::planner::{Doc, ExecInfo, PlanNode};
 
+use super::rendering::GroupRefusals;
 use super::types::{ChildSelectMeta, DocumentGroup, GroupAlias, InnerAggregateDef};
 
 /// GroupByNode groups documents by specified fields.
@@ -178,7 +179,12 @@ impl GroupByNode {
         render_keys: &[crate::document::RenderKey],
         type_name: Option<&str>,
     ) -> JsonValue {
-        Self::render_docs_with_keys(docs.iter(), render_keys, type_name)
+        Self::render_docs_with_keys(
+            docs.iter(),
+            render_keys,
+            type_name,
+            &mut GroupRefusals::default(),
+        )
     }
 
     /// Write a JSON value directly into a key buffer without allocating

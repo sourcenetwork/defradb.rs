@@ -7,6 +7,7 @@ pub mod action;
 #[cfg(any(test, feature = "ambient"))]
 pub mod ambient;
 pub mod batch_signing;
+pub mod blob;
 pub mod block;
 pub mod block_delta;
 mod block_encode;
@@ -40,10 +41,14 @@ pub mod thread_bounds;
 pub mod txn_id;
 pub mod types;
 pub mod vector;
+pub mod view_block;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "ambient")))]
 pub mod wasm_task_local;
 
 pub use action::{Action, ActionExecution, ActionStatus};
+pub use blob::{
+    BlobBody, BlobValue, BlobValueError, KeyId, PieceKey, SealRef, SealRefError, SealedPieces,
+};
 pub use block::{
     is_default_cutter, is_default_splitter_version, Block, ChunkOfDelta, ChunkedFieldDelta,
     CollectionDefinitionDeltaPayload, CollectionDeltaPayload, CollectionSetDeltaPayload,
@@ -63,6 +68,7 @@ pub use lens_block::{
     build_lens_ipld_blocks, is_lens_block, CidBlock, LensConfigBlock, LensKeyValue,
     LensModuleBlock, LensModuleParts, LensWasmBlock,
 };
+pub use pieces::{ListRoot, PieceHash};
 pub use request_context::{RequestContext, SharedTransportSentinel, P2P_MANAGEMENT_REFUSED};
 pub use signing::SigningKeyType;
 pub use store_backend::{parse_store_backend, StoreBackend};

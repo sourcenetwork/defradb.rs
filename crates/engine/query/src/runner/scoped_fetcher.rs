@@ -32,7 +32,7 @@
 //! A document read by CID or anchor (`get_document_at_cid`,
 //! `get_documents_at_cid`, `get_document_at_anchor`) names its collection, so
 //! it is checked like every other read. A view cache read
-//! (`get_view_cache_items`) names no collection: a request that decided a view
+//! (`open_view_cache_stream`) names no collection: a request that decided a view
 //! gets no wrapper at all, so under the wrapper it is refused.
 //!
 //! Installed only when node access control is on and the caller holds no
@@ -43,17 +43,16 @@ use std::sync::Arc;
 
 use rapidhash::RapidHashSet;
 
-use bytes::Bytes;
 use document::{CommitRow, Document, NormalValue};
 use identity::Did;
 
 use crate::doc_stream::DocStream;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{
-    AnchoredDocument, CommitsQueryOptions, DocFetcher, DocumentArrivalOptions, DocumentArrivalPage,
-    DocumentReader, DocumentUpdateOptions, DocumentUpdatePage, FetchByIdsResult, HistoricalAnchor,
-    IndexEntryValues, IndexScanEntry, IndexScanResult, JsonConflict, JsonConflictOptions,
-    RawDocStream, VectorCandidates,
+    AnchoredDocument, BlobSource, CommitsQueryOptions, DocFetcher, DocumentArrivalOptions,
+    DocumentArrivalPage, DocumentReader, DocumentUpdateOptions, DocumentUpdatePage,
+    FetchByIdsResult, HistoricalAnchor, IndexEntryValues, IndexScanEntry, IndexScanResult,
+    JsonConflict, JsonConflictOptions, RawDocStream, VectorCandidates,
 };
 use crate::planner::index_selection::IndexScanParams;
 
@@ -170,6 +169,10 @@ pub(crate) const ACCESS_REFUSED: &str =
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl DocFetcher for ScopedFetcher {
+    async fn blob_bytes(&self, source: BlobSource, offset: u64, len: u64) -> Result<Vec<u8>> {
+        self.inner.blob_bytes(source, offset, len).await
+    }
+
     async fn change_node_admin_relationship(
         &self,
         provider: Arc<dyn acp::DocumentACP>,
@@ -629,14 +632,15 @@ impl DocFetcher for ScopedFetcher {
     /// A view cache read names no collection, and a request that decided a
     /// view or a `@chunk` collection gets no wrapper at all: under the wrapper
     /// there is no view this request was decided for, so the read is refused.
-    async fn get_view_cache_items(&self, _collection_id: u32) -> Result<Vec<Bytes>> {
-        Err(Self::refused())
-    }
-
     async fn open_view_cache_stream(
         &self,
         _collection_id: u32,
     ) -> Result<Option<Box<dyn crate::fetcher::ViewCacheStream>>> {
+        Err(Self::refused())
+    }
+
+    /// Refused as [`Self::open_view_cache_stream`] is.
+    async fn view_runs_live(&self, _collection_id: u32) -> Result<bool> {
         Err(Self::refused())
     }
 

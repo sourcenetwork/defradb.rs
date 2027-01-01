@@ -13,6 +13,7 @@ import (
 	"github.com/ipfs/go-cid"
 	"github.com/sourcenetwork/defradb/client"
 
+	"github.com/sourcenetwork/defradb-rs/tools/go-convert/agekeys"
 	"github.com/sourcenetwork/defradb-rs/tools/go-convert/convert"
 	"github.com/sourcenetwork/defradb-rs/tools/go-convert/store"
 	"github.com/sourcenetwork/defradb/keyring"
@@ -53,6 +54,61 @@ func TestChunkedFixtureReassemblesEveryBlock(t *testing.T) {
 		t.Fatalf("block %s read back whole after a chunk was dropped", chunked[0])
 	} else if !strings.Contains(err.Error(), "incomplete") {
 		t.Fatalf("a dropped chunk was refused unhelpfully: %v", err)
+	}
+}
+
+// TestAnEncryptedStoreOlderThanTheKeyRotationConverts requires a store whose
+// newest data key is older than Badger's rotation period to convert, with its
+// key registry untouched.
+//
+// Badger rotates such a key on open and cannot write the new one read-only, so
+// it calls log.Fatalf: a regression does not report this test as failed, it
+// ends the whole test binary with "invalid argument".
+func TestAnEncryptedStoreOlderThanTheKeyRotationConverts(t *testing.T) {
+	dir := filepath.Join("..", "fixtures", "encrypted")
+	root := extract(t, filepath.Join(dir, "node.tar.zst"))
+	setSecret(t, dir)
+	// The fixture's key ages on its own, but a regenerated fixture's is new.
+	rotation := badger.DefaultOptions("").EncryptionKeyRotationDuration
+	age, err := agekeys.Age(root, 2*rotation)
+	if err != nil {
+		t.Fatalf("age the data keys: %v", err)
+	}
+	if age <= rotation {
+		t.Fatalf("the data keys are %s old on disk, not past the %s rotation period",
+			age, rotation)
+	}
+	registry := filepath.Join(root, "data", badger.KeyRegistryFileName)
+	aged, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatalf("read the key registry: %v", err)
+	}
+
+	s, err := store.Open(root)
+	if err != nil {
+		t.Fatalf("open the archived node: %v", err)
+	}
+	defer s.Close()
+	var out bytes.Buffer
+	options := convert.Options{Created: fixtureCreated, IncludeKeys: true}
+	if _, err := convert.Run(s, &out, options); err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+
+	committed, err := os.ReadFile(filepath.Join(dir, "store.car"))
+	if err != nil {
+		t.Fatalf("read the committed backup: %v", err)
+	}
+	if !bytes.Equal(out.Bytes(), committed) {
+		t.Fatalf("the backup differs from the committed one: %d bytes, %d committed",
+			out.Len(), len(committed))
+	}
+	after, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatalf("read the key registry: %v", err)
+	}
+	if !bytes.Equal(after, aged) {
+		t.Fatal("the conversion changed the store's key registry")
 	}
 }
 

@@ -4,6 +4,7 @@
 //! This avoids runtime type assertions and provides compile-time guarantees.
 
 use chrono::{DateTime, FixedOffset};
+use defra_core::BlobValue;
 use serde::{Deserialize, Serialize};
 
 use crate::json_leaf::{JsonLeafValue, JsonScalarValue};
@@ -33,6 +34,9 @@ pub enum NormalValue {
     String(String),
     /// Binary data
     Bytes(Vec<u8>),
+    /// A Blob field's bytes, named by their content identity. Untagged serde
+    /// needs this before `Json`, which would otherwise read its map.
+    Blob(BlobValue),
     /// Timestamp with timezone
     Time(DateTime<FixedOffset>),
     /// Nested document
@@ -248,6 +252,11 @@ impl NormalValue {
                     is_nillable: true,
                     is_array: false,
                 },
+                Blob(_) => NormalValueClassification {
+                    is_nil: false,
+                    is_nillable: true,
+                    is_array: false,
+                },
                 JsonLeaf(_) => NormalValueClassification {
                     is_nil: false,
                     is_nillable: false,
@@ -375,6 +384,14 @@ impl NormalValue {
         match self {
             NormalValue::Bytes(v) => Some(v),
             NormalValue::NillableBytes(Some(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Get as a Blob value if this is a Blob variant.
+    pub fn as_blob(&self) -> Option<&defra_core::BlobValue> {
+        match self {
+            NormalValue::Blob(v) => Some(v),
             _ => None,
         }
     }

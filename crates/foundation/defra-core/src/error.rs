@@ -20,6 +20,9 @@ pub enum Error {
     Cbor(#[from] crate::cbor::Error),
 
     #[error(transparent)]
+    ViewBlock(Box<crate::view_block::ViewBlockError>),
+
+    #[error(transparent)]
     IdentityConflict(#[from] crate::signing::IdentityConflict),
 
     #[error("{0}")]
@@ -94,6 +97,11 @@ pub enum Error {
     #[error("invalid CID: {0}")]
     Cid(#[from] cid::Error),
 
+    /// A Blob whose bytes are not the value its `{hash, size}` names, or whose
+    /// map is no Blob's: what a peer's block can claim.
+    #[error("blob value: {0}")]
+    Blob(#[from] crate::blob::BlobValueError),
+
     /// CRDT merge errors
     #[error("merge error: {0}")]
     MergeError(String),
@@ -129,6 +137,12 @@ pub enum Error {
     /// Generic errors
     #[error("{0}")]
     Other(String),
+}
+
+impl From<crate::view_block::ViewBlockError> for Error {
+    fn from(error: crate::view_block::ViewBlockError) -> Self {
+        Self::ViewBlock(Box::new(error))
+    }
 }
 
 #[cfg(test)]
