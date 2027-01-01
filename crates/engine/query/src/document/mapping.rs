@@ -510,8 +510,14 @@ impl DocumentMapping {
 
     /// Set the type name for this mapping (for __typename field)
     pub fn set_type_name(&mut self, type_name: impl Into<String>) {
-        let index = self.next_index;
-        self.add(index, "__typename");
+        let index = match &self.type_info {
+            Some(info) => info.index,
+            None => {
+                let index = self.next_index;
+                self.add(index, "__typename");
+                index
+            }
+        };
         self.type_info = Some(TypeInfo {
             index,
             name: type_name.into(),
