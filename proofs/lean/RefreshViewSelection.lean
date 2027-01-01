@@ -4,8 +4,8 @@ registered names, then fences publication. A displaced active sibling cannot
 supply the query schema, and the build runs before the fence so a query error
 is reported instead of being masked by a version-not-found error.
 
-Rust: crates/database/db/src/view/ops.rs DB::build_view_cache,
-DB::refresh_views_with_txn, DB::refresh_views_with_actions.
+Rust: crates/database/db/src/view/paged.rs DB::view_output,
+DB::switch_builds; crates/database/db/src/view/builds.rs DB::run_view_builds.
 -/
 namespace RefreshViewSelection
 
