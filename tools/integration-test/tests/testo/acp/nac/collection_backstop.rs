@@ -353,6 +353,15 @@ fn a_relation_read_by_the_names_of_a_blobs_members_is_refused() {
             ..Default::default()
         }
         .into(),
+        Request {
+            request: "query { Alpha { beta { length: size } } AlphaView { name } }".into(),
+            expected_error: Some(
+                "not authorized to perform operation. Permission: get-collection".into(),
+            ),
+            common: seed(3),
+            ..Default::default()
+        }
+        .into(),
         // A simple explain reads no documents, so only the walk can refuse it.
         Request {
             request: "query @explain { Alpha { beta { size } } }".into(),
