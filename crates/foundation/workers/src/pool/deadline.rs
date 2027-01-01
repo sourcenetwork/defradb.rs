@@ -28,12 +28,13 @@ pub fn delay(duration: Duration) -> crate::Result<Delay> {
 
 /// A delay whose off-worker timer runs on `pool`; without one it uses the
 /// process default. On a worker, the timer always stays on that worker.
+/// Time queued before the timer runs counts toward the delay.
 #[must_use = "a delay does nothing unless awaited"]
 pub fn delay_on(pool: Option<&Pool>, duration: Duration) -> crate::Result<Delay> {
     let dropped = Arc::new(Event::new());
     let waiter_gone = Arc::clone(&dropped);
-    let tick = move || async move {
-        let Ok(sleep) = crate::worker::sleep(duration) else {
+    let tick = move |due| async move {
+        let Ok(sleep) = crate::worker::sleep_until(due) else {
             return;
         };
         let mut sleep = pin!(sleep);
@@ -49,15 +50,17 @@ pub fn delay_on(pool: Option<&Pool>, duration: Duration) -> crate::Result<Delay>
     };
     // A timer has no work to finish: shutdown does not wait for one whose
     // waiter already moved on.
-    let fired = if crate::worker::on_worker() {
-        crate::worker::spawn_daemon_named("workers::delay", tick())?
+    let wait = crate::worker::deadline_ticks(duration);
+    let fired = if let Some(now) = crate::worker::now_micros() {
+        crate::worker::spawn_daemon_named("workers::delay", tick(now.saturating_add(wait)))?
     } else {
         let options = Submit {
             name: Some("workers::delay"),
             bytes: None,
         };
         let pool = pool.cloned().map(Ok).unwrap_or_else(default_pool)?;
-        submit_now(&pool, Target::LeastLoaded, options, tick)?
+        let due = pool.handle.shared.clock.now_micros().saturating_add(wait);
+        submit_now(&pool, Target::LeastLoaded, options, move || tick(due))?
     };
     Ok(Delay { fired, dropped })
 }

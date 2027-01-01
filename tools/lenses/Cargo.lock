@@ -261,6 +261,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-wasm32-scope-all"
+version = "0.1.0"
+dependencies = [
+ "scope-passthrough",
+]
+
+[[package]]
+name = "rust-wasm32-scope-fn"
+version = "0.1.0"
+dependencies = [
+ "scope-passthrough",
+]
+
+[[package]]
+name = "rust-wasm32-scope-fn-no-group"
+version = "0.1.0"
+dependencies = [
+ "scope-passthrough",
+]
+
+[[package]]
+name = "rust-wasm32-scope-single"
+version = "0.1.0"
+dependencies = [
+ "scope-passthrough",
+]
+
+[[package]]
+name = "rust-wasm32-scope-unknown"
+version = "0.1.0"
+dependencies = [
+ "scope-passthrough",
+]
+
+[[package]]
 name = "rust-wasm32-set-default"
 version = "0.1.0"
 dependencies = [
@@ -293,6 +328,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46e6f046b7fef48e2660c57ed794263155d713de679057f2d0c169bfc6e756cc"
 dependencies = [
  "sdd",
+]
+
+[[package]]
+name = "scope-passthrough"
+version = "0.1.0"
+dependencies = [
+ "lens_sdk",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
