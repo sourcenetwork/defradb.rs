@@ -29,6 +29,11 @@ on:
         required: false
         type: boolean
         default: false
+      next-solver:
+        description: "'true' compiles the Linux jobs with rustc's next trait solver"
+        required: false
+        type: string
+        default: 'false'
 
 permissions:
   contents: read
@@ -135,6 +140,7 @@ jobs:
         uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ inputs.compiler-cache }}
+          next-solver: ${{ inputs.next-solver }}
           key: unit-${{ matrix.group }}
           rustc-threads: ${{ inputs.rustc-threads }}
       - name: Start the Tart compiler cache
@@ -234,6 +240,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ inputs.compiler-cache }}
+          next-solver: ${{ inputs.next-solver }}
           key: unit-archive
           rustc-threads: ${{ inputs.rustc-threads }}
       - uses: taiki-e/install-action@v2
