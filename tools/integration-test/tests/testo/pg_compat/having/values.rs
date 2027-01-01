@@ -66,6 +66,8 @@ async fn accepted(client: &mut TcpStream) -> Result<(), WireError> {
     for (text, expected) in [
         ("SELECT 1 HAVING false", &[] as &[&[_]]),
         ("SELECT COUNT(*) HAVING true", one),
+        ("SELECT CAST('éclair' AS VARCHAR(2)) FROM Items HAVING true", &[&[Some("éc")]]),
+        ("SELECT CAST(name AS VARCHAR(10)) FROM Items GROUP BY name HAVING name = 'ann'", &[&[Some("ann")]]),
         ("SELECT 1 FROM Items HAVING COUNT(*) > 0 OR 1 / 0 > 0", one),
         ("SELECT COUNT(*) FROM Items WHERE age <> 1 AND 2 / (age - 1) > 1 HAVING true", one),
         ("SELECT COUNT(*) WHERE false HAVING COUNT(*) = 0", &[&[Some("0")]]),

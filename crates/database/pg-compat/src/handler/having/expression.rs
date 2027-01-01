@@ -40,7 +40,7 @@ pub(super) enum Expression {
     },
     Scalar(String, Vec<Self>),
     Coalesce(Vec<Self>, Type),
-    Cast(Box<Self>, Type),
+    Cast(Box<Self>, Type, Option<usize>),
     Case(
         Option<Box<Self>>,
         Vec<(Self, Self)>,
@@ -59,7 +59,7 @@ impl Expression {
                 left.columns(slots);
                 right.columns(slots);
             }
-            Self::Unary(_, inner) | Self::IsNull(inner, _) | Self::Cast(inner, _) => {
+            Self::Unary(_, inner) | Self::IsNull(inner, _) | Self::Cast(inner, _, _) => {
                 inner.columns(slots)
             }
             Self::Pattern { value, pattern, .. } => {
@@ -104,8 +104,8 @@ impl Expression {
         use BinaryOperator::*;
         match self {
             Self::Column(_, kind) | Self::Key(_, kind) | Self::Aggregate(_, kind) => kind.clone(),
-            Self::Cast(_, Type::INT2 | Type::INT4) => Type::INT8,
-            Self::Cast(_, kind) => kind.clone(),
+            Self::Cast(_, Type::INT2 | Type::INT4, _) => Type::INT8,
+            Self::Cast(_, kind, _) => kind.clone(),
             Self::Decimal(_) => Type::FLOAT8,
             Self::Timestamp(_) => Type::TIMESTAMPTZ,
             Self::Literal(Value::Number(number)) if number.is_f64() => Type::FLOAT8,
@@ -328,17 +328,22 @@ impl Expression {
                     )),
                 }
             }
-            Self::Cast(inner, kind) => {
+            Self::Cast(inner, kind, limit) => {
                 let value = evaluate(inner)?;
                 if value.is_null() {
                     return Ok(value);
                 }
                 if *kind == Type::TEXT {
-                    return Ok(value
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| value.to_string())
-                        .into());
+                    let mut text = match value {
+                        Value::String(text) => text,
+                        other => other.to_string(),
+                    };
+                    if let Some(n) = limit {
+                        if let Some((end, _)) = text.char_indices().nth(*n) {
+                            text.truncate(end);
+                        }
+                    }
+                    return Ok(text.into());
                 }
                 if *kind != Type::FLOAT8 {
                     let literal = match inner.as_ref() {

@@ -298,6 +298,24 @@ impl<'query> Binder<'query> {
                 data_type,
                 format: None,
             } => {
+                use sqlparser::ast::{CharacterLength, DataType};
+                if let DataType::Varchar(Some(size))
+                | DataType::CharVarying(Some(size))
+                | DataType::CharacterVarying(Some(size)) = data_type
+                {
+                    let CharacterLength::IntegerLength {
+                        length: length @ 1..=10_485_760,
+                        unit: None,
+                    } = size
+                    else {
+                        return Err(unsupported(format!("unsupported cast type: {data_type}")));
+                    };
+                    return Ok(Expression::Cast(
+                        Box::new(self.expression(expr, grouped)?),
+                        Type::TEXT,
+                        Some(*length as usize),
+                    ));
+                }
                 let datatype = match data_type.to_string().to_lowercase().as_str() {
                     "smallint" | "int2" => Type::INT2,
                     "int" | "integer" | "int4" => Type::INT4,
@@ -307,7 +325,7 @@ impl<'query> Binder<'query> {
                     "text" | "varchar" | "character varying" => Type::TEXT,
                     _ => return Err(unsupported(format!("unsupported cast type: {data_type}"))),
                 };
-                Expression::Cast(Box::new(self.expression(expr, grouped)?), datatype)
+                Expression::Cast(Box::new(self.expression(expr, grouped)?), datatype, None)
             }
             _ => {
                 return Err(unsupported(format!(
