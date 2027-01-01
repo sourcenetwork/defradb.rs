@@ -8,7 +8,10 @@ use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
 
-pub(super) const VIEWS: [&str; 2] = ["Live", "Kept"];
+pub(super) const VIEWS: [&str; 3] = ["Live", "Kept", "Stored"];
+
+/// The storage mode of each of `VIEWS`.
+pub(super) const MODES: [&str; 3] = ["OnDemand", "Dagless", "Materialized"];
 
 fn add(collection: &str, doc: Value, name: &str) -> Actions {
     AddDoc {
@@ -33,14 +36,14 @@ pub(super) fn view(query: &str, sdl: String) -> Actions {
     .into()
 }
 
-/// Runs `requests` over a live and a materialized view of authors, their books and
+/// Runs `requests` over a view of each storage mode, of authors, their books and
 /// the publisher of each book.
 fn run(requests: impl IntoIterator<Item = Actions>) {
-    let views = VIEWS.into_iter().zip([false, true]).map(|(name, kept)| {
+    let views = VIEWS.into_iter().zip(MODES).map(|(name, mode)| {
         view(
             "Author { name books { called: name publisher { name city } } }",
             format!(
-                "type {name} @materialized(if: {kept}) {{ name: String books: [{name}Book] }}\n\
+                "type {name} @storage(mode: {mode}) {{ name: String books: [{name}Book] }}\n\
                  interface {name}Book {{ called: String publisher: {name}Publisher }}\n\
                  interface {name}Publisher {{ name: String city: String }}"
             ),
