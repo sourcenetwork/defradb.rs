@@ -3,7 +3,9 @@
 //! no members.
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use integration_test::actions::{Actions, AddDoc, AddView, RefreshViews, Request};
+use integration_test::actions::{
+    Actions, AddDoc, AddView, RefreshViews, Request, TxnBegin, TxnCommit,
+};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -135,6 +137,10 @@ fn a_blob_of_a_grouped_related_document_is_capped() {
             "query { Rec(groupBy: [title]) { GROUP { n owner { name pic { bytes } } } } }",
             &format!("{OVER_CAP}Own.pic"),
         ),
+        refused(
+            "query { Rec(groupBy: [owner]) { owner { pic { bytes } } } }",
+            &format!("{OVER_CAP}Own.pic"),
+        ),
     ]);
     run(actions);
 }
@@ -190,6 +196,97 @@ fn a_mutation_with_a_wrong_blob_selection_writes_nothing() {
         json!({ "Rec": [{ "title": "x", "n": 1 }] }),
     ));
     run(actions);
+}
+
+/// `x` is as [`records`] stored it, and no other `Rec` is there.
+fn nothing_was_written() -> Actions {
+    answers(
+        "query { Rec { title n owner { name } } }",
+        json!({ "Rec": [{ "title": "x", "n": 1, "owner": { "name": "ann" } }] }),
+    )
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn an_exporting_mutation_with_a_wrong_blob_selection_writes_nothing() {
+    let mut actions = records(b"hello", b"ann");
+    actions.extend([
+        refused(
+            "mutation { \
+             a: update_Rec(filter: {title: {_eq: \"x\"}}, input: {n: 9}) \
+             { title @export(as: \"t\") audio } \
+             b: update_Own(filter: {name: {_ne: $t}}, input: {name: \"bob\"}) { name } }",
+            NO_MEMBERS,
+        ),
+        nothing_was_written(),
+    ]);
+    run(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn an_explained_mutation_in_a_transaction_with_a_wrong_blob_selection_writes_nothing() {
+    let mut actions = records(b"hello", b"ann");
+    actions.extend([
+        TxnBegin::default().into(),
+        Request {
+            txn: Some(0),
+            request:
+                "mutation @explain(type: execute) { add_Rec(input: {title: \"y\"}) { audio } }"
+                    .into(),
+            expected_error: Some(NO_MEMBERS.into()),
+            ..Default::default()
+        }
+        .into(),
+        TxnCommit::default().into(),
+        nothing_was_written(),
+    ]);
+    run(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_related_document_with_the_field_names_of_a_blob_is_checked() {
+    let update = |n: u32, selection: &str| {
+        format!(
+            "mutation {{ update_Rec(filter: {{title: {{_eq: \"x\"}}}}, input: {{n: {n}}}) \
+             {{ {selection} }} }}"
+        )
+    };
+    run(vec![
+        add("type Rec { title: String n: Int part: Part } \
+             type Part { bytes: Blob size: Int recs: [Rec] }"
+            .into()),
+        stores("Part", json!({ "bytes": "aGVsbG8=", "size": 7 }), "part"),
+        stores(
+            "Rec",
+            json!({ "title": "x", "n": 1, "part": m::r("part") }),
+            "rec",
+        ),
+        Request {
+            request: "query { Rec { _version { cid } } }".into(),
+            common: Common {
+                capture: captures([("cid", "/data/Rec/0/_version/0/cid")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        refused(update(9, "part { bytes }"), NO_MEMBERS),
+        refused(
+            Text::concat([
+                Text::from("query { Rec(cid: \""),
+                Text::reference("cid"),
+                Text::from("\") { part { bytes } } }"),
+            ]),
+            NO_MEMBERS,
+        ),
+        answers("query { Rec { n } }", json!({ "Rec": [{ "n": 1 }] })),
+        answers(
+            &update(2, "part { size }"),
+            json!({ "update_Rec": [{ "part": { "size": 7 } }] }),
+        ),
+    ]);
 }
 
 #[test]
@@ -275,4 +372,36 @@ fn a_view_reads_a_blob_between_two_types_that_each_hold_a_relation() {
             Some(NO_MEMBERS.into()),
         ),
     ]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.view")]
+fn a_view_renames_the_blob_of_a_related_document() {
+    let view = |name: &str, materialized: bool| {
+        AddView {
+            query: "Rec { n owner { face: pic { hash size bytes } } }".into(),
+            sdl: format!(
+                "type {name} @materialized(if: {materialized}) {{ n: Int owner: {name}Own }}\n\
+                 interface {name}Own {{ face: Blob }}"
+            )
+            .into(),
+            ..Default::default()
+        }
+        .into()
+    };
+    let read = |name: &str| {
+        answers(
+            &format!("query {{ {name} {{ n owner {{ face {{ size bytes }} }} }} }}"),
+            json!({ name: [{ "n": 1, "owner": { "face": { "size": 3, "bytes": "YW5u" } } }] }),
+        )
+    };
+    let mut actions = records(b"hello", b"ann");
+    actions.extend([
+        view("Live", false),
+        view("Kept", true),
+        RefreshViews::default().into(),
+        read("Live"),
+        read("Kept"),
+    ]);
+    run(actions);
 }
