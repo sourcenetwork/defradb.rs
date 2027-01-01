@@ -93,6 +93,10 @@ pub enum Command {
     ConnectedPeers {
         reply: Reply<Vec<PeerId>>,
     },
+    /// Whether a topic message published now is sent to anyone.
+    PublishReaches {
+        reply: Reply<bool>,
+    },
     /// The record this node holds for `peer_id`, as its record stream
     /// delivered it. Test-only: the endpoint verifies a record before it uses
     /// it, so a test can check that one crossed a connection and is signed.

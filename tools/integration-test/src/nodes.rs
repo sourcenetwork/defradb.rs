@@ -139,6 +139,8 @@ pub struct NodeSpec {
     /// How many times the node re-runs a transaction that lost a race, if
     /// not the default.
     pub max_txn_retries: Option<u32>,
+    /// How many workers run the node's database work, if not the default.
+    pub workers: Option<usize>,
     pub deferred_index_sweep: Option<Duration>,
     /// How often the vector index rebuild and merge sweep runs, if not the
     /// default; zero disables it.
@@ -806,6 +808,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
+    }
+    if let Some(workers) = spec.workers {
+        builder = builder.with_workers(workers::Config::unplaced(workers));
     }
     builder = builder
         .with_store_tuning(spec.store_tuning)

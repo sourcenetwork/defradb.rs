@@ -1,9 +1,9 @@
-//! A view that reaches a node by P2P sync arrives inactive and
-//! non-materialized, whatever its origin node chose, and reads its source live.
+//! A view that reaches a node by P2P sync arrives inactive and is stored as
+//! the receiving node stores that view, whatever its origin node chose.
 
 use integration_test::actions::{
     AddCollection, AddDoc, AddView, ConnectPeers, GetCollections, NewNode, PatchCollection,
-    RefreshViews, Request, SetActiveCollectionVersion, SyncCollectionVersions,
+    Request, SetActiveCollectionVersion, SyncCollectionVersions,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -36,8 +36,8 @@ fn query_views(expected: serde_json::Value) -> Request {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.net.sync.view_is_non_materialized")]
-fn a_synced_materialized_view_is_non_materialized() {
+#[mantra_macros::req_test("defra.net.sync.view_storage")]
+fn a_views_first_synced_version_is_on_demand() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![
@@ -76,12 +76,7 @@ fn a_synced_materialized_view_is_non_materialized() {
                 collection_name: Some("UserView".into()),
                 filtered: true,
                 expected_data: json!({
-                    "collections": [
-                        m::object(json!({
-                            "Name": "UserView",
-                            "IsMaterialized": true,
-                        })),
-                    ],
+                    "collections": [m::object(json!({"Name": "UserView"}))],
                 }),
                 common: Common {
                     node: Some("db0".into()),
@@ -112,7 +107,7 @@ fn a_synced_materialized_view_is_non_materialized() {
                         m::object(json!({
                             "Name": "UserView",
                             "IsActive": false,
-                            "IsMaterialized": false,
+                            "ViewStorage": "OnDemand",
                         })),
                     ],
                 }),
@@ -120,6 +115,7 @@ fn a_synced_materialized_view_is_non_materialized() {
                 ..Default::default()
             }
             .into(),
+            add_user("John").into(),
             SetActiveCollectionVersion {
                 version_id: Text::reference("version1"),
                 common: on("db1"),
@@ -134,7 +130,7 @@ fn a_synced_materialized_view_is_non_materialized() {
                         m::object(json!({
                             "Name": "UserView",
                             "IsActive": true,
-                            "IsMaterialized": false,
+                            "ViewStorage": "OnDemand",
                         })),
                     ],
                 }),
@@ -142,14 +138,7 @@ fn a_synced_materialized_view_is_non_materialized() {
                 ..Default::default()
             }
             .into(),
-            add_user("John").into(),
             query_views(json!([{ "name": "John" }])).into(),
-            RefreshViews {
-                collection_name: Some("UserView".into()),
-                common: on("db1"),
-                ..Default::default()
-            }
-            .into(),
             add_user("Shahzad").into(),
             query_views(json!([{ "name": "John" }, { "name": "Shahzad" }])).into(),
         ],
@@ -159,13 +148,12 @@ fn a_synced_materialized_view_is_non_materialized() {
     .execute();
 }
 
-/// A patch that leaves the query alone carries no `query_select`, so the
-/// receiving node's locally held materialized predecessor is the only thing
-/// that could mark the arrived version materialized. It must not: a synced
-/// view version is non-materialized whatever the patch carries.
+/// A patch that leaves the query alone carries no `query_select`. The version
+/// it makes is still the view's, stored as the version active on the
+/// receiving node is.
 #[test]
-#[mantra_macros::req_test("defra.net.sync.view_is_non_materialized")]
-fn a_synced_patched_materialized_view_is_non_materialized() {
+#[mantra_macros::req_test("defra.net.sync.view_storage")]
+fn a_synced_patched_view_keeps_the_active_versions_storage() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![
@@ -193,17 +181,17 @@ fn a_synced_patched_materialized_view_is_non_materialized() {
                 ..Default::default()
             }
             .into(),
-            // Both nodes materialize the same view locally: db1 holds the
-            // materialized predecessor the incoming patch supersedes.
+            // Both nodes store the same view: db1 holds the active version
+            // the incoming patch follows.
             AddView {
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 query: "Users { name }".into(),
                 common: on("db0"),
                 ..Default::default()
             }
             .into(),
             AddView {
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 query: "Users { name }".into(),
                 common: on("db1"),
                 ..Default::default()
@@ -217,7 +205,7 @@ fn a_synced_patched_materialized_view_is_non_materialized() {
                         m::object(json!({
                             "Name": "UserView",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                         })),
                     ],
                 }),
@@ -237,7 +225,7 @@ fn a_synced_patched_materialized_view_is_non_materialized() {
                             "Name": "UserView",
                             "VersionID": m::r("version1"),
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                         })),
                     ],
                 }),
@@ -264,7 +252,7 @@ fn a_synced_patched_materialized_view_is_non_materialized() {
                         m::object(json!({
                             "Name": "UserView",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                         })),
                     ],
                 }),
@@ -297,13 +285,13 @@ fn a_synced_patched_materialized_view_is_non_materialized() {
                             "Name": "UserView",
                             "VersionID": m::r("version1"),
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                         })),
                         m::object(json!({
                             "Name": "UserView",
                             "VersionID": m::r("version2"),
                             "IsActive": false,
-                            "IsMaterialized": false,
+                            "ViewStorage": "Materialized",
                         })),
                     ])),
                 }),

@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::error::{Error, Result};
 
 /// A view stored from now on names a Blob's members, as a query has to.
-pub(crate) fn check_blob_members_named(
+pub fn check_blob_members_named(
     views: &[&CollectionVersion],
     collections: &[CollectionVersion],
 ) -> Result<()> {
@@ -29,7 +29,7 @@ pub(crate) fn check_blob_members_named(
 /// source `query` (a Select JSON). It is query text, so every name it is made
 /// of is checked first: a stored definition that holds a name that is not a
 /// GraphQL name is refused, never run.
-pub(crate) fn cache_selection(view: &CollectionVersion, query: &Value) -> Result<String> {
+pub fn cache_selection(view: &CollectionVersion, query: &Value) -> Result<String> {
     let own_names = std::iter::once(&view.name).chain(view.fields.iter().map(|field| &field.name));
     if let Some(refusal) = own_names
         .filter(|name| !schema::is_name(name))
@@ -37,7 +37,7 @@ pub(crate) fn cache_selection(view: &CollectionVersion, query: &Value) -> Result
         .next()
         .or_else(|| schema::query_select_refusal(query))
     {
-        return Err(Error::Other(refusal));
+        return Err(Error::InvalidName(refusal));
     }
     let inner = relation_selections(query)?;
     let fields: Vec<String> = view
@@ -69,7 +69,7 @@ fn relation_selections(query: &Value) -> Result<RapidHashMap<&str, String>> {
     let source_fields = query
         .get("Fields")
         .and_then(Value::as_array)
-        .ok_or_else(|| Error::Other("view QuerySource.Query missing 'Fields' array".to_string()))?;
+        .ok_or(Error::MissingSourceFields)?;
     Ok(field_selections(source_fields))
 }
 
@@ -102,6 +102,8 @@ fn field_list(fields: &[Value]) -> String {
                 (Some(inner), _) => {
                     format!("{} {{ {} }}", alias.unwrap_or(name), field_list(inner))
                 }
+                // The view's type declares an aggregate by its output name.
+                (None, Some(alias)) if field.get("Targets").is_some() => alias.to_string(),
                 (None, Some(alias)) => format!("{alias}: {name}"),
                 (None, None) => name.to_string(),
             }

@@ -766,6 +766,16 @@ impl NamespaceView {
     pub async fn on_commit(&self, callback: OnCommit) -> crate::Result<()> {
         (self.txn.on_commit_engine(callback).await).map_err(crate::Error::Engine)
     }
+
+    /// Get a key outside every namespace, such as a prolly tree node's.
+    pub async fn root_get(&self, key: &[u8]) -> crate::Result<Option<Bytes>> {
+        self.txn.root_get(key).await
+    }
+
+    /// Set a key outside every namespace, such as a prolly tree node's.
+    pub async fn root_set(&self, key: &[u8], value: &[u8]) -> crate::Result<()> {
+        self.txn.root_set(key, value).await
+    }
 }
 
 impl Clone for NamespaceView {
