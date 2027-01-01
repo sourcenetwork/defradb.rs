@@ -9,9 +9,11 @@ This is the composition root that wires concrete DB/blockstore/transport types
 into the node at `start` time and forwards client commands over HTTP.
 
 ## State machines
-None native to this crate. A grep for `enum *State/Status/Phase`, `transition`,
-or `StateMachine` returns nothing. The modules that *look* stateful are pure
-forwarders:
+`CliSdlPublish` models two commands competing for the same output path.
+Only one ordinary creator can claim a missing file. If the file already
+exists, neither may replace it without `--overwrite`.
+
+The transport adapters delegate their protocol decisions:
 - `transport_version_syncer.rs` — recursive CID ancestry
   walk (`VecDeque` + `HashSet`), but the merge decision lives in
   `db::merge::DbMergeHandler`; this is the same walk B3 abstracts from
@@ -25,6 +27,7 @@ forwarders:
 |------|------|----------|-----------------|----------|
 | Client endpoint | validation | Accept only HTTP and HTTPS endpoints for identity-bearing requests. | `ClientEndpoint.tla`, `ClientEndpoint.lean` | modeled |
 | CLI root directory | path resolution | Use the selected config and resolve relative datastore and keyring paths once. Absolute paths stay unchanged. | `CliRootdir.tla`, `CliRootdir.lean` | modeled |
+| SDL publication | file creation | Preserve an existing file and refuse the losing creator unless replacement was requested. | `CliSdlPublish.tla`, `CliSdlPublish.lean` | modeled |
 
 The two behaviors a reviewer might flag are not owned here:
 - version-sync ancestry walk → covered by **B3 filtered-replication** (`Converge`,
@@ -33,10 +36,12 @@ The two behaviors a reviewer might flag are not owned here:
   (`Replicator_DESIGN.md`), abstracting `push_existing_docs`.
 
 ## Verdict
-**The CLI owns the endpoint check and root resolution.** `validate_endpoint`
+**The CLI owns endpoint validation, root resolution and SDL publication.** `validate_endpoint`
 checks the scheme. Config loading anchors the root so commands can use a
 datastore or keyring path without prefixing it twice. The path model covers
 path components, not filesystem aliases or symlink traversal.
+`SdlGenerateArgs::write_output` claims the destination at creation time
+rather than trusting a prior check that the file was missing.
 
 The remaining command parsing and adapter wiring are glue. Protocol logic (DAG sync,
 replication, ACP gating, merge convergence) lives in `db_merge` / `p2p` / `acp`
