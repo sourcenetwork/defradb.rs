@@ -64,7 +64,7 @@ pub(crate) fn cache_selection(view: &CollectionVersion, query: &Value) -> Result
 
 /// Each field of the source query that names subfields, by the name it is
 /// returned under, with its inner field list. A member with fields of its own
-/// is written with them, to any depth.
+/// is written with them, to any depth, by the name the view's documents give it.
 fn relation_selections(query: &Value) -> Result<RapidHashMap<&str, String>> {
     let source_fields = query
         .get("Fields")
@@ -97,13 +97,13 @@ fn field_list(fields: &[Value]) -> String {
                 .get("Name")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let call = match field.get("Fields").and_then(Value::as_array) {
-                Some(inner) => format!("{name} {{ {} }}", field_list(inner)),
-                None => name.to_string(),
-            };
-            match field.get("Alias").and_then(Value::as_str) {
-                Some(alias) => format!("{alias}: {call}"),
-                None => call,
+            let alias = field.get("Alias").and_then(Value::as_str);
+            match (field.get("Fields").and_then(Value::as_array), alias) {
+                (Some(inner), _) => {
+                    format!("{} {{ {} }}", alias.unwrap_or(name), field_list(inner))
+                }
+                (None, Some(alias)) => format!("{alias}: {name}"),
+                (None, None) => name.to_string(),
             }
         })
         .collect::<Vec<_>>()
@@ -190,6 +190,24 @@ mod tests {
             selection,
             "author { name avatar { hash size bytes } } title"
         );
+    }
+
+    #[test]
+    fn a_renamed_blob_inside_a_relation_is_asked_for_by_its_new_name() {
+        let view = query::parse_sdl(
+            "type TrackView { title: String author: Author } type Author { face: Blob }",
+        )
+        .unwrap()
+        .into_iter()
+        .find(|collection| collection.name == "TrackView")
+        .unwrap();
+        let selection = cache_selection(
+            &view,
+            &parsed("query { Track { title author { face: avatar { size } } } }"),
+        )
+        .unwrap();
+
+        assert_eq!(selection, "author { face { size } } title");
     }
 
     #[test]
