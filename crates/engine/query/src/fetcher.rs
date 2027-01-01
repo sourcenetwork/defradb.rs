@@ -691,8 +691,8 @@ pub trait DocFetcher: MaybeSendSync {
         ))
     }
 
-    /// The conflicts of a Json field of one document: for each path, the
-    /// concurrent edits its winner beat.
+    /// Lists concurrent edits that lost conflict resolution at each path in
+    /// the document's JSON field.
     async fn get_json_conflicts(&self, options: &JsonConflictOptions) -> Result<Vec<JsonConflict>> {
         let _ = options;
         Err(QueryError::execution(
