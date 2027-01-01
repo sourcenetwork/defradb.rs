@@ -223,6 +223,7 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/api/v0/collections", "POST", "dynamic"),
     ("/api/v0/collections", "PATCH", "dynamic"),
     ("/api/v0/collections", "DELETE", "dynamic"),
+    ("/api/v0/collections/join", "POST", "dynamic"),
     ("/api/v0/collections/default", "POST", "dynamic"),
     ("/api/v0/collections/versions", "DELETE", "dynamic"),
     ("/api/v0/collections/migrations", "POST", "dynamic"),

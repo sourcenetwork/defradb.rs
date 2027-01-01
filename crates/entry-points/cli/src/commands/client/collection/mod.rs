@@ -3,11 +3,14 @@
 mod describe;
 mod document;
 pub(crate) mod introspection;
+mod join;
 mod prune_history;
 
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
+
+pub use join::CollectionJoinArgs;
 
 use super::ClientContext;
 use crate::error::Result;
@@ -41,6 +44,9 @@ pub struct CollectionArgs {
 pub enum CollectionCommand {
     /// Add a new collection from an SDL definition
     Add(CollectionAddArgs),
+    /// Join existing branchable collections another identity owns, without
+    /// registering them
+    Join(CollectionJoinArgs),
     /// Delete one or more collections by name
     Delete(CollectionDeleteArgs),
     /// Describe a collection
@@ -203,6 +209,7 @@ impl CollectionArgs {
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         match &self.command {
             CollectionCommand::Add(args) => args.execute(ctx).await,
+            CollectionCommand::Join(args) => args.execute(ctx).await,
             CollectionCommand::Delete(args) => args.execute(ctx).await,
             CollectionCommand::Describe(args) => args.execute(ctx, &self.selector()).await,
             CollectionCommand::List(args) => args.execute(ctx).await,

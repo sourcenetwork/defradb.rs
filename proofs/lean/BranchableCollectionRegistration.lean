@@ -27,13 +27,18 @@ Every identity here is already in the provider's one spelling
 (`DocumentACP::canonical_actor`), so two identities are equal exactly when
 they name the same actor.
 
-Models crates/database/db/src/collection/acp.rs (collection_to_register_acp,
-the decision this change gives a mode), crates/engine/acp/src/dac.rs
-(DocumentRegistration, DocumentACP::is_foreign_policy,
-DocumentACP::canonical_actor), crates/database/db/src/txn/mod.rs
-(OwedAcpRegistration, which carries the mode and decides each collection of
-a request) and crates/database/db/src/collection/ops/add/existing.rs
-(Sorted, which tells the kept collections from the new ones).
+Models crates/engine/acp/src/collection_registration.rs (decide_register and
+decide_join, the decision by mode, on one RegistrationObservation),
+crates/engine/acp/src/dac.rs (DocumentRegistration,
+DocumentACP::observe_registration, DocumentACP::is_foreign_policy,
+DocumentACP::canonical_actor), crates/database/db/src/collection/acp.rs
+(collection_to_register_acp, the default mode),
+crates/database/db/src/collection/ops/add/join.rs (Join::targets and
+Join::verify_in, which decide every collection of a joining request),
+crates/engine/query/src/txn/collection_evidence.rs (CollectionEvidenceKey,
+the request an answer was read for) and
+crates/database/db/src/collection/ops/add/existing.rs (Sorted, which tells
+the kept collections from the new ones).
 -/
 namespace BranchableCollectionRegistration
 

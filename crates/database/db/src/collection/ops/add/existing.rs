@@ -56,6 +56,11 @@ impl Sorted {
         })
     }
 
+    /// The stored collections kept in place of the ones the SDL declares.
+    pub(crate) fn kept(&self) -> &[CollectionVersion] {
+        &self.kept
+    }
+
     /// The collections to answer with, in the order the SDL parsed: each one
     /// `created` or kept.
     pub(crate) fn answer(self, created: Vec<CollectionVersion>) -> Vec<CollectionVersion> {

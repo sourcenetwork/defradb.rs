@@ -1986,6 +1986,30 @@
         ]
       }
     },
+    "/collections/join": {
+      "post": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "post_collections_join",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "collection"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/collections/migrations": {
       "post": {
         "description": "Set a lens migration between collection versions",

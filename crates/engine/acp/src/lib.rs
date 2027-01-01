@@ -37,6 +37,7 @@
 //!   permissions
 
 mod auth_error;
+mod collection_registration;
 mod commit_registrations;
 pub mod create_decision;
 mod dac;
@@ -74,6 +75,9 @@ mod validation;
 pub mod zanzibar;
 
 pub use auth_error::normalize_auth_error;
+pub use collection_registration::{
+    decide_join, decide_register, JoinRefusal, RegisterDecision, RegistrationObservation,
+};
 pub use commit_registrations::{CommitRegistration, CommitRegistrations};
 pub use create_decision::{authorize_create, authorize_create_through, CreateCheck};
 pub use dac::{

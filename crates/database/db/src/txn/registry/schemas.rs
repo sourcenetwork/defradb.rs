@@ -1,6 +1,7 @@
 //! Schema and migration mutations inside a transaction.
 
 use super::*;
+use crate::collection::ops::add::join::{Join, JoinCheck, JoinCollectionError, JoinEvidence};
 use storage::corekv::OnCommit;
 
 impl DbTransactionRegistry {
@@ -134,6 +135,51 @@ impl DbTransactionRegistry {
     ) -> Result<Vec<schema::CollectionVersion>> {
         let to_error = Error::AddCollection;
         let creator = DB::creator_of(context).map_err(to_error)?;
+        let join = Join::of(context, self.db.document_acp(), creator.as_ref())
+            .map_err(|refused| to_error(crate::AddCollectionError::Join(refused)))?
+            .map(Arc::new);
+        let mut evidence = JoinEvidence::default();
+        let mut observations_left = self.db.options().retry_options().max_attempts;
+        loop {
+            let joining = join
+                .as_ref()
+                .map(|join| (Arc::clone(join), Arc::new(evidence.clone())));
+            let statement = self
+                .add_collection_statement(context, txn_id, sdl, if_exists, creator.clone(), joining)
+                .await?;
+            let (requests, join) = match (statement, &join) {
+                (AddStatement::Added(added), _) => return Ok(added),
+                (AddStatement::JoinUnobserved(requests), Some(join)) => (requests, join),
+                (AddStatement::JoinUnobserved(_), None) => {
+                    return Err(to_error(crate::AddCollectionError::Join(
+                        JoinCollectionError::Unsettled,
+                    )))
+                }
+            };
+            observations_left = observations_left.checked_sub(1).ok_or_else(|| {
+                to_error(crate::AddCollectionError::Join(
+                    JoinCollectionError::Unsettled,
+                ))
+            })?;
+            // Read at the edge, with the statement rolled back to its
+            // savepoint: the next run of the statement decides on these.
+            evidence.observe(join, requests).await?;
+        }
+    }
+
+    /// One run of the add statement in the transaction. A join whose remote
+    /// provider has not answered for a collection ends it rolled back, with
+    /// the requests to read.
+    async fn add_collection_statement(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        sdl: &str,
+        if_exists: schema::IfExists,
+        creator: Option<identity::Did>,
+        joining: Option<(Arc<Join>, Arc<JoinEvidence>)>,
+    ) -> Result<AddStatement> {
+        let to_error = Error::AddCollection;
         let db = self.db.clone();
         let request = context.clone();
         let sdl = sdl.to_owned();
@@ -168,6 +214,10 @@ impl DbTransactionRegistry {
                     .prepare_new_collections(&sdl, known_collections, kept)
                     .await
                     .map_err(to_error)?;
+                if joining.is_some() {
+                    Join::targets(&collections)
+                        .map_err(|refused| to_error(crate::AddCollectionError::Join(refused)))?;
+                }
                 let mut sorted = crate::collection::ops::add::existing::Sorted::new(
                     collections,
                     &existing,
@@ -182,59 +232,133 @@ impl DbTransactionRegistry {
                 .map_err(Error::SchemaValidation)?;
 
                 owned.begin_operation_statement()?;
-                let txn = owned.alone()?;
-                let mut finalized = Vec::new();
-                for collection in collections {
-                    let schema = db.create_collection_with_txn(txn, collection, None).await?;
-                    finalized.push(schema);
-                }
-
-                if let (Some(document_acp), Some(registration_creator)) =
-                    (db.document_acp().cloned(), creator.clone())
-                {
-                    txn.stage_collection_acp_registration(
-                        &request,
-                        document_acp,
-                        registration_creator,
-                        finalized.clone(),
-                    );
-                }
-
-                // The creator owns what it adds, in this transaction, as the
-                // autocommit add records it; a P2P definition merge does not
-                // come through here, so it records no owner.
-                if let Some(creator) = &creator {
-                    if db.node_did().as_ref() != Some(creator) && !creator.is_wildcard() {
-                        let ids: Vec<String> = finalized
-                            .iter()
-                            .map(|schema| schema.collection_id.clone())
-                            .collect();
-                        db.record_collection_owners_in_txn(txn.acpstore()?, &ids, creator)
-                            .await?;
+                let staged = stage_added(
+                    &db,
+                    owned,
+                    &request,
+                    collections,
+                    &sorted,
+                    creator,
+                    joining.as_ref(),
+                )
+                .await;
+                match staged {
+                    // The statement is kept only when every write landed: a
+                    // failure part way leaves none of them in the transaction.
+                    Ok(Staged::Added {
+                        finalized,
+                        observed,
+                    }) => {
+                        owned.end_operation_statement(true)?;
+                        // Kept for the commit to confirm, once the statement stands.
+                        if !observed.is_empty() {
+                            let kept = owned.alone()?.observed_owners();
+                            for (request, answer) in observed {
+                                kept.record(request, answer);
+                            }
+                        }
+                        Ok(AddStatement::Added(sorted.answer(finalized)))
                     }
-                }
-
-                // Register on_success callback to update the process-wide cache after commit
-                let db = db.clone();
-                let schemas_for_cache = finalized.clone();
-                let mut collections_for_cache = Vec::with_capacity(finalized.len());
-                for schema in &finalized {
-                    collections_for_cache.push(
-                        Collection::load_index_actions(schema.clone(), &txn.systemstore()?).await?,
-                    );
-                }
-                txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    for schema in &schemas_for_cache {
-                        let _ = db.unforbid_collection_id(&schema.collection_id);
+                    // Nothing of a statement that waits for an answer stays.
+                    Ok(Staged::JoinUnobserved(requests)) => {
+                        owned.end_operation_statement(false)?;
+                        Ok(AddStatement::JoinUnobserved(requests))
                     }
-                    db.collections.publish_many(collections_for_cache);
-                })))?;
-
-                // The statement is kept only when every write above landed:
-                // a failure part way leaves none of them in the transaction.
-                finish_statement(owned, Ok(sorted.answer(finalized)))
+                    Err(error) => finish_statement(owned, Err(error)),
+                }
             })
         })
         .await
     }
+}
+
+/// What one run of the add statement gave.
+enum AddStatement {
+    Added(Vec<schema::CollectionVersion>),
+    /// A join needs these read from a provider that cannot join the
+    /// transaction; the statement was rolled back.
+    JoinUnobserved(Vec<query::prepared::PreparedInputRequest>),
+}
+
+/// What the add statement staged.
+enum Staged {
+    Added {
+        finalized: Vec<schema::CollectionVersion>,
+        /// The answers a remote provider gave a join, for the commit to confirm.
+        observed: Vec<query::txn::OwnerAnswer>,
+    },
+    JoinUnobserved(Vec<query::prepared::PreparedInputRequest>),
+}
+
+/// The writes of the add statement: the collections, their ACP registration
+/// or join, their node owner and their cache update at commit.
+async fn stage_added(
+    db: &Arc<DB>,
+    owned: &mut OwnedTxn,
+    request: &RequestContext,
+    collections: Vec<schema::CollectionVersion>,
+    sorted: &crate::collection::ops::add::existing::Sorted,
+    creator: Option<identity::Did>,
+    joining: Option<&(Arc<Join>, Arc<JoinEvidence>)>,
+) -> Result<Staged> {
+    let txn = owned.alone()?;
+    let mut finalized = Vec::new();
+    for collection in collections {
+        let schema = db.create_collection_with_txn(txn, collection, None).await?;
+        finalized.push(schema);
+    }
+
+    // A join decides every collection the SDL declares, a kept one included,
+    // before the statement returns, and registers none of them.
+    let mut observed = Vec::new();
+    if let Some((join, evidence)) = joining {
+        let targets = Join::targets(finalized.iter().chain(sorted.kept()))
+            .map_err(|refused| Error::AddCollection(crate::AddCollectionError::Join(refused)))?;
+        match join.verify_in(txn, &targets, evidence).await? {
+            JoinCheck::Verified(answers) => observed = answers,
+            JoinCheck::Missing(requests) => return Ok(Staged::JoinUnobserved(requests)),
+        }
+    } else if let (Some(document_acp), Some(registration_creator)) =
+        (db.document_acp().cloned(), creator.clone())
+    {
+        txn.stage_collection_acp_registration(
+            request,
+            document_acp,
+            registration_creator,
+            finalized.clone(),
+        );
+    }
+
+    // The creator owns what it adds, in this transaction, as the autocommit
+    // add records it; a P2P definition merge does not come through here, so
+    // it records no owner.
+    if let Some(creator) = &creator {
+        if db.node_did().as_ref() != Some(creator) && !creator.is_wildcard() {
+            let ids: Vec<String> = finalized
+                .iter()
+                .map(|schema| schema.collection_id.clone())
+                .collect();
+            db.record_collection_owners_in_txn(txn.acpstore()?, &ids, creator)
+                .await?;
+        }
+    }
+
+    // Register on_success callback to update the process-wide cache after commit
+    let cache_db = db.clone();
+    let schemas_for_cache = finalized.clone();
+    let mut collections_for_cache = Vec::with_capacity(finalized.len());
+    for schema in &finalized {
+        collections_for_cache
+            .push(Collection::load_index_actions(schema.clone(), &txn.systemstore()?).await?);
+    }
+    txn.on_commit(OnCommit::Ordered(Box::new(move || {
+        for schema in &schemas_for_cache {
+            let _ = cache_db.unforbid_collection_id(&schema.collection_id);
+        }
+        cache_db.collections.publish_many(collections_for_cache);
+    })))?;
+    Ok(Staged::Added {
+        finalized,
+        observed,
+    })
 }

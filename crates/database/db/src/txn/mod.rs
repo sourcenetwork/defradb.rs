@@ -1616,7 +1616,9 @@ impl DbTxn {
         creator: identity::Did,
         schemas: Vec<CollectionVersion>,
     ) {
-        if schemas.is_empty() {
+        // A join registers nothing: its collections are verified where they
+        // are added (`collection::ops::add::join`), never owed a registration.
+        if schemas.is_empty() || context.join_expected_owner().is_some() {
             return;
         }
         self.catalog

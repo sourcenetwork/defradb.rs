@@ -5,6 +5,7 @@
 //! modules here. `TransactionGuard` lives in `guard`; it is generic over the
 //! runner-layer `QueryExecutor` trait.
 
+pub(crate) mod collection_evidence;
 mod collections;
 mod context;
 mod guard;
@@ -18,6 +19,10 @@ mod turn;
 #[cfg(test)]
 mod tests;
 
+pub use collection_evidence::{
+    decode_collection_registration, observe_collection_registration, CollectionEvidenceKey,
+    COLLECTION_REGISTRATION, JOIN_EXISTING,
+};
 pub(crate) use collections::with_selected_version;
 pub use collections::TxnCollections;
 pub use context::{

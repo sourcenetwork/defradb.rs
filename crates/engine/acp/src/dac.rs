@@ -820,6 +820,43 @@ pub trait DocumentACP: MaybeSendSync {
         Ok(DocumentRegistration::Closed)
     }
 
+    /// The deployment that answers for `policy_id`: empty for the node's
+    /// own provider, and the owner's home for a policy another deployment
+    /// owns ([`is_foreign_policy`](Self::is_foreign_policy)). An answer read
+    /// at one home says nothing once the policy is decided at another.
+    fn policy_home(&self, _policy_id: &str) -> String {
+        String::new()
+    }
+
+    /// What the provider itself holds for an object, read once: its state,
+    /// the owner of a live object in the provider's one spelling, and the
+    /// home that answered. A provider that keeps registrations this node
+    /// still owes does not count them here: only what the provider holds is
+    /// reported, so a join is never verified by the node's own word.
+    async fn observe_registration(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        object_id: &str,
+    ) -> Result<crate::RegistrationObservation> {
+        let state = self
+            .document_registration(policy_id, resource_name, object_id)
+            .await?;
+        let owner = match state {
+            DocumentRegistration::Live => self
+                .get_doc_owner(policy_id, resource_name, object_id)
+                .await?
+                .filter(|owner| !owner.is_wildcard())
+                .map(|owner| self.canonical_actor(&owner)),
+            _ => None,
+        };
+        Ok(crate::RegistrationObservation {
+            state,
+            owner,
+            home: self.policy_home(policy_id),
+        })
+    }
+
     /// Whether absence is public for this provider and this object was never
     /// registered. Archived and retired-policy objects are not unregistered.
     async fn is_doc_publicly_unregistered(

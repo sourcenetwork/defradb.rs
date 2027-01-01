@@ -39,6 +39,9 @@ mod revocation;
 #[path = "embedded_vera_replication/addressed.rs"]
 mod addressed;
 
+#[path = "embedded_vera_replication/join.rs"]
+mod join;
+
 /// Run a test body on a thread with an 8 MiB stack. Polling two or three
 /// nodes' replication from one test thread goes past the 2 MiB a test
 /// thread starts with in unoptimised builds.

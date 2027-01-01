@@ -1150,6 +1150,40 @@ impl DocumentACP for VeraDocumentACP {
         )
     }
 
+    fn policy_home(&self, policy_id: &str) -> String {
+        self.foreign.home_of(policy_id).unwrap_or_default()
+    }
+
+    /// One certified registration read gives the state and the owner
+    /// together, at the home the policy is decided at.
+    async fn observe_registration(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        object_id: &str,
+    ) -> Result<acp::RegistrationObservation> {
+        let home = self.policy_home(policy_id);
+        let (state, owner) = match self
+            .object_registration(policy_id, resource_name, object_id)
+            .await?
+        {
+            ObjectRegistration::Live(owner) => (
+                acp::DocumentRegistration::Live,
+                Did::new(owner)
+                    .ok()
+                    .filter(|owner| !owner.is_wildcard())
+                    .map(|owner| self.canonical_actor(&owner)),
+            ),
+            ObjectRegistration::Absent if self.provider.unregistered_documents_are_public() => {
+                (acp::DocumentRegistration::Awaited, None)
+            }
+            ObjectRegistration::Absent
+            | ObjectRegistration::Archived
+            | ObjectRegistration::RetiredPolicy => (acp::DocumentRegistration::Closed, None),
+        };
+        Ok(acp::RegistrationObservation { state, owner, home })
+    }
+
     async fn get_doc_owner(
         &self,
         policy_id: &str,

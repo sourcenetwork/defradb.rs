@@ -60,20 +60,32 @@
 \* accepts.
 \*
 \* The Rust code each part models:
-\*   Decide        collection_to_register_acp in
-\*                 crates/database/db/src/collection/acp.rs, which this
-\*                 change gives a mode (CollectionRegistration), reading
-\*                 DocumentRegistration and the owner through DocumentACP in
-\*                 crates/engine/acp/src/dac.rs;
+\*   Decide        decide_register and decide_join in
+\*                 crates/engine/acp/src/collection_registration.rs, on one
+\*                 RegistrationObservation read through
+\*                 DocumentACP::observe_registration in
+\*                 crates/engine/acp/src/dac.rs. The default mode calls it
+\*                 from collection_to_register_acp in
+\*                 crates/database/db/src/collection/acp.rs, a join from
+\*                 Join::verify_in in
+\*                 crates/database/db/src/collection/ops/add/join.rs;
 \*   Stage         OwedAcpRegistration in crates/database/db/src/txn/mod.rs,
-\*                 which decides every collection of a request, and Sorted in
+\*                 which the default mode stages and a join never does,
+\*                 Join::targets, which names every collection of a request,
+\*                 and Sorted in
 \*                 crates/database/db/src/collection/ops/add/existing.rs,
 \*                 which tells the kept collections from the new ones;
 \*   Observe       add_collections_prepared in
-\*                 crates/database/db/src/collection/ops/add/if_missing.rs,
-\*                 which resolves a remote provider's answers before the
-\*                 attempt; with Local ACP, DocumentACP::bind_transaction;
-\*   Confirm       ObservedOwners::confirm in
+\*                 crates/database/db/src/collection/ops/add/if_missing.rs
+\*                 and add_collection_statement in
+\*                 crates/database/db/src/txn/registry/schemas.rs, which
+\*                 read a remote provider through JoinEvidence::observe
+\*                 between attempts, each answer under its
+\*                 CollectionEvidenceKey in
+\*                 crates/engine/query/src/txn/collection_evidence.rs; with
+\*                 Local ACP, DocumentACP::bind_transaction;
+\*   Confirm       outside a transaction the second read of
+\*                 JoinEvidence::observe; in one, ObservedOwners::confirm in
 \*                 crates/engine/query/src/txn/observed_owners.rs.
 \*
 \* The guards, each with the bug its RED configuration plants:

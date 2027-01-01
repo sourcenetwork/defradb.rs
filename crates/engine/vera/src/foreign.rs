@@ -155,6 +155,18 @@ impl ForeignPolicies {
         self.routes.get(&key).map(|route| route.acp)
     }
 
+    /// The home `policy_id` is decided at, when another deployment owns it:
+    /// its deployment and the address it is reached at.
+    pub fn home_of(&self, policy_id: &str) -> Option<String> {
+        if self.routes.is_empty() {
+            return None;
+        }
+        let key = route_key(policy_id).ok()?;
+        self.routes
+            .get(&key)
+            .map(|route| format!("{}@{}", route.deployment, route.address))
+    }
+
     /// Whether another deployment owns `policy_id`.
     pub fn owns_elsewhere(&self, policy_id: &str) -> bool {
         self.route(policy_id).is_some()

@@ -116,6 +116,10 @@ pub(crate) fn create_router_with_state_and_body_limits(
                     limits.schema,
                 )),
         )
+        .route(
+            "/join",
+            capped(post(handlers::schema::join_collection), limits.schema),
+        )
         .route("/default", post(handlers::set_active))
         .route("/versions", delete(handlers::delete_collection_versions))
         .route("/migrations", post(handlers::lens::set_migration))

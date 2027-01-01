@@ -4,8 +4,10 @@ mod bindings;
 mod error;
 pub(crate) mod existing;
 mod if_missing;
+pub(crate) mod join;
 
 pub use error::AddCollectionError;
+pub use join::JoinCollectionError;
 
 use super::*;
 use defra_core::RequestContext;

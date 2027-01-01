@@ -7,6 +7,7 @@ use rapidhash::{HashSetExt, RapidHashSet};
 use schema::{FieldKind, IfExists, KeptCollections};
 
 use super::existing::Sorted;
+use super::join::{Join, JoinCheck, JoinCollectionError, JoinEvidence};
 use super::*;
 use crate::collection::ops::create::NewCollections;
 use crate::collection::CollectionRoots;
@@ -45,6 +46,10 @@ enum Ended {
     Stale(Vec<CollectionVersion>),
     /// What it creates is owed to an ACP that cannot join the transaction.
     Unregistered(Vec<OwedAcpRegistration>),
+    /// A join needs these read from a provider that cannot join the
+    /// transaction: the ones it lacks, or the ones to read once more before
+    /// the commit.
+    JoinUnobserved(Vec<query::prepared::PreparedInputRequest>),
 }
 
 impl From<Error> for Ended {
@@ -140,6 +145,10 @@ impl crate::database::DB {
         if_exists: IfExists,
     ) -> Added {
         self.ready_to_begin().await.map_err(refused)?;
+        let join = Join::of(context, self.document_acp(), creator.as_ref())
+            .map_err(AddCollectionError::Join)?
+            .map(Arc::new);
+        let mut evidence = Arc::new(JoinEvidence::default());
         let kept = match if_exists {
             IfExists::Refuse => KeptCollections::default(),
             IfExists::KeepSame => self.cached_kept(),
@@ -147,12 +156,19 @@ impl crate::database::DB {
         let mut prepared = self
             .prepare_beside(sdl, self.known_collections(), kept, if_exists)
             .await?;
+        if join.is_some() {
+            Join::targets(&prepared.collections).map_err(AddCollectionError::Join)?;
+        }
         let mut preparations_left = self.options().retry_options().max_attempts;
+        let mut observations_left = preparations_left;
         let mut registered = RapidHashSet::new();
         let mut registrations_failed: Vec<(Vec<String>, Error)> = Vec::new();
         loop {
+            let joining = join
+                .as_ref()
+                .map(|join| (Arc::clone(join), Arc::clone(&evidence)));
             let attempt = self
-                .attempt_beside(context, &prepared, &registered, creator.clone())
+                .attempt_beside(context, &prepared, &registered, creator.clone(), joining)
                 .await;
             match attempt {
                 Ok(committed) => {
@@ -176,6 +192,19 @@ impl crate::database::DB {
                             if_exists,
                         )
                         .await?;
+                }
+                Err(Ended::JoinUnobserved(requests)) => {
+                    let Some(join) = &join else {
+                        return Err(AddCollectionError::Join(JoinCollectionError::Unsettled));
+                    };
+                    observations_left = observations_left
+                        .checked_sub(1)
+                        .ok_or(AddCollectionError::Join(JoinCollectionError::Unsettled))?;
+                    // Read at the edge, between attempts: the answers the
+                    // next attempt decides on, each for its exact request.
+                    let mut read = JoinEvidence::clone(&evidence);
+                    read.observe(join, requests).await.map_err(refused)?;
+                    evidence = Arc::new(read);
                 }
                 Err(Ended::Unregistered(owed)) => {
                     for registration in owed {
@@ -205,6 +234,7 @@ impl crate::database::DB {
         prepared: &Arc<Prepared>,
         registered: &RapidHashSet<String>,
         creator: Option<Did>,
+        joining: Option<(Arc<Join>, Arc<JoinEvidence>)>,
     ) -> std::result::Result<Committed, Ended> {
         let (db, context, prepared, registered) = (
             Arc::clone(self),
@@ -213,12 +243,13 @@ impl crate::database::DB {
             Arc::new(registered.clone()),
         );
         self.transact_db_or_end(move |txn| {
-            let (db, context, prepared, registered, creator) = (
+            let (db, context, prepared, registered, creator, joining) = (
                 Arc::clone(&db),
                 context.clone(),
                 Arc::clone(&prepared),
                 Arc::clone(&registered),
                 creator.clone(),
+                joining.clone(),
             );
             Box::pin(async move {
                 let stored = db.get_all_collection_versions_with_txn(txn).await?;
@@ -256,10 +287,25 @@ impl crate::database::DB {
                             schemas: std::mem::take(&mut sorted.create),
                         },
                         &stored,
-                        db.document_acp().cloned(),
+                        // A join registers nothing, so it stages no registration.
+                        db.document_acp().filter(|_| joining.is_none()).cloned(),
                         creator,
                     )
                     .await?;
+                // A join decides every collection the SDL declares, a kept
+                // one included, and registers none of them.
+                if let Some((join, evidence)) = &joining {
+                    let targets = Join::targets(created.iter().chain(sorted.kept()))
+                        .map_err(|refused| Ended::Refused(AddCollectionError::Join(refused)))?;
+                    let unobserved = match join.verify_in(txn, &targets, evidence).await? {
+                        JoinCheck::Missing(requests) => requests,
+                        // A remote answer is read once more before the commit.
+                        JoinCheck::Verified(answers) => evidence.unconfirmed(&answers),
+                    };
+                    if !unobserved.is_empty() {
+                        return Err(Ended::JoinUnobserved(unobserved));
+                    }
+                }
                 let mut owed = txn.join_collection_acp_registrations().await?;
                 owed.retain(|owed| owed.object_ids().iter().any(|id| !registered.contains(id)));
                 if !owed.is_empty() {

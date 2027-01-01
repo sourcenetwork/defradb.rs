@@ -14,6 +14,7 @@ mod fulltext_index_status;
 mod graphql_names;
 mod if_missing;
 mod index_projection;
+mod join;
 mod map;
 mod name;
 mod part_ids;

@@ -36,6 +36,31 @@ macro_rules! transactional_ops {
             /// `collection already exists with a different definition`.
             fn add_collection_if_missing(sdl: &str) -> crate::Result<Vec<schema::CollectionVersion>>;
 
+            /// [`add_collection`](Self::add_collection), with `if_exists`
+            /// deciding what a collection that already exists does and
+            /// `registration` how the object of a branchable collection under
+            /// a policy is treated: `Register`, the default, registers it to
+            /// the caller; `JoinExisting` adds the collection only when the
+            /// provider holds its object live under the expected owner, and
+            /// registers nothing.
+            fn add_collections_with_registration(
+                sdl: &str,
+                if_exists: schema::IfExists,
+                registration: defra_core::CollectionRegistration,
+            ) -> crate::Result<Vec<schema::CollectionVersion>>;
+
+            /// Add the branchable collections `sdl` defines whose collection
+            /// objects `expected_owner` already owns on the document ACP
+            /// provider, so that the owner can share single documents with
+            /// the scope's identity. Nothing is registered and no owner or
+            /// relationship is written; the scope's identity needs no `Read`
+            /// on the collection object.
+            fn join_collections(
+                sdl: &str,
+                expected_owner: &identity::Did,
+                if_exists: schema::IfExists,
+            ) -> crate::Result<Vec<schema::CollectionVersion>>;
+
             /// Create the views `target_sdl` defines over `source_query`
             /// (`"SourceType { field1 field2 ... }"`), their documents run
             /// through the stored lens `transform` when it names one; the

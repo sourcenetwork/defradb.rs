@@ -199,6 +199,14 @@ pub enum Error {
     )]
     ForeignPolicy { policy: String, operation: String },
 
+    /// A collection object under a policy another deployment owns that the
+    /// caller does not own there: the node registers nothing under that
+    /// policy, and the object its owner registered is used by joining it.
+    #[error(
+        "policy {policy} is owned by another deployment: registering a collection is made on its owner's home; to use the collection its owner registered, join it naming that owner"
+    )]
+    ForeignCollection { policy: String },
+
     /// An external provider could not be reached or did not answer in time.
     /// Nothing is known about what was asked; the same call may be made
     /// again.
