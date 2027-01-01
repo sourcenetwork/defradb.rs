@@ -55,6 +55,11 @@ class Grouping(unittest.TestCase):
         unit = {**SINGLE, "Unit tests / linux, core": {}, "Unit tests / linux, data": {}}
         self.assertEqual(self.group(unit, True), "CI / labelled PR")
 
+    def test_a_ci_code_shape_label_is_labelled(self):
+        # ci:code-shape runs only the code shape lints: no testo, fast checks or unit tests.
+        shape = {**SINGLE, "Code shape / Code shape (native)": {}, "Code shape / Code shape (wasm)": {}}
+        self.assertEqual(self.group(shape, True), "CI / labelled PR")
+
     def test_a_car_format_label_stays_labelled_until_car_runs_on_every_pull_request(self):
         # Between the single-PR rollout and CAR-on-every-PR, ci:car-format was
         # the only job such a run named, so CAR format check alone is labelled.

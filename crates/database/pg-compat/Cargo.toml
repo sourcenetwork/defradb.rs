@@ -13,8 +13,10 @@ bench = false
 [dependencies]
 defra-core = { path = "../../foundation/defra-core", default-features = false }
 # Internal crates
+acp = { path = "../../engine/acp" }
 query = { path = "../../engine/query" }
 schema = { path = "../../foundation/schema" }
+storage = { path = "../../engine/storage" }
 identity = { path = "../../building-blocks/identity" }
 net = { path = "../../building-blocks/net", default-features = false }
 
@@ -38,6 +40,7 @@ kovan.workspace = true
 regolith.workspace = true
 
 # Serialization
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Logging
@@ -52,6 +55,10 @@ futures = { workspace = true }
 # Hashing
 rapidhash.workspace = true
 
+# Encoding
+base64.workspace = true
+hex.workspace = true
+
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
 crypto = { path = "../../foundation/crypto" }
@@ -60,7 +67,6 @@ defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
 rcgen = "0.14"
-storage = { path = "../../engine/storage" }
 workers = { path = "../../foundation/workers" }
 
 [lints]

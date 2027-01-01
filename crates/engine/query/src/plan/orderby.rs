@@ -33,7 +33,10 @@ impl RankedDoc {
                 return cmp;
             }
         }
-        self.sequence.cmp(&other.sequence)
+        self.doc
+            .row_key()
+            .cmp(&other.doc.row_key())
+            .then(self.sequence.cmp(&other.sequence))
     }
 }
 
@@ -65,7 +68,8 @@ impl Ord for RankedDoc {
 /// Follows Go DefraDB semantics:
 /// - Null values sort before non-null values (nulls first)
 /// - Multi-field ordering with proper precedence
-/// - Stable sort preserves original order for equal elements
+/// - Stable sort preserves original order for equal elements, except that the
+///   rows a view reads from another view then sort by row key
 pub struct OrderByNode {
     source: Box<dyn PlanNode>,
     order_by: OrderBy,
@@ -244,7 +248,7 @@ impl OrderByNode {
                 return cmp;
             }
         }
-        Ordering::Equal
+        a.row_key().cmp(&b.row_key())
     }
 
     /// Static version of compare_by_condition

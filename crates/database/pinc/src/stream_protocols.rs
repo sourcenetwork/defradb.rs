@@ -85,8 +85,8 @@ pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
 /// [`APP_CODE_MAX`]: crate::APP_CODE_MAX
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamProtocol {
-    /// Names the protocol in a stream's first frame: 1 to 64 bytes, not
-    /// starting with [`RESERVED_TAG_PREFIX`].
+    /// Names the protocol in a stream's first frame: 1 to 64 bytes. Only
+    /// Defra's own pieces tag may start with [`RESERVED_TAG_PREFIX`].
     pub tag: &'static [u8],
     /// The inbound budget the request is admitted under, and the priority
     /// the stream is sent at both ways.
@@ -142,7 +142,7 @@ impl StreamProtocol {
                 pinc::MAX_TAG
             ));
         }
-        if self.tag.starts_with(RESERVED_TAG_PREFIX) || services::lookup(self.tag).is_some() {
+        if self.is_taken_tag() {
             return refuse(format!(
                 "is in Defra's reserved {} namespace",
                 String::from_utf8_lossy(RESERVED_TAG_PREFIX)
@@ -167,6 +167,13 @@ impl StreamProtocol {
             ));
         }
         Ok(())
+    }
+
+    /// The pieces tag is Defra's own, yet it is registered as a stream protocol.
+    fn is_taken_tag(&self) -> bool {
+        let reserved =
+            self.tag.starts_with(RESERVED_TAG_PREFIX) || services::lookup(self.tag).is_some();
+        reserved && self.tag != services::STREAM_PIECES
     }
 
     fn service(&self) -> Service {
@@ -432,6 +439,29 @@ mod tests {
         }
         assert!(protocol(b"/defra-pinc/new/1").validate().is_err());
         assert!(protocol(b"/defra-pinc").validate().is_ok());
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.stream_protocols.registration")]
+    fn the_pieces_tag_is_accepted_and_its_neighbours_are_refused() {
+        assert!(protocol(services::STREAM_PIECES).validate().is_ok());
+        let refused: [&'static [u8]; 4] = [
+            b"/defra-pinc/new/1",
+            b"/defra-pinc/pieces/2",
+            b"/defra-pinc/1",
+            b"/defra-pinc/",
+        ];
+        for tag in refused {
+            assert!(protocol(tag).validate().is_err(), "{tag:?}");
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.stream_protocols.registration")]
+    fn the_pieces_tag_registered_twice_is_refused() {
+        let pieces = protocol(services::STREAM_PIECES);
+        assert!(register(&[pieces]).is_ok());
+        assert!(register(&[pieces, pieces]).is_err());
     }
 
     #[test]

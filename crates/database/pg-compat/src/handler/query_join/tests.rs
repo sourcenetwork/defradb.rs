@@ -131,7 +131,7 @@ fn grouped_join_fetches_qualified_inputs() {
     );
     let group = GroupedJoin::bind(&plan, &collections()).unwrap();
     let fields = |table| {
-        let fields = build_field_list(&plan, table, Some(&group));
+        let fields = build_field_list(&plan, table, Some(&group), &[]);
         let mut fields: Vec<_> = fields.split_whitespace().map(str::to_owned).collect();
         fields.sort();
         fields
@@ -685,6 +685,92 @@ fn join_group_keys_prefer_inputs_and_fall_back_to_column_aliases() {
         };
         assert_eq!(info.code, code, "{projection} GROUP BY {key}");
     }
+}
+
+/// The label of an output column is free text however it is quoted, and a key
+/// that is one groups as the column it labels does. A key that labels nothing
+/// is a column name like any other.
+#[test]
+fn a_join_group_key_that_is_a_label_with_a_space_groups_as_its_column() {
+    let from = "FROM Accounts a JOIN Entries e ON a.id = e.owner";
+    let docs = [
+        vec![json!({"id":1,"name":"a"}), json!({"id":2,"name":"b"})],
+        vec![
+            json!({"owner":1,"amount":2}),
+            json!({"owner":1,"amount":3}),
+            json!({"owner":2,"amount":5}),
+        ],
+    ];
+    let types = [("user name", Type::TEXT), ("total rows", Type::INT8)];
+    let by_label = run(
+        &format!(
+            r#"SELECT a.name AS "user name", COUNT(*) AS "total rows" {from} GROUP BY "user name""#
+        ),
+        &docs,
+        &types,
+    );
+    let by_column = run(
+        &format!(
+            r#"SELECT a.name AS "user name", COUNT(*) AS "total rows" {from} GROUP BY a.name"#
+        ),
+        &docs,
+        &types,
+    );
+    assert_eq!(
+        by_label,
+        [["a", "2"], ["b", "1"]].map(|row| row.map(|text| Some(text.to_owned())))
+    );
+    assert_eq!(by_label, by_column);
+    for key in [
+        r#""nothing here""#,
+        r#""x } other { _docID""#,
+        r#"a."user name""#,
+    ] {
+        let sql = format!(r#"SELECT a.name AS "user name", COUNT(*) {from} GROUP BY {key}"#);
+        assert!(
+            sql_to_graphql(&sql)
+                .unwrap_err()
+                .to_string()
+                .contains("Names must match"),
+            "{sql}"
+        );
+    }
+}
+
+/// A key that is a label may also be a stored column of an input, and that
+/// column is what the request reads: it is held to a GraphQL name.
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.identifiers")]
+fn a_join_group_key_that_binds_a_stored_column_is_a_name_whatever_it_labels() {
+    let hostile = "x } other { _docID";
+    let [accounts, _] = collections();
+    let entries = Arc::new(CollectionVersion::new(
+        "Entries",
+        "version",
+        "Entries",
+        ["owner", hostile]
+            .map(|name| {
+                FieldDescription::new(
+                    name,
+                    name,
+                    FieldKind::Scalar(ScalarKind::NillableInt),
+                    CType::LwwRegister,
+                )
+            })
+            .to_vec(),
+    ));
+    let joined = plan(&format!(
+        r#"SELECT a.name AS "{hostile}", COUNT(*) FROM Accounts a JOIN Entries e ON a.id = e.owner GROUP BY a.name, "{hostile}""#
+    ));
+    let Err(PgWireError::UserError(info)) = GroupedJoin::bind(&joined, &[accounts, entries]) else {
+        panic!("the stored column became part of a request");
+    };
+    assert_eq!(info.code, "42601");
+    assert!(
+        info.message.contains(&schema::name_refusal(hostile)),
+        "{}",
+        info.message
+    );
 }
 
 #[test]

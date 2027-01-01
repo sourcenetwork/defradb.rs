@@ -11,7 +11,7 @@
 //! cannot disagree on what one document or one collection is.
 //!
 //! Where an entity ends is decided by the bytes before its end, and the end
-//! is a separator, so every key that starts with an entity's prefix has that
+//! is a separator or a CID's own length, so every key that starts with an entity's prefix has that
 //! same entity. The prefix extractor relies on it: a prefix seek may pass
 //! over a table whose filter lacks the entity its prefix names. A key cut
 //! short, or malformed, has no entity.
@@ -71,6 +71,11 @@ enum Part {
     Text,
     /// These bytes exactly.
     Exactly(&'static [u8]),
+    /// A binary CID, which ends at its own length: no separator follows it
+    /// in the entity, so a key that ends at the CID has the same entity as
+    /// one that goes on after it (`ViewStateKeys`' `entity_vt_marker`,
+    /// `entity_vt_item`).
+    CidSelf,
 }
 
 impl Part {
@@ -82,7 +87,17 @@ impl Part {
             Self::Uvarint => uvarint_len(rest),
             Self::Text => text_len(rest),
             Self::Exactly(bytes) => rest.starts_with(bytes).then_some(bytes.len()),
+            Self::CidSelf => {
+                let mut read = rest;
+                cid::Cid::read_bytes(&mut read).ok()?;
+                Some(rest.len() - read.len())
+            }
         }
+    }
+
+    /// Whether a separator ends this part in an entity.
+    fn separated(self) -> bool {
+        !matches!(self, Self::CidSelf)
     }
 }
 
@@ -100,7 +115,8 @@ pub(super) struct Family {
     /// The bytes every key of the family starts with, namespace included.
     start: &'static [u8],
     /// The parts after `start` that name a key's entity, each ended by a
-    /// separator. Empty for a family nothing reads by entity.
+    /// separator unless it ends at its own length. Empty for a family
+    /// nothing reads by entity.
     entity: &'static [Part],
     /// How regolith validates the family's keys.
     class: Class,
@@ -126,6 +142,9 @@ impl Family {
         }
         self.entity.iter().try_fold(self.start.len(), |end, part| {
             let end = end + part.len(key.get(end..)?)?;
+            if !part.separated() {
+                return Some(end);
+            }
             (key.get(end) == Some(&SEPARATOR)).then_some(end + 1)
         })
     }
@@ -143,11 +162,11 @@ const fn family(start: &'static [u8], entity: &'static [Part], class: Class) -> 
 /// family whose start the key starts with is the key's family.
 ///
 /// Where one start begins another, the longer comes first: `bm` before `b`,
-/// and `d/d/`, `d/del/` and `d/v/` before `d/`. The order keeps an entity
+/// and `d/d/`, `d/del/`, `d/v/`, `d/vi/` and `d/vt/` before `d/`. The order keeps an entity
 /// stable as a key grows: a key still shorter than one of the longer starts
 /// falls to the shorter family, which names no entity in so few bytes (`b`
 /// names none, and `d/` needs six).
-static FAMILIES: [Family; 26] = [
+static FAMILIES: [Family; 34] = [
     // Block merge markers: decision keys, not blocks.
     family(b"bm", &[], Class::Ordinary),
     // Blocks, keyed by the CID of their bytes (`keys::BlockstoreKey`).
@@ -163,9 +182,14 @@ static FAMILIES: [Family; 26] = [
     family(b"fp", &[], Class::ContentAddressed(Shape::Part)),
     // Pieces and piece lists, keyed by the CID of their bytes
     // (`stores::piece_keys`, `stores::piece_store`). Content addressed: a piece
-    // never changes. `f` is no namespace's byte, so a piece key is in no
-    // namespace a dump or a statistic traverses (`stores::prolly_nodes`).
+    // and a list never change. `f` and `l` are no namespace's byte, so a piece
+    // key is in no namespace a dump or a statistic traverses
+    // (`stores::prolly_nodes`).
     family(b"f", &[], Class::ContentAddressed(Shape::Cid)),
+    family(b"l", &[], Class::ContentAddressed(Shape::Cid)),
+    // The key that opens an encrypted value's pieces, by its root's CID
+    // (`stores::piece_keys`).
+    family(b"k", &[], Class::Ordinary),
     // The arrival journal: one collection's head, rows and once keys.
     family(b"s/arrival/", &[], Class::Log),
     // Durable view outcome batches, action ownership, and parked cleanup.
@@ -184,6 +208,19 @@ static FAMILIES: [Family; 26] = [
     // layout wrote for that, which the head-set migration drops at open.
     family(b"h/p/", &[Part::DocShortId], Class::Ordinary),
     family(b"h/r/", &[Part::DocShortId], Class::Ordinary),
+    // A view's generation record (`keys::view::ViewGenerationKey`): which
+    // generation serves, which builds, and the truncated mark. Ordinary: a
+    // build page, the switch and a truncate decide on it with a validated get.
+    family(b"h/vg/", &[], Class::Ordinary),
+    // A view group's head key (`keys::ViewGroupHeadKey`), scoped to its view
+    // collection and generation.
+    family(b"h/vh/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
+    // A view generation's entry count (`keys::ViewEntryCountKey`). The key
+    // ends at the generation, so its entity is the view collection alone.
+    family(b"h/vn/", &[Part::Uvarint], Class::Ordinary),
+    // A view generation's view-level tree root (`keys::ViewTreeRootKey`).
+    // Like the entry count, its entity is the view collection alone.
+    family(b"h/vp/", &[Part::Uvarint], Class::Ordinary),
     // A collection's document values, deletion markers and schema versions
     // (`keys::doc_key`, `keys::deleted_doc_key`, a collection's version key).
     family(b"d/d/", &[Part::Text], Class::Ordinary),
@@ -211,6 +248,14 @@ static FAMILIES: [Family; 26] = [
         Class::Ordinary,
     ),
     family(b"/index/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
+    // A view item's position (`keys::ViewPositionKey`), scoped to its view
+    // collection and generation. Before `d/`, or a generation's range delete
+    // could reach document values.
+    family(b"d/vi/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
+    // A staged view version's marker and its fetched items
+    // (`keys::ViewStagingKey`), scoped to the view collection and the
+    // version's header CID. Before `d/`, for the same reason.
+    family(b"d/vt/", &[Part::Uvarint, Part::CidSelf], Class::Ordinary),
     // One collection's field values of one instance (`keys::DataStoreKey`).
     family(b"d/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
     // One ACP object's relationship tuples, under their policy
@@ -279,6 +324,8 @@ pub(super) fn keys() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
         b"users/",
         b"bae-1/",
         b"x",
+        // A grouping ID that is all separators, as a hash may be.
+        &[b'/'; 32],
     ]
     .iter()
     .map(|piece| piece.to_vec())

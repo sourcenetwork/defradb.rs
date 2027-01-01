@@ -503,6 +503,12 @@ impl DocMutator for BatchMutator {
         self.validate_collection_for_write(&collection).await?;
         ensure_collection_is_active(&self.db, collection_name, &collection)?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
+        let sealed = crate::write::blob_cut::sealed_on_create(&collection, &doc, context);
+        let seals = crate::write::blob_cut::Seals::of(
+            self.prepared_inputs.as_ref(),
+            ordinal.unwrap_or_default(),
+        );
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals).await?;
         let chunk_plans = crate::chunk::sync::plan_chunks(
             collection.schema(),
             &doc,
@@ -708,6 +714,18 @@ impl DocMutator for BatchMutator {
             headstore: &headstore,
             staged_downsamples: &staged_downsamples,
         };
+        let sealed = crate::write::blob_cut::sealed_on_update(
+            &collection,
+            &doc,
+            context,
+            &blockstore,
+            &headstore,
+            DocRef::new(collection.resolved_root_id(), doc_short_id),
+            &modified_fields,
+        )
+        .await?;
+        let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), 0);
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals).await?;
         let doc_id_text = canonical_doc_id.to_string();
         let target = update_pipeline::Target {
             collection_name,
@@ -715,7 +733,8 @@ impl DocMutator for BatchMutator {
             doc_short_id,
             doc_id: &doc_id_text,
         };
-        let heads = super::helpers::load_update_heads(&datastore, doc_short_id).await?;
+        let heads =
+            super::helpers::load_update_heads(&collection, &datastore, doc_short_id).await?;
         crate::chunk::sync::keep_written(&mut chunk_plans, &modified_fields);
         crate::chunk::sync::inherit_encryption(
             &mut chunk_plans,
@@ -750,6 +769,7 @@ impl DocMutator for BatchMutator {
             )
             .await?;
         }
+        let cut_roots = doc.cut_roots().to_vec();
         let update_pipeline::Updated {
             cid: doc_cid,
             block: doc_block,
@@ -763,6 +783,7 @@ impl DocMutator for BatchMutator {
             heads,
             context,
             self.prepared_inputs.as_ref(),
+            &cut_roots,
         )
         .await?;
 
@@ -787,7 +808,11 @@ impl DocMutator for BatchMutator {
 
         let fields_modified = modified_fields.len();
         doc.clear_write_preparation();
-        let mut result = UpdateResult::with_commit(doc, fields_modified, doc_cid, doc_block);
+        let mut result = if doc_block.is_empty() {
+            UpdateResult::new(doc, fields_modified)
+        } else {
+            UpdateResult::with_commit(doc, fields_modified, doc_cid, doc_block)
+        };
         result.derived = derived;
         if let Some((col_cid, col_bytes)) = col_block_data {
             result.broadcast_cid = Some(col_cid);
@@ -879,34 +904,37 @@ impl DocMutator for BatchMutator {
         let (doc_cid, doc_block, col_block_data) = {
             let (blockstore, headstore) = self.block_and_head_stores().await?;
 
-            let block_result = write_delete_block_with_inputs(
-                &blockstore,
-                &headstore,
-                &canonical_doc_id.to_string(),
-                DocRef::new(collection.resolved_root_id(), doc_short_id),
-                collection_version_id,
-                sign_config,
-                context.batch_session(),
-                self.prepared_inputs.as_ref(),
-                None,
-                Some(&self.db.owed.requests),
-            )
-            .await
-            .map_err(|error| {
-                error.into_query_error_in(&format!(
-                    "failed to write delete block for collection {collection_name}"
-                ))
-            })?;
-
+            let block_result = if collection.schema().is_dagless {
+                crate::write::dagless::changed(&canonical_doc_id.to_string(), 0)?
+            } else {
+                let block_result = write_delete_block_with_inputs(
+                    &blockstore,
+                    &headstore,
+                    &canonical_doc_id.to_string(),
+                    DocRef::new(collection.resolved_root_id(), doc_short_id),
+                    collection_version_id,
+                    sign_config,
+                    context.batch_session(),
+                    self.prepared_inputs.as_ref(),
+                    None,
+                    Some(&self.db.owed.requests),
+                )
+                .await
+                .map_err(|error| {
+                    error.into_query_error_in(&format!(
+                        "failed to write delete block for collection {collection_name}"
+                    ))
+                })?;
+                crate::docid::map::set_block_doc_id_mapping(
+                    &systemstore,
+                    &block_result.cid.to_string(),
+                    &canonical_doc_id.to_string(),
+                )
+                .await
+                .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+                block_result
+            };
             let composite_cid = block_result.cid;
-
-            crate::docid::map::set_block_doc_id_mapping(
-                &systemstore,
-                &composite_cid.to_string(),
-                &canonical_doc_id.to_string(),
-            )
-            .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
 
             let col_block_data = write_branchable_collection_block(
                 &self.db,
@@ -951,7 +979,11 @@ impl DocMutator for BatchMutator {
                 .await?
         };
 
-        let mut result = DeleteResult::with_commit(canonical_doc_id, existed, doc_cid, doc_block);
+        let mut result = if doc_block.is_empty() {
+            DeleteResult::new(canonical_doc_id, existed)
+        } else {
+            DeleteResult::with_commit(canonical_doc_id, existed, doc_cid, doc_block)
+        };
         result.derived = derived;
         if let Some((col_cid, col_bytes)) = col_block_data {
             result.broadcast_cid = Some(col_cid);

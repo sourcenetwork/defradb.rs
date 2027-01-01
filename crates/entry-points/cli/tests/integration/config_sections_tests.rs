@@ -43,6 +43,10 @@ fn test_api_config_defaults() {
         config.compiled_query_cache_bytes,
         db::compiled_queries::DEFAULT_CACHE_BYTES
     );
+    assert_eq!(
+        config.query_max_blob_response_bytes,
+        query::DEFAULT_MAX_BLOB_RESPONSE_BYTES
+    );
 }
 
 #[test]
@@ -72,6 +76,13 @@ fn test_api_config_reads_query_max_join_rows_from_yaml() {
     let config: ApiConfig =
         serde_saphyr::from_str("query_max_join_rows: 5000\n").expect("api config loads");
     assert_eq!(config.query_max_join_rows, 5000);
+}
+
+#[test]
+fn test_api_config_reads_query_max_blob_response_bytes_from_yaml() {
+    let config: ApiConfig =
+        serde_saphyr::from_str("query_max_blob_response_bytes: 4096\n").expect("api config loads");
+    assert_eq!(config.query_max_blob_response_bytes, 4096);
 }
 
 #[test]

@@ -118,6 +118,7 @@ const UPDATE_VALIDATORS: &[Validator] = &[
     validate_sources_not_redefined,
     validate_source_belongs_to_host,
     validate_branchable_not_mutated,
+    validate_dagless_not_mutated,
     validate_chunks_not_modified,
     validate_pieces_not_modified,
     // A version a patch makes can add a `Blob`, and nothing in the SDL ran
@@ -139,6 +140,7 @@ const GLOBAL_VALIDATORS: &[Validator] = &[
     validate_relation_name_unique,
     validate_collection_materialized,
     validate_materialized_has_no_policy,
+    validate_view_settings_on_views,
     validate_embedding_and_kind_compatible,
     validate_embedding_fields_for_generation,
     validate_vector_index_metrics,

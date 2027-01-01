@@ -97,7 +97,8 @@ fn a_plain_collection_is_gos_js_object() {
             r#""Fields":[{"Name":"name","Descending":false}],"Kind":0,"#,
             r#""KindDescription":{"Unique":false},"#,
             r#""Unique":false}],"#,
-            r#""EncryptedIndexes":[],"Policy":null,"IsActive":true,"IsMaterialized":true,"#,
+            r#""EncryptedIndexes":[],"Policy":null,"IsActive":true,"#,
+            r#""ViewStorage":"Materialized","ViewHeadMerge":"Off","ViewSourceRetention":"NoHistory","#,
             r#""IsBranchable":false,"IsEmbeddedOnly":false,"IsPlaceholder":false,"#,
             r#""VectorEmbeddings":[]}"#,
         )
@@ -171,7 +172,7 @@ fn every_optional_value_is_gos_encoding() {
         max_tokens: None,
     }];
     view.governance_root = Some("root".to_string());
-    view.is_materialized = false;
+    view.view_storage = schema::ViewStorage::OnDemand;
     view.is_branchable = true;
 
     assert_eq!(
@@ -186,7 +187,8 @@ fn every_optional_value_is_gos_encoding() {
             r#""Indexes":[],"#,
             r#""EncryptedIndexes":[{"FieldName":"points","Type":"equality"}],"#,
             r#""Policy":{"ID":"policy","ResourceName":"users"},"#,
-            r#""IsActive":true,"IsMaterialized":false,"IsBranchable":true,"#,
+            r#""IsActive":true,"ViewStorage":"OnDemand","ViewHeadMerge":"Off","#,
+            r#""ViewSourceRetention":"NoHistory","IsBranchable":true,"#,
             r#""IsEmbeddedOnly":false,"IsPlaceholder":false,"#,
             r#""VectorEmbeddings":[{"FieldName":"points","Fields":["name"],"Model":"m","#,
             r#""Provider":"p","Template":"","URL":""}]}"#,
@@ -232,6 +234,17 @@ fn index_kinds_are_gos_kind_descriptions() {
         r#""Metric":"COSINE","Dimensions":3,"#,
         r#""HNSW":{"M":16,"EfConstruction":128,"EfSearch":64}},"Unique":false}],"#,
     )));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.collection_objects")]
+fn only_a_dagless_collection_says_it_is_dagless() {
+    assert!(!js_json(&user()).contains("IsDagless"));
+
+    let mut dagless = user();
+    dagless.is_dagless = true;
+    assert!(js_json(&dagless)
+        .contains(r#""IsBranchable":false,"IsDagless":true,"IsEmbeddedOnly":false"#));
 }
 
 #[test]

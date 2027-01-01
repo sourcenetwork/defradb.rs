@@ -27,6 +27,7 @@ section is the **diff**: what is proven vs. the accepted gap.
 Each modeled family has one file in [`src/registry/`](src/registry/) naming the crates its
 models cover; read that directory for the current inventory, or print the table on
 demand with `cargo run --profile super-dev -p conformance --example families`.
+Dagless collections (`DaglessDocument.tla`, crates `db`) are one of those families.
 
 ### Backlog — current retry-era gaps
 This inventory includes legacy models and does not mean every current mechanism is
@@ -45,9 +46,10 @@ token clock-skew validity, DID-derivation determinism, schema update-immutabilit
 single-active-version invariant, blockstore cache↔storage coherence. (Full rows: `survey/INDEX.md` §2.)
 
 ### Out of scope — 28 crates
-Plumbing/glue with no novel modelable invariant (cli is glue apart from its
-client endpoint check, which the Client endpoint family models); one-line rationale per crate in
-`survey/INDEX.md` §3 (ffi, wasm, http-transport, storage-encoding-glue, …).
+`survey/INDEX.md` §3 explains which wiring is out of scope in each crate.
+The CLI has two modeled exceptions: the Client endpoint family checks the
+endpoint scheme, and the CLI root directory family checks that commands
+resolve relative paths exactly once.
 
 ## Build / run everything
 

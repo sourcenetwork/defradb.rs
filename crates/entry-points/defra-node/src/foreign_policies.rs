@@ -25,7 +25,7 @@ impl Node {
                 "foreign policies need Vera document ACP".into(),
             ))
         })?;
-        let edge = match self.network.as_ref() {
+        let edge = match self.state().network.as_ref() {
             Some(network) => network.edge().clone(),
             None => edge::on_demand().cloned().map_err(Error::EdgeRuntime)?,
         };
