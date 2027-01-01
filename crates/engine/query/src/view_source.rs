@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use rapidhash::RapidHashMap;
-use schema::{CollectionVersion, FieldKind};
+use schema::{CollectionVersion, FieldDescription, FieldKind};
 use serde_json::{json, Value};
 
 use crate::blob_select::is_blob_field;
+use crate::mapper::Select;
 
 /// Finds the collections a source query reads.
 pub trait SourceCollections {
@@ -105,10 +106,60 @@ where
         .or(Some(version))
 }
 
-/// The name a field of a source query is answered under.
-pub(crate) fn returned_name(field: &Value) -> Option<&str> {
-    let name = |key| field.get(key).and_then(Value::as_str);
-    name("Alias").or_else(|| name("Name"))
+/// The documents a selection reads.
+#[derive(Clone)]
+pub(crate) struct Documents<'c> {
+    pub(crate) collection: &'c CollectionVersion,
+    /// The parts of a view's source query that give them: it may rename their fields.
+    source: Vec<&'c Value>,
+}
+
+impl<'c> Documents<'c> {
+    pub(crate) fn of(collection: &'c CollectionVersion) -> Self {
+        Self {
+            collection,
+            source: collection.query.iter().map(|view| &view.query).collect(),
+        }
+    }
+
+    /// The field that is answered as `name`.
+    pub(crate) fn field(&self, name: &str) -> Option<&'c FieldDescription> {
+        schema::answered_field(self.collection, self.given(name).first().copied(), name)
+    }
+
+    pub(crate) fn is_blob(&self, name: &str) -> bool {
+        self.field(name).is_some_and(|field| field.kind.is_blob())
+    }
+
+    /// The documents that `nested`, a field of these, reads.
+    pub(crate) fn read_by<C>(&self, nested: &Select, collections: &'c C) -> Option<Self>
+    where
+        C: SourceCollections + ?Sized,
+    {
+        if nested.general_join.is_some() {
+            return collections
+                .source_collection(&nested.collection_name)
+                .map(Self::of);
+        }
+        let name = &nested.field.name;
+        if name == "GROUP" {
+            return Some(self.clone());
+        }
+        let field = self.field(name)?;
+        Some(Self {
+            collection: selected_from(self.collection, &field.name, collections)?,
+            source: self.given(name),
+        })
+    }
+
+    fn given(&self, name: &str) -> Vec<&'c Value> {
+        self.source
+            .iter()
+            .filter_map(|part| part.get("Fields").and_then(Value::as_array))
+            .flatten()
+            .filter(|field| schema::returned_name(field) == name)
+            .collect()
+    }
 }
 
 /// The first Blob `query` asks for two different members under one name, and that name.
@@ -143,10 +194,10 @@ where
                 .any(|key| one.get(key) != other.get(key))
         };
         let shared = members.iter().enumerate().find_map(|(at, member)| {
-            let name = returned_name(member)?;
+            let name = schema::returned_name(member);
             members[..at]
                 .iter()
-                .any(|earlier| returned_name(earlier) == Some(name) && differ(earlier, member))
+                .any(|earlier| schema::returned_name(earlier) == name && differ(earlier, member))
                 .then_some(name)
         })?;
         Some((format!("{}.{name}", source.name), shared.to_string()))

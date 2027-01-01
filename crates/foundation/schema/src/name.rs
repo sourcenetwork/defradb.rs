@@ -1,5 +1,7 @@
 //! What a name of a collection or a field may be: a GraphQL `Name`.
 
+use crate::{CollectionVersion, FieldDescription};
+
 /// Whether `name` is a GraphQL `Name`: `/[_A-Za-z][_0-9A-Za-z]*/`
 /// (GraphQL spec 2.1.9). The one place that says so; every name that goes
 /// into a query, a definition or a patch is held to it.
@@ -15,6 +17,29 @@ pub fn is_name(name: &str) -> bool {
 /// in the words Go's schema builder uses.
 pub fn name_refusal(name: &str) -> String {
     format!(r#"Names must match /^[_a-zA-Z][_a-zA-Z0-9]*$/ but "{name}" does not."#)
+}
+
+/// The name a field of a view's stored source query is returned under.
+pub fn returned_name(field: &serde_json::Value) -> &str {
+    let name = |key| field.get(key).and_then(serde_json::Value::as_str);
+    name("Alias").or_else(|| name("Name")).unwrap_or_default()
+}
+
+/// The field of `host` a view answers as `name`, where its source query gives `given`.
+pub fn answered_field<'a>(
+    host: &'a CollectionVersion,
+    given: Option<&serde_json::Value>,
+    name: &str,
+) -> Option<&'a FieldDescription> {
+    // A view and a type made for one have the answered names. A collection has its own,
+    // and the source may have renamed them.
+    let has_answered_names = host.is_embedded_only || host.query.is_some();
+    given
+        .filter(|_| !has_answered_names)
+        .and_then(|given| given.get("Name"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|name| host.field_by_name(name))
+        .or_else(|| host.field_by_name(name))
 }
 
 /// The first name in a view's source query (Go's `request.Select` JSON) that
