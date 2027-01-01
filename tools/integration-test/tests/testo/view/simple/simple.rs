@@ -30,7 +30,7 @@ fn view_simple_multiple_docs() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -97,7 +97,7 @@ fn view_simple_view_of_view() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -113,7 +113,7 @@ fn view_simple_view_of_view() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserViewView @materialized(if: false) {
+                    type UserViewView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -172,7 +172,7 @@ fn view_simple_with_extra_field_in_view_query() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -230,7 +230,7 @@ fn view_simple_with_extra_field_in_view_sdl() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                         age: Int
                     }
@@ -289,7 +289,7 @@ fn view_simple_with_field_subset_errors_selecting_excluded_field() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -346,7 +346,7 @@ fn view_simple() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#

@@ -69,6 +69,10 @@ mod schema_history;
 mod transport_doc_pusher;
 #[cfg(feature = "pinc")]
 mod transport_version_syncer;
+#[cfg(feature = "pinc")]
+pub mod view_pull;
+#[cfg(feature = "pinc")]
+pub mod view_push;
 
 #[cfg(feature = "pinc")]
 mod compiled_query_sharing;

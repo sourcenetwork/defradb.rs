@@ -40,3 +40,4 @@ mod vector_drop_pending;
 mod vector_epoch;
 mod vector_merge;
 mod view;
+mod view_sync_actions;
