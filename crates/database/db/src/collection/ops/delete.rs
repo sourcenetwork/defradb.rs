@@ -14,6 +14,7 @@ struct DeleteCollection {
     auth: Option<CollectionTxnAuth>,
     collections: Arc<EpochedCollections>,
     codes: Arc<CodeCaches>,
+    switches: Arc<views::switch_wait::SwitchWaits>,
     requests: crate::owed::Requests,
 }
 
@@ -66,30 +67,27 @@ impl DeleteCollection {
         for (name, schema) in std::iter::once((self.name.clone(), parent)).chain(chunks) {
             self.delete_one_collection(txn, &datastore, &name, &schema)
                 .await?;
-            deleted.push((
-                name,
-                schema.resolved_root_id(),
-                schema.version_id,
-                schema.collection_id,
-            ));
+            deleted.push((name, schema));
         }
         let collections = Arc::clone(&self.collections);
         let codes = Arc::clone(&self.codes);
+        let switches = Arc::clone(&self.switches);
         txn.systemstore()
             .on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                 collections.rcu(|old| {
                     let mut cache = old.clone();
-                    for (.., collection_id) in &deleted {
-                        cache.remove_id(collection_id);
+                    for (_, schema) in &deleted {
+                        cache.remove_id(&schema.collection_id);
                     }
                     cache
                 });
-                for (name, short_id, version_id, collection_id) in deleted {
-                    codes.evict_collection(short_id);
+                for (name, schema) in deleted {
+                    codes.evict_collection(schema.resolved_root_id());
+                    switches.end_latest(&schema, views::AbandonReason::Deleted);
                     tracing::info!(
                         collection_name = %name,
-                        %version_id,
-                        %collection_id,
+                        version_id = %schema.version_id,
+                        collection_id = %schema.collection_id,
                         "Deleted collection"
                     );
                 }
@@ -298,6 +296,7 @@ impl crate::database::DB {
             auth: self.collection_txn_auth(context, acp::nac::NodePermission::CollectionPatch),
             collections: Arc::clone(&self.collections),
             codes: Arc::clone(&self.vector_codes),
+            switches: Arc::clone(&self.view_switches),
             requests: self.owed.requests.clone(),
         })
         .await

@@ -156,6 +156,7 @@ impl crate::database::DB {
                 Err(error) => return Err(error),
                 Ok(patched) => {
                     self.after_patch(patched, None).await;
+                    self.build_owed_views().await;
                     return Ok(());
                 }
             }
@@ -366,7 +367,7 @@ impl crate::database::DB {
                     "the active chunk embedding generation can only change through a chunk embedding switch".into(),
                 ));
             }
-            self.validate_changed(txn, patched).await?;
+            self.validate_changed(patched).await?;
         }
         if migration.is_some()
             && changed.iter().any(|p| {
@@ -489,7 +490,7 @@ impl crate::database::DB {
     }
 
     /// The checks on a changed version that need the database, read in `txn`.
-    async fn validate_changed(&self, txn: &DbTxn, patched: &PendingPatch) -> Result<()> {
+    async fn validate_changed(&self, patched: &PendingPatch) -> Result<()> {
         let PendingPatch {
             old_schema,
             new_schema,
@@ -525,16 +526,6 @@ impl crate::database::DB {
             }
         }
         Collection::validate_default_values(new_schema)?;
-        // Matches Go's validateDematerializedViewHasNoData.
-        if old_schema.is_materialized
-            && !new_schema.is_materialized
-            && self.collection_has_data_with_txn(txn, old_schema).await?
-        {
-            return Err(Error::InvalidPatch(format!(
-                "cannot dematerialize a materialized view that has data, first truncate it and then try again. Name: {}, VersionID: {}",
-                old_schema.name, old_schema.version_id
-            )));
-        }
         validate_index_fields(new_schema)?;
         Ok(())
     }
