@@ -1489,3 +1489,17 @@ fn a_publish_reaches_a_hub_or_a_connected_peer() {
         assert!(a.transport.publish_reaches().await.unwrap());
     });
 }
+
+#[test]
+fn topic_health_tracks_idle_receiver_and_shutdown() {
+    use crate::TopicWorkerStatus;
+
+    run(async {
+        let node = TestNode::with_config(PincEndpointConfig::new(seeds(), loopback())).await;
+        let transport = node.transport.clone();
+        p2p::rt::time::sleep(std::time::Duration::from_secs(11)).await;
+        assert_eq!(transport.topic_worker_status(), TopicWorkerStatus::Running);
+        node.shutdown().await;
+        assert_eq!(transport.topic_worker_status(), TopicWorkerStatus::Stopped);
+    });
+}

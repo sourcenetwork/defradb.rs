@@ -102,6 +102,7 @@ mod serve;
 #[cfg(not(target_arch = "wasm32"))]
 mod stream_open;
 #[cfg(not(target_arch = "wasm32"))]
+mod topic_health;
 mod topics;
 #[cfg(not(target_arch = "wasm32"))]
 mod transport;
@@ -159,6 +160,7 @@ pub use seed::{generate_ed25519_seed, generate_ml_dsa_seed, PeerSeeds};
 #[cfg(not(target_arch = "wasm32"))]
 pub use serve::{RESET_BUSY, RESET_MESSAGE_TOO_LARGE, RESET_STALLED, RESET_UNKNOWN_SERVICE};
 #[cfg(not(target_arch = "wasm32"))]
+pub use topic_health::TopicWorkerStatus;
 pub use topics::PublishStats;
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::{PincPeerIdentityResolver, PincTransport};

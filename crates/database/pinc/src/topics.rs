@@ -101,6 +101,7 @@ const DIRECT_FANOUT: usize = 8;
 /// Counts of local topic publish failures and hubless direct retries.
 #[derive(Debug, Default)]
 pub(super) struct PublishCounters {
+    pub(super) progress: super::topic_health::Progress,
     oversized: AtomicU64,
     failed_after_reply: AtomicU64,
     budget_refused: AtomicU64,
@@ -596,7 +597,27 @@ where
     /// Turn the endpoint's topic events into transport events until it stops.
     /// This is the endpoint's one reader of them.
     pub(super) async fn topic_events(self: Rc<Self>) {
-        while let Some(event) = self.ep.event().await {
+        use super::topic_health::{ExitGuard, PULSE};
+        use futures::FutureExt;
+
+        let progress = &self.publishes.progress;
+        let _exit = ExitGuard(progress);
+        let tick = p2p::rt::time::sleep(PULSE).fuse();
+        futures::pin_mut!(tick);
+        loop {
+            progress.pulse();
+            let next = self.ep.event().fuse();
+            futures::pin_mut!(next);
+            let event = loop {
+                futures::select! {
+                    event = next => break event,
+                    () = tick => {
+                        progress.pulse();
+                        tick.set(p2p::rt::time::sleep(PULSE).fuse());
+                    }
+                }
+            };
+            let Some(event) = event else { break };
             // Messages only of a topic the engine subscribed to: not one held
             // only for its publishes, nor one left while its events queued.
             // Who joins and leaves, of either.

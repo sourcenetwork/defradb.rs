@@ -567,6 +567,7 @@ where
                 () = closing => break,
             }
         }
+        self.publishes.progress.stop();
         drop(command_rx);
         drop(running);
         for (_, sync) in self.syncs.borrow_mut().drain() {

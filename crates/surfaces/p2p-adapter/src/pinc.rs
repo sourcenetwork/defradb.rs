@@ -614,24 +614,43 @@ impl P2POperations for PincP2PAdapter {
         let Some(coordinator) = self.sync_coordinator.as_ref() else {
             return Ok(serde_json::Value::Null);
         };
-        let mut status = serde_json::to_value(coordinator.sync_status().await)
-            .map_err(|error| P2PError::transport(error.to_string()))?;
-        if let (Some(pusher), Some(object)) = (self.doc_pusher.as_ref(), status.as_object_mut()) {
+        // Coordinator diagnostics ask the endpoint for its inbound budget.
+        // Keep the independent worker signal available if that thread stops polling.
+        let diagnostics = async {
+            let mut status = serde_json::to_value(coordinator.sync_status().await)
+                .map_err(|error| P2PError::transport(error.to_string()))?;
+            if let (Some(pusher), Some(object)) = (self.doc_pusher.as_ref(), status.as_object_mut())
+            {
+                object.insert(
+                    "push_retry_markers".to_string(),
+                    serde_json::to_value(pusher.push_retry_marker_stats().await?)
+                        .map_err(|error| P2PError::transport(error.to_string()))?,
+                );
+            }
+            if let (Some(pusher), Some(object)) =
+                (self.view_pusher.as_ref(), status.as_object_mut())
+            {
+                object.insert(
+                    "view_push_refused".to_string(),
+                    serde_json::to_value(pusher.refusals())
+                        .map_err(|error| P2PError::transport(error.to_string()))?,
+                );
+                object.insert(
+                    "view_push_pending_bytes".to_string(),
+                    serde_json::Value::from(pusher.pending_bytes()),
+                );
+            }
+            Ok::<_, P2PError>(status)
+        };
+        let mut status =
+            match p2p::rt::time::timeout(std::time::Duration::from_secs(2), diagnostics).await {
+                Ok(result) => result?,
+                Err(_) => serde_json::json!({"diagnostics_timed_out": true}),
+            };
+        if let Some(object) = status.as_object_mut() {
             object.insert(
-                "push_retry_markers".to_string(),
-                serde_json::to_value(pusher.push_retry_marker_stats().await?)
-                    .map_err(|error| P2PError::transport(error.to_string()))?,
-            );
-        }
-        if let (Some(pusher), Some(object)) = (self.view_pusher.as_ref(), status.as_object_mut()) {
-            object.insert(
-                "view_push_refused".to_string(),
-                serde_json::to_value(pusher.refusals())
-                    .map_err(|error| P2PError::transport(error.to_string()))?,
-            );
-            object.insert(
-                "view_push_pending_bytes".to_string(),
-                serde_json::Value::from(pusher.pending_bytes()),
+                "topic_worker".into(),
+                serde_json::json!(self.transport.topic_worker_status()),
             );
         }
         Ok(status)
