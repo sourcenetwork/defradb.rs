@@ -403,14 +403,14 @@ fn peer_without_immutable_flags_merges_and_chains_its_updates() {
         let kind_rows: Vec<_> = rows
             .iter()
             .map(commit_row)
-            .filter(|(_, field, _)| field == "kind")
+            .filter(|(_, field, _)| field != "author")
             .collect();
         assert_eq!(
             kind_rows,
             [(
                 immutable_cid.to_string(),
-                "kind".to_string(),
-                Some(base64_cbor("note"))
+                IMMUTABLE_LINK_NAME.to_string(),
+                Some(base64_map(&[("author", "did:key:alice"), ("kind", "note")]))
             )]
         );
     })
@@ -555,6 +555,16 @@ fn base64_cbor(value: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(cbor(value))
 }
 
+/// The `delta` of an Immutable block's commit holding `fields`.
+fn base64_map(fields: &[(&str, &str)]) -> String {
+    use base64::Engine;
+    let fields: BTreeMap<&str, serde_bytes::ByteBuf> = fields
+        .iter()
+        .map(|(name, value)| (*name, cbor(value)))
+        .collect();
+    base64::engine::general_purpose::STANDARD.encode(serde_ipld_dagcbor::to_vec(&fields).unwrap())
+}
+
 #[test]
 fn commits_for_an_immutable_field_return_the_immutable_block() {
     workers::block_on(async {
@@ -585,9 +595,16 @@ fn commits_for_an_immutable_field_return_the_immutable_block() {
             rows.iter().map(commit_row).collect::<Vec<_>>(),
             [(
                 immutable_cid.to_string(),
-                "author".to_string(),
-                Some(base64_cbor("did:key:alice"))
+                IMMUTABLE_LINK_NAME.to_string(),
+                Some(base64_map(&[("author", "did:key:alice"), ("kind", "note")]))
             )]
+        );
+        assert_eq!(
+            rows[0].get("fields"),
+            Some(&NormalValue::StringArray(vec![
+                "author".to_string(),
+                "kind".to_string()
+            ]))
         );
     })
     .unwrap()
@@ -595,7 +612,7 @@ fn commits_for_an_immutable_field_return_the_immutable_block() {
 
 /// Downsampling reads a document's values from its commits by height.
 #[test]
-fn height_one_commits_carry_every_immutable_field_value() {
+fn height_one_commits_hold_every_immutable_field_value() {
     workers::block_on(async {
         let (handler, _, collection) = make_handler().await;
         let mut doc = record(&collection);
@@ -622,9 +639,11 @@ fn height_one_commits_carry_every_immutable_field_value() {
         assert_eq!(
             values,
             [
-                ("author".to_string(), base64_cbor("did:key:alice")),
+                (
+                    IMMUTABLE_LINK_NAME.to_string(),
+                    base64_map(&[("author", "did:key:alice"), ("kind", "note")])
+                ),
                 ("body".to_string(), base64_cbor("hello")),
-                ("kind".to_string(), base64_cbor("note")),
             ]
         );
     })

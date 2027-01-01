@@ -56,6 +56,19 @@ pub struct ImmutableDeltaPayload {
 }
 
 impl ImmutableDeltaPayload {
+    /// `fields` as a commit's `delta` carries them: the DAG-CBOR map from
+    /// field name to CBOR value bytes.
+    pub fn encode_fields(&self) -> crate::error::Result<Vec<u8>> {
+        Ok(serde_ipld_dagcbor::to_vec(&self.fields)?)
+    }
+
+    /// The fields [`Self::encode_fields`] encoded.
+    pub fn decode_fields(
+        data: &[u8],
+    ) -> crate::error::Result<BTreeMap<String, serde_bytes::ByteBuf>> {
+        Ok(serde_ipld_dagcbor::from_slice(data)?)
+    }
+
     /// The fields as the LWW deltas they replace, in field-name order.
     pub fn lww_deltas(&self) -> impl Iterator<Item = LwwDeltaPayload> + '_ {
         self.fields

@@ -157,10 +157,10 @@
     "id": "go.query.commits.filter.fieldname-cid",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/testo/query/commits/with_cid_immutable.rs::commits_by_cid_list_every_immutable_field"
+      "tools/integration-test/tests/testo/query/commits/with_cid_immutable.rs::field_name_filter_matches_the_carried_fields"
     ],
-    "evidence": "with_cid_immutable.rs:75 asserts `_commits(cid: C, filter: {fieldName: {_eq: \"kind\"}})` returns that field commit",
-    "note": "Tested on a shared @immutable block only. Unverified: the same CID with a non-matching or unknown fieldName returning an empty list."
+    "evidence": "with_cid_immutable.rs asserts `_commits(cid: C, filter: {fieldName: …})` returns the shared commit for a name it carries, and an empty list under `_neq` of that name and `_eq` of a name it does not carry",
+    "note": "Tested on a shared @immutable block only."
   },
   {
     "id": "go.query.commits.filter.compound",

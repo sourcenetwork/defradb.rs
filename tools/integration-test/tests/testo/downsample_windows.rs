@@ -521,3 +521,42 @@ fn wide_integer_window_sum_is_stored_only_by_a_float_target() {
     }
     .execute();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.commits.immutable_block")]
+fn a_downsample_reads_immutable_source_fields() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: "type Metric { label: String @immutable  ts: DateTime @immutable  value: Int @immutable }"
+                    .into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Metric".into(),
+                doc_map: Some(json!({ "label": "cpu", "ts": "2020-01-01T00:00:00Z", "value": 7 })),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                query: METRIC_QUERY.into(),
+                sdl: ROLLUP_SDL.into(),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { MetricRollup { label count sum min max } }".into(),
+                expected_data: json!({ "MetricRollup": [
+                    { "label": "cpu", "count": 1, "sum": 7, "min": 7, "max": 7 },
+                ] }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(CLIENTS),
+        ..Default::default()
+    }
+    .execute();
+}

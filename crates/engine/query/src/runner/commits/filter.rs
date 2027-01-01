@@ -1,6 +1,7 @@
 use regolith::sync::Lazy;
 use serde_json::{Map, Value as JsonValue};
 
+use super::field_name::filter_for_commit;
 use crate::document::DocumentMapping;
 use crate::mapper::Filter;
 
@@ -23,12 +24,15 @@ static MAPPING: Lazy<DocumentMapping> = Lazy::new(|| {
 });
 
 /// Whether `filter` keeps the commit whose fields `value` reads, which is
-/// called only for the fields `filter` names. Listed and nested commits are
-/// both decided here; a filter that cannot be evaluated keeps the commit.
-pub(super) fn commit_matches<F>(filter: &Filter, mut value: F) -> bool
+/// called only for the fields `filter` names, and which `carries` the fields of
+/// its Immutable block. Listed and nested commits are both decided here; a
+/// filter that cannot be evaluated keeps the commit.
+pub(super) fn commit_matches<V, C>(filter: &Filter, mut value: V, carries: C) -> bool
 where
-    F: FnMut(&str) -> Option<JsonValue>,
+    V: FnMut(&str) -> Option<JsonValue>,
+    C: Fn(&str) -> bool,
 {
+    let filter = filter_for_commit(filter, carries);
     let fields = FIELDS.map(|field| {
         names(filter.conditions(), field)
             .then(|| value(field))

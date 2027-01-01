@@ -2,9 +2,9 @@ use base64::Engine;
 use cid::Cid;
 use defra_core::block::{
     Block, CompositeDeltaPayload, CrdtDelta, DAGLink, ImmutableDeltaPayload, LwwDeltaPayload,
-    Signature, SignatureHeader, SignatureType,
+    Signature, SignatureHeader, SignatureType, IMMUTABLE_LINK_NAME,
 };
-use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use rapidhash::{HashSetExt, RapidHashSet};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -22,46 +22,22 @@ impl ClientUpdateSnapshot {
         doc_id: &str,
         rows: &[Value],
     ) -> Result<Self, ClientUpdateError> {
-        let mut groups: RapidHashMap<Cid, Vec<&Value>> = RapidHashMap::new();
-        for row in rows {
-            let doc = row
-                .get("docID")
-                .and_then(Value::as_str)
-                .ok_or(ClientUpdateError::InvalidSnapshot)?;
-            let cid: Cid = row
-                .get("cid")
-                .and_then(Value::as_str)
-                .ok_or(ClientUpdateError::InvalidSnapshot)?
-                .parse()
-                .map_err(|_| ClientUpdateError::InvalidSnapshot)?;
-            if doc != doc_id {
-                return Err(ClientUpdateError::InvalidSnapshot);
-            }
-            groups.entry(cid).or_default().push(row);
-        }
-        let mut blocks = Vec::with_capacity(groups.len());
+        let mut listed = RapidHashSet::with_capacity(rows.len());
+        let mut blocks = Vec::with_capacity(rows.len());
         let mut signatures = RapidHashSet::new();
         let mut composites = RapidHashSet::new();
         let mut composite_parents = RapidHashSet::new();
-        for (cid, rows) in groups {
-            let row = rows[0];
+        for row in rows {
             let text = |name: &str| {
                 row.get(name)
                     .and_then(Value::as_str)
                     .ok_or(ClientUpdateError::InvalidSnapshot)
             };
-            for other in &rows[1..] {
-                for name in [
-                    "height",
-                    "collectionVersionId",
-                    "heads",
-                    "links",
-                    "signature",
-                ] {
-                    if row.get(name) != other.get(name) {
-                        return Err(ClientUpdateError::InvalidSnapshot);
-                    }
-                }
+            let cid: Cid = text("cid")?
+                .parse()
+                .map_err(|_| ClientUpdateError::InvalidSnapshot)?;
+            if text("docID")? != doc_id || !listed.insert(cid) {
+                return Err(ClientUpdateError::InvalidSnapshot);
             }
             let priority = row
                 .get("height")
@@ -76,81 +52,58 @@ impl ClientUpdateSnapshot {
                     .ok_or(ClientUpdateError::InvalidSnapshot)?,
             )?;
             let signature_cid = signature.as_ref().map(|(cid, _)| *cid);
+            let data = || parse_data(row.get("delta").ok_or(ClientUpdateError::InvalidSnapshot)?);
             let block = if name == "_C" {
-                if rows.len() != 1 {
-                    return Err(ClientUpdateError::InvalidSnapshot);
-                }
                 composites.insert(cid);
                 composite_parents.extend(heads.iter().copied());
                 Block::new_with_options(
                     CrdtDelta::Composite(CompositeDeltaPayload {
-                        collection_version_id: version.clone(),
+                        collection_version_id: version,
                         priority,
                         status: 1,
                     }),
-                    heads.clone(),
-                    links.clone(),
+                    heads,
+                    links,
+                    None,
+                    signature_cid,
+                )
+            } else if !links.is_empty() {
+                return Err(ClientUpdateError::InvalidSnapshot);
+            } else if name == IMMUTABLE_LINK_NAME {
+                let fields = ImmutableDeltaPayload::decode_fields(&data()?)
+                    .map_err(|_| ClientUpdateError::InvalidSnapshot)?;
+                if !heads.is_empty()
+                    || priority != 1
+                    || row
+                        .get("fields")
+                        .is_some_and(|listed| !names_match(listed, &fields))
+                {
+                    return Err(ClientUpdateError::InvalidSnapshot);
+                }
+                Block::new_with_options(
+                    CrdtDelta::Immutable(ImmutableDeltaPayload {
+                        priority,
+                        collection_version_id: version,
+                        fields,
+                    }),
+                    Vec::new(),
+                    Vec::new(),
                     None,
                     signature_cid,
                 )
             } else {
-                if !links.is_empty() {
-                    return Err(ClientUpdateError::InvalidSnapshot);
-                }
-                let mut fields = BTreeMap::new();
-                for item in &rows {
-                    let field = item
-                        .get("fieldName")
-                        .and_then(Value::as_str)
-                        .ok_or(ClientUpdateError::InvalidSnapshot)?;
-                    let data = parse_data(
-                        item.get("delta")
-                            .ok_or(ClientUpdateError::InvalidSnapshot)?,
-                    )?;
-                    if fields
-                        .insert(field.to_owned(), serde_bytes::ByteBuf::from(data))
-                        .is_some()
-                    {
-                        return Err(ClientUpdateError::InvalidSnapshot);
-                    }
-                }
-                let lww = if fields.len() == 1 {
-                    let (field, data) = fields
-                        .first_key_value()
-                        .ok_or(ClientUpdateError::InvalidSnapshot)?;
-                    Some(Block::new_with_options(
-                        CrdtDelta::Lww(LwwDeltaPayload {
-                            field_name: field.clone(),
-                            priority,
-                            collection_version_id: version.clone(),
-                            data: data.to_vec(),
-                        }),
-                        heads.clone(),
-                        Vec::new(),
-                        None,
-                        signature_cid,
-                    ))
-                } else {
-                    None
-                };
-                if lww.as_ref().and_then(|block| block.generate_cid().ok()) == Some(cid) {
-                    lww.ok_or(ClientUpdateError::InvalidSnapshot)?
-                } else {
-                    if !heads.is_empty() || priority != 1 {
-                        return Err(ClientUpdateError::InvalidSnapshot);
-                    }
-                    Block::new_with_options(
-                        CrdtDelta::Immutable(ImmutableDeltaPayload {
-                            priority,
-                            collection_version_id: version,
-                            fields,
-                        }),
-                        Vec::new(),
-                        Vec::new(),
-                        None,
-                        signature_cid,
-                    )
-                }
+                Block::new_with_options(
+                    CrdtDelta::Lww(LwwDeltaPayload {
+                        field_name: name.to_owned(),
+                        priority,
+                        collection_version_id: version,
+                        data: data()?,
+                    }),
+                    heads,
+                    Vec::new(),
+                    None,
+                    signature_cid,
+                )
             };
             if block
                 .generate_cid()
@@ -177,6 +130,17 @@ impl ClientUpdateSnapshot {
             .collect::<Vec<_>>();
         Self::from_blocks_checked(doc_id, &blocks, &heads)
     }
+}
+
+/// Whether a row's `fields` lists exactly the names its `delta` holds.
+fn names_match(listed: &Value, fields: &BTreeMap<String, serde_bytes::ByteBuf>) -> bool {
+    listed.as_array().is_some_and(|listed| {
+        listed.len() == fields.len()
+            && listed
+                .iter()
+                .zip(fields.keys())
+                .all(|(listed, name)| listed.as_str() == Some(name))
+    })
 }
 
 fn parse_heads(value: &Value) -> Result<Vec<Cid>, ClientUpdateError> {

@@ -14,7 +14,7 @@ use crate::block::builder::{
 
 /// Query the complete ACP-filtered history needed for a client-verified snapshot.
 pub fn history_request(doc_id: &str) -> QueryRequest {
-    QueryRequest::new("query($docID: [ID!]!) { _commits(docID: $docID) { cid docID fieldName height delta collectionVersionId links { cid fieldName } heads { cid } signature { type identity value } } }")
+    QueryRequest::new("query($docID: [ID!]!) { _commits(docID: $docID) { cid docID fieldName fields height delta collectionVersionId links { cid fieldName } heads { cid } signature { type identity value } } }")
         .with_variables(serde_json::json!({"docID": [doc_id]}))
 }
 

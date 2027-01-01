@@ -54,15 +54,13 @@ impl CommitsFetcher {
             .map_err(|e| Error::Serialization(format!("Failed to decode signature block: {}", e)))
     }
 
-    /// A block's commit documents, keeping only those for `field_filter` when
-    /// one is given, each carrying what `shape` reads below it. Every nested
-    /// block and every signature block loaded spends one unit of `budget`.
-    ///
-    /// An Immutable block is one commit per field it carries, each with that
-    /// field's value: readers of a field's commits see it as the LWW block it
-    /// replaces.
+    /// A block's commit document, with the `links`, `heads` and `signature`
+    /// that `shape` reads and nothing else below it; `None` when
+    /// `field_filter` names a field it neither is nor carries. An Immutable
+    /// block is one commit, listing the fields it carries. Every nested block
+    /// and every signature block loaded spends one unit of `budget`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn block_to_commit_docs(
+    pub(super) async fn block_to_commit_doc(
         &self,
         txn: &DbTxn,
         cid: &Cid,
@@ -71,56 +69,15 @@ impl CommitsFetcher {
         field_filter: Option<&str>,
         shape: &CommitShape,
         budget: &mut workers::Budget,
-    ) -> Result<Vec<CommitRow>> {
-        let views = match &block.delta {
-            CrdtDelta::Immutable(payload) => payload
-                .fields
-                .iter()
-                .map(|(name, data)| (Some(name.clone()), Some(data.to_vec())))
-                .collect(),
-            delta => vec![(self.get_field_name(delta), self.get_delta_data(delta))],
-        };
-        let mut docs = Vec::new();
-        for (field_name, data) in views {
-            if field_filter.is_some_and(|filter| field_name.as_deref() != Some(filter)) {
-                continue;
-            }
-            docs.push(
-                self.block_to_commit_doc(txn, cid, block, doc_id, field_name, data, shape, budget)
-                    .await?,
-            );
+    ) -> Result<Option<CommitRow>> {
+        let field_name = self.get_field_name(&block.delta);
+        if field_filter.is_some_and(|filter| {
+            field_name.as_deref() != Some(filter)
+                && !matches!(&block.delta, CrdtDelta::Immutable(payload) if payload.fields.contains_key(filter))
+        }) {
+            return Ok(None);
         }
-        Ok(docs)
-    }
 
-    /// A linked block's delta as a commit shows it, base64 encoded. An
-    /// Immutable block carries several fields, so it shows the one named.
-    fn encoded_delta(&self, delta: &CrdtDelta, field_name: Option<&str>) -> Option<String> {
-        let data = match delta {
-            CrdtDelta::Immutable(payload) => payload
-                .fields
-                .iter()
-                .find(|(name, _)| Some(name.as_str()) == field_name)
-                .map(|(_, data)| data.to_vec()),
-            delta => self.get_delta_data(delta),
-        }?;
-        Some(base64::engine::general_purpose::STANDARD.encode(data))
-    }
-
-    /// Convert a block to a commit document, with the `links`, `heads` and
-    /// `signature` that `shape` reads and nothing else below it.
-    #[allow(clippy::too_many_arguments)]
-    async fn block_to_commit_doc(
-        &self,
-        txn: &DbTxn,
-        cid: &Cid,
-        block: &Block,
-        doc_id: Option<&str>,
-        field_name: Option<String>,
-        delta_data: Option<Vec<u8>>,
-        shape: &CommitShape,
-        budget: &mut workers::Budget,
-    ) -> Result<CommitRow> {
         tracing::debug!(
             cid = %cid,
             signature = ?block.signature,
@@ -142,13 +99,9 @@ impl CommitsFetcher {
             doc_id.map(|s| json!(s)).unwrap_or(JsonValue::Null),
         );
 
-        if let Some(data) = delta_data {
-            map.insert(
-                "delta".to_string(),
-                json!(base64::engine::general_purpose::STANDARD.encode(&data)),
-            );
-        } else {
-            map.insert("delta".to_string(), JsonValue::Null);
+        map.insert("delta".to_string(), self.encoded_delta(&block.delta)?);
+        if let Some(fields) = self.get_carried_fields(&block.delta) {
+            map.insert("fields".to_string(), fields);
         }
 
         let collection_version_id = self.get_collection_version_id(&block.delta);
@@ -160,11 +113,18 @@ impl CommitsFetcher {
         );
         map.insert("status".to_string(), json!(self.get_status(&block.delta)));
 
-        for (name, value) in self.below(txn, cid, block, doc_id, shape, budget).await {
+        for (name, value) in self.below(txn, cid, block, doc_id, shape, budget).await? {
             map.insert(name.to_string(), value);
         }
 
-        Ok(CommitRow::from_map(map)?)
+        Ok(Some(CommitRow::from_map(map)?))
+    }
+
+    /// A block's delta as a commit shows it, base64 encoded, or `null`.
+    fn encoded_delta(&self, delta: &CrdtDelta) -> Result<JsonValue> {
+        Ok(self.get_delta_data(delta)?.map_or(JsonValue::Null, |data| {
+            JsonValue::String(base64::engine::general_purpose::STANDARD.encode(data))
+        }))
     }
 
     /// What `shape` reads below the commit `cid`: its `links` and `heads`,
@@ -178,7 +138,7 @@ impl CommitsFetcher {
         doc_id: Option<&str>,
         shape: &CommitShape,
         budget: &mut workers::Budget,
-    ) -> Vec<(&'static str, JsonValue)> {
+    ) -> Result<Vec<(&'static str, JsonValue)>> {
         let mut fields = Vec::new();
         if let Some(links) = &shape.links {
             let edges = block
@@ -188,14 +148,16 @@ impl CommitsFetcher {
                 .map(|link| (link.link, Some(link.name.as_str())));
             fields.push((
                 "links",
-                self.nested_commits(txn, edges, doc_id, links, budget).await,
+                self.nested_commits(txn, edges, doc_id, links, budget)
+                    .await?,
             ));
         }
         if let Some(heads) = &shape.heads {
             let edges = block.heads.iter().flatten().map(|head| (*head, None));
             fields.push((
                 "heads",
-                self.nested_commits(txn, edges, doc_id, heads, budget).await,
+                self.nested_commits(txn, edges, doc_id, heads, budget)
+                    .await?,
             ));
         }
         if shape.signature {
@@ -204,7 +166,7 @@ impl CommitsFetcher {
             }
             fields.push(("signature", self.signature_json(txn, cid, block).await));
         }
-        fields
+        Ok(fields)
     }
 
     /// A nested `links` or `heads` list: the commit each edge names, carrying
@@ -220,7 +182,7 @@ impl CommitsFetcher {
         doc_id: Option<&'a str>,
         shape: &'a CommitShape,
         budget: &'a mut workers::Budget,
-    ) -> MaybeBoxFuture<'a, JsonValue>
+    ) -> MaybeBoxFuture<'a, Result<JsonValue>>
     where
         I: Iterator<Item = (Cid, Option<&'a str>)> + MaybeSend + 'a,
     {
@@ -244,10 +206,10 @@ impl CommitsFetcher {
                 let mut item = serde_json::Map::new();
                 item.insert("cid".to_string(), json!(cid.to_string()));
                 item.insert("height".to_string(), json!(block.delta.priority() as i64));
-                item.insert(
-                    "delta".to_string(),
-                    json!(self.encoded_delta(&block.delta, field_name.as_deref())),
-                );
+                item.insert("delta".to_string(), self.encoded_delta(&block.delta)?);
+                if let Some(fields) = self.get_carried_fields(&block.delta) {
+                    item.insert("fields".to_string(), fields);
+                }
                 item.insert("fieldName".to_string(), json!(field_name));
                 item.insert(
                     "collectionVersionId".to_string(),
@@ -255,12 +217,12 @@ impl CommitsFetcher {
                 );
                 item.insert("status".to_string(), json!(self.get_status(&block.delta)));
                 item.insert("docID".to_string(), json!(doc_id));
-                for (name, value) in self.below(txn, &cid, &block, doc_id, shape, budget).await {
+                for (name, value) in self.below(txn, &cid, &block, doc_id, shape, budget).await? {
                     item.insert(name.to_string(), value);
                 }
                 items.push(JsonValue::Object(item));
             }
-            JsonValue::Array(items)
+            Ok(JsonValue::Array(items))
         })
     }
 

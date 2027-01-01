@@ -26,6 +26,7 @@ use super::commits_numeric::{
 };
 
 mod aggregate;
+mod field_name;
 mod filter;
 mod grouping;
 mod rendering;
@@ -117,16 +118,7 @@ impl QueryRunner {
                         .get("docID")
                         .and_then(|value| value.as_str())
                         .unwrap_or_default();
-                    // An Immutable block is one commit per field, all under its CID.
-                    let field_name = commit
-                        .get("fieldName")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or_default();
-                    if seen_commit_cids.insert((
-                        commit_cid.to_string(),
-                        doc_id.to_string(),
-                        field_name.to_string(),
-                    )) {
+                    if seen_commit_cids.insert((commit_cid.to_string(), doc_id.to_string())) {
                         commits.push(commit);
                     }
                 }
@@ -261,11 +253,15 @@ impl QueryRunner {
         // Apply filter if present
         if let Some(ref filter) = select.filter {
             commits.retain(|commit| {
-                filter::commit_matches(filter, |name| {
-                    commit
-                        .get(name)
-                        .and_then(|value| crate::json_convert::normal_value_to_json(value).ok())
-                })
+                filter::commit_matches(
+                    filter,
+                    |name| {
+                        commit
+                            .get(name)
+                            .and_then(|value| crate::json_convert::normal_value_to_json(value).ok())
+                    },
+                    |name| field_name::row_carries(commit, name),
+                )
             });
         }
 

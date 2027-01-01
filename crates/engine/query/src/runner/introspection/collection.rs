@@ -365,6 +365,10 @@ pub(super) fn build_commit_type() -> Object {
         .field(null_field!("delta", TypeRef::named("String")).description(d::COMMIT_DELTA))
         .field(null_field!("docID", TypeRef::named("String")).description(d::COMMIT_DOC_ID))
         .field(null_field!("fieldName", TypeRef::named("String")).description(d::COMMIT_FIELD_NAME))
+        .field(
+            null_field!("fields", TypeRef::named_list("String"))
+                .description(d::COMMIT_CARRIED_FIELDS),
+        )
         .field(with_commit_link_args(
             null_field!("heads", TypeRef::named_list("Commit")),
             d::COMMIT_HEADS,

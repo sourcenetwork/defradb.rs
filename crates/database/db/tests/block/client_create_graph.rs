@@ -1314,3 +1314,128 @@ fn evidence_that_names_a_key_in_capitals_is_refused_as_invalid_evidence() {
     assert!(invalid(verify_update(&capitals(&update_wire))));
     assert!(invalid(verify_delete(&capitals(&delete_wire))));
 }
+
+#[test]
+fn an_update_snapshot_rebuilds_the_immutable_block_from_its_one_commit() {
+    use base64::Engine as _;
+
+    let (doc, signer) = fixture();
+    let schema = doc.collection().clone();
+    let mut create =
+        ClientCreateSignatures::new(&storage::Crdts::default(), &doc, &signer).unwrap();
+    let children = create.child_blocks().to_vec();
+    let signatures = create.respond(&children).unwrap();
+    let composite = create.composite_block().to_vec();
+    let composite_signature = create
+        .respond(std::slice::from_ref(&composite))
+        .unwrap()
+        .remove(0);
+
+    let identity = signer.public_key_hex.clone();
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let mut history = Vec::new();
+    let mut rows = Vec::new();
+    let mut head = None;
+    let blocks = children.iter().zip(signatures);
+    for (bytes, signed) in blocks.chain([(&composite, composite_signature)]) {
+        let mut block = Block::from_dag_cbor(bytes).unwrap();
+        let signature = Signature::new(
+            SignatureHeader::new(SignatureType::EdDSA, identity.as_bytes().to_vec()),
+            signed.clone(),
+        );
+        block.signature = Some(signature.generate_cid().unwrap());
+        let cid = block.generate_cid().unwrap();
+        history.extend([
+            signature.to_dag_cbor().unwrap(),
+            block.to_dag_cbor().unwrap(),
+        ]);
+        let (name, delta, fields) = match &block.delta {
+            CrdtDelta::Immutable(payload) => (
+                IMMUTABLE_LINK_NAME.to_string(),
+                json!(encode(&payload.encode_fields().unwrap())),
+                json!(payload.fields.keys().collect::<Vec<_>>()),
+            ),
+            CrdtDelta::Lww(payload) => (
+                payload.field_name.clone(),
+                json!(encode(&payload.data)),
+                Value::Null,
+            ),
+            CrdtDelta::Composite(_) => {
+                head = Some(cid);
+                ("_C".to_string(), Value::Null, Value::Null)
+            }
+            other => panic!("unexpected delta {other:?}"),
+        };
+        let links = block
+            .links
+            .iter()
+            .flatten()
+            .map(|link| json!({"cid": link.link.to_string(), "fieldName": link.name}))
+            .collect::<Vec<_>>();
+        rows.push(json!({
+            "docID": create.doc_id(), "cid": cid.to_string(), "height": 1,
+            "collectionVersionId": schema.version_id, "fieldName": name, "fields": fields,
+            "delta": delta, "heads": [], "links": links,
+            "signature": {"type": "EdDSA", "identity": identity, "value": encode(&signed)},
+        }));
+    }
+    let shared = rows
+        .iter()
+        .position(|row| row["fieldName"] == IMMUTABLE_LINK_NAME)
+        .unwrap();
+    assert_eq!(
+        rows[shared]["fields"],
+        json!(["agent_did", "creation_nonce", "node_did"])
+    );
+
+    let update = |snapshot: &ClientUpdateSnapshot| {
+        ClientUpdateSignatures::from_input(
+            &storage::Crdts::default(),
+            &schema,
+            create.doc_id(),
+            &json!({"display_name": "Updated"}),
+            snapshot,
+            &signer,
+        )
+        .unwrap()
+        .child_blocks()
+        .to_vec()
+    };
+    let head = head.expect("the create wrote a composite");
+    let from_blocks =
+        ClientUpdateSnapshot::from_blocks(create.doc_id(), &history, &[head]).unwrap();
+    let from_commits = ClientUpdateSnapshot::from_commits(create.doc_id(), &rows).unwrap();
+    assert_eq!(update(&from_commits), update(&from_blocks));
+    // A history request that does not select `fields` still rebuilds it.
+    let mut unlisted = rows.clone();
+    unlisted[shared].as_object_mut().unwrap().remove("fields");
+    ClientUpdateSnapshot::from_commits(create.doc_id(), &unlisted).unwrap();
+
+    let refused = |change: &dyn Fn(&mut Vec<Value>)| {
+        let mut rows = rows.clone();
+        change(&mut rows);
+        assert!(ClientUpdateSnapshot::from_commits(create.doc_id(), &rows).is_err());
+    };
+    refused(&|rows| rows[shared]["fields"] = json!(["agent_did", "creation_nonce"]));
+    refused(&|rows| rows[shared]["fields"] = json!(["agent_did", "creation_nonce", "other"]));
+    refused(&|rows| rows[shared]["fields"] = Value::Null);
+    refused(&|rows| rows[shared]["delta"] = json!(encode(b"not a map")));
+    refused(&|rows| rows[shared]["height"] = json!(2));
+    refused(&|rows| rows[shared]["heads"] = json!([{"cid": head.to_string()}]));
+    refused(&|rows| rows.push(rows[shared].clone()));
+    refused(&|rows| {
+        let CrdtDelta::Immutable(payload) = children
+            .iter()
+            .map(|bytes| Block::from_dag_cbor(bytes).unwrap().delta)
+            .find(|delta| matches!(delta, CrdtDelta::Immutable(_)))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let mut fields = payload.fields.clone();
+        fields.remove("node_did");
+        let dropped = defra_core::block::ImmutableDeltaPayload { fields, ..payload };
+        rows[shared]["delta"] = json!(encode(&dropped.encode_fields().unwrap()));
+        rows[shared]["fields"] = json!(["agent_did", "creation_nonce"]);
+    });
+}

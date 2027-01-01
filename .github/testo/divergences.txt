@@ -362,3 +362,5 @@ testo signature::public_key::small_order_ed25519_public_keys_are_refused
 # Go stores the source query a patch gives a view without checking its names; Rust
 # refuses one that is not a GraphQL name, as both refuse such a field name.
 testo collection_version::names::collection_version_patch_view_source_query_name_is_not_a_graphql_name
+# Go's `Commit` type has no `fields` field, which lists the names a document's shared `@immutable` block carries; Rust has it on the type whatever the schema.
+testo query::commits::with_cid_immutable::commit_fields_introspects_as_a_string_list
