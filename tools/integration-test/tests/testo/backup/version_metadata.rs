@@ -114,7 +114,7 @@ fn version_metadata_and_view_transform_survive_export_import() {
             "#
             .into(),
             sdl: r#"
-                type NoteView @materialized(if: false) {
+                type NoteView @storage(mode: OnDemand) {
                     fullName: String
                 }
             "#
@@ -132,7 +132,7 @@ fn version_metadata_and_view_transform_survive_export_import() {
             "#
             .into(),
             sdl: r#"
-                type CachedNote @materialized(if: true) {
+                type CachedNote @storage(mode: Materialized) {
                     name: String
                 }
             "#
@@ -452,7 +452,7 @@ fn a_later_record_dematerializes_an_imported_view_and_clears_embeddings() {
             }.into(),
             AddView {
                 query: "Note { name }".into(),
-                sdl: format!("type CachedNote @materialized(if: {}) {{ name: String }}", source == "db0").into(),
+                sdl: format!("type CachedNote @storage(mode: {}) {{ name: String }}", if source == "db0" { "Materialized" } else { "OnDemand" }).into(),
                 common: on(source), ..Default::default()
             }.into(),
         ]);

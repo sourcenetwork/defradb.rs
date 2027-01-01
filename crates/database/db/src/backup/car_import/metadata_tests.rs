@@ -18,7 +18,7 @@ fn view() -> CollectionVersion {
 #[test]
 fn omitted_settings_clear_an_earlier_import() {
     let mut version = view();
-    version.is_materialized = true;
+    version.view_storage = ViewStorage::Materialized;
     version.is_embedded_only = true;
     version.fields[0].default_value = Some(json!("old"));
     version.fields[0].size = 2;
@@ -34,7 +34,7 @@ fn omitted_settings_clear_an_earlier_import() {
             max_tokens: None,
         });
     assert!(apply_metadata(&mut version, &Carried::default()).unwrap());
-    assert!(!version.is_materialized && !version.is_embedded_only);
+    assert!(version.view_storage == ViewStorage::OnDemand && !version.is_embedded_only);
     assert_eq!(version.vector_embeddings.len(), 1);
     let clear = Carried {
         vector_embeddings: Some(Vec::new()),

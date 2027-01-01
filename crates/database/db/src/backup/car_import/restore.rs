@@ -184,7 +184,6 @@ pub(super) struct Restore {
     creator: String,
     definitions: Vec<(Cid, Vec<u8>)>,
     versions: Vec<VersionState>,
-    materialized_views: RapidHashSet<String>,
     /// The `@branchable` collections the backup's version records name: the
     /// only collections a collection record or a relationship record may
     /// name. A set, so a file naming one again and again holds one place;
@@ -299,7 +298,6 @@ impl Restore {
             creator: String::new(),
             definitions: Vec::new(),
             versions: Vec::new(),
-            materialized_views: RapidHashSet::default(),
             branchable: RapidHashSet::default(),
             policies: Vec::new(),
             lenses: Vec::new(),
@@ -366,18 +364,6 @@ impl Restore {
         };
         if self.recorded.is_some() {
             return Ok(());
-        }
-        if !self.materialized_views.is_empty() {
-            self.database
-                .refresh_selected_views(
-                    Some(&self.context),
-                    Default::default(),
-                    Some(Arc::new((
-                        self.caller.clone(),
-                        std::mem::take(&mut self.materialized_views),
-                    ))),
-                )
-                .await?;
         }
         let revocations = std::mem::take(&mut self.revocations);
         record::record(
@@ -802,7 +788,8 @@ impl Restore {
             &transforms,
         )
         .await?;
-        self.materialized_views = state::activate(
+        state::hold_views(&self.caller, &self.database, &versions).await?;
+        state::activate(
             &self.caller,
             &self.database,
             header,

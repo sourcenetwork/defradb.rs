@@ -51,7 +51,7 @@ fn view_simple_with_multiple_transforms() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         fullName: String
                         age: Int
                     }
@@ -146,7 +146,7 @@ fn view_simple_with_transform_returning_fewer_docs_than_input() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -238,7 +238,7 @@ fn view_simple_with_transform_returning_more_docs_than_input() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -313,7 +313,7 @@ fn view_simple_with_transform() {
                     }
                 "#.into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         fullName: String
                     }
                 "#.into(),

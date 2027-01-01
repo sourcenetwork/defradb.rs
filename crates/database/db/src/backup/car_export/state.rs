@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use car::record::{
     CollectionSetRef, FieldMetadata, FieldTarget, IndexDef, IndexField, IndexKind, LensRef,
     LensState, PolicyRef, PolicyState, RelationField, UncarriedField, VectorEmbeddingState,
-    VersionState,
+    VersionState, ViewState,
 };
 use cid::Cid;
 use datastore::NamespaceView;
@@ -16,6 +16,7 @@ use ipld_core::ipld::Ipld;
 use rapidhash::RapidHashSet;
 use schema::{
     CollectionVersion, FieldDescription, FieldKind, IndexDescription, OrderedIndexDescription,
+    ViewSetting,
 };
 use serde::Serialize;
 
@@ -53,9 +54,6 @@ pub(super) fn versions(scope: &Scope) -> crate::Result<Vec<VersionState>> {
                 }),
             )
             .with_branchable(collection.branchable);
-            if version.query.is_some() && version.is_materialized {
-                record = record.with_materialized(true);
-            }
             record = record.with_embedded_only(version.is_embedded_only);
             let metadata = field_metadata(version)?;
             if !metadata.is_empty() {
@@ -83,6 +81,13 @@ pub(super) fn versions(scope: &Scope) -> crate::Result<Vec<VersionState>> {
                 );
             }
             record = record.with_relations(relations);
+            if version.query.is_some() {
+                record = record.with_view(ViewState {
+                    storage: version.view_storage.name().to_owned(),
+                    head_merge: version.view_head_merge.name().to_owned(),
+                    source_retention: version.view_source_retention.name().to_owned(),
+                });
+            }
             if let Some(set) = &version.collection_set {
                 record = record.with_collection_set(CollectionSetRef {
                     id: parse_cid(&set.collection_set_id)?,

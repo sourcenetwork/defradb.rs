@@ -728,6 +728,41 @@ fn a_branchable_version_writes_the_key_and_an_absent_one_reads_as_not_branchable
 }
 
 #[test]
+fn a_views_settings_round_trip_and_an_absent_key_reads_as_none() {
+    use car::record::{VersionState, ViewState};
+    use car::StateRecord;
+
+    let collection = record_cid(b"collection").expect("cid");
+    let version = record_cid(b"version").expect("cid");
+    let plain = VersionState::new(collection, version, true, Vec::new(), Vec::new(), None);
+    let view = plain.clone().with_view(ViewState {
+        storage: "Dagless".into(),
+        head_merge: "ReExecute".into(),
+        source_retention: "PreserveHistory".into(),
+    });
+    for (state, written) in [(plain, false), (view, true)] {
+        let bytes = StateRecord::Version(state.clone())
+            .encode()
+            .expect("encode");
+        let Ipld::Map(mut map) = serde_ipld_dagcbor::from_slice::<Ipld>(&bytes).expect("ipld")
+        else {
+            panic!("a state record is a map")
+        };
+        assert_eq!(map.contains_key("view"), written, "{map:?}");
+        match StateRecord::decode(&bytes, "version") {
+            Ok(StateRecord::Version(read)) => assert_eq!(read, state),
+            other => panic!("expected the version back, got {other:?}"),
+        }
+        map.insert("view".into(), Ipld::Null);
+        let bytes = serde_ipld_dagcbor::to_vec(&Ipld::Map(map)).expect("encode");
+        match StateRecord::decode(&bytes, "version") {
+            Err(Error::Cbor(_)) => {}
+            other => panic!("expected null settings to be refused, got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_marked_map_with_an_integer_key_before_its_dbk_is_refused() {
     // `{1: 0, "$dbk": "future"}` at a newer minor: the decode stops at the integer
     // key, but the map still names a kind past it, so it is a damaged record

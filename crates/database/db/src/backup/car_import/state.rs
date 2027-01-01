@@ -10,7 +10,7 @@ use acp::ZanzibarStore;
 use blockstore::Blockstore;
 use car::record::{
     CollectionSetRef, FieldMetadata, FieldTarget, IndexDef, IndexKind, LensState, PolicyState,
-    RelationField, RelationshipState, VectorEmbeddingState, VersionState,
+    RelationField, RelationshipState, VectorEmbeddingState, VersionState, ViewState,
 };
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta};
@@ -22,7 +22,7 @@ use rapidhash::RapidHashSet;
 use schema::{
     CType, CollectionSetDescription, CollectionVersion, FieldDescription, FieldKind,
     FullTextIndexDescription, IndexedFieldDescription, OrderedIndexDescription, PolicyDescription,
-    ScalarKind, VectorIndexDescription,
+    ScalarKind, VectorIndexDescription, ViewSetting, ViewSettings, ViewStorage,
 };
 use storage::corekv::Key;
 use storage::keys::systemstore::CollectionKey;
@@ -281,6 +281,96 @@ pub(super) async fn mark_branchable(
         .await
 }
 
+/// Gives each stored view version the settings its record carries, which no
+/// definition block states, or `OnDemand` for one a file written before the
+/// record carried them holds: that is how the node that wrote it served a
+/// restored view (`defra.backup.car.import.views`). A view the node serves
+/// keeps its own, as they are local to a node.
+pub(super) async fn hold_views(
+    caller: &RequestContext,
+    database: &Arc<DB>,
+    versions: &[VersionState],
+) -> crate::Result<()> {
+    let settings = versions
+        .iter()
+        .map(|version| {
+            let settings = import_view_settings(version)?;
+            Ok((version.version_id.to_string(), settings))
+        })
+        .collect::<Result<Vec<_>, BackupError>>()?;
+    let settings = Arc::new(settings);
+    let (caller, checking) = (caller.clone(), Arc::clone(database));
+    database
+        .transact_db(move |txn| {
+            let settings = Arc::clone(&settings);
+            let (caller, checking) = (caller.clone(), Arc::clone(&checking));
+            Box::pin(async move {
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
+                let systemstore = txn.systemstore()?;
+                for (version_id, settings) in settings.iter() {
+                    let key = CollectionKey::new(version_id).bytes();
+                    let Some(bytes) = systemstore.get(&key).await? else {
+                        continue;
+                    };
+                    let mut version: CollectionVersion =
+                        serde_json::from_slice(&bytes).map_err(|error| {
+                            BackupError::Corrupt(format!(
+                                "collection version {version_id} does not decode: {error}"
+                            ))
+                        })?;
+                    if version.query.is_none()
+                        || served(&systemstore, &version.name).await?.is_some()
+                    {
+                        continue;
+                    }
+                    let settings = settings.unwrap_or(ViewSettings {
+                        storage: ViewStorage::OnDemand,
+                        ..Default::default()
+                    });
+                    version.view_storage = settings.storage;
+                    version.view_head_merge = settings.head_merge;
+                    version.view_source_retention = settings.source_retention;
+                    let bytes = crate::definition::stored_definition(&version)?;
+                    systemstore.set(&key, &bytes).await?;
+                }
+                Ok(())
+            })
+        })
+        .await
+}
+
+fn import_view_settings(version: &VersionState) -> Result<Option<ViewSettings>, BackupError> {
+    if let Some(view) = &version.view {
+        return view_settings(view).map(Some);
+    }
+    // Go exports only the materialization flag.
+    Ok(version.is_materialized.then_some(ViewSettings {
+        storage: ViewStorage::Materialized,
+        ..Default::default()
+    }))
+}
+
+/// The settings `view` names.
+fn view_settings(view: &ViewState) -> Result<ViewSettings, BackupError> {
+    fn named<T>(name: &str) -> Result<T, BackupError>
+    where
+        T: ViewSetting,
+    {
+        T::parse(name).ok_or_else(|| {
+            BackupError::Corrupt(format!(
+                "a view's {} is {name:?}, not one of {}",
+                T::FIELD,
+                T::allowed()
+            ))
+        })
+    }
+    Ok(ViewSettings {
+        storage: named(&view.storage)?,
+        head_merge: named(&view.head_merge)?,
+        source_retention: named(&view.source_retention)?,
+    })
+}
+
 /// Gives each stored version the relation metadata and collection set its
 /// record carries, which no definition block states
 /// (`defra.backup.car.import.relations`): both sides of every relation with
@@ -296,17 +386,19 @@ pub(super) async fn relate(
 ) -> crate::Result<Vec<(String, String)>> {
     let carried: Vec<Carried> = versions
         .iter()
-        .map(|version| Carried {
-            version_id: version.version_id.to_string(),
-            set: version.collection_set.clone(),
-            relations: version.relations.clone(),
-            field_order: version.field_order.clone(),
-            materialized: version.is_materialized,
-            embedded_only: version.is_embedded_only,
-            field_metadata: version.field_metadata.clone(),
-            vector_embeddings: version.vector_embeddings.clone(),
+        .map(|version| {
+            Ok(Carried {
+                version_id: version.version_id.to_string(),
+                set: version.collection_set.clone(),
+                relations: version.relations.clone(),
+                field_order: version.field_order.clone(),
+                view: import_view_settings(version)?,
+                embedded_only: version.is_embedded_only,
+                field_metadata: version.field_metadata.clone(),
+                vector_embeddings: version.vector_embeddings.clone(),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, BackupError>>()?;
     if carried.is_empty() {
         return Ok(Vec::new());
     }
@@ -372,13 +464,10 @@ pub(super) async fn relate(
                             &version.collection_id,
                         )
                         .await?;
-                        crate::view::cache_replace::replace_cache_rows(
-                            &txn.datastore()?,
-                            version.root_id,
-                            &[],
-                        )
-                        .await
-                        .map_err(crate::Error::Datastore)?;
+                        views::generation::change_form(&txn.headstore()?, version.root_id).await?;
+                        checking
+                            .sweep_view_generations_on_commit(&txn.datastore()?)
+                            .await?;
                     }
                     // A version whose fields are already the source's needs
                     // no write, order included. A record that states no order
@@ -437,7 +526,7 @@ struct Carried {
     set: Option<CollectionSetRef>,
     relations: Vec<RelationField>,
     field_order: Vec<String>,
-    materialized: bool,
+    view: Option<ViewSettings>,
     embedded_only: bool,
     field_metadata: Vec<FieldMetadata>,
     vector_embeddings: Option<Vec<VectorEmbeddingState>>,
@@ -447,9 +536,17 @@ struct Carried {
 /// whether anything changed.
 fn apply_metadata(version: &mut CollectionVersion, carried: &Carried) -> crate::Result<bool> {
     let mut changed = false;
-    if version.query.is_some() && version.is_materialized != carried.materialized {
-        version.is_materialized = carried.materialized;
-        changed = true;
+    if version.query.is_some() {
+        let settings = carried.view.unwrap_or(ViewSettings {
+            storage: ViewStorage::OnDemand,
+            ..Default::default()
+        });
+        changed = version.view_storage != settings.storage
+            || version.view_head_merge != settings.head_merge
+            || version.view_source_retention != settings.source_retention;
+        version.view_storage = settings.storage;
+        version.view_head_merge = settings.head_merge;
+        version.view_source_retention = settings.source_retention;
     }
     if version.is_embedded_only != carried.embedded_only {
         version.is_embedded_only = carried.embedded_only;
@@ -705,8 +802,7 @@ pub(super) async fn activate(
     header: Cid,
     context: &RequestContext,
     versions: &[VersionState],
-) -> crate::Result<RapidHashSet<String>> {
-    let mut views = RapidHashSet::default();
+) -> crate::Result<()> {
     for version in versions.iter().filter(|version| version.active) {
         let collection_id = version.collection_id.to_string();
         let version_id = version.version_id.to_string();
@@ -734,19 +830,11 @@ pub(super) async fn activate(
         let store = txn.systemstore()?;
         let active =
             crate::collection::loader::load_collection_from_systemstore(&store, &name).await?;
-        let owner = store
-            .get(&crate::backup::activated_collection_key(&collection_id))
-            .await?;
         drop(store);
         txn.discard()?;
         let Some(active) = active else {
             continue;
         };
-        if owner.as_deref() == Some(active.version_id().as_bytes())
-            && crate::is_refreshable_view(active.schema())
-        {
-            views.insert(active.version_id().to_owned());
-        }
         if active.version_id() != version_id {
             continue;
         }
@@ -804,7 +892,7 @@ pub(super) async fn activate(
         database.await_index_backfills(&collection_id).await?;
         built(database, &collection_id, &version.indexes).await?;
     }
-    Ok(views)
+    Ok(())
 }
 
 /// Refuses an index of `indexes` the node holds on the active version of

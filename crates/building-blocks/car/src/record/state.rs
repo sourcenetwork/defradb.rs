@@ -254,6 +254,20 @@ pub struct VectorEmbeddingState {
     pub max_tokens: Option<u32>,
 }
 
+/// How a view's version was held: its settings, each by the name a collection
+/// version gives it. They are local to a node, so no definition block carries
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewState {
+    /// The view's `ViewStorage`.
+    pub storage: String,
+    /// The view's `ViewHeadMerge`.
+    pub head_merge: String,
+    /// The view's `ViewSourceRetention`.
+    pub source_retention: String,
+}
+
 /// A collection version, its indexes and the policy it uses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -351,6 +365,15 @@ pub struct VersionState {
         deserialize_with = "absent_or"
     )]
     pub vector_embeddings: Option<Vec<VectorEmbeddingState>>,
+    /// The settings of a view's version. Written for every view, and only for
+    /// a view; absent for one in a file written before the key, which an
+    /// import holds `OnDemand`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "absent_or"
+    )]
+    pub view: Option<ViewState>,
 }
 
 impl VersionState {
@@ -380,12 +403,19 @@ impl VersionState {
             is_embedded_only: false,
             field_metadata: Vec::new(),
             vector_embeddings: None,
+            view: None,
         }
     }
 
     /// The same record for a `@branchable` collection when `branchable`.
     pub fn with_branchable(mut self, branchable: bool) -> Self {
         self.branchable = branchable;
+        self
+    }
+
+    /// The same record for a view held as `view` states.
+    pub fn with_view(mut self, view: ViewState) -> Self {
+        self.view = Some(view);
         self
     }
 

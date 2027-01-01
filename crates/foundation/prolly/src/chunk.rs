@@ -67,6 +67,15 @@ impl Chunker {
     }
 }
 
+impl Extend<Item> for Chunker {
+    fn extend<I>(&mut self, items: I)
+    where
+        I: IntoIterator<Item = Item>,
+    {
+        items.into_iter().for_each(|item| self.push(item));
+    }
+}
+
 /// The chunks of `items`.
 pub(crate) fn chunk(items: Vec<Item>, target: u32) -> Vec<Vec<Item>> {
     let mut chunker = Chunker::new(target);

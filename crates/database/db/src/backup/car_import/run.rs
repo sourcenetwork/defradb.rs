@@ -29,6 +29,10 @@ async fn import(context: &RequestContext, database: &Arc<DB>, input: &Input) -> 
     if let Err(error) = turn.end().await {
         tracing::warn!(%error, "releasing the blocks peers deferred while imports ran failed");
     }
+    // Once the documents are in, and whether or not the file came whole: the
+    // views it activated answer from what they build here
+    // (`proofs/tla/BackupRestoreFinish.tla`).
+    database.build_owed_views().await;
     outcome
 }
 

@@ -566,6 +566,9 @@ fn rewrite(
                         }
                         if damage.dematerialize {
                             version.is_materialized = false;
+                            if let Some(view) = &mut version.view {
+                                view.storage = "OnDemand".into();
+                            }
                         }
                         if damage.version_relations_dropped {
                             version.relations.clear();
