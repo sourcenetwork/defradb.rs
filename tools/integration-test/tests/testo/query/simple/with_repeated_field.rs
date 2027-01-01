@@ -122,12 +122,29 @@ fn a_mutation_answers_a_field_under_two_aliases() {
             }),
         ),
         answers(
-            "mutation { update_Author(filter: {name: {_eq: \"Ann\"}}, input: {age: 31}) { a: age b: age c: _deleted d: _deleted } }",
-            json!({ "update_Author": [{ "a": 31, "b": 31, "c": false, "d": false }] }),
+            "mutation { update_Author(filter: {name: {_eq: \"Ann\"}}, input: {age: 31}) { a: age b: age } }",
+            json!({ "update_Author": [{ "a": 31, "b": 31 }] }),
         ),
         answers(
-            "mutation { upsert_Author(filter: {name: {_eq: \"Ann\"}}, add: {name: \"Ann\", age: 1}, update: {age: 32}) { a: age b: age c: _deleted d: _deleted } }",
-            json!({ "upsert_Author": [{ "a": 32, "b": 32, "c": false, "d": false }] }),
+            "mutation { upsert_Author(filter: {name: {_eq: \"Ann\"}}, add: {name: \"Ann\", age: 1}, update: {age: 32}) { a: age b: age } }",
+            json!({ "upsert_Author": [{ "a": 32, "b": 32 }] }),
+        ),
+    ]);
+}
+
+#[test]
+#[mantra_macros::req_test("go.query.simple.select.alias")]
+fn an_update_answers_its_status_under_two_aliases() {
+    run(integration_test::scenario_id!(), vec![
+        schema(),
+        author(),
+        answers(
+            "mutation { update_Author(filter: {name: {_eq: \"John\"}}, input: {age: 31}) { a: _deleted b: _deleted } }",
+            json!({ "update_Author": [{ "a": false, "b": false }] }),
+        ),
+        answers(
+            "mutation { upsert_Author(filter: {name: {_eq: \"John\"}}, add: {name: \"John\", age: 1}, update: {age: 32}) { a: _deleted b: _deleted } }",
+            json!({ "upsert_Author": [{ "a": false, "b": false }] }),
         ),
     ]);
 }

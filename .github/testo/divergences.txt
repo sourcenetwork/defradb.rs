@@ -374,6 +374,8 @@ testo collection::refresh::list_actions::refresh_collection_list_action_records_
 testo view::query_arguments::view_group_window_is_applied_once
 # Go keeps one slot for every alias of a field, so a view over `a: name b: name` answers only the last alias and null for the others; Rust answers both.
 testo query::simple::with_repeated_field::a_view_over_two_aliases_of_a_field_answers_both
+# Go builds an update's answer from the written document, which has no deleted status, so `_deleted` answers null; Rust answers false.
+testo query::simple::with_repeated_field::an_update_answers_its_status_under_two_aliases
 # Go caches a materialized view's relations in the view's field order and reads them back by position in the order the
 # request selects them, so a request in another order swaps them; Rust returns each relation under its own field.
 testo view::selection_aliases::view_relation_selected_twice_fills_both_aliases
