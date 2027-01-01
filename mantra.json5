@@ -76,6 +76,8 @@
             // testo client calls either.
             { path: "crates/database/db/tests/write/", source: "content", pattern: "*/blob_*.rs" },
             { path: "crates/entry-points/ffi/", source: "content", pattern: "*.rs" },
+            // A library over the embedded node: no testo client calls it.
+            { path: "crates/entry-points/file-tree/", source: "content", pattern: "*.rs" },
             // The node's shutdown closes the event bus an embedder's
             // Node::subscribe holds; no testo client can hold a subscription
             // across Node::shutdown.

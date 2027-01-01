@@ -36,6 +36,7 @@ members = [
     "crates/building-blocks/orbis",
     "crates/surfaces/wasm",
     "crates/database/pg-compat",
+    "crates/entry-points/file-tree",
     "crates/entry-points/defra-node",
     "crates/database/replication-filter",
     "crates/database/views",

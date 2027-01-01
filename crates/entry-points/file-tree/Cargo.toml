@@ -1,0 +1,32 @@
+[package]
+name = "file-tree"
+description = "A file tree kept in a collection: one document is one file or one folder"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+rapidhash.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+crypto = { path = "../../foundation/crypto" }
+hex.workspace = true
+db = { path = "../../database/db", default-features = false }
+defra-node = { path = "../defra-node", default-features = false }
+schema = { path = "../../foundation/schema" }
+
+[dev-dependencies]
+edge = { path = "../../foundation/edge", features = ["testing"] }
+identity = { path = "../../building-blocks/identity" }
+mantra-macros = "0.9"
+workers = { path = "../../foundation/workers" }
+defra-node = { path = "../defra-node", default-features = false, features = ["p2p"] }
+
+[lints]
+workspace = true

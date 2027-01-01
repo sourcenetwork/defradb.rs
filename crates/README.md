@@ -12,7 +12,7 @@ crate lives in exactly one of them.
 
 ```mermaid
 flowchart TB
-    entry["<b>Entry points</b><br/>ffi · cli · defra-node"]
+    entry["<b>Entry points</b><br/>ffi · cli · file-tree · defra-node"]
     surfaces["<b>Surfaces</b><br/>http · wasm · p2p-adapter"]
     database["<b>Database</b><br/>db · replication-filter · pinc · p2p · views · kms · pg-compat"]
     engine["<b>Engine</b><br/>query · vera-embedded · vera · vera-delegation · acp · datastore · blockstore · storage"]
@@ -26,7 +26,7 @@ flowchart TB
 
 | Level | Crates |
 |-------|--------|
-| [Entry points](entry-points/README.md) | [ffi](entry-points/ffi) · [cli](entry-points/cli) · [defra-node](entry-points/defra-node) |
+| [Entry points](entry-points/README.md) | [ffi](entry-points/ffi) · [cli](entry-points/cli) · [file-tree](entry-points/file-tree) · [defra-node](entry-points/defra-node) |
 | [Surfaces](surfaces/README.md) | [http](surfaces/http) · [wasm](surfaces/wasm) · [p2p-adapter](surfaces/p2p-adapter) |
 | [Database](database/README.md) | [db](database/db) · [replication-filter](database/replication-filter) · [pinc](database/pinc) · [p2p](database/p2p) · [views](database/views) · [kms](database/kms) · [pg-compat](database/pg-compat) |
 | [Engine](engine/README.md) | [query](engine/query) · [vera-embedded](engine/vera-embedded) · [vera](engine/vera) · [vera-delegation](engine/vera-delegation) · [acp](engine/acp) · [datastore](engine/datastore) · [blockstore](engine/blockstore) · [storage](engine/storage) |
@@ -54,6 +54,7 @@ flowchart TB
 | [edge](foundation/edge) | Foundation |
 | [events](foundation/events) | Foundation |
 | [ffi](entry-points/ffi) | Entry points |
+| [file-tree](entry-points/file-tree) | Entry points |
 | [http](surfaces/http) | Surfaces |
 | [identity](building-blocks/identity) | Building blocks |
 | [inputs](building-blocks/inputs) | Building blocks |

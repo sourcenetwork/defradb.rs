@@ -59,6 +59,7 @@ crates/
 ├── entry-points/
 │   ├── ffi/                # C-compatible FFI bindings
 │   ├── cli/                # Command-line interface
+│   ├── file-tree/          # A file tree kept in a collection
 │   └── defra-node/         # The node assembly: NodeBuilder, pinc, FFI base
 ├── surfaces/
 │   ├── http/               # HTTP API server

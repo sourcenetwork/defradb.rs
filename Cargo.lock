@@ -4192,6 +4192,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
+name = "file-tree"
+version = "0.5.0"
+dependencies = [
+ "crypto",
+ "db",
+ "defra-node",
+ "edge",
+ "hex",
+ "identity",
+ "mantra-macros",
+ "rapidhash",
+ "schema",
+ "serde_json",
+ "thiserror 2.0.21",
+ "workers",
+]
+
+[[package]]
 name = "filetime"
 version = "0.2.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
