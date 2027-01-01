@@ -54,12 +54,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         // fetching task owns. Its limits hold for the node and for each read,
         // a fetch lives only as long as a read needs it, and what a peer did
         // wrong is remembered for as long as it should be: bad bytes until a
-        // restart, a failure until nobody reads the document.
+        // restart, a failure until nobody reads the document. A lost link is
+        // forgiven once, because the peer may have restarted.
         family: "Piece fetch",
-        name: "SlotsBounded / ReadSlotsBounded / OneFetchPerPiece / FetchIsWanted / LiarNotAskedAgain / FailuresAreCurrent — at most SLOTS fetches run at once and no read sends one more while it holds READSLOTS of them, two reads missing one piece share one fetch, no fetch outlives the reads that need it, a peer that sent bad bytes is never asked for a piece again, and a peer that only failed may be asked again by a later read",
+        name: "SlotsBounded / ReadSlotsBounded / OneFetchPerPiece / FetchIsWanted / LiarNotAskedAgain / FailuresAreCurrent / OneLossIsForgiven / LostAskedLast — at most SLOTS fetches run at once and no read sends one more while it holds READSLOTS of them, two reads missing one piece share one fetch, no fetch outlives the reads that need it, a peer that sent bad bytes is never asked for a piece again, a peer that only failed may be asked again by a later read, and a peer whose link was lost once is asked again after every other",
         axis: Tla,
         anchor: "crates/database/p2p/src/piece_fetch/mod.rs PieceFetches",
-        model_ref: "MC_PieceFetch_{Green,Red_NoSlotLimit,Red_NoReadLimit,Red_NoSharedFetch,Red_FetchOutlivesRead,Red_AskLiarAgain,Red_FailuresKept}.cfg",
+        model_ref: "MC_PieceFetch_{Green,Red_NoSlotLimit,Red_NoReadLimit,Red_NoSharedFetch,Red_FetchOutlivesRead,Red_AskLiarAgain,Red_FailuresKept,Red_LossIsFailure,Red_LostAskedFirst}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -71,7 +72,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "EveryReadEnds — with only the client's own steps sure to happen, every read ends answered, failed as unavailable or cancelled, never left running forever",
         axis: Tla,
         anchor: "crates/database/p2p/src/piece_fetch/mod.rs PieceFetches",
-        model_ref: "MC_PieceFetch_{Green_Live,Red_NoDeadline,Red_FailuresForgotten}.cfg",
+        model_ref: "MC_PieceFetch_{Green_Live,Green_Live_Lost,Red_NoDeadline,Red_FailuresForgotten,Red_LossesNeverCount}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

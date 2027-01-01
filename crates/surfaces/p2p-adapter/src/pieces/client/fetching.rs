@@ -15,7 +15,7 @@ use rapidhash::RapidHashMap;
 use storage::stores::piece_layout::CAP;
 
 use super::link::PeerLink;
-use crate::pieces::message::{PieceReply, PieceRequest, Want};
+use crate::pieces::message::{Error, PieceReply, PieceRequest, Want};
 
 /// The longest list reply this node reads.
 const MAX_LIST: usize = 64 * 1024 * 1024;
@@ -223,6 +223,10 @@ async fn ask(
 ) -> Result<Vec<u8>, Outcome> {
     let reply = match link.ask(peer, request, limit, patience).await {
         Ok(reply) => reply,
+        Err(error @ Error::Stream(_)) => {
+            tracing::debug!(%peer, %error, "a peer was lost during a piece fetch");
+            return Err(Outcome::Lost);
+        }
         Err(error) => return Err(failed(peer, &error.to_string())),
     };
     match reply {

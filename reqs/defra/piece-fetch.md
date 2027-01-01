@@ -57,9 +57,9 @@ A node that holds some of a value's pieces fetches the missing ones and reads th
 # `defra.piece.fetch.retry`: A retry goes to another holder
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** ["piece_fetch::tests::a_failed_piece_goes_to_another_peer_and_ends_when_none_is_left", "pieces::client::tests::the_next_peer_is_asked_when_one_refuses"]
+- **Scenarios:** ["piece_fetch::tests::a_failed_piece_goes_to_another_peer_and_ends_when_none_is_left", "pieces::client::tests::the_next_peer_is_asked_when_one_refuses", "piece_fetch::tests::a_peer_whose_link_was_lost_is_asked_once_more", "piece_fetch::tests::a_lost_peer_is_asked_after_every_other", "pieces::client::tests::the_only_peer_is_asked_again_when_its_link_was_lost", "blob::range::a_peer_killed_and_back_at_once_still_serves_the_rest"]
 
-A piece fetch that fails at one peer is retried at another peer that holds the piece, not at the one that failed: a piece peer `A` does not answer for is asked of peer `B`, and the read returns its bytes. A `Range: bytes=0-1023` request over a value held by `A` and `B` answers 206 with those bytes when `A` drops the connection and `B` does not.
+A piece fetch that fails at one peer is retried at another peer that holds the piece, not at the one that failed: a piece peer `A` does not answer for is asked of peer `B`, and the read returns its bytes. A `Range: bytes=0-1023` request over a value held by `A` and `B` answers 206 with those bytes when `A` drops the connection and `B` does not. A peer whose link ends before it answers may only have restarted, so it is asked for that piece once more, after every other peer that may be asked: when `A` alone holds the value, is killed and is back on its address at once, `Range: bytes=8192-16383` answers 206 with its bytes. A second lost link counts as a failure, so the read ends with `not available offline` when `A` does not come back (`defra.blob.partial.offline`).
 
 # `defra.piece.fetch.slow`: One slow peer does not hold the others back
 

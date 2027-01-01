@@ -293,3 +293,36 @@ fn a_new_peer_serves_a_queued_piece() {
     fetches.finished(second[0].0, Outcome::Stored);
     assert_eq!(steps(&mut fetches), vec![ended(read, End::Whole)]);
 }
+
+#[test]
+#[mantra_macros::req_test("defra.piece.fetch.retry")]
+fn a_peer_whose_link_was_lost_is_asked_once_more() {
+    let mut fetches = with_peers(64, 4, &["a"]);
+    let read = fetches.start(wants("doc", 0..1));
+    let (first, _) = sent(&mut fetches);
+    fetches.finished(first[0].0, Outcome::Lost);
+    let (again, other) = sent(&mut fetches);
+    assert_eq!((again.len(), again[0].1.as_str(), other), (1, "a", vec![]));
+    fetches.finished(again[0].0, Outcome::Lost);
+    assert_eq!(
+        steps(&mut fetches),
+        vec![ended(read, End::Unavailable(key("doc", 0)))]
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.fetch.retry")]
+fn a_lost_peer_is_asked_after_every_other() {
+    let mut fetches = with_peers(64, 4, &["a", "b"]);
+    let read = fetches.start(wants("doc", 0..1));
+    let (first, _) = sent(&mut fetches);
+    assert_eq!(first[0].1, "a");
+    fetches.finished(first[0].0, Outcome::Lost);
+    let (second, _) = sent(&mut fetches);
+    assert_eq!(second[0].1, "b");
+    fetches.finished(second[0].0, Outcome::Failed);
+    let (third, _) = sent(&mut fetches);
+    assert_eq!(third[0].1, "a");
+    fetches.finished(third[0].0, Outcome::Stored);
+    assert_eq!(steps(&mut fetches), vec![ended(read, End::Whole)]);
+}

@@ -24,19 +24,22 @@ pub(super) struct Fetch<Request> {
     pub(super) readers: Vec<ReadId>,
     pub(super) running: Option<(FetchId, PeerId)>,
     pub(super) failed: RapidHashSet<PeerId>,
+    /// Peers whose link ended once before they answered.
+    pub(super) lost: RapidHashSet<PeerId>,
 }
 
-/// The least busy peer this fetch may ask; ties go to the holder, then peer order.
-pub(super) fn pick_peer(
+/// The least busy peer `fetch` may ask; ties go to the holder, then peer order.
+/// A peer it lost comes last: it may be gone, and waiting for it takes long.
+pub(super) fn pick_peer<Request>(
     peers: &[PeerId],
     loads: &[usize],
     bad_peers: &RapidHashSet<PeerId>,
-    failed: &RapidHashSet<PeerId>,
+    fetch: &Fetch<Request>,
     holder: Option<&PeerId>,
 ) -> Option<PeerId> {
-    let mut best: Option<(usize, u8, usize, PeerId)> = None;
+    let mut best: Option<((bool, usize, u8, usize), PeerId)> = None;
     for (index, peer) in peers.iter().enumerate() {
-        if bad_peers.contains(peer) || failed.contains(peer) {
+        if bad_peers.contains(peer) || fetch.failed.contains(peer) {
             continue;
         }
         let load = match loads.get(index) {
@@ -44,15 +47,14 @@ pub(super) fn pick_peer(
             None => 0,
         };
         let first = if Some(peer) == holder { 0 } else { 1 };
+        let rank = (fetch.lost.contains(peer), load, first, index);
         let better = match &best {
-            Some((best_load, best_first, best_index, _)) => {
-                (load, first, index) < (*best_load, *best_first, *best_index)
-            }
+            Some((best_rank, _)) => rank < *best_rank,
             None => true,
         };
         if better {
-            best = Some((load, first, index, peer.clone()));
+            best = Some((rank, peer.clone()));
         }
     }
-    best.map(|(_, _, _, peer)| peer)
+    best.map(|(_, peer)| peer)
 }

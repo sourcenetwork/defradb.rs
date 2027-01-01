@@ -53,8 +53,10 @@ impl Default for Limits {
 pub enum Outcome {
     /// The bytes matched their hash and are stored for the document.
     Stored,
-    /// Refused, missing, timed out or disconnected.
+    /// Refused, missing or timed out.
     Failed,
+    /// The link ended before the answer. The peer may have restarted.
+    Lost,
     /// The bytes did not match their hash.
     BadBytes,
     /// Good bytes that this node could not store.

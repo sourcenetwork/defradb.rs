@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,6 +36,8 @@ struct FakeLink {
 
 enum Behaviour {
     Serves(Arc<Harness>),
+    /// Its link ends at the first request; it answers from then on.
+    Restarts(Arc<Harness>, AtomicBool),
     Refuses,
     Lies,
     Silent,
@@ -77,6 +80,13 @@ impl PeerLink for FakeLink {
             .map(|(_, behaviour)| behaviour);
         match behaviour {
             Some(Behaviour::Serves(harness)) => {
+                Ok(harness.server.answer(peer, request.clone()).await)
+            }
+            Some(Behaviour::Restarts(harness, is_back)) => {
+                if !is_back.swap(true, Ordering::Relaxed) {
+                    let lost = p2p::Error::Transport("the peer stopped answering".into());
+                    return Err(Error::Stream(lost.into()));
+                }
                 Ok(harness.server.answer(peer, request.clone()).await)
             }
             Some(Behaviour::Refuses) | None => Ok(PieceReply::Refused("not yours".into())),
@@ -552,4 +562,19 @@ async fn a_caller_that_gave_up_stops_its_fetch_though_nothing_else_happens() {
 
     let dropped = next().await.expect("the request is dropped");
     assert_eq!(dropped, Some(false));
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.piece.fetch.retry")]
+async fn the_only_peer_is_asked_again_when_its_link_was_lost() {
+    let (harness, created) = served_and_created(SDL).await;
+    let root = root_of(&harness, &created).await;
+    let restarting = peer("peer-restarting");
+    let behaviour = Behaviour::Restarts(harness.clone(), AtomicBool::new(false));
+    let reader = reader(SDL, vec![(restarting.clone(), behaviour)]).await;
+    let wanted = list_item(created.doc_id.as_str(), created.audio_block, root);
+    let rx = reader.start(vec![restarting.clone()], vec![wanted]).await;
+    whole(rx).await;
+    let asked = vec![(restarting.clone(), Want::List), (restarting, Want::List)];
+    assert_eq!(reader.link.asked(), asked);
 }
