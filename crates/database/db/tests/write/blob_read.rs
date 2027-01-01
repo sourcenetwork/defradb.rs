@@ -506,6 +506,22 @@ fn a_group_reports_each_related_blob_over_the_cap_once() {
                 1,
             ),
             ("{ Rec(groupBy: [owner]) { owner { pic { size } } } }", 0),
+            (
+                "{ Rec(groupBy: [owner]) { owner { pic { bytes } } GROUP { owner { pic { bytes } } } } }",
+                3,
+            ),
+            (
+                "{ Rec(groupBy: [owner]) { owner { name } GROUP(filter: {n: {_eq: 2}}) { owner { pic { bytes } } } } }",
+                1,
+            ),
+            (
+                "{ Rec(groupBy: [title]) { title GROUP(groupBy: [owner]) { owner { pic { bytes } } } } }",
+                1,
+            ),
+            (
+                "{ Rec(groupBy: [title]) { title GROUP(groupBy: [_ownerID]) { owner { pic { bytes } } } } }",
+                1,
+            ),
         ] {
             let read = run(&*executor, &format!("query {request}")).await;
             assert_eq!(read.errors.len(), refused, "{request}: {:?}", read.errors);
@@ -546,6 +562,7 @@ fn a_live_view_refuses_only_the_bytes_a_query_asks_for() {
             ("{ Grouped { g { audio { bytes } } } }", 2),
             ("{ Owned { owner { pic { size } } } }", 0),
             ("{ Owned { owner { pic { bytes } } } }", 2),
+            ("{ Owned { n } }", 0),
         ] {
             let read = run(&*executor, &format!("query {request}")).await;
             assert_eq!(read.errors.len(), refused, "{request}: {:?}", read.errors);
