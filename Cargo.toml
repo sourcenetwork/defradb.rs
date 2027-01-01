@@ -125,6 +125,7 @@ serde = { version = "1.0", features = ["derive"] }
 # `float_roundtrip`: the default parser is off by up to 1 ULP, which silently
 # rewrites stored f64 bits (and so content-addressed docIDs). Go's
 # encoding/json is correctly rounded; parity requires this.
+serde_ignored = "0.1"
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 serde_bytes = "0.11"
