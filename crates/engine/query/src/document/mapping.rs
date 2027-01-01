@@ -519,7 +519,7 @@ impl DocumentMapping {
 
     /// Render a relation's child, answering what it and its own joins refused.
     pub fn render_child_to_json(&self, child: &Doc) -> (JsonValue, Vec<BlobRefusal>) {
-        let mut refusals = child.refusals().to_vec();
+        let mut refusals = child.refusals().cloned().collect();
         let rendered = self.render_doc_to_json_with_refusals(child, &mut refusals);
         (rendered, refusals)
     }

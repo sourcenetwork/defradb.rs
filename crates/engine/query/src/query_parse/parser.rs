@@ -1222,6 +1222,11 @@ fn push_unique(
     if fields.contains(&requestable) {
         return;
     }
+    if let Requestable::Blob(blob) = &requestable {
+        if merge_blob(fields, mapping, blob) {
+            return;
+        }
+    }
 
     let index = mapping.next_index();
     match &requestable {
@@ -1251,6 +1256,31 @@ fn push_unique(
         }
     }
     fields.push(requestable);
+}
+
+/// Merges `blob` into an earlier selection of the same Blob. Answers whether there was one.
+fn merge_blob(
+    fields: &mut [Requestable],
+    mapping: &mut DocumentMapping,
+    blob: &BlobSelection,
+) -> bool {
+    let name = blob.field.output_name();
+    let earlier = fields.iter_mut().find_map(|field| match field {
+        Requestable::Blob(earlier)
+            if earlier.field.name == blob.field.name && earlier.field.output_name() == name =>
+        {
+            Some(earlier)
+        }
+        _ => None,
+    });
+    let Some(earlier) = earlier else {
+        return false;
+    };
+    earlier.merge(blob);
+    for key in mapping.render_keys.iter_mut().filter(|key| key.key == name) {
+        key.blob = Some(BlobRead::of_field_only(earlier));
+    }
+    true
 }
 
 /// `None` when the selection cannot be a Blob's. Only the collection tells whether it

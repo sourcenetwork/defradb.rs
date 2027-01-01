@@ -141,6 +141,10 @@ fn a_blob_of_a_grouped_related_document_is_capped() {
             "query { Rec(groupBy: [owner]) { owner { pic { bytes } } } }",
             &format!("{OVER_CAP}Own.pic"),
         ),
+        refused(
+            "query { Rec(groupBy: [title]) { title GROUP(groupBy: [owner]) { owner { pic { bytes } } } } }",
+            &format!("{OVER_CAP}Own.pic"),
+        ),
     ]);
     run(actions);
 }
@@ -291,6 +295,46 @@ fn a_related_document_with_the_field_names_of_a_blob_is_checked() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn two_selections_of_one_blob_are_merged() {
+    let pic = json!({ "size": 3, "bytes": "YW5u" });
+    let mut actions = records(b"hello", b"ann");
+    actions.extend([
+        answers(
+            "query { Rec { audio { size } ...F owner { pic { size } pic { bytes } } } } \
+             fragment F on Rec { audio { bytes } }",
+            json!({ "Rec": [{
+                "audio": { "size": 5, "bytes": "aGVsbG8=" },
+                "owner": { "pic": pic },
+            }] }),
+        ),
+        answers(
+            "mutation { update_Rec(filter: {title: {_eq: \"x\"}}, input: {n: 2}) \
+             { audio { size } audio { bytes } owner { pic { bytes } pic { size } } } }",
+            json!({ "update_Rec": [{
+                "audio": { "size": 5, "bytes": "aGVsbG8=" },
+                "owner": { "pic": pic },
+            }] }),
+        ),
+    ]);
+    run(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_wrong_blob_selection_beside_the_versions_is_refused() {
+    let mut actions = records(b"hello", b"ann");
+    actions.extend([
+        refused("query { Rec { audio _version { cid } } }", NO_MEMBERS),
+        refused(
+            "query { Rec { owner { pic } _version { cid } } }",
+            NO_MEMBERS,
+        ),
+    ]);
+    run(actions);
+}
+
+#[test]
 #[mantra_macros::req_test("defra.blob.read.version")]
 fn an_older_commit_refuses_a_wrong_blob_selection() {
     let mut actions = records(b"hello", b"ann");
@@ -404,6 +448,10 @@ fn a_view_renames_the_blob_of_a_related_document() {
         RefreshViews::default().into(),
         read("Live"),
         read("Kept"),
+        refused(
+            "query { Live { owner { fce { size } } } }",
+            "Cannot query field \"fce\" on type \"LiveOwn\"",
+        ),
     ]);
     run(actions);
 }

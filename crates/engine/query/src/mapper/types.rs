@@ -350,6 +350,16 @@ impl BlobSelection {
         self
     }
 
+    /// Adds what `other`, a second selection of the same Blob, asks for.
+    pub fn merge(&mut self, other: &Self) {
+        self.hash |= other.hash;
+        self.size |= other.size;
+        if other.bytes || other.slice.is_some() {
+            self.bytes = other.bytes;
+            self.slice = other.slice;
+        }
+    }
+
     pub fn read(&self, collection: &str) -> BlobRead {
         BlobRead::of(self, collection)
     }
