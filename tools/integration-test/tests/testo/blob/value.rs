@@ -470,6 +470,32 @@ fn a_view_whose_source_gives_two_members_one_name_is_refused() {
 
 #[test]
 #[mantra_macros::req_test("defra.blob.read")]
+fn a_view_that_gives_two_members_of_a_related_blob_one_name_is_refused() {
+    case(vec![
+        add("type Author { name: String avatar: Blob books: [Book] }\n\
+             type Book { title: String author: Author }"
+            .into()),
+        AddView {
+            query: "Book { title author { avatar \
+                    { bytes(offset: 0, length: 2) bytes(offset: 2, length: 2) } } }"
+                .into(),
+            sdl: "type Cut @storage(mode: OnDemand) { title: String author: CutAuthor }\n\
+                  interface CutAuthor { avatar: Blob }"
+                .into(),
+            expected_error: Some(
+                "two members of a Blob are answered under one name. \
+                 Field: Author.avatar, Name: bytes"
+                    .into(),
+            ),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
 fn a_view_whose_source_renames_a_member_of_a_blob_is_refused() {
     case(vec![
         add(recording(None)),
