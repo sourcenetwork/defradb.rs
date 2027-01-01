@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use rapidhash::RapidHashMap;
-use schema::{CollectionVersion, FieldKind};
+use schema::{CollectionVersion, FieldDescription, FieldKind};
 use serde_json::{json, Value};
+
+use crate::mapper::Select;
 
 /// Finds the collections a source query reads.
 pub trait SourceCollections {
@@ -101,6 +103,62 @@ where
     collections
         .source_collection(&version.collection_id)
         .or(Some(version))
+}
+
+/// The documents a selection reads.
+#[derive(Clone)]
+pub(crate) struct Documents<'c> {
+    pub(crate) collection: &'c CollectionVersion,
+    /// The parts of a view's source query that give them: it may rename their fields.
+    source: Vec<&'c Value>,
+}
+
+impl<'c> Documents<'c> {
+    pub(crate) fn of(collection: &'c CollectionVersion) -> Self {
+        Self {
+            collection,
+            source: collection.query.iter().map(|view| &view.query).collect(),
+        }
+    }
+
+    /// The field that is answered as `name`.
+    pub(crate) fn field(&self, name: &str) -> Option<&'c FieldDescription> {
+        schema::answered_field(self.collection, self.given(name).first().copied(), name)
+    }
+
+    pub(crate) fn is_blob(&self, name: &str) -> bool {
+        self.field(name).is_some_and(|field| field.kind.is_blob())
+    }
+
+    /// The documents that `nested`, a field of these, reads.
+    pub(crate) fn read_by<C>(&self, nested: &Select, collections: &'c C) -> Option<Self>
+    where
+        C: SourceCollections + ?Sized,
+    {
+        if nested.general_join.is_some() {
+            return collections
+                .source_collection(&nested.collection_name)
+                .map(Self::of);
+        }
+        let name = &nested.field.name;
+        if name == "GROUP" {
+            return Some(self.clone());
+        }
+        let field = self.field(name)?;
+        Some(Self {
+            collection: selected_from(self.collection, &field.name, collections)?,
+            source: self.given(name),
+        })
+    }
+
+    fn given(&self, name: &str) -> Vec<&'c Value> {
+        self.source
+            .iter()
+            .filter_map(|part| part.get("Fields").and_then(Value::as_array))
+            .flatten()
+            .filter(|field| schema::returned_name(field) == name)
+            .collect()
+    }
 }
 
 /// Selects the members of every Blob `query` names alone, which was how a view
