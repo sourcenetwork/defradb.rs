@@ -593,3 +593,26 @@ fn an_unknown_maintenance_is_refused() {
         "got: {err}"
     );
 }
+
+/// A DiskANN definition stored before `CodesOnly` existed carries no such key:
+/// it reads as not setting it, and writes back as the same bytes, so a stored
+/// definition is not rewritten and still matches the one a node holds in memory.
+#[test]
+fn a_diskann_definition_without_codes_only_round_trips_byte_for_byte() {
+    let stored = r#"{"R":64,"LBuild":100,"LSearch":100,"AlphaPercent":120,"M":0,"SampleBytes":134217728,"ResidentCodes":false}"#;
+    let params: schema::DiskAnnParams = serde_json::from_str(stored).unwrap();
+    assert!(!params.codes_only);
+    assert_eq!(serde_json::to_string(&params).unwrap(), stored);
+
+    let set = schema::DiskAnnParams {
+        codes_only: true,
+        ..params
+    };
+    let written = serde_json::to_string(&set).unwrap();
+    assert!(written.contains(r#""CodesOnly":true"#), "{written}");
+    assert!(
+        serde_json::from_str::<schema::DiskAnnParams>(&written)
+            .unwrap()
+            .codes_only
+    );
+}

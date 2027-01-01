@@ -423,7 +423,8 @@ fn format_top_level_aggregate(
             AggregateType::Average => serde_json::Number::from_f64(*f)
                 .map(JsonValue::Number)
                 .unwrap_or(JsonValue::Null),
-            AggregateType::Sum | AggregateType::Min | AggregateType::Max => {
+            AggregateType::Sum => SumOp::sum_to_json(*f, f.fract() != 0.0),
+            AggregateType::Min | AggregateType::Max => {
                 if f.is_finite()
                     && *f == f.floor()
                     && *f >= (i64::MIN as f64)
@@ -634,7 +635,7 @@ pub fn compile_collection_filter(
     let binding = runtime.binding(collection)?;
     let mut projection = Vec::with_capacity(field_names.len());
     for &name in field_names {
-        let Some((fid, _)) = binding.field(name) else {
+        let Some((fid, _)) = binding.compared_field(name) else {
             return Err(QueryError::execution(format!(
                 "unsupported scalar field '{}' in sagax subscription filter",
                 name

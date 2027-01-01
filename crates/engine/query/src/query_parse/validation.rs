@@ -119,9 +119,17 @@ async fn check_filter_shapes(
         }
         if select.collection_name == "_commits" {
             filter_shape::check(&mut found, root, None, provider).await?;
-        } else if !is_internal_collection(&select.collection_name) {
+        } else if matches!(op, ParsedOperation::Subscription { .. })
+            || !is_internal_collection(&select.collection_name)
+        {
             if let Some(collection) = provider.get_collection(&select.collection_name).await? {
-                filter_shape::check(&mut found, root, Some(&collection), provider).await?;
+                // An embedded-only collection is no root of a subscription:
+                // that field error comes first, from the collection check.
+                let no_root = matches!(op, ParsedOperation::Subscription { .. })
+                    && collection.is_embedded_only;
+                if !no_root {
+                    filter_shape::check(&mut found, root, Some(&collection), provider).await?;
+                }
             }
         }
     }
@@ -139,7 +147,7 @@ async fn validate_select_collection(
 ) -> Result<()> {
     let name = &select.collection_name;
 
-    if is_internal_collection(name) {
+    if name == "_commits" || (root_type != "Subscription" && is_internal_collection(name)) {
         return Ok(());
     }
 
@@ -149,8 +157,21 @@ async fn validate_select_collection(
         if let Some(suggested) = suggestion {
             msg.push_str(&format!(" Did you mean \"{}\"?", suggested));
         }
-        return Err(QueryError::parse(msg));
+        return Err(if root_type == "Subscription" {
+            QueryError::unknown_field(msg)
+        } else {
+            QueryError::parse(msg)
+        });
     };
+
+    // An interface type of a view's SDL only embeds in other types: it is on
+    // no root type, so a subscription naming it is refused like an unknown
+    // field, as Go's schema leaves it off `Subscription`.
+    if root_type == "Subscription" && collection.is_embedded_only {
+        return Err(QueryError::unknown_field(format!(
+            "Cannot query field \"{name}\" on type \"{root_type}\"."
+        )));
+    }
 
     validate_similarity(&select.fields, &collection, provider).await
 }
@@ -359,6 +380,46 @@ mod tests {
         assert_eq!(edit_distance("User", "User"), 0);
         assert_eq!(edit_distance("User", "Users"), 1);
         assert_eq!(edit_distance("abc", "xyz"), 3);
+    }
+
+    #[test]
+    fn an_embedded_only_collection_is_no_subscription_root() {
+        let provider = StaticCollectionProvider::new(vec![serde_json::from_value(
+            serde_json::json!({ "Name": "BookView", "IsEmbeddedOnly": true }),
+        )
+        .unwrap()]);
+        let subscription = ParsedOperation::Subscription {
+            select: Box::new(Select::new("BookView")),
+        };
+        let error =
+            workers::block_on(async { validate_parsed_operation(&subscription, &provider).await })
+                .unwrap()
+                .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Cannot query field \"BookView\" on type \"Subscription\"."
+        );
+    }
+
+    #[test]
+    fn an_embedded_only_root_reports_its_field_error_before_a_filter_error() {
+        let provider = StaticCollectionProvider::new(vec![serde_json::from_value(
+            serde_json::json!({ "Name": "BookView", "IsEmbeddedOnly": true }),
+        )
+        .unwrap()]);
+        let subscription = crate::query_parse::parse_request(
+            "subscription { BookView(filter: {nope: {_eq: 1}}) { name } }",
+        )
+        .unwrap();
+        let error = workers::block_on(async {
+            validate_operation(&subscription, &provider, true, true).await
+        })
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Cannot query field \"BookView\" on type \"Subscription\"."
+        );
     }
 
     #[test]

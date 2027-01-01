@@ -132,6 +132,16 @@ impl CollectionMap {
         }
     }
 
+    /// Records that a lens transform now sits in the history of the collection
+    /// with `collection_id`, whichever of its versions the transform joins:
+    /// the cached version's stored values are then no longer all the ones its
+    /// indexes were built from.
+    pub(crate) fn note_lens(&mut self, collection_id: &str) {
+        self.update(collection_id, |entry| {
+            entry.clone().with_lens_in_history(Some(true))
+        });
+    }
+
     /// The collection whose cached version is `version_id`.
     ///
     /// Only the current version of each collection is cached, so a superseded

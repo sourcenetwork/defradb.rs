@@ -1,13 +1,19 @@
 //! A node compiles the queries it runs, keeps them on disk within a size
 //! limit, and answers every query as it does without them.
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use defra_node::{CompiledQueryGate, CompiledQueryGateWait, QueryGateStop};
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, CompiledQueryFiles, CompiledQueryReport, ConnectPeers, NewNode,
-    PatchCollection, Purge, Request, Restart,
+    Actions, AddCollection, AddDoc, Close, CompiledQueryFiles, CompiledQueryReport, ConnectPeers,
+    ExpectHeldCompiledQueryRan, NewNode, PatchCollection, Purge, Request, Restart,
+    WaitCompiledQueryHeld,
 };
 use integration_test::scenario::{captures, Common, Eventually};
 use integration_test::test_case::TestCase;
 use integration_test::{m, ClientType};
+use regolith::sync::{Event, EventWait};
 use serde_json::{json, Value};
 
 const MIN_CACHE_BYTES: u64 = 16 * 1024 * 1024;
@@ -567,20 +573,35 @@ fn a_node_on_disk_keeps_its_compiled_queries_across_a_restart() {
     .execute();
 }
 
-/// Each restart closes the node, maybe with a compiled-query round still running on a blocking
-/// thread, and opens it again at once on the same store (#4109).
+/// A node whose job task holds a round on a blocking thread closes, the round runs because the
+/// stop waited for it, and the node opens again at once on the same store and answers. Holding the
+/// round makes this deterministic: the round is certain to be in flight when the node closes, so a
+/// stop that does not wait for it fails here every time (#4109).
 #[test]
 #[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
 fn a_node_reopened_on_its_store_at_once_finds_its_compiled_queries_free() {
-    let mut actions: Vec<Actions> = vec![on_disk().into()];
-    actions.extend(readings("db"));
-    for _ in 0..20 {
-        actions.extend([
-            compiling_request("db"),
-            compiling_request("db"),
-            Restart::default().into(),
-        ]);
+    let mut actions: Vec<Actions> = vec![NewNode {
+        database_dir: Some(String::new()),
+        compiled_query_gate: true,
+        ..Default::default()
     }
+    .into()];
+    actions.extend(readings("db"));
+    // Building the node wakes the job task, so its first round parks at the gate before this
+    // request. The gate holds whichever round reaches it first, and the store's lock with it.
+    actions.push(compiling_request("db"));
+    actions.push(WaitCompiledQueryHeld::default().into());
+    actions.push(
+        Close {
+            keep_data: true,
+            ..Default::default()
+        }
+        .into(),
+    );
+    // The stop waited for the round, so it ran and let go.
+    actions.push(ExpectHeldCompiledQueryRan::default().into());
+    actions.push(Restart::default().into());
+    // The store reopens at once: it fails here if the round still held the lock.
     actions.push(compiling_request("db"));
     TestCase {
         id: integration_test::scenario_id!(),
@@ -648,7 +669,7 @@ fn a_closed_node_leaves_its_compiled_query_directory_free() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store");
         for cycle in 0..2 {
-            let node = defra_node::Node::builder()
+            let node = integration_test::node_builder()
                 .data_path(&path)
                 .build()
                 .await
@@ -674,6 +695,66 @@ fn a_closed_node_leaves_its_compiled_query_directory_free() {
     .unwrap();
 }
 
+/// Holds the first compiled query a job writes, and the cache's files with it, until the database
+/// begins to close.
+#[derive(Default)]
+struct HeldWrite {
+    held: Event,
+    /// Set when the close, not the gate's own deadline, ended the wait.
+    let_go: Event,
+}
+
+impl CompiledQueryGate for HeldWrite {
+    fn enter<'gate>(&'gate self, _: Option<QueryGateStop<'gate>>) -> CompiledQueryGateWait<'gate> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn writing<'gate>(&'gate self, closing: EventWait<'gate>) -> CompiledQueryGateWait<'gate> {
+        Box::pin(async move {
+            if !self.held.is_set() {
+                self.held.set();
+                closing.await;
+                self.let_go.set();
+            }
+        })
+    }
+}
+
+/// A job that outlasts the shutdown's one-second wait for it, but ends while the worker pool stops,
+/// does not fail the shutdown (#5441).
+#[test]
+#[mantra_macros::req_test("defra.node.close.releases_compiled_query_cache")]
+fn a_slow_compile_does_not_fail_a_shutdown() {
+    workers::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store");
+        let gate = Arc::new(HeldWrite::default());
+        let node = integration_test::node_builder()
+            .data_path(&path)
+            .with_compiled_query_gate(gate.clone())
+            .build()
+            .await
+            .unwrap();
+        node.add_collection_if_missing(READINGS_SDL).await.unwrap();
+        let add = r#"mutation { add_Reading(input: {name: "r0", a: 1, b: 1, c: 1, d: 1, e: 1}) { name } }"#;
+        for request in [add, COMPILING, COMPILING] {
+            let response = node.execute(request).await;
+            assert!(!response.has_errors(), "{:?}", response.errors);
+        }
+        workers::timeout(Duration::from_secs(30), gate.held.wait())
+            .await
+            .expect("no job wrote a compiled query");
+        node.shutdown().await.unwrap();
+        assert!(gate.let_go.is_set(), "the write was not held until the close");
+        query::sagax_bridge::SagaxRuntime::new(query::sagax_bridge::SagaxConfig {
+            cache_dir: Some(db::compiled_queries::cache_dir_in(&path)),
+            ..Default::default()
+        })
+        .expect("the compiled-queries directory was still locked when shutdown returned");
+    })
+    .unwrap();
+}
+
 #[test]
 #[mantra_macros::req_test("defra.node_options.compiled_queries.sharing")]
 fn a_node_with_sharing_off_tells_its_peers_nothing() {
@@ -693,6 +774,74 @@ fn a_node_with_sharing_off_tells_its_peers_nothing() {
         }
         .into(),
         report("a", json!({ "shared": 0, "unsent": 0 })),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: actions.into_iter().map(Into::into).collect(),
+        client_types: Some(&[ClientType::InProcess]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.compiled_queries.dates")]
+fn a_query_that_returns_a_date_is_compiled_and_one_that_compares_it_is_not() {
+    let request = |request: &str, expected: Value| -> Actions {
+        Request {
+            request: request.into(),
+            expected_data: expected,
+            ..Default::default()
+        }
+        .into()
+    };
+    let answered = |count: u64| -> Actions {
+        CompiledQueryReport {
+            expected_data: m::object(json!({ "enabled": true, "answered": count })),
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut actions: Vec<Actions> = vec![AddCollection {
+        sdl: "type Event { name: String, at: DateTime }".into(),
+        ..Default::default()
+    }
+    .into()];
+    for (name, at) in [
+        ("offset", json!("2026-01-01T00:30:00+01:00")),
+        ("whole", json!("2026-01-01T00:00:00Z")),
+        ("fraction", json!("2026-01-01T00:00:00.5Z")),
+        ("unset", Value::Null),
+    ] {
+        actions.push(
+            AddDoc {
+                collection: "Event".into(),
+                doc_map: Some(json!({ "name": name, "at": at })),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    actions.extend([
+        request(
+            "query { Event(order: {name: ASC}) { name at } }",
+            json!({ "Event": [
+                { "name": "fraction", "at": "2026-01-01T00:00:00.5Z" },
+                { "name": "offset", "at": "2026-01-01T00:30:00+01:00" },
+                { "name": "unset", "at": null },
+                { "name": "whole", "at": "2026-01-01T00:00:00Z" },
+            ] }),
+        ),
+        answered(1),
+        request(
+            r#"query { Event(filter: {at: {_lt: "2026-01-01T00:00:00Z"}}) { name at } }"#,
+            json!({ "Event": [{ "name": "offset", "at": "2026-01-01T00:30:00+01:00" }] }),
+        ),
+        request(
+            "query { Event(order: {at: ASC}, limit: 1) { name } }",
+            json!({ "Event": [{ "name": "unset" }] }),
+        ),
+        answered(1),
     ]);
     TestCase {
         id: integration_test::scenario_id!(),

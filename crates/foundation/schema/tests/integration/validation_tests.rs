@@ -370,3 +370,150 @@ fn materialized_view_cannot_have_policy() {
         .to_string()
         .contains("materialized views do not support ACP"));
 }
+
+// ============================================================================
+// DiskANN settings are checked when an index is created, not when it is kept
+// ============================================================================
+
+fn diskann_collection(r: u32, m: u32) -> CollectionVersion {
+    let mut collection = CollectionVersion::new(
+        "items",
+        "v1",
+        "coll-items",
+        vec![
+            FieldDescription::new(
+                "1",
+                "_docID",
+                FieldKind::doc_id(),
+                schema::CType::LwwRegister,
+            ),
+            FieldDescription::new(
+                "2",
+                "embedding",
+                FieldKind::float32_array(),
+                schema::CType::LwwRegister,
+            ),
+        ],
+    );
+    collection.indexes = vec![schema::IndexDescription::new("by_embedding")
+        .with_field("embedding", false)
+        .as_vector(schema::VectorIndexDescription {
+            algorithm: schema::VectorAlgorithm::DiskAnn,
+            metric: schema::DistanceMetric::Cosine,
+            dimensions: 1_536,
+            hnsw: None,
+            ivfpq: None,
+            ivfflat: None,
+            ssg: None,
+            diskann: Some(schema::DiskAnnParams {
+                r,
+                m,
+                ..schema::DiskAnnParams::default()
+            }),
+            maintenance: Default::default(),
+            deferred: None,
+        })];
+    collection
+}
+
+/// One insert of R 1,024 with 768-byte codes could stage about 1.4 GB, over
+/// what a write may log, so a new collection with that index is refused.
+#[test]
+fn a_new_collection_whose_diskann_insert_cannot_fit_a_write_is_refused() {
+    let error =
+        schema::definition_validation::validate_new_collections(&[diskann_collection(1_024, 768)])
+            .unwrap_err();
+    assert!(error.to_string().contains("lower R or m"), "{error}");
+    schema::definition_validation::validate_new_collections(&[diskann_collection(1_024, 0)])
+        .unwrap();
+}
+
+/// The insert bound is checked before `R` is checked on its own, so an `R`
+/// far past any limit reaches it. It must come out over the limit, as a
+/// refusal, rather than overflow: a panic where overflow checks are on and a
+/// wrap below the limit where they are off.
+#[test]
+fn a_diskann_r_far_past_the_limit_is_refused_not_overflowed() {
+    for (r, m) in [(2_000_000_000, 0), (u32::MAX, 0), (u32::MAX, 768)] {
+        let error =
+            schema::definition_validation::validate_new_collections(&[diskann_collection(r, m)])
+                .unwrap_err();
+        assert!(error.to_string().contains("lower R or m"), "R {r}: {error}");
+    }
+}
+
+/// The bounds are public and saturate, whatever `R` and the code length: the
+/// slack is counted in `u64`, so a 32-bit `usize` does not clamp an enormous
+/// `R` to a small bound, and no sum of them wraps.
+#[test]
+fn the_diskann_bounds_saturate_instead_of_wrapping() {
+    for resident_codes in [true, false] {
+        let params = schema::DiskAnnParams {
+            r: u32::MAX,
+            resident_codes,
+            ..Default::default()
+        };
+        assert_eq!(params.slack_edges(), 5_583_457_484);
+        assert!(
+            params.record_bound(768) > 40 << 30,
+            "a record of {} edges is bounded at {} bytes",
+            params.slack_edges(),
+            params.record_bound(768)
+        );
+        for m in [0, 768, usize::MAX] {
+            assert!(params.insert_bound(m) >= params.record_bound(m));
+            assert!(params.worst_insert_bytes(m) >= params.insert_bound(m));
+        }
+    }
+}
+
+/// An index a collection already has, created when the rule did not exist, is
+/// not judged again by a change that leaves it alone; one that adds or changes
+/// the index is.
+#[test]
+fn a_change_that_leaves_an_over_bound_diskann_index_alone_passes() {
+    let stored = diskann_collection(1_024, 768);
+    let mut renamed = stored.clone();
+    renamed.version_id = "v2".into();
+    schema::definition_validation::validate_collection_changes(
+        std::slice::from_ref(&stored),
+        &[renamed],
+    )
+    .unwrap();
+
+    let error = schema::definition_validation::validate_collection_changes(
+        &[diskann_collection(64, 0)],
+        &[stored],
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("lower R or m"), "{error}");
+}
+
+/// An SDL that keeps a stored collection does not have its index judged again,
+/// whatever the stored index's settings; one it creates is.
+#[test]
+fn an_add_does_not_judge_the_diskann_index_it_keeps() {
+    let mut stored = diskann_collection(1_024, 768);
+    stored.is_active = true;
+    let kept = schema::KeptCollections::of(std::slice::from_ref(&stored));
+
+    schema::definition_validation::validate_new_collections_beside(
+        &[diskann_collection(1_024, 768)],
+        &kept,
+    )
+    .unwrap();
+
+    let error = schema::definition_validation::validate_new_collections_beside(
+        &[diskann_collection(1_024, 768)],
+        &schema::KeptCollections::default(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("lower R or m"), "{error}");
+
+    let error = schema::definition_validation::validate_new_collections_beside(
+        &[diskann_collection(1_023, 768)],
+        &kept,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("lower R or m"), "{error}");
+}

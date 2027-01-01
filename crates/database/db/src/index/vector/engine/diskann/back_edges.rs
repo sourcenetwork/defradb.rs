@@ -41,7 +41,7 @@ where
         };
         let mut bytes = bytes.to_vec();
         if codec::add_edges(&mut bytes, m, target, &edges)? <= self.params.slack_limit() {
-            return self.store_mut().put_aux(codec::GRAPH, &key, &bytes).await;
+            return self.stage_put(codec::GRAPH, &key, &bytes).await;
         }
         let mut record = codec::decode_record(&bytes, m)?;
         let base = decode(pq, &record.code);
@@ -82,7 +82,7 @@ where
             codec::encode_id_list(&ids)
         };
         if codec::add_ids(&mut bytes, target, &edges)? <= self.params.slack_limit() {
-            return self.store_mut().put_aux(codec::GRAPH, &key, &bytes).await;
+            return self.stage_put(codec::GRAPH, &key, &bytes).await;
         }
 
         let mut neighbors = Vec::with_capacity(kept.len() + edges.len());
@@ -110,14 +110,18 @@ where
     /// without copying one the cache holds. A code read from its key fills
     /// the cache, as `code` fills it.
     async fn presence(&self, m: usize, id: NodeId) -> Result<Option<Presence>> {
-        if self.codes.as_ref().is_some_and(|codes| codes.contains(id)) {
+        if self
+            .codes
+            .as_ref()
+            .is_some_and(|codes| codes.contains_at(id, self.store().epoch()))
+        {
             return Ok(Some(Presence::Cached));
         }
         let Some((code, cluster)) = self.stored_code(m, id).await? else {
             return Ok(None);
         };
         if let Some(codes) = &self.codes {
-            codes.insert(id, (code.clone(), cluster));
+            codes.insert_at(id, (code.clone(), cluster), self.store().epoch(), None);
         }
         Ok(Some(Presence::Read(code)))
     }

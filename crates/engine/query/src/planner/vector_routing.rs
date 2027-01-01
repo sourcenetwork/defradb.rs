@@ -20,10 +20,84 @@
 //! necessary. Relation and `_alias` filters take the exact path. Child routing
 //! decisions do not emit warnings.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
 use crate::executor::{GqlWarning, WARNING_CODE_VECTOR_INDEX_UNUSED};
 use crate::mapper::{OrderDirection, Requestable, Select};
 use schema::{DistanceMetric, IndexDescription, VectorIndexDescription};
 use serde_json::Value as JsonValue;
+
+/// The counters of one routed page: how many rows its read checks let through,
+/// and how many it wants.
+///
+/// One page is shared by a routed scan and the read checks above it, through
+/// two owners on opposite sides of the plan.
+#[derive(Debug, Default)]
+struct PageCounters {
+    /// Rows the checks above the scan let through, this run.
+    accepted: AtomicUsize,
+    /// `limit + offset`, written by the scan when it opens its route. Zero
+    /// until then, which reads as "no page counted yet".
+    target: AtomicUsize,
+}
+
+/// How many rows of a routed page the read checks above the scan let through.
+///
+/// A routed scan fills a page of `k` candidates, but a document policy or an
+/// app read check above it can hide some of them. Counting what the scan
+/// emitted would leave the page short, because the scan cannot see the rows
+/// that were dropped after it. The check above reports every row it yields
+/// here instead, so the scan asks the index for more until this count reaches
+/// `k`, and reads the collection when the index cannot supply them.
+///
+/// The page's size is here too, not only in the scan: the check above reads it
+/// to decide whether pulling one more row could still fill the page.
+#[derive(Debug, Clone, Default)]
+pub struct AcceptedRows(Arc<PageCounters>);
+
+impl AcceptedRows {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records one row the read checks above the scan let through.
+    pub fn accept(&self) {
+        self.0.accepted.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The rows let through so far, this run.
+    pub fn count(&self) -> usize {
+        self.0.accepted.load(Ordering::Relaxed)
+    }
+
+    /// The page this counter fills, once the scan below has opened its route.
+    pub fn target(&self) -> Option<usize> {
+        match self.0.target.load(Ordering::Relaxed) {
+            0 => None,
+            target => Some(target),
+        }
+    }
+
+    /// Say how many rows the page wants. The scan sets this when it opens its
+    /// route, before the first row is pulled.
+    pub fn set_target(&self, k: usize) {
+        self.0.target.store(k, Ordering::Relaxed);
+    }
+
+    /// Drop the page size again, so the check above pulls freely: the scan
+    /// stopped filling a page from the index and is reading the collection,
+    /// where every row is a candidate and pipelining costs nothing.
+    pub fn clear_target(&self) {
+        self.0.target.store(0, Ordering::Relaxed);
+    }
+
+    /// Back to none, for the next run of the plan.
+    pub fn reset(&self) {
+        self.0.accepted.store(0, Ordering::Relaxed);
+        self.0.target.store(0, Ordering::Relaxed);
+    }
+}
 
 /// What a routable query resolved to.
 #[derive(Debug, Clone, PartialEq)]

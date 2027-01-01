@@ -860,6 +860,7 @@ impl<'a> SdlParser<'a> {
         let commitments = schema::Commitments {
             governance_root: type_def.directives.governance_root.as_deref(),
             is_branchable: type_def.directives.is_branchable,
+            is_dagless: type_def.directives.is_dagless,
             // The collection ID never carries the policy: see below.
             policy_cid: None,
             chunked_fields: &type_def.directives.chunked_fields,
@@ -1082,6 +1083,7 @@ impl<'a> SdlParser<'a> {
                                     resident_codes: diskann
                                         .resident_codes
                                         .unwrap_or(defaults.resident_codes),
+                                    codes_only: diskann.codes_only.unwrap_or(defaults.codes_only),
                                 })
                             }
                             _ => None,
@@ -1140,6 +1142,7 @@ impl<'a> SdlParser<'a> {
         collection.downsample_time_field = type_def.directives.downsample_time_field.clone();
         collection.downsample_retention = type_def.directives.downsample_retention.clone();
         collection.retention_max_depth = type_def.directives.retention_max_depth;
+        collection.is_dagless = type_def.directives.is_dagless;
         collection.is_branchable = type_def.directives.is_branchable;
         collection
             .governance_root

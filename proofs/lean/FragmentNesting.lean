@@ -36,7 +36,7 @@ Rust anchors: `FragmentPath::check_nesting` and its callers in
 `parse_selection_to_selects`, `parse_selection_to_mutations` and
 `parse_selection_set` (`crates/engine/query/src/query_parse/limits.rs`,
 `crates/engine/query/src/query_parse/parser.rs`), and `collect_root_fields`
-(`crates/engine/query/src/subscription.rs`) keep the same bound.
+(`crates/engine/query/src/subscription/root_fields.rs`) keep the same bound.
 In `crates/engine/query/src/query_parse/cursor.rs`, `parse_cursor_wrapper`
 and `parse_page_info_selection` forward the same path to `collect_fields`,
 which checks before entering a spread and removes it on return.

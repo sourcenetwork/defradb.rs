@@ -21,12 +21,13 @@ concurrency:
 
 jobs:
   # A pull request run with macOS tests waits for CI's approval (ci-approved.yml).
-  # Only the top of a stack runs them: one below it runs nothing, labels or not.
+  # Only the top of a stack runs them, and its bottom when based on main: a
+  # middle member runs nothing, labels or not.
   approval:
     name: Wait for CI approval
     if: >-
       github.event_name == 'pull_request' &&
-      (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size) &&
+      (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size || github.event.pull_request.base.ref == 'main') &&
       (contains(github.event.pull_request.labels.*.name, 'ci:macos') || contains(github.event.pull_request.labels.*.name, 'ci:full'))
     permissions:
       actions: read

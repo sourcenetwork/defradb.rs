@@ -116,8 +116,21 @@ impl Metric {
         }
     }
 
-    /// A vector in the form this metric compares: narrowed to the width the
-    /// engines store, and scaled to unit length when the metric needs it.
+    /// Whether this metric can rank `vector` at all: under cosine, only one
+    /// with a direction.
+    ///
+    /// Judged on the vector as it arrived, before [`prepare`](Self::prepare)
+    /// narrows it, so a writer and a reader that each ask it of the same values
+    /// agree whatever width the document stored them in.
+    pub fn has_direction<T>(self, vector: &[T]) -> bool
+    where
+        T: Element,
+    {
+        !self.requires_normalized() || usable_norm(squared_norm(vector))
+    }
+
+    /// Scale usable cosine directions before narrowing to the stored width.
+    /// Narrowing first can cross the direction cutoff or overflow.
     ///
     /// Every engine converts through here, so an engine cannot disagree with
     /// another about whether its metric normalizes.
@@ -125,11 +138,17 @@ impl Metric {
     where
         T: Element,
     {
-        let mut out: Vec<f32> = vector.iter().map(|x| f32::narrow(x.widen())).collect();
         if self.requires_normalized() {
-            normalize(&mut out);
+            let squared = squared_norm(vector);
+            if usable_norm(squared) {
+                let length = squared.sqrt();
+                return vector
+                    .iter()
+                    .map(|x| f32::narrow(x.widen() / length))
+                    .collect();
+            }
         }
-        out
+        vector.iter().map(|x| f32::narrow(x.widen())).collect()
     }
 
     /// How near two vectors are, where a *larger* result is nearer.
@@ -197,9 +216,8 @@ where
 ///
 /// Returns `false` and leaves `v` untouched when there is no direction to
 /// preserve, or when the element width cannot hold one: an integral width
-/// would truncate `[3, 4]` to `[0, 0]`. The index rejects directionless vectors
-/// at insert rather than storing a point it can never rank, and converts an
-/// integral vector to its stored width before it gets here.
+/// would truncate `[3, 4]` to `[0, 0]`. Use [`Metric::prepare`] to produce
+/// floating-point components from integral input.
 pub fn normalize<T>(v: &mut [T]) -> bool
 where
     T: Element,

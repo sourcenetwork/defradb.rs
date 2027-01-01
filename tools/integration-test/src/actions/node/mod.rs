@@ -1,5 +1,6 @@
 mod arm_fault;
 mod close;
+mod compiled_query_gate;
 mod connect;
 mod get_identity;
 mod kill;
@@ -13,6 +14,7 @@ mod version;
 
 pub use arm_fault::{ArmCommitFault, CommitFault};
 pub use close::Close;
+pub use compiled_query_gate::{ExpectHeldCompiledQueryRan, WaitCompiledQueryHeld};
 pub use connect::Connect;
 pub use get_identity::GetNodeIdentity;
 pub use kill::Kill;

@@ -40,6 +40,13 @@ impl NacManagerApi for NacManager {
     ) -> crate::Result<NodeDecision> {
         NacManager::decide(self, identity, permissions).await
     }
+    async fn decide_while_enabled(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<Option<NodeDecision>> {
+        NacManager::decide_while_enabled(self, identity, permissions).await
+    }
     async fn decide_collection(
         &self,
         collection_id: &str,

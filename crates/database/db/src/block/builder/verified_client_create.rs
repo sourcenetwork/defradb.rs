@@ -152,7 +152,7 @@ impl VerifiedClientCreate {
         evidence: ClientCreateEvidence,
     ) -> Result<Self, ClientCreateError> {
         if evidence.child_blocks.len() != evidence.child_signatures.len() {
-            return Err(ClientCreateError::InvalidGraph);
+            return Err(ClientCreateError::InvalidEvidence);
         }
         let total = evidence
             .child_blocks
@@ -160,14 +160,18 @@ impl VerifiedClientCreate {
             .chain(&evidence.child_signatures)
             .chain([&evidence.composite_block, &evidence.composite_signature])
             .try_fold(0usize, |total, bytes| total.checked_add(bytes.len()))
-            .ok_or(ClientCreateError::InvalidGraph)?;
+            .ok_or(ClientCreateError::InvalidEvidence)?;
         if total > 1024 * 1024 {
-            return Err(ClientCreateError::InvalidGraph);
+            return Err(ClientCreateError::InvalidEvidence);
         }
-        let public =
-            crypto::public_key_from_string(crypto::KeyType::Ed25519, &evidence.public_key_hex)
-                .map_err(|_| ClientCreateError::InvalidGraph)?;
-        let signer_did = public.did().map_err(|_| ClientCreateError::InvalidGraph)?;
+        let public = crypto::public_key_from_canonical_hex(
+            crypto::KeyType::Ed25519,
+            &evidence.public_key_hex,
+        )
+        .ok_or(ClientCreateError::InvalidEvidence)?;
+        let signer_did = public
+            .did()
+            .map_err(|_| ClientCreateError::InvalidEvidence)?;
         let mut signatures = RapidHashMap::new();
         for (block, signature) in evidence
             .child_blocks
@@ -180,12 +184,12 @@ impl VerifiedClientCreate {
         {
             if !public
                 .verify(block, signature)
-                .map_err(|_| ClientCreateError::InvalidGraph)?
+                .map_err(|_| ClientCreateError::InvalidEvidence)?
                 || signatures
                     .insert(block.clone(), signature.clone())
                     .is_some()
             {
-                return Err(ClientCreateError::InvalidGraph);
+                return Err(ClientCreateError::InvalidEvidence);
             }
         }
         let exact_signatures = Arc::new(ExactSignatures::new(signatures));

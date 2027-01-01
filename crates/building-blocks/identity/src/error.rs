@@ -53,4 +53,19 @@ pub enum Error {
     /// Underlying crypto error
     #[error("crypto error: {0}")]
     Crypto(#[from] crypto::Error),
+
+    /// The keyring could not sign the message
+    #[cfg(feature = "keyring-signing")]
+    #[error("crypto error: {0}")]
+    KeyringSigning(#[source] keyring::Error),
+
+    /// The keyring could not return its public key
+    #[cfg(feature = "keyring-signing")]
+    #[error("failed to read keyring public key: {0}")]
+    KeyringPublicKey(#[source] keyring::Error),
+
+    /// The signature does not verify against the loaded key
+    #[cfg(feature = "keyring-signing")]
+    #[error("crypto error: keyring signature does not match the identity public key")]
+    KeyringSignatureMismatch,
 }

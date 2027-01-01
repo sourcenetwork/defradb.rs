@@ -19,7 +19,6 @@ impl crate::database::DB {
         migration: Option<lens::LensConfig>,
     ) -> Result<StoredVersion> {
         let VersionWriteOptions {
-            is_active_explicitly_set,
             policy_bound,
             lens_store,
         } = options;
@@ -80,7 +79,12 @@ impl crate::database::DB {
                     Some(id) => id,
                     None => continue,
                 };
-                let other_col = if other_col_id == new_schema.name
+                // prepare_changed stores a link back to the host as Self
+                // with an empty relative ID. Its opposite may be new too.
+                let local = matches!(&field.kind, schema::FieldKind::SelfRef { relative_id, .. }
+                    if relative_id.is_empty());
+                let other_col = if local
+                    || other_col_id == new_schema.name
                     || other_col_id == new_schema.collection_id
                 {
                     Some(&new_schema)
@@ -347,13 +351,6 @@ impl crate::database::DB {
             }
         }
 
-        // Go compatibility: respect explicit IsActive=false in the patch, otherwise default to true.
-        // When IsActive was explicitly set to false in the patch, preserve it.
-        // When the new version is inactive, keep the old version active.
-        if !is_active_explicitly_set {
-            new_schema.is_active = true;
-        }
-
         let pending_binding = if policy_bound && new_schema.is_active {
             let policy = new_schema.policy.clone().ok_or_else(|| {
                 Error::InvalidPatch("policy binding has no policy to apply".to_string())
@@ -422,15 +419,7 @@ impl crate::database::DB {
             )
         })?;
         let new_version_key = CollectionKey::new(&new_version_id);
-        let new_version_data = serde_json::to_vec(&new_schema).map_err(|e| {
-            Error::collection_schema_json(
-                format!(
-                    "failed to serialize new schema version '{}'",
-                    new_version_id
-                ),
-                e,
-            )
-        })?;
+        let new_version_data = crate::definition::stored_definition(&new_schema)?;
         let name_key = CollectionNameKey::new(actual_name);
         let version_index_key = CollectionVersionKey::new(collection_id, &new_version_id);
         let old_version_index_key = CollectionVersionKey::new(collection_id, old_version_id);
@@ -576,6 +565,11 @@ impl crate::database::DB {
         let collections = std::sync::Arc::clone(&self.collections);
         let registered_name = actual_name.to_string();
         let active = new_schema.is_active;
+        let lens_in_new_version = new_schema
+            .previous_version
+            .as_ref()
+            .is_some_and(|source| source.transform.is_some());
+        let lensed_collection_id = new_schema.collection_id.clone();
         let cached_collection = if active {
             Some(Collection::load_index_actions(new_schema.clone(), &txn.systemstore()?).await?)
         } else {
@@ -591,6 +585,16 @@ impl crate::database::DB {
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
             if let Some(collection) = cached_collection {
                 collections.publish_named(&registered_name, collection, &[]);
+            }
+            if lens_in_new_version {
+                // Whichever version is cached, a transform on this one is a
+                // lens in its collection's history, and a collection that
+                // reads none from its stored versions is told here.
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    cache.note_lens(&lensed_collection_id);
+                    cache
+                });
             }
             if let Some((policies, collection_id)) = published_binding {
                 policies.remove(&collection_id);
@@ -811,17 +815,13 @@ impl crate::database::DB {
                     acp::nac::NodePermission::CollectionPatch,
                 )
                 .await?;
-                // Store updated schema with new indexes
+                // Store updated schema with new indexes. The patch that makes
+                // it is refused as the others of its names are.
+                updated_schema
+                    .validate_names()
+                    .map_err(Error::InvalidSchemaPatch)?;
                 let key = CollectionKey::new(&updated_schema.version_id);
-                let data = serde_json::to_vec(&updated_schema).map_err(|e| {
-                    Error::collection_schema_json(
-                        format!(
-                            "failed to serialize updated schema '{}'",
-                            updated_schema.version_id
-                        ),
-                        e,
-                    )
-                })?;
+                let data = crate::definition::stored_definition(&updated_schema)?;
                 {
                     let systemstore = txn.systemstore()?;
                     systemstore
@@ -854,7 +854,6 @@ pub(crate) struct StoredVersion {
 
 /// The patch-controlled choices a new collection version is stored with.
 pub(crate) struct VersionWriteOptions {
-    pub(crate) is_active_explicitly_set: bool,
     pub(crate) policy_bound: bool,
     /// Where a lens registered beforehand is read from: the database's
     /// store, or inside a transaction the transaction's own, which also

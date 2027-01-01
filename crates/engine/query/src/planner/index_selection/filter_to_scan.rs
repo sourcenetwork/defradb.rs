@@ -17,7 +17,7 @@ use super::types::{
     ConditionValue, FieldCondition, IndexScanParams, IndexScanType, ScanValueFilter,
 };
 use super::values::{
-    normalize_for_index_field, wrap_value_for_json_path, wrap_values_for_json_path,
+    normalize_for_index_field, range_bound, wrap_value_for_json_path, wrap_values_for_json_path,
 };
 
 /// Convert a filter to index scan parameters.
@@ -147,27 +147,15 @@ pub fn filter_to_index_scan(
                     in_json_path = cond.json_path.clone();
                 }
             }
-            FilterOp::Gt if in_range(cond) => {
+            FilterOp::Gt | FilterOp::Gte if in_range(cond) => {
                 if let ConditionValue::Single(v) = &cond.value {
-                    lower_bound = Bound::Exclusive(v.clone());
+                    lower_bound = range_bound(v, cond.op, first_field, collection_fields);
                     range_json_path = cond.json_path.clone();
                 }
             }
-            FilterOp::Gte if in_range(cond) => {
+            FilterOp::Lt | FilterOp::Lte if in_range(cond) => {
                 if let ConditionValue::Single(v) = &cond.value {
-                    lower_bound = Bound::Inclusive(v.clone());
-                    range_json_path = cond.json_path.clone();
-                }
-            }
-            FilterOp::Lt if in_range(cond) => {
-                if let ConditionValue::Single(v) = &cond.value {
-                    upper_bound = Bound::Exclusive(v.clone());
-                    range_json_path = cond.json_path.clone();
-                }
-            }
-            FilterOp::Lte if in_range(cond) => {
-                if let ConditionValue::Single(v) = &cond.value {
-                    upper_bound = Bound::Inclusive(v.clone());
+                    upper_bound = range_bound(v, cond.op, first_field, collection_fields);
                     range_json_path = cond.json_path.clone();
                 }
             }
@@ -245,26 +233,6 @@ pub fn filter_to_index_scan(
             .map(|v| normalize_for_index_field(v.clone(), first_field, collection_fields))
             .collect();
     }
-    lower_bound = match lower_bound {
-        Bound::Inclusive(v) => {
-            Bound::Inclusive(normalize_for_index_field(v, first_field, collection_fields))
-        }
-        Bound::Exclusive(v) => {
-            Bound::Exclusive(normalize_for_index_field(v, first_field, collection_fields))
-        }
-        Bound::Unbounded => Bound::Unbounded,
-        _ => Bound::Unbounded,
-    };
-    upper_bound = match upper_bound {
-        Bound::Inclusive(v) => {
-            Bound::Inclusive(normalize_for_index_field(v, first_field, collection_fields))
-        }
-        Bound::Exclusive(v) => {
-            Bound::Exclusive(normalize_for_index_field(v, first_field, collection_fields))
-        }
-        Bound::Unbounded => Bound::Unbounded,
-        _ => Bound::Unbounded,
-    };
 
     // Determine scan type (narrowing scans take priority over full scans)
     // Wrap values in JsonLeafValue when JSON path is present

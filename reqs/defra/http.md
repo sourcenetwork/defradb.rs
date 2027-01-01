@@ -28,6 +28,21 @@ Go runs a mutation sent as a GET, so the refusals diverge under go-http (`.githu
 
 With the HTTPS server feature enabled, the native HTTP client offers `X25519MLKEM768` (X25519 + ML-KEM-768) first in TLS 1.3. The HTTPS server supports that group and negotiates it when the client prefers it. A TLS 1.3 client that offers only classical X25519 can still connect and make an HTTPS request. TLS 1.2 remains available for existing clients.
 
+# `defra.http.sse_accept`: A subscription streams only when the client accepts event streams
+
+- **Parents:** ["defra.http"]
+- **Scenarios:** ["graphql_sse_recovery::subscriptions_accept_positive_sse_across_field_lines", "graphql_sse_recovery::subscriptions_refuse_zero_quality_and_lookalikes", "graphql_sse_recovery::a_read_does_not_switch_to_sse"]
+- **Scope:** "Native tests in crates/surfaces/http/tests/integration/graphql_sse_recovery.rs: Testo cannot set repeated Accept fields or observe the negotiated subscription transport."
+
+For a valid subscription on `POST /graphql`, an explicit `text/event-stream` range with positive quality selects the event stream. Splitting or combining the Accept list does not change that choice. A zero quality, a different subtype, a quoted reference or no offer does not opt in: a subscription that requires streaming returns 406. Ordinary reads still return JSON.
+
+# `defra.http.outbound_hybrid_key_exchange`: Every outbound TLS client prefers hybrid key exchange
+
+- **Parents:** ["defra.http.hybrid_key_exchange"]
+- **Scenarios:** ["node::https_key_exchange::https_negotiates_hybrid_and_accepts_classical_clients", "node::https_key_exchange::pinc_wss_client_config_prefers_hybrid_key_exchange", "node::https_key_exchange::grpc_channel_prefers_hybrid_key_exchange", "node::https_key_exchange::direct_dialer_offers_hybrid_key_exchange_first"]
+
+Every TLS connection the node opens offers `X25519MLKEM768` first in TLS 1.3: the shared `net` HTTP client (used by the CLI client, Vera JSON-RPC, OpenTelemetry export and native embedding requests), the direct socket dialer and PINC `wss://` carrier configuration, and the gRPC channel used by Orbis. The Vera light client's HTTP requests use reqwest with Rustls and AWS-LC; neither enables `prefer-post-quantum` itself, but `net` enables it on the one Rustls build the node links, so through Cargo feature unification they offer the hybrid group as well. Local TLS servers record the negotiated group for the HTTP client, the PINC `wss://` configuration, the shared provider and gRPC; the reqwest path negotiates the same group through its default Rustls provider. One upstream exception remains: the Vera light client's header WebSocket uses `tokio-tungstenite` without a TLS feature or connector, so a `wss://` header stream cannot make a TLS handshake and offers no group until `sourcenetwork/vera.rs#450` adds TLS or an injected stream.
+
 # `defra.http.max_concurrent_requests`: The server serves no more than its set number of requests at once
 
 - **Parents:** ["defra.http"]

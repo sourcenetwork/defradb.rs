@@ -1,4 +1,4 @@
-use crate::scenario::{Common, Op};
+use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,6 +27,22 @@ impl Op for Await {
 
     fn expected_error(&self) -> Option<&str> {
         self.expected_error.as_deref()
+    }
+
+    fn run(&self, state: &State) -> crate::Result<Value> {
+        let Some(outcome) = state.pending_patch.current() else {
+            return Err(Failure::operation("no async patch to await".to_owned()));
+        };
+        if !state.pending_patch.wait() {
+            return Err(Failure::operation(
+                "the async patch did not finish within 60 s".to_owned(),
+            ));
+        }
+        state.pending_patch.mark_awaited();
+        match outcome.get().expect("the patch's result") {
+            Ok(value) => Ok(value.clone()),
+            Err(message) => Err(Failure::operation(message.clone())),
+        }
     }
 }
 

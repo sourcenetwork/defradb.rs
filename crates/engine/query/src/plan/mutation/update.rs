@@ -91,6 +91,7 @@ impl UpdateInput {
             let normal_value = json_to_normal_value_with_kind_and_time(
                 value,
                 field_def.map(|f| &f.kind),
+                Some(field_name),
                 request_time,
             )?;
             let op = update_ops::implicit_op(crdts, field_def, normal_value)?;
@@ -594,13 +595,17 @@ impl PlanNode for UpdateNode {
             return Ok(false);
         }
 
-        self.current_doc = self.updated_docs[self.position].deep_clone();
+        self.current_doc = std::mem::take(&mut self.updated_docs[self.position]);
         self.position += 1;
         Ok(true)
     }
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

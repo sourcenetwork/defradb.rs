@@ -3,6 +3,7 @@
 use std::io::{self, BufRead, Write};
 
 use clap::{Args, Subcommand};
+use zeroize::Zeroizing;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -21,7 +22,7 @@ pub enum KeyringCommand {
     /// Create new private keys
     New(NewArgs),
 
-    /// Get a private key
+    /// Get key bytes (public key for YubiKey slots)
     Get(GetArgs),
 
     /// Add a private key
@@ -69,6 +70,12 @@ impl NewArgs {
     pub fn execute(self, config: Config) -> Result<()> {
         use crypto::Key;
 
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return Err(Error::Keyring(
+                "use identity new --name 9a or --name 9c to provision a YubiKey".into(),
+            ));
+        }
+
         let keyring = super::open_keyring(&config)?;
 
         if let Some(name) = self.name {
@@ -87,16 +94,21 @@ impl NewArgs {
         } else {
             // Go-compatible mode: generate peer-key and/or encryption-key
             if !self.no_peer_key {
-                if !self.force && key_exists(keyring.as_ref(), "peer-key")? {
-                    return Err(Error::Keyring(
-                        "key peer-key already exists, use --force to overwrite".to_string(),
-                    ));
+                for name in [keyring::PEER_KEY, keyring::PEER_ML_DSA_KEY] {
+                    if !self.force && key_exists(keyring.as_ref(), name)? {
+                        return Err(Error::Keyring(format!(
+                            "key {name} already exists, use --force to overwrite"
+                        )));
+                    }
                 }
                 let private_key = crypto::generate_ed25519().map_err(|e| {
                     Error::Keyring(format!("failed to generate Ed25519 key: {}", e))
                 })?;
+                // The old key's ML-DSA-65 half goes with it: the next start
+                // pairs the new key with a seed of its own.
+                delete_if_present(keyring.as_ref(), keyring::PEER_ML_DSA_KEY)?;
                 keyring
-                    .set("peer-key", private_key.raw())
+                    .set(keyring::PEER_KEY, private_key.raw())
                     .map_err(|e| Error::Keyring(e.to_string()))?;
             }
 
@@ -123,6 +135,13 @@ fn key_exists(keyring: &dyn keyring::Keyring, name: &str) -> Result<bool> {
     match keyring.get(name) {
         Ok(_) => Ok(true),
         Err(keyring::Error::NotFound(_)) => Ok(false),
+        Err(e) => Err(Error::Keyring(e.to_string())),
+    }
+}
+
+pub(crate) fn delete_if_present(keyring: &dyn keyring::Keyring, name: &str) -> Result<()> {
+    match keyring.delete(name) {
+        Ok(()) | Err(keyring::Error::NotFound(_)) => Ok(()),
         Err(e) => Err(Error::Keyring(e.to_string())),
     }
 }
@@ -175,8 +194,7 @@ impl GetArgs {
 
         let keyring = super::open_keyring(&config)?;
 
-        let key = keyring
-            .get(&self.name)
+        let key = get_key(keyring.as_ref(), config.keyring.backend, &self.name)
             .map_err(|e| Error::Keyring(e.to_string()))?;
 
         if self.raw {
@@ -186,6 +204,18 @@ impl GetArgs {
         }
 
         Ok(())
+    }
+}
+
+fn get_key(
+    keyring: &dyn keyring::Keyring,
+    backend: crate::config::KeyringBackend,
+    name: &str,
+) -> keyring::Result<Zeroizing<Vec<u8>>> {
+    if backend == crate::config::KeyringBackend::YubiKey {
+        keyring.public_key(name)
+    } else {
+        keyring.get(name)
     }
 }
 
@@ -206,6 +236,11 @@ pub struct AddArgs {
 impl AddArgs {
     pub fn execute(self, config: Config) -> Result<()> {
         require_development(&config)?;
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return Err(Error::Keyring(
+                keyring::Error::YubiKeyPrivateOperation.to_string(),
+            ));
+        }
 
         let keyring = super::open_keyring(&config)?;
 
@@ -275,6 +310,30 @@ fn hex_decode(s: &str) -> std::result::Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    struct HardwareKeyring;
+
+    impl keyring::Keyring for HardwareKeyring {
+        fn set(&self, _name: &str, _key: &[u8]) -> keyring::Result<()> {
+            unreachable!()
+        }
+
+        fn get(&self, _name: &str) -> keyring::Result<Zeroizing<Vec<u8>>> {
+            Err(keyring::Error::YubiKeyPrivateOperation)
+        }
+
+        fn public_key(&self, _name: &str) -> keyring::Result<Zeroizing<Vec<u8>>> {
+            Ok(Zeroizing::new(vec![42; 65]))
+        }
+
+        fn delete(&self, _name: &str) -> keyring::Result<()> {
+            unreachable!()
+        }
+
+        fn list(&self) -> keyring::Result<Vec<String>> {
+            unreachable!()
+        }
+    }
+
     #[test]
     fn add_requires_development_mode() {
         let args = AddArgs {
@@ -296,5 +355,17 @@ mod tests {
 
         let err = args.execute(Config::default()).unwrap_err();
         assert!(matches!(err, Error::OperationRequiresDeveloperMode));
+    }
+
+    #[test]
+    fn yubikey_get_reads_the_public_key() {
+        let key = get_key(
+            &HardwareKeyring,
+            crate::config::KeyringBackend::YubiKey,
+            "9c",
+        )
+        .unwrap();
+
+        assert_eq!(key.as_slice(), &[42; 65]);
     }
 }

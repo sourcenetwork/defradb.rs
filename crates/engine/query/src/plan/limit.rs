@@ -91,7 +91,7 @@ impl PlanNode for LimitNode {
             }
 
             // We have a document to return
-            self.current_doc = self.source.value().deep_clone();
+            self.current_doc = self.source.take_value();
             self.docs_returned += 1;
             return Ok(true);
         }
@@ -99,6 +99,10 @@ impl PlanNode for LimitNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

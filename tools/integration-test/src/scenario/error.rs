@@ -32,6 +32,8 @@ pub enum ScenarioError {
     CrashUrl(String),
     #[error("the node answered {0:?} to arm")]
     CrashArm(String),
+    #[error("the node answered {0:?} to workers")]
+    CrashWorkers(String),
     #[error("the node's process stopped with {0}")]
     CrashStop(std::process::ExitStatus),
     #[error("the node's process ended with {0}, not SIGKILL")]

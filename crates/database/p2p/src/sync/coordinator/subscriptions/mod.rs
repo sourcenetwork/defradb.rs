@@ -208,6 +208,11 @@ impl CollectionSubscriptions {
         Ok(collections)
     }
 
+    /// Whether a collection is durably subscribed.
+    pub(super) async fn is_desired(&self, collection_id: &str) -> Result<bool> {
+        self.shared.store.is_subscribed(collection_id).await
+    }
+
     /// Marks a topic live without a transport call, for tests that start
     /// from a joined topic.
     #[cfg(test)]
@@ -378,6 +383,14 @@ impl SyncCoordinator {
     /// Get the list of subscribed collection IDs.
     pub async fn get_subscribed_collections(&self) -> Result<Vec<String>> {
         self.subscriptions.collections.desired().await
+    }
+
+    /// Whether a collection is durably subscribed.
+    pub(super) async fn is_collection_subscribed(&self, collection_id: &str) -> Result<bool> {
+        self.subscriptions
+            .collections
+            .is_desired(collection_id)
+            .await
     }
 
     /// Load and subscribe to all persisted P2P collections.

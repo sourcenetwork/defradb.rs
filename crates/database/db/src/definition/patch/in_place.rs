@@ -64,12 +64,7 @@ impl crate::database::DB {
         {
             let systemstore = txn.systemstore()?;
             let key = CollectionKey::new(old_version_id);
-            let data = serde_json::to_vec(&new_schema).map_err(|e| {
-                Error::collection_schema_json(
-                    format!("failed to serialize updated schema version '{old_version_id}'"),
-                    e,
-                )
-            })?;
+            let data = crate::definition::stored_definition(&new_schema)?;
             systemstore.set(&key.bytes(), &data).await?;
             // The collection's name belongs to its active version: only this
             // version's own activation or deactivation moves it. An inactive
@@ -114,6 +109,19 @@ impl crate::database::DB {
             )
             .await?;
         }
+        // An activation or a changed transform changes how stored documents
+        // migrate to the active version, which no write notes.
+        let transform_changed = new_schema.previous_version != old_schema.previous_version;
+        if (is_isactive_only_change && new_schema.is_active) || transform_changed {
+            crate::sync_query::restart_backfills(
+                &txn.systemstore()?,
+                &txn.datastore()?,
+                old_schema.resolved_root_id(),
+                Some(&self.owed.requests),
+            )
+            .await?;
+        }
+        let lens_collection = has_transform(&new_schema).then(|| new_schema.collection_id.clone());
         if new_schema.is_active || old_schema.is_active {
             let cached_collection = match new_schema.is_active {
                 true => Some(
@@ -144,6 +152,18 @@ impl crate::database::DB {
                             cache.remove_id(&new_schema.collection_id);
                         }
                     }
+                    cache
+                });
+            })))?;
+        }
+        if let Some(collection_id) = lens_collection {
+            // The cached version may be another one: a transform anywhere in
+            // the history puts a lens in it.
+            let collections = std::sync::Arc::clone(&self.collections);
+            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                collections.rcu(|old| {
+                    let mut cache = old.clone();
+                    cache.note_lens(&collection_id);
                     cache
                 });
             })))?;

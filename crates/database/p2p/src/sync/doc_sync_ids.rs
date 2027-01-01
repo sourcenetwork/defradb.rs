@@ -31,13 +31,35 @@ impl From<TooMany> for Error {
     }
 }
 
+/// Why a document sync cannot list every document a request covers.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FollowerError {
+    /// The request covers more documents than the node serves at once.
+    #[error(transparent)]
+    TooMany(#[from] TooMany),
+    /// A requested document's followers could not be listed.
+    #[error(transparent)]
+    Lookup(#[from] Error),
+}
+
+impl From<FollowerError> for Error {
+    fn from(error: FollowerError) -> Self {
+        match error {
+            FollowerError::TooMany(refusal) => refusal.into(),
+            FollowerError::Lookup(error) => error,
+        }
+    }
+}
+
 /// The requested documents, then the chunks a peer can't make, each once; refused past `max`.
 /// Each costs a head lookup and a reply item, so the chunks count too.
+/// A document whose followers cannot be listed fails the request rather than
+/// silently omitting its followers.
 pub(crate) async fn with_followers<P>(
     provider: &P,
     doc_ids: &[String],
     max: usize,
-) -> std::result::Result<Vec<String>, TooMany>
+) -> std::result::Result<Vec<String>, FollowerError>
 where
     P: DocumentHeadProvider + ?Sized,
 {
@@ -52,25 +74,23 @@ where
         return Err(TooMany::Requested {
             count: all.len(),
             max,
-        });
+        }
+        .into());
     }
     let requested = all.clone();
     for doc_id in &requested {
-        match provider.following_doc_ids(doc_id).await {
-            Ok(followers) => all.extend(
-                followers
-                    .into_iter()
-                    .filter(|follower| seen.insert(follower.clone())),
-            ),
-            Err(e) => {
-                tracing::warn!(doc_id = %doc_id, error = %e, "Failed to find documents following a DocSync document");
-            }
-        }
+        let followers = provider.following_doc_ids(doc_id).await?;
+        all.extend(
+            followers
+                .into_iter()
+                .filter(|follower| seen.insert(follower.clone())),
+        );
         if all.len() > max {
             return Err(TooMany::WithChunks {
                 count: all.len(),
                 max,
-            });
+            }
+            .into());
         }
     }
     Ok(all)
@@ -132,48 +152,45 @@ pub(crate) struct DocIdPage {
 /// ID. `start_after` resumes after the previous follower page's last candidate.
 /// Each page re-reads the followers; with chunk collections bounded at the
 /// current sizes this is small, and an index seek can replace it if follower
-/// counts grow enough to justify the extra storage.
+/// counts grow enough to justify the extra storage. A document whose followers
+/// cannot be listed fails the page rather than sending a partial page.
 pub(crate) async fn page_with_followers<P>(
     provider: &P,
     doc_ids: &[String],
     followers_only: bool,
     start_after: Option<&str>,
     max: usize,
-) -> DocIdPage
+) -> Result<DocIdPage>
 where
     P: DocumentHeadProvider + ?Sized,
 {
     if max == 0 {
-        return DocIdPage {
+        return Ok(DocIdPage {
             doc_ids: Vec::new(),
             next_after: None,
             next_followers_only: false,
-        };
+        });
     }
     if !followers_only {
-        return DocIdPage {
+        return Ok(DocIdPage {
             doc_ids: dedupe(doc_ids.iter().cloned())
                 .into_iter()
                 .take(max)
                 .collect(),
             next_after: None,
             next_followers_only: true,
-        };
+        });
     }
 
     let requested: RapidHashSet<&str> = doc_ids.iter().map(String::as_str).collect();
     let mut candidates = RapidHashSet::new();
     for doc_id in doc_ids {
-        match provider.following_doc_ids(doc_id).await {
-            Ok(followers) => candidates.extend(
-                followers
-                    .into_iter()
-                    .filter(|follower| !requested.contains(follower.as_str())),
-            ),
-            Err(error) => {
-                tracing::warn!(%doc_id, %error, "Failed to find documents following a DocSync document");
-            }
-        }
+        let followers = provider.following_doc_ids(doc_id).await?;
+        candidates.extend(
+            followers
+                .into_iter()
+                .filter(|follower| !requested.contains(follower.as_str())),
+        );
     }
     let mut candidates: Vec<_> = candidates.into_iter().collect();
     candidates.sort_unstable();
@@ -182,11 +199,11 @@ where
     }
     let next_after = (candidates.len() > max).then(|| candidates[max - 1].clone());
     candidates.truncate(max);
-    DocIdPage {
+    Ok(DocIdPage {
         doc_ids: candidates,
         next_after,
         next_followers_only: false,
-    }
+    })
 }
 
 #[cfg(test)]

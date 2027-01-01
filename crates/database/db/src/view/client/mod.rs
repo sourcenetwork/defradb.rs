@@ -55,6 +55,8 @@ impl DbTransactionRegistry {
         }
         schema::definition_validation::validate_no_chunk_in_view(&collections)
             .map_err(|error| ViewError::Create(crate::Error::SchemaValidation(error)))?;
+        schema::definition_validation::validate_new_vector_indexes(&collections)
+            .map_err(|error| ViewError::Create(crate::Error::SchemaValidation(error)))?;
         // As for a collection, a node with no policy lookup checks no `@policy`.
         let policies = collections
             .iter()

@@ -39,9 +39,20 @@ async fn open() -> (Arc<RegolithStore>, Arc<DB>, DocID) {
 
 /// One document at `count: 0`, its counter of `kind`.
 async fn open_with(kind: CType) -> (Arc<RegolithStore>, Arc<DB>, DocID) {
+    open_sdl(kind, &tally_sdl(kind)).await
+}
+
+/// The tally collection without a commit history.
+async fn open_dagless() -> (Arc<RegolithStore>, Arc<DB>, DocID) {
+    let kind = CType::PnCounter;
+    let sdl = tally_sdl(kind).replace("type Tally", "type Tally @dagless");
+    open_sdl(kind, &sdl).await
+}
+
+async fn open_sdl(kind: CType, sdl: &str) -> (Arc<RegolithStore>, Arc<DB>, DocID) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::from_arc(store.clone()).unwrap());
-    db.add_collection(&defra_core::RequestContext::ambient(), &tally_sdl(kind))
+    db.add_collection(&defra_core::RequestContext::ambient(), sdl)
         .await
         .unwrap();
     let doc_id = AutoCommitMutator::new(db.clone())
@@ -88,70 +99,76 @@ async fn read(db: &Arc<DB>) -> Document {
 #[test]
 fn sixty_four_concurrent_increments_and_other_field_updates_never_conflict() {
     workers::block_on(async {
-        let (store, db, doc_id) = open().await;
-        let before = conflicts(&store);
-        let start = Arc::new(regolith::sync::Barrier::new(WRITERS as usize + LABELS));
-
-        let mut tasks = Vec::new();
-        for _ in 0..WRITERS {
-            let (db, doc_id, start) = (db.clone(), doc_id.clone(), start.clone());
-            tasks.push(
-                workers::spawn(
-                    Some(crate::common::worker_io::pool()),
-                    "test",
-                    move || async move {
-                        let mutator = AutoCommitMutator::new(db);
-                        start.wait().await;
-                        increment(&mutator, &doc_id, 1, CType::PnCounter).await;
-                    },
-                )
-                .unwrap(),
-            );
-        }
-        for label in 0..LABELS {
-            let (db, doc_id, start) = (db.clone(), doc_id.clone(), start.clone());
-            tasks.push(
-                workers::spawn(
-                    Some(crate::common::worker_io::pool()),
-                    "test",
-                    move || async move {
-                        let mutator = AutoCommitMutator::new(db);
-                        let field = format!("label{label}");
-                        let mut doc = Document::with_id(doc_id, tally(CType::PnCounter));
-                        doc.set(
-                            field.clone(),
-                            NormalValue::String(format!("set by {label}")),
-                        )
-                        .unwrap();
-                        start.wait().await;
-                        mutator
-                            .update("Tally", doc, RapidHashSet::from_iter([field]))
-                            .await
-                            .expect("an update of another field commits");
-                    },
-                )
-                .unwrap(),
-            );
-        }
-        for task in tasks {
-            task.await.unwrap();
-        }
-
-        assert_eq!(
-            conflicts(&store) - before,
-            0,
-            "no increment and no update of another field may conflict"
-        );
-        let doc = read(&db).await;
-        assert_eq!(doc.get("count"), Some(&NormalValue::Int(WRITERS)));
-        for label in 0..LABELS {
-            assert_eq!(
-                doc.get(&format!("label{label}")),
-                Some(&NormalValue::String(format!("set by {label}")))
-            );
-        }
+        increments_and_other_field_updates_never_conflict(open().await).await;
+        increments_and_other_field_updates_never_conflict(open_dagless().await).await;
     })
     .unwrap()
+}
+
+async fn increments_and_other_field_updates_never_conflict(
+    (store, db, doc_id): (Arc<RegolithStore>, Arc<DB>, DocID),
+) {
+    let before = conflicts(&store);
+    let start = Arc::new(regolith::sync::Barrier::new(WRITERS as usize + LABELS));
+
+    let mut tasks = Vec::new();
+    for _ in 0..WRITERS {
+        let (db, doc_id, start) = (db.clone(), doc_id.clone(), start.clone());
+        tasks.push(
+            workers::spawn(
+                Some(crate::common::worker_io::pool()),
+                "test",
+                move || async move {
+                    let mutator = AutoCommitMutator::new(db);
+                    start.wait().await;
+                    increment(&mutator, &doc_id, 1, CType::PnCounter).await;
+                },
+            )
+            .unwrap(),
+        );
+    }
+    for label in 0..LABELS {
+        let (db, doc_id, start) = (db.clone(), doc_id.clone(), start.clone());
+        tasks.push(
+            workers::spawn(
+                Some(crate::common::worker_io::pool()),
+                "test",
+                move || async move {
+                    let mutator = AutoCommitMutator::new(db);
+                    let field = format!("label{label}");
+                    let mut doc = Document::with_id(doc_id, tally(CType::PnCounter));
+                    doc.set(
+                        field.clone(),
+                        NormalValue::String(format!("set by {label}")),
+                    )
+                    .unwrap();
+                    start.wait().await;
+                    mutator
+                        .update("Tally", doc, RapidHashSet::from_iter([field]))
+                        .await
+                        .expect("an update of another field commits");
+                },
+            )
+            .unwrap(),
+        );
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+
+    assert_eq!(
+        conflicts(&store) - before,
+        0,
+        "no increment and no update of another field may conflict"
+    );
+    let doc = read(&db).await;
+    assert_eq!(doc.get("count"), Some(&NormalValue::Int(WRITERS)));
+    for label in 0..LABELS {
+        assert_eq!(
+            doc.get(&format!("label{label}")),
+            Some(&NormalValue::String(format!("set by {label}")))
+        );
+    }
 }
 
 /// The counter has one stored copy: no separate accumulator key is written
@@ -251,46 +268,101 @@ fn a_callers_copy_never_replaces_the_stored_counter() {
 #[test]
 fn interactive_increments_and_other_field_updates_all_commit() {
     workers::block_on(async {
-        let (store, db, doc_id) = open().await;
-        let before = conflicts(&store);
-        let mut open_txns = Vec::new();
-        for by in [2, 3] {
-            let mutator = db::DbDocMutator::new(db.clone(), db.new_txn(false).await.unwrap());
-            let mut doc = Document::with_id(doc_id.clone(), tally(CType::PnCounter));
-            doc.edit(
-                "count".to_string(),
-                document::FieldOp::Increment(NormalValue::Int(by)),
-            )
-            .unwrap();
-            mutator
-                .update("Tally", doc, RapidHashSet::from_iter(["count".to_string()]))
-                .await
-                .unwrap();
-            open_txns.push(mutator);
-        }
-        let labeler = db::DbDocMutator::new(db.clone(), db.new_txn(false).await.unwrap());
-        let mut doc = Document::with_id(doc_id.clone(), tally(CType::PnCounter));
-        doc.set("label0", NormalValue::String("interactive".into()))
-            .unwrap();
-        labeler
-            .update(
-                "Tally",
-                doc,
-                RapidHashSet::from_iter(["label0".to_string()]),
-            )
-            .await
-            .unwrap();
-        open_txns.push(labeler);
-        for mutator in open_txns {
-            mutator.take_txn().await.unwrap().commit().await.unwrap();
-        }
-        assert_eq!(conflicts(&store) - before, 0);
-        let doc = read(&db).await;
-        assert_eq!(doc.get("count"), Some(&NormalValue::Int(5)));
-        assert_eq!(
-            doc.get("label0"),
-            Some(&NormalValue::String("interactive".into()))
-        );
+        interactive_increments_all_commit(open().await).await;
+        interactive_increments_all_commit(open_dagless().await).await;
     })
     .unwrap()
+}
+
+async fn interactive_increments_all_commit(
+    (store, db, doc_id): (Arc<RegolithStore>, Arc<DB>, DocID),
+) {
+    let before = conflicts(&store);
+    let mut open_txns = Vec::new();
+    for by in [2, 3] {
+        let mutator = db::DbDocMutator::new(db.clone(), db.new_txn(false).await.unwrap());
+        let mut doc = Document::with_id(doc_id.clone(), tally(CType::PnCounter));
+        doc.edit(
+            "count".to_string(),
+            document::FieldOp::Increment(NormalValue::Int(by)),
+        )
+        .unwrap();
+        mutator
+            .update("Tally", doc, RapidHashSet::from_iter(["count".to_string()]))
+            .await
+            .unwrap();
+        open_txns.push(mutator);
+    }
+    let labeler = db::DbDocMutator::new(db.clone(), db.new_txn(false).await.unwrap());
+    let mut doc = Document::with_id(doc_id.clone(), tally(CType::PnCounter));
+    doc.set("label0", NormalValue::String("interactive".into()))
+        .unwrap();
+    labeler
+        .update(
+            "Tally",
+            doc,
+            RapidHashSet::from_iter(["label0".to_string()]),
+        )
+        .await
+        .unwrap();
+    open_txns.push(labeler);
+    for mutator in open_txns {
+        mutator.take_txn().await.unwrap().commit().await.unwrap();
+    }
+    assert_eq!(conflicts(&store) - before, 0);
+    let doc = read(&db).await;
+    assert_eq!(doc.get("count"), Some(&NormalValue::Int(5)));
+    assert_eq!(
+        doc.get("label0"),
+        Some(&NormalValue::String("interactive".into()))
+    );
+}
+
+/// Overlapping updates of one field without an index: whichever stays, none
+/// runs out of attempts, with a commit history or without one.
+#[test]
+fn contended_updates_of_one_field_all_commit() {
+    workers::block_on(async {
+        for (_store, db, doc_id) in [open().await, open_dagless().await] {
+            let start = Arc::new(regolith::sync::Barrier::new(8));
+            let mut tasks = Vec::new();
+            for writer in 0..8 {
+                let (db, doc_id, start) = (db.clone(), doc_id.clone(), start.clone());
+                tasks.push(
+                    workers::spawn(
+                        Some(crate::common::worker_io::pool()),
+                        "test",
+                        move || async move {
+                            let mutator = AutoCommitMutator::new(db);
+                            start.wait().await;
+                            for round in 0..50 {
+                                set_label(&mutator, &doc_id, &format!("{writer}-{round}")).await;
+                            }
+                        },
+                    )
+                    .unwrap(),
+                );
+            }
+            for task in tasks {
+                task.await.unwrap();
+            }
+            // An update that began after them all is the one that stays.
+            set_label(&AutoCommitMutator::new(db.clone()), &doc_id, "").await;
+            assert_eq!(
+                read(&db).await.get("label0"),
+                Some(&NormalValue::String(String::new()))
+            );
+        }
+    })
+    .unwrap()
+}
+
+async fn set_label(mutator: &AutoCommitMutator, doc_id: &DocID, value: &str) {
+    let mut doc = Document::with_id(doc_id.clone(), tally(CType::PnCounter));
+    doc.set("label0", NormalValue::String(value.into()))
+        .unwrap();
+    mutator
+        .update("Tally", doc, RapidHashSet::from_iter(["label0".into()]))
+        .await
+        .expect("an update commits");
 }

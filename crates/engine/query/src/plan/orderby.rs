@@ -126,7 +126,7 @@ impl OrderByNode {
                 self.exhausted = true;
                 break;
             }
-            let doc = self.source.value().deep_clone();
+            let doc = self.source.take_value();
             if let Some(first) = self.buffer.first() {
                 let same_prefix =
                     self.order_by.conditions[..self.ordered_prefix]
@@ -420,7 +420,7 @@ impl PlanNode for OrderByNode {
 
         // Buffer all documents from source
         while self.source.next().await? {
-            self.buffer.push(self.source.value().deep_clone());
+            self.buffer.push(self.source.take_value());
         }
 
         // Extract references for use in closure to avoid borrowing issues
@@ -444,13 +444,17 @@ impl PlanNode for OrderByNode {
             return Ok(false);
         }
 
-        self.current_doc = self.buffer[self.position].deep_clone();
+        self.current_doc = std::mem::take(&mut self.buffer[self.position]);
         self.position += 1;
         Ok(true)
     }
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

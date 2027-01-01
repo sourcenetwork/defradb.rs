@@ -5,11 +5,19 @@
 //! parse their stored query, build a plan for it, and remap fields.
 
 use rapidhash::{HashMapExt, RapidHashMap};
+use serde_json::Value;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
-use crate::mapper::{Requestable, Select};
-use crate::plan::{lens_node::LensNode, view::ViewNode, SelectNode};
+use crate::mapper::{
+    Aggregate, AggregateTarget, AggregateType, Field, Filter, GroupBy, Limit, OrderBy,
+    OrderCondition, OrderDirection, Requestable, Select,
+};
+use crate::plan::{
+    lens_node::LensNode,
+    view::{ViewNode, ViewSourceLimitsNode},
+    SelectNode,
+};
 use crate::planner::{PlanNode, PlanResult, Planner};
 
 impl Planner {
@@ -63,14 +71,6 @@ impl Planner {
         // e.g. circular view references where an embedded type omits a relation.
         self.validate_nested_select_fields(select, collection)?;
 
-        // Extract the source collection name from the stored Select JSON
-        let source_name = query_source
-            .query
-            .get("Name")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| QueryError::execution("view QuerySource.Query missing 'Name' field"))?;
-
-        // Build a Select for the underlying query from the stored JSON
         let source_fields_json = query_source
             .query
             .get("Fields")
@@ -78,105 +78,13 @@ impl Planner {
             .ok_or_else(|| {
                 QueryError::execution("view QuerySource.Query missing 'Fields' array")
             })?;
-
-        let mut source_select = Select::new(source_name.to_string());
-        for field_json in source_fields_json {
-            let field_name = field_json
-                .get("Name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-
-            if let Some(inner_fields) = field_json.get("Fields").and_then(|v| v.as_array()) {
-                // Nested select (relation)
-                let inner_name = field_name.to_string();
-                let mut inner_select = Select::new(inner_name.clone()).with_field_name(inner_name);
-                // Populate inner fields from stored JSON.
-                // Use original field names only (no aliases) on the source select.
-                // The ViewNode's child_mapping handles renaming via render keys.
-                for inner_field_json in inner_fields {
-                    let inner_field_name = inner_field_json
-                        .get("Name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default();
-                    if inner_field_json.get("Fields").is_some() {
-                        // Deeper nested select (relation within relation)
-                        let deep_name = inner_field_name.to_string();
-                        let deep_select = Select::new(deep_name.clone()).with_field_name(deep_name);
-                        inner_select
-                            .fields
-                            .push(Requestable::Select(Box::new(deep_select)));
-                    } else {
-                        let field = crate::mapper::Field::new(inner_field_name);
-                        inner_select.fields.push(Requestable::Field(field));
-                    }
-                }
-                source_select
-                    .fields
-                    .push(Requestable::Select(Box::new(inner_select)));
-            } else if field_json.get("Targets").is_some() {
-                // Aggregate field (e.g., _count, _sum)
-                let agg_type = crate::mapper::AggregateType::parse(field_name)
-                    .unwrap_or(crate::mapper::AggregateType::Count);
-                let mut agg = crate::mapper::Aggregate {
-                    aggregate_type: agg_type,
-                    targets: Vec::new(),
-                    filter: None,
-                    alias: field_json
-                        .get("Alias")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string()),
-                };
-                if let Some(targets) = field_json.get("Targets").and_then(|v| v.as_array()) {
-                    for target in targets {
-                        let host_name = target
-                            .get("HostName")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default()
-                            .to_string();
-                        let field_name = target
-                            .get("ChildName")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
-                        let target = if let Some(fname) = field_name {
-                            crate::mapper::AggregateTarget::with_field(host_name, fname)
-                        } else {
-                            crate::mapper::AggregateTarget::new(host_name)
-                        };
-                        agg.targets.push(target);
-                    }
-                }
-                source_select.fields.push(Requestable::Aggregate(agg));
-            } else {
-                // Simple field
-                let alias = field_json
-                    .get("Alias")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-                let field = if let Some(a) = alias {
-                    crate::mapper::Field::with_alias(field_name, a)
-                } else {
-                    crate::mapper::Field::new(field_name)
-                };
-                source_select.fields.push(Requestable::Field(field));
-            }
-        }
-
-        // Reconstruct filter from stored JSON if present
-        if let Some(filter_json) = query_source.query.get("Filter") {
-            if !filter_json.is_null() {
-                if let Some(conditions) = filter_json.get("Conditions").and_then(|c| c.as_object())
-                {
-                    if !conditions.is_empty() {
-                        source_select.filter =
-                            Some(crate::mapper::Filter::from_conditions(conditions.clone()));
-                    }
-                }
-            }
-        }
+        let source_select = select_from_go_json(&query_source.query)?;
 
         // Build the source plan
-        let source_plan_result = self.plan_with_index_info(&source_select)?;
+        let mut source_plan_result = self.plan_with_index_info(&source_select)?;
         let source_mapping = source_plan_result.plan.document_map().clone();
+        source_plan_result.plan =
+            ViewSourceLimitsNode::wrap(source_plan_result.plan, &source_mapping, &source_select);
 
         // Build the target (view) mapping
         let mut target_mapping = self.build_mapping(select, collection)?;
@@ -192,19 +100,8 @@ impl Planner {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default();
                 if let Some(field_index) = target_mapping.first_index_of_name(field_name) {
-                    let mut child_mapping = DocumentMapping::new();
-                    for inner_field in inner_fields {
-                        let name = inner_field
-                            .get("Name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default();
-                        let alias = inner_field.get("Alias").and_then(|v| v.as_str());
-                        let output_name = alias.unwrap_or(name);
-                        let idx = child_mapping.next_index();
-                        child_mapping.add(idx, name);
-                        child_mapping.add_render_key(idx, output_name);
-                    }
-                    target_mapping.set_child_at(field_index, child_mapping);
+                    target_mapping
+                        .set_child_at(field_index, child_mapping_from_fields(inner_fields));
                 }
             }
         }
@@ -258,5 +155,351 @@ impl Planner {
             aggregate_internal_keys: RapidHashMap::new(),
             warnings: source_plan_result.warnings,
         })
+    }
+}
+
+fn select_from_go_json(value: &Value) -> Result<Select> {
+    let name = value
+        .get("Name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| QueryError::execution("view QuerySource.Query missing 'Name' field"))?;
+    let fields = value
+        .get("Fields")
+        .and_then(Value::as_array)
+        .ok_or_else(|| QueryError::execution("view QuerySource.Query missing 'Fields' array"))?;
+
+    let mut select = Select::new(name).with_field_name(name);
+    if let Some(alias) = value.get("Alias").and_then(Value::as_str) {
+        select.field.alias = Some(alias.to_string());
+    }
+    for field in fields {
+        select.fields.push(requestable_from_go_json(field)?);
+    }
+    apply_select_arguments(&mut select, value)?;
+    Ok(select)
+}
+
+fn requestable_from_go_json(value: &Value) -> Result<Requestable> {
+    if value.get("Fields").is_some() {
+        return Ok(Requestable::Select(Box::new(select_from_go_json(value)?)));
+    }
+    if value.get("Targets").is_some() {
+        return Ok(Requestable::Aggregate(aggregate_from_go_json(value)?));
+    }
+
+    let name = value
+        .get("Name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| QueryError::execution("view QuerySource.Query field missing 'Name'"))?;
+    let field = match value.get("Alias").and_then(Value::as_str) {
+        Some(alias) => Field::with_alias(name, alias),
+        None => Field::new(name),
+    };
+    Ok(Requestable::Field(field))
+}
+
+fn aggregate_from_go_json(value: &Value) -> Result<Aggregate> {
+    let name = value
+        .get("Name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| QueryError::execution("view QuerySource.Query aggregate missing 'Name'"))?;
+    let aggregate_type = AggregateType::parse(name).ok_or_else(|| {
+        QueryError::execution(format!("view QuerySource.Query unknown aggregate '{name}'"))
+    })?;
+    let targets = value
+        .get("Targets")
+        .and_then(Value::as_array)
+        .ok_or_else(|| QueryError::execution("view QuerySource.Query aggregate missing 'Targets'"))?
+        .iter()
+        .map(aggregate_target_from_go_json)
+        .collect::<Result<Vec<_>>>()?;
+
+    Ok(Aggregate {
+        aggregate_type,
+        targets,
+        filter: None,
+        alias: value
+            .get("Alias")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+fn aggregate_target_from_go_json(value: &Value) -> Result<AggregateTarget> {
+    let host_name = value
+        .get("HostName")
+        .and_then(Value::as_str)
+        .ok_or_else(|| QueryError::execution("view QuerySource.Query target missing 'HostName'"))?;
+    let mut target = match value.get("ChildName").and_then(Value::as_str) {
+        Some(field_name) => AggregateTarget::with_field(host_name, field_name),
+        None => AggregateTarget::new(host_name),
+    };
+    target.filter = filter_from_go_json(value.get("Filter"))?;
+    target.limit = limit_from_go_json(value)?;
+    target.order = order_by_from_go_json(value.get("OrderBy"))?;
+    target.group_by = group_by_from_go_json(value.get("GroupBy"))?;
+    Ok(target)
+}
+
+fn apply_select_arguments(select: &mut Select, value: &Value) -> Result<()> {
+    select.filter = filter_from_go_json(value.get("Filter"))?;
+    select.limit = limit_from_go_json(value)?;
+    select.order_by = order_by_from_go_json(value.get("OrderBy"))?;
+    select.group_by = group_by_from_go_json(value.get("GroupBy"))?;
+    select.doc_ids = string_list_from_go_json(value.get("DocIDs"))?;
+    select.cid = string_list_from_go_json(value.get("CIDs").or_else(|| value.get("CID")))?;
+    select.show_deleted = value
+        .get("ShowDeleted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    select.is_encrypted = value
+        .get("IsEncrypted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Ok(())
+}
+
+fn filter_from_go_json(value: Option<&Value>) -> Result<Option<Filter>> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let conditions = value
+        .get("Conditions")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            QueryError::execution("view QuerySource.Query filter missing 'Conditions'")
+        })?;
+    if conditions.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Filter::from_conditions(conditions.clone())))
+}
+
+fn limit_from_go_json(value: &Value) -> Result<Option<Limit>> {
+    let limit = optional_u64(value.get("Limit"), "Limit")?;
+    let offset = optional_u64(value.get("Offset"), "Offset")?.unwrap_or(0);
+    if limit.is_none() && offset == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Limit::new(limit, offset)))
+}
+
+fn optional_u64(value: Option<&Value>, field: &str) -> Result<Option<u64>> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    value.as_u64().map(Some).ok_or_else(|| {
+        QueryError::execution(format!(
+            "view QuerySource.Query field '{field}' is not an integer"
+        ))
+    })
+}
+
+fn order_by_from_go_json(value: Option<&Value>) -> Result<Option<OrderBy>> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let conditions = value
+        .get("Conditions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            QueryError::execution("view QuerySource.Query OrderBy missing 'Conditions'")
+        })?;
+    let mut order_by = OrderBy::new();
+    for condition in conditions {
+        let fields = condition
+            .get("Fields")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                QueryError::execution("view QuerySource.Query OrderBy condition missing 'Fields'")
+            })?
+            .iter()
+            .map(|field| {
+                field.as_str().map(str::to_string).ok_or_else(|| {
+                    QueryError::execution(
+                        "view QuerySource.Query OrderBy condition field is not a string",
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let direction = condition
+            .get("Direction")
+            .and_then(Value::as_str)
+            .and_then(OrderDirection::parse)
+            .ok_or_else(|| {
+                QueryError::execution(
+                    "view QuerySource.Query OrderBy condition missing valid 'Direction'",
+                )
+            })?;
+        order_by
+            .conditions
+            .push(OrderCondition::with_path(fields, direction));
+    }
+    Ok(Some(order_by))
+}
+
+fn group_by_from_go_json(value: Option<&Value>) -> Result<Option<GroupBy>> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let fields = value
+        .get("Fields")
+        .and_then(Value::as_array)
+        .ok_or_else(|| QueryError::execution("view QuerySource.Query GroupBy missing 'Fields'"))?
+        .iter()
+        .map(|field| {
+            field.as_str().map(str::to_string).ok_or_else(|| {
+                QueryError::execution("view QuerySource.Query GroupBy field is not a string")
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(GroupBy::new(fields)))
+}
+
+fn string_list_from_go_json(value: Option<&Value>) -> Result<Option<Vec<String>>> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let values = value
+        .as_array()
+        .ok_or_else(|| QueryError::execution("view QuerySource.Query string list is not an array"))?
+        .iter()
+        .map(|value| {
+            value.as_str().map(str::to_string).ok_or_else(|| {
+                QueryError::execution("view QuerySource.Query string list item is not a string")
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(values))
+}
+
+fn child_mapping_from_fields(fields: &[Value]) -> DocumentMapping {
+    let mut mapping = DocumentMapping::new();
+    for field in fields {
+        let name = field
+            .get("Name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let alias = field.get("Alias").and_then(Value::as_str);
+        let output_name = alias.unwrap_or(name);
+        let index = mapping.next_index();
+        mapping.add(index, output_name);
+        if output_name != name && !name.is_empty() {
+            mapping.add(index, name);
+        }
+        mapping.add_render_key(index, output_name);
+        if let Some(inner) = field.get("Fields").and_then(Value::as_array) {
+            mapping.set_child_at(index, child_mapping_from_fields(inner));
+        }
+    }
+    mapping
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn stored_view_query_reconstructs_nested_arguments() {
+        let query = json!({
+            "Name": "Author",
+            "Fields": [
+                {"Name": "name", "Alias": null},
+                {
+                    "Name": "books",
+                    "Alias": "published",
+                    "Fields": [
+                        {"Name": "title", "Alias": null},
+                        {
+                            "Name": "chapters",
+                            "Alias": null,
+                            "Fields": [{"Name": "title", "Alias": null}],
+                            "Limit": null,
+                            "Offset": null,
+                            "OrderBy": null,
+                            "Filter": null,
+                            "GroupBy": null
+                        }
+                    ],
+                    "Limit": 2,
+                    "Offset": 1,
+                    "OrderBy": {"Conditions": [{"Fields": ["rating"], "Direction": "ASC"}]},
+                    "Filter": {"Conditions": {"rating": {"_eq": 2}}},
+                    "GroupBy": null
+                },
+                {
+                    "Name": "SUM",
+                    "Alias": "topRatings",
+                    "Targets": [{
+                        "Limit": 2,
+                        "Offset": 1,
+                        "OrderBy": {"Conditions": [{"Fields": ["rating"], "Direction": "DESC"}]},
+                        "Filter": {"Conditions": {"rating": {"_gt": 1}}},
+                        "GroupBy": {"Fields": ["rating"]},
+                        "HostName": "books",
+                        "ChildName": "rating"
+                    }]
+                }
+            ],
+            "Limit": 10,
+            "Offset": 3,
+            "OrderBy": {"Conditions": [{"Fields": ["name"], "Direction": "ASC"}]},
+            "Filter": {"Conditions": {"name": {"_eq": "Ann"}}},
+            "GroupBy": {"Fields": ["name"]}
+        });
+
+        let select = select_from_go_json(&query).unwrap();
+        assert_eq!(select.limit, Some(Limit::new(Some(10), 3)));
+        assert_eq!(
+            select.order_by,
+            Some(OrderBy::new().with_condition(OrderCondition::new("name", OrderDirection::Asc)))
+        );
+        assert_eq!(select.group_by, Some(GroupBy::new(vec!["name".into()])));
+        let name_filter = json!({"name": {"_eq": "Ann"}});
+        assert_eq!(
+            select.filter.as_ref().map(|filter| filter.conditions()),
+            Some(name_filter.as_object().unwrap())
+        );
+
+        let Requestable::Select(books) = &select.fields[1] else {
+            panic!("expected nested select");
+        };
+        assert_eq!(books.field.alias.as_deref(), Some("published"));
+        assert_eq!(books.limit, Some(Limit::new(Some(2), 1)));
+        assert_eq!(
+            books.order_by,
+            Some(OrderBy::new().with_condition(OrderCondition::new("rating", OrderDirection::Asc)))
+        );
+        let rating_filter = json!({"rating": {"_eq": 2}});
+        assert_eq!(
+            books.filter.as_ref().map(|filter| filter.conditions()),
+            Some(rating_filter.as_object().unwrap())
+        );
+        let Requestable::Select(chapters) = &books.fields[1] else {
+            panic!("expected relation within relation");
+        };
+        assert_eq!(
+            chapters.fields,
+            vec![Requestable::Field(Field::new("title"))]
+        );
+
+        let Requestable::Aggregate(aggregate) = &select.fields[2] else {
+            panic!("expected aggregate");
+        };
+        assert_eq!(aggregate.aggregate_type, AggregateType::Sum);
+        assert_eq!(aggregate.alias.as_deref(), Some("topRatings"));
+        let target = &aggregate.targets[0];
+        assert_eq!(target.host_name, "books");
+        assert_eq!(target.field_name.as_deref(), Some("rating"));
+        assert_eq!(target.limit, Some(Limit::new(Some(2), 1)));
+        assert_eq!(
+            target.order,
+            Some(
+                OrderBy::new().with_condition(OrderCondition::new("rating", OrderDirection::Desc))
+            )
+        );
+        assert_eq!(target.group_by, Some(GroupBy::new(vec!["rating".into()])));
     }
 }

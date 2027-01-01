@@ -33,6 +33,7 @@ pub const KNOWN_TYPE_DIRECTIVES: &[&str] = &[
     "policy",
     "governed",
     "retention",
+    "dagless",
 ];
 
 /// Known arguments for each directive
@@ -382,4 +383,5 @@ pub struct DiskAnnConfig {
     pub m: Option<u32>,
     pub sample_bytes: Option<u32>,
     pub resident_codes: Option<bool>,
+    pub codes_only: Option<bool>,
 }

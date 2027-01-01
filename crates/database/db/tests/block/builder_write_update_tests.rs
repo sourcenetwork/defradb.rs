@@ -40,7 +40,7 @@ fn update_keeps_doc_id_without_composite_heads() {
         .unwrap();
         let mut removal = storage::merge::head_set::Write::default();
         removal.supersede(&db::block::heads::document::name("C", &created.cid));
-        db::block::heads::document::commit(&headstore, identity.doc_short_id, &removal)
+        db::block::heads::document::commit(&headstore, identity.doc_short_id, &removal, None)
             .await
             .unwrap();
 

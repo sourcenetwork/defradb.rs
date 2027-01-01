@@ -42,11 +42,37 @@ impl crate::database::DB {
         auth_collection_id: &str,
         collection: &Collection,
     ) -> Result<usize> {
-        let doc_ids = self.collect_doc_short_ids(collection).await?;
+        let root = collection.resolved_root_id();
+        let (doc_ids, arrival_head) = self
+            .collect_doc_short_ids(context, auth_collection_id, collection)
+            .await?;
         for chunk in doc_ids.chunks(CHUNK_SIZE) {
             self.mark_chunk_deleted(context, auth_collection_id, collection, chunk)
                 .await?;
         }
+        // Publish only the marked snapshot, before purge lets a DocID return.
+        // Without markers this is the first write and needs its own check.
+        let auth = doc_ids
+            .is_empty()
+            .then(|| (context.clone(), auth_collection_id.to_owned()));
+        let db = Arc::clone(self);
+        self.transact_db(move |txn| {
+            let db = Arc::clone(&db);
+            let auth = auth.clone();
+            Box::pin(async move {
+                if let Some((context, id)) = auth {
+                    db.check_collection_access_in_txn(
+                        &context,
+                        txn.acpstore()?,
+                        &id,
+                        acp::nac::NodePermission::CollectionTruncate,
+                    )
+                    .await?;
+                }
+                crate::event::arrivals::retire(&txn.systemstore()?, root, arrival_head).await
+            })
+        })
+        .await?;
         for chunk in doc_ids.chunks(CHUNK_SIZE) {
             self.truncate_chunk(collection, chunk).await?;
         }
@@ -58,44 +84,64 @@ impl crate::database::DB {
         let metadata_auth = doc_ids.is_empty().then_some((context, auth_collection_id));
         self.truncate_collection_metadata(metadata_auth, collection)
             .await?;
-        // Deferred state last, and only for documents that no longer exist:
+        // Clean deferred state only for documents that no longer exist:
         // each page asks that in its own transaction, so a create that
         // committed while the chunks went keeps the work it owes.
         self.truncate_deferred_indexes(collection).await?;
-        // The rows name blocks this truncate deleted; a reader holding a
-        // cursor before them is told to resync instead.
-        crate::event::update_retention::drop_rows(self, collection.resolved_root_id()).await?;
+        // Retire references to deleted blocks before reclaiming arrival rows:
+        // even a failed reclamation must leave update readers able to resync.
+        crate::event::update_retention::drop_rows(self, root).await?;
+        crate::event::arrivals::drop_rows(self, root, arrival_head).await?;
         Ok(doc_ids.len())
     }
 
-    /// Collect all doc short IDs for a collection using a read-only transaction.
-    async fn collect_doc_short_ids(&self, collection: &Collection) -> Result<Vec<u64>> {
+    /// Capture the document list and the arrival head in one snapshot.
+    async fn collect_doc_short_ids(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        auth_collection_id: &str,
+        collection: &Collection,
+    ) -> Result<(Vec<u64>, u64)> {
         use storage::keys::doc_id_index::decode_doc_short_id;
 
-        let txn = self.new_txn(true).await?;
-        let doc_ids;
-        {
-            let datastore = txn.datastore()?;
-            let doc_prefix = collection.collection_key_prefix();
-            let prefix_len = doc_prefix.len();
-            let opts = IterOptions::new().with_prefix(doc_prefix);
-            let mut iter = datastore.iterator(opts).await.map_err(Error::from)?;
-            let mut ids = Vec::new();
-            while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-                if let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix_len..]) {
-                    ids.push(doc_short_id);
+        let db = Arc::clone(self);
+        let context = context.clone();
+        let auth_collection_id = auth_collection_id.to_owned();
+        let root = collection.resolved_root_id();
+        let prefix = collection.collection_key_prefix();
+        self.transact_db(move |txn| {
+            let db = Arc::clone(&db);
+            let context = context.clone();
+            let auth_collection_id = auth_collection_id.clone();
+            let prefix = prefix.clone();
+            Box::pin(async move {
+                db.check_collection_access_in_txn(
+                    &context,
+                    txn.acpstore()?,
+                    &auth_collection_id,
+                    acp::nac::NodePermission::CollectionTruncate,
+                )
+                .await?;
+                let prefix_len = prefix.len();
+                let opts = IterOptions::new().with_prefix(prefix).with_keys_only(true);
+                let mut iter = txn.datastore()?.iterator(opts).await?;
+                let mut ids = Vec::new();
+                while let Some(pair) = iter.next().await? {
+                    if let Ok(id) = decode_doc_short_id(&pair.key[prefix_len..]) {
+                        ids.push(id);
+                    }
                 }
-            }
-            iter.close().await.map_err(Error::Storage)?;
-            doc_ids = ids;
-        }
-        let _ = txn.discard();
-        Ok(doc_ids)
+                iter.close().await?;
+                let through = crate::event::arrivals::head(&txn.systemstore()?, root).await?;
+                Ok((ids, through))
+            })
+        })
+        .await
     }
 
     /// Set the deletion marker of a chunk of documents in one engine-retried
-    /// transaction. It reads nothing and puts only markers, which no update
-    /// writes, so an update never makes it run again.
+    /// transaction. It checks for prior markers, not the documents writers
+    /// update, so a concurrent update cannot make it run again.
     async fn mark_chunk_deleted(
         self: &Arc<Self>,
         context: &RequestContext,
@@ -151,6 +197,24 @@ impl crate::database::DB {
         .await
     }
 
+    // The marker already hides the row. Read its retained series before
+    // dropping the blob; only the canonical owner can release the claim.
+    async fn release_truncated_series(
+        collection: &Collection,
+        datastore: &datastore::NamespaceView,
+        short_id: u64,
+        doc_id: &str,
+    ) -> Result<()> {
+        let id = document::DocID::from_string(doc_id)?;
+        if let Some((doc, _)) = collection
+            .get_with_datastore_include_deleted(datastore, short_id, &id, false)
+            .await?
+        {
+            collection.release_series(datastore, &doc).await?;
+        }
+        Ok(())
+    }
+
     async fn truncate_chunk_in(
         txn: &DbTxn,
         collection: &Collection,
@@ -163,6 +227,13 @@ impl crate::database::DB {
         let blockstore = txn.blockstore()?;
         let systemstore = txn.systemstore()?;
         for &doc_short_id in doc_short_ids {
+            let canonical = crate::docid::map::get_doc_id(&systemstore, doc_short_id).await?;
+            if collection.schema().downsample_source.is_some() {
+                if let Some(id) = &canonical {
+                    Self::release_truncated_series(collection, &datastore, doc_short_id, id)
+                        .await?;
+                }
+            }
             for key in [
                 collection.doc_key(doc_short_id),
                 collection.deleted_key(doc_short_id),
@@ -184,13 +255,17 @@ impl crate::database::DB {
             .await?;
             crate::read::related_history::forget(&systemstore, doc_short_id).await?;
 
-            let doc_id = crate::docid::map::get_doc_id(&systemstore, doc_short_id)
-                .await?
-                .ok_or_else(|| {
-                    Error::InvalidDocument(format!(
+            let doc_id = match canonical {
+                Some(doc_id) => doc_id,
+                // A dagless delete that committed after the documents were
+                // listed took the identity with it, and there are no blocks.
+                None if collection.schema().is_dagless => continue,
+                None => {
+                    return Err(Error::InvalidDocument(format!(
                         "document short ID {doc_short_id} has no canonical DocID"
-                    ))
-                })?;
+                    )))
+                }
+            };
             crate::document_projection::project_document(&(datastore), collection.name(), &doc_id)
                 .await?;
             crate::block::cleanup::delete_owned_dag(
@@ -205,6 +280,11 @@ impl crate::database::DB {
             // does not trip the create duplicate check.
             crate::docid::map::delete_doc_id_mappings(&systemstore, doc_short_id).await?;
         }
+        let note = crate::sync_query::NoteTo {
+            collection_root_id: collection.resolved_root_id(),
+            requests: txn.owed_requests(),
+        };
+        crate::sync_query::note_many(&headstore, note, doc_short_ids).await?;
         Ok(())
     }
 
@@ -236,6 +316,48 @@ impl crate::database::DB {
             })
         })
         .await
+    }
+
+    /// Notes, for the collection's sync queries, the documents created after
+    /// the truncate collected its short IDs: the prefix delete below removes
+    /// their values too, and no other write of theirs says so.
+    async fn note_created_during_truncate(txn: &DbTxn, collection: &Collection) -> Result<()> {
+        use storage::keys::doc_id_index::decode_doc_short_id;
+
+        let datastore = txn.datastore()?;
+        let headstore = txn.headstore()?;
+        let prefix = collection.collection_key_prefix();
+        let mut iter = datastore
+            .iterator(IterOptions::new().with_prefix(prefix.clone()))
+            .await
+            .map_err(Error::from)?;
+        let mut last = None;
+        let mut created = Vec::new();
+        while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+            if let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix.len()..]) {
+                if last != Some(doc_short_id) {
+                    created.push(doc_short_id);
+                    last = Some(doc_short_id);
+                }
+            }
+        }
+        iter.close().await.map_err(Error::Storage)?;
+        // The final prefix deletion removes these rows too. Compare each
+        // owner rather than clearing claims for the whole namespace.
+        if collection.schema().downsample_source.is_some() && !created.is_empty() {
+            let systemstore = txn.systemstore()?;
+            for &short_id in &created {
+                if let Some(id) = crate::docid::map::get_doc_id(&systemstore, short_id).await? {
+                    Self::release_truncated_series(collection, &datastore, short_id, &id).await?;
+                }
+            }
+        }
+        let note = crate::sync_query::NoteTo {
+            collection_root_id: collection.resolved_root_id(),
+            requests: txn.owed_requests(),
+        };
+        crate::sync_query::note_many(&headstore, note, &created).await?;
+        Ok(())
     }
 
     async fn truncate_metadata_in(txn: &DbTxn, collection: &Collection) -> Result<()> {
@@ -293,16 +415,6 @@ impl crate::database::DB {
             .collect();
         fulltext_ids.sort_unstable();
         fulltext_ids.dedup();
-        let mut vector_indexes: Vec<&schema::IndexDescription> = Vec::new();
-        for index in versions
-            .iter()
-            .flat_map(|version| version.indexes.iter())
-            .filter(|index| index.is_vector())
-        {
-            if !vector_indexes.iter().any(|seen| seen.id == index.id) {
-                vector_indexes.push(index);
-            }
-        }
 
         // Index entries go one declared index at a time, failed builds
         // included: a short ID below 240 is one raw byte, so the collection's
@@ -320,16 +432,6 @@ impl crate::database::DB {
         // score is computed over.
         for index_id in fulltext_ids {
             delete_prefix(&datastore, FullTextIndex::prefix_for(short_id, index_id)).await?;
-        }
-        // A vector index keeps its graph, its meta singleton, its trained
-        // state and its pending log positions; clearing the epoch clears them
-        // and truncates the log through what it kept. This is the storage
-        // operation, not a constructed engine: deleting stored keys needs an
-        // ID, not parameters a legacy definition may hold as invalid.
-        for index in vector_indexes {
-            let mut datastore = datastore.clone();
-            crate::index::vector::index::clear_index_epoch(&mut datastore, short_id, index.id)
-                .await?;
         }
         // Searchable-encryption artifacts, including those a replicator
         // received for documents it may not hold (Go collection_truncate.go).
@@ -354,6 +456,7 @@ impl crate::database::DB {
 
         crate::block::cleanup::delete_owned_dag(&blockstore, &systemstore, &block_cids, "").await?;
 
+        Self::note_created_during_truncate(txn, collection).await?;
         for prefix in ["/d/", "/del/", "/v/"] {
             delete_prefix(&datastore, format!("{prefix}{collection_id}/").into_bytes()).await?;
         }

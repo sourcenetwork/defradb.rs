@@ -226,9 +226,19 @@ fn index_kinds() -> impl Strategy<Value = IndexKind> {
             any::<u32>(),
             any::<u64>(),
             any::<bool>(),
+            any::<bool>(),
         )
             .prop_map(
-                |(r, l_build, l_search, alpha_percent, m, sample_bytes, resident_codes)| {
+                |(
+                    r,
+                    l_build,
+                    l_search,
+                    alpha_percent,
+                    m,
+                    sample_bytes,
+                    resident_codes,
+                    codes_only,
+                )| {
                     DiskAnnParams {
                         r,
                         l_build,
@@ -237,6 +247,7 @@ fn index_kinds() -> impl Strategy<Value = IndexKind> {
                         m,
                         sample_bytes,
                         resident_codes,
+                        codes_only,
                     }
                 },
             ),

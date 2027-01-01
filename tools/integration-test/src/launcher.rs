@@ -78,8 +78,10 @@ impl ProcessSpec {
         }
     }
 
-    /// A `defradb start` command on `rootdir`, binding an OS-picked HTTP port
-    /// and leaving P2P, encryption, signing and searchable encryption off.
+    /// A `defradb start` command on `rootdir`, binding an OS-picked HTTP port,
+    /// running its workers unpinned and leaving P2P, encryption, signing and
+    /// searchable encryption off. As with `--store`, adding a second
+    /// `--worker-placement` argument is refused.
     pub fn defradb(binary: impl Into<PathBuf>, rootdir: impl AsRef<Path>) -> Self {
         let rootdir = rootdir.as_ref().display().to_string();
         let mut spec = Self::new(binary);
@@ -99,6 +101,8 @@ impl ProcessSpec {
             "--no-signing".to_owned(),
             "--no-searchable-encryption".to_owned(),
         ]);
+        spec.args
+            .extend(crate::placement::UNPINNED_START.map(str::to_owned));
         spec.env
             .push(("DEFRA_DEVELOPMENT".to_owned(), "false".to_owned()));
         spec
@@ -496,7 +500,7 @@ fn terminate(child: &mut Child) {
 }
 
 #[cfg(unix)]
-fn kill_process_tree(child: &mut Child) {
+pub(crate) fn kill_process_tree(child: &mut Child) {
     // SAFETY: kill(2) takes no pointers. A negative pid targets the process
     // group created for this child, including descendants that inherited its
     // output pipes.
@@ -507,7 +511,7 @@ fn kill_process_tree(child: &mut Child) {
 }
 
 #[cfg(not(unix))]
-fn kill_process_tree(child: &mut Child) {
+pub(crate) fn kill_process_tree(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }

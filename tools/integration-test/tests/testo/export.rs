@@ -30,6 +30,31 @@ fn action_exports_in_the_corpus_shape_and_maps_retry_twins() {
     );
 }
 
+#[test]
+fn the_reopen_gate_actions_survive_export() {
+    use integration_test::actions::{Actions, ExpectHeldCompiledQueryRan, WaitCompiledQueryHeld};
+    // The export writes a scenario through `Actions::wires`, which returns nothing for an action
+    // with no registry entry: that is how the reopen scenario lost these two. Both must come out as
+    // their own step, not as no step at all.
+    let actions = [
+        Actions::from(WaitCompiledQueryHeld::default()),
+        Actions::from(ExpectHeldCompiledQueryRan::default()),
+    ];
+    let ops: Vec<String> = actions
+        .iter()
+        .flat_map(Actions::wires)
+        .map(|step| step.op)
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            "node.waitCompiledQueryHeld",
+            "node.expectHeldCompiledQueryRan"
+        ],
+        "the gate actions must export as steps, or the reopen scenario drops them"
+    );
+}
+
 /// A store restore cut short exports as a step of its own, which reads back
 /// as the same action, so an exported scenario still marks the store
 /// directory before the node it expects to refuse it starts.

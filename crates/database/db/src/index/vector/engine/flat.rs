@@ -2,8 +2,8 @@
 //!
 //! The oracle a differential test needs: an approximate index cannot be checked
 //! against another approximate one. It also keeps [`VectorIndexEngine`] honest,
-//! since a trait with one implementor is a guess. Not exposed as a
-//! user-selectable kind.
+//! since a trait with one implementor is a guess. Exposed as Rust's `flat`
+//! vector-index kind; Go has no Flat algorithm.
 
 use super::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
 use crate::index::error::Result;
@@ -62,7 +62,9 @@ where
     }
 
     async fn delete(&mut self, id: NodeId) -> Result<bool> {
-        let Some(mut node) = self.store.get_node(id).await? else {
+        // The value as stored: a trained node has no vector of its own, and
+        // putting it back must not reintroduce one.
+        let Some(mut node) = self.store.get_node_stored(id).await? else {
             return Ok(false);
         };
         if node.deleted {
@@ -106,10 +108,7 @@ pub(super) async fn scan_nearest(
     // without sorting the entire corpus.
     let mut best = std::collections::BinaryHeap::new();
     let exhausted = store
-        .scan_nodes(budget, &mut |node| {
-            if !admit.admits(node.id) {
-                return Ok(());
-            }
+        .scan_nodes_admitted(budget, admit, &mut |node| {
             let candidate = Ranked {
                 id: node.id,
                 distance: metric.distance_stored(query, &node.vector),

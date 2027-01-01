@@ -21,7 +21,9 @@
 // operator re-adds on the Rust node; and the node's own keys and identity.
 // A store holding a migration placeholder is refused, since Go mints a version
 // it holds no definition of, and so is document access control the Rust node
-// cannot hold, by name.
+// cannot hold, naming every rule and the documents it is on; with
+// --lock-broken-access those documents are carried locked instead, owned by
+// the node's own identity (or the --locked-owner DID) and shared with no one.
 package main
 
 import (
@@ -38,12 +40,17 @@ import (
 
 const usage = `defradb-convert converts a stopped Go DefraDB node's store into a block backup.
 
-usage: defradb-convert <go-root> -o <file.car> [--include-keys]
+usage: defradb-convert <go-root> -o <file.car> [--include-keys] [--lock-broken-access [--locked-owner <did>]]
 
-  <go-root>       the Go node's root directory (the one holding data/ and keys/)
-  -o              the backup file to write
-  --include-keys  write the keys of encrypted documents, in plaintext; without
-                  it a store holding an encrypted document is refused
+  <go-root>             the Go node's root directory (the one holding data/ and keys/)
+  -o                    the backup file to write
+  --include-keys        write the keys of encrypted documents, in plaintext; without
+                        it a store holding an encrypted document is refused
+  --lock-broken-access  carry the documents a document access-control rule the Rust
+                        node cannot carry is on, locked; without it such a store is
+                        refused
+  --locked-owner        the DID that owns the locked documents, in place of the node
+                        identity the Go node's keyring holds
 
 The store is opened read-only and the node must be stopped. An encrypted-at-rest
 store needs its keyring password in DEFRA_KEYRING_SECRET, as the Go node reads it.
@@ -68,12 +75,34 @@ Not carried, because this backup format holds none of it:
   - the node's keys and identity.
 
 A store holding a migration placeholder is refused by name rather than
-converted, since Go mints placeholder versions it holds no definition of. So is
-a policy the Rust node would refuse to add, a policied collection whose policy
-the node's local document ACP store does not hold, an archived relationship, a
-relationship the Rust node's import would refuse against its policy, and a
-document ACP store with no LOCK file. A backup path inside the source node's
-root is refused before anything is written.
+converted, since Go mints placeholder versions it holds no definition of.
+A backup path inside the source node's root is refused before anything is
+written, and so is a document ACP store with no LOCK file.
+
+Document access control the Rust node cannot carry is refused, naming every
+broken rule and the collection and documents it is on, all of them at once: a
+policy the Rust node would refuse to add, a policied collection whose policy the
+node's local document ACP store does not hold (or a node with no such store),
+an archived relationship, and a relationship the Rust node's import would
+refuse against its policy (an actor that is not a DID the Rust node accepts,
+among them). With --lock-broken-access the store converts instead, and every
+document such a rule is on is carried locked: its only relationship is its
+owner, the node identity the Go node's keyring holds (node-identity-key), and
+who reads it on the restored node follows from that. A Rust node started on
+that keyring has that identity as its own. --locked-owner <did> names another
+owner, such as the identity of the node the backup is restored into, and hands
+the locked documents to whoever holds that DID's key; it must be the did:key a
+node derives from a public key. With neither, a locking conversion is refused.
+A collection under a
+policy that cannot be carried is restored under the policy the Rust node uses
+when it holds none (owner, admin, reader, updater, deleter), under the same
+ID, with all its documents locked.
+The conversion prints what it locked. On the Rust node, whoever holds the owning
+identity's key acts as it (defradb client --identity, or a token signed with
+that key; --identity-name node-identity-key on the node's keyring for the
+default owner, the node identity) and grants relations on a locked document with
+defradb client acp document relationship add. Ownership itself cannot move off
+that identity through the CLI or HTTP API today; see tools/go-convert/README.md.
 `
 
 func main() {
@@ -93,19 +122,25 @@ func run(args []string) error {
 	created := flags.Uint64("created", 0, "the Unix millisecond to stamp the backup with (default: now)")
 	includeKeys := flags.Bool("include-keys", false,
 		"write the keys of encrypted documents into the backup, in plaintext")
+	lockBroken := flags.Bool("lock-broken-access", false,
+		"carry the documents a broken document access-control rule is on, locked")
+	lockedOwner := flags.String("locked-owner", "",
+		"the DID that owns the locked documents (default: the node identity in the Go node's keyring)")
 	// Flags may come before or after the root directory, as a user types them.
 	reordered := make([]string, 0, len(args))
 	var positional []string
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
-		case arg == "-o" || arg == "--o" || arg == "-created" || arg == "--created":
+		case arg == "-o" || arg == "--o" || arg == "-created" || arg == "--created" ||
+			arg == "-locked-owner" || arg == "--locked-owner":
 			reordered = append(reordered, arg)
 			if i+1 < len(args) {
 				i++
 				reordered = append(reordered, args[i])
 			}
 		case strings.HasPrefix(arg, "-o=") || strings.HasPrefix(arg, "--o=") ||
-			strings.HasPrefix(arg, "-created=") || strings.HasPrefix(arg, "--created="):
+			strings.HasPrefix(arg, "-created=") || strings.HasPrefix(arg, "--created=") ||
+			strings.HasPrefix(arg, "-locked-owner=") || strings.HasPrefix(arg, "--locked-owner="):
 			reordered = append(reordered, arg)
 		case arg == "-h" || arg == "--help":
 			reordered = append(reordered, arg)
@@ -121,10 +156,14 @@ func run(args []string) error {
 	}
 	// An explicit `--created 0` is the Unix epoch, and the same store converts
 	// to the same bytes with it; only an omitted flag takes the current time.
-	stamped := false
+	// The same holds for `--locked-owner ""`, which is a name, and not one.
+	stamped, named := false, false
 	flags.Visit(func(visited *flag.Flag) {
-		if visited.Name == "created" {
+		switch visited.Name {
+		case "created":
 			stamped = true
+		case "locked-owner":
+			named = true
 		}
 	})
 	if len(positional) != 1 {
@@ -133,6 +172,14 @@ func run(args []string) error {
 	}
 	if *out == "" {
 		return errors.New("pass the backup file with -o")
+	}
+	if named && !*lockBroken {
+		return errors.New("--locked-owner names who owns the documents --lock-broken-access locks: pass both")
+	}
+	// Options takes an empty LockedOwner as none, so an empty name is checked
+	// here; convert.Run checks every other one.
+	if named && *lockedOwner == "" {
+		return convert.CheckLockedOwner(*lockedOwner)
 	}
 	root := positional[0]
 
@@ -146,7 +193,12 @@ func run(args []string) error {
 	if !stamped {
 		stamp = uint64(time.Now().UnixMilli())
 	}
-	report, err := convert.WriteFile(*out, s, convert.Options{Created: stamp, IncludeKeys: *includeKeys})
+	report, err := convert.WriteFile(*out, s, convert.Options{
+		Created:          stamp,
+		IncludeKeys:      *includeKeys,
+		LockBrokenAccess: *lockBroken,
+		LockedOwner:      *lockedOwner,
+	})
 	if err != nil {
 		return err
 	}
@@ -167,5 +219,26 @@ func run(args []string) error {
 	fmt.Printf("wrote %s: %d collections, %d blocks, trailer %s\n",
 		*out, len(report.Collections), report.Blocks, report.Trailer)
 	fmt.Printf("collections: %s\n", strings.Join(names, ", "))
+	if len(report.Locked) > 0 {
+		fmt.Printf("locked %d objects: owned by %s and shared with no one "+
+			"(README: Rules the Rust node cannot carry)\n", len(report.Locked), report.LockedOwner)
+		for _, locked := range report.Locked {
+			object := "document " + locked.Object
+			if locked.IsCollection {
+				object = "the collection's own history (" + locked.Object + ")"
+			}
+			fmt.Printf("  %s %s, under policy %s resource %s:\n", locked.Collection, object,
+				locked.Policy, locked.Resource)
+			for _, reason := range locked.Reasons {
+				fmt.Printf("    %s\n", reason)
+			}
+		}
+	}
+	for _, rule := range report.StandIns {
+		fmt.Printf("carried as the Rust node's default policy: %s\n", rule)
+	}
+	for _, dropped := range report.Dropped {
+		fmt.Printf("not carried, as it is on no document: %s\n", dropped)
+	}
 	return nil
 }

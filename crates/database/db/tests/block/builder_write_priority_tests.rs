@@ -130,7 +130,7 @@ fn legacy_exhausted_head_refuses_an_update_and_keeps_its_heads() {
             &db::block::heads::document::name("name", &exhausted),
             u64::MAX,
         );
-        db::block::heads::document::commit(&headstore, identity.doc_short_id, &write)
+        db::block::heads::document::commit(&headstore, identity.doc_short_id, &write, None)
             .await
             .unwrap();
         let seeded = db::block::heads::document::load(&headstore, identity.doc_short_id)

@@ -408,12 +408,19 @@ impl DB {
     }
 
     /// Check `permissions` in order on the node object for the identity acting
-    /// in `context`, in one evaluation.
+    /// in `context`, in one evaluation. A context that requires node access
+    /// control ([`RequestContext::with_node_acp_required`]) is refused while
+    /// it is off, outside development mode.
     pub async fn check_node_permissions_as(
         &self,
         context: &RequestContext,
         permissions: &[NodePermission],
     ) -> Result<()> {
+        if context.node_acp_required() {
+            return self
+                .check_required_node_permissions(context, permissions)
+                .await;
+        }
         let nac = match self.nac_manager() {
             Some(nac) => nac,
             None => return Ok(()),
@@ -434,6 +441,35 @@ impl DB {
             .await
             .map_err(|error| Error::Acp(error.to_string()))?;
         authorized(decided)
+    }
+
+    /// [`Self::check_node_permissions_as`] for a context that requires node
+    /// access control. Its status and the decision come from one read. The
+    /// node's own identity holds every permission, so only the status is asked
+    /// for it.
+    async fn check_required_node_permissions(
+        &self,
+        context: &RequestContext,
+        permissions: &[NodePermission],
+    ) -> Result<()> {
+        let off = || self.require_development(crate::DevelopmentOperation::P2pManagement);
+        let Some(nac) = self.nac_manager() else {
+            return off();
+        };
+        let resolved = acting_did(context);
+        let asked = match resolved.is_some() && resolved == self.node_did() {
+            true => &[],
+            false => permissions,
+        };
+        let did = resolved.unwrap_or_else(Did::wildcard);
+        let decided = nac
+            .decide_while_enabled(&did, asked)
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        match decided {
+            Some(decided) => authorized(decided),
+            None => off(),
+        }
     }
 
     /// Check [`NodePermission::go_order`] for `permission` against

@@ -11,6 +11,7 @@ use axum::{
     },
     Json,
 };
+use futures::future::Either;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
 
@@ -26,8 +27,8 @@ where
 use db::stream::delivery::{self, DeliveryQuery, SubscriptionRequest};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::subscription::{
-    is_subscription_operation_with_limits, subscription_collection_filter,
-    subscription_collection_name_with_limits, validate_subscription_with_limits,
+    selected_operation_is_subscription_with_limits, subscription_collection_filter,
+    subscription_collection_name_with_limits,
 };
 use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
 
@@ -74,9 +75,6 @@ pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> crate::Re
             .iter()
             .find(|s| s.is_encrypted)
             .map(|select| select.collection_name.as_str()),
-        ParsedOperation::Subscription { select, .. } => select
-            .is_encrypted
-            .then_some(select.collection_name.as_str()),
         ParsedOperation::Export(plan) => plan.encrypted_collection(),
         _ => None,
     };
@@ -90,22 +88,71 @@ pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> crate::Re
 
 /// Fast check for whether a query could be a subscription.
 ///
-/// Returns `false` if the query definitely starts with `mutation` or `query` or `{`,
-/// which means it cannot be a subscription. Returns `true` if the query might be a
-/// subscription (starts with `subscription` or is ambiguous), requiring a full parse.
+/// Without an operation name, leading mutation/query/anonymous forms take the
+/// plain request path. Named requests must inspect the whole document instead.
 fn might_be_subscription(query: &str) -> bool {
     let trimmed = query.trim_start();
-    // mutation/query/anonymous queries are definitely not subscriptions
     !(trimmed.starts_with("mutation") || trimmed.starts_with("query") || trimmed.starts_with('{'))
 }
 
-/// Check if a request has an `Accept: text/event-stream` header.
+/// A subscription needs an explicit, acceptable event-stream range. Accept
+/// can be a single list or several field lines (RFC 9110 sections 5.2, 12.5.1).
 fn wants_sse(headers: &HeaderMap) -> bool {
     headers
-        .get("accept")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.contains("text/event-stream"))
-        .unwrap_or(false)
+        .get_all(axum::http::header::ACCEPT)
+        .iter()
+        .filter_map(|field| field.to_str().ok())
+        .flat_map(|field| split_unquoted(field, ','))
+        .any(accepts_event_stream)
+}
+
+// A comma or semicolon in a quoted parameter is data, not a separator.
+fn split_unquoted(value: &str, separator: char) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    let mut escaped = false;
+    value.split(move |c| {
+        if escaped {
+            escaped = false;
+        } else if c == '"' {
+            quoted = !quoted;
+        } else if quoted && c == '\\' {
+            escaped = true;
+        } else if !quoted && c == separator {
+            return true;
+        }
+        false
+    })
+}
+
+fn accepts_event_stream(range: &str) -> bool {
+    let mut parts = split_unquoted(range, ';').map(str::trim);
+    if !parts
+        .next()
+        .is_some_and(|media| media.eq_ignore_ascii_case("text/event-stream"))
+    {
+        return false;
+    }
+    let mut weighted = false;
+    for param in parts {
+        let (name, value) = param.split_once('=').unwrap_or((param, ""));
+        if name.trim().eq_ignore_ascii_case("q") {
+            if weighted || !positive_quality(value.trim()) {
+                return false;
+            }
+            weighted = true;
+        }
+    }
+    true
+}
+
+// RFC 9110 section 12.4.2: at most three fractional digits, no exponent.
+fn positive_quality(value: &str) -> bool {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if fraction.len() > 3 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let nonzero = fraction.bytes().any(|b| b != b'0');
+    matches!((whole, nonzero), ("0", true) | ("1", false))
 }
 
 /// The refusal a GraphQL GET whose operation is a mutation answers.
@@ -327,52 +374,30 @@ pub async fn graphql_transactional(
     headers: HeaderMap,
     Json(request): Json<TransactionalQueryRequest>,
 ) -> crate::Result<Response> {
-    // Validate encrypted field queries require P2P
-    check_encrypted_fields(&state, &request.query)?;
-
     let is_write = graphql_is_write(
         &request.query,
         request.operation_name.as_deref(),
         state.query_limits,
     );
 
-    // Check if this is a subscription query.
-    // Fast path: skip the full GraphQL parse for mutations/queries (the common case).
-    // Only do the full parse when the query might be a subscription.
+    // Named selection can choose a subscription after a query in the document.
     // A subscription sent without SSE runs as a plain request, as Go's does,
     // so an invalid one reports its GraphQL errors; a valid one is refused
     // after it, below.
-    let subscription = might_be_subscription(&request.query)
-        && is_subscription_operation_with_limits(
+    let subscription = (request.operation_name.is_some() || might_be_subscription(&request.query))
+        && selected_operation_is_subscription_with_limits(
             &request.query,
-            request.variables.as_ref(),
             request.operation_name.as_deref(),
             state.query_limits,
         );
     if subscription && wants_sse(&headers) {
-        state
-            .executor
-            .check_subscription_access_as(
-                &identity.context(),
-                &request.query,
-                request.variables.as_ref(),
-                request.operation_name.as_deref(),
-            )
-            .await
-            .map_err(|error| http_error_from_backend_message(error.to_string()))?;
-        // Validate before opening the stream. The per-event path enforces the
-        // same rules, but by then the only place left to report a failure is
-        // the log -- the caller would hold a healthy stream that never fires.
-        validate_subscription_with_limits(
-            &request.query,
-            request.operation_name.as_deref(),
-            state.query_limits,
-        )
-        .map_err(|error| HttpError::BadRequest(error.to_string()))?;
         return graphql_sse(state, identity, request)
             .await
             .map(|sse| sse.into_response());
     }
+
+    // SSE validates against Subscription, not the query-only encrypted fields.
+    check_encrypted_fields(&state, &request.query)?;
 
     let query_request = QueryRequest {
         query: request.query,
@@ -458,11 +483,32 @@ async fn graphql_sse(
     identity: ExtractIdentity,
     request: TransactionalQueryRequest,
 ) -> crate::Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>> {
+    // The text's refusal is a fact of the schema, not of the caller's access
+    // or the node's state, so it is answered first, as Go does: before the
+    // access check, which has no root to scope for an unsupported one, and
+    // before anything subscribes.
+    if let Some(refusal) = delivery::refused_open(
+        &request.query,
+        request.variables.as_ref(),
+        request.operation_name.as_deref(),
+        state.query_limits,
+    ) {
+        return Ok(sse(Either::Left(refusal)));
+    }
+    state
+        .executor
+        .check_subscription_access_as(
+            &identity.context(),
+            &request.query,
+            request.variables.as_ref(),
+            request.operation_name.as_deref(),
+        )
+        .await
+        .map_err(|error| http_error_from_backend_message(error.to_string()))?;
     let event_bus = state.event_bus.as_ref().ok_or_else(|| {
         HttpError::ServiceUnavailable("event bus is not available for subscriptions".to_string())
     })?;
 
-    let subscription = event_bus.subscribe_closing_on_overflow(&[events::EventName::Update]);
     let did = identity.did().cloned();
     let acting_did = did.as_ref().map(|d| d.as_str().to_string());
     // Every per-event query presents the subscriber's bearer; the delivery
@@ -490,6 +536,9 @@ async fn graphql_sse(
         limits: state.query_limits,
         collection_id,
     };
+    // Subscribed only now: the stream owns the handle, so a refusal by the
+    // open query or a client that goes away drops it and leaves the bus.
+    let subscription = event_bus.subscribe_closing_on_overflow(&[events::EventName::Update]);
     let closing = state.edge.closing();
     // Signing configuration is fixed; authorization is resolved for each event.
     let queries = SubscriberQueries {
@@ -498,12 +547,12 @@ async fn graphql_sse(
         state,
         identity,
     };
-    Ok(sse(delivery::graphql(
+    Ok(sse(Either::Right(delivery::graphql(
         subscription,
         subscriber,
         closing,
         queries,
-    )))
+    ))))
 }
 
 /// The stable ID of the collection a subscription's plain root selection

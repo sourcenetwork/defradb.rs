@@ -17,7 +17,7 @@ use identity::Identity as _;
 use storage::{DynStore, Store as _};
 
 use super::{open_backup, read_chunk};
-use crate::commands::start::{embedding_api_key, regolith_options, Node};
+use crate::commands::start::{compaction_options, embedding_api_key, regolith_options, Node};
 use crate::config::{AcpDocumentType, Config, DatastoreType};
 use crate::error::{Error, Result};
 
@@ -144,7 +144,7 @@ async fn open(
         Ok(backend) => Arc::new(DynStore::new(Arc::new(backend))),
         Err(error) => return Err(store_refusal(&path, error)),
     };
-    let mut db_options = db::DbOptions::new()
+    let mut db_options = compaction_options(db::DbOptions::new(), &config.datastore)
         .with_max_txn_retries(config.datastore.max_txn_retries)
         .with_vector_memory_budget(config.datastore.vector_memory_budget)
         .with_max_merge_depth(config.datastore.max_merge_depth)

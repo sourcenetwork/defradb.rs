@@ -546,7 +546,7 @@ pub fn parse_request_with_limits(
     limits: QueryLimits,
 ) -> Result<ParsedOperation> {
     parse_request_document(
-        parse_document(query)?,
+        &parse_document(query)?,
         query,
         variables,
         operation_name,
@@ -566,35 +566,60 @@ pub(crate) fn parse_document(query: &str) -> Result<Document<'_, String>> {
 }
 
 pub(crate) fn parse_request_document(
-    doc: Document<'_, String>,
+    doc: &Document<'_, String>,
     query: &str,
     variables: Option<&RapidHashMap<String, JsonValue>>,
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> Result<ParsedOperation> {
     super::fragment_cycles::check_fragment_cycles(&doc.definitions)?;
+    check_subscription_roots(doc, limits)?;
     if query.contains("export") {
-        if let Some(plan) = super::export::plan(&doc, operation_name, limits)? {
+        if let Some(plan) = super::export::plan(doc, operation_name, limits)? {
             return Ok(ParsedOperation::Export(std::sync::Arc::new(plan)));
         }
     }
     parse_operation_document(doc, query, variables, operation_name, limits, false)
 }
 
+/// Like Go, check every subscription's roots before an operation is
+/// selected, and before the introspection and export shortcuts, so a root no
+/// subscription serves is refused with the Subscription type's field error
+/// ahead of every plan error and of the SSE transport check, whatever else
+/// the document holds.
+fn check_subscription_roots(doc: &Document<'_, String>, limits: QueryLimits) -> Result<()> {
+    let mut fragments = FragmentMap::new();
+    for def in &doc.definitions {
+        if let Definition::Fragment(frag) = def {
+            fragments.insert(frag.name.clone(), frag);
+        }
+    }
+    for def in &doc.definitions {
+        if let Definition::Operation(OperationDefinition::Subscription(s)) = def {
+            crate::subscription::check_subscription_root(
+                &s.selection_set,
+                &fragments,
+                limits.max_fragment_nesting,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn parse_operation_document(
-    mut doc: Document<'_, String>,
+    doc: &Document<'_, String>,
     query: &str,
     variables: Option<&RapidHashMap<String, JsonValue>>,
     operation_name: Option<&str>,
     limits: QueryLimits,
     projection_fragments: bool,
 ) -> Result<ParsedOperation> {
-    super::variables::omit_unset_variables(&mut doc, variables, operation_name);
+    let doc = &*super::variables::omit_unset_variables(doc, variables, operation_name);
 
     // Check for introspection queries (__schema, __type, __typename) before
     // normal parsing. These are handled separately by executing against the
     // GraphQL schema.
-    if is_introspection_query(&doc) {
+    if is_introspection_query(doc) {
         return Ok(ParsedOperation::Introspection {
             query: query.to_string(),
         });

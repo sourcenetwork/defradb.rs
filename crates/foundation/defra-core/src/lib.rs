@@ -63,7 +63,7 @@ pub use lens_block::{
     build_lens_ipld_blocks, is_lens_block, CidBlock, LensConfigBlock, LensKeyValue,
     LensModuleBlock, LensModuleParts, LensWasmBlock,
 };
-pub use request_context::{RequestContext, SharedTransportSentinel};
+pub use request_context::{RequestContext, SharedTransportSentinel, P2P_MANAGEMENT_REFUSED};
 pub use signing::SigningKeyType;
 pub use store_backend::{parse_store_backend, StoreBackend};
 pub use text_op::{TextEdits, TextOp};

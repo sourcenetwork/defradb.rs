@@ -103,6 +103,12 @@ where
             };
             self.graph_insert(&trained, &mut graph, &mut sizes, id, &node.vector)
                 .await?;
+            // The node's vector is the document's from here on, so the copy
+            // the untrained scan needed is dropped now that the graph ranks
+            // by codes and re-ranks from the document.
+            if self.nodes_hold_no_vector() && !node.vector.is_empty() {
+                self.write_node(id, Vec::new()).await?;
+            }
         }
         self.put_graph_state(&graph).await?;
         // Written last: an insert reads this to decide the index is trained.

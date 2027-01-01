@@ -767,9 +767,11 @@ fn branching_from_an_inactive_renamed_version_keeps_the_registered_name() {
         .await
         .unwrap();
 
+        // The new version keeps its inactive parent's activity, so the
+        // registered name still resolves to the active base version.
         let collection = db.get_collection("Users").unwrap().unwrap();
-        assert_eq!(collection.name(), "Actors");
-        assert_ne!(collection.version_id(), renamed_id);
+        assert_eq!(collection.name(), "Users");
+        assert_eq!(collection.version_id(), base_id);
         assert!(db.get_collection("Actors").unwrap().is_none());
     })
     .unwrap();

@@ -7,7 +7,9 @@
 //! database is.
 pub mod budget;
 pub mod codec;
+pub mod documents;
 pub mod engine;
+pub(crate) mod epoch_cleanup;
 pub mod index;
 pub mod params;
 pub mod pending;

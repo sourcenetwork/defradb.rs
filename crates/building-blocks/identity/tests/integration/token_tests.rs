@@ -6,10 +6,23 @@
 use std::time::Duration;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use crypto::{generate_ed25519, generate_secp256k1, generate_secp256r1};
+use crypto::{generate_ed25519, generate_secp256k1, generate_secp256r1, KeyType};
 use identity::{
-    auth::verify_bearer, from_token, new_token, Error, Identity, IdentityKeyType, RawIdentity,
+    auth::{verify_bearer, Rejection},
+    from_token, from_token_with_resolver, key_reference, new_token, new_token_with_format, Error,
+    Identity, IdentityKeyType, KeyResolver, RawIdentity, ResolvedKey, TokenFormat,
 };
+
+struct SingleKeyResolver {
+    reference: String,
+    key: ResolvedKey,
+}
+
+impl KeyResolver for SingleKeyResolver {
+    fn resolve(&self, reference: &str) -> Option<ResolvedKey> {
+        (self.reference == reference).then(|| self.key.clone())
+    }
+}
 
 #[test]
 fn test_new_token_ed25519() {
@@ -466,4 +479,134 @@ fn test_invalid_base64_header() {
     assert!(result.is_err());
     let err = result.unwrap_err();
     assert!(matches!(err, Error::TokenDecoding(ref msg) if msg.contains("base64")));
+}
+
+#[test]
+fn ml_dsa_key_reference_token_fits_proxy_headers_and_resolves() {
+    let identity = RawIdentity::from_bytes(KeyType::MlDsa65, &[43; 32]).unwrap();
+    let token = new_token(
+        &identity,
+        Duration::from_secs(3600),
+        Some("example.test:9181".to_string()),
+        None,
+    )
+    .unwrap();
+    assert!(
+        token.len() + "Bearer ".len() <= 5 * 1024,
+        "ML-DSA-65 bearer header is {} bytes",
+        token.len() + "Bearer ".len()
+    );
+
+    let parts: Vec<&str> = std::str::from_utf8(&token).unwrap().split('.').collect();
+    let header: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+    let claims: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+    assert_eq!(header["ver"], 2);
+    assert!(header["kid"].as_str().is_some());
+    assert!(claims.get("sub").is_none());
+    assert!(claims.get("iss").is_none());
+
+    let reference = key_reference(IdentityKeyType::MlDsa65, identity.pub_key().raw());
+    assert_eq!(header["kid"], reference);
+    let resolver = SingleKeyResolver {
+        reference,
+        key: ResolvedKey {
+            key_type: IdentityKeyType::MlDsa65,
+            public_key: identity.pub_key().raw_owned(),
+        },
+    };
+    let token_identity = from_token_with_resolver(&token, &resolver).unwrap();
+    assert_eq!(token_identity.did().unwrap(), identity.did().unwrap());
+    assert_eq!(token_identity.key_type(), IdentityKeyType::MlDsa65);
+    assert_eq!(token_identity.pub_key().raw(), identity.pub_key().raw());
+    assert!(matches!(
+        verify_bearer(std::str::from_utf8(&token).unwrap(), &["example.test:9181"]),
+        Err(Error::Rejected(Rejection::InvalidToken))
+    ));
+}
+
+#[test]
+fn ml_dsa_legacy_full_key_token_still_authenticates() {
+    let identity = RawIdentity::from_bytes(KeyType::MlDsa65, &[44; 32]).unwrap();
+    let token = new_token_with_format(
+        &identity,
+        Duration::from_secs(3600),
+        Some("legacy.test".to_string()),
+        None,
+        TokenFormat::FullKey,
+    )
+    .unwrap();
+    let token_identity = from_token(&token).unwrap();
+    assert_eq!(token_identity.did().unwrap(), identity.did().unwrap());
+    assert_eq!(
+        token_identity.claims().sub,
+        identity.pub_key().to_hex_string()
+    );
+    assert_eq!(
+        token_identity.claims().iss,
+        identity.did().unwrap().to_string()
+    );
+    assert!(verify_bearer(std::str::from_utf8(&token).unwrap(), &["legacy.test"]).is_ok());
+}
+
+#[test]
+fn unknown_ml_dsa_key_reference_is_invalid_auth_token() {
+    let identity = RawIdentity::from_bytes(KeyType::MlDsa65, &[45; 32]).unwrap();
+    let token = new_token(
+        &identity,
+        Duration::from_secs(3600),
+        Some("unknown.test".to_string()),
+        None,
+    )
+    .unwrap();
+    let token = String::from_utf8(token).unwrap();
+    let parts: Vec<&str> = token.split('.').collect();
+    let mut header: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+    header["kid"] = serde_json::json!(format!("sha256:{}", "A".repeat(43)));
+    let modified_header = URL_SAFE_NO_PAD.encode(serde_json::to_string(&header).unwrap());
+    let modified = format!("{modified_header}.{}.{}", parts[1], parts[2]);
+
+    assert!(matches!(
+        from_token(modified.as_bytes()),
+        Err(Error::TokenDecoding(message)) if message.contains("unknown key reference")
+    ));
+    assert!(matches!(
+        verify_bearer(&modified, &["unknown.test"]),
+        Err(Error::Rejected(Rejection::InvalidToken))
+    ));
+}
+
+#[test]
+fn configured_identity_resolves_ml_dsa_key_reference() {
+    use defra_core::signing::{IdentityHold, SigningConfig, SigningKeyType};
+
+    let identity = RawIdentity::from_bytes(KeyType::MlDsa65, &[46; 32]).unwrap();
+    let did = identity.did().unwrap();
+    let hold = IdentityHold::new(
+        did.as_str(),
+        SigningConfig {
+            key_type: SigningKeyType::MlDsa65,
+            private_key_bytes: identity.private_key_bytes(),
+            public_key_bytes: identity.public_key_bytes(),
+            public_key_hex: identity.pub_key().to_hex_string(),
+            remote_signer: None,
+            signing_authorization: None,
+        },
+    )
+    .unwrap();
+    let token = new_token(
+        &identity,
+        Duration::from_secs(3600),
+        Some("configured.test".to_string()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(from_token(&token).unwrap().did().unwrap(), did);
+    drop(hold);
+    assert!(matches!(
+        verify_bearer(std::str::from_utf8(&token).unwrap(), &["configured.test"]),
+        Err(Error::Rejected(Rejection::InvalidToken))
+    ));
 }

@@ -311,13 +311,18 @@ where
             return self.scan_pending(m, None, every).await;
         };
         let cache = &codes.pending;
+        let epoch = self.store().epoch();
         let head = self.store().pending_log_head().await?;
         let copy = cache.load();
-        if copy.is_oversized() && copy.tag().is_some_and(|tag| tag.generation >= generation) {
+        if copy.is_oversized()
+            && copy
+                .tag()
+                .is_some_and(|tag| tag.epoch == epoch && tag.generation >= generation)
+        {
             return self.scan_pending(m, None, every).await;
         }
         let reload = match copy.tag() {
-            Some(tag) if tag.generation == generation => {
+            Some(tag) if tag.epoch == epoch && tag.generation == generation => {
                 if tag.position >= head {
                     copy.for_each_latest_through(head, m, latest);
                     return Ok(());
@@ -332,7 +337,7 @@ where
                 }
                 true
             }
-            Some(tag) => tag.generation < generation,
+            Some(tag) => (tag.epoch, tag.generation) < (epoch, generation),
             None => true,
         };
         if !reload {
@@ -341,6 +346,7 @@ where
         let mut segment = Segment::default();
         self.scan_pending(m, Some(&mut segment), every).await?;
         let tag = Tag {
+            epoch,
             generation,
             position: head,
         };
@@ -469,10 +475,14 @@ where
             if !seen.insert(candidate.id) || !admit.admits(candidate.id) {
                 continue;
             }
+            // The document's vector: the node's own where it keeps one, and
+            // else the field of the document the node indexes. A node whose
+            // document is gone or holds no vector is dropped here, exactly as
+            // a tombstone is.
             let Some(node) = self.store().get_node(candidate.id).await? else {
                 continue;
             };
-            if node.deleted {
+            if node.deleted || node.vector.is_empty() {
                 continue;
             }
             ranked.push(Neighbor {

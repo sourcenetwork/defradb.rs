@@ -7,6 +7,15 @@ use cid::Cid;
 use p2p::transport::PeerId;
 use p2p::{DynTransport, P2PTransport};
 
+/// The durable record and incarnation left by a replicator removal, plus the
+/// row the transaction deleted when the peer itself was removed.
+#[derive(Clone, Debug)]
+pub struct PersistedReplicatorRemoval {
+    pub incarnation: u64,
+    pub info: Option<p2p::ReplicatorInfo>,
+    pub removed: Option<p2p::ReplicatorInfo>,
+}
+
 /// Type-erased interface for transport-generic push operations.
 #[async_trait]
 pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
@@ -135,7 +144,14 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
 
     fn get_collection_name(&self, collection_id: &str) -> P2PResult<Option<String>>;
 
+    /// Every collection that can replicate.
     fn list_collections(&self) -> P2PResult<Vec<String>>;
+
+    /// Refuses `operation` on a collection that keeps no commits. A name this
+    /// node does not hold passes: the caller reports it.
+    fn require_history(&self, _name: &str, _operation: &'static str) -> P2PResult<()> {
+        Ok(())
+    }
 
     fn validate_replication_filters(&self, _filters: &p2p::ReplicationFilters) -> P2PResult<()> {
         Err(P2PError::invalid_input(
@@ -143,18 +159,19 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
         ))
     }
 
-    /// Drops `removed` from `peer_id`'s stored record, never adding a collection or a record.
-    async fn remove_persisted_collections(
-        &self,
-        peer_id: &str,
-        removed: &[String],
-    ) -> P2PResult<()>;
-
     async fn persist_replicator_info(&self, _info: &p2p::ReplicatorInfo) -> P2PResult<()> {
         Ok(())
     }
 
-    async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()>;
+    /// Remove `collections` from `peer_id`'s stored record (all of it when
+    /// `collections` is empty) in the transaction that reads it, and return the
+    /// record left, the row it deleted, and the incarnation that owns them, for
+    /// the live apply and cleanup.
+    async fn remove_persisted_replicator_collections(
+        &self,
+        peer_id: &str,
+        collections: &[String],
+    ) -> P2PResult<PersistedReplicatorRemoval>;
 
     async fn load_persisted_replicators(&self) -> P2PResult<Option<Vec<p2p::ReplicatorInfo>>> {
         Ok(None)
@@ -554,9 +571,31 @@ impl TransportDocPusher for DbTransportDocPusher {
     }
 
     fn list_collections(&self) -> P2PResult<Vec<String>> {
-        self.db
-            .list_collections()
-            .map_err(|error| P2PError::internal(format!("failed to list collections: {error}")))
+        let failed = |error| P2PError::internal(format!("failed to list collections: {error}"));
+        let mut names = Vec::new();
+        for name in self.db.list_collections().map_err(failed)? {
+            let dagless = self
+                .db
+                .get_collection(&name)
+                .map_err(failed)?
+                .is_some_and(|collection| collection.schema().is_dagless);
+            if !dagless {
+                names.push(name);
+            }
+        }
+        Ok(names)
+    }
+
+    fn require_history(&self, name: &str, operation: &'static str) -> P2PResult<()> {
+        let collection = self.db.get_collection(name).map_err(|error| {
+            P2PError::internal(format!("failed to look up collection '{name}': {error}"))
+        })?;
+        collection.map_or(Ok(()), |collection| {
+            collection
+                .schema()
+                .require_history(operation)
+                .map_err(|error| P2PError::invalid_input(error.to_string()))
+        })
     }
 
     fn validate_replication_filters(&self, filters: &p2p::ReplicationFilters) -> P2PResult<()> {
@@ -589,20 +628,6 @@ impl TransportDocPusher for DbTransportDocPusher {
         Ok(())
     }
 
-    async fn remove_persisted_collections(
-        &self,
-        peer_id: &str,
-        removed: &[String],
-    ) -> P2PResult<()> {
-        crate::replicator_persist::narrow(
-            &self.db.peerstore(),
-            self.db.options().retry_options(),
-            peer_id,
-            removed,
-        )
-        .await
-    }
-
     async fn persist_replicator_info(&self, info: &p2p::ReplicatorInfo) -> P2PResult<()> {
         let peer_id = info.peer_id_str();
         let peerstore = self.db.peerstore();
@@ -619,10 +644,40 @@ impl TransportDocPusher for DbTransportDocPusher {
             })
     }
 
-    async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()> {
+    async fn remove_persisted_replicator_collections(
+        &self,
+        peer_id: &str,
+        collections: &[String],
+    ) -> P2PResult<PersistedReplicatorRemoval> {
         let peerstore = self.db.peerstore();
-        peerstore.delete_replicator(peer_id).await.map_err(|error| {
-            P2PError::persistence(format!("failed to delete persisted replicator: {error}"))
+        let removed = collections.to_vec();
+        let removal = peerstore
+            .remove_replicator_collections(
+                peer_id,
+                removed.is_empty(),
+                crate::replicator_persist::removal_rewrite(removed),
+            )
+            .await
+            .map_err(|error| {
+                P2PError::persistence(format!("failed to remove replicator collections: {error}"))
+            })?;
+        let decode = |bytes: bytes::Bytes| {
+            p2p::ReplicatorInfo::from_bytes(&bytes).map_err(|error| {
+                P2PError::persistence(format!("failed to decode persisted replicator: {error}"))
+            })
+        };
+        let info = removal.bytes.map(decode).transpose()?;
+        let removed = removal.removed.and_then(|bytes| match decode(bytes) {
+            Ok(info) => Some(info),
+            Err(error) => {
+                tracing::warn!(%peer_id, %error, "the deleted replicator row could not be decoded");
+                None
+            }
+        });
+        Ok(PersistedReplicatorRemoval {
+            incarnation: removal.incarnation,
+            info,
+            removed,
         })
     }
 
