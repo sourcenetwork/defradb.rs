@@ -53,6 +53,7 @@ async fn start(directory: &Path, chain_id: u64, actor: u8, serves: bool) -> Node
             transport: Default::default(),
             data_dir: directory.join("vera"),
             deployment: EmbeddedVeraDeployment {
+                blocks_per_epoch: None,
                 sealed_bulletin: false,
                 chain_id,
                 threshold: 1,

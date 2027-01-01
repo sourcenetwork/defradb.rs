@@ -36,7 +36,8 @@
 \* After a shutdown the host may build the next node over the same directory.
 \* Its Vera node waits for the directory's lock. While the earlier Vera node
 \* still holds it, that wait would never end, so the start has a deadline
-\* (vera-embedded HostedNode::start) and fails when it passes.
+\* (vera-embedded HostedNode::start, HostedNode::start_offline_recovery) and
+\* fails when it passes.
 \*
 \* What must never happen:
 \*   1. a request is given a decision read from a state past its freshness

@@ -44,6 +44,7 @@ fn config(directory: &Path) -> HostConfig {
         transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
+            blocks_per_epoch: None,
             sealed_bulletin: false,
             chain_id: DEPLOYMENT,
             threshold: 1,
@@ -752,6 +753,7 @@ async fn a_cold_host_verifies_committee_history_before_its_first_device_change()
     let creator = DeviceKey::generate().unwrap();
     let mut settings = config(directory.path());
     let identity = SoloGenesis {
+        blocks_per_epoch: support::BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(serde_json::json!({
@@ -919,6 +921,7 @@ async fn idle_backup_refreshes_a_verified_read_through_the_holder() {
         edge::testing::reserved_loopback(),
     ];
     let identity = vera_node::SoloGenesis {
+        blocks_per_epoch: support::BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(serde_json::json!({"threshold":1,"keys":[ACCOUNT_KEY]}))

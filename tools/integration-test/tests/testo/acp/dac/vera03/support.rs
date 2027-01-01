@@ -32,6 +32,7 @@ pub(super) fn config(directory: &Path) -> HostConfig {
         transport: Default::default(),
         data_dir: directory.to_owned(),
         deployment: Deployment {
+            blocks_per_epoch: None,
             sealed_bulletin: false,
             chain_id: DEPLOYMENT,
             threshold: 1,

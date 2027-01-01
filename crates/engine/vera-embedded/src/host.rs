@@ -89,6 +89,13 @@ pub struct Deployment {
     /// Policies the deployment starts with. Part of its identity: a
     /// directory is reopened only with the list it was created with.
     pub policies: Vec<SeededPolicy>,
+    /// Blocks in each epoch, fixed when the deployment is created. Part of its
+    /// identity: a directory is reopened only with the same epoch length.
+    /// `None` uses [`vera_node::SOLO_BLOCKS_PER_EPOCH`]; shorter epochs let
+    /// tests cross epoch boundaries in fewer blocks. `vera.rs` refuses an epoch
+    /// shorter than four blocks (too short to hold a committee), and the epoch
+    /// length bounds how many devices a node tracks.
+    pub blocks_per_epoch: Option<u64>,
 }
 
 /// A policy a deployment holds from its first block. vera.rs derives its ID
@@ -405,6 +412,21 @@ impl HostedNode {
             .map_err(crate::Error::Host)
     }
 
+    /// Open an existing backup for offline term recovery without waiting for
+    /// an absent active device to answer. For a backup role, sets
+    /// [`vera_node::Backup::offline`] and clears `transport.proof_rpc` for this
+    /// start; switches made directly on this recovery host copy the running
+    /// settings (keeping `proof_rpc` cleared), while later starts or
+    /// [`HostedNode::restart`] rebuild settings from [`HostConfig`] with
+    /// `offline` cleared and `proof_rpc` restored.
+    pub async fn start_offline_recovery(config: HostConfig, edge: &Edge) -> crate::Result<Self> {
+        let (mut settings, threads) = placed(&config, None, edge)?;
+        configure_offline_recovery(&mut settings);
+        Self::start_placed(config, settings, threads, edge)
+            .await
+            .map_err(crate::Error::Host)
+    }
+
     /// [`start`](Self::start) with the node's settings changed by `tune`,
     /// for a test that needs what no host configures.
     #[cfg(test)]
@@ -703,8 +725,18 @@ fn launch(
     Box::pin(EmbeddedNode::start(settings))
 }
 
+fn configure_offline_recovery(settings: &mut EmbeddedConfig) {
+    if let Some(backup) = settings.backup_mut() {
+        backup.offline = true;
+        settings.transport.proof_rpc = None;
+    }
+}
+
 fn genesis(deployment: Deployment) -> Result<SoloGenesis, HostError> {
     Ok(SoloGenesis {
+        blocks_per_epoch: deployment
+            .blocks_per_epoch
+            .unwrap_or(vera_node::SOLO_BLOCKS_PER_EPOCH),
         sealed_bulletin: deployment.sealed_bulletin,
         chain_id: deployment.chain_id,
         operators: serde_json::from_value(serde_json::json!({

@@ -99,6 +99,7 @@ impl Deployed {
                     transport: Default::default(),
                     data_dir: vera.clone(),
                     deployment: EmbeddedVeraDeployment {
+                        blocks_per_epoch: None,
                         sealed_bulletin: false,
                         chain_id,
                         threshold: 1,

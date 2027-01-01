@@ -6,10 +6,14 @@
 //! stops without a handover and the phone takes the deployment over from its
 //! own newest block.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use defra_node::vera_embedded::{Error, HostConfig, HostError, HostedNode, TermCertificate};
-use defra_node::{EmbeddedVeraDevice, Node};
+use defra_node::vera_embedded::{
+    Error, HostConfig, HostError, HostTransport, HostedNode, TermCertificate,
+};
+use defra_node::{
+    EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDevice, EmbeddedVeraTransport, Node,
+};
 use serde_json::Value;
 use vera::vera_rs::RpcTransport as _;
 
@@ -49,6 +53,70 @@ fn offline_recovery_refuses_a_backup_without_switching() {
             Err(defra_node::Error::EmbeddedVeraRecoveryRequiresHome)
         ));
         assert!(!config.data_dir.exists());
+    })
+    .unwrap();
+}
+
+/// A reopening backup that asks the device it follows waits three seconds
+/// for committees and thirty for an answer when nobody is there.
+const ASKING: Duration = Duration::from_secs(33);
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
+fn offline_recovery_opens_without_waiting_for_absent_active_and_takes_over() {
+    workers::block_on(async {
+        let stranded = stranded().await;
+        stranded.phone.shutdown().await.expect("phone shutdown");
+
+        let keyring =
+            keyring::FileKeyring::open(stranded.directory.path().join("keys"), b"test-password")
+                .expect("keyring");
+        let switching = stranded.paired.switching().expect("switching");
+        let laptop = switching.devices[0].address;
+        let config = EmbeddedVeraConfig {
+            transport: EmbeddedVeraTransport::Provided(HostTransport {
+                proof_rpc: Some("http://127.0.0.1:1/".to_owned()),
+                ..Default::default()
+            }),
+            data_dir: stranded.directory.path().join("vera"),
+            deployment: identity(),
+            device: EmbeddedVeraDevice::Backup {
+                record: stranded.deployment.clone(),
+                active: laptop,
+                switching: Some(switching),
+            },
+            listen: stranded.paired.listen,
+            dialable: None,
+            start_deadline: PATIENCE,
+            stop_deadline: Duration::from_secs(30),
+            actor: EmbeddedVeraActor::Secp256k1Key(vec![43; 32].into()),
+            rpc_listen: None,
+            worker_dir: stranded.directory.path().join("worker"),
+            keyring: std::sync::Arc::new(keyring),
+            tuning: Default::default(),
+        };
+
+        let edge = edge::testing::edge();
+        let opening = Instant::now();
+        let recovery = defra_node::EmbeddedVeraRecovery::open(&config, &edge)
+            .await
+            .expect("offline recovery opens");
+        let opened = opening.elapsed();
+        assert!(
+            opened < ASKING / 2,
+            "offline recovery waited {opened:?} for an absent active device"
+        );
+
+        let change = until_settled(|| recovery.host().takeover_change()).await;
+        assert_eq!(change.term, 1);
+        recovery
+            .host()
+            .take_over(certify(change))
+            .await
+            .expect("offline recovery take over");
+        assert!(recovery.host().is_active().await);
+        assert_eq!(recovery.host().term().await.expect("term"), 1);
+        recovery.close().await.expect("close recovery");
     })
     .unwrap();
 }

@@ -49,6 +49,7 @@ impl Embedded {
                 transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: Deployment {
+                    blocks_per_epoch: None,
                     sealed_bulletin: false,
                     chain_id: DEPLOYMENT,
                     threshold: 1,

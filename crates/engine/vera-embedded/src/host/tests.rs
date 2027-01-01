@@ -16,6 +16,7 @@ pub(in crate::host) fn config(directory: &Path) -> HostConfig {
         transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
+            blocks_per_epoch: None,
             sealed_bulletin: false,
             chain_id: 9406,
             threshold: 1,
@@ -324,6 +325,71 @@ async fn a_hybrid_follow_without_a_signed_route_is_refused_only_for_its_term() {
     assert!(!routed.to_string().contains(UNROUTED), "{routed}");
     assert_eq!(routed.to_string(), direct.to_string());
     host.stop().await.expect("stop");
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
+fn genesis_uses_default_or_configured_blocks_per_epoch() {
+    let directory = tempfile::tempdir().unwrap();
+    let default_cfg = config(directory.path());
+    let default_genesis = super::genesis(default_cfg.deployment.clone()).expect("default genesis");
+    assert_eq!(
+        default_genesis.blocks_per_epoch,
+        vera_node::SOLO_BLOCKS_PER_EPOCH
+    );
+
+    let mut short_deployment = default_cfg.deployment;
+    short_deployment.blocks_per_epoch = Some(32);
+    let short_genesis = super::genesis(short_deployment).expect("short genesis");
+    assert_eq!(short_genesis.blocks_per_epoch, 32);
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
+async fn offline_recovery_config_sets_backup_offline_and_preserves_active_proof_rpc() {
+    let created = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = HostedNode::start(config(created.path()), &edge)
+        .await
+        .expect("hosted node");
+    let record = host.record().to_vec();
+    host.stop().await.expect("stop");
+
+    let key = DeviceKey::generate().expect("transport key");
+    let directory = tempfile::tempdir().unwrap();
+    let mut backup_cfg = config(directory.path());
+    backup_cfg.transport.proof_rpc = Some("http://127.0.0.1:1/".to_owned());
+    backup_cfg.device = HostDevice::Backup {
+        record: record.clone(),
+        active: "192.0.2.8:7400".parse().expect("address"),
+        switching: Some(Switching::new(key.clone(), Vec::new())),
+    };
+    let mut backup = device::settings(&backup_cfg).expect("backup settings");
+    assert!(!backup.backup_mut().expect("backup role").offline);
+    super::configure_offline_recovery(&mut backup);
+    assert!(backup.backup_mut().expect("backup role").offline);
+    assert!(backup.transport.proof_rpc.is_none());
+    // Rebuilding from HostConfig for a subsequent online start clears offline and restores proof_rpc.
+    let mut online_again = device::settings(&backup_cfg).expect("online settings");
+    assert!(!online_again.backup_mut().expect("backup role").offline);
+    assert_eq!(
+        online_again.transport.proof_rpc.as_deref(),
+        Some("http://127.0.0.1:1/")
+    );
+
+    let mut active_cfg = config(directory.path());
+    active_cfg.transport.proof_rpc = Some("http://127.0.0.1:1/".to_owned());
+    active_cfg.device = HostDevice::Active {
+        record: Some(record),
+        switching: Some(Switching::new(key, Vec::new())),
+    };
+    let mut active = device::settings(&active_cfg).expect("active settings");
+    super::configure_offline_recovery(&mut active);
+    assert!(active.backup_mut().is_none());
+    assert_eq!(
+        active.transport.proof_rpc.as_deref(),
+        Some("http://127.0.0.1:1/")
+    );
 }
 
 #[path = "restart_tests.rs"]

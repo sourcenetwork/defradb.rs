@@ -27,6 +27,7 @@ fn config(directory: &std::path::Path) -> HostConfig {
         transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
+            blocks_per_epoch: None,
             sealed_bulletin: false,
             chain_id: 9407,
             threshold: 1,

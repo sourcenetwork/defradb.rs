@@ -119,6 +119,7 @@ pub(crate) async fn own(
             transport: Default::default(),
             data_dir: spec.home.join("vera"),
             deployment: EmbeddedVeraDeployment {
+                blocks_per_epoch: None,
                 sealed_bulletin: false,
                 chain_id,
                 threshold: 1,

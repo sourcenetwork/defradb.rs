@@ -21,6 +21,7 @@ async fn bulletin_fences_follow_the_branch_that_survived_takeover() {
     let seed: [u8; 32] = keys[1].encode().as_slice().try_into().unwrap();
     let reader_device = ed25519_dalek::SigningKey::from_bytes(&seed);
     let identity = SoloGenesis {
+        blocks_per_epoch: super::support::BLOCKS_PER_EPOCH,
         sealed_bulletin: true,
         chain_id: CHAIN_ID,
         operators: serde_json::from_value(serde_json::json!({
