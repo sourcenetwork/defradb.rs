@@ -531,7 +531,10 @@ fn harness_args(options: &StartOptions, named: impl FlagNamed, signed_docs: bool
 /// Waits for `child` to exit, answering its status, or `None` if `deadline`
 /// passes first. The pipes are closed by now, so the child is on its way out;
 /// `std` offers only a blocking `wait`, which would outlast the deadline.
-fn wait_exit(child: &mut Child, deadline: Instant) -> std::io::Result<Option<ExitStatus>> {
+pub(crate) fn wait_exit(
+    child: &mut Child,
+    deadline: Instant,
+) -> std::io::Result<Option<ExitStatus>> {
     const POLL: Duration = Duration::from_millis(10);
     loop {
         if let Some(status) = child.try_wait()? {

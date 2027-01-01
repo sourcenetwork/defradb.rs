@@ -311,7 +311,7 @@ fn searchable_encryption_and_cached_views_resolve_collections() {
             txn.as_mut(),
             vec![
                 DatastoreSE::new("col-1", "name", vec![1, 2], "private-doc").bytes(),
-                ViewCacheKey::new(1, 0).bytes(),
+                ViewCacheKey::new(1, 0, 0).bytes(),
             ],
         )
         .await;
@@ -319,7 +319,7 @@ fn searchable_encryption_and_cached_views_resolve_collections() {
             txn.as_mut(),
             vec![
                 DatastoreSE::new("col-137", "name", vec![3, 4], "private-doc").bytes(),
-                ViewCacheKey::new(137, 300).bytes(),
+                ViewCacheKey::new(137, 0, 300).bytes(),
             ],
         )
         .await;
@@ -327,7 +327,7 @@ fn searchable_encryption_and_cached_views_resolve_collections() {
             txn.as_mut(),
             vec![
                 DatastoreSE::new("missing", "name", vec![], "doc").bytes(),
-                ViewCacheKey::new(999, 1).bytes(),
+                ViewCacheKey::new(999, 0, 1).bytes(),
             ],
         )
         .await;
@@ -338,6 +338,45 @@ fn searchable_encryption_and_cached_views_resolve_collections() {
         assert_eq!(stats.collections["col-137"].datastore, second);
         assert_eq!(stats.unattributed_datastore, unknown);
         assert!(!serde_json::to_string(&stats).unwrap().contains("private"));
+    })
+    .unwrap()
+}
+
+#[test]
+fn view_position_keys_count_as_their_views_indexes() {
+    workers::block_on(async {
+        use defra_core::view_block::GroupingId;
+        use storage::keys::ViewPositionKey;
+
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        stats_schema(txn.as_mut(), 7, vec![]).await;
+        let positions = stats_entries(
+            txn.as_mut(),
+            vec![
+                ViewPositionKey::new(7, 1, GroupingId([1; 32]), 0).bytes(),
+                ViewPositionKey::new(
+                    7,
+                    2,
+                    GroupingId([2; 32]),
+                    ViewPositionKey::EMPTY_GROUP_INDEX,
+                )
+                .bytes(),
+            ],
+        )
+        .await;
+        let unknown = stats_entries(
+            txn.as_mut(),
+            vec![ViewPositionKey::new(999, 1, GroupingId([3; 32]), 0).bytes()],
+        )
+        .await;
+        txn.commit().await.unwrap();
+        let txn = store.new_txn(true).await.unwrap();
+        let stats = storage_stats::collect(txn.as_ref(), false).await.unwrap();
+        let view = &stats.collections["col-7"];
+        assert_eq!(view.datastore, positions);
+        assert_eq!(view.datastore_by_kind["indexes"], positions);
+        assert_eq!(stats.unattributed_datastore, unknown);
     })
     .unwrap()
 }

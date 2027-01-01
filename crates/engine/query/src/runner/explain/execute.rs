@@ -316,6 +316,15 @@ impl QueryRunner {
                 Some(collection) => estimate_select(fetcher, collection, select).await?,
                 None => None,
             };
+            let view_orders = self
+                .view_orders(&select.collection_name, &collections_map)
+                .await;
+            let live_views = super::super::live_views::live_views(
+                fetcher,
+                &select.collection_name,
+                &collections_map,
+            )
+            .await?;
             let fetcher_arc = FetcherWrapper::new(fetcher);
             let collections: Vec<CollectionVersion> =
                 collections_map.values().map(|c| (**c).clone()).collect();
@@ -342,7 +351,9 @@ impl QueryRunner {
                 .with_retry_inputs(self.retry_inputs.clone())
                 .with_chunk_cut_cache(self.chunk_cuts.clone())
                 .with_cutters(self.cutters.clone())
-                .with_index_estimates(index_estimates);
+                .with_index_estimates(index_estimates)
+                .with_live_views(live_views)
+                .with_view_orders(view_orders);
             if !fts_scores.is_empty() {
                 planner = planner.with_fts_scores(fts_scores);
             }

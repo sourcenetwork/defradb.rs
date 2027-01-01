@@ -631,6 +631,10 @@ pub struct Select {
     pub document_mapping: DocumentMapping,
     /// Whether @exhaustive directive is active
     pub exhaustive: bool,
+    /// Whether this is a relation list of a view's query whose children are
+    /// read once for every parent, not again for each: docID is its last
+    /// sort key, so reading one parent's children can never stop early.
+    pub(crate) read_once: bool,
     /// Whether this select originates from a `_cursor { ... }` GraphQL wrapper.
     /// When true, the planner installs a CursorNode and forces planner routing.
     pub is_cursor: bool,
@@ -668,6 +672,7 @@ impl Select {
             selection_type: SelectionType::Object,
             document_mapping: DocumentMapping::new(),
             exhaustive: false,
+            read_once: false,
             is_cursor: false,
             cursor_params: None,
             cursor_page_info: CursorPageInfoFields::default(),

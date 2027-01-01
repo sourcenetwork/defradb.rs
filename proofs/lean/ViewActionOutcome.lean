@@ -3,9 +3,9 @@ any other observation requires a transaction that decides from current
 presence. That transaction fails a present record and never recreates an
 absent one.
 Rust: crates/database/db/src/database/action/view_outcome.rs DB::reconcile_view_actions;
-crates/database/db/src/view/ops.rs DB::refresh_views_as;
-crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections.
-Both callers reconcile failures before materialization too: an initial
+its caller is crates/database/db/src/view/builds.rs DB::run_view_builds, the build
+AddView and RefreshViews start once they have committed.
+It reconciles failures before materialization too: an initial
 checkpoint failure or a registration-plan cancellation failure.
 -/
 namespace ViewActionOutcome

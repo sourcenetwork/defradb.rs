@@ -7,167 +7,10 @@ use async_trait::async_trait;
 use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value as JsonValue;
 
-use crate::document::{project_blob_partial, BlobBytes, BlobRead, DocumentMapping};
+use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::mapper::{Limit, Requestable, Select};
-use crate::planner::{Doc, ExecInfo, PlanNode};
-
-/// Reads the rows of a view's source query: applies its nested relation limits and
-/// gives each Blob as the query selects it.
-///
-/// The normal query runner does both after relation aggregates run and when it
-/// renders a row. A view's source runs inside the view node, so both come before the
-/// source is handed to a lens or mapped into the view's output.
-pub(crate) struct ViewSourceNode {
-    source: Box<dyn PlanNode>,
-    document_mapping: DocumentMapping,
-    relations: Vec<RelationLimit>,
-    blobs: Vec<(usize, BlobRead)>,
-    is_lensed: bool,
-    current_doc: Doc,
-}
-
-struct RelationLimit {
-    index: usize,
-    limit: Option<Limit>,
-    children: Vec<JsonRelationLimit>,
-}
-
-struct JsonRelationLimit {
-    output_name: String,
-    limit: Option<Limit>,
-    children: Vec<JsonRelationLimit>,
-}
-
-impl ViewSourceNode {
-    pub(crate) fn wrap(
-        source: Box<dyn PlanNode>,
-        document_mapping: &DocumentMapping,
-        select: &Select,
-        is_lensed: bool,
-    ) -> Box<dyn PlanNode> {
-        let relations = select
-            .fields
-            .iter()
-            .filter_map(|requestable| {
-                let Requestable::Select(nested) = requestable else {
-                    return None;
-                };
-                let children = json_relation_limits(&nested.fields);
-                if nested.limit.is_none() && children.is_empty() {
-                    return None;
-                }
-                let index = document_mapping
-                    .try_find_index_from_render_key(nested.field.output_name())
-                    .or_else(|| document_mapping.first_index_of_name(&nested.field.name))?;
-                let limit = if nested.field.name == "GROUP" {
-                    None
-                } else {
-                    nested.limit.clone()
-                };
-                Some(RelationLimit {
-                    index,
-                    limit,
-                    children,
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut blobs: Vec<(usize, BlobRead)> = Vec::new();
-        for render_key in &document_mapping.render_keys {
-            let Some(read) = &render_key.blob else {
-                continue;
-            };
-            let read = match (is_lensed, &read.bytes) {
-                (true, Some(BlobBytes::Slice(_))) => BlobRead {
-                    hash: true,
-                    size: true,
-                    ..read.clone()
-                },
-                (true, _) => continue,
-                (false, _) => read.clone(),
-            };
-            // The cap is the reader's: one that asks only for the hash must not meet it.
-            let read = BlobRead { cap: 0, ..read };
-            match blobs
-                .iter_mut()
-                .find(|(index, _)| *index == render_key.index)
-            {
-                Some((_, last)) => *last = read,
-                None => blobs.push((render_key.index, read)),
-            }
-        }
-        if relations.is_empty() && blobs.is_empty() {
-            return source;
-        }
-        Box::new(Self {
-            source,
-            document_mapping: document_mapping.clone(),
-            relations,
-            blobs,
-            is_lensed,
-            current_doc: Doc::default(),
-        })
-    }
-}
-
-fn json_relation_limits(fields: &[Requestable]) -> Vec<JsonRelationLimit> {
-    fields
-        .iter()
-        .filter_map(|requestable| {
-            let Requestable::Select(nested) = requestable else {
-                return None;
-            };
-            let children = json_relation_limits(&nested.fields);
-            if nested.limit.is_none() && children.is_empty() {
-                return None;
-            }
-            Some(JsonRelationLimit {
-                output_name: nested.field.output_name().to_string(),
-                limit: nested.limit.clone(),
-                children,
-            })
-        })
-        .collect()
-}
-
-fn apply_relation_limit(
-    value: &mut JsonValue,
-    limit: &Option<Limit>,
-    children: &[JsonRelationLimit],
-) {
-    match value {
-        JsonValue::Object(object) => apply_child_limits(object, children),
-        JsonValue::Array(items) => {
-            for item in items.iter_mut() {
-                if let Some(object) = item.as_object_mut() {
-                    apply_child_limits(object, children);
-                }
-            }
-            let Some(limit) = limit else {
-                return;
-            };
-            let offset = usize::try_from(limit.offset)
-                .unwrap_or(usize::MAX)
-                .min(items.len());
-            items.drain(..offset);
-            if let Some(limit) = limit.limit.filter(|limit| *limit > 0) {
-                items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-            }
-        }
-        _ => {}
-    }
-}
-
-fn apply_child_limits(
-    object: &mut serde_json::Map<String, JsonValue>,
-    children: &[JsonRelationLimit],
-) {
-    for child in children {
-        if let Some(child_value) = object.get_mut(&child.output_name) {
-            apply_relation_limit(child_value, &child.limit, &child.children);
-        }
-    }
-}
+use crate::plan::row_key::RowKeys;
+use crate::planner::{Doc, PlanNode};
 
 /// ViewNode wraps a source plan node and converts documents between mappings.
 ///
@@ -178,6 +21,9 @@ pub struct ViewNode {
     source_mapping: DocumentMapping,
     target_mapping: DocumentMapping,
     current_doc: Doc,
+    /// Gives each row its row key; `None` when a lens already has, or none
+    /// is wanted.
+    row_keys: Option<RowKeys>,
 }
 
 impl ViewNode {
@@ -191,7 +37,14 @@ impl ViewNode {
             source_mapping,
             target_mapping,
             current_doc: Doc::default(),
+            row_keys: None,
         }
+    }
+
+    /// Gives each row its row key.
+    pub(crate) fn with_row_keys(mut self, keys: RowKeys) -> Self {
+        self.row_keys = Some(keys);
+        self
     }
 }
 
@@ -351,6 +204,9 @@ impl PlanNode for ViewNode {
     }
 
     async fn start(&mut self) -> Result<()> {
+        if let Some(keys) = &mut self.row_keys {
+            keys.restart();
+        }
         self.source.start().await
     }
 
@@ -362,6 +218,16 @@ impl PlanNode for ViewNode {
                 &self.target_mapping,
                 self.source.value(),
             );
+            let key = match &mut self.row_keys {
+                Some(keys) => {
+                    let group = keys.group_of(self.source.value())?;
+                    Some(keys.next_key(Some(group)))
+                }
+                None => self.source.value().row_key().cloned(),
+            };
+            if let Some(key) = key {
+                self.current_doc.set_row_key(key);
+            }
         }
         Ok(has_next)
     }
@@ -423,83 +289,6 @@ impl PlanNode for ViewNode {
     }
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl PlanNode for ViewSourceNode {
-    async fn init(&mut self) -> Result<()> {
-        self.source.init().await
-    }
-
-    async fn start(&mut self) -> Result<()> {
-        self.source.start().await
-    }
-
-    async fn next(&mut self) -> Result<bool> {
-        if !self.source.next().await? {
-            return Ok(false);
-        }
-        let mut doc = self.source.value().deep_clone();
-        for relation in &self.relations {
-            if let Some(mut value) = doc.get(relation.index).cloned() {
-                apply_relation_limit(&mut value, &relation.limit, &relation.children);
-                doc.set(relation.index, value);
-            }
-        }
-        for (index, read) in &self.blobs {
-            let Some(value) = doc.get(*index).cloned() else {
-                continue;
-            };
-            let (projected, refusal) = project_blob_partial(&value, read);
-            doc.set(*index, projected);
-            if self.is_lensed {
-                if let Some(refusal) = refusal {
-                    return Err(refusal.into());
-                }
-            } else {
-                doc.refuse(*index, refusal);
-            }
-        }
-        self.current_doc = doc;
-        Ok(true)
-    }
-
-    fn value(&self) -> &Doc {
-        &self.current_doc
-    }
-
-    async fn close(&mut self) -> Result<()> {
-        self.source.close().await
-    }
-
-    fn source(&self) -> Option<&dyn PlanNode> {
-        Some(self.source.as_ref())
-    }
-
-    fn document_map(&self) -> &DocumentMapping {
-        &self.document_mapping
-    }
-
-    fn kind(&self) -> &'static str {
-        self.source.kind()
-    }
-
-    fn explain(&self) -> JsonValue {
-        self.source.explain()
-    }
-
-    fn explain_debug(&self) -> JsonValue {
-        self.source.explain_debug()
-    }
-
-    fn explain_execute(&self) -> JsonValue {
-        self.source.explain_execute()
-    }
-
-    fn exec_info(&self) -> ExecInfo {
-        self.source.exec_info()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -534,20 +323,5 @@ mod tests {
             &mapping,
         );
         assert_eq!(filtered, json!({ "display": "A" }));
-    }
-
-    #[test]
-    fn relation_limit_reaches_through_a_to_one_object() {
-        let mut value = json!({ "books": [{ "title": "A" }, { "title": "B" }] });
-        let children = vec![JsonRelationLimit {
-            output_name: "books".to_string(),
-            limit: Some(Limit {
-                limit: Some(1),
-                offset: 0,
-            }),
-            children: Vec::new(),
-        }];
-        apply_relation_limit(&mut value, &None, &children);
-        assert_eq!(value, json!({ "books": [{ "title": "A" }] }));
     }
 }
