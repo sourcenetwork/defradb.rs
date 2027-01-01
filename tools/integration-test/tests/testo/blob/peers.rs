@@ -417,7 +417,7 @@ fn a_view_that_renames_a_value_brings_its_pieces() {
     actions.extend([
         AddView {
             query: "Recording { clip: audio { hash size bytes } }".into(),
-            sdl: "type ClipView @materialized(if: false) { clip: Blob }".into(),
+            sdl: "type ClipView @storage(mode: OnDemand) { clip: Blob }".into(),
             common: on(READER),
             ..Default::default()
         }
@@ -451,7 +451,7 @@ fn a_view_through_a_lens_brings_the_pieces_of_the_document_it_read() {
         .into(),
         AddView {
             query: "Recording { audio { hash size bytes } }".into(),
-            sdl: "type ClipView @materialized(if: false) { clip: Blob }".into(),
+            sdl: "type ClipView @storage(mode: OnDemand) { clip: Blob }".into(),
             transform_cid: Some(Text::reference("lens")),
             common: on(READER),
             ..Default::default()
