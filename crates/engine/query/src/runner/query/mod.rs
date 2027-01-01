@@ -8,6 +8,7 @@ mod relation_aggregate;
 mod relation_rows;
 mod select;
 mod simple;
+mod view_fields;
 
 use identity::Did;
 use rapidhash::RapidHashMap;
