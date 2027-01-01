@@ -169,12 +169,7 @@ impl crate::database::DB {
                 .await
                 .map_err(Error::from)?;
         }
-        let data = serde_json::to_vec(&schema).map_err(|e| {
-            Error::collection_schema_json(
-                format!("failed to serialize schema for collection '{}'", name),
-                e,
-            )
-        })?;
+        let data = crate::definition::stored_definition(&schema)?;
         systemstore
             .set(&collection_key.bytes(), &data)
             .await
@@ -490,12 +485,7 @@ impl crate::database::DB {
                 }
                 if changed {
                     let collection_key = CollectionKey::new(&schema.version_id);
-                    let data = serde_json::to_vec(&schema).map_err(|e| {
-                        Error::collection_schema_json(
-                            format!("failed to re-serialize schema for '{}'", schema.name),
-                            e,
-                        )
-                    })?;
+                    let data = crate::definition::stored_definition(schema)?;
                     systemstore
                         .set(&collection_key.bytes(), &data)
                         .await

@@ -56,9 +56,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         // closes, waits for each blocking thread to run the jobs handed to it
         // and stop, up to the pool's deadline. A compiled-query round on a
         // blocking thread holds the runtime, and through it the cache
-        // directory's lock, so no round holds that lock once the node's
-        // shutdown returns: dropping the node then frees it, and the node
-        // opened again on the same directory finds it free. The wait is the
+        // directory's lock, so no round holds that lock once the pool has
+        // stopped: the shutdown then closes the compiled queries, which frees
+        // the directory, and the node opened again on it finds it free
+        // (`CompiledQueryShutdown.tla` models that close). The wait is the
         // caller's own when the waiting thread cannot start, under the same
         // deadline, and the latch is counted out by each thread even when a
         // job's value or an orphan it drains unwinds while being dropped.

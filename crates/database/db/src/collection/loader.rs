@@ -13,6 +13,7 @@ use tracing::{error, warn};
 
 use crate::collection::{populate_collection_root_id, Collection};
 use crate::index::IndexManager;
+use crate::read::lensed::generation_cache::GenerationCache;
 use crate::txn::DbTxn;
 
 /// Compare schema fields without cloning both definitions just to ignore
@@ -45,6 +46,7 @@ pub(crate) fn same_schema_except_indexes(
         downsample_source: left_downsample_source,
         retention_max_depth: left_retention_max_depth,
         docid_bitmap: left_docid_bitmap,
+        is_dagless: left_is_dagless,
         is_branchable: left_is_branchable,
         is_embedded_only: left_is_embedded_only,
         is_placeholder: left_is_placeholder,
@@ -76,6 +78,7 @@ pub(crate) fn same_schema_except_indexes(
         downsample_source: right_downsample_source,
         retention_max_depth: right_retention_max_depth,
         docid_bitmap: right_docid_bitmap,
+        is_dagless: right_is_dagless,
         is_branchable: right_is_branchable,
         is_embedded_only: right_is_embedded_only,
         is_placeholder: right_is_placeholder,
@@ -106,6 +109,7 @@ pub(crate) fn same_schema_except_indexes(
         && left_downsample_source == right_downsample_source
         && left_retention_max_depth == right_retention_max_depth
         && left_docid_bitmap == right_docid_bitmap
+        && left_is_dagless == right_is_dagless
         && left_is_branchable == right_is_branchable
         && left_is_embedded_only == right_is_embedded_only
         && left_is_placeholder == right_is_placeholder
@@ -566,13 +570,74 @@ pub(crate) async fn query_collection(
     systemstore: &NamespaceView,
     collection_name: &str,
 ) -> query::error::Result<Option<Collection>> {
+    let mut loaded = LoadedCollections::default();
+    let collection =
+        query_collection_unpublished(txn, systemstore, collection_name, &mut loaded).await?;
+    loaded.publish();
+    Ok(collection)
+}
+
+/// The collections a read-only transaction loaded and has yet to share with
+/// the ones after it. Sharing copies the database's cache, so a caller that
+/// loads many collections shares them together.
+#[derive(Default)]
+pub(crate) struct LoadedCollections<'txn> {
+    /// Where the transaction may share, and the committed schema version its
+    /// snapshot sees, both as its loads found them.
+    kept: Option<(u64, &'txn GenerationCache<Collection>)>,
+    loaded: Vec<(String, Arc<Collection>)>,
+}
+
+impl<'txn> LoadedCollections<'txn> {
+    fn add(
+        &mut self,
+        kept: (u64, &'txn GenerationCache<Collection>),
+        name: &str,
+        collection: Collection,
+    ) {
+        self.kept = Some(kept);
+        self.loaded.push((name.to_owned(), Arc::new(collection)));
+    }
+
+    /// Shares them, in one copy of the database's cache.
+    pub(crate) fn publish(self) {
+        if let Some((version, kept)) = self.kept {
+            kept.publish_all(version, &self.loaded);
+        }
+    }
+}
+
+/// [`query_collection`], leaving a collection it loaded in `loaded` for the
+/// caller to publish.
+pub(crate) async fn query_collection_unpublished<'txn>(
+    txn: &'txn DbTxn,
+    systemstore: &NamespaceView,
+    collection_name: &str,
+    loaded: &mut LoadedCollections<'txn>,
+) -> query::error::Result<Option<Collection>> {
     if let Some(collection) = txn.cached_collection(collection_name) {
         return Ok(Some(collection));
     }
+    let committed = txn
+        .committed_collections()
+        .await
+        .map_err(query_exec_error)?;
+    if let Some((version, kept)) = committed {
+        if let Some(collection) = kept.get(version, collection_name) {
+            let collection = Collection::clone(&collection);
+            txn.cache_collection_named(collection_name, collection.clone());
+            return Ok(Some(collection));
+        }
+    }
     // Cache miss: load from SystemStore. A definition byte-equal to the
     // database's committed handle reuses that handle's decoded schema and
-    // part-ID map instead of parsing them again.
-    let shared = txn.shared_collection(collection_name);
+    // part-ID map instead of parsing them again. A load that is kept comes
+    // from the snapshot alone: that handle follows this process's commits a
+    // step late, and one kept from it would stay late.
+    let shared = match committed {
+        Some(_) => None,
+        None => txn.shared_collection(collection_name),
+    };
     let collection =
         load_collection_from_systemstore_impl(systemstore, collection_name, shared.as_ref())
             .await?;
@@ -590,6 +655,9 @@ pub(crate) async fn query_collection(
         // definition's name would answer a later lookup of that name with
         // this collection.
         txn.cache_collection_named(collection_name, collection.clone());
+        if let Some(committed) = committed {
+            loaded.add(committed, collection_name, collection.clone());
+        }
     }
     Ok(collection)
 }

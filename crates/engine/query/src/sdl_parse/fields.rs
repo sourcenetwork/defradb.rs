@@ -467,6 +467,7 @@ impl<'a> SdlParser<'a> {
                 "docIDBitmap" => {
                     result.docid_bitmap = true;
                 }
+                "dagless" => result.is_dagless = true,
                 "branchable" => {
                     result.is_branchable = self
                         .get_bool_with_warning(directive, "if", &type_name, None)

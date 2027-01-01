@@ -34,6 +34,7 @@ mod commits {
     mod with_filter_compound;
     mod with_filter_in;
     mod with_filter_neq;
+    mod with_group;
     mod with_height_filter;
     mod with_link_delta;
     mod with_nested_links;
@@ -55,6 +56,7 @@ mod docid_bitmap_lifecycle;
 mod docid_bitmap_patch;
 mod exact_sum;
 mod export_directive;
+mod filtered_totals;
 mod float_json_boundary;
 mod general_join;
 mod mutation_introspection;
@@ -130,6 +132,7 @@ mod numeric_comparison;
 mod one_to_many {
     mod one_sided;
     mod simple;
+    mod with_aggregate_relation_match;
     mod with_average;
     mod with_cid_doc_id;
     mod with_cid_historical_relation;
@@ -152,6 +155,7 @@ mod one_to_many {
     mod with_limit;
     mod with_limit_aggregate;
     mod with_limited_selection_aggregates;
+    mod with_logical_aggregate_filters;
     mod with_max;
     mod with_min;
     mod with_order_filter;
@@ -233,6 +237,7 @@ mod simple {
     mod with_count_groupby;
     mod with_deleted_field;
     mod with_doc_id;
+    mod with_doc_id_exclusions;
     mod with_doc_id_filter;
     mod with_doc_ids;
     mod with_filter_unknown;
@@ -308,6 +313,7 @@ mod simple {
     mod with_group_sum_filter;
     mod with_group_sum_limit;
     mod with_group_sum_limit_offset;
+    mod with_group_target_filter;
     mod with_group_typename;
     mod with_limit_offset;
     mod with_max;

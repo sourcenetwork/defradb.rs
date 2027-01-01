@@ -38,6 +38,7 @@ pub(crate) use run::Worker;
 pub use shared::WorkerStats;
 pub(crate) use shared::{bump, Admitted, Job, Start, WorkerShared};
 pub(crate) use signal::{Parker, Signal};
+pub(crate) use timers::sleep_until;
 pub use timers::{every, sleep, EveryCallback, Sleep};
 pub use yield_now::{yield_now, Budget, YieldNow};
 
@@ -63,6 +64,11 @@ thread_local! {
 
 fn current() -> Option<Rc<Local>> {
     CURRENT.with(|current| current.borrow().clone())
+}
+
+/// The calling worker's clock, if this thread drives one.
+pub(crate) fn now_micros() -> Option<u64> {
+    current().map(|local| local.now())
 }
 
 /// The timers pending on the calling worker.
@@ -144,6 +150,11 @@ pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
 /// Drops `value` without letting a panic in its destructor reach the worker.
 pub(super) fn drop_quietly<T>(value: T) {
     let _ = panic::catch_unwind(AssertUnwindSafe(move || drop(value)));
+}
+
+/// Relative deadlines must wait through any partial tick. Elapsed time uses `micros`.
+pub(crate) fn deadline_ticks(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos().div_ceil(1_000)).unwrap_or(u64::MAX)
 }
 
 /// A duration in whole microseconds, the pool clock's unit.

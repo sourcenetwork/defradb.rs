@@ -338,6 +338,17 @@ impl crate::database::DB {
         }
         schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
             .map_err(Error::InvalidSchemaPatch)?;
+        // A patch whose definition holds a name that is not a GraphQL name is
+        // refused as the patch it is, whichever name it is.
+        for version in changed
+            .iter()
+            .map(|patched| &patched.new_schema)
+            .chain(&added)
+        {
+            version
+                .validate_names()
+                .map_err(Error::InvalidSchemaPatch)?;
+        }
         for version in &added {
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;

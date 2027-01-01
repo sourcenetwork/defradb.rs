@@ -3,7 +3,7 @@
 use crate::{
     ChunkSource, ChunkedField, CollectionSetDescription, CollectionSource,
     EncryptedIndexDescription, FieldDescription, FieldKind, FullTextIndexDescription,
-    IndexDescription, PolicyDescription, QuerySource, Result, SchemaError,
+    IndexDescription, IndexKind, PolicyDescription, QuerySource, Result, SchemaError,
     VectorEmbeddingDescription,
 };
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
@@ -194,6 +194,14 @@ pub struct CollectionVersion {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub docid_bitmap: bool,
+    /// Whether `@dagless` keeps each document as its current value only: no
+    /// commit blocks, history, signatures or replication.
+    #[serde(
+        rename = "IsDagless",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_dagless: bool,
 
     /// Whether the collection history is tracked as a single verifiable entity
     #[serde(rename = "IsBranchable", default)]
@@ -253,6 +261,18 @@ fn default_active() -> bool {
 }
 
 impl CollectionVersion {
+    /// This version with each DiskANN index's block set to what it runs with:
+    /// an index stored without a block runs at 100, not today's default, so a
+    /// listing shows the parameters a reader would otherwise assume are 64.
+    pub fn with_diskann_resolved(mut self) -> Self {
+        for index in &mut self.indexes {
+            if let Some(IndexKind::Vector(vector)) = &mut index.kind {
+                *vector = vector.with_diskann_resolved();
+            }
+        }
+        self
+    }
+
     /// Whether an index of this version keeps no copy of a vector in its
     /// nodes ([`IndexDescription::is_codes_only`]): the only indexes whose
     /// writers need to know whether a lens sits in the collection's history.
@@ -301,6 +321,7 @@ impl CollectionVersion {
             downsample_source: None,
             retention_max_depth: None,
             docid_bitmap: false,
+            is_dagless: false,
             is_branchable: false,
             is_embedded_only: false,
             is_placeholder: false,
@@ -486,8 +507,35 @@ impl CollectionVersion {
         self.fields.iter().filter(|f| f.kind.is_relation())
     }
 
+    /// The names a definition holds are GraphQL names: its own, its fields'
+    /// and every one of its source queries'. They become query text, so no
+    /// definition that holds another is stored, whichever way it arrives. Only
+    /// the placeholder a migration makes, with no name and inactive, has no
+    /// name to check.
+    pub fn validate_names(&self) -> Result<()> {
+        let unnamed_placeholder = self.is_placeholder && !self.is_active && self.name.is_empty();
+        let own = (!unnamed_placeholder).then_some(self.name.as_str());
+        let fields = self.fields.iter().map(|field| field.name.as_str());
+        if let Some(name) = own
+            .into_iter()
+            .chain(fields)
+            .find(|name| !crate::is_name(name))
+        {
+            return Err(SchemaError::DefinitionValidation(crate::name_refusal(name)));
+        }
+        if let Some(refusal) = [&self.query, &self.downsample_source]
+            .into_iter()
+            .flatten()
+            .find_map(|source| crate::query_select_refusal(&source.query))
+        {
+            return Err(SchemaError::DefinitionValidation(refusal));
+        }
+        Ok(())
+    }
+
     /// Validate the collection schema
     pub fn validate(&self) -> Result<()> {
+        self.validate_names()?;
         self.validate_materialization()?;
         self.validate_no_duplicate_names()?;
         self.validate_no_duplicate_index_names()?;
@@ -497,6 +545,7 @@ impl CollectionVersion {
         self.validate_policy()?;
         self.validate_downsample()?;
         self.validate_retention()?;
+        self.validate_dagless()?;
         Ok(())
     }
 
@@ -512,6 +561,56 @@ impl CollectionVersion {
                 self.name
             ))),
             Some(_) => Ok(()),
+        }
+    }
+
+    /// Refuses `operation`, which works on commits, when this collection keeps none.
+    pub fn require_history(&self, operation: &'static str) -> Result<()> {
+        if self.is_dagless {
+            return Err(SchemaError::NoHistory {
+                collection: self.name.clone(),
+                operation,
+            });
+        }
+        Ok(())
+    }
+
+    /// `@dagless` keeps no commits, so nothing that is made of commits works on it.
+    fn validate_dagless(&self) -> Result<()> {
+        if !self.is_dagless {
+            return Ok(());
+        }
+        let refused = [
+            (self.is_branchable, "@branchable"),
+            (self.governance_root.is_some(), "@governed"),
+            (self.retention_max_depth.is_some(), "@retention"),
+            (self.downsample_interval.is_some(), "@downsample"),
+            (
+                !self.chunked_fields.is_empty() || self.chunk_of.is_some(),
+                "@chunk",
+            ),
+            (!self.encrypted_indexes.is_empty(), "@encryptedIndex"),
+            (
+                self.fields.iter().any(|field| {
+                    !matches!(
+                        field.crdt_type,
+                        crate::CType::None
+                            | crate::CType::LwwRegister
+                            | crate::CType::Object
+                            | crate::CType::Composite
+                            | crate::CType::PnCounter
+                            | crate::CType::PCounter
+                    )
+                }),
+                "a CRDT other than lww, pncounter and pcounter",
+            ),
+        ];
+        match refused.iter().find(|(used, _)| *used) {
+            Some((_, feature)) => Err(SchemaError::InvalidDagless(format!(
+                "{feature} needs the commit history. Collection: {}",
+                self.name
+            ))),
+            None => Ok(()),
         }
     }
 

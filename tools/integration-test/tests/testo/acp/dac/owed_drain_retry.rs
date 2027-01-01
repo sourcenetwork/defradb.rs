@@ -172,7 +172,7 @@ async fn start_device(
     let keyring: Arc<dyn keyring::Keyring> = Arc::new(
         keyring::FileKeyring::open(directory.join("keys"), b"test-password").expect("keyring"),
     );
-    Node::builder()
+    integration_test::node_builder()
         .with_embedded_vera(EmbeddedVeraConfig {
             transport: Default::default(),
             data_dir: directory.join("vera"),

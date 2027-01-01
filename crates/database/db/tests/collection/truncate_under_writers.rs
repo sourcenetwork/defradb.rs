@@ -467,3 +467,79 @@ fn a_failed_purge_leaves_marked_documents_and_a_rerun_finishes() {
     })
     .unwrap();
 }
+
+/// A dagless delete that commits after the truncate listed its document takes
+/// the document's identity with it; the truncate removes the rest.
+#[test]
+#[mantra_macros::req_test("defra.dagless.delete")]
+fn a_truncate_finishes_when_a_dagless_document_is_deleted_under_it() {
+    const READINGS: &str = "type U @dagless { n: Int }";
+    workers::block_on(async {
+        let inner = Arc::new(RegolithStore::in_memory().unwrap());
+        let writer_db = Arc::new(DB::open((*inner).clone()).await.unwrap());
+        writer_db
+            .add_collection(&RequestContext::ambient(), READINGS)
+            .await
+            .unwrap();
+        let mut docs = Vec::new();
+        for n in 0..8 {
+            let mut doc = Document::new(parsed(READINGS));
+            doc.set("n", NormalValue::Int(n)).unwrap();
+            let created = AutoCommitMutator::new(Arc::clone(&writer_db))
+                .create("U", doc)
+                .await
+                .unwrap();
+            docs.push(created.doc_id);
+        }
+        let deleted = Arc::new(AtomicUsize::new(0));
+        // Every attempt of the truncate meets the delete of one more document,
+        // so one lands between its listing and its marks. Opening the database
+        // runs attempts too; those meet none.
+        let next = Arc::new(AtomicUsize::new(0));
+        let truncating = Arc::new(AtomicBool::new(false));
+        let write: Writer = {
+            let (writer_db, deleted) = (Arc::clone(&writer_db), Arc::clone(&deleted));
+            let truncating = Arc::clone(&truncating);
+            Arc::new(move || {
+                if !truncating.load(Ordering::SeqCst) {
+                    return Box::pin(async {});
+                }
+                let (writer_db, deleted) = (Arc::clone(&writer_db), Arc::clone(&deleted));
+                let doc_id = docs.get(next.fetch_add(1, Ordering::SeqCst)).cloned();
+                Box::pin(async move {
+                    let Some(doc_id) = doc_id else { return };
+                    let mutator = AutoCommitMutator::new(writer_db);
+                    if mutator
+                        .delete("U", &doc_id)
+                        .await
+                        .is_ok_and(|gone| gone.existed)
+                    {
+                        deleted.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+        };
+        let store = RacedStore {
+            inner,
+            write,
+            attempts: Arc::new(AtomicUsize::new(0)),
+        };
+        let db = Arc::new(DB::open(store).await.unwrap());
+        truncating.store(true, Ordering::SeqCst);
+
+        db.truncate_collection_as(&RequestContext::ambient(), "U", None)
+            .await
+            .expect("a truncate finishes though a document was deleted under it");
+
+        assert!(
+            deleted.load(Ordering::SeqCst) >= 2,
+            "a delete landed after the first attempt"
+        );
+        let remaining = AutoCommitFetcher::new(writer_db)
+            .get_all_with_deleted("U", true)
+            .await
+            .unwrap();
+        assert!(remaining.is_empty(), "{remaining:?}");
+    })
+    .unwrap()
+}

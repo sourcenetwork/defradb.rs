@@ -66,10 +66,8 @@ impl Setup {
     }
 }
 
-/// The keyring path as `config.yaml` holds it, so the next load names the
-/// directory this run used. `Config::load` joined a relative path onto the
-/// rootdir, and opening the keyring joins it again: saved as loaded, a
-/// relative rootdir would gain one more level on every run.
+/// Keep a keyring under the root portable when saving the absolute path
+/// produced by `Config::load` back to `config.yaml`.
 fn saved_keyring_path(config: &Config) -> String {
     match Path::new(&config.keyring.path).strip_prefix(&config.rootdir) {
         Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),

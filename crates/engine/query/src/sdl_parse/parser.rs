@@ -61,6 +61,7 @@ pub(super) struct ParsedTypeDirectives {
     pub(super) retention_max_depth: Option<u64>,
     /// `@docIDBitmap`: this node keeps the collection's DocID bitmap.
     pub(super) docid_bitmap: bool,
+    pub(super) is_dagless: bool,
     pub(super) is_branchable: bool,
     pub(super) policy: Option<PolicyConfig>,
     /// The governance root from `@governed(root:)`, a self-addressing
@@ -81,6 +82,7 @@ impl Default for ParsedTypeDirectives {
             downsample_retention: None,
             retention_max_depth: None,
             docid_bitmap: false,
+            is_dagless: false,
             is_branchable: false,
             policy: None,
             governance_root: None,
