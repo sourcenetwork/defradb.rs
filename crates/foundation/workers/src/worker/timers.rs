@@ -117,11 +117,13 @@ impl Timers {
 pub fn sleep(duration: Duration) -> crate::Result<Sleep> {
     let local = super::current().ok_or(Error::NotOnWorker)?;
     let due = local.now().saturating_add(micros(duration));
-    Ok(Sleep {
-        local,
-        due,
-        key: None,
-    })
+    Ok(Sleep::new(local, due))
+}
+
+/// Wait on a due tick already calculated on this worker's pool clock.
+pub(crate) fn sleep_until(due: u64) -> crate::Result<Sleep> {
+    let local = super::current().ok_or(Error::NotOnWorker)?;
+    Ok(Sleep::new(local, due))
 }
 
 /// The future [`sleep`] returns.
@@ -130,6 +132,16 @@ pub struct Sleep {
     local: Rc<Local>,
     due: u64,
     key: Option<Key>,
+}
+
+impl Sleep {
+    fn new(local: Rc<Local>, due: u64) -> Self {
+        Self {
+            local,
+            due,
+            key: None,
+        }
+    }
 }
 
 impl Future for Sleep {
