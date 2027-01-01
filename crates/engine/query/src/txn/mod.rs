@@ -33,7 +33,7 @@ pub use context::{
 };
 pub use guard::TransactionGuard;
 pub use handle::TransactionHandle;
-pub use observed_owners::{ObservedOwners, OwnerAnswer, OwnerChanged};
+pub use observed_owners::{ObservedOwners, OwnerAnswer, OwnerChanged, OwnersUnconfirmed};
 pub use read_access::OverlayChecker;
 pub use registry::{
     NoOpTransactionRegistry, TransactionOutcome, TransactionRegistry, WriteOutcome,

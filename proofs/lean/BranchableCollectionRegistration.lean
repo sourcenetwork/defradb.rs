@@ -428,25 +428,27 @@ def effectsOf (t : TargetSpec) : Decision → List Effect
   | _ => if t.isKeptSame then [] else [.addCollection t.collectionId]  -- stored unless kept
 
 -- Whether every collection of the request is let through, kept ones included.
-def batchSucceeds (mode : RegistrationMode) (asked : List Asked) : Bool :=
+def batchSucceeds (mode : RegistrationMode) (asked : List Asked) : Bool :=  -- one yes or no for the request
   asked.all fun a => (decide mode a.1 a.2).isSuccess  -- each one must be
 
 -- What the whole request changes: everything, or nothing.
-def batchEffects (mode : RegistrationMode) (asked : List Asked) : List Effect :=
-  if batchSucceeds mode asked then
+def batchEffects (mode : RegistrationMode) (asked : List Asked) : List Effect :=  -- the writes of the request
+  if batchSucceeds mode asked then                              -- only when every collection passed
     asked.flatMap fun a => effectsOf a.1 (decide mode a.1 a.2)  -- each collection's changes
   else []                                                       -- one refusal: no change at all
 
 -- 7. A request succeeds exactly when every collection of it does, a kept one
 -- included; and when one is refused, nothing on this node changes.
-theorem batch_all_or_nothing_including_kept (mode : RegistrationMode) (asked : List Asked) :
+theorem batch_all_or_nothing_including_kept (mode : RegistrationMode) (asked : List Asked) :  -- any mode, any request
+    -- first half: the request passes exactly when each collection of it passes
     (batchSucceeds mode asked = true ↔ ∀ a ∈ asked, (decide mode a.1 a.2).isSuccess = true) ∧
+    -- second half: one refused collection means the request writes nothing
     ((∃ a ∈ asked, (decide mode a.1 a.2).isSuccess = false) → batchEffects mode asked = []) := by
   constructor                                    -- the two halves
   · simp [batchSucceeds, List.all_eq_true]       -- "all" is "each one"
   · intro hOne                                   -- some collection is refused
     obtain ⟨a, hMem, hFails⟩ := hOne             -- take it
-    have hBatch : batchSucceeds mode asked = false := by
+    have hBatch : batchSucceeds mode asked = false := by  -- then the request does not pass
       cases hAll : batchSucceeds mode asked with -- could the request still succeed?
       | false => rfl                             -- no
       | true =>                                  -- then every collection would have
@@ -457,12 +459,12 @@ theorem batch_all_or_nothing_including_kept (mode : RegistrationMode) (asked : L
 
 -- A kept collection is not skipped by a join: one that is not live under
 -- the expected owner fails the whole request.
-theorem kept_target_with_wrong_owner_fails_the_join (expectedOwner : Did)
-    (asked : List Asked) (t : TargetSpec) (read : ProviderRead)
-    (hKept : t.isKeptSame = true) (hMem : (t, read) ∈ asked)
-    (hWrong : read ≠ .ok (.live (some expectedOwner))) :
-    batchSucceeds (.joinExisting expectedOwner) asked = false ∧
-      batchEffects (.joinExisting expectedOwner) asked = [] := by
+theorem kept_target_with_wrong_owner_fails_the_join (expectedOwner : Did)  -- a join naming this owner
+    (asked : List Asked) (t : TargetSpec) (read : ProviderRead)  -- its collections, one of them, its answer
+    (hKept : t.isKeptSame = true) (hMem : (t, read) ∈ asked)     -- that one is kept, and is in the request
+    (hWrong : read ≠ .ok (.live (some expectedOwner))) :         -- its answer is not "live under the owner"
+    batchSucceeds (.joinExisting expectedOwner) asked = false ∧  -- then the request is refused
+      batchEffects (.joinExisting expectedOwner) asked = [] := by  -- and writes nothing
   have _ := hKept                                -- being kept changes nothing below
   have hFails : (decide (.joinExisting expectedOwner) t read).isSuccess = false := by
     cases hDecision : decide (.joinExisting expectedOwner) t read with  -- what was decided?
@@ -559,13 +561,13 @@ theorem join_writes_nothing (expectedOwner : Did) (t : TargetSpec) (read : Provi
 
 -- 8. A join changes no owner and no grant, so every access decision, on a
 -- document or on a collection, is the same before it and after it.
-theorem join_preserves_access_decisions (expectedOwner : Did) (asked : List Asked)
-    (dac : DacState) :
-    applyBatch (.joinExisting expectedOwner) dac asked = dac ∧
-    ∀ (actor : Did) (object : Nat),
-      canAccess (applyBatch (.joinExisting expectedOwner) dac asked) actor object =
-        canAccess dac actor object := by
-  have hSame : applyBatch (.joinExisting expectedOwner) dac asked = dac := by
+theorem join_preserves_access_decisions (expectedOwner : Did) (asked : List Asked)  -- any join, any request
+    (dac : DacState) :                                           -- any owners and grants beforehand
+    applyBatch (.joinExisting expectedOwner) dac asked = dac ∧   -- the owners and grants are untouched
+    ∀ (actor : Did) (object : Nat),                              -- and for anybody and any object
+      canAccess (applyBatch (.joinExisting expectedOwner) dac asked) actor object =  -- access after the join
+        canAccess dac actor object := by                         -- is access before it
+  have hSame : applyBatch (.joinExisting expectedOwner) dac asked = dac := by  -- first: nothing was written
     induction asked with                         -- collection by collection
     | nil => rfl                                 -- none: nothing applied
     | cons a rest ih =>                          -- this one writes nothing, nor the rest

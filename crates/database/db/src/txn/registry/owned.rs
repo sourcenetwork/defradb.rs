@@ -196,10 +196,18 @@ impl OwnedTxn {
         Ok(())
     }
 
-    /// Commits the transaction, after every request queued before this.
+    /// Commits the transaction, after every request queued before this. A
+    /// transaction a provider told owners is rolled back and refused with
+    /// [`Error::OwnersUnconfirmed`]: only [`Self::commit_confirmed`], which
+    /// reads every answer again, commits one.
     pub(crate) async fn commit(mut self, token: CommitToken) -> Result<()> {
         self.usable()?;
-        self.take()?.force_commit_with_token(token).await
+        let txn = self.take()?;
+        if !txn.observed_owner_requests().is_empty() {
+            txn.force_discard()?;
+            return Err(Error::OwnersUnconfirmed(query::txn::OwnersUnconfirmed));
+        }
+        txn.force_commit_with_token(token).await
     }
 
     /// Commits the transaction, unless a provider told it owners its commit

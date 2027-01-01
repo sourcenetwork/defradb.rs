@@ -85,6 +85,14 @@ impl NodeCore<'_> {
         sdl: &str,
         if_exists: schema::IfExists,
     ) -> Result<Vec<CollectionVersion>> {
+        // A join is verified for the identity that asks. A caller that names
+        // none is never given the node's: inside a transaction, and on the
+        // pool, a request without one otherwise runs as the node's principal.
+        if context.join_expected_owner().is_some() && context.identity().is_none() {
+            return Err(Error::AddCollection(db::AddCollectionError::Join(
+                db::JoinCollectionError::NoIdentity,
+            )));
+        }
         let context = self.node.admitted_caller(context)?;
         if context.txn().is_some() {
             return self

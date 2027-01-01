@@ -9,6 +9,7 @@
 //! `proofs/lean/BranchableCollectionRegistration.lean` proves the decision and
 //! `proofs/tla/BranchableCollectionJoin.tla` models the steps.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use acp::DocumentACP;
@@ -16,7 +17,7 @@ use defra_core::RequestContext;
 use identity::Did;
 use query::prepared::PreparedInputRequest;
 use query::txn::{CollectionEvidenceKey, OwnerAnswer, JOIN_EXISTING};
-use rapidhash::RapidHashMap;
+use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
 
 use crate::txn::DbTxn;
@@ -57,6 +58,10 @@ pub enum JoinCollectionError {
     /// The provider's answers changed each time they were read again.
     #[error("the collection objects kept changing while they were joined: transaction conflict. Please retry")]
     Unsettled,
+    /// The provider says it joins transactions and gave this one no view, so
+    /// its answer would be neither validated nor confirmed.
+    #[error("joining an existing collection requires transaction-bound authorization, which the document ACP provider did not give")]
+    Unbound,
     /// The provider could not answer; its own error is kept.
     #[error(transparent)]
     Provider(acp::Error),
@@ -96,45 +101,91 @@ pub(crate) enum JoinCheck {
 }
 
 /// The answers a remote provider gave one join request, by the exact request
-/// each was read for, and whether it was read again unchanged.
+/// each was read for, and the ones its latest round read again unchanged.
+///
+/// A confirmation belongs to one attempt: the round that gave it is the last
+/// thing read before that attempt, and the attempt that takes it spends it.
+/// An attempt that runs again after a lost commit, or after its SDL was
+/// prepared again, finds none and has every answer read once more.
 #[derive(Clone, Default)]
 pub(crate) struct JoinEvidence {
-    answers: RapidHashMap<PreparedInputRequest, (Arc<[u8]>, bool)>,
+    answers: RapidHashMap<PreparedInputRequest, Arc<[u8]>>,
+    confirmed: RapidHashSet<PreparedInputRequest>,
+    spent: Arc<AtomicBool>,
 }
 
 impl JoinEvidence {
     fn answer(&self, request: &PreparedInputRequest) -> Option<Arc<[u8]>> {
-        self.answers.get(request).map(|(answer, _)| answer.clone())
+        self.answers.get(request).cloned()
     }
 
-    /// The requests among `answers` not yet read again unchanged.
-    pub(crate) fn unconfirmed(&self, answers: &[OwnerAnswer]) -> Vec<PreparedInputRequest> {
+    /// Take the confirmation of `answers` for the attempt that is about to
+    /// commit on them: whether the latest round read every one of them again
+    /// unchanged and no attempt took that round before.
+    pub(crate) fn take_confirmation(&self, answers: &[OwnerAnswer]) -> bool {
         answers
             .iter()
-            .filter(|(request, _)| {
-                !self
-                    .answers
-                    .get(request)
-                    .is_some_and(|(_, confirmed)| *confirmed)
-            })
-            .map(|(request, _)| request.clone())
-            .collect()
+            .all(|(request, _)| self.confirmed.contains(request))
+            && !self.spent.swap(true, Ordering::SeqCst)
     }
 
-    /// Ask the provider for `requests`, at the edge. An answer that is the
-    /// one already held is confirmed; any other replaces it, unconfirmed.
+    /// These answers with no confirmation: what an attempt that failed
+    /// leaves the next one.
+    pub(crate) fn unconfirmed(&self) -> Self {
+        Self {
+            answers: self.answers.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Ask the provider for `requests`, at the edge, as one round. An answer
+    /// that is the one already held is confirmed; any other replaces it,
+    /// unconfirmed. A confirmation of an earlier round does not outlive it.
     pub(crate) async fn observe(
         &mut self,
         join: &Join,
         requests: Vec<PreparedInputRequest>,
     ) -> crate::Result<()> {
+        let mut confirmed = RapidHashSet::new();
         for request in requests {
             let answer = query::txn::observe_collection_registration(&join.acp, &request)
                 .await
                 .map_err(|error| JoinCollectionError::Provider(error).refusal())?;
-            let confirmed = self.answer(&request).is_some_and(|held| held == answer);
-            self.answers.insert(request, (answer, confirmed));
+            if self.answer(&request).is_some_and(|held| held == answer) {
+                confirmed.insert(request.clone());
+            }
+            self.answers.insert(request, answer);
         }
+        self.confirmed = confirmed;
+        self.spent = Arc::new(AtomicBool::new(false));
+        Ok(())
+    }
+}
+
+/// The provider rounds one join may take. The rounds a stable provider needs
+/// are not retries and are never refused; every round past them is one
+/// conflict retry, from the engine's one retry policy.
+pub(crate) struct JoinRounds {
+    mandatory: u32,
+    retries: u32,
+}
+
+impl JoinRounds {
+    /// `mandatory` rounds, then one per retry `max_attempts` allows.
+    pub(crate) fn new(mandatory: u32, max_attempts: u32) -> Self {
+        Self {
+            mandatory,
+            retries: max_attempts.saturating_sub(1),
+        }
+    }
+
+    /// Take the next round, or refuse a provider whose answers keep changing.
+    pub(crate) fn take(&mut self) -> Result<(), JoinCollectionError> {
+        let left = match self.mandatory {
+            0 => &mut self.retries,
+            _ => &mut self.mandatory,
+        };
+        *left = left.checked_sub(1).ok_or(JoinCollectionError::Unsettled)?;
         Ok(())
     }
 }
@@ -247,7 +298,15 @@ impl Join {
         targets: &[JoinTarget],
         evidence: &JoinEvidence,
     ) -> crate::Result<JoinCheck> {
-        if let Some(bound) = self.acp.bind_transaction(txn.acpstore()?) {
+        // The same two questions the commit asks (`QueryRunner::commit_confirming`)
+        // and an owner observation does: a provider that joins transactions
+        // answers in this one, and only one that says it cannot is read at the
+        // edge, its answers kept for the commit to confirm.
+        let bound = self.acp.bind_transaction(txn.acpstore()?);
+        if bound.is_none() && self.acp.supports_transactions() {
+            return Err(JoinCollectionError::Unbound.refusal());
+        }
+        if let Some(bound) = bound {
             for target in targets {
                 let observation = bound
                     .observe_registration(

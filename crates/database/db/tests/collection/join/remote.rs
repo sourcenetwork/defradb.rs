@@ -7,7 +7,7 @@ use super::*;
 
 /// What the provider answers one observation with.
 #[derive(Clone, Copy)]
-enum Answer {
+pub(super) enum Answer {
     Holds {
         state: DocumentRegistration,
         owner: Option<&'static str>,
@@ -16,7 +16,7 @@ enum Answer {
     Unavailable,
 }
 
-const fn live(owner: &'static str) -> Answer {
+pub(super) const fn live(owner: &'static str) -> Answer {
     Answer::Holds {
         state: DocumentRegistration::Live,
         owner: Some(owner),
@@ -24,7 +24,7 @@ const fn live(owner: &'static str) -> Answer {
     }
 }
 
-const fn bare(state: DocumentRegistration) -> Answer {
+pub(super) const fn bare(state: DocumentRegistration) -> Answer {
     Answer::Holds {
         state,
         owner: None,
@@ -35,10 +35,10 @@ const fn bare(state: DocumentRegistration) -> Answer {
 /// A provider outside the transaction that answers each observation with the
 /// next line of its script, then with the last one, and counts what it is
 /// asked to write.
-struct Remote {
+pub(super) struct Remote {
     script: Vec<Answer>,
-    observations: AtomicUsize,
-    writes: AtomicUsize,
+    pub(super) observations: AtomicUsize,
+    pub(super) writes: AtomicUsize,
 }
 
 impl Remote {
@@ -142,18 +142,25 @@ impl DocumentACP for Remote {
     }
 }
 
-fn remote_node(script: &[Answer]) -> (Arc<DB>, Arc<Remote>) {
-    let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+/// `db` deciding document access on a scripted provider outside its
+/// transactions.
+pub(super) fn remote_on(db: &Arc<DB>, script: &[Answer]) -> Arc<Remote> {
     let remote = Arc::new(Remote {
         script: script.to_vec(),
         observations: AtomicUsize::new(0),
         writes: AtomicUsize::new(0),
     });
     db.set_document_acp(remote.clone());
+    remote
+}
+
+pub(super) fn remote_node(script: &[Answer]) -> (Arc<DB>, Arc<Remote>) {
+    let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+    let remote = remote_on(&db, script);
     (db, remote)
 }
 
-async fn join(db: &Arc<DB>) -> db::Result<Vec<schema::CollectionVersion>> {
+pub(super) async fn join(db: &Arc<DB>) -> db::Result<Vec<schema::CollectionVersion>> {
     db.add_collection_with(&joining(BOB, ALICE), LEDGER, IfExists::Refuse)
         .await
 }

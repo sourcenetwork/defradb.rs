@@ -5,6 +5,7 @@ use kovan_queue::seg_queue::SegQueue;
 
 use super::*;
 
+mod observation;
 mod owed;
 mod registration_batch;
 

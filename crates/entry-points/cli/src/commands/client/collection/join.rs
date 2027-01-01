@@ -25,7 +25,7 @@ pub struct CollectionJoinArgs {
     /// provider. The collections are added only when the provider holds
     /// their objects live under this owner; nothing is registered
     #[arg(long, value_name = "DID")]
-    pub owner: String,
+    pub owner: Option<String>,
 
     /// Keep a collection that already exists with the same definition, once
     /// its collection object is verified against the owner too
@@ -35,7 +35,9 @@ pub struct CollectionJoinArgs {
 
 impl CollectionJoinArgs {
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
-        let owner = self.owner.trim();
+        // Optional to the parser so that a missing owner is refused in the
+        // requirement's own words, as the server refuses it.
+        let owner = self.owner.as_deref().unwrap_or_default().trim();
         if owner.is_empty() {
             return Err(Error::MissingInput(
                 "joining an existing collection requires the DID of its owner".to_string(),

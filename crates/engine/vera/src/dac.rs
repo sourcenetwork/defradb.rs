@@ -486,6 +486,18 @@ impl VeraDocumentACP {
         if let Some(home) = self.home(policy_id) {
             return Box::pin(home.object_registration(policy_id, resource_name, doc_id)).await;
         }
+        self.own_object_registration(policy_id, resource_name, doc_id)
+            .await
+    }
+
+    /// [`Self::object_registration`] read from this ACP's own provider,
+    /// whatever the routes say: the answer is this provider's and no other's.
+    async fn own_object_registration(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> std::result::Result<ObjectRegistration, acp::Error> {
         let [policy, resource, doc] = owned([policy_id, resource_name, doc_id]);
         self.remote(move |provider| async move {
             provider
@@ -640,6 +652,16 @@ fn registration_err(doc_id: &str, error: ProviderError) -> acp::Error {
     provider_err(error)
 }
 
+/// A policy read's failure. A provider that was not reached stays
+/// [`acp::Error::ProviderUnavailable`], so a caller may try again and HTTP
+/// answers 503; any other failure keeps its cause as a remote policy error.
+fn remote_policy_err(error: ProviderError) -> acp::Error {
+    match error {
+        ProviderError::Unavailable(reason) => acp::Error::ProviderUnavailable(reason),
+        other => acp::Error::RemotePolicy(Box::new(other)),
+    }
+}
+
 fn provider_err(error: impl std::borrow::Borrow<ProviderError>) -> acp::Error {
     match error.borrow() {
         ProviderError::Unavailable(reason) => acp::Error::ProviderUnavailable(reason.clone()),
@@ -730,7 +752,7 @@ impl acp::RemotePolicies for VeraDocumentACP {
     async fn get_policy(&self, policy_id: &str) -> acp::Result<Option<acp::Policy>> {
         VeraDocumentACP::get_policy(self, policy_id)
             .await
-            .map_err(|error| acp::Error::RemotePolicy(Box::new(error)))
+            .map_err(remote_policy_err)
     }
 
     fn light_client_status(&self) -> acp::Result<acp::LightClientStatus> {
@@ -1155,18 +1177,27 @@ impl DocumentACP for VeraDocumentACP {
     }
 
     /// One certified registration read gives the state and the owner
-    /// together, at the home the policy is decided at.
+    /// together. The home and the provider that answers come from one read
+    /// of the route, so the observation always names the home that gave it.
+    /// An object the provider does not hold is `Public` where absence is
+    /// public and `Closed` where it is sealed, as an archived one or one of a
+    /// retired policy is: a home that cannot tell an archived object from one
+    /// never registered reports both the same, and neither is awaited.
     async fn observe_registration(
         &self,
         policy_id: &str,
         resource_name: &str,
         object_id: &str,
     ) -> Result<acp::RegistrationObservation> {
-        let home = self.policy_home(policy_id);
-        let (state, owner) = match self
-            .object_registration(policy_id, resource_name, object_id)
-            .await?
-        {
+        let routed = self.foreign.routed(policy_id);
+        let (home, answering) = match &routed {
+            Some((home, acp)) => (home.clone(), acp.as_ref()),
+            None => (String::new(), self),
+        };
+        let registration =
+            Box::pin(answering.own_object_registration(policy_id, resource_name, object_id))
+                .await?;
+        let (state, owner) = match registration {
             ObjectRegistration::Live(owner) => (
                 acp::DocumentRegistration::Live,
                 Did::new(owner)
@@ -1174,8 +1205,10 @@ impl DocumentACP for VeraDocumentACP {
                     .filter(|owner| !owner.is_wildcard())
                     .map(|owner| self.canonical_actor(&owner)),
             ),
-            ObjectRegistration::Absent if self.provider.unregistered_documents_are_public() => {
-                (acp::DocumentRegistration::Awaited, None)
+            ObjectRegistration::Absent
+                if answering.provider.unregistered_documents_are_public() =>
+            {
+                (acp::DocumentRegistration::Public, None)
             }
             ObjectRegistration::Absent
             | ObjectRegistration::Archived
@@ -1634,7 +1667,7 @@ impl acp::PolicyLookup for VeraDocumentACP {
     async fn get_policy(&self, policy_id: &str) -> acp::Result<Option<acp::Policy>> {
         VeraDocumentACP::get_policy(self, policy_id)
             .await
-            .map_err(|error| acp::Error::RemotePolicy(Box::new(error)))
+            .map_err(remote_policy_err)
     }
 }
 

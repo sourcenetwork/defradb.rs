@@ -24,6 +24,13 @@ pub type OwnerAnswer = (PreparedInputRequest, Arc<[u8]>);
 #[error("owner changed: a document owner this transaction was told is no longer the provider's")]
 pub struct OwnerChanged;
 
+/// A commit that confirms nothing was asked to end a transaction a provider
+/// told owners. Only the confirming commit (`QueryRunner::commit_txn_as`),
+/// which reads every answer again, may commit it. Nothing was committed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("owners unconfirmed: this transaction was told owners by a provider that cannot join it, and only a commit that confirms them may commit it")]
+pub struct OwnersUnconfirmed;
+
 /// The provider owner answers of one transaction, in the order it used them.
 /// Requests of one transaction run one at a time, so an answer is appended as
 /// a whole new snapshot and readers never wait.

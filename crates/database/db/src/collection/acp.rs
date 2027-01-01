@@ -248,12 +248,17 @@ pub(crate) async fn collection_to_register_acp<'a>(
         let observed = acp
             .observe_registration(&policy.id, &policy.resource_name, &collection.collection_id)
             .await?;
-        return match acp::decide_register(&acp.canonical_actor(did), true, &observed) {
-            acp::RegisterDecision::AcceptExisting => Ok(None),
-            _ => Err(acp::Error::ForeignCollection {
-                policy: policy.id.clone(),
-            }),
-        };
+        // The observation names the home that gave it. One the node's own
+        // provider gave (no home) means the policy stopped being routed
+        // elsewhere meanwhile: it is registered here, as any of the node's.
+        if !observed.home.is_empty() {
+            return match acp::decide_register(&acp.canonical_actor(did), true, &observed) {
+                acp::RegisterDecision::AcceptExisting => Ok(None),
+                _ => Err(acp::Error::ForeignCollection {
+                    policy: policy.id.clone(),
+                }),
+            };
+        }
     }
 
     if acp

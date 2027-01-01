@@ -7,7 +7,7 @@ use rapidhash::{HashSetExt, RapidHashSet};
 use schema::{FieldKind, IfExists, KeptCollections};
 
 use super::existing::Sorted;
-use super::join::{Join, JoinCheck, JoinCollectionError, JoinEvidence};
+use super::join::{Join, JoinCheck, JoinCollectionError, JoinEvidence, JoinRounds};
 use super::*;
 use crate::collection::ops::create::NewCollections;
 use crate::collection::CollectionRoots;
@@ -160,7 +160,9 @@ impl crate::database::DB {
             Join::targets(&prepared.collections).map_err(AddCollectionError::Join)?;
         }
         let mut preparations_left = self.options().retry_options().max_attempts;
-        let mut observations_left = preparations_left;
+        // A remote join reads each answer and reads it once more before the
+        // commit: two rounds that are no retry. Each one past them is.
+        let mut rounds = JoinRounds::new(2, preparations_left);
         let mut registered = RapidHashSet::new();
         let mut registrations_failed: Vec<(Vec<String>, Error)> = Vec::new();
         loop {
@@ -192,14 +194,15 @@ impl crate::database::DB {
                             if_exists,
                         )
                         .await?;
+                    // What was confirmed for the attempt that ended stale
+                    // is read again for the one that replaces it.
+                    evidence = Arc::new(evidence.unconfirmed());
                 }
                 Err(Ended::JoinUnobserved(requests)) => {
                     let Some(join) = &join else {
                         return Err(AddCollectionError::Join(JoinCollectionError::Unsettled));
                     };
-                    observations_left = observations_left
-                        .checked_sub(1)
-                        .ok_or(AddCollectionError::Join(JoinCollectionError::Unsettled))?;
+                    rounds.take().map_err(AddCollectionError::Join)?;
                     // Read at the edge, between attempts: the answers the
                     // next attempt decides on, each for its exact request.
                     let mut read = JoinEvidence::clone(&evidence);
@@ -299,8 +302,15 @@ impl crate::database::DB {
                         .map_err(|refused| Ended::Refused(AddCollectionError::Join(refused)))?;
                     let unobserved = match join.verify_in(txn, &targets, evidence).await? {
                         JoinCheck::Missing(requests) => requests,
-                        // A remote answer is read once more before the commit.
-                        JoinCheck::Verified(answers) => evidence.unconfirmed(&answers),
+                        // A remote answer is read once more before the commit,
+                        // and that reading serves this one run of the attempt:
+                        // a run after a lost commit has them all read again.
+                        JoinCheck::Verified(answers) if evidence.take_confirmation(&answers) => {
+                            Vec::new()
+                        }
+                        JoinCheck::Verified(answers) => {
+                            answers.into_iter().map(|(request, _)| request).collect()
+                        }
                     };
                     if !unobserved.is_empty() {
                         return Err(Ended::JoinUnobserved(unobserved));

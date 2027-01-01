@@ -85,8 +85,21 @@
 \*                 crates/engine/query/src/txn/collection_evidence.rs; with
 \*                 Local ACP, DocumentACP::bind_transaction;
 \*   Confirm       outside a transaction the second read of
-\*                 JoinEvidence::observe; in one, ObservedOwners::confirm in
-\*                 crates/engine/query/src/txn/observed_owners.rs.
+\*                 JoinEvidence::observe, which
+\*                 JoinEvidence::take_confirmation hands to one attempt
+\*                 only, so a Retry reads again; in a transaction,
+\*                 ObservedOwners::confirm in
+\*                 crates/engine/query/src/txn/observed_owners.rs, reached
+\*                 through QueryRunner::commit_confirming in
+\*                 crates/engine/query/src/runner/owner_confirmation.rs.
+\*                 OwnedTxn::commit in
+\*                 crates/database/db/src/txn/registry/owned.rs refuses a
+\*                 transaction that holds answers nobody confirmed, so no
+\*                 commit goes round this step;
+\*   Retry         JoinRounds in
+\*                 crates/database/db/src/collection/ops/add/join.rs: the
+\*                 first reading and its confirmation are no retry, and
+\*                 every round past them spends one.
 \*
 \* The guards, each with the bug its RED configuration plants:
 \*   OwnerCompare        TRUE: the default mode accepts a live object only
@@ -479,29 +492,37 @@ Spec == Init /\ [][Next]_vars                 \* every behaviour
 
 \* An answer: nothing yet, or a provider state with the home it came from.
 Answers ==
-  {NoObs} \cup [reg : {"live", "public", "awaited", "closed"},
-                owner : Owners \cup {"none"}, home : {"h1", "h2"}]
+  {NoObs} \cup                                \* either nothing was read yet,
+  [reg : {"live", "public", "awaited", "closed"},  \* or the object's state,
+   owner : Owners \cup {"none"},               \* who owns it, or nobody the provider names,
+   home : {"h1", "h2"}]                        \* and the home that gave the answer
 
+\* Every variable only ever holds a value of its own kind. It promises nothing
+\* about the protocol: it catches a step that writes nonsense into a variable.
 TypeOK ==                                     \* every variable holds what it should
-  /\ led \in [Targets -> LedgerStates]
-  /\ home \in {"h1", "h2"}
-  /\ nac \in BOOLEAN
-  /\ envLeft \in 0..MaxEnv
-  /\ mode \in {"register", "join"}
-  /\ pc \in {"idle", "prepared", "observed", "staged", "confirmed", "committed",
-             "published", "failed", "aborted", "rolledback", "done"}
-  /\ obs \in [Targets -> Answers]
-  /\ decision \in [Targets -> {"none", "accept", "register", "retry", "reject"}]
-  /\ staged \subseteq Targets
-  /\ stageHome \in {"none", "h1", "h2"}
-  /\ durable \subseteq Targets
-  /\ published \subseteq Targets
-  /\ registered \subseteq Targets
-  /\ dirty \subseteq Targets
-  /\ retries \in 0..MaxRetries
-  /\ confirmValid \in BOOLEAN
-  /\ commitValid \in BOOLEAN
-  /\ leak \in BOOLEAN
+  /\ led \in [Targets -> LedgerStates]        \* each object has one provider state
+  /\ home \in {"h1", "h2"}                    \* the policy is decided at one of two homes
+  /\ nac \in BOOLEAN                          \* the caller may add collections, or may not
+  /\ envLeft \in 0..MaxEnv                    \* how many outside changes are still allowed
+  /\ mode \in {"register", "join"}            \* the request registers, or it joins
+  /\ pc \in {"idle", "prepared", "observed",  \* where the request is: not begun, parsed, read,
+             "staged", "confirmed", "committed",  \* written, read again, durable,
+             "published", "failed", "aborted",    \* visible, refused, lost its commit,
+             "rolledback", "done"}                \* undone by its caller, or finished
+  /\ obs \in [Targets -> Answers]             \* the answer held for each object, if any
+  /\ decision \in [Targets ->                 \* what was decided for each object:
+       {"none", "accept", "register",          \* nothing yet, use it, register it,
+        "retry", "reject"}]                    \* ask again later, or refuse
+  /\ staged \subseteq Targets                 \* the collections written in the transaction
+  /\ stageHome \in {"none", "h1", "h2"}       \* the home the staged answers came from, if any
+  /\ durable \subseteq Targets                \* the collections a commit made permanent
+  /\ published \subseteq Targets              \* the collections other requests can see
+  /\ registered \subseteq Targets             \* the objects this request registered
+  /\ dirty \subseteq Targets                  \* what a rolled-back statement left behind
+  /\ retries \in 0..MaxRetries                \* how many times the request ran again
+  /\ confirmValid \in BOOLEAN                 \* whether the answers were read again unchanged
+  /\ commitValid \in BOOLEAN                  \* whether the commit stood on decisions that held
+  /\ leak \in BOOLEAN                         \* whether an answer outlived its statement
 
 \* The default mode uses an existing object only when the caller owns it.
 INV_NoForeignAdoption ==

@@ -17,7 +17,7 @@ use identity::Did;
 use super::*;
 
 /// What another caller does to the collections.
-enum Other {
+pub(crate) enum Other {
     Add(&'static str),
     AddAs(&'static str, &'static str),
     Patch(&'static str),
@@ -27,10 +27,10 @@ enum Other {
 }
 
 #[derive(Default)]
-struct Script {
+pub(crate) struct Script {
     db: OnceCell<std::sync::Weak<DB>>,
     /// Committed together while an add stages what it creates.
-    while_staging: SegQueue<Vec<Other>>,
+    pub(crate) while_staging: SegQueue<Vec<Other>>,
     /// Committed together just before an add's engine transaction begins.
     before_attempts: SegQueue<Vec<Other>>,
     /// Committed together once an add's engine transaction ended.
@@ -121,7 +121,7 @@ impl Store for RacingStore {
     }
 }
 
-fn racing_with(options: db::DbOptions) -> (Arc<DB>, Arc<Script>) {
+pub(crate) fn racing_with(options: db::DbOptions) -> (Arc<DB>, Arc<Script>) {
     let script = Arc::new(Script::default());
     let store = RacingStore {
         inner: RegolithStore::in_memory().unwrap(),

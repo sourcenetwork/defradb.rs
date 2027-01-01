@@ -1,7 +1,9 @@
 //! Schema and migration mutations inside a transaction.
 
 use super::*;
-use crate::collection::ops::add::join::{Join, JoinCheck, JoinCollectionError, JoinEvidence};
+use crate::collection::ops::add::join::{
+    Join, JoinCheck, JoinCollectionError, JoinEvidence, JoinRounds,
+};
 use storage::corekv::OnCommit;
 
 impl DbTransactionRegistry {
@@ -139,7 +141,8 @@ impl DbTransactionRegistry {
             .map_err(|refused| to_error(crate::AddCollectionError::Join(refused)))?
             .map(Arc::new);
         let mut evidence = JoinEvidence::default();
-        let mut observations_left = self.db.options().retry_options().max_attempts;
+        // The first reading is no retry; a key that changed since is one.
+        let mut rounds = JoinRounds::new(1, self.db.options().retry_options().max_attempts);
         loop {
             let joining = join
                 .as_ref()
@@ -156,11 +159,9 @@ impl DbTransactionRegistry {
                     )))
                 }
             };
-            observations_left = observations_left.checked_sub(1).ok_or_else(|| {
-                to_error(crate::AddCollectionError::Join(
-                    JoinCollectionError::Unsettled,
-                ))
-            })?;
+            rounds
+                .take()
+                .map_err(|refused| to_error(crate::AddCollectionError::Join(refused)))?;
             // Read at the edge, with the statement rolled back to its
             // savepoint: the next run of the statement decides on these.
             evidence.observe(join, requests).await?;
