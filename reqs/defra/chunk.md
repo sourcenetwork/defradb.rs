@@ -299,7 +299,7 @@ A body that has one paragraph twice and then another paragraph gives two chunk d
 - **Parents:** ["defra.chunk.write"]
 - **Scenarios:** ["chunk::write_overlap::a_chunk_repeats_the_last_sentence_of_the_one_before"]
 
-With `@chunk(maxChars: 160, overlap: 1)` and a body of three paragraphs of two sentences, each too long to share a chunk, the first chunk is the first paragraph with its blank line. Each later chunk starts with the last sentence of the paragraph before it, with that paragraph's blank line, and then holds its own paragraph.
+With `@chunk(maxChars: 160, overlap: 1)` and a body of three paragraphs of two sentences, each too long to share a chunk, the first chunk is the first paragraph with its blank line. Each later chunk starts with the last sentence of the paragraph before it, with that paragraph's blank line, and then holds its own paragraph. A field stored only as its chunks (`defra.chunk.only`) saves no repeated sentence; there the overlap is added only to the embedding input (`defra.chunk.only.read`).
 
 # `defra.chunk.purge`: Removing a parent removes its chunks
 
@@ -980,7 +980,7 @@ Adding `Note { body: String @chunk @crdt(type: text) }` and writing `body` store
 - **Parents:** ["defra.chunk.only"]
 - **Scenarios:** ["chunk::only_read::a_read_joins_the_chunks_in_list_order"]
 
-After a write of a three-chunk text, `Note(docID: [<id>]) { body }` returns the text the three chunks give when joined in the order of the parent's list, character for character. Every chunk's `text` holds its own text after any overlap prefix, the sentences it repeats from the chunk before it (`defra.chunk.write.overlap`); the chunk's first character, which names it (`defra.chunk.only.id`), is the first character of its own text, after that prefix. Each chunk document records, beside `text`, the length in characters of its overlap prefix: the field's cutter gives that length for each chunk as `text`'s character count minus the length of the chunk's own span, `end - start` (`defra.chunk.cutter`), so every node that cuts the same text records the same length, and the length travels with the chunk document. Reading the field drops each chunk's recorded prefix before joining, so the parent's text comes back character for character with no sentence repeated; a reader uses the recorded length and never matches sentences itself, since repeated sentences make a guess ambiguous. Chunk queries still return each chunk's full `text`, its overlap included. The same holds after a restart and for a node that received the parent and the chunks from a peer in any order.
+After a write of a three-chunk text, `Note(docID: [<id>]) { body }` returns the text the three chunks give when joined in the order of the parent's list, character for character. With this store a chunk's `text` is exactly its own span of the parent's text and never repeats a sentence, so a reader only joins. With `overlap` above 0 the repeated sentences go only into the text sent for embedding: when a chunk's vector is computed, the node takes them from the chunk before it in the list, as `defra.chunk.write.overlap` counts them. So when the last sentences of a chunk change, the vector of the chunk after it is computed again too, though that chunk's `text` and `_docID` stay. This store needs spans that come in order, touch each other and cover the whole text. A cutter whose spans leave a character out, overlap or come out of order fails the write with `the cutter '<name>' must cover the whole text when the text is stored only in its chunks`, the cutter's name in single quotes as `defra.chunk.declare.unknown_cutter` writes it; other stores take such spans as before (`defra.chunk.cutter.interface`). The same holds after a restart and for a node that received the parent and the chunks from a peer in any order.
 
 # `defra.chunk.only.page`: A chunk query still pages over chunks
 
@@ -996,12 +996,12 @@ After a write of a three-chunk text, `Note(docID: [<id>]) { body }` returns the 
 
 `Note__body_chunk(docID: [<chunk id>]) { text }` returns a chunk whose `text` merges with the same Text CRDT rules as the parent's field did: two nodes that edit the same chunk apart keep every character of both edits in the merged chunk text, in one order both compute alike.
 
-# `defra.chunk.only.edit`: An edit keeps the chunks before it
+# `defra.chunk.only.edit`: An edit changes only the chunks of its own segment
 
 - **Parents:** ["defra.chunk.only"]
-- **Scenarios:** ["chunk::only_edit::chunks_before_an_edit_keep_their_ids_and_text"]
+- **Scenarios:** ["chunk::only_edit::chunks_of_other_segments_keep_their_ids_and_text"]
 
-Editing one paragraph of a ten-chunk text keeps the `_docID`, `text` and parent-list position of every chunk that ends before the first changed character, and writes no new commit to those chunks. The chunk holding the first changed character and the chunks after it may be re-cut, since greedy cuts can move later boundaries: each re-cut chunk gets the `_docID` of its new first character and its `text` from its new span, and the parent's list names them after the kept chunks. Two edits in the same paragraph change the same chunk or chunks.
+The built-in text cutter groups paragraphs into units and units into segments, and packs each segment alone. An edit inside one paragraph that leaves it a heading or leaves it normal text, and leaves the cutter's boundary before its unit as it was, changes only the chunks of that segment. Every chunk of every other segment, before and after the edit, keeps its `_docID`, `text` and order, and gets no new commit: its first character is the same item, and that item names it (`defra.chunk.only.id`). Inside the edited segment any chunk may be cut again, the one before the changed character included, since a chunk may grow when the text after it shrinks. When the edit adds or removes the boundary before its unit, the segments on both sides of that boundary are cut again. A very long paragraph is one unit, so an edit in it may cut the whole paragraph again. An edit that adds or removes a paragraph break or a heading is not covered by this promise. A registered cutter promises only the same cut for the same text (`defra.chunk.cutter.interface`).
 
 # `defra.chunk.only.concurrent`: Concurrent edits all survive
 

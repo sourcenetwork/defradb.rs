@@ -16,11 +16,12 @@ cutter then cuts the text greedily into chunks of at most the cutter's max
 size, and a chunk's ID is the hash of the parent's DocID and the item ID of the
 chunk's first character. So the chunk list is a function of the merged text
 alone: two nodes holding the same text store the same chunk IDs in the same
-order, since a chunk's ID names no writer, no write and no time. An edit need
-not keep every later chunk: the chunks before the first changed character keep
-their IDs and text, while greedy cuts can move later boundaries, so the chunk
-holding the first changed character and the chunks after it may be re-cut, and
-a re-cut chunk gets the ID of its new first character.
+order, since a chunk's ID names no writer, no write and no time. This model
+packs the whole text as one segment, so it promises nothing about which chunks
+an edit keeps. The real cutter packs each segment alone, and
+ChunkSplit/Local.lean (`local_edit`) proves that an edit inside one paragraph
+that moves no segment boundary leaves the chunks of every other segment as they
+were.
 
 What this file proves:
 * `cut_deterministic` and `listOf_deterministic`: the same text and the same max

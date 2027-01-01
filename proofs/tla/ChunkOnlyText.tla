@@ -17,12 +17,12 @@
 \* of the merged text alone. Two peers that hold the same text cut it in the
 \* same place, and a chunk's ID is the hash of the parent's DocID and the item
 \* ID of the chunk's first character. That ID names no peer, no write and no
-\* time, so chunks are named by where they start and not by who wrote them. An
-\* edit need not keep every later chunk: the chunks before the first changed
-\* character keep their IDs and text, while greedy cuts can move later
-\* boundaries, so the chunk holding the first changed character and the chunks
-\* after it may be re-cut, and a re-cut chunk gets the ID of its new first
-\* character.
+\* time, so chunks are named by where they start and not by who wrote them.
+\* This model packs the whole text as one segment, so it promises nothing about
+\* which chunks an edit keeps. The real cutter packs each segment alone, and
+\* ChunkSplit/Local.lean (`local_edit`) proves that an edit inside one
+\* paragraph that moves no segment boundary leaves the chunks of every other
+\* segment as they were.
 \*
 \* A chunk is cut when it would pass the cutter's max size, and a chunk too
 \* small to be worth having is put together with its neighbour: the cutter
@@ -87,13 +87,10 @@
 \* here (Try two transactions for that: ParentChunks.tla's SameTxn).
 \* A chunk is never deleted by hand: ChunkCleanup.tla's deletes.
 \* A Text CRDT's tombstones, so no edit here deletes a character: TextCrdt.tla's.
-\* The overlap (a chunk repeating the sentence before it) is covered by
-\* `defra.chunk.only.read`: a read drops each chunk's overlap prefix before
-\* joining, and a chunk query keeps it. It is left out of this model because
-\* the model's chunks are their own text with no stored prefix, and the
-\* prefix does not touch the chunk list, the chunk IDs or the text merge this
-\* model checks. The overlap and its bounds are modeled in `ChunkSplit`
-\* (`Bounded.lean`, `Covers.lean`), with `Overlap = 0` here.
+\* There is no overlap in this model, because this store saves none: the
+\* repeated sentences are added only to the text sent for embedding
+\* (`defra.chunk.only.read`). The overlap of the other stores is modeled in
+\* `ChunkSplit` (`Bounded.lean`, `Covers.lean`).
 \* Chunks here are small: four characters at most, two per chunk.
 \* Numbers and finite sets are all this model needs.
 EXTENDS Naturals, FiniteSets, Sequences
