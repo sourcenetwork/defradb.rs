@@ -2,6 +2,7 @@
 //! takes any selection of `hash`, `size` and `bytes` for a Blob's members.
 
 use schema::CollectionVersion;
+use serde_json::Value;
 
 use crate::mapper::{BlobMember, BlobSelection, Requestable, Select};
 use crate::view_source::{selected_from, SourceCollections};
@@ -31,20 +32,47 @@ pub(crate) fn settled<C>(
 where
     C: SourceCollections + ?Sized,
 {
-    if !has_mistaken(&select.fields, collection, collections, false) {
+    if !has_mistaken(&select.fields, collection, collections, None) {
         return None;
     }
     let mut settled = select.clone();
-    settle(&mut settled.fields, collection, collections, false);
+    settle(&mut settled.fields, collection, collections, None);
     Some(settled)
 }
 
-/// `in_view` says that `collection` is the type of a view's related document.
-fn is_mistaken(blob: &BlobSelection, collection: &CollectionVersion, in_view: bool) -> bool {
-    match collection.field_by_name(&blob.field.name) {
+/// `source` is the part of a view's source query that gives the documents of `collection`.
+fn is_mistaken(
+    blob: &BlobSelection,
+    collection: &CollectionVersion,
+    source: Option<&Value>,
+) -> bool {
+    let name = &blob.field.name;
+    match collection.field_by_name(name) {
         Some(field) => !field.kind.is_blob(),
-        // A view's source may give a Blob a name its type does not have.
-        None => !in_view,
+        // The source may give a Blob a name its type does not have.
+        None => given(source, name).is_none(),
+    }
+}
+
+/// The field of `source` that is answered as `name`.
+fn given<'q>(source: Option<&'q Value>, name: &str) -> Option<&'q Value> {
+    let fields = source?.get("Fields")?.as_array()?;
+    fields.iter().find(|field| {
+        let named = |key| field.get(key).and_then(Value::as_str);
+        named("Alias").or_else(|| named("Name")) == Some(name)
+    })
+}
+
+/// What gives the documents that `nested`, a selection from `collection`, reads.
+fn given_to<'q>(
+    nested: &Select,
+    collection: &'q CollectionVersion,
+    source: Option<&'q Value>,
+) -> Option<&'q Value> {
+    let source = source.or_else(|| collection.query.as_ref().map(|source| &source.query));
+    match nested.field.name.as_str() {
+        "GROUP" => source,
+        name => given(source, name),
     }
 }
 
@@ -52,16 +80,19 @@ fn has_mistaken<C>(
     fields: &[Requestable],
     collection: &CollectionVersion,
     collections: &C,
-    in_view: bool,
+    source: Option<&Value>,
 ) -> bool
 where
     C: SourceCollections + ?Sized,
 {
-    let below_view = in_view || collection.query.is_some();
     fields.iter().any(|field| match field {
-        Requestable::Blob(blob) => is_mistaken(blob, collection, in_view),
-        Requestable::Select(nested) => read_from(nested, collection, collections)
-            .is_some_and(|target| has_mistaken(&nested.fields, target, collections, below_view)),
+        Requestable::Blob(blob) => is_mistaken(blob, collection, source),
+        Requestable::Select(nested) => {
+            read_from(nested, collection, collections).is_some_and(|target| {
+                let below = given_to(nested, collection, source);
+                has_mistaken(&nested.fields, target, collections, below)
+            })
+        }
         _ => false,
     })
 }
@@ -70,19 +101,19 @@ fn settle<C>(
     fields: &mut [Requestable],
     collection: &CollectionVersion,
     collections: &C,
-    in_view: bool,
+    source: Option<&Value>,
 ) where
     C: SourceCollections + ?Sized,
 {
-    let below_view = in_view || collection.query.is_some();
     for field in fields {
         match field {
-            Requestable::Blob(blob) if is_mistaken(blob, collection, in_view) => {
+            Requestable::Blob(blob) if is_mistaken(blob, collection, source) => {
                 *field = Requestable::Select(Box::new((**blob).clone().into_nested_select()));
             }
             Requestable::Select(nested) => {
                 if let Some(target) = read_from(nested, collection, collections) {
-                    settle(&mut nested.fields, target, collections, below_view);
+                    let below = given_to(nested, collection, source);
+                    settle(&mut nested.fields, target, collections, below);
                 }
             }
             _ => {}

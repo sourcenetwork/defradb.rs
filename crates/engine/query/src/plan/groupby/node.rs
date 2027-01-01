@@ -48,8 +48,6 @@ pub struct GroupByNode {
     pub(super) third_level_group_by_fields: Vec<String>,
     /// Third-level aggregate definitions (from 3rd-level _group's aggregates)
     pub(super) third_level_aggregates: Vec<InnerAggregateDef>,
-    /// Whether the group itself answers a related document, beside its `GROUP`s.
-    pub(super) answers_related: bool,
     /// Child select metadata for explain output
     pub(super) child_selects: Vec<ChildSelectMeta>,
     /// Execution statistics for explain execute mode
@@ -79,7 +77,6 @@ impl GroupByNode {
             inner_group_order: None,
             third_level_group_by_fields: Vec::new(),
             third_level_aggregates: Vec::new(),
-            answers_related: false,
             exec_info: ExecInfo::default(),
             child_selects: Vec::new(),
         }
@@ -87,11 +84,6 @@ impl GroupByNode {
 
     pub fn with_group_aliases(mut self, aliases: Vec<GroupAlias>) -> Self {
         self.group_aliases = aliases;
-        self
-    }
-
-    pub fn with_answers_related(mut self, answers_related: bool) -> Self {
-        self.answers_related = answers_related;
         self
     }
 

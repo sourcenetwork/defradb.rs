@@ -451,6 +451,13 @@ impl BlobSelection {
         self
     }
 
+    /// Adds what `other`, a second selection of the same Blob, asks for.
+    pub fn merge(&mut self, other: &Self) {
+        *self = other.members().fold(self.clone(), |blob, (name, member)| {
+            blob.with_member(name, member)
+        });
+    }
+
     pub fn read(&self, collection: &str) -> BlobRead {
         BlobRead::of(self, collection)
     }
