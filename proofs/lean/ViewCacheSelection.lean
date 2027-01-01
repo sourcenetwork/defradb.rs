@@ -28,9 +28,9 @@ list, or a name the source gives a related document is lost although the view
 answers it (either value would be lost from every cached item), or a field
 nobody declares or gives is asked for.
 
-Rust owner: crates/database/db/src/view/selection.rs `cache_selection`,
+Rust owner: crates/database/views/src/selection.rs `cache_selection`,
 `declared_fields` and `related_fields`, used by
-crates/database/db/src/view/ops.rs `DB::build_view_cache`.
+crates/database/db/src/view/paged.rs `DB::view_output`.
 -/
 namespace ViewCacheSelection
 

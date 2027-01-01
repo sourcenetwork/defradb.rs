@@ -25,6 +25,7 @@ mod traits;
 pub mod vector_routing;
 mod view_builder;
 mod view_request;
+mod view_source;
 
 pub use crate::doc::{Doc, DocFields, DocStatus};
 pub use builder::{PlanResult, Planner};
@@ -33,3 +34,4 @@ pub use index_selection::{
     ConditionValue, FieldCondition, IndexScanParams, IndexScanType, ScanValueFilter,
 };
 pub use traits::{ExecInfo, PlanNode};
+pub(crate) use view_source::ViewOrders;

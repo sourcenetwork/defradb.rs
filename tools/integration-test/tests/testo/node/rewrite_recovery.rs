@@ -8,7 +8,7 @@ use storage::corekv::{IterOptions, Store};
 use storage::{RegolithStore, RegolithStoreOptions};
 
 fn builder(path: &Path) -> NodeBuilder {
-    NodeBuilder::default()
+    integration_test::node_builder()
         .with_store_profile(StoreProfile::Embedded)
         .data_path(path)
 }

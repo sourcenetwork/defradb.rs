@@ -3,6 +3,8 @@
 //! command per line on stdin:
 //!
 //! - `arm <point>`: arm a [`CrashPoint`], answered `armed`;
+//! - `workers`: answered `workers <report>`, the node's own report of where
+//!   its worker pool runs;
 //! - `stop`, or the end of stdin: stop the node in order and exit.
 
 use std::io::BufRead;
@@ -53,6 +55,10 @@ pub fn serve() {
                     .unwrap_or_else(|| panic!("unknown crash point {name:?}"));
                 env.arm(point);
                 println!("{PREFIX}armed");
+            }
+            _ if line == "workers" => {
+                let pool = node.database().pool().expect("the node's worker pool");
+                println!("{PREFIX}workers {}", pool.report());
             }
             _ if line == "stop" => break,
             _ => panic!("unknown command {line:?}"),

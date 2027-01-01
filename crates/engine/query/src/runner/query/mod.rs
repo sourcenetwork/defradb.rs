@@ -5,6 +5,7 @@ mod nested;
 mod nested_fulltext;
 mod nested_profile;
 mod relation_aggregate;
+mod relation_rows;
 mod select;
 mod simple;
 mod view_fields;
@@ -18,6 +19,8 @@ use crate::error::Result;
 use crate::executor::GqlWarning;
 use crate::mapper::Select;
 use crate::query_parse::parse_query_with_limits;
+
+pub(crate) use relation_rows::RelationRowFinish;
 
 use super::{DocFetcher, QueryRunner};
 

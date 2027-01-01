@@ -38,7 +38,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Add view with a lens transform",
         name: "ViewCacheSelection.plain_field_selected / selected_is_declared / given_name_kept / plain_value_kept / made_type_is_declared / no_empty_relation",
         axis: Lean,
-        anchor: "crates/database/db/src/view/selection.rs cache_selection, declared_fields, related_fields; crates/foundation/schema/src/name.rs answered_field; crates/database/db/src/view/ops.rs DB::build_view_cache",
+        anchor: "crates/database/views/src/selection.rs cache_selection, declared_fields, related_fields; crates/foundation/schema/src/name.rs answered_field; crates/database/db/src/view/paged.rs DB::view_output",
         model_ref: "ViewCacheSelection (lake build)",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/view/simple/with_unique_index.rs view_materialized_transform_giving_two_items_one_unique_value; tools/integration-test/tests/testo/view/one_to_many/related_types.rs a_collection_as_related_type_answers_the_names_the_source_gives, a_value_given_under_the_name_of_a_relation_is_answered, a_relation_given_the_name_of_another_keeps_its_type, a_view_whose_source_names_a_missing_field_still_answers, a_related_document_answers_the_typename_its_source_selects",

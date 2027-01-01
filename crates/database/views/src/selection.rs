@@ -15,18 +15,18 @@ use crate::error::{Error, Result};
 /// source `query` (a Select JSON). It is query text, so every name it is made
 /// of is checked first: a stored definition that holds a name that is not a
 /// GraphQL name is refused, never run.
-pub(crate) fn cache_selection(
+pub fn cache_selection(
     view: &CollectionVersion,
     query: &Value,
     collections: &[CollectionVersion],
 ) -> Result<String> {
     if let Some(refusal) = schema::query_select_refusal(query) {
-        return Err(Error::Other(refusal));
+        return Err(Error::InvalidName(refusal));
     }
     let source_fields = query
         .get("Fields")
         .and_then(Value::as_array)
-        .ok_or_else(|| Error::Other("view QuerySource.Query missing 'Fields' array".to_string()))?;
+        .ok_or(Error::MissingSourceFields)?;
     // A cached row has an ID of its own, so the source document's is left out.
     let source_fields: Vec<Value> = source_fields
         .iter()
@@ -45,7 +45,7 @@ fn declared_fields(
 ) -> Result<Vec<String>> {
     let names = std::iter::once(&declared.name).chain(declared.fields.iter().map(|f| &f.name));
     if let Some(name) = names.into_iter().find(|name| !schema::is_name(name)) {
-        return Err(Error::Other(schema::name_refusal(name)));
+        return Err(Error::InvalidName(schema::name_refusal(name)));
     }
     let mut selected = Vec::new();
     for field in &declared.fields {

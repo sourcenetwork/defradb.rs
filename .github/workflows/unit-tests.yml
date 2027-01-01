@@ -29,6 +29,11 @@ on:
         required: false
         type: boolean
         default: false
+      next-solver:
+        description: "'true' compiles the Linux jobs with rustc's next trait solver"
+        required: false
+        type: string
+        default: 'false'
 
 permissions:
   contents: read
@@ -58,7 +63,7 @@ env:
     -p path+file://${{ github.workspace }}/crates/building-blocks/identity -p path+file://${{ github.workspace }}/crates/building-blocks/zanzibar
     -p path+file://${{ github.workspace }}/crates/engine/acp -p defra-version -p events -p lens
     -p replication-filter -p telemetry -p car -p pieces -p prolly -p chunk-split
-  DATA: -p query -p db -p vera -p vera-embedded -p pg-compat
+  DATA: -p query -p db -p views -p vera -p vera-embedded -p pg-compat
   NETWORK: >-
     -p p2p -p defra-pinc -p defra-p2p-adapter -p orbis -p net -p edge -p inputs
     -p workers
@@ -135,6 +140,7 @@ jobs:
         uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ inputs.compiler-cache }}
+          next-solver: ${{ inputs.next-solver }}
           key: unit-${{ matrix.group }}
           rustc-threads: ${{ inputs.rustc-threads }}
       - name: Start the Tart compiler cache
@@ -234,6 +240,7 @@ jobs:
       - uses: ./.github/actions/compiler-cache
         with:
           cache: ${{ inputs.compiler-cache }}
+          next-solver: ${{ inputs.next-solver }}
           key: unit-archive
           rustc-threads: ${{ inputs.rustc-threads }}
       - uses: taiki-e/install-action@v2
