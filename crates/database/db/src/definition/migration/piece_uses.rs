@@ -10,12 +10,13 @@ use rapidhash::RapidHashSet;
 use storage::stores::piece_keys::list_key;
 
 use crate::database::DB;
-use crate::docid::map::{get_doc_ref, piece_owners, set_list_named};
+use crate::docid::map::{get_doc_ref, piece_owners, set_list_named, set_value_list};
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
 use crate::write::piece_sweep::cid_of;
 
-const PIECE_USES_MARKER: &[u8] = b"/migration/piece-uses/v1";
+/// `v1` databases have no `/blob/value/` records, so they do the work again.
+const PIECE_USES_MARKER: &[u8] = b"/migration/piece-uses/v2";
 
 impl DB {
     /// Record what uses every stored Blob value, once.
@@ -98,6 +99,9 @@ async fn name_blocks(txn: &DbTxn, root: ListRoot, doc_id: &str) -> Result<()> {
         };
         if may_name(&block, root) {
             set_list_named(&systemstore, &root, &cid).await?;
+            if let Some(value) = named_value(&block, root) {
+                set_value_list(&systemstore, &value).await?;
+            }
         }
         for parent in block.heads.into_iter().flatten() {
             if seen.insert(parent) {
@@ -111,14 +115,21 @@ async fn name_blocks(txn: &DbTxn, root: ListRoot, doc_id: &str) -> Result<()> {
 /// Whether the block names `root`. An encrypted one counts as naming it: its key
 /// may not be here, and a value kept too long is better than one lost.
 fn may_name(block: &Block, root: ListRoot) -> bool {
-    let names = |data: &[u8]| {
-        BlobValue::from_cbor(data).is_ok_and(|value| value.pieces_root() == Some(root))
+    let holds_value = matches!(block.delta, CrdtDelta::Lww(_) | CrdtDelta::Immutable(_));
+    holds_value && (block.encryption.is_some() || named_value(block, root).is_some())
+}
+
+/// The value of `root` that a block in the clear names.
+fn named_value(block: &Block, root: ListRoot) -> Option<BlobValue> {
+    let named = |data: &[u8]| {
+        BlobValue::from_cbor(data)
+            .ok()
+            .filter(|value| value.pieces_root() == Some(root))
     };
     match &block.delta {
-        CrdtDelta::Lww(delta) => block.encryption.is_some() || names(&delta.data),
-        CrdtDelta::Immutable(delta) => {
-            block.encryption.is_some() || delta.fields.values().any(|data| names(data))
-        }
-        _ => false,
+        _ if block.encryption.is_some() => None,
+        CrdtDelta::Lww(delta) => named(&delta.data),
+        CrdtDelta::Immutable(delta) => delta.fields.values().find_map(|data| named(data)),
+        _ => None,
     }
 }

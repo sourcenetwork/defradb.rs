@@ -1244,6 +1244,7 @@ impl QueryRunner {
                         | crate::prepared::PreparedInputKind::WriteValidation
                         | crate::prepared::PreparedInputKind::ReadValidation
                         | crate::prepared::PreparedInputKind::EncryptedSearch
+                        | crate::prepared::PreparedInputKind::BlobReadable
                 )
             });
         let own_answers =
@@ -1257,6 +1258,9 @@ impl QueryRunner {
                     }
                     crate::prepared::PreparedInputKind::ReadValidation => {
                         self.resolve_read_validation_input(request).await
+                    }
+                    crate::prepared::PreparedInputKind::BlobReadable => {
+                        self.resolve_blob_readable_input(request).await
                     }
                     _ => self.resolve_encrypted_search_input(request).await,
                 }

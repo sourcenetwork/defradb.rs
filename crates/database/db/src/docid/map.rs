@@ -15,7 +15,7 @@ use storage::keys::doc_id_index::{
     BlockCIDToDocIDKey, DocIDToDocRefKey, DocRef, DocShortIDSequenceKey, DocShortIDToDocIDAliasKey,
     DocShortIDToDocIDKey,
 };
-use storage::keys::{PieceOwnerKey, PieceUseKey};
+use storage::keys::{PieceHeldKey, PieceOwnerKey, PieceUseKey};
 use storage::stores::Systemstore;
 
 use crate::error::{Error, Result};
@@ -477,6 +477,73 @@ pub async fn set_list_named(
 ) -> Result<()> {
     let key = PieceUseKey::named_by(&root.to_cid().to_string(), &block.to_string());
     systemstore.set(&key, &[]).await.map_err(Error::from)
+}
+
+/// Record which list holds `value`, and what seals it: a writer names a value
+/// by its hash, and only this leads from there to the list.
+pub async fn set_value_list(
+    systemstore: &NamespaceView,
+    value: &defra_core::BlobValue,
+) -> Result<()> {
+    let Some(root) = value.pieces_root() else {
+        return Ok(());
+    };
+    let hash = value.id().to_cid().to_string();
+    let key = PieceUseKey::holds_value(&hash, &root.to_cid().to_string());
+    let seal = value.seal().map(|seal| seal.to_string());
+    systemstore
+        .set(&key, seal.unwrap_or_default().as_bytes())
+        .await
+        .map_err(Error::from)
+}
+
+/// The lists that hold the value `hash` names, and how each stores it.
+pub(crate) async fn value_lists(
+    systemstore: &NamespaceView,
+    hash: &str,
+) -> Result<Vec<query::fetcher::BlobSource>> {
+    use storage::corekv::IterOptions;
+
+    let prefix = PieceUseKey::lists_holding(hash);
+    let skip = prefix.len();
+    let mut iter = systemstore
+        .iterator(IterOptions::new().with_prefix(prefix))
+        .await
+        .map_err(Error::from)?;
+    let mut lists = Vec::new();
+    while let Some(record) = iter.next().await.map_err(Error::Storage)? {
+        let sealed = !record.value.is_empty();
+        let name = if sealed {
+            &record.value[..]
+        } else {
+            &record.key[skip..]
+        };
+        let source = std::str::from_utf8(name)
+            .ok()
+            .and_then(|name| query::fetcher::BlobSource::parse(name, sealed).ok());
+        lists.extend(source);
+    }
+    iter.close().await.map_err(Error::Storage)?;
+    Ok(lists)
+}
+
+/// Record that `doc_id` has the list `root` and only the pieces `held` of it.
+pub(crate) async fn set_pieces_held(
+    systemstore: &NamespaceView,
+    root: &defra_core::ListRoot,
+    doc_id: &str,
+    held: &[pieces::PieceHash],
+) -> Result<()> {
+    let root = root.to_cid().to_string();
+    systemstore
+        .set(&PieceHeldKey::list(&root, doc_id), &[])
+        .await
+        .map_err(Error::from)?;
+    for piece in held {
+        let key = PieceHeldKey::piece(&root, doc_id, &piece.to_cid().to_string());
+        systemstore.set(&key, &[]).await.map_err(Error::from)?;
+    }
+    Ok(())
 }
 
 /// Whether the field block `block` is recorded as naming the Blob list `root`.

@@ -120,6 +120,8 @@ pub enum PreparedInputKind {
     /// The missing pieces of a large Blob value, brought from a peer and
     /// stored. The answer says whether they are here.
     BlobPieces,
+    /// Which of some documents that hold a Blob value the writer may read.
+    BlobReadable,
 }
 
 /// Exact-request memo shared by all attempts of one logical request.

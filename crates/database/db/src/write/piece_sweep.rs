@@ -54,6 +54,8 @@ enum Record {
     Hold,
     /// `/blob/upload/<hash>/<uploader>`, valued by a list's CID that is gone.
     Upload,
+    /// `/blob/value/<hash>/<root>`: its list is gone.
+    Value,
 }
 
 impl Record {
@@ -63,6 +65,7 @@ impl Record {
             Self::InList => "/blob/in/",
             Self::Hold => "/blob/hold/",
             Self::Upload => "/blob/upload/",
+            Self::Value => "/blob/value/",
         }
     }
 }
@@ -125,6 +128,7 @@ impl DB {
         }
         self.tidy(Record::Hold).await?;
         self.tidy(Record::Upload).await?;
+        self.tidy(Record::Value).await?;
         if swept.removed > 0 {
             tracing::info!(swept.removed, swept.freed, "Swept unused Blob pieces");
         }
@@ -214,7 +218,11 @@ impl DB {
             }
         }
         for doc_id in names_under(&systemstore, PieceOwnerKey::prefix_for(&name)).await? {
-            if self.document_holds(txn, &doc_id, root).await? {
+            let holds = self
+                .document_holds(&systemstore, &txn.datastore()?, &doc_id, root)
+                .await?;
+            // What cannot be read may hold the list: too long is better than lost.
+            if holds.unwrap_or(true) {
                 return Ok(true);
             }
         }
@@ -222,28 +230,34 @@ impl DB {
     }
 
     /// Whether the value `doc_id` stores now names the list. In a collection
-    /// that keeps no history nothing else does.
-    async fn document_holds(&self, txn: &DbTxn, doc_id: &str, root: &Cid) -> Result<bool> {
-        let Some(doc) = get_doc_ref(&txn.systemstore()?, doc_id).await? else {
-            return Ok(false);
+    /// that keeps no history nothing else does. `None` when the document cannot
+    /// be read.
+    pub(crate) async fn document_holds(
+        &self,
+        systemstore: &NamespaceView,
+        datastore: &NamespaceView,
+        doc_id: &str,
+        root: &Cid,
+    ) -> Result<Option<bool>> {
+        let Some(doc) = get_doc_ref(systemstore, doc_id).await? else {
+            return Ok(Some(false));
         };
-        // What cannot be read may hold the list: too long is better than lost.
         let Some(collection) = self.find_collection_by_root_id(doc.collection_short_id) else {
-            return Ok(true);
+            return Ok(None);
         };
         let key = collection.doc_key(doc.doc_short_id);
-        let Some(stored) = txn.datastore()?.get(&key).await? else {
-            return Ok(false);
+        let Some(stored) = datastore.get(&key).await? else {
+            return Ok(Some(false));
         };
         let Some(stored) = StoredParts::decode(&stored) else {
-            return Ok(true);
+            return Ok(None);
         };
-        Ok(stored.fields.values().any(|part| {
+        Ok(Some(stored.fields.values().any(|part| {
             BlobValue::from_cbor(part.value)
                 .ok()
                 .and_then(|value| value.pieces_root())
                 .is_some_and(|held| held.to_cid() == *root)
-        }))
+        })))
     }
 
     /// Whether a running writer holds `target`. The writers are asked after the
@@ -354,7 +368,7 @@ impl DB {
                     continue;
                 }
                 Record::Fetched => Cid::try_from(first).ok(),
-                Record::InList => Cid::try_from(last).ok(),
+                Record::InList | Record::Value => Cid::try_from(last).ok(),
                 Record::Upload => match systemstore.get(key).await? {
                     Some(root) => cid_of(&root),
                     None => continue,

@@ -183,6 +183,17 @@ async fn cut_fields(
                     (BlobBody::Pieces(cut.root), Some(cut))
                 }
             }
+            BlobBody::Pieces(root)
+                if sealed.contains(&field.name)
+                    && doc
+                        .claims()
+                        .iter()
+                        .any(|claim| claim.root == *root && claim.held.is_some()) =>
+            {
+                return Err(query::error::QueryError::BlobClaimNotLocal {
+                    hash: id.to_cid().to_string(),
+                });
+            }
             BlobBody::Pieces(root) if sealed.contains(&field.name) => {
                 let bytes = if doc.cut_roots().contains(root) {
                     query::fetcher::read_blob_bytes(
@@ -549,6 +560,22 @@ impl Cut {
             upload,
         }));
     }
+}
+
+/// Records which list holds each value `doc` cut.
+pub(crate) async fn record_values(
+    systemstore: &datastore::NamespaceView,
+    doc: &Document,
+) -> crate::error::Result<()> {
+    if doc.cut_roots().is_empty() {
+        return Ok(());
+    }
+    for name in doc.field_names() {
+        if let Some(NormalValue::Blob(blob)) = doc.get(name) {
+            crate::docid::map::set_value_list(systemstore, blob).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Records which of the write's field blocks names each cut value of `doc`. The

@@ -340,6 +340,9 @@ pub(crate) async fn register_created_doc(
 
     register_piece_owners(systemstore, doc.cut_roots(), doc_id_str).await?;
     crate::write::blob_cut::hold_until_commit(systemstore, doc).await?;
+    crate::write::blob_cut::record_values(systemstore, doc)
+        .await
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
     if !collection.schema().is_dagless {
         crate::write::blob_cut::record_named(
             systemstore,

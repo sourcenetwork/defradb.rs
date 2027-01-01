@@ -420,9 +420,15 @@ impl DocMutator for AutoCommitMutator {
             self.seed_creates(context, collection_name, &mut docs)
                 .await?;
             let collection = self.collection_for(context, collection_name).await?;
+            crate::write::blob_claim::claim_each(
+                &self.db,
+                &collection,
+                &mut docs,
+                context,
+                self.prepared_inputs.as_ref(),
+            )
+            .await?;
             for doc in &mut docs {
-                crate::write::blob_claim::claim_blobs(&self.db, &collection, doc, context, None)
-                    .await?;
                 let sealed = crate::write::blob_cut::sealed_on_create(&collection, doc, context);
                 let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), 0);
                 crate::write::blob_cut::cut_blobs(&self.db, &collection, doc, &sealed, seals, None)
@@ -466,9 +472,15 @@ impl DocMutator for AutoCommitMutator {
             self.seed_creates(context, collection_name, &mut docs)
                 .await?;
             let collection = self.collection_for(context, collection_name).await?;
+            crate::write::blob_claim::claim_each(
+                &self.db,
+                &collection,
+                &mut docs,
+                context,
+                self.prepared_inputs.as_ref(),
+            )
+            .await?;
             for doc in &mut docs {
-                crate::write::blob_claim::claim_blobs(&self.db, &collection, doc, context, None)
-                    .await?;
                 let sealed = crate::write::blob_cut::sealed_on_create(&collection, doc, context);
                 let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), 0);
                 crate::write::blob_cut::cut_blobs(&self.db, &collection, doc, &sealed, seals, None)
@@ -519,6 +531,7 @@ impl DocMutator for AutoCommitMutator {
                 &mut doc,
                 context,
                 Some(&modified_fields),
+                self.prepared_inputs.as_ref(),
             )
             .await?;
             let sealed = crate::write::blob_cut::sealed_on_stored_update(
@@ -590,6 +603,7 @@ impl DocMutator for AutoCommitMutator {
                 &mut doc,
                 context,
                 Some(&modified_fields),
+                self.prepared_inputs.as_ref(),
             )
             .await?;
             let sealed = crate::write::blob_cut::sealed_on_stored_update(
@@ -670,6 +684,7 @@ impl DocMutator for AutoCommitMutator {
                 &mut doc,
                 context,
                 Some(&modified_fields),
+                self.prepared_inputs.as_ref(),
             )
             .await?;
             let sealed = crate::write::blob_cut::sealed_on_stored_update(

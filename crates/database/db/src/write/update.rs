@@ -20,7 +20,7 @@ use crate::write::autocommit::helpers::{
     register_block_doc_id_mappings, register_piece_owners, write_branchable_collection_block,
     write_local_update,
 };
-use crate::write::WriteStores;
+use crate::write::{blob_source, WriteStores};
 
 /// The document an update writes, by its storage short ID and its DocID.
 pub(crate) struct Target<'a> {
@@ -92,8 +92,22 @@ pub(crate) async fn write_blocks(
     cut_roots: &[defra_core::ListRoot],
 ) -> query::error::Result<Updated> {
     let collection = target.collection;
+    let written = Some(modified_fields);
+    blob_source::confirm(
+        db,
+        stores.systemstore,
+        stores.datastore,
+        doc,
+        written,
+        context,
+    )
+    .await?;
+    blob_source::record_held(stores.systemstore, doc, written, target.doc_id).await?;
     register_piece_owners(stores.systemstore, cut_roots, target.doc_id).await?;
     crate::write::blob_cut::hold_until_commit(stores.systemstore, doc).await?;
+    crate::write::blob_cut::record_values(stores.systemstore, doc)
+        .await
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
     if collection.schema().is_dagless {
         if context
             .encryption()

@@ -550,6 +550,14 @@ impl PieceStore {
         has
     }
 
+    /// The pieces of `list` that are stored, each once.
+    pub async fn stored_of(&self, list: &PieceList) -> crate::Result<Vec<PieceHash>> {
+        let txn = self.store.new_txn(true).await?;
+        let stored = stored_in(&*txn, list).await;
+        txn.discard();
+        stored
+    }
+
     /// The bytes the piece `hash` names holds, or `None` when it is not stored.
     pub async fn len(&self, hash: PieceHash) -> crate::Result<Option<u64>> {
         let txn = self.store.new_txn(true).await?;
@@ -680,6 +688,18 @@ fn bound(len: usize) -> PieceResult<()> {
         }));
     }
     Ok(())
+}
+
+async fn stored_in(txn: &dyn Txn, list: &PieceList) -> crate::Result<Vec<PieceHash>> {
+    let mut seen = RapidHashSet::default();
+    let mut stored = Vec::new();
+    for entry in list.entries() {
+        let hash = entry.hash();
+        if seen.insert(hash) && txn.has(&piece_key(&cid_bytes(&hash))).await? {
+            stored.push(hash);
+        }
+    }
+    Ok(stored)
 }
 
 /// The raw store key of a systemstore record.

@@ -20,7 +20,7 @@ use crate::database::DB;
 use crate::index::IndexManager;
 use crate::write::autocommit::helpers::{register_created_doc, write_branchable_collection_block};
 use crate::write::prepare::{prepared_identity, PreparedCreateBlocks};
-use crate::write::WriteStores;
+use crate::write::{blob_source, WriteStores};
 
 mod gate;
 #[cfg(feature = "native")]
@@ -299,6 +299,8 @@ pub(crate) async fn persist(
         ))
     })?;
     let block_result = &computed.block_result;
+    blob_source::confirm(db, stores.systemstore, stores.datastore, doc, None, context).await?;
+    blob_source::record_held(stores.systemstore, doc, None, &block_result.doc_id).await?;
     let gate = gate::create_gate(
         db,
         stores.systemstore,
