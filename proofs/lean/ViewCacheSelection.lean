@@ -7,12 +7,15 @@ So the list is built from the view's fields: every plain field the view
 declares, and every relation field the source query selects something of.
 A relation field carries a list of its own, for the type it points to.
 
-That inner list follows the same rule, one level down, and keeps two kinds of
-names the type does not declare. The first are the names every type has, such
+That inner list follows the same rule, one level down, and keeps three more
+kinds of names. The first are the names every type has, such
 as `__typename`, when the source asks for them. The second are the names the
 source gives a real collection's fields: a collection does not know that this
-view calls its `title` a `heading`. A type made for the view declares all it
-answers, so nothing else is added for it.
+view calls its `title` a `heading`. The third are plain values the source gives
+under the name of a relation, such as `publisher: title` for a book that also
+has a publisher: the value is there, so its name is asked for with nothing
+inside. A type made for the view declares all it answers, so the second kind is
+not added for it.
 
 Names that start with `_` are the node's own. The view itself leaves them out,
 because a cached item gets an ID of its own. A related document keeps those
@@ -73,17 +76,20 @@ def selection (given : List String) (innerOf : String → List Entry) (fields : 
     List Entry :=
   declared (given.filter (fun name => !internal name)) innerOf fields
 
--- Whether a name the source gives is added to a related type's list: the type
--- does not declare it, and every type has it or the type is a real collection
--- (`made` says the type was made for the view).
-def added (made : Bool) (fields : List Field) (name : String) : Bool :=
+-- Whether a name the source gives is added to a related type's list. `plain`
+-- says that the source gives the name with nothing inside, and `made` that the
+-- type was made for the view.
+def added (made : Bool) (plain : String → Bool) (fields : List Field) (name : String) : Bool :=
+  -- The type has a relation of that name, and the source gives a plain value.
+  fields.any (fun f => f.name == name && f.relation) && plain name ||
+  -- Or the type does not declare it, and every type has it or it is a collection.
   !fields.any (fun f => f.name == name) && (everyType.contains name || !made)
 
 -- A related type's list: its declared fields, then the added names. An added
 -- name keeps what the source selects inside it, which this model leaves out.
-def relatedSelection (made : Bool) (given : List String) (innerOf : String → List Entry)
-    (fields : List Field) : List Entry :=
-  declared given innerOf fields ++ (given.filter (added made fields)).map .plain
+def relatedSelection (made : Bool) (plain : String → Bool) (given : List String)
+    (innerOf : String → List Entry) (fields : List Field) : List Entry :=
+  declared given innerOf fields ++ (given.filter (added made plain fields)).map .plain
 
 -- Every plain field a type declares, other than the node's own, is in its list,
 -- whatever the source query names.
@@ -133,11 +139,11 @@ theorem selected_is_declared (given : List String) (innerOf : String → List En
 
 -- A name the source gives a related document is in the related type's list when
 -- the type does not declare it and the view answers it all the same.
-theorem given_name_kept (made : Bool) (given : List String) (innerOf : String → List Entry)
-    (fields : List Field) (name : String) (isGiven : name ∈ given)
-    (undeclared : ∀ f ∈ fields, f.name ≠ name)
+theorem given_name_kept (made : Bool) (plain : String → Bool) (given : List String)
+    (innerOf : String → List Entry) (fields : List Field) (name : String)
+    (isGiven : name ∈ given) (undeclared : ∀ f ∈ fields, f.name ≠ name)
     (answered : name ∈ everyType ∨ made = false) :
-    Entry.plain name ∈ relatedSelection made given innerOf fields := by
+    Entry.plain name ∈ relatedSelection made plain given innerOf fields := by
   -- It is one of the added names, the second part of the list.
   refine List.mem_append.mpr (Or.inr (List.mem_map.mpr ⟨name, ?_, rfl⟩))
   -- The source gives it; what is left is that `added` says yes.
@@ -145,22 +151,42 @@ theorem given_name_kept (made : Bool) (given : List String) (innerOf : String �
   -- No declared field has the name, and one of the two reasons holds.
   simp only [added, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', List.any_eq_false,
     List.contains_iff_mem, beq_iff_eq]
-  exact ⟨undeclared, answered⟩
+  exact Or.inr ⟨undeclared, answered⟩
+
+-- A plain value the source gives under the name of a relation is in the list,
+-- whatever kind of type it is.
+theorem plain_value_kept (made : Bool) (plain : String → Bool) (given : List String)
+    (innerOf : String → List Entry) (fields : List Field) (f : Field)
+    (isDeclared : f ∈ fields) (relation : f.relation = true) (isGiven : f.name ∈ given)
+    (isPlain : plain f.name = true) :
+    Entry.plain f.name ∈ relatedSelection made plain given innerOf fields := by
+  -- It is one of the added names, the second part of the list.
+  refine List.mem_append.mpr (Or.inr (List.mem_map.mpr ⟨f.name, ?_, rfl⟩))
+  -- The source gives it; what is left is that `added` says yes.
+  refine List.mem_filter.mpr ⟨isGiven, ?_⟩
+  -- The relation itself is the field of that name.
+  simp only [added, Bool.and_eq_true, Bool.or_eq_true, List.any_eq_true, beq_iff_eq]
+  exact Or.inl ⟨⟨f, isDeclared, rfl, relation⟩, isPlain⟩
 
 -- A type made for the view is asked only for what it declares or every type has.
-theorem made_type_is_declared (given : List String) (innerOf : String → List Entry)
-    (fields : List Field) (e : Entry) (chosen : e ∈ relatedSelection true given innerOf fields) :
+theorem made_type_is_declared (plain : String → Bool) (given : List String)
+    (innerOf : String → List Entry) (fields : List Field) (e : Entry)
+    (chosen : e ∈ relatedSelection true plain given innerOf fields) :
     (∃ f ∈ fields, f.name = e.name) ∨ e.name ∈ everyType := by
   -- The entry is in one of the two parts of the list.
   cases List.mem_append.mp chosen with
   | inl fromType => exact Or.inl (declared_is_declared given innerOf fields e fromType)
   | inr fromSource =>
-    -- An added name, which for such a type is one every type has.
+    -- An added name: a relation the type declares, or a name every type has.
     obtain ⟨name, kept, same⟩ := List.mem_map.mp fromSource
     have yes := (List.mem_filter.mp kept).2
     simp only [added, Bool.and_eq_true, Bool.or_eq_true, Bool.not_true, Bool.false_eq_true,
-      or_false, List.contains_iff_mem] at yes
-    exact Or.inr (same ▸ yes.2)
+      or_false, List.contains_iff_mem, List.any_eq_true, beq_iff_eq] at yes
+    cases yes with
+    | inl relation =>
+      obtain ⟨⟨f, isDeclared, named, _⟩, _⟩ := relation
+      exact Or.inl ⟨f, isDeclared, named.trans (same ▸ rfl)⟩
+    | inr every => exact Or.inr (same ▸ every.2)
 
 -- No relation is asked for with nothing inside, which the node would refuse.
 theorem no_empty_relation (given : List String) (innerOf : String → List Entry)

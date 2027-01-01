@@ -85,9 +85,13 @@ fn related_fields(
     for source in source_fields {
         let name = schema::returned_name(source);
         let every_type_has_it = matches!(name, "_docID" | "_deleted" | "__typename" | "_version");
-        // A type made for the view answers nothing it does not declare.
-        if related.field_by_name(name).is_none() && (every_type_has_it || !related.is_embedded_only)
-        {
+        let is_kept = match related.field_by_name(name) {
+            // `publisher: title` gives a plain value under the name of a relation.
+            Some(field) => field.kind.is_relation() && source.get("Fields").is_none(),
+            // A type made for the view answers nothing it does not declare.
+            None => every_type_has_it || !related.is_embedded_only,
+        };
+        if is_kept {
             selected.push(as_given(source));
         }
     }

@@ -8,9 +8,11 @@ use super::related_fields::{answers, refused, run_over, view, VIEWS};
 
 const BOOK: &str = "To Kill a Mockingbird";
 
-/// A live and a materialized view over `query`, with the types `sdl` gives for its name
-/// and its `@materialized` directive.
-fn views(query: &str, sdl: fn(&str, &str) -> String) -> Vec<Actions> {
+/// The types of a view, from its name and its `@materialized` directive.
+type ViewSdl = fn(&str, &str) -> String;
+
+/// A live and a materialized view over `query`.
+fn views(query: &str, sdl: ViewSdl) -> Vec<Actions> {
     VIEWS
         .into_iter()
         .zip([false, true])
@@ -81,6 +83,46 @@ fn a_collection_as_related_type_answers_the_names_the_source_gives() {
                     "books { nope }",
                     "Cannot query field \"nope\" on type \"Book\".".into(),
                 ),
+            ]
+        }),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.related_fields")]
+fn a_value_given_under_the_name_of_a_relation_is_answered() {
+    run_over(
+        views("Author { name books { publisher: name } }", |name, kept| {
+            format!("type {name} {kept} {{ name: String books: [Book] }}")
+        }),
+        VIEWS.into_iter().map(|name| {
+            answers(
+                name,
+                "books { publisher }",
+                json!({ "books": [{ "publisher": BOOK }] }),
+            )
+        }),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.related_fields")]
+fn a_relation_the_source_renames_refuses_a_field_it_does_not_have() {
+    run_over(
+        views(
+            "Author { name books { heading: name house: publisher { name } } }",
+            |name, kept| format!("type {name} {kept} {{ name: String books: [Book] }}"),
+        ),
+        VIEWS.into_iter().flat_map(|name| {
+            let error = || "Cannot query field \"nope\" on type \"Publisher\".".to_string();
+            [
+                answers(
+                    name,
+                    "books { heading house { name } }",
+                    json!({ "books": [{ "heading": BOOK, "house": { "name": "Lippincott" } }] }),
+                ),
+                refused(name, "books { house { name nope } }", error()),
+                refused(name, "books { house { nope { name } } }", error()),
             ]
         }),
     );
