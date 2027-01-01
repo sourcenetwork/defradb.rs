@@ -500,6 +500,12 @@ fn a_group_reports_each_related_blob_over_the_cap_once() {
                 "{ Rec(groupBy: [title]) { GROUP { owner { pic { size } } } } }",
                 0,
             ),
+            ("{ Rec(groupBy: [owner]) { owner { pic { bytes } } } }", 1),
+            (
+                "{ Rec(groupBy: [_ownerID]) { owner { pic { bytes } } } }",
+                1,
+            ),
+            ("{ Rec(groupBy: [owner]) { owner { pic { size } } } }", 0),
         ] {
             let read = run(&*executor, &format!("query {request}")).await;
             assert_eq!(read.errors.len(), refused, "{request}: {:?}", read.errors);
