@@ -37,6 +37,9 @@ impl QueryRunner {
             return self.explain_commits_select(select, explain_type);
         }
 
+        let settled = self.settled_select(select).await?;
+        let select = settled.as_ref().unwrap_or(select);
+
         // Get collection schema
         let collection = self
             .effective_provider()

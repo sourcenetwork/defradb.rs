@@ -18,6 +18,7 @@ mod order;
 mod peers;
 mod pieces;
 mod read;
+mod related;
 mod support;
 mod upload;
 mod value;
