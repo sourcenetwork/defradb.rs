@@ -527,9 +527,12 @@ fn a_view_renames_the_blob_of_a_related_document() {
     run(actions);
 }
 
+/// What is asked of the view of that name.
+type ViewRequests = fn(&str) -> Vec<Actions>;
+
 /// Runs `requests` over a view of each storage mode, whose related documents are a
 /// collection's own and come from `source`.
-fn run_over_own(source: &str, requests: impl Fn(&str) -> Vec<Actions>) {
+fn run_over_own(source: &str, requests: ViewRequests) {
     let views = [
         ("Live", "OnDemand"),
         ("Kept", "Dagless"),

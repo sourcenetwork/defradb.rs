@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn a_blob_a_collection_as_related_type_does_not_name_is_asked_for_by_its_new_name() {
         let sdl = "type Author { name: String avatar: Blob book: Book } \
-                   type Book { title: String author: Author } \
+                   type Book { title: String } \
                    type TrackView { title: String author: Author }";
         for (given, asked) in [
             // The name of a plain field, of a relation and of none.
