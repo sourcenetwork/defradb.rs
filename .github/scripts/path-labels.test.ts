@@ -137,6 +137,7 @@ const pinned: [string, string[]][] = [
   ["crates/database/db/tests/merge/push_docs_selection.rs", ["ci:lean"]],
   ["tools/integration-test/go-action-gate/gate.go", ["ci:testo-go-http"]],
   ["tools/integration-test/go-action-gate/build.sh", ["ci:testo-go-http"]],
+  ["tools/go-convert/store/store.go", ["ci:go-convert", "ci:testo-in-process"]],
   ["tools/lenses/rust_wasm32_copy/src/lib.rs", ["ci:go-convert", "ci:testo-cli", "ci:testo-go-http", "ci:testo-in-process", "ci:testo-legacy", "ci:testo-rust-http"]],
   ["crates/foundation/defra-version/src/lib.rs", ["ci:go-convert", "ci:integration", "ci:testo-go-http", "ci:testo-legacy"]],
   ["tools/integration-test/tests/legacy/main.rs", ["ci:testo-legacy"]],

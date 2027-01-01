@@ -576,7 +576,7 @@ impl QueryRunner {
         // Build document mapping from requested fields
         let mapping = self.build_mutation_mapping(mutation)?;
 
-        // Resolve filter to doc_ids if filter is provided without doc_ids
+        // Resolve the filter to the doc_ids it matches, among the named ones if any
         let resolved_doc_ids = self
             .resolve_filter_to_doc_ids(mutation, caller_identity.clone(), fetcher)
             .await?;
@@ -1119,12 +1119,16 @@ impl QueryRunner {
                 Box::new(node)
             }
             MutationType::Upsert => {
-                let mut node =
-                    UpsertNode::new(&mutation.collection_name, mutator.clone(), mapping.clone())
-                        .with_context(context.clone())
-                        .with_collection(collection.clone())
-                        .with_request_time(request_time)
-                        .with_prepared_writes(prepared.cloned());
+                let mut node = UpsertNode::new(
+                    &mutation.collection_name,
+                    mutator.clone(),
+                    fetcher.clone(),
+                    mapping.clone(),
+                )
+                .with_context(context.clone())
+                .with_collection(collection.clone())
+                .with_request_time(request_time)
+                .with_prepared_writes(prepared.cloned());
                 if let Some(doc_id) = named_doc_id.clone() {
                     node = node.with_named_doc_id(doc_id);
                 }

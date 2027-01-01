@@ -99,6 +99,33 @@ impl DbTransactionRegistry {
         .await
     }
 
+    /// Every collection's indexes and build states by index ID, as
+    /// transaction `txn_id` sees them, its own uncommitted changes included.
+    /// Node access is checked there, for `list-index` alone, as Go's
+    /// unscoped `ListIndexes` checks it.
+    pub async fn all_indexes_in_txn(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+    ) -> Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        let db = self.db.clone();
+        let acting = context.clone();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let txn = owned.alone()?;
+                db.check_node_access_in_txn(&acting, txn.acpstore()?, NodePermission::IndexList)
+                    .await?;
+                db.all_indexes_in(txn).await
+            })
+        })
+        .await
+    }
+
     /// Go's `AddEncryptedIndex` in transaction `txn_id`.
     pub async fn add_encrypted_index_in_txn(
         &self,

@@ -4,7 +4,7 @@
 //! - `validate_types()` - Validates parsed type definitions
 
 use crate::error::{QueryError, Result};
-use rapidhash::{HashSetExt, RapidHashSet};
+use rapidhash::RapidHashSet;
 
 use super::parser::SdlParser;
 
@@ -42,74 +42,43 @@ impl<'a> SdlParser<'a> {
             }
         }
 
-        // Validate one-to-one cross-type relation @primary constraints.
-        // Self-referencing relations (User→User) are excluded as they handle
-        // primary/secondary through field-level @primary directives.
-        // Relations with explicit @relation(name:) on both sides using DIFFERENT
-        // names are separate relations and skip this check.
-        {
-            let mut checked_pairs = RapidHashSet::new();
+        // Check each cross-type pair from the lexically earlier type. Each
+        // name still gets its own check, without tracking visited types.
+        for type_def in self.type_defs.values() {
+            for field in &type_def.fields {
+                let target = &field.field_type.base_type;
+                if field.field_type.is_list || target <= &type_def.name {
+                    continue;
+                }
+                let Some(other) = self.type_defs.get(target) else {
+                    continue;
+                };
+                let Some(counterpart) = other.fields.iter().find(|candidate| {
+                    !candidate.field_type.is_list
+                        && candidate.field_type.base_type == type_def.name
+                        && candidate.directives.relation_name == field.directives.relation_name
+                }) else {
+                    continue;
+                };
 
-            for type_def in self.type_defs.values() {
-                for field in &type_def.fields {
-                    let target = &field.field_type.base_type;
-
-                    // Skip non-relations, array relations, and self-references
-                    if !all_type_names.contains(target)
-                        || field.field_type.is_list
-                        || target == &type_def.name
-                    {
-                        continue;
-                    }
-
-                    // Check if counterpart type has a single-object field pointing back
-                    // that shares the same relation (either no explicit name, or same name)
-                    let counterpart_field = self.type_defs.get(target).and_then(|target_def| {
-                        target_def.fields.iter().find(|f| {
-                            if f.field_type.base_type != type_def.name || f.field_type.is_list {
-                                return false;
-                            }
-                            // Only match fields as counterparts of the same relation
-                            // when their explicit relation names align
-                            match (&field.directives.relation_name, &f.directives.relation_name) {
-                                (Some(a), Some(b)) => a == b,
-                                (None, None) => true,
-                                _ => false, // One named, one not → separate relations
-                            }
-                        })
-                    });
-
-                    let Some(counter_field) = counterpart_field else {
-                        continue; // Not a one-to-one relation
-                    };
-
-                    // Avoid checking the same pair twice
-                    let pair_key = if type_def.name < *target {
-                        (type_def.name.clone(), target.clone())
-                    } else {
-                        (target.clone(), type_def.name.clone())
-                    };
-                    if !checked_pairs.insert(pair_key) {
-                        continue;
-                    }
-
-                    let this_has_primary = field.directives.is_primary;
-                    let counterpart_has_primary = counter_field.directives.is_primary;
-
-                    // Both sides have @primary → error
-                    if this_has_primary && counterpart_has_primary {
+                match (
+                    field.directives.is_primary,
+                    counterpart.directives.is_primary,
+                ) {
+                    (true, true) => {
                         return Err(QueryError::parse(
                             "relation can only have a single field set as primary",
                         ));
                     }
-
-                    // Neither side has @primary → error
-                    if !this_has_primary && !counterpart_has_primary {
+                    (false, false) => {
+                        let name = self.relation_name_for_field(&type_def.name, field);
                         return Err(QueryError::parse(format!(
-                            "relation missing field. Object type {}, Field {}",
-                            type_def.name, field.name
+                            "relation missing field. Object: {target}, RelationName: {name}\n\
+                             relation missing field. Object: {}, RelationName: {name}",
+                            type_def.name
                         )));
                     }
+                    _ => {}
                 }
             }
         }

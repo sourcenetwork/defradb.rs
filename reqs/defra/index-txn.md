@@ -96,12 +96,20 @@ A filter combining one or several indexed fields with non-indexed fields (field 
 
 `order: {age: ASC|DESC}` on an indexed field returns documents in that order through the index, with or without `limit` and with filters on the same or another field; an ascending order on a `direction: DESC` index still returns ascending results.
 
+# `defra.index.order.union`: Order all matches before taking a page of an `_or` query
+
+- **Parents:** ["go.index.query.or", "go.index.order.single-field"]
+- **Scenarios:** ["index::ordered_union::branch_order_cannot_choose_the_first_row"]
+
+If two indexed branches match ages 55 and 19, ascending order returns 19 first and descending order returns 55 first. Swapping the branches or matching the same user twice changes neither the ordered list nor its pages. Unlike Go, Rust honors the requested order even when the first branch matches the last row.
+
 # `go.index.order.composite`: `order` against a composite index
 
 - **Parents:** ["go.index.order"]
-- **Scenarios:** ["index.order-query-with-composite-index-order-mismatch-asc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-asc-and-desc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-desc-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-end-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-middle-should-not-use-index"]
+- **Scenarios:** ["index::composite_order_only::order_only_scans_forward_and_backward_but_sorts_a_partial_match", "index::composite_order_only::order_only_with_compiled_queries_off", "index.order-query-with-composite-index-order-mismatch-asc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-asc-and-desc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-asc-should-not-use-index", "index.order-query-with-composite-index-order-mismatch-desc-and-desc-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-end-should-not-use-index", "index.order-query-with-composite-index-with-order-on-non-index-in-middle-should-not-use-index"]
 
-A multi-field `order` whose directions match neither the composite index nor its exact reverse, or that puts a non-indexed field in the middle or end, does not use the index (0 index fetches) and still returns correctly ordered results.
+An unfiltered `order` on the fields of a composite index in index order scans forward when all directions match and backward when all are reversed. Both return ties on the first field in the requested order of the second, with one index fetch per document and no separate sort.
+A multi-field `order` whose directions match neither the composite index nor its exact reverse, or that puts a non-indexed field in the middle or end, does not use the index (0 index fetches) and still returns correctly ordered results. For an index on `name ASC, age DESC`, ordering by `name ASC, age ASC` requires a separate sort.
 
 # `go.index.order.relation`: `order` on related or relation ID fields
 
@@ -123,6 +131,14 @@ A query without `order` filtered through a composite index returns documents in 
 - **Scenarios:** ["index.query-with-composite-index-with-in-filter-on-first-field-with-reverted-order-should-fetch", "index.query-with-composite-index-with-in-filter-on-second-field-with-reverted-order-should-fetch", "index::composite_in_order::in_on_descending_first_field_without_order_keeps_the_written_order", "index::composite_in_order::in_on_ascending_first_field_without_order_keeps_the_written_order", "index::composite_in_order::in_on_descending_first_field_ordered_descending_follows_the_order", "index::composite_in_order::in_on_descending_first_field_ordered_ascending_follows_the_order"]
 
 `_in` on the first or second field of a composite index with one DESC field returns the matching documents. Without `order`, `_in` on the first field returns them in the order the filter lists its values, whichever direction that field is indexed in: over Users named Shahzad, Bruno, Fred, Andy, Addo and Chris with `@index(includes: [{field: "name", direction: DESC}, {field: "age", direction: ASC}])`, `User(filter: {name: {_in: ["Fred", "Addo", "Andy"]}})` returns Fred, Addo, Andy, and so does the same query with `name` ASC and `age` DESC. A value listed twice returns its documents once. With `order` on that field the order decides, not the list: `order: {name: DESC}` returns Fred, Andy, Addo and `order: {name: ASC}` returns Addo, Andy, Fred. Go ignores `order` there and returns the listed order.
+
+# `defra.index.order.membership`: Order every matching composite key before paging
+
+- **Parents:** ["go.index.order.composite-in"]
+- **Scenarios:** ["index::composite_in_order::reverse_membership_sorts_each_prefix_before_paging", "index::composite_in_order::reverse_membership_sorts_each_prefix_in_a_transaction", "index::composite_in_order::forward_membership_uses_index_order", "index::composite_in_order::unordered_membership_reads_each_operand_once", "index::composite_in_order::descending_composite_in_orders_each_matching_prefix_by_its_second_field", "planner::index_selection::tests::reverse_membership_pages_wait_for_suffix_order"]
+- **Scope:** "Testo checks the ordered rows and pages but cannot inspect the planner’s ordered prefix or pushed-down page bounds. The native test in crates/engine/query/src/planner/index_selection/tests.rs checks the scan before execution."
+
+With an ascending index on `(a,b)`, a filter on `a` using `_in: [1,2]` and descending order on both fields returns `(2,2), (2,1), (1,2), (1,1)` for a two-by-two grid, even if the operands are swapped. Limit and offset select from that order, including inside a transaction. Without explicit ordering, each operand contributes its rows once in first-occurrence order. String operands `x` and `y` likewise return `y` then `x`, with `b` descending within each group and no rows for `z`.
 
 # `go.index.order.composite-range`: Range filters on a composite index's first field
 
@@ -151,6 +167,13 @@ Filtering on an indexed field of a one-to-one related document, from the primary
 - **Scenarios:** ["index.index-group-by-with-filter-on-indexed-relation-returns-group-by-field-value", "index.index-query-with-index-on-one-to-many-relation-and-filter-data", "index.index-query-with-index-on-one-to-many-relation-and-filter-no-data", "index.index-query-with-index-on-one-to-many-relation-not-filter-data", "index.index-query-with-index-on-one-to-many-relation-not-filter-no-data", "index.index-query-with-index-on-one-to-many-relation-or-filter-data", "index.index-query-with-index-on-one-to-many-relation-or-filter-no-data", "index.query-with-composite-index-on-many-to-one-with-multiple-indexed-child-nodes-should-succeed", "index.query-with-index-with-filter-on2-relations-should-filter", "index.query-with-index-with-multiple-scalars-and-relation-filter-should-apply-all-as-and", "index.query-with-index-with-scalar-and-relation-filter-at-top-level-should-apply-both-as-and"]
 
 Scalar and relation conditions at the top level apply as an AND; `_and`, `_or` and `_not` over an indexed one-to-many relation return the right documents or none; filters on two relations, `groupBy` with a filter on an indexed relation, and a composite index on several indexed child fields all return correct results.
+
+# `defra.index.relation.patch_self`: One-to-one links added to the same collection
+
+- **Parents:** ["go.index.definition.one-to-one-patch"]
+- **Scenarios:** ["index::patch_self_relation::a_patched_mentor_is_unique_after_restart", "index::patch_self_relation::a_patched_mentor_can_have_many_mentees"]
+
+When a patch adds a mentor and a single mentee to `Person`, the primary link gets one unique ascending index on `_mentorID`. After a restart the index still prevents a second person from naming the same mentor. With a list of mentees the patch adds no unique index and both links succeed.
 
 # `defra.index.relation.filter_keeps_joined_parent`: An indexed FK filter keeps joined relations
 
@@ -292,6 +315,13 @@ Before commit, documents added, updated (by ID or filter), deleted or created by
 
 Inside a transaction, `UpdateDoc`, update-with-filter and `DeleteDoc` operate on documents created earlier in the same transaction, and the result is visible after commit.
 
+# `defra.txn.docs.rest-id-pages`: REST document ID pages count and list the same visible documents
+
+- **Parents:** ["defra.txn"]
+- **Scenarios:** ["txn::rest_id_pages::document_id_pages_count_and_list_the_same_transaction"]
+
+On the Rust HTTP API, `GET /api/v0/collections/{name}?limit=L&offset=O` returns the number of visible documents in `total` and echoes `limit` and `offset`. `doc_ids` holds up to `L` distinct IDs in the order of the collection's full list, starting after the first `O` IDs. At or beyond `total` the page is empty. `has_more` is true exactly when more IDs follow the page. With `x-defradb-tx`, both the count and the IDs include that transaction's creates and exclude its deletes. Without the header, neither changes until commit; a discard leaves both unchanged.
+
 # `go.index.definition.patch-immutable`: Indexes cannot be changed through PatchCollection
 
 - **Parents:** ["go.index.definition"]
@@ -319,6 +349,34 @@ With `type User { name: String @index(unique: true) age: Int }`, an explicit tra
 - **Scenarios:** ["index::new_duplicate::index_new_same_generated_index_twice_is_refused", "index::new_duplicate::index_new_named_copy_of_existing_index_is_refused", "index::new_duplicate::index_new_copy_of_sdl_index_is_refused", "index::new_duplicate::index_new_same_unique_index_twice_is_refused", "index::new_duplicate::index_new_same_vector_index_twice_is_refused", "index::new_duplicate::index_new_taken_name_reports_the_name", "index::new_duplicate::index_new_differing_definitions_are_created", "index::new_duplicate::index_new_over_the_hidden_relation_index_is_created"]
 
 `NewIndex` with the same fields, in the same order and with the same directions, and the same kind as an index the collection already lists (an ordered index with the same uniqueness, or a vector index with the same configuration once the defaults fill its unset HNSW parameters: a zero parameter or no `HNSW` block is the same as the defaults) fails with `index with the same definition already exists. Name: User_name_ASC`, naming the existing index, and creates nothing. This holds whether the new index's name is generated or given, and whether the existing index came from `NewIndex` or from an `@index` directive. A given name that is already taken fails first with `index with name already exists. Name: <name>`. An index that differs in any field, the field order, a direction or uniqueness is created, and so is a vector index with a different metric or HNSW parameter. The unlisted index the node adds on its own for a primary relation's `_<name>ID` field does not count. The refusal applies to index creation requests (`NewIndex`, inside a transaction or not); the node's reconcile API for embedders (`ensure_ordinary_index`) still defines its stable name beside an index of the same definition. Go instead creates a copy named `User_name_ASC_2`; Rust refuses it because the copy only doubles every write's index maintenance.
+
+# `defra.index.cli.new-output`: `client index new` prints Go's public JSON shape
+
+- **Parents:** ["go.index.definition.create"]
+- **Scenarios:** ["index::new_output::client_index_new_prints_the_public_json_shape", "index::new_output::client_index_new_preserves_vector_configuration", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_new_prints_gos_key_order", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_list_prints_gos_key_order", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_list_without_collection_prints_gos_collection_map"]
+
+`defradb client index new` prints the server's index description, as Go's CLI does: `Name`, `ID`, `Fields` (each with `Name` and `Descending`), `Kind`, `KindDescription` and `Unique`, in that key order. Ordered create-response kind descriptions include `Unique` and the same `Fields`, in that order; vector create responses include their field names followed by their vector configuration, as Go declares `VectorIndexDescription`. `defradb client index list`, with or without `--collection`, prints Go's `{CollectionName, Description, Execution}` entries in that key order, matching the server's inner key order; unscoped `client index list` prints its outer collection map with collection names sorted.
+
+# `defra.index.cli.new-directions`: `client index new` accepts field directions
+
+- **Parents:** ["go.index.definition.create"]
+- **Scenarios:** ["index::new_output::client_index_new_preserves_descending_fields", "index::new_output::client_index_new_accepts_explicit_case_insensitive_directions"]
+
+For ordered indexes, `defradb client index new` fields accept `name`, `name:ASC` or `name:DESC`, with case-insensitive directions and ASC as the default. A direction reaches the stored definition, including through autocommit HTTP, and subsequent listings retain it. A descending vector field is refused as in `defra.index.vector.direction`.
+
+# `defra.index.cli.new-refusals`: `client index new` refuses malformed field directions
+
+- **Parents:** ["go.index.definition.create"]
+- **Scenarios:** ["index::new_output::malformed_index_field_directions_are_refused", "crates/entry-points/cli/tests/integration/index_output.rs::client_index_new_refusal_echoes_the_error_prefix"]
+
+An invalid direction fails with `Error: invalid order: expected ASC or DESC. Field: <input>`; more than one colon fails with `Error: invalid or malformed field description. Field: <input>`. Neither refusal creates an index.
+
+# `defra.index.http.listing-fields`: Index listings carry fields only at the top level
+
+- **Parents:** ["go.index.definition.list"]
+- **Scenarios:** ["index::new_output::http_index_listings_omit_kind_description_fields", "index::new_output::http_txn_index_listing_for_permitted_member_omits_kind_description_fields"]
+
+An ordered index listing's top-level `Fields` carry directions, and its `KindDescription` contains the existing configuration without an additional `Fields` member. This deliberately differs from Go's listing, whose `KindDescription` also includes `Fields`; clients can use the top-level `Fields`. This holds for both collection-scoped and all-collection HTTP listings. Collection-scoped listings also preserve this shape in explicit transactions.
 
 # `go.txn.definitions.commit-visible`: Committed definition changes take effect
 
@@ -364,6 +422,13 @@ A transaction can query its patched schema immediately. Outside it, the original
 
 `VerifySignature` inside a transaction checks NAC `SignatureVerify`, reads the block and checks document access as the caller, all at the transaction's view, its own writes included. With a `users` policy whose `read` is `reader`, a document that identity 1 creates in a transaction begun anonymously is registered to identity 1 there, before the transaction commits, so it is not public: the anonymous caller verifying the signature of its composite block in that transaction gets `missing permission`. The block's collection is found at the transaction's view too: when the protected collection itself is created in the transaction, the same anonymous verification gets `missing permission`, never a signature served without a document access check.
 
+# `defra.txn.indexes.list-all`: Listing every collection's indexes inside a transaction
+
+- **Parents:** ["go.txn.indexes"]
+- **Scenarios:** ["crates/surfaces/http/tests/index_txn_listing.rs::an_unscoped_listing_in_a_transaction_sees_its_own_index_until_commit", "crates/surfaces/http/tests/index_txn_listing.rs::a_dropped_index_is_gone_inside_its_transaction_until_discard"]
+
+An unscoped index listing (HTTP `GET /api/v0/collections/indexes`, the CLI's `client index list` without `--collection`) given a transaction (`x-defradb-tx`) lists each collection's active definition's indexes as that transaction sees them, as Go's `ensureContextTxn` does: an index created in the transaction is listed and one deleted in it is gone, while a listing outside the transaction still returns the committed indexes until it commits; a discarded transaction leaves the committed listing unchanged. Go's unscoped listing also walks inactive collection versions, so an index dropped on the active version can survive on an old one there; Rust deliberately lists only each collection's active definition, matching its autocommit and scoped listings. The answer is Go's object keyed by collection name, with collections that have no index left out. NAC checks node permission `list-index` in the transaction.
+
 # `defra.txn.indexes.list-all-encrypted`: Listing every encrypted index inside a transaction
 
 - **Parents:** ["go.txn.indexes"]
@@ -383,7 +448,7 @@ A transaction can query its patched schema immediately. Outside it, the original
 - **Parents:** ["defra.bm25"]
 - **Scenarios:** ["index::dynamic_fulltext::a_populated_collection_gains_lists_and_loses_a_fulltext_index", "index::dynamic_fulltext::a_fulltext_backfill_resumes_after_restart_and_indexes_writes_made_while_gated", "index::dynamic_fulltext::fulltext_creation_validates_requests", "index::dynamic_fulltext::sdl_index_can_be_replaced_with_a_transactional_index_using_defaults", "index::dynamic_fulltext::fulltext_creation_requires_node_authorization"]
 
-The native scope operations and `POST /api/v0/collections/{name}/indexes` accept a `FullText` configuration on one `String` field, with `Language` defaulting to `english`, `K1` to `1.2` and `B` to `0.75`. The definition is added to the existing collection without changing its identity or documents, and the existing bounded, checkpointed backfill indexes the documents already stored. Writes made while the backfill is building maintain the index themselves. `ListIndexes` reports kind `2`, the configuration, the canonical name `__fulltext__:field` and the backfill action state; it reports the index ready only after backfill completes, and after a restart an unfinished build remains building until it resumes. `BM25(query:, fields:)` reads the dynamic index once backfill completes, including after reopen. An explicit name must match the canonical name. Listing and deletion also include indexes declared with SDL `@fulltext`. `DELETE /api/v0/collections/{name}/indexes/__fulltext__:field` accepts the listed canonical name, removes the definition and entries, and a reopen does not reconstruct it. Collection reads and index creation check `get-collection` and `create-index`, listing checks `list-indexes`, and removal checks `delete-index`.
+The native scope operations and `POST /api/v0/collections/{name}/indexes` accept a `FullText` configuration on one `String` field, with `Language` defaulting to `english`, `K1` to `1.2` and `B` to `0.75`. The HTTP create response reports `Kind: 2` with `FieldName`, `Language`, `K1` and `B` in `KindDescription`, without a nested `Fields` member. The definition is added to the existing collection without changing its identity or documents, and the existing bounded, checkpointed backfill indexes the documents already stored. Writes made while the backfill is building maintain the index themselves. `ListIndexes` reports kind `2`, the configuration, the canonical name `__fulltext__:field` and the backfill action state; it reports the index ready only after backfill completes, and after a restart an unfinished build remains building until it resumes. `BM25(query:, fields:)` reads the dynamic index once backfill completes, including after reopen. An explicit name must match the canonical name. Listing and deletion also include indexes declared with SDL `@fulltext`. `DELETE /api/v0/collections/{name}/indexes/__fulltext__:field` accepts the listed canonical name, removes the definition and entries, and a reopen does not reconstruct it. Collection reads and index creation check `get-collection` and `create-index`, listing checks `list-indexes`, and removal checks `delete-index`.
 
 The path uses the existing `IndexDropBackfill.tla`, `IndexBuildGateClose.tla` and `IndexMaintenanceConsistency.tla` models; a dynamic full-text index gets a fresh retired-sequence ID like every other created index, and its backfill and removal use the same validated definition and checkpoint owners as ordered and vector indexes.
 
@@ -530,6 +595,24 @@ A `CodesOnly` index over a collection any version of whose history came through 
 
 Dropping a vector index removes it from the collection's index list. When the drop's storage cleanup finishes, none of that index's stored build entries, deferred writes, or DiskANN pending-log entries remain. The pending log's append position is left unchanged, and other indexes keep their definitions and stored entries.
 
+# `defra.collection.truncate.vector-epoch`: Truncating a collection retires vector epochs in bounded transactions
+
+- **Parents:** ["go.collection.truncate.basic"]
+- **Scenarios:** ["a_surviving_document_keeps_the_live_epoch", "vector_epoch::truncate_retires_the_old_build_and_keeps_new_writes", "vector_epoch::reopen_resumes_retired_epoch_cleanup", "vector_epoch::drop_reclaims_retired_and_live_epochs", "vector_epoch::client::truncate_then_write_through_explicit_clients", "vector_epoch::cleanup_keeps_storage_full_and_latched_errors_typed"]
+
+Empty vector indexes keep their current epoch. A full collection truncate switches each populated vector index to a fresh live epoch in one durable transaction, then removes the retired epoch's graph keys and pending log in bounded pages. Searches and writes see either the whole old build or the whole new build, never a half-cleared graph. Writes that commit after the switch land in the new epoch and survive cleanup. If cleanup stops, its marker resumes from the last committed page; a discarded switch leaves the old pointer, graph and pending log unchanged.
+
+Opening the database resumes recorded cleanup without requiring another truncate. Dropping the index removes its live and retired builds and epoch metadata; append heads retain their monotonic positions. Cleanup propagates typed storage failures unchanged. A truncate does not retire a vector build while documents that survived its purge still exist.
+
+# `defra.index.vector.epoch_identity`: Cached vectors and merge plans belong to one epoch
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["vector_epoch::cache_reads_and_merge_plans_do_not_cross_epochs", "vector_epoch::reindex_clear_retains_epoch_and_counts_bounded_pages"]
+
+A DiskANN search never uses loaded codes or a pending-log copy from another epoch, even when graph generations, node IDs and log positions repeat. Old snapshots may still read their own epoch. Applying a merge plan prepared for a retired epoch does not change the live epoch's graph or pending log, including when that live graph is already trained. These properties do not depend on a post-truncate process-local cache reset.
+
+Paged clearing for a reindex retains the live epoch pointer; only destruction of the index removes it. Pages count the actual graph and log entries removed, across the retired and live builds together.
+
 # `defra.index.vector.diskann_merge_bounded`: A DiskANN merge always commits, and a backlog of any size drains
 
 - **Parents:** ["go.index.vector"]
@@ -572,3 +655,16 @@ When the index-backed filter has a match but document access control hides all i
 - **Scenarios:** ["index::vector_diskann_backlog_recall::a_diskann_index_ranks_its_nearest_documents_beside_a_pending_backlog"]
 
 A DiskANN vector index with the default parameters answers a similarity query with the collection's true nearest documents while a pending backlog of writes larger than its trained graph has not yet been merged. Over 3000 four-dimension documents drawn in 10 clusters, loaded in 200-document creates so the index's training threshold fires part way through and 1976 documents wait to be merged, `Item(order: {_alias: {sim: DESC}}, limit: 10)` returns, for a probe at each cluster centre, the same ten documents an exact cosine scan over all 3000 returns.
+
+# `defra.index.vector.diskann.default-l-build`: A DiskANN index is built with a candidate list of 64 unless it sets one
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["index::vector_diskann_default_l_build::a_diskann_index_without_l_build_is_built_with_64", "index::vector_diskann_default_l_build::a_diskann_index_with_l_build_keeps_it", "index::vector_diskann_default_l_build::a_diskann_index_created_without_a_block_is_stored_with_64", "index::vector_diskann_default_l_build::a_diskann_index_created_with_an_empty_block_is_stored_with_64", "index::vector_diskann_default_l_build::a_diskann_index_repeated_with_its_defaults_spelled_out_is_refused", "db::database::legacy_diskann_l_build::a_new_index_with_the_default_is_not_a_copy_of_a_legacy_index", "db::database::legacy_diskann_l_build::an_index_spelling_out_a_legacy_indexes_l_build_is_a_copy", "db::database::legacy_diskann_l_build::keep_same_reads_a_legacy_index_as_100", "db::database::legacy_diskann_l_build::keep_same_does_not_read_a_stored_64_as_100", "db::database::legacy_diskann_l_build::a_backup_restores_a_legacy_index_with_100", "db::vector::diskann_stored_l_build::an_index_stored_without_a_diskann_block_runs_with_100", "db::vector::diskann_stored_l_build::an_index_stored_with_its_l_build_runs_with_it", "db::vector::diskann_stored_l_build::a_stored_diskann_block_always_carries_its_l_build", "db::collection::if_missing::a_diskann_collection_is_the_same_as_its_sdl_that_omits_l_build", "db::collection::if_missing::a_kept_legacy_diskann_index_is_not_judged_by_the_creation_bound", "db::database::legacy_diskann_l_build::keep_same_keeps_a_collection_with_two_legacy_diskann_indexes", "db::database::legacy_diskann_l_build::a_listing_shows_a_legacy_indexes_effective_l_build", "db::database::legacy_diskann_l_build::a_backup_restores_a_legacy_index_beside_an_explicit_100", "index::vector_diskann_default_l_build::a_collection_with_two_diskann_indexes_is_kept_by_a_partly_legacy_sdl", "db::database::legacy_diskann_l_build::a_backup_does_not_restore_a_copy_of_the_targets_index", "db::database::legacy_diskann_l_build::a_backup_with_two_identical_indexes_is_refused", "http::collection_selectors::a_listed_legacy_diskann_index_carries_its_effective_block", "db::database::legacy_diskann_l_build::a_backup_restores_a_legacy_index_listed_before_an_explicit_100", "db::database::legacy_diskann_l_build::a_restored_legacy_pair_survives_export_and_import", "db::database::legacy_diskann_l_build::a_backup_with_two_legacy_copies_is_refused", "db::database::legacy_diskann_l_build::a_targets_explicit_100_and_a_backups_legacy_index_are_distinct_definitions"]
+
+A DiskANN vector index that does not set `lBuild` is created with `LBuild` 64, the size of the candidate list its merge keeps while it links each new document into the graph, and the index listing reports `DISKANN.LBuild` as 64. This holds whether the index comes from the schema's `diskann` block or from the index API (HTTP or CLI) with no `DISKANN` block or an empty one: every DiskANN parameter is stored with the index. An index that sets `lBuild: 128` keeps 128. A second index request on the same field that leaves `lBuild` unset, or leaves out the `DISKANN` block, is the same definition as the first and is refused; one that sets `lBuild: 100` is a different index and is created.
+
+An index created before the default changed keeps the `lBuild` it was built with: one that stored a DiskANN block keeps the value stored, and one created through the index API without a block, which stored none, keeps running with 100. It runs with 100 and is read as 100 wherever an index that exists is built, listed or compared with a new request: a new index request on its field is the same definition only when it runs with 100 (`LBuild: 100`), and a request for the default 64 is a different index and is created. Restoring a backup stores it as exported, without a block, and it still runs with 100; the duplicate check on restore compares the raw stored blocks, so a legacy index and one spelling out `lBuild: 100` are distinct definitions (see below).
+
+Adding a collection with `IfExists::KeepSame` and a schema that leaves `lBuild` out keeps a stored collection whose DiskANN index runs with 64 or 100, because a schema that omits `lBuild` cannot be told from one that says 64, and a collection created while the default was 100 stored 100. The allowance is per index: a collection created while the default was 100 with two DiskANN indexes, one spelling out `lBuild: 100` and one omitting it, is kept by that same schema, the spelled-out one matching by equality and the omitting one by the allowance. A schema that says `lBuild: 100` against a stored 64, `lBuild: 128` against either, or a different `R`, `lSearch` or any other parameter, is a different definition and is refused. One case cannot be told apart and is kept: a schema that spells out `lBuild: 64` against a stored 100.
+
+An index that is kept through `IfExists::KeepSame` is not judged again by today's creation bounds, including a legacy index that exceeds the insert bound of today's rules. Restoring a backup stores every index exactly as it was exported, with no DiskANN block filled in or resolved, and a restored legacy index still runs with 100. The duplicate check on restore compares raw stored definitions: two indexes are one definition exactly when their stored DiskANN blocks are equal. A legacy index stored without a DiskANN block and an index spelling out `lBuild: 100` are therefore distinct definitions, so a collection an older binary wrote with both on the same field restores in either record order and survives export and import; a target's explicit-100 index and a backup's legacy block-less index on the same field are kept beside each other as distinct stored definitions. Two copies of one stored definition are refused with `index with the same definition already exists. Name: <existing index>`: a target's differently named copy of a restored index, and a backup that stores two copies of one definition, whether both are block-less or both spell out `lBuild: 100`. The index listing reports `DISKANN.LBuild` as 100 for an index stored without a DiskANN block, and the collection listing (`GET /api/v0/collections`) carries the same `DISKANN` block.

@@ -136,10 +136,17 @@ impl EventAccessContext {
             Some(doc_id)
         };
 
+        // A name that is not a GraphQL name is not read with: the probe is
+        // written as query text.
+        if !schema::is_name(&collection.name) {
+            return Ok(false);
+        }
+
         if let Some(subject_doc_id) = subject_doc_id {
             let query = format!(
-                r#"query {{ {}(docID: "{}") {{ _docID }} }}"#,
-                collection.name, subject_doc_id
+                "query {{ {}(docID: {}) {{ _docID }} }}",
+                collection.name,
+                query::documents::quoted(subject_doc_id)
             );
             let response = execute_with_resolved_context(
                 &self.state.edge,

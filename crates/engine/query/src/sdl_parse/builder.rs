@@ -861,6 +861,7 @@ impl<'a> SdlParser<'a> {
             governance_root: type_def.directives.governance_root.as_deref(),
             is_branchable: type_def.directives.is_branchable,
             proof_history: type_def.directives.proof_history,
+            is_dagless: type_def.directives.is_dagless,
             // The collection ID never carries the policy: see below.
             policy_cid: None,
             chunked_fields: &type_def.directives.chunked_fields,
@@ -1142,6 +1143,7 @@ impl<'a> SdlParser<'a> {
         collection.downsample_time_field = type_def.directives.downsample_time_field.clone();
         collection.downsample_retention = type_def.directives.downsample_retention.clone();
         collection.retention_max_depth = type_def.directives.retention_max_depth;
+        collection.is_dagless = type_def.directives.is_dagless;
         collection.is_branchable = type_def.directives.is_branchable;
         collection.proof_history = type_def.directives.proof_history;
         collection

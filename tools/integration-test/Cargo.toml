@@ -69,6 +69,9 @@ serde_ipld_dagcbor.workspace = true
 serde.workspace = true
 bytes.workspace = true
 tempfile = "3.17"
+# The Go converter actions unpack a node's archive (`node.tar.zst`).
+tar = "0.4"
+zstd.workspace = true
 thiserror.workspace = true
 workers = { path = "../../crates/foundation/workers" }
 # The background-failure counter a failed DiskANN merge bumps.
@@ -114,6 +117,9 @@ path = "src/bin/gen_scenarios/main.rs"
 required-features = ["generator"]
 
 [dev-dependencies]
+wat = "1.263"
+# The plain node builder check reads the sources as tokens, with their lines.
+proc-macro2 = { version = "1", features = ["span-locations"] }
 # The native SQL Testo scenario runs the CLI node's PostgreSQL listener in process.
 cli = { path = "../../crates/entry-points/cli", features = ["postgres"] }
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }
@@ -122,10 +128,10 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["embed
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
 # The genesis record of a home that lists several devices' voter keys.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
-vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a147f588958561f07d3e3047268b5e48dad48eeb" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
 mantra-macros = "0.9"
 vera-client = { version = "0.3.0", default-features = false }
 vera-domain = "0.3.0"

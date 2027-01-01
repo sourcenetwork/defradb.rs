@@ -4,10 +4,12 @@
 \* A Postgres client opens a TCP connection to the node's pg-compat port. One
 \* task serves that connection from its first byte to its end. It goes
 \* through three phases:
-\*   1. the opening: the task peeks at the first byte and closes a client that
-\*      starts TLS directly (this server speaks plain TCP); then it answers
-\*      every SSL or GSS encryption request with a refusal, and leaves the next
-\*      packet, a startup message or a cancel request, unread;
+\*   1. the opening: the task peeks at the first byte. With TLS configured it
+\*      accepts a direct TLS handshake or an SSLRequest followed by TLS; GSS
+\*      encryption requests are always refused, and an SSLRequest is refused
+\*      when TLS is not configured. A plaintext startup or cancel request is
+\*      left unread unless TLS is required, in which case it is refused with a
+\*      fatal error and the connection closes;
 \*   2. the startup: the startup handler reads the startup message. An
 \*      anonymous user is let in at once; a DID user is asked for a password
 \*      (a signed token), and let in when it checks out;
@@ -49,7 +51,9 @@
 \*      - INV_CopyEnds;
 \*   7. a message is read after a fatal error or a cancel request
 \*      - INV_NothingAfterEnd;
-\*   8. the client closed, or a fatal error or a cancel request ended the
+\*   8. when TLS is required, the startup handler lets a client in without
+\*      TLS - INV_TlsRequired;
+\*   9. the client closed, or a fatal error or a cancel request ended the
 \*      connection, and the task never ends - LIVE_Ends.
 \*
 \* What the startup handler must uphold (a contract, with its own RED
@@ -67,62 +71,71 @@
 \*   | Model              | Rust                                                     |
 \*   |--------------------|----------------------------------------------------------|
 \*   | now, Tick          | the clock nuclei::time reads                             |
-\*   | Limit              | STARTUP_TIMEOUT (process.rs:24), 60 seconds              |
-\*   | dl                 | `deadline` (serve, process.rs:42), passed to run         |
-\*   | pc = "peek", Peek  | serve: timeout_at(deadline, socket.peek) (process.rs:    |
-\*   |                    | 43-49); a first byte 0x16 (TLS_HANDSHAKE) ends it        |
-\*   | pc = "ssl", SslStep| run: timeout_at(deadline, refuse_ssl) (process.rs:86-91) |
-\*   |                    | and refuse_ssl (process.rs:135-161)                      |
-\*   | pc = "loop"        | run's loop (process.rs:94-129)                           |
-\*   | LoopStep           | one turn: the read (process.rs:95-107), the extended     |
-\*   |                    | flag (108-111), dispatch (112-121, 164-239), report on   |
-\*   |                    | an error (122-125, 244-271), the close check (126-128)   |
+\*   | Limit              | STARTUP_TIMEOUT (wire/process.rs), 60 seconds            |
+\*   | dl                 | `deadline` (serve_with_tls), passed to run               |
+\*   | pc = "peek", Peek  | serve_with_tls: timeout_at(deadline, socket.peek); a      |
+\*   |                    | first byte 0x16 (TLS_HANDSHAKE) starts direct TLS        |
+\*   | pc = "tls",        | serve_with_tls and negotiate_tls: acceptor.accept on the  |
+\*   | DirectTls          | direct socket or the socket after SslResponse::Accept    |
+\*   | pc = "ssl", SslStep| negotiate_tls: timeout_at(deadline,                       |
+\*   |                    | connection.next); SSLRequest is accepted or refused and   |
+\*   |                    | GSS is refused                                            |
+\*   | pc = "loop"        | run's loop                                                |
+\*   | LoopStep           | one turn: the read (process.rs:174-194), the extended    |
+\*   |                    | flag (195-198), dispatch (202-211, 319-409), report on   |
+\*   |                    | an error (218-221, 414-449), the close check (222-224)   |
 \*   | TimeOut            | a timeout_at wait finds the deadline passed: `else       |
-\*   |                    | { return Ok(()) }` (process.rs:44-46, 86-88) and         |
-\*   |                    | `.ok().flatten()` (process.rs:101)                       |
-\*   | st                 | the client's PgWireConnectionState (connection.rs:152-   |
-\*   |                    | 158): "ssl" AwaitingSslRequest, "startup"                |
+\*   |                    | { return Ok(()) }` (process.rs:75-77, 93-96, 124-129)   |
+\*   |                    | and `.and_then(Result::ok).flatten()` (process.rs:181-  |
+\*   |                    | 184)                                                     |
+\*   | st                 | the client's PgWireConnectionState (connection.rs:327-   |
+\*   |                    | 334): "ssl" AwaitingSslRequest, "startup"                |
 \*   |                    | AwaitingStartup, "auth" AuthenticationInProgress,        |
 \*   |                    | "ready" ReadyForQuery and QueryInProgress, "sync"        |
 \*   |                    | AwaitingSync, "copyS" CopyInProgress(false), "copyE"     |
 \*   |                    | CopyInProgress(true)                                     |
-\*   | closed             | Connection::closed (connection.rs:37), set by poll_close |
-\*   |                    | (connection.rs:119-124), read by is_closed (54-56)       |
+\*   | closed             | Connection::closed (connection.rs:60), set by poll_close |
+\*   |                    | (connection.rs:294-299), read by is_closed (214-216)    |
 \*   | inbox, eof         | what the client sent and has not been read yet, and its  |
-\*   |                    | close: Connection::next returns None (connection.rs:77)  |
+\*   |                    | close: Connection::next returns None (connection.rs:237) |
 \*   | started            | history: the startup handler finished the startup        |
 \*   |                    | (finish_authentication in DIDAuthHandler::on_startup)    |
 \*   | skipping, fin      | history: what Postgres's protocol says (skip until Sync; |
 \*   |                    | the connection is over); nothing in the Rust             |
 \*   | broke              | history of violations, to state the invariants           |
-\*   | DeadlineAtAccept   | the deadline read before the peek (process.rs:42-46)     |
+\*   | DeadlineAtAccept   | the deadline read before the peek (process.rs:67-77)     |
 \*   |                    | (RED: read after it, the reviewed bug)                   |
-\*   | SslArmed           | timeout_at around refuse_ssl (process.rs:86) (RED: none) |
-\*   | StartupArmed       | timeout_at around a startup read (process.rs:100-101)    |
+\*   | SslArmed           | timeout_at around negotiate_tls and acceptor.accept      |
+\*   |                    | (RED: no deadline)                                       |
+\*   | StartupArmed       | timeout_at around a startup read (process.rs:180-181)    |
 \*   |                    | (RED: a plain read)                                      |
 \*   | OneDeadline        | one `deadline` for every wait (RED: a new timeout per    |
 \*   |                    | wait, as a fresh sleep per read would give)              |
-\*   | StartupOnly        | the `starting` check (process.rs:95-99) (RED: reads of a |
+\*   | StartupOnly        | the `starting` check (process.rs:174-180) (RED: reads of|
 \*   |                    | started connection also under the deadline)              |
-\*   | WaitForSync        | report's `if wait_for_sync` (process.rs:253-255) (RED:   |
+\*   | WaitForSync        | report's `if wait_for_sync` (process.rs:434-435) (RED:   |
 \*   |                    | always ReadyForQuery)                                    |
-\*   | SyncOnly           | AwaitingSync handles only Sync (process.rs:191-196)      |
+\*   | SyncOnly           | AwaitingSync handles only Sync (process.rs:346-352)      |
 \*   |                    | (RED: handles every message)                             |
-\*   | SyncResumes        | set_state(ReadyForQuery) after on_sync (process.rs:194)  |
+\*   | SyncResumes        | set_state(ReadyForQuery) after on_sync (process.rs:350)  |
 \*   |                    | (RED: stays AwaitingSync)                                |
-\*   | CopyFlagFromState  | the extended flag from CopyInProgress (process.rs:108-   |
-\*   |                    | 111) (RED: from the message alone)                       |
+\*   | CopyFlagFromState  | the extended flag from CopyInProgress (process.rs:195-   |
+\*   |                    | 198) (RED: from the message alone)                       |
 \*   | CopyDoneLeaves     | set_state(ReadyForQuery) on every CopyDone               |
-\*   |                    | (process.rs:199-205) (RED: stays in the copy)            |
-\*   | CloseOnEnd         | report closes on a fatal error (process.rs:264-266),     |
-\*   |                    | dispatch closes after a cancel (process.rs:181-185)      |
+\*   |                    | (process.rs:355-365) (RED: stays in the copy)            |
+\*   | CloseOnEnd         | report closes on a fatal error (process.rs:445-447),     |
+\*   |                    | dispatch closes after a cancel (process.rs:336-340)      |
 \*   |                    | (RED: neither closes)                                    |
 \*   | StopOnClose        | `if connection.is_closed() { return Ok(()) }`            |
-\*   |                    | (process.rs:126-128) (RED: the loop reads on, the CI bug)|
+\*   |                    | (process.rs:222-224) (RED: the loop reads on, the CI bug)|
 \*   | StartupErrorsFatal | contract: DIDAuthHandler::on_startup's errors are FATAL  |
 \*   |                    | (handler/auth.rs:41-118; pgwire error.rs ErrorInfo)      |
 \*   | SimpleCopy,        | whether a query handler may start a copy from a Query or |
 \*   | ExtendedCopy       | from an Execute; DefraQueryHandler starts none           |
+\*   | TlsMode            | tls configured: "none", "optional" or "required"         |
+\*   | RequireTls         | negotiate_tls's require_tls refusal (RED: accepts        |
+\*   |                    | plaintext startup even when TlsMode = "required")        |
+\*   | secure             | Connection::client.is_secure; true after TLS handshake   |
 \*
 \* Gaps, explained:
 \*   * A handler's work is one step that takes no time. The startup handler
@@ -140,16 +153,22 @@
 \*   * The client's framing is honest: before its startup message it sends
 \*     only the opening packets, and typed messages only after it. A
 \*     malformed packet makes Connection::next return an error, and the loop
-\*     ends (process.rs:105-107), which ends the task sooner.
+\*     ends (process.rs:192-194), which ends the task sooner.
 \*   * One extended-protocol message ("ext") stands for Parse, Bind, Describe,
 \*     Execute, Close and Flush: they share their handling here.
 \*   * A message that is not a copy message during a copy is dropped, as in
-\*     pgwire (process.rs:217); Postgres would end the copy with an error.
+\*     pgwire (process.rs:373); Postgres would end the copy with an error.
 \*   * Terminate is dropped like any message with no handler; the client
 \*     closes after it.
 \*   * Time zero is when serve starts, in the task the listener spawned for
 \*     the connection (crates/database/pg-compat/src/lib.rs, the accept loop); the
 \*     moment between the accept and that task's first poll is not counted.
+\*   * Bytes pipelined after an SSLRequest fail the upgrade at once
+\*     (Connection::into_plain), which only ends the task sooner.
+\*   * TLS cryptography and malformed handshakes are not modeled. The message
+\*     "tls" stands for a successful direct ClientHello, and an accepted SSL
+\*     request moves to "tls" before the next loop read. A failed handshake
+\*     closes the connection, which the model treats as eof.
 
 EXTENDS Naturals, Sequences
 \* Naturals gives numbers; Sequences gives the client's queue of messages.
@@ -158,14 +177,15 @@ CONSTANTS Limit, MaxTime, MaxMsgs, PreMsgs, PostMsgs,
           SimpleCopy, ExtendedCopy, StartupErrorsFatal,
           DeadlineAtAccept, SslArmed, StartupArmed, OneDeadline, StartupOnly,
           WaitForSync, SyncOnly, SyncResumes, CopyFlagFromState,
-          CopyDoneLeaves, CloseOnEnd, StopOnClose
+          CopyDoneLeaves, CloseOnEnd, StopOnClose, TlsMode, RequireTls
 \* Limit is the startup time limit and MaxTime how far the clock may run;
 \* MaxMsgs is how many messages the client may send; PreMsgs the messages it
 \* may send before its startup message is out, PostMsgs the ones after;
 \* SimpleCopy and ExtendedCopy say whether a handler may start a copy from a
 \* Query or from an Execute; StartupErrorsFatal is the startup handler's
-\* contract. Every other switch is a guard in the code: TRUE as written, and
-\* each RED configuration turns one off.
+\* contract. TlsMode says whether the endpoint has a certificate; RequireTls
+\* is the configured refusal of plaintext. Every other switch is a guard in the
+\* code: TRUE as written, and each RED configuration turns one off.
 
 ASSUME /\ Limit \in 1..3
        \* the time limit is a few ticks;
@@ -179,27 +199,30 @@ ASSUME /\ Limit \in 1..3
        /\ PostMsgs \subseteq {"pwOk", "pwBad", "query", "ext", "sync", "data", "done", "fail"}
        \* the typed messages: a good or a wrong password, a simple query, an
        \* extended-protocol message, Sync, CopyData, CopyDone and CopyFail;
+       /\ TlsMode \in {"none", "optional", "required"}
+       \* the endpoint has no certificate, accepts plaintext, or requires TLS;
        /\ \A s \in {SimpleCopy, ExtendedCopy, StartupErrorsFatal, DeadlineAtAccept,
                     SslArmed, StartupArmed, OneDeadline, StartupOnly, WaitForSync,
                     SyncOnly, SyncResumes, CopyFlagFromState, CopyDoneLeaves,
-                    CloseOnEnd, StopOnClose} : s \in BOOLEAN
+                    CloseOnEnd, StopOnClose, RequireTls} : s \in BOOLEAN
        \* and every switch is on or off.
 
-VARIABLES now, dl, pc, st, sslDone, gssDone, inbox, sent, cph, eof,
-          closed, fin, started, skipping, broke
+VARIABLES now, dl, pc, st, inbox, sent, cph, eof, closed, fin, started,
+          skipping, secure, broke
 \* now: the clock. dl: the deadline the current wait ends at. pc: where the
-\* task is ("peek", "ssl", "loop", or "done" once it returned). st: the
-\* connection's state. sslDone, gssDone: an SSL or a GSS request was refused.
-\* inbox: what the client sent and the task has not read. sent: how many
+\* task is ("peek", "tls", "ssl", "loop", or "done" once it returned). st: the
+\* connection's state. inbox: what the client sent and the task has not read.
+\* sent: how many
 \* messages the client sent. cph: what the client may send next ("pre",
-\* "post", or "over" after a TLS handshake or a cancel request). eof: the
+\* "post", or "over" after a cancel request). eof: the
 \* client closed. closed: the task closed the connection. fin: a fatal error
 \* or a cancel request ended the connection. started: the startup finished.
-\* skipping: Postgres says to drop messages until a Sync. broke: the
+\* skipping: Postgres says to drop messages until a Sync. secure: the
+\* connection completed a TLS handshake. broke: the
 \* promises some step broke.
 
-vars == <<now, dl, pc, st, sslDone, gssDone, inbox, sent, cph, eof,
-          closed, fin, started, skipping, broke>>
+vars == <<now, dl, pc, st, inbox, sent, cph, eof, closed, fin, started,
+          skipping, secure, broke>>
 \* Every variable, for the stuttering steps.
 
 StartupStates == {"ssl", "startup", "auth"}
@@ -215,8 +238,8 @@ Armed ==
   \* The task's current wait ends at the deadline:
   \/ pc = "peek" /\ DeadlineAtAccept
   \* the peek, when the deadline was read before it;
-  \/ pc = "ssl" /\ SslArmed
-  \* the refusals, when they are under the deadline;
+  \/ pc \in {"tls", "ssl"} /\ SslArmed
+  \* TLS negotiation and the opening messages, when under the deadline;
   \/ pc = "loop" /\ Starting /\ StartupArmed
   \* a startup read, when it is under the deadline;
   \/ pc = "loop" /\ ~Starting /\ ~StartupOnly
@@ -314,12 +337,10 @@ TypeOK ==
   \* the clock is within its bound;
   /\ dl \in Nat
   \* the deadline is a time;
-  /\ pc \in {"peek", "ssl", "loop", "done"}
+  /\ pc \in {"peek", "tls", "ssl", "loop", "done"}
   \* the task is at one of its waits, or returned;
   /\ st \in StartupStates \cup {"ready", "sync"} \cup CopyStates
   \* the connection is in one of pgwire's states;
-  /\ sslDone \in BOOLEAN /\ gssDone \in BOOLEAN
-  \* each refusal happened or not;
   /\ inbox \in Seq(PreMsgs \cup PostMsgs)
   \* the unread messages are messages;
   /\ sent \in 0..MaxMsgs
@@ -327,7 +348,7 @@ TypeOK ==
   /\ cph \in {"pre", "post", "over"}
   \* the client is in one of its phases;
   /\ eof \in BOOLEAN /\ closed \in BOOLEAN /\ fin \in BOOLEAN
-  /\ started \in BOOLEAN /\ skipping \in BOOLEAN
+  /\ started \in BOOLEAN /\ skipping \in BOOLEAN /\ secure \in BOOLEAN
   \* the flags are flags;
   /\ broke \subseteq {"startedTimeout", "unauth", "skip", "copy", "afterEnd"}
   \* and only these promises can be broken.
@@ -342,12 +363,11 @@ Init ==
   \* the task is about to peek at the first byte;
   /\ st = "ssl"
   \* pgwire's first state, AwaitingSslRequest;
-  /\ sslDone = FALSE /\ gssDone = FALSE
-  \* nothing refused yet;
   /\ inbox = <<>> /\ sent = 0 /\ cph = "pre" /\ eof = FALSE
   \* the client has sent nothing and not closed;
   /\ closed = FALSE /\ fin = FALSE /\ started = FALSE /\ skipping = FALSE
-  \* nothing closed, ended, started or skipped;
+  /\ secure = FALSE
+  \* nothing closed, ended, started, skipped or secured;
   /\ broke = {}
   \* and no promise broken.
 
@@ -361,8 +381,10 @@ ClientSend(m) ==
   \* within its budget of messages;
   /\ \/ /\ cph = "pre"
         /\ m \in PreMsgs
-        /\ m = "tls" => sent = 0
+        /\ (m = "tls" => sent = 0)
   \* an opening packet before its startup (a TLS handshake only first);
+        /\ (secure => m \in {"anon", "did", "cancel"})
+  \* after TLS the client only sends a startup or a cancel request;
      \/ /\ cph = "post"
         /\ m \in PostMsgs
   \* or a typed message after it;
@@ -372,18 +394,20 @@ ClientSend(m) ==
   \* one more sent;
   /\ cph' = CASE m \in {"anon", "did"} -> "post"
   \* after a startup message come typed messages;
-              [] m \in {"tls", "cancel"} -> "over"
-  \* after a TLS handshake or a cancel request, nothing;
+              [] m = "cancel" -> "over"
+  \* after a cancel request, nothing;
+              [] m = "tls" /\ TlsMode = "none" -> "over"
+  \* without TLS a direct handshake is closed at once;
               [] OTHER -> cph
   \* otherwise the client stays where it was.
-  /\ UNCHANGED <<now, dl, pc, st, sslDone, gssDone, eof, closed, fin, started, skipping, broke>>
+  /\ UNCHANGED <<now, dl, pc, st, eof, closed, fin, started, skipping, secure, broke>>
 
 ClientClose ==
   \* The client closes its side, at any time.
   /\ pc # "done"
   /\ ~eof
   /\ eof' = TRUE
-  /\ UNCHANGED <<now, dl, pc, st, sslDone, gssDone, inbox, sent, cph, closed, fin, started, skipping, broke>>
+  /\ UNCHANGED <<now, dl, pc, st, inbox, sent, cph, closed, fin, started, skipping, secure, broke>>
 
 Tick ==
   \* Time passes, unless the task waits on a deadline that has come: then
@@ -392,7 +416,7 @@ Tick ==
   /\ now < MaxTime
   /\ ~(Armed /\ now >= dl)
   /\ now' = now + 1
-  /\ UNCHANGED <<dl, pc, st, sslDone, gssDone, inbox, sent, cph, eof, closed, fin, started, skipping, broke>>
+  /\ UNCHANGED <<dl, pc, st, inbox, sent, cph, eof, closed, fin, started, skipping, secure, broke>>
 
 TimeOut ==
   \* The task's wait reaches its deadline: the task returns, dropping the
@@ -403,46 +427,80 @@ TimeOut ==
   /\ pc' = "done"
   /\ broke' = IF Starting THEN broke ELSE broke \cup {"startedTimeout"}
   \* (a started connection ended this way breaks a promise)
-  /\ UNCHANGED <<now, dl, st, sslDone, gssDone, inbox, sent, cph, eof, closed, fin, started, skipping>>
+  /\ UNCHANGED <<now, dl, st, inbox, sent, cph, eof, closed, fin, started, skipping, secure>>
 
 Peek ==
   \* serve's peek returns: a first byte arrived, or the client closed.
   /\ pc = "peek"
   /\ inbox # <<>> \/ eof
-  /\ pc' = IF inbox # <<>> /\ Head(inbox) = "tls" THEN "done" ELSE "ssl"
-  \* a TLS handshake is closed at once; anything else goes to the refusals;
+  /\ IF inbox = <<>>
+     \* The client closed before sending a byte.
+     THEN /\ pc' = "done"
+          /\ UNCHANGED <<st, inbox>>
+     ELSE IF Head(inbox) = "tls"
+     \* A direct TLS ClientHello.
+     THEN IF TlsMode = "none"
+          \* Without a certificate no handshake can complete.
+          THEN /\ pc' = "done"
+               /\ UNCHANGED <<st, inbox>>
+          ELSE /\ pc' = "tls"
+               /\ inbox' = Tail(inbox)
+               /\ UNCHANGED st
+     \* Otherwise the SSL negotiation sees a startup, GSS or SSL request.
+     ELSE /\ pc' = "ssl"
+          /\ UNCHANGED <<st, inbox>>
   /\ dl' = IF DeadlineAtAccept THEN NextDl ELSE now + Limit
   \* (RED: the deadline is read only now, after the peek)
-  /\ UNCHANGED <<now, st, sslDone, gssDone, inbox, sent, cph, eof, closed, fin, started, skipping, broke>>
+  /\ UNCHANGED <<now, sent, cph, eof, closed, fin, started, skipping, secure, broke>>
 
-SslStep ==
-  \* refuse_ssl reads one packet, or finds the client gone.
-  /\ pc = "ssl"
-  /\ inbox # <<>> \/ eof
-  /\ IF inbox = <<>>
-     \* The client closed: refuse_ssl answers false and the task returns.
+DirectTls ==
+  \* The direct ClientHello completes or finds the client gone.
+  /\ pc = "tls"
+  /\ IF eof
      THEN /\ pc' = "done"
-          /\ UNCHANGED <<st, sslDone, gssDone, inbox>>
-     ELSE IF Head(inbox) \in {"ssl", "gss"}
-     \* An SSL or GSS request: refused, and read.
-     THEN LET s == sslDone \/ Head(inbox) = "ssl"
-              \* SSL refused now or before;
-              g == gssDone \/ Head(inbox) = "gss"
-              \* GSS refused now or before.
-          IN /\ sslDone' = s
-             /\ gssDone' = g
-             /\ inbox' = Tail(inbox)
-             /\ IF s /\ g
-                \* Both refused: the opening is over.
-                THEN pc' = "loop" /\ st' = "startup"
-                ELSE UNCHANGED <<pc, st>>
-     \* Anything else (a startup or a cancel request): left unread, and the
-     \* opening is over.
+          /\ UNCHANGED <<st, secure>>
      ELSE /\ pc' = "loop"
           /\ st' = "startup"
-          /\ UNCHANGED <<sslDone, gssDone, inbox>>
+          /\ secure' = TRUE
   /\ dl' = NextDl
-  /\ UNCHANGED <<now, sent, cph, eof, closed, fin, started, skipping, broke>>
+  /\ UNCHANGED <<now, inbox, sent, cph, eof, closed, fin, started, skipping, broke>>
+
+SslStep ==
+  \* negotiate_tls reads one opening packet, or finds the client gone.
+  LET rejecting ==
+        \* A plaintext startup or cancel request under a required-TLS setting.
+        IF inbox = <<>> THEN FALSE
+        ELSE IF Head(inbox) \in {"ssl", "gss"} THEN FALSE
+        ELSE TlsMode = "required" /\ RequireTls /\ ~secure
+  IN /\ pc = "ssl"
+     /\ inbox # <<>> \/ eof
+     /\ closed' = (closed \/ rejecting)
+     /\ fin' = (fin \/ rejecting)
+     /\ IF inbox = <<>>
+        \* The client closed: negotiate_tls returns None and the task ends.
+        THEN /\ pc' = "done"
+             /\ UNCHANGED <<st, inbox, secure>>
+        ELSE IF Head(inbox) = "gss"
+        \* A GSS encryption request is always refused.
+        THEN /\ inbox' = Tail(inbox)
+             /\ UNCHANGED <<pc, st, secure>>
+        ELSE IF Head(inbox) = "ssl"
+        \* An SSL request is accepted when TLS is configured, otherwise refused.
+        THEN /\ inbox' = Tail(inbox)
+             /\ IF TlsMode /= "none"
+                THEN /\ pc' = "tls"
+                     /\ UNCHANGED <<st, secure>>
+                ELSE /\ UNCHANGED <<pc, st, secure>>
+        \* A startup or cancel request: left unread unless TLS is required.
+        ELSE IF rejecting
+             THEN /\ pc' = "done"
+                  /\ inbox' = Tail(inbox)
+                  /\ UNCHANGED <<st, secure>>
+             ELSE /\ pc' = "loop"
+                  /\ st' = "startup"
+                  /\ UNCHANGED <<inbox, secure>>
+     /\ dl' = NextDl
+     /\ UNCHANGED <<now, sent, cph, eof, started, skipping, broke>>
 
 Dispatch(m, o) ==
   \* run's loop reads message m and its handler answers o.
@@ -500,12 +558,12 @@ LoopStep ==
      ELSE \E o \in Outcomes(Head(inbox)) : Dispatch(Head(inbox), o)
      \* Otherwise the first message is dispatched, with any outcome.
   /\ dl' = NextDl
-  /\ UNCHANGED <<now, sslDone, gssDone, sent, cph, eof>>
+  /\ UNCHANGED <<now, secure, sent, cph, eof>>
 
 Client == (\E m \in PreMsgs \cup PostMsgs : ClientSend(m)) \/ ClientClose
 \* The client sends or closes, as it likes.
 
-Server == Peek \/ SslStep \/ LoopStep \/ TimeOut
+Server == Peek \/ DirectTls \/ SslStep \/ LoopStep \/ TimeOut
 \* The task takes a step.
 
 Next == Client \/ Tick \/ Server
@@ -525,6 +583,9 @@ INV_StartedNeverTimedOut == "startedTimeout" \notin broke
 INV_NoQueryBeforeStartup == "unauth" \notin broke
 \* Promise: no query, extended-query or copy handler runs before the startup
 \* handler let the user in.
+
+INV_TlsRequired == TlsMode = "required" => ~(started /\ ~secure)
+\* Promise: when TLS is required, a client never finishes startup in plaintext.
 
 INV_SkipUntilSync == "skip" \notin broke
 \* Promise: after an extended-protocol error, nothing but a Sync is handled

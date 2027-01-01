@@ -319,8 +319,16 @@ pub(crate) async fn persist(
         ))
     })?;
     let block_result = &computed.block_result;
-    let gate =
-        gate::create_gate(db, collection, doc, &block_result.doc_id, context, inputs).await?;
+    let gate = gate::create_gate(
+        db,
+        stores.systemstore,
+        collection,
+        doc,
+        &block_result.doc_id,
+        context,
+        inputs,
+    )
+    .await?;
     let doc_id = register_created_doc(
         db.document_acp(),
         context,
@@ -373,6 +381,9 @@ impl Created {
     /// commit's blocks attached.
     pub(crate) fn into_result(mut self) -> query::mutator::CreateResult {
         self.doc.clear_write_preparation();
+        if self.block.is_empty() {
+            return query::mutator::CreateResult::new(self.doc_id, self.doc);
+        }
         let mut result =
             query::mutator::CreateResult::with_commit(self.doc_id, self.doc, self.cid, self.block);
         if let Some((cid, block)) = self.collection_block {

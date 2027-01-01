@@ -7,10 +7,12 @@ A node tells its clients what changed through event subscriptions and through jo
 # `defra.events.subscription.loss`: A subscription whose queue lost an update asks for a resync
 
 - **Parents:** ["defra.events"]
-- **Scenarios:** ["db::stream::delivery::a_lost_update_requires_a_resync_then_completes", "db::stream::delivery::a_loss_recorded_before_the_queue_ended_is_a_resync_not_a_plain_end", "db::stream::delivery::a_queue_that_ends_without_a_loss_completes_without_a_resync"]
-- **Scope:** "crate test, not testo: a testo client cannot shrink a node's event buffer, so it cannot make the bus drop an update; the core stream and the HTTP SSE route are driven directly with a one-slot buffer"
+- **Scenarios:** ["db::stream::delivery::a_lost_update_requires_a_resync_then_completes", "db::stream::delivery::a_loss_recorded_before_the_queue_ended_is_a_resync_not_a_plain_end", "db::stream::delivery::a_queue_that_ends_without_a_loss_completes_without_a_resync", "ffi::query::exec::tests::polling_a_gap_reports_resync_before_the_subscription_ends", "ffi::query::exec::tests::polling_a_clean_end_reports_no_gap"]
+- **Scope:** "crate test, not testo: a testo client cannot shrink a node's event buffer, so it cannot make the bus drop an update; the core stream, HTTP SSE route and FFI service are driven directly with a one-slot buffer"
 
 A subscription's bounded queue drops an update it cannot hold and counts the loss. The stream checks that counter before each update and once more when its queue ends: a loss recorded after the last message, just before the queue closed, still ends the stream with a resync notice rather than a plain complete, so the client reopens and reads the current state instead of trusting stale results. A queue that ends with no loss to report simply completes. The client sees this through the core's `DeliveryFrame::ResyncRequired`; over SSE the adapter ends the stream there and the client reopens it.
+
+When a GraphQL subscription loses updates, a subscriber polling through the C API receives one final result with error code `RESYNC_REQUIRED` and message `subscription lost updates; resync required`. The subscription then ends. A normal end has no such result.
 
 # `defra.events.subscription.shutdown`: Shutting the node down ends the subscriptions an embedder holds
 
@@ -102,7 +104,20 @@ A parent's writes only create chunk documents, so they add no row to its `@chunk
 
 - **Parents:** ["defra.events"]
 
-`_documentArrivals(collection, after, limit, docID)` pages the documents that arrived in one collection, created locally or merged: `head` is the number of rows, `next` the cursor to read after, and each entry names a `cursor` and a `docID`. Rust-only: Go has no `_documentArrivals`, so none of these requirements has a Go test.
+`_documentArrivals(collection, after, limit, docID)` pages the documents that arrived in one collection, created locally or merged: `head` is the last cursor assigned (initially "0"), `next` the cursor to read after, and each entry names a `cursor` and a `docID`. Rust-only: Go has no `_documentArrivals`, so none of these requirements has a Go test.
+
+# `defra.events.arrivals.retention`: A full truncate removes arrivals without reusing cursors
+
+- **Parents:** ["defra.events.arrivals"]
+- **Scenarios:** ["subscription::delivery::arrivals::a_full_truncate_retires_arrivals_but_not_their_cursors", "subscription::delivery::arrivals::a_filtered_truncate_keeps_arrivals", "subscription::delivery::arrivals::a_delete_and_a_purge_keep_the_public_arrival", "chunk::journal_visibility::truncating_the_parent_retires_chunk_arrivals", "db::collection::truncate_under_writers::a_failed_marker_preserves_the_survivors_arrival", "db::event::arrivals::tests::a_returning_doc_during_marking_keeps_its_ticket_across_the_cut", "db::event::arrivals::tests::legacy_arrivals_survive_reopen_until_retired", "db::event::arrivals::tests::retirement_and_append_validate_each_other", "db::event::arrivals::tests::reading_a_retired_doc_by_id_does_not_conflict_with_its_return", "db::event::arrivals::tests::cleanup_stops_at_the_retired_head"]
+
+A truncate without a filter removes the collection's arrivals up to the head it reads, including those of its `@chunk` collections. Later arrivals keep counting from that head. A read with or without a `docID` filter skips removed cursors before applying `limit`. After Ann and Bob arrived at "1" and "2", a full truncate leaves `after: "0"` returning no entries with `next` and `head` "2". Creating Ann again with the same DocID announces her once at "3", whether the reader starts at "0" or resumes after "2". A filtered truncate keeps the arrivals, including the one for the removed document in a public collection.
+
+In a public collection Ann's arrival remains visible at "1" after a delete and after a purge. A full truncate of the now empty collection removes the entry without resetting the head.
+
+If Ann returns at "3" while a truncate through "2" is marking documents, her ticket remains visible at "3" with or without a DocID filter. A duplicate does not allocate another ticket.
+
+If a deletion marker fails, a surviving document keeps its arrival at the original cursor. Arrivals announce documents, not removals: passing retired rows does not signal a resync. A consumer maintaining a projection must reconcile it with the collection after a full truncate.
 
 # `defra.events.arrivals.visibility`: An arrival the reader may not see is passed, not shown
 
