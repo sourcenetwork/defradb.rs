@@ -13,12 +13,19 @@ use super::*;
 const COMMIT: &str = "type Commit { name: String }";
 const RESERVED: &str = "schema error: schema type already exists. Name: Commit";
 
+trait RewriteCallback: FnOnce(&mut serde_json::Value) {}
+
+impl<CallbackImplementation> RewriteCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&mut serde_json::Value)
+{
+}
+
 /// Rewrite the stored definition of the collection registered as `name`, and
 /// reload. No client creates a collection under a built-in name now, so a
 /// store holding one is made from one of another name.
 async fn rewrite<F>(db: &DB, name: &str, registered: Option<&str>, edit: F) -> CollectionVersion
 where
-    F: FnOnce(&mut serde_json::Value),
+    F: RewriteCallback,
 {
     let version_id = db
         .get_collection(name)
