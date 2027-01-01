@@ -28,23 +28,27 @@ impl NodeCore<'_> {
             Ok(signer) => signer,
             Err(error) => return QueryResponse::error(error.to_string()),
         };
-        let runner = Arc::clone(&self.node.runner);
+        let runner = Arc::clone(&self.node.state().runner);
         let mut request = QueryRequest::new(query_str).with_context(context.clone());
         let override_flag = request.context.signing_override();
-        let node_signs = self.node.node_identity_did.is_some()
+        let node_signs = self.node.state().node_identity_did.is_some()
             && override_flag != Some(false)
-            && (self.node.node_signs || override_flag == Some(true));
+            && (self.node.state().node_signs || override_flag == Some(true));
         let signing_config = match caller_signer {
             Some(config) => Some(config),
             None if node_signs => {
                 let node_key = defra_core::signing::resolve_signing_config_with_flag(
                     None,
-                    self.node.node_identity_did.as_deref(),
+                    self.node.state().node_identity_did.as_deref(),
                     true,
                 );
                 if node_key.is_none() {
                     return unavailable_node_signer_response(
-                        self.node.node_identity_did.as_deref().unwrap_or("node"),
+                        self.node
+                            .state()
+                            .node_identity_did
+                            .as_deref()
+                            .unwrap_or("node"),
                     );
                 }
                 node_key
@@ -56,7 +60,7 @@ impl NodeCore<'_> {
                 request.context = request
                     .context
                     .with_signing_session(Some(signing_config.clone()));
-                match self.node.network.as_ref() {
+                match self.node.state().network.as_ref() {
                     Some(network) => {
                         crate::signed_query::execute_with_signing_context(
                             network.requests(),
@@ -200,7 +204,7 @@ impl NodeCore<'_> {
                 .with_verified_document(Some(graph.doc_id().to_owned())),
             graph.signer_did(),
         );
-        let Some(node_did) = self.node.node_identity_did.as_deref() else {
+        let Some(node_did) = self.node.state().node_identity_did.as_deref() else {
             self.discard_quietly(handle).await;
             return QueryResponse::error("verified create requires a configured node identity");
         };
@@ -212,14 +216,14 @@ impl NodeCore<'_> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(network) = self.node.network.as_ref() else {
+            let Some(network) = self.node.state().network.as_ref() else {
                 self.discard_quietly(handle).await;
                 return unavailable_node_signer_response(node_did);
             };
             let (signing_config, receipt) = graph.signing_config_for_execution();
             let response = execute_with_signing_context(
                 network.requests(),
-                self.node.runner.clone(),
+                self.node.state().runner.clone(),
                 request,
                 Some(handle.clone()),
                 signing_config,

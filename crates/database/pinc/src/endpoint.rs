@@ -145,7 +145,7 @@ pub(super) async fn spawn_endpoint_with_events(
     let replicators = Arc::new(ReplicatorRegistry::new());
     let publishes = Arc::new(PublishCounters::default());
     let fetch_stats = Arc::new(FetchStats::default());
-    let seed = *config.seed;
+    let seeds = config.seeds.clone();
     let task_edge = edge.clone();
     let commands = command_tx.clone();
     let counters = Arc::clone(&publishes);
@@ -170,7 +170,7 @@ pub(super) async fn spawn_endpoint_with_events(
     }
     let transport = PincTransport::new(
         (command_tx, stopped.shared()),
-        &seed,
+        &seeds,
         Arc::clone(&replicators),
         publishes,
         fetch_stats,
@@ -264,7 +264,7 @@ async fn run(
                     Arc::clone(&links.host),
                     links.max_links,
                     shared,
-                    super::identity::PincIdentity::from_ed_seed(&config.seed)?,
+                    super::identity::PincIdentity::from_seeds(&config.seeds)?,
                     local.is_ipv6(),
                 );
                 Some((bridge, io, queues))
@@ -276,7 +276,7 @@ async fn run(
         let directory = PeerDirectory::default();
         let (rels, wss) = hubs(&config.hubs)?;
         let base = pinc::Pinc::builder()
-            .identity(pinc_identity(&config.seed)?)
+            .identity(pinc_identity(&config.seeds)?)
             .alpn(ALPN_MUX)
             .local_addr(local)
             .limits(limits(config.max_connections, config.max_topics))

@@ -1,7 +1,7 @@
 //! Integration tests for digital signatures
 
 use crypto::keys::generation::{generate_ed25519, generate_secp256k1, generate_secp256r1};
-use crypto::keys::{PrivateKey, PublicKey};
+use crypto::keys::{Key, PrivateKey, PublicKey};
 
 fn assert_verify_err(result: crypto::Result<bool>, expected: &str) {
     let err = result.expect_err("verification should return Err");
@@ -364,10 +364,12 @@ fn bls_augmented_matches_orbis_and_rejects_scaled_signature() {
     let uncompressed_key = blst::min_pk::PublicKey::from_bytes(&decode("public_key"))
         .unwrap()
         .serialize();
-    assert!(crypto::BlsPublicKey::from_bytes(&uncompressed_key)
-        .unwrap()
-        .verify(&message, &signature)
-        .is_err());
+    // A key given uncompressed is the same key: it is kept compressed, so it
+    // has the one `raw`, and verifies what the compressed one does.
+    let normalised = crypto::BlsPublicKey::from_bytes(&uncompressed_key).unwrap();
+    assert_eq!(uncompressed_key.len(), 96);
+    assert_eq!(normalised.raw(), decode("public_key").as_slice());
+    assert!(normalised.verify(&message, &signature).unwrap());
 
     let scaled = crypto::BlsPublicKey::from_bytes(&decode("scaled_public_key")).unwrap();
     assert!(scaled

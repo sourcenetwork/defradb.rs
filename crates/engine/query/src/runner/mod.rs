@@ -47,6 +47,7 @@ mod mutation_inputs;
 mod nac_scope;
 mod owner_confirmation;
 mod owners;
+mod parsed_texts;
 mod pinned;
 mod plan;
 mod plan_aggregates;
@@ -213,6 +214,8 @@ pub struct QueryRunner {
     /// Cache of built introspection schemas, shared by the runners bound to
     /// requests from this one.
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
+    /// The request texts with variables this node parsed, shared the same way.
+    pub(crate) parsed_texts: Arc<parsed_texts::ParsedTexts>,
     /// Parent cuts keyed by text digest and splitter settings.
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
     /// The `@chunk` cutters this node cuts with.
@@ -282,6 +285,7 @@ impl QueryRunner {
             plan_ready: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            parsed_texts: Default::default(),
             chunk_cuts: Default::default(),
             cutters: Default::default(),
             backstop: None,
@@ -867,29 +871,16 @@ impl QueryRunner {
         if request.parsed.is_some() || !request.query.contains('$') {
             return request.operation(variables, self.query_limits);
         }
-        let document = crate::query_parse::parse_document(&request.query)?;
-        use graphql_parser::query::{Definition, OperationDefinition};
-        if document
-            .definitions
-            .iter()
-            .any(|definition| match definition {
-                Definition::Operation(OperationDefinition::Query(operation)) => {
-                    !operation.variable_definitions.is_empty()
-                }
-                Definition::Operation(OperationDefinition::Mutation(operation)) => {
-                    !operation.variable_definitions.is_empty()
-                }
-                Definition::Operation(OperationDefinition::Subscription(operation)) => {
-                    !operation.variable_definitions.is_empty()
-                }
-                _ => false,
-            })
-        {
+        let text = self.parsed_texts.parse(&request.query)?;
+        if text.declares_variables {
             let schema = self.request_schema().await?;
-            crate::query_parse::variable_positions::check(&document, &schema)?;
+            if !text.checked_against(&schema) {
+                crate::query_parse::variable_positions::check(&text.document, &schema)?;
+                text.passed(&schema);
+            }
         }
         crate::query_parse::parse_request_document(
-            document,
+            &text.document,
             &request.query,
             variables,
             request.operation_name.as_deref(),

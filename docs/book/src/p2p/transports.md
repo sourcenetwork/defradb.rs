@@ -93,8 +93,9 @@ recorded in the `defradb.pinc.stream.handler.hold` histogram.
 
 ## Peer identity
 
-A node has one peer key (Ed25519, from the keyring: name `peer-key`); its seed is the
-pinc identity, and a peer is addressed as `<peer id>@<udp address>`. pinc's handshake
+A node has one peer key in two independent halves, both from the keyring: an Ed25519 key
+(name `peer-key`) and an ML-DSA-65 seed (name `peer-key-ml-dsa`). The two are the pinc
+identity: changing either changes the peer id. A peer is addressed as `<peer id>@<udp address>`. pinc's handshake
 authenticates the connection; on top of it, an optional Defra identity challenge binds
 the peer's Defra DID to the connection. An FFI node keeps its peer key in its store, so
 a node reopened on the same store keeps its peer id.
