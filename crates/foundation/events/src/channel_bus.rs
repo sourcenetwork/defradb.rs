@@ -1,7 +1,7 @@
 //! Channel-based event bus implementation.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use async_channel::{Sender, TrySendError};
@@ -55,7 +55,7 @@ impl ChannelBusConfig {
 
 /// Why a subscriber did not take a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NotTaken {
+pub(crate) enum NotTaken {
     /// Below no bound: the subscriber's queue is at `event_buffer_size`.
     Full(u64),
     /// The subscriber's channel closed.
@@ -70,7 +70,6 @@ struct Subscriber {
     /// is the same as a bounded channel's, but only the queued messages hold
     /// memory.
     queue: Sender<Message>,
-    queued: Arc<AtomicUsize>,
     /// Events this subscriber is interested in.
     events: Vec<EventName>,
     /// Shared count of messages dropped due to buffer overflow.
@@ -92,23 +91,14 @@ impl Subscriber {
         if self.queue.is_closed() {
             return Err(NotTaken::Closed);
         }
-        if self
-            .queued
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |queued| {
-                (queued < capacity).then_some(queued + 1)
-            })
-            .is_err()
-        {
-            return Err(self.record_overflow());
+        if let Err(reason) = self.dropped_count.reserve(capacity) {
+            if self.close_on_overflow && matches!(reason, NotTaken::Full(_)) {
+                self.close();
+            }
+            return Err(reason);
         }
         if let Err(TrySendError::Closed(_)) = self.queue.try_send(msg) {
-            // The receiver is gone: the slot reserved above will never be
-            // released by a take.
-            let _ = self
-                .queued
-                .try_update(Ordering::AcqRel, Ordering::Relaxed, |queued| {
-                    queued.checked_sub(1)
-                });
+            self.dropped_count.release();
             return Err(NotTaken::Closed);
         }
         Ok(())
@@ -117,19 +107,6 @@ impl Subscriber {
     fn close(&self) {
         self.dropped_count.close();
         self.queue.close();
-    }
-
-    fn record_overflow(&self) -> NotTaken {
-        if self.queue.is_closed() {
-            return NotTaken::Closed;
-        }
-        let Some(previous) = self.dropped_count.record() else {
-            return NotTaken::Closed;
-        };
-        if self.close_on_overflow {
-            self.close();
-        }
-        NotTaken::Full(previous)
     }
 }
 
@@ -329,9 +306,7 @@ impl ChannelBus {
             self.document_observers.rcu(|old| {
                 let mut m = old.clone();
                 for id in &dead {
-                    if let Some(subscriber) = m.remove(id) {
-                        subscriber.close();
-                    }
+                    m.remove(id);
                 }
                 m
             });
@@ -433,11 +408,9 @@ impl ChannelBus {
 
         // Create shared dropped counter for both Subscriber and Subscription
         let dropped_count = Arc::new(LossCounter::default());
-        let queued = Arc::new(AtomicUsize::new(0));
 
         let subscriber = Subscriber {
             queue: tx,
-            queued: queued.clone(),
             events: events.to_vec(),
             dropped_count: dropped_count.clone(),
             close_on_overflow,
@@ -472,7 +445,8 @@ impl ChannelBus {
         let table: Weak<dyn Unregister> = table;
         Subscription::with_dropped_counter(
             id,
-            SubscriptionReceiver::new(rx, queued).registered(Registration::new(id, table)),
+            SubscriptionReceiver::new(rx, dropped_count.clone())
+                .registered(Registration::new(id, table)),
             dropped_count,
         )
     }

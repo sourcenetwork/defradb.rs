@@ -1,7 +1,5 @@
 //! Subscription handle for receiving events.
 
-#[cfg(feature = "channel")]
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 #[cfg(feature = "channel")]
@@ -70,7 +68,7 @@ impl Drop for Registration {
 pub struct SubscriptionReceiver {
     receiver: Receiver<Message>,
     /// Messages accepted for this subscription and not yet taken.
-    queued: Arc<AtomicUsize>,
+    queued: Arc<LossCounter>,
     /// Taken off the bus when this receiver is dropped; `None` for a
     /// subscription no bus holds.
     _registration: Option<Registration>,
@@ -78,7 +76,7 @@ pub struct SubscriptionReceiver {
 
 #[cfg(feature = "channel")]
 impl SubscriptionReceiver {
-    pub(crate) fn new(receiver: Receiver<Message>, queued: Arc<AtomicUsize>) -> Self {
+    pub(crate) fn new(receiver: Receiver<Message>, queued: Arc<LossCounter>) -> Self {
         Self {
             receiver,
             queued,
@@ -112,11 +110,7 @@ impl SubscriptionReceiver {
     }
 
     fn release(&self) {
-        let _ = self
-            .queued
-            .try_update(Ordering::AcqRel, Ordering::Relaxed, |queued| {
-                queued.checked_sub(1)
-            });
+        self.queued.release();
     }
 }
 
@@ -124,7 +118,7 @@ impl SubscriptionReceiver {
 impl std::fmt::Debug for SubscriptionReceiver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SubscriptionReceiver")
-            .field("queued", &self.queued.load(Ordering::Relaxed))
+            .field("queued", &self.queued.queued())
             .finish_non_exhaustive()
     }
 }
@@ -136,15 +130,49 @@ pub(crate) struct LossCounter(AtomicU64);
 
 impl LossCounter {
     const CLOSED: u64 = 1 << 63;
-    const COUNT: u64 = Self::CLOSED - 1;
+    // The low 32 bits hold occupied slots. A full queue and its loss must
+    // be observed in one update, even if unsubscribe races the publisher.
+    const SLOTS: u64 = u32::MAX as u64;
+    const LOSS: u64 = 1 << 32;
+    const COUNT: u64 = !(Self::CLOSED | Self::SLOTS);
 
     #[cfg(feature = "channel")]
-    pub(crate) fn record(&self) -> Option<u64> {
-        self.0
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < Self::CLOSED).then(|| (count + 1).min(Self::COUNT))
+    pub(crate) fn queued(&self) -> usize {
+        (self.0.load(Ordering::Relaxed) & Self::SLOTS) as usize
+    }
+
+    #[cfg(feature = "channel")]
+    pub(crate) fn release(&self) {
+        let _ = self
+            .0
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |word| {
+                (word & Self::SLOTS != 0).then(|| word - 1)
+            });
+    }
+
+    #[cfg(feature = "channel")]
+    pub(crate) fn reserve(&self, capacity: usize) -> Result<(), super::channel_bus::NotTaken> {
+        use super::channel_bus::NotTaken;
+        let bound = (capacity as u64).min(Self::SLOTS);
+        let previous = self
+            .0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                if word & Self::CLOSED != 0 {
+                    None
+                } else if word & Self::SLOTS < bound {
+                    Some(word + 1)
+                } else if word & Self::COUNT == Self::COUNT {
+                    Some(word)
+                } else {
+                    Some(word + Self::LOSS)
+                }
             })
-            .ok()
+            .map_err(|_| NotTaken::Closed)?;
+        if previous & Self::SLOTS < bound {
+            Ok(())
+        } else {
+            Err(NotTaken::Full((previous & Self::COUNT) >> 32))
+        }
     }
 
     #[cfg(feature = "channel")]
@@ -153,11 +181,11 @@ impl LossCounter {
     }
 
     pub(crate) fn count(&self) -> u64 {
-        self.0.load(Ordering::Acquire) & Self::COUNT
+        (self.0.load(Ordering::Acquire) & Self::COUNT) >> 32
     }
 
     fn reset(&self) -> u64 {
-        self.0.fetch_and(Self::CLOSED, Ordering::AcqRel) & Self::COUNT
+        (self.0.fetch_and(!Self::COUNT, Ordering::AcqRel) & Self::COUNT) >> 32
     }
 }
 
@@ -185,7 +213,7 @@ impl Subscription {
     pub(crate) fn new(id: u64, receiver: Receiver<Message>) -> Self {
         Self {
             id,
-            receiver: SubscriptionReceiver::new(receiver, Arc::new(AtomicUsize::new(0))),
+            receiver: SubscriptionReceiver::new(receiver, Arc::default()),
             dropped_count: Arc::default(),
         }
     }
