@@ -25,20 +25,20 @@ fn query_simple_with_eq_op_on_blob_field_should_filter() {
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "name": "John", "data": "00FF99AA" })),
+                doc_map: Some(json!({ "name": "John", "data": "AP+Zqg==" })),
                 ..Default::default()
             }
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "name": "Andy", "data": "FA02CC45" })),
+                doc_map: Some(json!({ "name": "Andy", "data": "+gLMRQ==" })),
                 ..Default::default()
             }
             .into(),
             Request {
                 request: r#"
                     query {
-                                        Users(filter: {data: {_eq: "00FF99AA"}}) {
+                                        Users(filter: {data: {_eq: {hash: "bafkr4ihhlysxnpoeqcyccexwkavaniovods7jaxsiztn2fani5hu276cbi", size: 4}}}) {
                                             name
                                         }
                                     }

@@ -5,13 +5,13 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use pieces::PieceHash;
+use pieces::{ListRoot, PieceHash, PieceSizes, PieceWriter};
 use regolith::{Statistics, Ticker};
 
-use super::{PieceError, PieceStore};
+use super::{PieceError, PieceStore, COMMIT_BYTES};
 use crate::backends::{RegolithStore, RegolithStoreOptions};
 use crate::corekv::{engine_retry_options, IterOptions, Store};
-use crate::stores::piece_keys::{piece_key, piece_part_key};
+use crate::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, encode_whole, place, Header, LayoutError, Placement, CAP,
     MAX_PIECE_LEN, PART_LEN, TAG_LEN,
@@ -839,6 +839,110 @@ fn two_puts_of_one_split_piece_both_commit() {
     .unwrap();
 }
 
+/// A list round-trips by its root when it is cut with the default sizes.
+#[test]
+fn a_list_round_trips_by_its_root() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let bytes = value(200 * 1024, 0x1122_3344);
+        let mut writer = PieceWriter::with_sizes(PieceSizes::DEFAULT, Vec::new()).unwrap();
+        writer.write(&bytes).unwrap();
+        let (_, root, list, held) = writer.finish_with_sink().unwrap();
+        for piece in &held {
+            pieces.put(piece.bytes()).await.unwrap();
+        }
+        assert_eq!(pieces.put_list(&list).await.unwrap(), root);
+        let read = pieces.get_list(root).await.unwrap().expect("a stored list");
+        assert_eq!(read, list);
+        assert_eq!(read.entries(), list.entries());
+        let key = list_key(&list.root_cid().to_bytes());
+        let txn = store.new_txn(true).await.unwrap();
+        assert_eq!(
+            txn.get(&key).await.unwrap().as_deref(),
+            Some(list.encode().as_slice())
+        );
+        txn.discard();
+        // A re-put writes nothing: the key is already there.
+        assert_eq!(pieces.put_list(&list).await.unwrap(), root);
+    })
+    .unwrap();
+}
+
+/// A value over the bytes one commit carries, and one whose pieces repeat.
+#[test]
+fn a_cut_value_and_its_list_are_stored_together() {
+    workers::block_on(async {
+        let statistics = Arc::new(Statistics::new());
+        let mut options = RegolithStoreOptions::memory();
+        options.engine = options.engine.statistics(Some(Arc::clone(&statistics)));
+        let store = Arc::new(
+            RegolithStore::open_with_options("cut-statistics", options).expect("a store in memory"),
+        );
+        let pieces = pieces(Arc::clone(&store));
+        for bytes in [value(3 * COMMIT_BYTES + 5, 7), vec![0; 3 * COMMIT_BYTES]] {
+            let mut writer = PieceWriter::with_sizes(PieceSizes::DEFAULT, Vec::new()).unwrap();
+            writer.write(&bytes).unwrap();
+            let (_, root, list, cut) = writer.finish_with_sink().unwrap();
+            assert!(cut.len() > 1);
+
+            assert_eq!(pieces.put_cut(&cut, &list).await.unwrap(), root);
+
+            assert_eq!(pieces.get_list(root).await.unwrap(), Some(list.clone()));
+            for piece in &cut {
+                let held = pieces.get(piece.hash()).await.unwrap();
+                assert_eq!(held.as_deref(), Some(piece.bytes()));
+            }
+            let written = statistics.get_ticker(Ticker::KeysWritten);
+            pieces.put_cut(&cut, &list).await.unwrap();
+            assert_eq!(
+                statistics.get_ticker(Ticker::KeysWritten),
+                written,
+                "a value stored again wrote its keys again"
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// A list the store never held is not there, and a list key whose bytes are
+/// not the list it names, or not a list, is refused.
+#[test]
+fn a_missing_or_altered_list_is_refused() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let bytes = value(700 * 1024, 0x2233_4455);
+        let mut writer = PieceWriter::with_sizes(PieceSizes::DEFAULT, Vec::new()).unwrap();
+        writer.write(&bytes).unwrap();
+        let (_, root, _, _) = writer.finish_with_sink().unwrap();
+        let other = {
+            let mut writer = PieceWriter::with_sizes(PieceSizes::DEFAULT, Vec::new()).unwrap();
+            writer.write(&value(150 * 1024, 0x3344_5566)).unwrap();
+            writer.finish_with_sink().unwrap().2
+        };
+        assert_eq!(pieces.get_list(root).await.unwrap(), None);
+        let root_key = list_key(&root.to_cid().to_bytes());
+        for bad in [other.encode(), b"not a list".to_vec()] {
+            let mut txn = store.new_txn(false).await.unwrap();
+            txn.set(&root_key, &bad).await.unwrap();
+            txn.commit().await.unwrap();
+            let err = refusal(pieces.get_list(root).await);
+            assert!(
+                matches!(
+                    cause(&err),
+                    PieceError::List { .. } | PieceError::ListRoot { .. }
+                ),
+                "{err}"
+            );
+            let mut txn = store.new_txn(false).await.unwrap();
+            txn.delete(&root_key).await.unwrap();
+            txn.commit().await.unwrap();
+        }
+    })
+    .unwrap();
+}
+
 /// A piece the store never held has no bytes, no length, and is not there.
 #[test]
 fn a_missing_piece_is_not_there() {
@@ -896,4 +1000,143 @@ async fn values(store: &RegolithStore, keys: &[Vec<u8>]) -> Vec<Vec<u8>> {
     }
     txn.discard();
     values
+}
+
+#[test]
+fn a_seal_key_round_trips_under_its_root_and_key_id() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let root = ListRoot::of(b"a sealed value");
+        let key = defra_core::PieceKey::new([0x5a; 32]);
+        let seal = defra_core::SealRef {
+            root,
+            key: key.id(),
+        };
+        assert_eq!(pieces.seal(seal).await.unwrap(), None);
+        pieces.put_seal(root, &key).await.unwrap();
+        assert_eq!(pieces.seal(seal).await.unwrap(), Some(key.clone()));
+        let txn = store.new_txn(true).await.unwrap();
+        let raw = txn
+            .get(&seal_key(&root.to_cid().to_bytes(), key.id().as_bytes()))
+            .await
+            .unwrap()
+            .expect("the key is stored");
+        txn.discard();
+        let raw: &[u8] = &raw;
+        assert_eq!(raw, key.as_bytes());
+        assert_eq!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root: ListRoot::of(b"another"),
+                    key: key.id(),
+                })
+                .await
+                .unwrap(),
+            None
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn two_keys_for_one_root_are_both_kept_and_read_by_their_own_ref() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let root = ListRoot::of(b"a shared root");
+        let first = defra_core::PieceKey::new([0x11; 32]);
+        let second = defra_core::PieceKey::new([0x22; 32]);
+        pieces.put_seal(root, &first).await.unwrap();
+        pieces.put_seal(root, &second).await.unwrap();
+        assert_eq!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root,
+                    key: first.id(),
+                })
+                .await
+                .unwrap(),
+            Some(first.clone())
+        );
+        assert_eq!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root,
+                    key: second.id(),
+                })
+                .await
+                .unwrap(),
+            Some(second.clone())
+        );
+        let other = defra_core::PieceKey::new([0x33; 32]);
+        assert_eq!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root,
+                    key: other.id(),
+                })
+                .await
+                .unwrap(),
+            None
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_seal_key_of_another_length_is_refused() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let root = ListRoot::of(b"a sealed value");
+        let key = defra_core::PieceKey::new([0x5a; 32]);
+        let mut txn = store.new_txn(false).await.unwrap();
+        txn.set(
+            &seal_key(&root.to_cid().to_bytes(), key.id().as_bytes()),
+            b"short",
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+        assert!(matches!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root,
+                    key: key.id(),
+                })
+                .await,
+            Err(crate::Error::Piece(_))
+        ));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_stored_key_whose_id_is_not_the_one_asked_for_is_refused() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let root = ListRoot::of(b"a sealed value");
+        let asked = defra_core::PieceKey::new([0x5a; 32]);
+        let stored = defra_core::PieceKey::new([0x6b; 32]);
+        let mut txn = store.new_txn(false).await.unwrap();
+        txn.set(
+            &seal_key(&root.to_cid().to_bytes(), asked.id().as_bytes()),
+            stored.as_bytes(),
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+        assert!(matches!(
+            pieces
+                .seal(defra_core::SealRef {
+                    root,
+                    key: asked.id(),
+                })
+                .await,
+            Err(crate::Error::Piece(_))
+        ));
+    })
+    .unwrap();
 }

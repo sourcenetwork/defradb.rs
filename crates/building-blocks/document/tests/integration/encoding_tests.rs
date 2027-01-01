@@ -416,6 +416,66 @@ fn nullable_float_elements_preserve_null_and_reject_nonfinite_values() {
     }
 }
 
+#[test]
+#[mantra_macros::req_test("defra.document.optional_float_lists")]
+fn optional_float_lists_reject_nonfinite_values_like_ordinary_lists() {
+    for (bad, expected) in [
+        (f32::NAN, "NaN"),
+        (f32::INFINITY, "+Inf"),
+        (f32::NEG_INFINITY, "-Inf"),
+    ] {
+        for value in [
+            NormalValue::Float32Array(vec![1.2, bad]),
+            NormalValue::NillableFloat32Array(Some(vec![1.2, bad])),
+            NormalValue::Float64Array(vec![1.2, f64::from(bad)]),
+            NormalValue::NillableFloat64Array(Some(vec![1.2, f64::from(bad)])),
+        ] {
+            let direct = document::encoding::normal_value_to_json(&value).unwrap_err();
+            let mut doc = common::doc(&["values"]);
+            doc.set("values", value).unwrap();
+            for error in [direct, doc.to_map().unwrap_err()] {
+                assert!(
+                    matches!(&error, document::Error::NonFiniteFloat(s) if s == expected),
+                    "expected {expected}, got {error:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.optional_float_lists")]
+fn optional_float_lists_preserve_null_empty_and_number_tokens() {
+    fn check(value: NormalValue, expected: &str) {
+        let json = document::encoding::normal_value_to_json(&value).unwrap();
+        assert_eq!(json.to_string(), expected);
+        let mut doc = common::doc(&["values"]);
+        doc.set("values", value).unwrap();
+        assert_eq!(doc.to_map().unwrap()["values"].to_string(), expected);
+    }
+
+    check(NormalValue::NillableFloat32Array(None), "null");
+    check(NormalValue::NillableFloat64Array(None), "null");
+    check(NormalValue::NillableFloat32Array(Some(vec![])), "[]");
+    check(NormalValue::NillableFloat64Array(Some(vec![])), "[]");
+    check(
+        NormalValue::NillableFloat32Array(Some(vec![1.2, 3.0])),
+        "[1.2,3]",
+    );
+    check(
+        NormalValue::NillableFloat64Array(Some(vec![1.2, 3.0])),
+        "[1.2,3]",
+    );
+    check(
+        NormalValue::NillableFloat32ElementArray(vec![Some(1.2), None]),
+        "[1.2,null]",
+    );
+    check(
+        NormalValue::NillableFloat64ElementArray(vec![Some(1.2), None]),
+        "[1.2,null]",
+    );
+}
+
 // === Whole-number float boundaries (issue: 2^63 printed as i64::MAX) ===
 
 #[test]
@@ -603,4 +663,149 @@ fn cbor_json_object_preserves_float_boundary_and_signed_zero() {
         .get("z")
         .and_then(|v| v.as_f64())
         .is_some_and(|z| z == 0.0 && z.is_sign_negative()));
+}
+
+#[test]
+fn a_blob_is_its_identity_and_the_base64_of_the_bytes_it_holds() {
+    let value = defra_core::BlobValue::inline(b"hello".to_vec());
+    assert_eq!(
+        document::encoding::blob_to_json(&value),
+        json!({
+            "hash": value.id().to_cid().to_string(),
+            "size": 5,
+            "bytes": "aGVsbG8=",
+        })
+    );
+}
+
+#[test]
+fn a_blob_held_in_pieces_keeps_its_root_through_json() {
+    let bytes = b"hello".to_vec();
+    let root = defra_core::ListRoot::of(&bytes);
+    let value = defra_core::BlobValue::with_body(
+        defra_core::BlobValue::inline(bytes.clone()).id(),
+        defra_core::BlobBody::Pieces(root),
+    )
+    .unwrap();
+    let json = document::encoding::blob_to_json(&value);
+    assert_eq!(
+        json,
+        json!({
+            "hash": value.id().to_cid().to_string(),
+            "size": 5,
+            "pieces": root.to_cid().to_string(),
+        })
+    );
+    let back = json_to_normal_value_for_kind(&json, &ScalarKind::NillableBlob)
+        .expect("a pieces map names a Blob");
+    let blob = back.as_blob().expect("a blob value");
+    assert_eq!(blob.id(), value.id());
+    assert_eq!(blob.pieces_root(), Some(root));
+    assert_eq!(blob.inline_bytes(), None);
+}
+
+#[test]
+fn a_blob_held_in_pieces_answers_its_identity_and_no_bytes() {
+    let value = defra_core::BlobValue::inline(b"hello".to_vec()).identity_only();
+    assert_eq!(
+        document::encoding::blob_to_json(&value),
+        json!({ "hash": value.id().to_cid().to_string(), "size": 5 })
+    );
+}
+
+#[test]
+fn a_sealed_blob_answers_its_seal_under_sealed_and_no_key() {
+    let bytes = b"hello".to_vec();
+    let root = defra_core::ListRoot::of(&bytes);
+    let key = defra_core::PieceKey::new([0xab; 32]);
+    let value = defra_core::BlobValue::with_body(
+        defra_core::BlobValue::inline(bytes).id(),
+        defra_core::BlobBody::sealed(root, key.clone()),
+    )
+    .unwrap();
+    let seal = value.seal().expect("a sealed value names its seal");
+    let json = document::encoding::blob_to_json(&value);
+    assert_eq!(
+        json,
+        json!({
+            "hash": value.id().to_cid().to_string(),
+            "size": 5,
+            "sealed": seal.to_string(),
+        })
+    );
+    let text = serde_json::to_string(&json).expect("json text");
+    assert!(!text.contains("key"), "{text}");
+    let hex: String = key.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    assert!(!text.to_lowercase().contains(&hex), "{text}");
+    assert!(!text.to_lowercase().contains(&hex.to_uppercase()), "{text}");
+    let b64 = document::encoding::base64_encode(key.as_bytes());
+    assert!(!text.contains(&b64), "{text}");
+    assert!(!text.contains(b64.trim_end_matches('=')), "{text}");
+}
+
+#[test]
+fn a_sealed_blob_json_reads_back_without_its_key() {
+    let bytes = b"hello".to_vec();
+    let root = defra_core::ListRoot::of(&bytes);
+    let value = defra_core::BlobValue::with_body(
+        defra_core::BlobValue::inline(bytes).id(),
+        defra_core::BlobBody::sealed(root, defra_core::PieceKey::new([0xab; 32])),
+    )
+    .unwrap();
+    let json = document::encoding::blob_to_json(&value);
+    let back = json_to_normal_value_for_kind(&json, &ScalarKind::NillableBlob)
+        .expect("a sealed map names a Blob");
+    let blob = back.as_blob().expect("a blob value");
+    assert_eq!(blob.id(), value.id());
+    assert!(blob.is_sealed());
+    assert_eq!(blob.pieces_root(), Some(root));
+    assert_eq!(blob.seal(), value.seal());
+    assert_eq!(blob.sealed_key(), None);
+}
+
+#[test]
+fn a_sealed_text_that_does_not_parse_is_no_blob() {
+    let value = defra_core::BlobValue::inline(b"hello".to_vec());
+    let root = defra_core::ListRoot::of(b"hello").to_cid().to_string();
+    for sealed in [
+        root.clone(),
+        format!("{root}.abcd"),
+        format!("{root}.{}", "A".repeat(64)),
+    ] {
+        let mut map = serde_json::Map::new();
+        map.insert("hash".into(), json!(value.id().to_cid().to_string()));
+        map.insert("size".into(), json!(5));
+        map.insert("sealed".into(), json!(sealed));
+        assert!(
+            json_to_normal_value_for_kind(
+                &serde_json::Value::Object(map),
+                &ScalarKind::NillableBlob
+            )
+            .is_none(),
+            "{sealed}"
+        );
+    }
+}
+
+#[test]
+fn a_sealed_map_beside_bytes_or_pieces_is_no_blob() {
+    let value = defra_core::BlobValue::inline(b"hello".to_vec());
+    let root = defra_core::ListRoot::of(b"hello");
+    let seal = defra_core::SealRef {
+        root,
+        key: defra_core::PieceKey::new([0xab; 32]).id(),
+    }
+    .to_string();
+    for other in [
+        ("bytes", json!("aGVsbG8=")),
+        ("pieces", json!(root.to_cid().to_string())),
+    ] {
+        let mut map = serde_json::Map::new();
+        map.insert("hash".into(), json!(value.id().to_cid().to_string()));
+        map.insert("size".into(), json!(5));
+        map.insert("sealed".into(), json!(seal));
+        map.insert(other.0.into(), other.1);
+        let map = serde_json::Value::Object(map);
+        assert!(json_to_normal_value_for_kind(&map, &ScalarKind::NillableBlob).is_none());
+    }
 }

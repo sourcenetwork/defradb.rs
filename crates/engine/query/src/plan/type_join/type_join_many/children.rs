@@ -4,8 +4,8 @@ use std::cmp::Ordering;
 use tracing::{debug, warn};
 use web_time::Instant;
 
-use crate::document::{documents_to_plan_docs, DocumentMapping};
-use crate::error::Result;
+use crate::document::{documents_to_plan_docs, project_blob_partial, DocumentMapping};
+use crate::error::{BlobRefusal, Result};
 use crate::mapper::{GroupBy, OrderDirection};
 use crate::planner::{Doc, IndexScanParams, IndexScanType};
 use document::NormalValue;
@@ -298,11 +298,13 @@ impl TypeJoinMany {
     /// outputs an array of group objects with `_group` arrays.
     /// Otherwise, outputs a simple array of child documents.
     pub(super) fn merge_children(&self, parent_doc: &mut Doc, children: Vec<Doc>) {
+        let mut refusals = Vec::new();
         let array = if let Some(ref group_by) = self.child_group_by {
-            self.build_grouped_array(&children, group_by)
+            self.build_grouped_array(&children, group_by, &mut refusals)
         } else {
-            self.build_simple_array(&children)
+            self.build_simple_array(&children, &mut refusals)
         };
+        parent_doc.refuse(self.parent_side.relation_field_index(), refusals);
 
         parent_doc.set(
             self.parent_side.relation_field_index(),
@@ -311,7 +313,11 @@ impl TypeJoinMany {
     }
 
     /// Build a simple array of child documents (no grouping).
-    fn build_simple_array(&self, children: &[Doc]) -> Vec<JsonValue> {
+    fn build_simple_array(
+        &self,
+        children: &[Doc],
+        refusals: &mut Vec<BlobRefusal>,
+    ) -> Vec<JsonValue> {
         let child_mapping = self
             .document_mapping
             .child_at(self.parent_side.relation_field_index())
@@ -319,7 +325,11 @@ impl TypeJoinMany {
 
         children
             .iter()
-            .map(|doc| child_mapping.render_doc_to_json(doc))
+            .map(|doc| {
+                let (rendered, child_refusals) = child_mapping.render_child_to_json(doc);
+                refusals.extend(child_refusals);
+                rendered
+            })
             .collect()
     }
 
@@ -327,7 +337,12 @@ impl TypeJoinMany {
     ///
     /// Output format for each group:
     /// `{groupByField1: value1, groupByField2: value2, _group: [doc1, doc2, ...]}`
-    fn build_grouped_array(&self, children: &[Doc], group_by: &GroupBy) -> Vec<JsonValue> {
+    fn build_grouped_array(
+        &self,
+        children: &[Doc],
+        group_by: &GroupBy,
+        refusals: &mut Vec<BlobRefusal>,
+    ) -> Vec<JsonValue> {
         if children.is_empty() {
             return Vec::new();
         }
@@ -365,10 +380,27 @@ impl TypeJoinMany {
             // Add groupBy field values from the first document in the group
             if let Some(first_doc) = group_docs.first() {
                 for field_name in &group_by.fields {
-                    if let Some(idx) = child_mapping.first_index_of_name(field_name) {
-                        if let Some(value) = first_doc.get(idx) {
-                            obj.insert(field_name.clone(), value.clone());
-                        }
+                    let Some(index) = child_mapping.first_index_of_name(field_name) else {
+                        continue;
+                    };
+                    let Some(value) = first_doc.get(index) else {
+                        continue;
+                    };
+                    refusals.extend(first_doc.refusals_of(index).cloned());
+                    let reads = render_mapping.render_keys.iter().filter_map(|key| {
+                        let name = render_mapping.try_find_name_from_index(key.index)?;
+                        let read = key.blob.as_ref()?;
+                        (name == field_name).then_some((&key.key, read))
+                    });
+                    let mut is_blob = false;
+                    for (key, read) in reads {
+                        let (projected, refusal) = project_blob_partial(value, read);
+                        refusals.extend(refusal);
+                        obj.insert(key.clone(), projected);
+                        is_blob = true;
+                    }
+                    if !is_blob {
+                        obj.insert(field_name.clone(), value.clone());
                     }
                 }
             }
@@ -378,14 +410,23 @@ impl TypeJoinMany {
                 // Use explicit group mapping for rendering _group contents
                 group_docs
                     .iter()
-                    .map(|doc| group_mapping.render_doc_to_json(doc))
+                    .map(|doc| {
+                        let (rendered, child_refusals) = group_mapping.render_child_to_json(doc);
+                        refusals.extend(child_refusals);
+                        rendered
+                    })
                     .collect()
             } else {
                 // Fall back to render mapping, excluding groupBy fields
                 group_docs
                     .iter()
                     .map(|doc| {
-                        self.render_doc_excluding_fields(doc, render_mapping, &group_by.fields)
+                        self.render_doc_excluding_fields(
+                            doc,
+                            render_mapping,
+                            &group_by.fields,
+                            refusals,
+                        )
                     })
                     .collect()
             };
@@ -449,6 +490,7 @@ impl TypeJoinMany {
         doc: &Doc,
         mapping: &DocumentMapping,
         exclude_fields: &[String],
+        refusals: &mut Vec<BlobRefusal>,
     ) -> JsonValue {
         let mut obj = serde_json::Map::new();
         for rk in &mapping.render_keys {
@@ -457,7 +499,16 @@ impl TypeJoinMany {
                 continue;
             }
             if let Some(value) = doc.get(rk.index) {
-                obj.insert(rk.key.clone(), value.clone());
+                refusals.extend(doc.refusals_of(rk.index).cloned());
+                let value = match &rk.blob {
+                    Some(read) => {
+                        let (projected, refusal) = project_blob_partial(value, read);
+                        refusals.extend(refusal);
+                        projected
+                    }
+                    None => value.clone(),
+                };
+                obj.insert(rk.key.clone(), value);
             }
         }
         JsonValue::Object(obj)

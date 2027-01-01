@@ -37,7 +37,7 @@ fn collection_version_updates_add_field_crdt_typ_as_string_no_error() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": {

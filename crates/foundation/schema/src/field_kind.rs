@@ -476,6 +476,12 @@ impl FieldKind {
         }
     }
 
+    /// Whether this field holds a Blob, which GraphQL reads as an object.
+    pub fn is_blob(&self) -> bool {
+        self.as_scalar()
+            .is_some_and(|scalar| scalar.base_kind() == ScalarKind::NillableBlob)
+    }
+
     /// Get the underlying array kind if this is an array type
     pub fn as_scalar_array(&self) -> Option<ScalarArrayKind> {
         match self {

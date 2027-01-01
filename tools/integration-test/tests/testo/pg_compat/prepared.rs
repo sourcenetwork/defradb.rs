@@ -279,6 +279,117 @@ fn describe_and_bind_use_the_same_parameter_count() {
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
+struct PageBounds;
+
+impl Action for PageBounds {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        let edge = edge::testing::edge();
+        state
+            .block_on(edge.spawn(run_session(edge.clone(), *self)))
+            .unwrap();
+    }
+}
+
+impl Session for PageBounds {
+    type Output = ();
+
+    async fn exchange(
+        self,
+        mut client: TcpStream,
+        _: std::net::SocketAddr,
+    ) -> Result<(), WireError> {
+        for ddl in [
+            "CREATE TABLE Items (code TEXT)",
+            "INSERT INTO Items (code) VALUES ('C'), ('A'), ('B')",
+            "CREATE TABLE Matches (code TEXT)",
+            "INSERT INTO Matches (code) VALUES ('B')",
+        ] {
+            sql(&mut client, ddl).await?;
+        }
+        let empty = sql(
+            &mut client,
+            "SELECT code FROM Items WHERE code = 'A' LIMIT 0",
+        )
+        .await?;
+        assert_eq!(empty.fields, [("code".to_owned(), 25)]);
+        assert!(empty.rows.is_empty());
+        type Page = (
+            Option<&'static str>,
+            Option<&'static str>,
+            &'static [&'static str],
+        );
+        let pages: &[Page] = &[
+            (None, Some("1"), &["B", "C"]),
+            (Some("1"), None, &["A"]),
+            (None, None, &["A", "B", "C"]),
+            (Some("1"), Some("1"), &["B"]),
+            (Some("0"), None, &[]),
+            (Some("0"), Some("1"), &[]),
+            (None, Some("0"), &["A", "B", "C"]),
+        ];
+        let joined: &[Page] = &[
+            (None, Some("1"), &[]),
+            (Some("1"), None, &["B"]),
+            (None, None, &["B"]),
+            (Some("0"), None, &[]),
+        ];
+        for (query, cases) in [
+            ("SELECT code FROM Items ORDER BY code", pages),
+            (
+                "SELECT i.code FROM Items i JOIN Matches m ON i.code = m.code",
+                joined,
+            ),
+        ] {
+            for &(limit, offset, expected) in cases {
+                let statement = format!(
+                    "{query} LIMIT {} OFFSET {}",
+                    limit.unwrap_or("NULL"),
+                    offset.unwrap_or("NULL")
+                );
+                assert_eq!(
+                    sql(&mut client, &statement).await?.column(),
+                    expected,
+                    "{statement}"
+                );
+            }
+            // Bind the same statement repeatedly with SQL nulls (length -1)
+            // and text counts, not the string "NULL".
+            super::send_parse(&mut client, &format!("{query} LIMIT $1 OFFSET $2")).await?;
+            for &(limit, offset, expected) in cases {
+                let mut bind = vec![0, 0, 0, 0, 0, 2];
+                for value in [limit, offset] {
+                    if let Some(value) = value {
+                        bind.extend_from_slice(&(value.len() as i32).to_be_bytes());
+                        bind.extend_from_slice(value.as_bytes());
+                    } else {
+                        bind.extend_from_slice(&(-1i32).to_be_bytes());
+                    }
+                }
+                bind.extend_from_slice(&[0, 0]);
+                send_requests(&mut client, &[(b'B', &bind), (b'E', &[0; 5]), (b'S', &[])]).await?;
+                assert_eq!(
+                    read_rows(&mut client).await?.column(),
+                    expected,
+                    "{query}: {limit:?}, {offset:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.null_window")]
+fn null_page_bounds_are_omitted_independently() {
+    testo::action::execute::<State, PageBounds, PageBounds>(
+        State::default(),
+        &[ActionInstance::Sync(PageBounds)],
+    );
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
 struct DeleteRange;
 
 impl Action for DeleteRange {
