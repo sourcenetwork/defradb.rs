@@ -275,6 +275,51 @@ impl CarAsk {
     }
 }
 
+/// The oversized notices of the reply to a selective CAR request for `cid`.
+async fn car_notices(
+    gate: Arc<dyn PeerReadGate>,
+    classifier: Arc<dyn BlockClassifier>,
+    blockstore: Arc<DefraBlockstore>,
+    cid: Cid,
+) -> Vec<(Cid, usize)> {
+    let transport = NoopTransport::new();
+    let coordinator = coordinator_with_classifier(
+        blockstore,
+        transport.clone(),
+        AccessMode::Open,
+        Arc::new(DocHeads(Vec::new())),
+        gate,
+        classifier,
+    )
+    .await;
+    let peer = random_peer_id();
+    coordinator
+        .handle_transport_event(selective_car_fetch_event(peer, cid, vec![cid]))
+        .await
+        .unwrap();
+    let response = transport.car_responses().last().cloned().unwrap();
+    let notices = crate::sync::car::decode_car_oversized(&response).unwrap();
+    coordinator.shutdown().await;
+    notices
+}
+
+/// A block of `collection_version_id` whose value is too large for a CAR reply.
+fn oversized_block(collection_version_id: &str) -> (Cid, usize, Vec<u8>) {
+    let block = Block::new(
+        CrdtDelta::Lww(LwwDeltaPayload {
+            field_name: "body".into(),
+            collection_version_id: collection_version_id.into(),
+            priority: 1,
+            data: vec![0; crate::sync::car::CAR_MAX_REPLY_BYTES + 1],
+        }),
+        vec![],
+        vec![],
+    );
+    let data = block.to_dag_cbor().unwrap();
+    let size = data.len();
+    (block.generate_cid().unwrap(), size, data)
+}
+
 /// The CIDs of the blocks a selective CAR request was answered with.
 async fn car_reply(
     ask: CarAsk,
@@ -588,6 +633,53 @@ async fn a_trusted_peer_is_served_a_block_of_an_ungoverned_collection() {
     let (_roots, blocks) = crate::sync::car::decode_car(&response).unwrap();
     assert_eq!(blocks, vec![(cid, data)]);
     coordinator.shutdown().await;
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.ungoverned")]
+async fn a_trusted_peer_still_gets_an_oversized_notice_of_an_ungoverned_collection() {
+    let blockstore = empty_blockstore();
+    let (cid, size, data) = oversized_block("free-v1");
+    blockstore.put(&cid, &data).await.unwrap();
+
+    let notices = car_notices(
+        TestGate::governing(&["users-v1"], PeerReadVerdict::Refused),
+        Arc::new(PayloadOnlyClassifier {
+            collection_id: "users-v1".into(),
+        }),
+        blockstore,
+        cid,
+    )
+    .await;
+
+    assert_eq!(
+        notices,
+        vec![(cid, size)],
+        "a block of a collection the check does not govern still gets its notice"
+    );
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.car")]
+async fn a_trusted_peer_gets_no_oversized_notice_of_a_governed_collection() {
+    let blockstore = empty_blockstore();
+    let (cid, _, data) = oversized_block("users-v1");
+    blockstore.put(&cid, &data).await.unwrap();
+
+    let notices = car_notices(
+        TestGate::governing(&["users-v1"], PeerReadVerdict::Allowed),
+        Arc::new(PayloadOnlyClassifier {
+            collection_id: "users-v1".into(),
+        }),
+        blockstore,
+        cid,
+    )
+    .await;
+
+    assert!(
+        notices.is_empty(),
+        "a block of a collection the check governs is not advertised once a validator is installed: {notices:?}"
+    );
 }
 
 #[nuclei::test(threads = 0)]
@@ -1147,11 +1239,12 @@ impl DocumentHeadProvider for ParentWithFollowers {
     }
 }
 
-/// The reply to a DocSync request for `parent`, and the head reads it took.
-async fn doc_sync_reply_over(
+/// The reply to a DocSync request for `doc_ids`, and the head reads it took.
+async fn doc_sync_reply_over_ids(
     gate: Option<Arc<dyn PeerReadGate>>,
     followers: Vec<&'static str>,
     unreadable: Vec<&'static str>,
+    doc_ids: Vec<&'static str>,
 ) -> (crate::message::DocSyncReply, Vec<String>) {
     let transport = NoopTransport::new();
     let blockstore = empty_blockstore();
@@ -1175,7 +1268,7 @@ async fn doc_sync_reply_over(
     let _ = coordinator
         .handle_transport_event(doc_sync_event_with_ids(
             random_peer_id(),
-            vec!["parent".into()],
+            doc_ids.into_iter().map(ToString::to_string).collect(),
         ))
         .await;
     let reply = transport
@@ -1185,6 +1278,15 @@ async fn doc_sync_reply_over(
         .expect("a DocSync reply was sent");
     coordinator.shutdown().await;
     (reply, provider.reads.load_clone())
+}
+
+/// The reply to a DocSync request for `parent`, and the head reads it took.
+async fn doc_sync_reply_over(
+    gate: Option<Arc<dyn PeerReadGate>>,
+    followers: Vec<&'static str>,
+    unreadable: Vec<&'static str>,
+) -> (crate::message::DocSyncReply, Vec<String>) {
+    doc_sync_reply_over_ids(gate, followers, unreadable, vec!["parent"]).await
 }
 
 /// The DocSync reply for `doc1` over `heads`, and the gate, under a shortened
@@ -1242,6 +1344,16 @@ async fn an_unreadable_follower_leaves_the_parent_answered_with_a_validator() {
         doc_sync_reply_over(Some(gate), vec!["good-follower"], vec!["bad-follower"]).await;
     assert!(reply.err_message.is_none(), "{:?}", reply.err_message);
     assert_eq!(served_docs(&reply), vec!["parent", "good-follower"]);
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.doc_sync")]
+async fn an_unreadable_document_leaves_the_others_answered_with_a_validator() {
+    let gate = TestGate::governing(&[], PeerReadVerdict::Allowed);
+    let (reply, _) =
+        doc_sync_reply_over_ids(Some(gate), vec!["good"], vec!["bad"], vec!["good", "bad"]).await;
+    assert!(reply.err_message.is_none(), "{:?}", reply.err_message);
+    assert_eq!(served_docs(&reply), vec!["good"]);
 }
 
 #[nuclei::test(threads = 0)]

@@ -233,6 +233,14 @@ impl SyncCoordinator {
         self.governed_by_peer_read(collection_version_id).await
     }
 
+    /// Whether a trusted peer still gets the notice of a block known only by its payload.
+    async fn trusted_notice_stays(&self, cid: &Cid) -> bool {
+        match self.manager.blockstore().inner().get(cid).await {
+            Ok(Some(payload)) => !self.trusted_block_is_refused(&payload).await,
+            _ => false,
+        }
+    }
+
     async fn filter_car_response_blocks(
         &self,
         peer_id: &PeerId,
@@ -344,6 +352,13 @@ impl SyncCoordinator {
                     None => match self.classifier.classify_indexed(&cid).await {
                         Some(BlockClass::Data(meta)) => Some(meta),
                         Some(BlockClass::Allow) => {
+                            blocks
+                                .oversized_blocks
+                                .push((cid, oversized.expect("oversized candidate")));
+                            continue;
+                        }
+                        // Only a trusted peer may cost this full read, and it got this notice before a validator was installed.
+                        _ if trusted && self.trusted_notice_stays(&cid).await => {
                             blocks
                                 .oversized_blocks
                                 .push((cid, oversized.expect("oversized candidate")));

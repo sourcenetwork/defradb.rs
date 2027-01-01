@@ -55,6 +55,10 @@
 \*   answers follow the parent's documents, and refuse a collection this node
 \*   cannot name; crates/database/db/src/peer_read/mod.rs may_receive resolves
 \*   an old document ID to the document's current ID before the check is asked.
+\*
+\* What this model leaves out: a document whose heads cannot be read is answered
+\* with nothing, whatever the check says, because the node has nothing it could
+\* send; the code logs it and answers the other documents.
 EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS

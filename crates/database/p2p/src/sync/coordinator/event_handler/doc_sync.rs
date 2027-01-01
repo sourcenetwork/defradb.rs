@@ -72,7 +72,18 @@ impl DocumentHeadProvider for PeerReadHeads<'_> {
         if self.coordinator.peer_read.is_none() {
             return self.inner.following_doc_ids(doc_id).await;
         }
-        let heads = self.inner.get_document_heads(doc_id).await?;
+        let heads = match self.inner.get_document_heads(doc_id).await {
+            Ok(heads) => heads,
+            Err(error) => {
+                tracing::debug!(
+                    peer_id = %self.peer_id,
+                    %doc_id,
+                    %error,
+                    "DocSync: listing no followers of a document whose heads could not be read"
+                );
+                return Ok(Vec::new());
+            }
+        };
         if !self
             .coordinator
             .may_serve_doc(&self.peer_id, doc_id, &heads, &self.budget)

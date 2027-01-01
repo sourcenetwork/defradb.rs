@@ -184,19 +184,20 @@ impl DbPeerReadGate {
                 return None;
             }
         };
-        workers::timeout_on(
+        let run = workers::run_on(
             Some(&pool),
-            limit * 2,
-            workers::run_on(
-                Some(&pool),
-                workers::Target::LeastLoaded,
-                move || async move { workers::timeout(limit, question).await },
-            ),
-        )
-        .await
-        .ok()
-        .and_then(|inner| inner.ok())
-        .and_then(|inner| inner.ok())
+            workers::Target::LeastLoaded,
+            move || async move { workers::timeout(limit, question).await },
+        );
+        // A pool timer set from a network thread can block it while the inbox is full.
+        let waited = if workers::on_worker() {
+            workers::timeout(limit * 2, run).await.ok()
+        } else {
+            p2p::rt::time::timeout(limit * 2, run).await.ok()
+        };
+        waited
+            .and_then(|inner| inner.ok())
+            .and_then(|inner| inner.ok())
     }
 
     /// One answer from one lookup: ungoverned, allowed or refused.
@@ -395,7 +396,7 @@ mod chunk_tests;
 #[cfg(test)]
 mod tests {
     use std::future::Future;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::thread::ThreadId;
     use std::time::Duration;
@@ -493,25 +494,25 @@ mod tests {
     /// Governs everything and never answers `may_receive`, recording when the
     /// question was asked and when the question was dropped.
     struct NeverAnswers {
-        asked: Arc<AtomicBool>,
-        dropped: Arc<AtomicBool>,
+        asked: Arc<regolith::sync::Event>,
+        dropped: Arc<regolith::sync::Event>,
     }
 
     impl NeverAnswers {
         fn new() -> Arc<Self> {
             Arc::new(Self {
-                asked: Arc::new(AtomicBool::new(false)),
-                dropped: Arc::new(AtomicBool::new(false)),
+                asked: Arc::new(regolith::sync::Event::new()),
+                dropped: Arc::new(regolith::sync::Event::new()),
             })
         }
     }
 
     /// Sets `NeverAnswers::dropped` when the question it was made in is dropped.
-    struct MarkDropped(Arc<AtomicBool>);
+    struct MarkDropped(Arc<regolith::sync::Event>);
 
     impl Drop for MarkDropped {
         fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
+            self.0.set();
         }
     }
 
@@ -522,22 +523,17 @@ mod tests {
         }
 
         async fn may_receive(&self, _request: &PeerReadRequest<'_>) -> db::Result<bool> {
-            self.asked.store(true, Ordering::Release);
+            self.asked.set();
             let _dropped = MarkDropped(Arc::clone(&self.dropped));
             std::future::pending().await
         }
     }
 
-    /// Waits, in short worker timer steps, until `flag` is set, up to `DEADLINE`.
-    async fn until(flag: &AtomicBool) {
-        let start = std::time::Instant::now();
-        while !flag.load(Ordering::Acquire) {
-            assert!(start.elapsed() < DEADLINE, "flag was never set");
-            workers::delay(Duration::from_millis(1))
-                .unwrap()
-                .await
-                .unwrap();
-        }
+    /// Waits for `event`, at most `DEADLINE`.
+    async fn until(event: &regolith::sync::Event) {
+        workers::timeout(DEADLINE, event.wait())
+            .await
+            .expect("the event was never set");
     }
 
     /// Answers every collection the same way and counts what it was asked.
@@ -1058,10 +1054,7 @@ mod tests {
                     )
                     .await;
                 until(&never.dropped).await;
-                assert!(
-                    never.dropped.load(Ordering::Acquire),
-                    "the slow question was dropped"
-                );
+                assert!(never.dropped.is_set(), "the slow question was dropped");
 
                 let allows = pooled_db_named(&pool, "peer-read-gate-allows");
                 allows
@@ -1119,10 +1112,7 @@ mod tests {
                 until(&never.asked).await;
                 drop(gone);
                 until(&never.dropped).await;
-                assert!(
-                    never.dropped.load(Ordering::Acquire),
-                    "the slow question was dropped"
-                );
+                assert!(never.dropped.is_set(), "the slow question was dropped");
 
                 let allows = pooled_db_named(&pool, "peer-read-gate-after-gone");
                 allows

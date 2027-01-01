@@ -422,8 +422,13 @@ async fn a_zero_governance_sweep_interval_is_refused_before_the_peer_starts() {
     let mut config = PincPeerConfig::new(endpoint, document_acp, edge::testing::edge());
     config.governance_sweep_interval = Duration::ZERO;
 
-    let refused =
-        PincPeer::start(store, database, Arc::new(events::ChannelBus::new()), config).await;
+    let refused = PincPeer::start(
+        store,
+        Arc::clone(&database),
+        Arc::new(events::ChannelBus::new()),
+        config,
+    )
+    .await;
     let Err(error) = refused else {
         panic!("a zero sweep interval must be refused");
     };
@@ -432,6 +437,12 @@ async fn a_zero_governance_sweep_interval_is_refused_before_the_peer_starts() {
         "{error:?}"
     );
     assert!(!error.to_string().is_empty());
+    assert!(
+        database
+            .set_peer_read_validator(Arc::new(AllowsDocs(Vec::new())))
+            .is_ok(),
+        "a refused start leaves the validator installable"
+    );
 }
 
 /// A task that outlives shutdown keeps the store open, so the same path

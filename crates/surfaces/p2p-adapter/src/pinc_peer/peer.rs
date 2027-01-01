@@ -79,7 +79,6 @@ impl PincPeer {
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
     ) -> crate::Result<Self> {
-        database.mark_peer_started();
         let PincPeerConfig {
             mut endpoint,
             edge,
@@ -158,6 +157,8 @@ impl PincPeer {
                 .with_max_txn_retries(database.options().max_txn_retries())
                 .placed_on(database.pool()),
         );
+        // Before the gate reads the validator, and after the checks a caller can correct and retry.
+        database.mark_peer_started();
         let (mut coordinator, sync_events) = match p2p::sync::SyncCoordinator::with_peer_read_gate(
             dyn_transport.clone(),
             Arc::clone(&blockstore),
