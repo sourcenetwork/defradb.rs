@@ -348,8 +348,8 @@ impl Planner {
             .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?
             .clone();
 
-        let resolved_select = self.resolve_blob_relations(select, &collection);
-        let select = resolved_select.as_ref().unwrap_or(select);
+        let settled = crate::blob_select::settled(select, &collection, self);
+        let select = settled.as_ref().unwrap_or(select);
 
         // Route views through either the cached or live view planner based on materialization.
         if let Some(ref query_source) = collection.query {

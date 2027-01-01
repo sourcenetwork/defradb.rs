@@ -1,4 +1,4 @@
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use serde_json::Value as JsonValue;
 use std::fmt::Write;
 
@@ -11,8 +11,33 @@ use crate::planner::Doc;
 use super::node::GroupByNode;
 use super::types::{GroupAlias, InnerAggregateDef};
 
+/// What rendering one group refused.
+#[derive(Default)]
+pub(super) struct GroupRefusals {
+    refusals: Vec<BlobRefusal>,
+    /// Documents whose own refusals are in, as two aliases may show one document.
+    joined: RapidHashSet<usize>,
+}
+
+impl GroupRefusals {
+    fn extend(&mut self, refusals: impl IntoIterator<Item = BlobRefusal>) {
+        self.refusals.extend(refusals);
+    }
+
+    /// Takes over what the joins of `doc` refused.
+    fn join(&mut self, doc: &Doc) {
+        if !doc.refusals().is_empty() && self.joined.insert(std::ptr::from_ref(doc) as usize) {
+            self.extend(doc.refusals().iter().cloned());
+        }
+    }
+
+    pub(super) fn into_inner(self) -> Vec<BlobRefusal> {
+        self.refusals
+    }
+}
+
 /// The value `render_key` renders of `doc`, with a Blob projected as asked.
-fn render_blob(render_key: &RenderKey, doc: &Doc, refusals: &mut Vec<BlobRefusal>) -> JsonValue {
+fn render_blob(render_key: &RenderKey, doc: &Doc, refusals: &mut GroupRefusals) -> JsonValue {
     let value = doc
         .get(render_key.index)
         .cloned()
@@ -36,7 +61,7 @@ impl GroupByNode {
         docs: &[Doc],
         group_index: usize,
         alias: Option<&GroupAlias>,
-        refusals: &mut Vec<BlobRefusal>,
+        refusals: &mut GroupRefusals,
     ) -> Result<JsonValue> {
         let alias_filter = alias.and_then(|alias| alias.filter.as_ref());
         let alias_order = alias.and_then(|alias| alias.order.as_ref());
@@ -178,7 +203,7 @@ impl GroupByNode {
         &self,
         docs: &[&Doc],
         child_mapping: Option<&DocumentMapping>,
-        refusals: &mut Vec<BlobRefusal>,
+        refusals: &mut GroupRefusals,
     ) -> Result<JsonValue> {
         // Sub-group documents by the inner groupBy field values
         let mut sub_groups: Vec<Vec<&Doc>> = Vec::new();
@@ -327,7 +352,7 @@ impl GroupByNode {
         &self,
         docs: &[&Doc],
         child_mapping: Option<&DocumentMapping>,
-        refusals: &mut Vec<BlobRefusal>,
+        refusals: &mut GroupRefusals,
     ) -> Result<JsonValue> {
         // Sub-group documents by the third-level groupBy fields
         let mut sub_groups: Vec<Vec<&Doc>> = Vec::new();
@@ -396,7 +421,7 @@ impl GroupByNode {
         docs: &[&Doc],
         child_mapping: &DocumentMapping,
         inner_group_index: usize,
-        refusals: &mut Vec<BlobRefusal>,
+        refusals: &mut GroupRefusals,
     ) -> Result<JsonValue> {
         // Sub-group fields: all render_keys except _group
         let sub_group_fields: Vec<_> = child_mapping
@@ -584,7 +609,7 @@ impl GroupByNode {
         docs: impl IntoIterator<Item = &'a Doc>,
         render_keys: &[crate::document::RenderKey],
         type_name: Option<&str>,
-        refusals: &mut Vec<BlobRefusal>,
+        refusals: &mut GroupRefusals,
     ) -> JsonValue {
         enum PreparedValueSource {
             Field(usize),
@@ -640,6 +665,7 @@ impl GroupByNode {
         }
 
         for doc in docs {
+            refusals.join(doc);
             let mut obj = template.clone();
             for (value_slot, field) in obj.values_mut().zip(&prepared_fields) {
                 let value = match &field.source {
@@ -765,7 +791,7 @@ mod tests {
         }]);
 
         let rendered = node
-            .build_group_array(&docs, 0, None, &mut Vec::new())
+            .build_group_array(&docs, 0, None, &mut super::GroupRefusals::default())
             .unwrap();
         let groups = rendered.as_array().expect("an array of groups");
         assert_eq!(groups.len(), 2, "one group per age");
