@@ -156,37 +156,36 @@ fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// Calls `check` with the workspace name and the text of each Rust file of the
-/// scanned folders.
-fn for_each_source(mut check: impl FnMut(&str, &str)) {
+/// The workspace name and the text of each Rust file of the scanned folders.
+fn sources() -> impl Iterator<Item = (String, String)> {
     let root = integration_test::workspace_root();
     let mut files = Vec::new();
     for dir in SCANNED {
         rust_files(&root.join(dir), &mut files);
     }
     files.sort_unstable();
-    for file in files {
+    files.into_iter().map(move |file| {
         let source = std::fs::read_to_string(&file).expect("read a source file");
         let name = file.strip_prefix(&root).expect("a file of the workspace");
-        check(name.to_str().expect("a UTF-8 path"), &source);
-    }
+        (name.to_str().expect("a UTF-8 path").to_owned(), source)
+    })
 }
 
 #[test]
 fn test_nodes_are_built_by_the_harness_builder() {
     let mut allowed = 0;
     let mut refused = Vec::new();
-    for_each_source(|name, source| {
-        let lines = plain_builder_lines(source);
+    for (name, source) in sources() {
+        let lines = plain_builder_lines(&source);
         if lines.is_empty() {
-            return;
+            continue;
         }
-        if ALLOWED.contains(&(name, lines.len())) {
+        if ALLOWED.contains(&(name.as_str(), lines.len())) {
             allowed += 1;
         } else {
             refused.extend(lines.iter().map(|line| format!("{name}:{line}")));
         }
-    });
+    }
     assert!(
         refused.is_empty(),
         "use `integration_test::node_builder()`, not a plain node builder, which pins the \
@@ -204,11 +203,11 @@ fn test_nodes_are_built_by_the_harness_builder() {
 fn cli_nodes_of_the_test_process_are_unpinned() {
     let mut found = 0;
     let mut refused = Vec::new();
-    for_each_source(|name, source| {
-        let (nodes, lines) = cli_nodes(source);
+    for (name, source) in sources() {
+        let (nodes, lines) = cli_nodes(&source);
         found += nodes;
         refused.extend(lines.iter().map(|line| format!("{name}:{line}")));
-    });
+    }
     assert!(
         refused.is_empty(),
         "name the CLI node by its full path, `cli::commands::Node`, only inside a function that \
