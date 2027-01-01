@@ -91,7 +91,7 @@ fn sync_col_version_with_view_can_be_activated_and_queried() {
             .into(),
             AddView {
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         fullName: String
                     }
                 "#
@@ -316,7 +316,7 @@ fn sync_col_version_with_view() {
             .into(),
             AddView {
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         fullName: String
                     }
                 "#
@@ -371,7 +371,7 @@ fn sync_col_version_with_view() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": false,
+                            "ViewStorage": "OnDemand",
                             "IsBranchable": false,
                             "Name": "UserView",
                             "PreviousVersion": null,

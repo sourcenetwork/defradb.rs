@@ -20,6 +20,8 @@ path = "tests/vera/main.rs"
 
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# The node log lines ExpectLog reads.
+tracing.workspace = true
 commonware-codec.workspace = true
 defra-harness = { path = "../defra-harness" }
 crypto = { path = "../../crates/foundation/crypto" }
@@ -40,6 +42,8 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["http"
 defra-pinc = { path = "../../crates/database/pinc", features = ["testing"] }
 # PushCommit's pinc peer sends PushLog requests over the production transport.
 p2p = { path = "../../crates/database/p2p" }
+prolly = { path = "../../crates/foundation/prolly" }
+views = { path = "../../crates/database/views" }
 # ManagePeerCollections names the operations a node relays to the one it manages.
 defra-p2p-adapter = { path = "../../crates/surfaces/p2p-adapter", default-features = false }
 pinc-crypto = { workspace = true }
@@ -66,9 +70,15 @@ crdt = { path = "../../crates/building-blocks/crdt" }
 db = { path = "../../crates/database/db", default-features = false, features = ["testing", "car-backup"] }
 car = { path = "../../crates/building-blocks/car" }
 serde_ipld_dagcbor.workspace = true
+ipld-core.workspace = true
+# The slow lens of `slow_view_build`.
+wat = "1.263"
 serde.workspace = true
 bytes.workspace = true
 tempfile = "3.17"
+# The Go converter actions unpack a node's archive (`node.tar.zst`).
+tar = "0.4"
+zstd.workspace = true
 thiserror.workspace = true
 workers = { path = "../../crates/foundation/workers" }
 # The background-failure counter a failed DiskANN merge bumps.
@@ -114,7 +124,8 @@ path = "src/bin/gen_scenarios/main.rs"
 required-features = ["generator"]
 
 [dev-dependencies]
-wat = "1.263"
+# The plain node builder check reads the sources as tokens, with their lines.
+proc-macro2 = { version = "1", features = ["span-locations"] }
 # The native SQL Testo scenario runs the CLI node's PostgreSQL listener in process.
 cli = { path = "../../crates/entry-points/cli", features = ["postgres"] }
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }

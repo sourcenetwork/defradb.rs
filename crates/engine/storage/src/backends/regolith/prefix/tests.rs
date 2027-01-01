@@ -34,12 +34,15 @@ proptest! {
 /// The name a table records: stable, and naming this extractor alone.
 #[test]
 fn the_extractor_is_named_for_its_cuts() {
-    assert_eq!(DefraPrefixExtractor.name(), "defradb-entities-v3");
+    assert_eq!(DefraPrefixExtractor.name(), "defradb-entities-v4");
     assert_ne!(
         DefraPrefixExtractor.name(),
         regolith::FixedLengthPrefix(4).name()
     );
 }
+
+/// A grouping ID made of separators, as a hash may be.
+const GROUPING_ID: [u8; 32] = [b'/'; 32];
 
 /// The CIDv1 of a piece's bytes sealed by BLAKE3, distinct per entity so a
 /// prefix names one piece.
@@ -83,7 +86,8 @@ fn pieces_name_no_entity() {
 /// A read-only scan of a prefix reads exactly what a transaction's scan of
 /// it reads, which is every stored key with the prefix, and passes over the
 /// tables whose prefix filter lacks the entity: here, documents, collections,
-/// indexes and ACP objects that have no keys between ones that do.
+/// indexes, ACP objects and view generations that have no keys between ones
+/// that do.
 #[test]
 fn a_prefix_scan_reads_what_it_did_and_skips_tables_without_its_entity() {
     workers::block_on(async {
@@ -109,6 +113,24 @@ fn a_prefix_scan_reads_what_it_did_and_skips_tables_without_its_entity() {
                 .concat(),
                 [b"fp".as_slice(), &piece_cid(entity), b"\x00\x00\x00\x01"].concat(),
                 [b"f".as_slice(), &piece_cid(entity)].concat(),
+                [b"h/vh/\x07/".as_slice(), &[entity], b"/", &GROUPING_ID].concat(),
+                [b"h/vn/".as_slice(), &[entity], b"/\x03"].concat(),
+                [
+                    b"d/vi/\x07/".as_slice(),
+                    &[entity],
+                    b"/",
+                    &GROUPING_ID,
+                    b"/\x00",
+                ]
+                .concat(),
+                [
+                    b"d/vi/\x07/".as_slice(),
+                    &[entity],
+                    b"/",
+                    &GROUPING_ID,
+                    b"/\x01",
+                ]
+                .concat(),
             ]);
         }
         // A key that names no entity, between the others.
@@ -135,6 +157,17 @@ fn a_prefix_scan_reads_what_it_did_and_skips_tables_without_its_entity() {
                 [b"a/zanzibar/1/rel/users/bae-".as_slice(), &[digit], b"/"].concat(),
                 [b"fp".as_slice(), &piece_cid(entity), b"\x00\x00\x00\x01"].concat(),
                 [b"f".as_slice(), &piece_cid(entity)].concat(),
+                [b"h/vh/\x07/".as_slice(), &[entity], b"/"].concat(),
+                [b"h/vn/".as_slice(), &[entity], b"/"].concat(),
+                [b"d/vi/\x07/".as_slice(), &[entity], b"/"].concat(),
+                [
+                    b"d/vi/\x07/".as_slice(),
+                    &[entity],
+                    b"/",
+                    &GROUPING_ID,
+                    b"/",
+                ]
+                .concat(),
             ]);
         }
         // Prefixes that stop short of an entity, or name none.
@@ -167,6 +200,9 @@ fn a_prefix_scan_reads_what_it_did_and_skips_tables_without_its_entity() {
             b"a/zanzibar/1/rel/users/bae-2/",
             b"f\x01\x55\x20",
             b"fp\x01\x55\x20",
+            b"h/vh/\x07/\x02/",
+            b"h/vn/\x02/",
+            b"d/vi/\x07/\x02/",
         ] {
             let options = IterOptions::new().with_prefix(absent.to_vec());
             assert!(scan(&snapshot, &options).await.is_empty(), "{absent:?}");

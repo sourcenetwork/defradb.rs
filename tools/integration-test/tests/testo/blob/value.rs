@@ -495,6 +495,45 @@ fn a_view_whose_source_renames_a_member_of_a_blob_is_refused() {
     .execute();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn an_explained_query_keeps_a_related_document_with_the_fields_of_a_blob() {
+    case(vec![
+        add("type Author { hash: String size: Int books: [Book] }
+             type Book { title: String author: Author }"
+            .to_owned()),
+        AddDoc {
+            collection: "Author".into(),
+            doc_map: Some(json!({ "hash": "h", "size": 3 })),
+            common: Common {
+                capture: captures([("author", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({ "title": "Dune", "author": m::r("author") })),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query @explain(type: execute) { Book { author { hash size } } }".into(),
+            expected_data: json!({ "explain": m::nonempty() }),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query @explain(type: predict) { Book { author { hash size } } }".into(),
+            expected_data: json!({ "explain": m::nonempty() }),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
 /// Only the collection tells a Blob from a related document with fields of these names.
 #[test]
 #[mantra_macros::req_test("defra.blob.read")]

@@ -8,7 +8,7 @@ use integration_test::actions::{
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
-use integration_test::{m, ClientType};
+use integration_test::{failing_view_build, m, ClientType};
 use serde_json::json;
 use testo::prelude::IntoAsync;
 
@@ -29,7 +29,7 @@ fn patching_a_view_allows_refreshing_the_new_version() {
             .into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }
             .into(),
@@ -111,7 +111,7 @@ fn patching_a_view_query_in_place_retires_the_running_refresh() {
             .into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }
             .into(),
@@ -143,7 +143,7 @@ fn patching_a_view_query_in_place_retires_the_running_refresh() {
             .into_async(),
             ListActions {
                 expected_data: json!({"actions": [m::object(json!({
-                    "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": ""
+                    "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": m::cid()
                 }))]}),
                 before_release: vec![
                     PatchCollection {
@@ -199,7 +199,7 @@ fn patching_an_inactive_sibling_retires_the_active_refresh() {
             }.into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }.into(),
             PatchCollection {
@@ -222,8 +222,7 @@ fn patching_an_inactive_sibling_retires_the_active_refresh() {
                 ..Default::default()
             }.into(),
             RefreshViews {
-                // The displaced version selected note, which its sibling never had.
-                expected_error: Some(r#"Cannot query field "note" on type "UserView"."#.into()),
+                expected_error: Some("collection not found. collection version: ".into()),
                 ..Default::default()
             }.into_async(),
             ListActions {
@@ -269,7 +268,7 @@ fn deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling(
             .into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }
             .into(),
@@ -308,7 +307,7 @@ fn deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling(
             }
             .into(),
             RefreshViews {
-                expected_error: Some("collection not found: UserView".into()),
+                expected_error: Some(format!("collection not found. collection version: {VIEW}")),
                 ..Default::default()
             }
             .into_async(),
@@ -316,7 +315,7 @@ fn deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling(
                 before_release: vec![
                     ListActions {
                         expected_data: json!({"actions": [m::object(json!({
-                            "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": ""
+                            "CollectionID": VIEW, "Action": 2, "Status": 1, "Subject": m::cid()
                         }))]}),
                         ..Default::default()
                     }
@@ -354,7 +353,7 @@ fn deleting_the_active_view_by_name_retires_its_refresh_with_a_document_sibling(
 fn deleting_a_view_retires_the_running_refresh() {
     let view = AddView {
         query: "Users { name }".into(),
-        sdl: "type UserView @materialized(if: true) { name: String }".into(),
+        sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
         ..Default::default()
     };
     let empty = ListActions {
@@ -363,7 +362,6 @@ fn deleting_a_view_retires_the_running_refresh() {
     };
     TestCase {
         id: integration_test::scenario_id!(),
-        // The action is visible before the refresh resolves its view by name.
         client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         actions: vec![
             AddCollection {
@@ -382,9 +380,7 @@ fn deleting_a_view_retires_the_running_refresh() {
             }
             .into(),
             RefreshViews {
-                expected_error: Some(
-                    "failed to execute view query: collection not found: UserView".into(),
-                ),
+                expected_error: Some(format!("collection not found. collection version: {VIEW}")),
                 ..Default::default()
             }
             .into_async(),
@@ -444,7 +440,7 @@ fn refresh_collection_list_action_does_not_list_completed_refreshes() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: true) {
+                    type UserView @storage(mode: Materialized) {
                         name: String
                     }
                 "#
@@ -480,7 +476,7 @@ fn refresh_collection_list_action_lists_uncompleted_refresh() {
             .into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }
             .into(),
@@ -507,7 +503,7 @@ fn refresh_collection_list_action_lists_uncompleted_refresh() {
                         "CollectionID": "bafyreiex5xc3do2a42ymbt7tscfx7ifsdmgwkty6dbnfnktyiplqgeap4q",
                         "Action": 2,
                         "Status": 1,
-                        "Subject": "",
+                        "Subject": m::cid(),
                     }))],
                 }),
                 ..Default::default()
@@ -524,6 +520,9 @@ fn refresh_collection_list_action_lists_uncompleted_refresh() {
     .execute();
 }
 
+/// Go fails the build by removing `Users`; a node lacking a view's source now
+/// switches instead (`defra.view.sync.admission.maintained_refusal`), so the
+/// build fails through the view's lens.
 #[test]
 #[mantra_macros::req_test("go.collection.refresh_actions")]
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions")]
@@ -535,39 +534,41 @@ fn refresh_collection_list_action_records_error_against_refresh_action() {
                 sdl: r#"
                     type Users {
                         name: String
+                        age: Int
                     }
-                "#.into(),
+                "#
+                .into(),
                 ..Default::default()
             }
             .into(),
+            failing_view_build::add_lens("age").into(),
             AddView {
                 query: r#"
                     Users {
                         name
+                        age
                     }
-                "#.into(),
+                "#
+                .into(),
                 sdl: r#"
-                    type UserView @materialized(if: true) {
+                    type UserView @storage(mode: Materialized) {
                         name: String
+                        age: Int
                     }
-                "#.into(),
+                "#
+                .into(),
+                transform_cid: failing_view_build::transform(),
                 ..Default::default()
             }
             .into(),
-            PatchCollection {
-                patch: r#"
-					[
-						{
-							"op": "remove",
-							"path": "/Users"
-						}
-					]
-				"#.into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({"name": "uncounted"})),
                 ..Default::default()
             }
             .into(),
             RefreshViews {
-                expected_error: Some("collection not found".into()),
+                expected_error: Some(failing_view_build::BUILD_ERROR.into()),
                 ..Default::default()
             }
             .into(),
@@ -575,9 +576,9 @@ fn refresh_collection_list_action_records_error_against_refresh_action() {
                 expected_data: json!({
                     "actions": [
                         m::object(json!({
-                            "Subject": "",
+                            "Subject": m::cid(),
                             "Action": 2,
-                            "CollectionID": "bafyreiex5xc3do2a42ymbt7tscfx7ifsdmgwkty6dbnfnktyiplqgeap4q",
+                            "CollectionID": m::cid(),
                             "Status": 2,
                         })),
                     ],

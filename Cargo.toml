@@ -39,6 +39,7 @@ members = [
     "crates/entry-points/file-tree",
     "crates/entry-points/defra-node",
     "crates/database/replication-filter",
+    "crates/database/views",
     "crates/building-blocks/telemetry",
     "crates/foundation/edge",
     "crates/building-blocks/net",

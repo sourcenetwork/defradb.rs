@@ -163,3 +163,107 @@ proptest! {
         })?;
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Batches applied in one pass give the root the same changes give one key
+    /// at a time, and the root of a fresh build. Values of up to 45 000 bytes
+    /// close chunks at the byte cap, and a batch may empty the tree.
+    #[test]
+    fn a_batch_reaches_the_root_its_changes_give_one_at_a_time(
+        target in prop_oneof![1u32..8, Just(32), Just(u32::MAX)],
+        batches in prop::collection::vec(
+            prop::collection::btree_map(
+                0u16..300,
+                prop_oneof![
+                    6 => (0usize..40).prop_map(Some),
+                    1 => (0usize..45_000).prop_map(Some),
+                    5 => Just(None),
+                ],
+                0..150,
+            ),
+            1..6,
+        ),
+        emptied in any::<bool>(),
+    ) {
+        run(async {
+            let target = NonZeroU32::new(target).unwrap();
+            let mut store = MemStore::new();
+            let mut tree = Tree::empty(target);
+            let mut model = BTreeMap::new();
+            let mut batches = batches;
+            if emptied {
+                batches.push((0..300).map(|k| (k, None)).collect());
+            }
+            for batch in batches {
+                let changes: Vec<(Vec<u8>, Option<Vec<u8>>)> = batch
+                    .into_iter()
+                    .map(|(k, len)| (key(k), len.map(|len| vec![k as u8; len])))
+                    .collect();
+                let mut single = tree;
+                for (key, value) in &changes {
+                    match value {
+                        Some(value) => {
+                            single
+                                .insert(&mut store, key.clone(), value.clone())
+                                .await
+                                .unwrap();
+                            model.insert(key.clone(), value.clone());
+                        }
+                        None => {
+                            single.remove(&mut store, key).await.unwrap();
+                            model.remove(key);
+                        }
+                    }
+                }
+                tree.apply(&mut store, changes).await.unwrap();
+                prop_assert_eq!(tree, single);
+                let fresh = Tree::build(&mut store, target, model.clone()).await.unwrap();
+                prop_assert_eq!(tree, fresh);
+            }
+            Ok(())
+        })?;
+    }
+}
+
+/// The point of a batch: it stores no node a later change of the same batch
+/// replaces, so never more than the tree it ends with holds.
+#[test]
+fn a_batch_stores_only_nodes_of_the_tree_it_makes() {
+    run(async {
+        let target = NonZeroU32::new(8).unwrap();
+        let mut store = MemStore::new();
+        let even = (0u16..1000).map(|k| (key(k * 2), vec![0]));
+        let mut tree = Tree::build(&mut store, target, even).await.unwrap();
+        let before = store.len();
+        tree.apply(
+            &mut store,
+            (0u16..1000).map(|k| (key(k * 2 + 1), Some(vec![1]))),
+        )
+        .await
+        .unwrap();
+        let stored = store.len() - before;
+
+        let mut fresh = MemStore::new();
+        let all = (0u16..2000).map(|k| (key(k), vec![(k % 2) as u8]));
+        let built = Tree::build(&mut fresh, target, all).await.unwrap();
+        assert_eq!(tree, built);
+        assert!(stored <= fresh.len(), "{stored} of {}", fresh.len());
+    });
+}
+
+#[test]
+fn a_batch_out_of_key_order_is_refused() {
+    run(async {
+        for keys in [[2, 1], [1, 1]] {
+            let mut store = MemStore::new();
+            let mut tree = Tree::empty(NonZeroU32::new(4).unwrap());
+            let refused = tree
+                .apply(&mut store, keys.map(|k| (key(k), Some(vec![0]))))
+                .await;
+            assert!(matches!(refused, Err(prolly::Error::Unsorted)));
+            assert_eq!(tree.root(), None);
+        }
+    });
+}
