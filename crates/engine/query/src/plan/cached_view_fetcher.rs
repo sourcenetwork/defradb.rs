@@ -1,69 +1,26 @@
-//! CachedViewFetcher for reading from materialized view caches.
+//! CachedViewFetcher for reading a stored view's output.
 //!
-//! This plan node reads pre-computed results from a materialized view's cache
-//! instead of executing the view's query.
+//! This plan node reads the rows the view's serving generation holds instead
+//! of executing the view's query, a bounded page at a time: it holds one page,
+//! never the whole view, and yields to the worker after each page.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{
-    DocFetcher, ViewCacheItem, ViewCachePage, ViewCacheStream, VIEW_CACHE_PAGE_MAX_BYTES,
+    DocFetcher, ViewCacheItem, ViewCacheStream, VIEW_CACHE_PAGE_MAX_BYTES,
     VIEW_CACHE_PAGE_MAX_ITEMS,
 };
+use crate::plan::row_key::RowKey;
 use crate::plan::view_cache::unmarshal_view_item;
 use crate::planner::{Doc, ExecInfo, PlanNode};
 
-struct VecViewCacheStream {
-    items: std::vec::IntoIter<Bytes>,
-    next_position: u64,
-}
-
-impl VecViewCacheStream {
-    fn new(items: Vec<Bytes>) -> Self {
-        Self {
-            items: items.into_iter(),
-            next_position: 0,
-        }
-    }
-}
-
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl ViewCacheStream for VecViewCacheStream {
-    async fn next_page(&mut self, max_items: usize, max_bytes: usize) -> Result<ViewCachePage> {
-        let mut items = Vec::new();
-        let mut bytes = 0usize;
-        for _ in 0..max_items {
-            let Some(value) = self.items.next() else {
-                return Ok(ViewCachePage {
-                    items,
-                    exhausted: true,
-                });
-            };
-            bytes = bytes.saturating_add(value.len());
-            items.push(ViewCacheItem {
-                position: self.next_position,
-                bytes: value,
-            });
-            self.next_position += 1;
-            if bytes >= max_bytes {
-                break;
-            }
-        }
-        Ok(ViewCachePage {
-            exhausted: self.items.as_slice().is_empty(),
-            items,
-        })
-    }
-}
-
 /// CachedViewFetcher reads documents from a materialized view's cache.
 ///
-/// When a view is marked as materialized (is_materialized = true), query results
+/// When this node stores a view (its `ViewStorage` is not `OnDemand`), query results
 /// are cached. This node reads from that cache instead of executing the view query.
 pub struct CachedViewFetcher {
     /// Collection root ID for constructing ViewCacheKey prefixes
@@ -133,15 +90,9 @@ impl PlanNode for CachedViewFetcher {
         }
 
         if let Some(ref fetcher) = self.fetcher {
-            self.stream = match fetcher.open_view_cache_stream(self.collection_id).await? {
-                Some(stream) => Some(stream),
-                None => Some(Box::new(VecViewCacheStream::new(
-                    fetcher.get_view_cache_items(self.collection_id).await?,
-                ))),
-            };
-        } else {
-            self.exhausted = true;
+            self.stream = fetcher.open_view_cache_stream(self.collection_id).await?;
         }
+        self.exhausted = self.stream.is_none();
 
         self.initialized = true;
         Ok(())
@@ -161,14 +112,15 @@ impl PlanNode for CachedViewFetcher {
         self.exec_info.iterations += 1;
         loop {
             if let Some(item) = self.page.pop_front() {
-                let doc =
-                    unmarshal_view_item(&item.bytes, &self.document_mapping).map_err(|error| {
+                let mut doc =
+                    unmarshal_view_item(item.row, &self.document_mapping).map_err(|error| {
                         QueryError::CorruptViewCacheRow {
                             view: self.collection_name.clone(),
                             position: item.position,
                             message: error.to_string(),
                         }
                     })?;
+                doc.set_row_key(RowKey::stored(item.position));
                 self.current_doc = doc;
                 self.exec_info.docs_fetched += 1;
                 return Ok(true);
@@ -191,6 +143,7 @@ impl PlanNode for CachedViewFetcher {
                 return Ok(false);
             }
             self.page.extend(page.items);
+            workers::yield_now().await;
         }
     }
 
@@ -272,8 +225,10 @@ mod tests {
 
     use serde_json::json;
 
+    use bytes::Bytes;
+
     use super::*;
-    use crate::fetcher::{FetchByIdsResult, ViewCachePage};
+    use crate::fetcher::{FetchByIdsResult, ViewCachePage, ViewCacheRow};
 
     struct TestStream {
         items: VecDeque<ViewCacheItem>,
@@ -292,7 +247,10 @@ mod tests {
                 let Some(item) = self.items.pop_front() else {
                     break;
                 };
-                bytes = bytes.saturating_add(item.bytes.len());
+                bytes = bytes.saturating_add(match &item.row {
+                    ViewCacheRow::Bytes(row) => row.len(),
+                    ViewCacheRow::Json(row) => row.to_string().len(),
+                });
                 items.push(item);
                 if bytes >= max_bytes {
                     break;
@@ -382,12 +340,14 @@ mod tests {
     fn row(position: u64, name: &str) -> ViewCacheItem {
         ViewCacheItem {
             position,
-            bytes: serde_json::to_vec(&json!({
-                "_docID": format!("doc-{position}"),
-                "name": name,
-            }))
-            .unwrap()
-            .into(),
+            row: ViewCacheRow::Bytes(
+                serde_json::to_vec(&json!({
+                    "_docID": format!("doc-{position}"),
+                    "name": name,
+                }))
+                .unwrap()
+                .into(),
+            ),
         }
     }
 
@@ -434,7 +394,7 @@ mod tests {
                     row(0, "ok"),
                     ViewCacheItem {
                         position: 7,
-                        bytes: Bytes::from_static(b"not-json"),
+                        row: ViewCacheRow::Bytes(Bytes::from_static(b"not-json")),
                     },
                 ],
                 opened,

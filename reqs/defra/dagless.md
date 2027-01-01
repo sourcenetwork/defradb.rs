@@ -11,6 +11,8 @@ A normal collection keeps every document's full commit history, which is what sy
 
 `type User @dagless { name: String }` records `"IsDagless": true` in the collection definition; a collection without the directive has no such field, and keeps the collection ID, version ID and document IDs it had. The flag is part of the definition's identity: `type User { name: String }` and `type User @dagless { name: String }` are two collections with different IDs, so a peer's documents of the first can never land in the second. A peer that learns a dagless definition from another node holds it as dagless.
 
+On a view `@dagless` means something else, though close: it sets how this node stores the view's output, is no part of the view's identity, and can be patched (`defra.view.settings.storage.dagless_directive`).
+
 The flag is set when the collection is created. A patch that changes it fails with `mutating IsDagless is not supported. Collection: User`.
 
 # `defra.dagless.refused`: Features that need the commit history
@@ -41,9 +43,9 @@ A delete removes the document from disk, with its index entries. Nothing marks t
 # `defra.dagless.query`: Querying documents
 
 - **Parents:** ["defra.dagless"]
-- **Scenarios:** ["dagless::query::indexes_follow_updates_and_deletes", "dagless::query::relations_and_views_read_it", "dagless::query::a_document_read_at_a_commit_shows_the_current_related_one", "dagless::query::a_subscription_delivers_creates_and_updates"]
+- **Scenarios:** ["dagless::query::indexes_follow_updates_and_deletes", "dagless::query::relations_and_views_read_it", "dagless::query::a_stored_view_shows_updates_after_a_refresh", "dagless::query::a_document_read_at_a_commit_shows_the_current_related_one", "dagless::query::a_subscription_delivers_creates_and_updates"]
 
-Filters, ordering, limits, aggregates, relations, views and every index kind (ordered, unique, full-text and vector) answer as they do for a collection that isn't dagless and holds the same documents. A GraphQL subscription delivers the document at each creation and update, as it is when the event is delivered: after two quick updates, both events may show the second. A document deleted before one of its events is delivered is left out of it, so that event is not delivered. A subscription with `showDeleted: true` delivers nothing for a deletion, since no document is left to show, and one to `_commits` delivers nothing. A document of another collection read at a commit, by a `cid` query or a subscription, shows the dagless document it points at as it is now.
+Filters, ordering, limits, aggregates, relations, views and every index kind (ordered, unique, full-text and vector) answer as they do for a collection that isn't dagless and holds the same documents. A stored view over a dagless collection keeps its output as plain rows whether its `ViewStorage` is `Dagless` or `Materialized`, so each refresh shows every document as it is then: with `UserView` over `User { name }`, updating `John` to `Johnny` and refreshing returns `Johnny`. It does not sync (`defra.view.sync.eligibility.dagless_source_refusal`). A GraphQL subscription delivers the document at each creation and update, as it is when the event is delivered: after two quick updates, both events may show the second. A document deleted before one of its events is delivered is left out of it, so that event is not delivered. A subscription with `showDeleted: true` delivers nothing for a deletion, since no document is left to show, and one to `_commits` delivers nothing. A document of another collection read at a commit, by a `cid` query or a subscription, shows the dagless document it points at as it is now.
 
 # `defra.dagless.access`: Access control
 
