@@ -346,6 +346,38 @@ fn a_folder_of_a_ring_moves_within_what_is_shown() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.tree.remove")]
+fn a_removal_leaves_the_folder_the_removed_one_is_shown_in() {
+    workers::block_on(async {
+        for with_all in [false, true] {
+            let node = Node::builder().build().await.unwrap();
+            let who = caller();
+            {
+                let tree = tree(&node, &who).await;
+                let (outer, inner) = ring(&node, &who, &tree).await;
+                put(&tree, &format!("{outer}/keep.wav"), b"keep").await;
+                if with_all {
+                    put(&tree, &format!("{inner}/talk.wav"), b"talk").await;
+                    tree.remove_all(&inner).await.unwrap();
+                } else {
+                    tree.remove(&inner).await.unwrap();
+                }
+
+                let strays = tree.strays().await.unwrap();
+                assert_eq!(strays.len(), 1);
+                assert_eq!(strays[0].id, outer);
+                let left = tree.list(&outer, None, 10).await.unwrap();
+                assert_eq!(left.len(), 1);
+                assert_eq!(left[0].name, "keep.wav");
+                assert_eq!(all(&tree, &format!("{outer}/keep.wav")).await, b"keep");
+            }
+            node.shutdown().await.unwrap();
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.tree.apart")]
 fn a_stray_moves_into_a_folder_and_is_removed() {
     workers::block_on(async {
