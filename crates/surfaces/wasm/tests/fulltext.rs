@@ -191,10 +191,10 @@ async fn browser_can_use_a_collection_with_an_existing_non_english_index() {
     );
     let read = runner
         .execute_query_with_identity_and_vars("{ Article { title } }", None, None)
-        .await
-        .unwrap();
+        .await;
+    assert!(!read.has_errors(), "{:?}", read.errors);
     assert_eq!(
-        read,
+        read.data.unwrap(),
         json!({ "Article": [{ "title": "Los gatos corren" }] })
     );
     let error = runner
@@ -203,10 +203,11 @@ async fn browser_can_use_a_collection_with_an_existing_non_english_index() {
             None,
             None,
         )
-        .await
-        .unwrap_err();
+        .await;
     assert_eq!(
-        error.to_string(),
-        "fulltext search error: unsupported browser full-text language 'spanish'; use 'english'"
+        error.errors.first().map(|error| error.message.as_str()),
+        Some(
+            "fulltext search error: unsupported browser full-text language 'spanish'; use 'english'"
+        )
     );
 }

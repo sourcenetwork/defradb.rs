@@ -34,7 +34,9 @@ impl Planner {
 
         // Add ALL fields from the schema at their schema indices
         for (i, field) in collection.fields.iter().enumerate() {
-            mapping.add(i, &field.name);
+            // A Blob is marked here so this mapping filters it by identity, like
+            // the render mapping the same select built.
+            mapping.add_schema_field(i, field);
         }
 
         // Add _docID at a dedicated slot after all schema fields.
@@ -68,12 +70,14 @@ impl Planner {
                         // This schema_index already has a render_key (aliased field).
                         // Allocate a new index to avoid TypeJoinMany nodes overwriting each other.
                         let new_index = mapping.next_index();
+                        // The Blob marking is keyed by field name, so the loop above
+                        // already carries it onto this extra index.
                         mapping.add(new_index, field_name);
-                        mapping.add_render_key(new_index, &render_key.key);
+                        mapping.add_render_key_copy(new_index, render_key);
                         indices_with_render_keys.insert(new_index);
                     } else {
                         // First render_key for this schema_index
-                        mapping.add_render_key(schema_index, &render_key.key);
+                        mapping.add_render_key_copy(schema_index, render_key);
                         indices_with_render_keys.insert(schema_index);
                     }
                 }

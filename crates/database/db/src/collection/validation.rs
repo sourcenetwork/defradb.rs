@@ -9,9 +9,17 @@ impl Collection {
             let Some(default) = &field.default_value else {
                 continue;
             };
+            let is_blob = matches!(&field.kind, FieldKind::Scalar(scalar) if scalar.base_kind() == ScalarKind::NillableBlob);
             let value =
                 query::plan::mutation::json_to_normal_value_with_kind(default, Some(&field.kind));
             let value = value.map_err(|error| {
+                // A Blob default is applied without a writer to claim its bytes.
+                if is_blob {
+                    return Error::Other(format!(
+                        "default field value is invalid. Collection: {}, Inner: Field '{}' default holds no bytes",
+                        schema.name, field.name
+                    ));
+                }
                 Error::Other(format!(
                     "default field value is invalid. Collection: {}, Inner: {}",
                     schema.name, error
@@ -21,6 +29,15 @@ impl Collection {
             if !is_value_compatible_with_kind(&value, &field.kind) {
                 return Err(Error::Other(format!(
                     "default field value is invalid. Collection: {}, Inner: Field '{}' has incompatible type",
+                    schema.name, field.name
+                )));
+            }
+
+            if is_blob
+                && !matches!(&value, document::NormalValue::Blob(blob) if blob.inline_bytes().is_some())
+            {
+                return Err(Error::Other(format!(
+                    "default field value is invalid. Collection: {}, Inner: Field '{}' default holds no bytes",
                     schema.name, field.name
                 )));
             }
@@ -263,13 +280,9 @@ fn is_value_compatible_with_scalar(value: &NormalValue, scalar: ScalarKind) -> b
                 NormalValue::String(_) | NormalValue::NillableString(_)
             )
         }
-        ScalarKind::NillableBlob => {
-            // Accept String values for Blob fields (hex-encoded strings from JSON)
-            matches!(
-                value,
-                NormalValue::Bytes(_) | NormalValue::NillableBytes(_) | NormalValue::String(_)
-            )
-        }
+        // A stored Blob reads back as a Blob and is written as one: the bytes it
+        // names, never a text form of them.
+        ScalarKind::NillableBlob => matches!(value, NormalValue::Blob(_)),
         // CBOR preserves JSON content but not the Json wrapper: retained scalar
         // and array values return as their inferred native variants. Restrict
         // these to JSON-native values; binary/document/time values remain invalid.
@@ -488,4 +501,32 @@ fn immutable_floats_check_the_stored_vote_in_full_and_modified_documents() {
         }
     })
     .unwrap();
+}
+
+#[test]
+fn creation_refuses_a_blob_default_that_holds_no_bytes() {
+    let schema = CollectionVersion::new(
+        "Files",
+        "files_v1",
+        "files",
+        vec![schema::FieldDescription::new(
+            "1",
+            "data",
+            FieldKind::blob(),
+            schema::CType::LwwRegister,
+        )
+        .with_default(serde_json::json!({
+            "hash": "bafkr4ihkr4ld3m4gqkjf4reryxsy2s5tkbxprqkow6fin2iiyvreuzzab4",
+            "size": 5
+        }))],
+    );
+
+    let error = Collection::validate_default_values(&schema).unwrap_err();
+
+    let message = error.to_string();
+    assert!(
+        message.contains("default field value is invalid"),
+        "{message}"
+    );
+    assert!(message.contains("default holds no bytes"), "{message}");
 }

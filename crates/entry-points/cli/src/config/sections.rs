@@ -6,8 +6,8 @@ use db::{DEFAULT_TRANSACTION_CLEANUP_INTERVAL, DEFAULT_TRANSACTION_IDLE_TIMEOUT}
 use serde::{Deserialize, Serialize};
 
 use query::{
-    DEFAULT_MAX_FILTER_DEPTH, DEFAULT_MAX_FRAGMENT_NESTING, DEFAULT_MAX_JOIN_ROWS,
-    DEFAULT_MAX_QUERY_DEPTH, DEFAULT_MAX_QUERY_WIDTH,
+    DEFAULT_MAX_BLOB_RESPONSE_BYTES, DEFAULT_MAX_FILTER_DEPTH, DEFAULT_MAX_FRAGMENT_NESTING,
+    DEFAULT_MAX_JOIN_ROWS, DEFAULT_MAX_QUERY_DEPTH, DEFAULT_MAX_QUERY_WIDTH,
 };
 use storage::backends::DurabilityMode;
 
@@ -104,6 +104,9 @@ pub struct ApiConfig {
     /// query is refused (0 = unlimited). Default: 1000000.
     #[serde(default = "default_query_max_join_rows")]
     pub query_max_join_rows: usize,
+    /// The most bytes one Blob field's `bytes` carries in a response (0 = no cap).
+    #[serde(default = "default_query_max_blob_response_bytes")]
+    pub query_max_blob_response_bytes: u64,
     /// Cache the built introspection schema for the committed collection
     /// set, instead of rebuilding it per query. Default: true.
     #[serde(default = "default_introspection_cache")]
@@ -176,6 +179,10 @@ fn default_query_max_join_rows() -> usize {
     DEFAULT_MAX_JOIN_ROWS
 }
 
+fn default_query_max_blob_response_bytes() -> u64 {
+    DEFAULT_MAX_BLOB_RESPONSE_BYTES
+}
+
 fn default_introspection_cache() -> bool {
     true
 }
@@ -213,6 +220,7 @@ impl Default for ApiConfig {
             query_max_filter_depth: default_query_max_filter_depth(),
             query_max_fragment_nesting: default_query_max_fragment_nesting(),
             query_max_join_rows: default_query_max_join_rows(),
+            query_max_blob_response_bytes: default_query_max_blob_response_bytes(),
             introspection_cache: default_introspection_cache(),
             compiled_queries: default_compiled_queries(),
             compiled_query_sharing: default_compiled_query_sharing(),

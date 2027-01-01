@@ -112,8 +112,9 @@ where
         })
         .collect();
 
-    let mut selection =
-        crate::selection::cache_selection(view, &query_source.query, &live_collections)?;
+    let mut source = query_source.query.clone();
+    query::select_blob_members(&mut source, live_collections.as_slice());
+    let mut selection = crate::selection::cache_selection(view, &source, &live_collections)?;
     if sources {
         selection.push(' ');
         selection.push_str(SOURCE);
@@ -126,12 +127,13 @@ where
     } else {
         runner = runner.with_ordered_view();
     }
-    let results = runner
-        .execute_query(&query_str)
-        .await
-        .map_err(Error::Query)?;
+    let answered = runner.execute_query(&query_str).await;
+    // A part refused beside the data would be stored as if it had no value.
+    if let Some(refused) = answered.errors.into_iter().next() {
+        return Err(Error::Query(refused.message));
+    }
 
-    match results {
+    match answered.data.unwrap_or_default() {
         Value::Object(mut results) => match results.remove(&view.name) {
             Some(Value::Array(rows)) => Ok(rows),
             _ => Err(Error::InvalidResult(view.name.clone())),

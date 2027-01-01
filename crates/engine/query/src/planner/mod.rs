@@ -23,6 +23,7 @@ mod joins;
 mod mapping;
 mod traits;
 pub mod vector_routing;
+mod view_blobs;
 mod view_builder;
 mod view_request;
 mod view_source;

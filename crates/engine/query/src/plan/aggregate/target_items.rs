@@ -11,14 +11,26 @@ pub(crate) fn select_target_items<'a>(
     items: impl IntoIterator<Item = &'a JsonValue>,
     target: &AggregateTarget,
 ) -> Result<Vec<&'a JsonValue>> {
+    select_target_items_with_blobs(items, target, None)
+}
+
+/// Like [`select_target_items`]; `blobs` names the item fields that are
+/// Blobs, which a filter compares by identity.
+pub(crate) fn select_target_items_with_blobs<'a>(
+    items: impl IntoIterator<Item = &'a JsonValue>,
+    target: &AggregateTarget,
+    blobs: Option<&RapidHashSet<String>>,
+) -> Result<Vec<&'a JsonValue>> {
     let mut selected = if let Some(filter) = &target.filter {
         let mut selected = Vec::new();
         for item in items {
             // The target field is projected only after matching the whole child.
-            let matches = if item.is_object() {
-                filter.matches_json_object(item)?
-            } else {
-                filter.matches_scalar_value(item)?
+            let matches = match blobs {
+                Some(blobs) if item.is_object() => {
+                    filter.matches_json_object_with_blobs(item, blobs)?
+                }
+                None if item.is_object() => filter.matches_json_object(item)?,
+                _ => filter.matches_scalar_value(item)?,
             };
             if matches {
                 selected.push(item);

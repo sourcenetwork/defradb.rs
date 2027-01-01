@@ -19,7 +19,7 @@ use crate::mutator::DocMutator;
 use crate::planner::{Doc, PlanNode};
 
 use super::answer::answer_doc;
-use super::create_conversions::json_to_normal_value_with_kind_and_time;
+use super::create_conversions::json_to_normal_value_for_field;
 
 /// Input for a create mutation - field values to set on the new document.
 #[derive(Debug, Clone)]
@@ -66,15 +66,10 @@ impl AddInput {
         for (field_name, value) in &self.fields {
             // Look up the field in the schema to get its kind and CRDT type
             let field_def = collection.fields.iter().find(|f| f.name == *field_name);
-            let field_kind = field_def.map(|f| &f.kind);
 
             // Convert JsonValue to appropriate NormalValue, using schema for type coercion
-            let normal_value = json_to_normal_value_with_kind_and_time(
-                value,
-                field_kind,
-                Some(field_name),
-                request_time,
-            )?;
+            let normal_value =
+                json_to_normal_value_for_field(value, &collection.name, field_def, request_time)?;
 
             doc.set(field_name.clone(), normal_value).map_err(|e| {
                 QueryError::execution(format!("Failed to set field '{}': {}", field_name, e))
@@ -96,14 +91,12 @@ impl AddInput {
                 None => continue,
             };
 
-            let field_kind = Some(&field_def.kind);
-
             // Convert the default value using schema-aware coercion.
-            // This handles UTC_NOW for DateTime fields via json_to_normal_value_with_kind_and_time.
-            let normal_value = json_to_normal_value_with_kind_and_time(
+            // This handles UTC_NOW for DateTime fields via json_to_normal_value_for_field.
+            let normal_value = json_to_normal_value_for_field(
                 default_value,
-                field_kind,
-                Some(&field_def.name),
+                &collection.name,
+                Some(field_def),
                 request_time,
             )?;
 

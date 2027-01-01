@@ -202,6 +202,13 @@ impl AutoCommitMutator {
         if let Some(request) = first_miss {
             return Err(query::error::QueryError::NeedsInput(request));
         }
+        // The numbers the creates below take.
+        let first = self.creates.load(std::sync::atomic::Ordering::Relaxed);
+        for (ordinal, doc) in (first..).zip(&mut prepared) {
+            let sealed = crate::write::blob_cut::sealed_on_create(&collection, doc, context);
+            let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), ordinal);
+            crate::write::blob_cut::cut_blobs(&self.db, &collection, doc, &sealed, seals).await?;
+        }
 
         // No per-doc write guards for creates: identities are derived inside
         // the txn; the DocID-mapping duplicate check is the gate.

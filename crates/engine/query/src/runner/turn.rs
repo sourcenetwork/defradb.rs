@@ -579,6 +579,7 @@ impl QueryRunner {
 
         let identity = request.identity.clone();
         let mut warnings: Vec<GqlWarning> = Vec::new();
+        let mut refusals: Vec<QueryError> = Vec::new();
 
         let scoped_acp =
             match turn_acp(txn_ctx.doc_fetcher().as_ref(), self.acp.clone(), bound_acp).await {
@@ -647,6 +648,7 @@ impl QueryRunner {
                             read_fetcher.clone(),
                             identity,
                             &mut warnings,
+                            &mut refusals,
                         )
                         .await
                 }
@@ -678,6 +680,7 @@ impl QueryRunner {
                                 read_fetcher.as_ref(),
                                 identity,
                                 &mut warnings,
+                                &mut refusals,
                             )
                             .await?;
                         if !self.in_explicit_txn
@@ -771,7 +774,10 @@ impl QueryRunner {
         Ok(Turned::Done(match result {
             Ok(data) => QueryResponse {
                 data: Some(data),
-                errors: vec![],
+                errors: refusals
+                    .into_iter()
+                    .map(QueryResponseError::from_query_error)
+                    .collect(),
                 extensions: None,
             }
             .with_warnings(warnings),

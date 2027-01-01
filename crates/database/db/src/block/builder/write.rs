@@ -708,6 +708,9 @@ pub(crate) async fn build_document_blocks(
             )
             .await
             .map_err(|error| BuildError::Message(error.to_string()))?;
+            if !matches!(source, FieldEncryptionSource::Plaintext) {
+                guard_sealed_blob(field_name, field_value.value())?;
+            }
             let fresh_key_field = match source {
                 FieldEncryptionSource::Explicit { individual: true } => {
                     Some(Some(field_name.as_str()))
