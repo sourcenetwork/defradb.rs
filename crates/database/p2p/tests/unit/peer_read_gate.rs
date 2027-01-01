@@ -1,6 +1,7 @@
 use super::*;
 use crate::access::{PeerReadGate, PeerReadVerdict};
 use defra_core::{Block, CrdtDelta, LwwDeltaPayload};
+use std::time::Duration;
 
 /// A gate that governs the named collections, or all of them, refuses the named
 /// documents, answers every other question the same way, and records each
@@ -43,7 +44,7 @@ impl TestGate {
 
 #[async_trait]
 impl PeerReadGate for TestGate {
-    async fn governs(&self, collection_id: &str) -> bool {
+    async fn governs(&self, collection_id: &str, _limit: Duration) -> bool {
         self.governed.is_empty() || self.governed.iter().any(|id| id == collection_id)
     }
 
@@ -52,13 +53,14 @@ impl PeerReadGate for TestGate {
         _peer_id: &str,
         collection_id: &str,
         doc_id: Option<&str>,
+        _limit: Duration,
     ) -> PeerReadVerdict {
         self.asked.rcu(|asked| {
             let mut asked = asked.clone();
             asked.push((collection_id.to_string(), doc_id.map(str::to_string)));
             asked
         });
-        if !self.governs(collection_id).await {
+        if !self.governs(collection_id, Duration::MAX).await {
             return PeerReadVerdict::Ungoverned;
         }
         if doc_id.is_some_and(|id| self.refused_docs.iter().any(|refused| refused == id)) {
@@ -254,18 +256,41 @@ impl DocumentHeadProvider for CollectionHeads {
     }
 }
 
+/// The reply a test asks for: what the peer is trusted with and how much of
+/// the reply budget it spends on the gate.
+struct CarAsk {
+    access_mode: AccessMode,
+    granted: bool,
+    limit: Option<Duration>,
+}
+
+impl CarAsk {
+    /// An open peer with no rooted grant and the full reply budget.
+    fn open() -> Self {
+        Self {
+            access_mode: AccessMode::Open,
+            granted: false,
+            limit: None,
+        }
+    }
+}
+
 /// The CIDs of the blocks a selective CAR request was answered with.
 async fn car_reply(
-    access_mode: AccessMode,
+    ask: CarAsk,
     gate: Arc<dyn PeerReadGate>,
     classifier: Arc<dyn BlockClassifier>,
     blockstore: Arc<DefraBlockstore>,
-    granted: bool,
     root: Cid,
     wanted: Vec<Cid>,
 ) -> Vec<Cid> {
+    let CarAsk {
+        access_mode,
+        granted,
+        limit,
+    } = ask;
     let transport = NoopTransport::new();
-    let coordinator = coordinator_with_classifier(
+    let mut coordinator = coordinator_with_classifier(
         blockstore,
         transport.clone(),
         access_mode,
@@ -274,6 +299,7 @@ async fn car_reply(
         classifier,
     )
     .await;
+    coordinator.peer_read_reply_limit = limit;
     let peer = random_peer_id();
     let _grant = granted.then(|| {
         coordinator
@@ -443,6 +469,61 @@ async fn a_refused_document_gets_the_same_reply_as_one_never_held() {
 }
 
 #[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.doc_sync")]
+async fn an_allowed_document_with_two_heads_is_served_with_both() {
+    let blockstore = empty_blockstore();
+    let (free, free_data) = field_block("free-v1", "body");
+    let (governed, governed_data) = field_block("users-v1", "title");
+    for (cid, data) in [(free, free_data), (governed, governed_data)] {
+        blockstore.put(&cid, &data).await.unwrap();
+    }
+    let gate = TestGate::refusing_doc(&["users-v1"], "doc1");
+    let reply =
+        doc_sync_reply_over_heads(blockstore, vec![free, governed], Some(gate.clone()), None).await;
+
+    assert_eq!(
+        served_docs(&reply),
+        vec!["doc1"],
+        "the first readable head decides, so an allowed document is served"
+    );
+    assert_eq!(
+        reply.results[0].heads,
+        vec![free.to_bytes(), governed.to_bytes()],
+        "both of its heads are served"
+    );
+    let asked = gate.asked();
+    assert!(
+        !asked.is_empty()
+            && asked
+                .iter()
+                .all(|(collection, doc)| collection == "free-v1"
+                    && doc.as_deref() == Some("doc1")),
+        "the first readable head decides the document, so the gate is never asked about the second head's collection: {asked:?}"
+    );
+}
+
+/// A head whose block was never stored here is passed over for the next
+/// readable one, so a document whose first head is missing is still served.
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.doc_sync")]
+async fn an_allowed_document_with_a_missing_head_is_served_by_the_readable_one() {
+    let blockstore = empty_blockstore();
+    let (title, title_data) = field_block("users-v1", "title");
+    blockstore.put(&title, &title_data).await.unwrap();
+    let missing = cid_for(b"a head whose block was never stored here");
+    let reply = doc_sync_reply_over_heads(
+        blockstore,
+        vec![missing, title],
+        Some(TestGate::governing(&["users-v1"], PeerReadVerdict::Allowed)),
+        None,
+    )
+    .await;
+
+    assert_eq!(served_docs(&reply), vec!["doc1"]);
+    assert!(reply.results[0].heads.contains(&title.to_bytes()));
+}
+
+#[nuclei::test(threads = 0)]
 #[mantra_macros::req_test("defra.peer_read_validator.car")]
 async fn a_trusted_peer_is_not_served_a_block_of_a_governed_collection() {
     let transport = NoopTransport::new();
@@ -526,7 +607,11 @@ async fn a_rooted_grant_drops_a_refused_documents_block_and_keeps_an_allowed_one
     let gate = TestGate::refusing_doc(&["users-v1"], "refused-doc");
 
     let served = car_reply(
-        AccessMode::Controlled,
+        CarAsk {
+            access_mode: AccessMode::Controlled,
+            granted: true,
+            limit: None,
+        },
         gate.clone(),
         FieldOwners::new(&[
             ("root", "users-v1", &["allowed-doc"]),
@@ -534,7 +619,6 @@ async fn a_rooted_grant_drops_a_refused_documents_block_and_keeps_an_allowed_one
             ("secret", "users-v1", &["refused-doc"]),
         ]),
         blockstore,
-        true,
         root,
         vec![root, allowed, refused],
     )
@@ -565,11 +649,10 @@ async fn a_block_two_documents_share_is_served_while_one_may_receive_it() {
     let classifier = FieldOwners::new(&[("body", "users-v1", &["allowed-doc", "refused-doc"])]);
 
     let served = car_reply(
-        AccessMode::Open,
+        CarAsk::open(),
         TestGate::refusing_doc(&["users-v1"], "refused-doc"),
         classifier.clone(),
         blockstore.clone(),
-        false,
         cid,
         vec![cid],
     )
@@ -581,11 +664,10 @@ async fn a_block_two_documents_share_is_served_while_one_may_receive_it() {
     );
 
     let served = car_reply(
-        AccessMode::Open,
+        CarAsk::open(),
         TestGate::refusing_docs(&["users-v1"], &["allowed-doc", "refused-doc"]),
         classifier,
         blockstore,
-        false,
         cid,
         vec![cid],
     )
@@ -593,6 +675,146 @@ async fn a_block_two_documents_share_is_served_while_one_may_receive_it() {
     assert!(
         served.is_empty(),
         "a block both documents are refused for is dropped: {served:?}"
+    );
+}
+
+/// A gate whose questions never come back, counting how many it was asked.
+struct SilentGate {
+    decides: AtomicUsize,
+    governs: AtomicUsize,
+}
+
+impl SilentGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            decides: AtomicUsize::new(0),
+            governs: AtomicUsize::new(0),
+        })
+    }
+}
+
+#[async_trait]
+impl PeerReadGate for SilentGate {
+    async fn governs(&self, _collection_id: &str, _limit: Duration) -> bool {
+        self.governs.fetch_add(1, Ordering::AcqRel);
+        std::future::pending().await
+    }
+
+    async fn decide(
+        &self,
+        _peer_id: &str,
+        _collection_id: &str,
+        _doc_id: Option<&str>,
+        _limit: Duration,
+    ) -> PeerReadVerdict {
+        self.decides.fetch_add(1, Ordering::AcqRel);
+        std::future::pending().await
+    }
+}
+
+/// One reply spends one budget on the gate: a gate that never answers leaves
+/// two documents and five documents all refused, and is asked once.
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.reply_budget")]
+async fn one_reply_budget_refuses_every_document_a_silent_gate_is_asked_about() {
+    for count in [2_usize, 5] {
+        let transport = NoopTransport::new();
+        let blockstore = empty_blockstore();
+        let (head, data) = lww_block("users-v1");
+        blockstore.put(&head, &data).await.unwrap();
+        let docs: Vec<(String, Vec<Cid>)> = (0..count)
+            .map(|index| (format!("doc-{index}"), vec![head]))
+            .collect();
+        let gate = SilentGate::new();
+        let mut coordinator = coordinator_with(
+            blockstore,
+            transport.clone(),
+            AccessMode::Open,
+            Arc::new(DocHeads(docs.clone())),
+            gate.clone(),
+        )
+        .await;
+        coordinator.peer_read_reply_limit = Some(Duration::from_millis(50));
+
+        let started = std::time::Instant::now();
+        coordinator
+            .handle_transport_event(doc_sync_event_with_ids(
+                random_peer_id(),
+                docs.iter().map(|(id, _)| id.clone()).collect(),
+            ))
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+
+        let reply = transport
+            .doc_sync_replies()
+            .last()
+            .cloned()
+            .expect("a DocSync reply was sent");
+        assert!(
+            reply.results.is_empty(),
+            "{count} documents asked about a gate that never answers are all refused: {:?}",
+            served_docs(&reply)
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "the reply ended within the budget, not once per document: {elapsed:?}"
+        );
+        assert_eq!(
+            gate.decides.load(Ordering::Acquire),
+            1,
+            "the spent budget ends the questions for the rest of the reply"
+        );
+        coordinator.shutdown().await;
+    }
+}
+
+/// The same budget covers a CAR reply: every block of a silent gate is
+/// refused, and the gate is asked once.
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.reply_budget")]
+async fn one_reply_budget_refuses_every_car_block_a_silent_gate_is_asked_about() {
+    let blockstore = empty_blockstore();
+    let mut cids = Vec::new();
+    let mut fields = Vec::new();
+    for index in 0..3_usize {
+        let field = format!("field{index}");
+        let doc = format!("doc-{index}");
+        let (cid, data) = field_block("users-v1", &field);
+        blockstore.put(&cid, &data).await.unwrap();
+        cids.push(cid);
+        fields.push((field, "users-v1".to_string(), vec![doc]));
+    }
+    let classifier = Arc::new(FieldOwners(fields));
+    let gate = SilentGate::new();
+
+    let started = std::time::Instant::now();
+    let served = car_reply(
+        CarAsk {
+            limit: Some(Duration::from_millis(50)),
+            ..CarAsk::open()
+        },
+        gate.clone(),
+        classifier,
+        blockstore,
+        cids[0],
+        cids.clone(),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    assert!(
+        served.is_empty(),
+        "every block of a gate that never answers is refused: {served:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the reply ended within the budget, not once per block: {elapsed:?}"
+    );
+    assert_eq!(
+        gate.decides.load(Ordering::Acquire),
+        1,
+        "the spent budget ends the questions for the rest of the reply"
     );
 }
 
@@ -706,6 +928,37 @@ async fn doc_sync_reply_over(
         .expect("a DocSync reply was sent");
     coordinator.shutdown().await;
     (reply, provider.reads.load_clone())
+}
+
+/// The DocSync reply for `doc1` over `heads`, and the gate, under a shortened
+/// reply budget when `limit` is set.
+async fn doc_sync_reply_over_heads(
+    blockstore: Arc<DefraBlockstore>,
+    heads: Vec<Cid>,
+    gate: Option<Arc<dyn PeerReadGate>>,
+    limit: Option<Duration>,
+) -> crate::message::DocSyncReply {
+    let transport = NoopTransport::new();
+    let mut coordinator = coordinator_with_optional_gate(
+        blockstore,
+        transport.clone(),
+        AccessMode::Open,
+        Arc::new(DocHeads(vec![("doc1".into(), heads)])),
+        gate,
+        Arc::new(crate::access::DefaultBlockClassifier),
+    )
+    .await;
+    coordinator.peer_read_reply_limit = limit;
+    let _ = coordinator
+        .handle_transport_event(doc_sync_event(random_peer_id()))
+        .await;
+    let reply = transport
+        .doc_sync_replies()
+        .last()
+        .cloned()
+        .expect("a DocSync reply was sent");
+    coordinator.shutdown().await;
+    reply
 }
 
 fn served_docs(reply: &crate::message::DocSyncReply) -> Vec<&str> {

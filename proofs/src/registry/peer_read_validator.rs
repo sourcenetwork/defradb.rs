@@ -13,7 +13,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_NoRefusedDocumentServed / INV_AllowedStillServed",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs PeerReadHeads, filter_authorized_doc_heads; crates/database/p2p/src/sync/coordinator/peer_read.rs may_serve_doc, may_serve_to; crates/database/p2p/src/sync/coordinator/event_handler/car.rs filter_car_response_blocks; crates/surfaces/p2p-adapter/src/peer_read_gate.rs DbPeerReadGate::decide, DbPeerReadGate::answer; crates/database/db/src/peer_read/mod.rs may_receive, governs",
-        model_ref: "MC_PeerReadValidator_{Green,Red_DocSyncSkipsCheck,Red_GrantSkipsCheck,Red_CachedVerdict,Red_SlowCountsAsYes}.cfg",
+        model_ref: "MC_PeerReadValidator_{Green,Red_DocSyncSkipsCheck,Red_GrantSkipsCheck,Red_CachedVerdict,Red_SlowCountsAsYes,Red_GovernedRefusesAll}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -38,6 +38,44 @@ pub(super) const PROPERTIES: &[Property] = &[
         axis: Tla,
         anchor: "crates/surfaces/p2p-adapter/src/peer_read_gate.rs DbPeerReadGate::parent_of_chunk, DbPeerReadGate::parents_of_chunk_doc, DbPeerReadGate::answer",
         model_ref: "MC_PeerReadValidator_{Green,Red_ChunkAsksItself}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A collection's history, a follower document and a collection this
+        // node cannot name are each asked of the check: the history goes out
+        // only when the peer may receive some document of the collection, a
+        // follower only when it may receive the follower, and an unknown
+        // collection never.
+        family: "Peer read validator",
+        name: "INV_NoRefusedDocumentServed on a history, a follower and an unknown collection",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/coordinator/event_handler/branchable_sync.rs handle_branchable_sync_request; crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs following_doc_ids; crates/surfaces/p2p-adapter/src/peer_read_gate.rs DbPeerReadGate::answer",
+        model_ref: "MC_PeerReadValidator_{Green,Red_HistorySkipsCheck,Red_FollowerSkipsCheck,Red_UnknownCollectionServed}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // An old document id this node still maps is resolved to the
+        // document's current id before the check is asked, so the check judges
+        // one document under one id.
+        family: "Peer read validator",
+        name: "INV_NoRefusedDocumentServed when a document is asked for by an old id",
+        axis: Tla,
+        anchor: "crates/database/db/src/peer_read/mod.rs may_receive; crates/database/db/src/merge/governance/view.rs canonical_doc_id",
+        model_ref: "MC_PeerReadValidator_{Green,Red_OldIdAsSent}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // One reply has one budget for the check's questions: a validator that
+        // never answers spends no more of the reply's time than that budget,
+        // and the rest of the reply is refused.
+        family: "Peer read validator",
+        name: "INV_ReplyInTime on one reply's budget",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/access/peer_read.rs ReplyBudget; crates/database/p2p/src/sync/coordinator/peer_read.rs reply_budget, may_serve_to, governed_by_peer_read; crates/surfaces/p2p-adapter/src/peer_read_gate.rs DbPeerReadGate::decide",
+        model_ref: "MC_PeerReadValidator_{Green,Red_PerQuestionBudget}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

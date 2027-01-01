@@ -56,8 +56,9 @@ impl SyncCoordinator {
             "Received BranchableSync request"
         );
 
+        let budget = self.reply_budget();
         let heads = if !self
-            .may_serve_to(peer_id.as_str(), &request.collection_id, None)
+            .may_serve_to(peer_id.as_str(), &request.collection_id, None, &budget)
             .await
         {
             tracing::debug!(

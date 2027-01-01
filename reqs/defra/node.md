@@ -81,18 +81,26 @@ An embedder may give a node a `db::peer_read::PeerReadValidator`
 (`AccessHooks::with_peer_read_validator`, re-exported from `defra_node`),
 asked `may_receive` for the answers it covers: each document of a doc sync
 reply, each block of a CAR reply, and a collection commit, which names no
-document (`doc_id: None`). It is not asked for what this node pushes on its
-own, to a replicator or on a topic. The request carries
+document (`doc_id: None`). It is not asked about what this node pushes on its
+own, to a replicator or on a topic, an encrypted-search artifact query, or a
+key request: those keep the answers they have. The request carries
 the peer id the transport proves and never one a request names, the
 collection's id and name, the document id if there is one, and a read-only
 view of this node's copy of the document, read from one snapshot taken for
 the check and dropped after it; the validator may await while deciding, and
 nothing it decides is cached, so a peer that loses access gets nothing from
-the next answer on. The check only narrows: it runs after every existing
+the next answer on. An old document id this node still maps to a document is
+resolved to that document's canonical id before the validator is asked, so
+one document is asked about under one id; an id the node does not map is
+asked as sent. The check only narrows: it runs after every existing
 check and vetoes a document, a block, a rooted CAR grant, a replicator
 registration and `AccessMode::Open`, and it never grants what another
-check refuses. A validator that has not answered after 10 seconds counts as a
-refusal, and the peer is answered as for a refused document. With no
+check refuses. A validator has 10 seconds for one question and one reply
+spends at most 20 seconds on the validator's questions. A question that has
+not been answered in its time counts as a refusal, and the peer is answered as
+for a refused document. Once the reply's budget is spent, the rest of the
+reply is refused without asking, also from a collection the validator does not
+govern; the peer gets that part when it asks again. With no
 validator installed nothing changes, and a collection its `governs` returns
 false for is served as before. A refused peer sees exactly what it sees when
 it asks this node for a document the node never held: the call itself
@@ -152,6 +160,50 @@ with `doc_id: None`, and a refusal drops the heads the peer would
 otherwise be sent, so the reply looks to the peer as a collection this
 node does not hold. A collection definition names no document either: its
 block is served as before, and the validator is not asked about it.
+
+# `defra.peer_read_validator.reply_budget`: One reply spends at most 20 seconds on the validator
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scope:** "a crate test, not testo: the silent gate in `crates/database/p2p/tests/unit/peer_read_gate.rs` (`one_reply_budget_refuses_every_document_a_silent_gate_is_asked_about`, `one_reply_budget_refuses_every_car_block_a_silent_gate_is_asked_about`) shortens the reply through `SyncCoordinator::peer_read_reply_limit` and no testo client can hold a validator silent"
+
+A reply spends at most 20 seconds on the validator's questions, whether it
+answers two documents, five documents or every block of a CAR request. A
+question that has not been answered when the reply's budget is spent is a
+refusal, and the rest of that reply is refused without asking the validator
+again, so a peer asking about many documents of a validator that never
+answers is refused each of them and answered within the budget.
+
+# `defra.peer_read_validator.chunk`: A chunk is judged by its parent document
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scope:** "a crate test, not testo: `crates/surfaces/p2p-adapter/src/peer_read_gate_chunk_tests.rs` stores a chunk whose parent has not merged, which no testo client can do"
+
+The validator is never asked about a chunk collection or a chunk. A chunk
+collection is governed when its parent collection is, and a chunk of it is
+asked about as the parent documents it was cut from: it is served when the
+peer may receive at least one of them. A chunk none of whose parents has
+merged here is refused, and so is a chunk whose parent collection this node
+does not have.
+
+# `defra.peer_read_validator.failure`: A validator that fails refuses
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scope:** "a crate test, not testo: the stub validators in `crates/surfaces/p2p-adapter/src/peer_read_gate.rs` panic, never answer or meet a failed lookup, which no testo client can cause"
+
+A validator that returns an error, panics or does not answer in time refuses
+what it was asked about. With a validator installed, a collection this node
+does not know and a lookup that fails are refused too. This holds for a
+database opened without a worker pool as well. The peer sees an ordinary
+refusal; the reason is only in this node's debug log.
+
+# `defra.peer_read_validator.install`: The validator is installed once, before the peer starts
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scope:** "a crate test, not testo: `crates/database/db/tests/database/db.rs` calls `DB::set_peer_read_validator`, which no testo client offers"
+
+`DB::set_peer_read_validator` succeeds once, before a peer starts over the
+database. A second call, or a call after the peer started, fails with
+`install the peer-read validator before the peer starts`.
 
 # `defra.node_options`: Options every node entry point takes
 

@@ -3,7 +3,7 @@
 use blockstore::{verify_block_cid, Blockstore};
 use cid::Cid;
 
-use crate::access::BlockClass;
+use crate::access::{BlockClass, ReplyBudget};
 use crate::error::Result;
 use crate::message::CarFetchRequest;
 use crate::sync::car::{
@@ -217,7 +217,7 @@ impl SyncCoordinator {
     /// The verdict for a document is not asked here: this block names no
     /// document, so only whether the collection is governed can decide.
     /// Kinds that carry no document data stay served.
-    async fn trusted_block_is_refused(&self, payload: &[u8]) -> bool {
+    async fn trusted_block_is_refused(&self, payload: &[u8], budget: &ReplyBudget) -> bool {
         if defra_core::Signature::from_dag_cbor(payload).is_ok() {
             return false;
         }
@@ -230,7 +230,8 @@ impl SyncCoordinator {
         let Some(collection_version_id) = block.delta.collection_version_id() else {
             return true;
         };
-        self.governed_by_peer_read(collection_version_id).await
+        self.governed_by_peer_read(collection_version_id, budget)
+            .await
     }
 
     async fn filter_car_response_blocks(
@@ -246,6 +247,7 @@ impl SyncCoordinator {
         if open && !validator_installed {
             return blocks;
         }
+        let budget = self.reply_budget();
 
         let peer_str = peer_id.to_string();
         let serve = self.serve_acp.get();
@@ -325,7 +327,7 @@ impl SyncCoordinator {
                             // A granted or open peer keeps the blocks it always
                             // received here, unless the payload names a
                             // collection the validator governs.
-                            if trusted && !self.trusted_block_is_refused(payload).await {
+                            if trusted && !self.trusted_block_is_refused(payload, &budget).await {
                                 blocks
                                     .blocks
                                     .push((cid, data.expect("classified from its own payload")));
@@ -395,7 +397,7 @@ impl SyncCoordinator {
             };
             if allowed {
                 if let Some(meta) = meta.as_ref() {
-                    if !self.may_serve_block_to(&peer_str, meta).await {
+                    if !self.may_serve_block_to(&peer_str, meta, &budget).await {
                         tracing::debug!(
                             cid = %cid,
                             peer_id = %peer_id,

@@ -417,6 +417,8 @@ impl SyncCoordinator {
                 classifier,
                 serve_acp,
                 peer_read,
+                #[cfg(test)]
+                peer_read_reply_limit: None,
                 rooted_authorization: Arc::new(
                     crate::sync::car_authorization::RootedAuthorizationProgress::new(),
                 ),

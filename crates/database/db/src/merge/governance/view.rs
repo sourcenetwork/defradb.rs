@@ -390,6 +390,28 @@ impl DbMergeView<'_> {
         Ok(document.map(|document| (collection, document)))
     }
 
+    /// The canonical id of `doc_id` in `collection`, on this view's snapshot.
+    /// `None` when the collection or the id is unknown here.
+    pub(crate) async fn canonical_doc_id(
+        &self,
+        collection: &str,
+        doc_id: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(collection) = self.collection(collection)? else {
+            return Ok(None);
+        };
+        let Ok(parsed) = doc_id.parse::<DocID>() else {
+            return Ok(None);
+        };
+        let txn = self.snapshot().await?;
+        let systemstore = txn.systemstore().map_err(|error| error.to_string())?;
+        let resolved = collection
+            .resolve_doc_identity(&systemstore, &parsed)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(resolved.map(|(_, canonical)| canonical.to_string()))
+    }
+
     /// Every merged document of `collection` on this verdict's snapshot,
     /// deleted or not.
     async fn documents(&self, collection: &Collection) -> Result<Vec<Document>, String> {

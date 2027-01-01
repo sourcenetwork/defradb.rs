@@ -10,6 +10,7 @@ use futures::future::join_all;
 use super::super::authorizer::AccessAuthorizer;
 use super::super::dag_context::{block_context_from_data, DagFetchContext};
 use super::super::SyncCoordinator;
+use crate::access::ReplyBudget;
 use crate::error::{Error, Result, DOC_SYNC_FAILED_MESSAGE};
 use crate::message::{DocSyncItem, DocSyncReply, DocSyncRequest, MAX_DOC_IDS};
 use crate::signing::sign_with_transport;
@@ -28,6 +29,7 @@ struct PeerReadHeads<'a> {
     coordinator: &'a SyncCoordinator,
     peer_id: String,
     inner: Arc<dyn DocumentHeadProvider>,
+    budget: ReplyBudget,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -37,7 +39,7 @@ impl DocumentHeadProvider for PeerReadHeads<'_> {
         let heads = self.inner.get_document_heads(doc_id).await?;
         if !self
             .coordinator
-            .may_serve_doc(&self.peer_id, doc_id, &heads)
+            .may_serve_doc(&self.peer_id, doc_id, &heads, &self.budget)
             .await
         {
             tracing::debug!(
@@ -73,7 +75,7 @@ impl DocumentHeadProvider for PeerReadHeads<'_> {
         let heads = self.inner.get_document_heads(doc_id).await?;
         if !self
             .coordinator
-            .may_serve_doc(&self.peer_id, doc_id, &heads)
+            .may_serve_doc(&self.peer_id, doc_id, &heads, &self.budget)
             .await
         {
             return Ok(Vec::new());
@@ -81,6 +83,9 @@ impl DocumentHeadProvider for PeerReadHeads<'_> {
         let followers = self.inner.following_doc_ids(doc_id).await?;
         let mut served = Vec::with_capacity(followers.len());
         for follower in followers {
+            if self.budget.spent(&self.peer_id) {
+                break;
+            }
             let heads = match self.inner.get_document_heads(&follower).await {
                 Ok(heads) => heads,
                 Err(error) => {
@@ -95,7 +100,7 @@ impl DocumentHeadProvider for PeerReadHeads<'_> {
             };
             if self
                 .coordinator
-                .may_serve_doc(&self.peer_id, &follower, &heads)
+                .may_serve_doc(&self.peer_id, &follower, &heads, &self.budget)
                 .await
             {
                 served.push(follower);
@@ -240,6 +245,7 @@ impl SyncCoordinator {
             coordinator: self,
             peer_id: peer_id.to_string(),
             inner: Arc::clone(&self.subscriptions.head_provider),
+            budget: self.reply_budget(),
         };
         let requested_snapshot = if request.paging {
             check_doc_id_limit(request.doc_ids.len(), page_size)?;

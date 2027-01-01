@@ -78,6 +78,7 @@ impl PincPeer {
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
     ) -> crate::Result<Self> {
+        database.mark_peer_started();
         let PincPeerConfig {
             endpoint,
             edge,

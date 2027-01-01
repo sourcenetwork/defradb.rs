@@ -120,22 +120,30 @@ impl DbPeerReadGate {
         }
     }
 
-    /// `None` when no answer came in time. The inner limit ends the question
-    /// itself: a job on a worker goes on after its caller has left.
-    async fn ask<Q, T>(&self, pool: Option<&workers::Pool>, question: Q) -> Option<T>
+    /// `None` when no answer came in time or no pool could be had. The inner
+    /// limit ends the question itself: a job on a worker goes on after its
+    /// caller has left.
+    async fn ask<Q, T>(&self, question: Q, left: Duration) -> Option<T>
     where
         Q: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
-        let Some(pool) = pool else {
-            return Some(question.await);
+        let limit = self.limit.min(left);
+        let pool = match self.db.pool_or_default() {
+            Ok(pool) => pool,
+            Err(error) => {
+                tracing::debug!(
+                    %error,
+                    "peer read: the worker pool was refused, refusing"
+                );
+                return None;
+            }
         };
-        let limit = self.limit;
         workers::timeout_on(
-            Some(pool),
+            Some(&pool),
             limit,
             workers::run_on(
-                Some(pool),
+                Some(&pool),
                 workers::Target::LeastLoaded,
                 move || async move { workers::timeout(limit, question).await },
             ),
@@ -160,6 +168,8 @@ impl DbPeerReadGate {
         let collection = match collection {
             Ok(Some(collection)) => collection,
             Ok(None) => {
+                // A collection this node does not name is refused when a
+                // validator is installed.
                 tracing::debug!(
                     %peer_id,
                     doc_id = ?doc_id,
@@ -248,34 +258,36 @@ impl DbPeerReadGate {
 
 #[async_trait]
 impl PeerReadGate for DbPeerReadGate {
-    async fn governs(&self, collection_id: &str) -> bool {
+    async fn governs(&self, collection_id: &str, left: Duration) -> bool {
         if self.validator().is_none() {
             return false;
         }
-        let pool = self.db.pool().cloned();
         let gate = Self {
             db: Arc::clone(&self.db),
             limit: self.limit,
         };
         let id = collection_id.to_string();
         match self
-            .ask(pool.as_ref(), async move {
-                let Some(validator) = gate.validator() else {
-                    return false;
-                };
-                let collection = match gate.collection(&id).await {
-                    Ok(Some(collection)) => collection,
-                    Ok(None) | Err(_) => return true,
-                };
-                let collection = match collection.chunk_of.is_some() {
-                    true => match gate.parent_of_chunk(&collection).await {
-                        Ok(Some(parent)) => parent,
+            .ask(
+                async move {
+                    let Some(validator) = gate.validator() else {
+                        return false;
+                    };
+                    let collection = match gate.collection(&id).await {
+                        Ok(Some(collection)) => collection,
                         Ok(None) | Err(_) => return true,
-                    },
-                    false => collection,
-                };
-                db::peer_read::governs(&validator, &collection)
-            })
+                    };
+                    let collection = match collection.chunk_of.is_some() {
+                        true => match gate.parent_of_chunk(&collection).await {
+                            Ok(Some(parent)) => parent,
+                            Ok(None) | Err(_) => return true,
+                        },
+                        false => collection,
+                    };
+                    db::peer_read::governs(&validator, &collection)
+                },
+                left,
+            )
             .await
         {
             Some(governed) => governed,
@@ -294,11 +306,11 @@ impl PeerReadGate for DbPeerReadGate {
         peer_id: &str,
         collection_id: &str,
         doc_id: Option<&str>,
+        left: Duration,
     ) -> PeerReadVerdict {
         if self.validator().is_none() {
             return PeerReadVerdict::Ungoverned;
         }
-        let pool = self.db.pool().cloned();
         let gate = Self {
             db: Arc::clone(&self.db),
             limit: self.limit,
@@ -307,12 +319,15 @@ impl PeerReadGate for DbPeerReadGate {
         let id = collection_id.to_string();
         let doc = doc_id.map(str::to_string);
         match self
-            .ask(pool.as_ref(), async move {
-                let collection = gate.collection(&id).await;
-                let validator = gate.validator();
-                gate.answer(collection, validator, &peer, doc.as_deref())
-                    .await
-            })
+            .ask(
+                async move {
+                    let collection = gate.collection(&id).await;
+                    let validator = gate.validator();
+                    gate.answer(collection, validator, &peer, doc.as_deref())
+                        .await
+                },
+                left,
+            )
             .await
         {
             Some(verdict) => verdict,
@@ -519,6 +534,47 @@ mod tests {
         }
     }
 
+    /// Refuses the one document it was told to and records every document id
+    /// it was asked about.
+    struct RefusesDoc {
+        refused: String,
+        asked: Atom<Vec<Option<String>>>,
+        views: Atom<Vec<bool>>,
+    }
+
+    impl RefusesDoc {
+        fn new(refused: &str) -> Arc<Self> {
+            Arc::new(Self {
+                refused: refused.to_string(),
+                asked: Atom::new(Vec::new()),
+                views: Atom::new(Vec::new()),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl PeerReadValidator for RefusesDoc {
+        fn governs(&self, _collection: &CollectionVersion) -> bool {
+            true
+        }
+
+        async fn may_receive(&self, request: &PeerReadRequest<'_>) -> db::Result<bool> {
+            let doc_id = request.doc_id.map(str::to_string);
+            self.asked.rcu(|asked| {
+                let mut asked = asked.clone();
+                asked.push(doc_id.clone());
+                asked
+            });
+            let view = request.view.fields(&[]).await?.is_some();
+            self.views.rcu(|views| {
+                let mut views = views.clone();
+                views.push(view);
+                views
+            });
+            Ok(doc_id.as_deref() != Some(self.refused.as_str()))
+        }
+    }
+
     /// The debug lines this crate's peer-read gate emitted.
     #[derive(Clone, Default)]
     struct Lines(Arc<Atom<Vec<String>>>);
@@ -598,22 +654,24 @@ mod tests {
     }
 
     #[nuclei::test]
+    #[mantra_macros::req_test("defra.peer_read_validator.failure")]
     async fn an_unnamed_collection_refuses_when_a_validator_is_installed() {
         let db = empty_db();
-        db.set_peer_read_validator(Fixed::new(true, true));
+        db.set_peer_read_validator(Fixed::new(true, true)).unwrap();
         let gate = DbPeerReadGate::new(Arc::clone(&db));
 
         assert_eq!(
-            gate.decide("peer", "no-such-collection", Some("bae-doc"))
+            gate.decide("peer", "no-such-collection", Some("bae-doc"), Duration::MAX)
                 .await,
             PeerReadVerdict::Refused
         );
     }
 
     #[nuclei::test]
+    #[mantra_macros::req_test("defra.peer_read_validator.failure")]
     async fn a_failed_lookup_refuses_and_is_traced() {
         let db = empty_db();
-        db.set_peer_read_validator(Fixed::new(true, true));
+        db.set_peer_read_validator(Fixed::new(true, true)).unwrap();
         let gate = DbPeerReadGate::new(Arc::clone(&db));
 
         for missing in [
@@ -634,11 +692,80 @@ mod tests {
         }
     }
 
+    /// A document asked for by an old id is judged by its current id: the
+    /// validator sees only the current id and refuses both questions.
+    #[nuclei::test]
+    async fn an_old_document_id_is_judged_by_the_current_one() {
+        use query::DocMutator;
+
+        let db = empty_db();
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Users { name: String }",
+        )
+        .await
+        .unwrap();
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        let mut doc = document::Document::new(collection.schema_arc());
+        doc.set("name", "migrated").unwrap();
+        let created = db::AutoCommitMutator::new(Arc::clone(&db))
+            .create("Users", doc)
+            .await
+            .unwrap();
+        let current = created.doc_id.to_string();
+        let alias = document::DocID::new_v0_from_seed("imported-alias").to_string();
+        let txn = db.new_txn(false).await.unwrap();
+        {
+            let systemstore = txn.systemstore().unwrap();
+            let doc_ref = db::docid::map::get_doc_ref(&systemstore, &current)
+                .await
+                .unwrap()
+                .unwrap();
+            db::docid::map::set_doc_id_alias(
+                &systemstore,
+                doc_ref.collection_short_id,
+                doc_ref.doc_short_id,
+                &alias,
+            )
+            .await
+            .unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        let validator = RefusesDoc::new(&current);
+        db.set_peer_read_validator(validator.clone()).unwrap();
+        let gate = DbPeerReadGate::new(Arc::clone(&db));
+
+        for asked in [alias.as_str(), current.as_str()] {
+            assert_eq!(
+                gate.decide(
+                    "peer",
+                    collection.collection_id(),
+                    Some(asked),
+                    Duration::MAX
+                )
+                .await,
+                PeerReadVerdict::Refused,
+                "{asked} names a document its current id is refused for"
+            );
+        }
+        assert_eq!(
+            validator.asked.load_clone(),
+            vec![Some(current.clone()), Some(current.clone())],
+            "the validator sees only the current id"
+        );
+        assert_eq!(
+            validator.views.load_clone(),
+            vec![true, true],
+            "the view finds the document for both questions"
+        );
+    }
+
     #[nuclei::test]
     async fn an_older_version_id_is_governed_by_its_collection() {
         let (db, first, second) = patched_users().await;
         let validator = Fixed::new(true, false);
-        db.set_peer_read_validator(validator.clone());
+        db.set_peer_read_validator(validator.clone()).unwrap();
         let gate = DbPeerReadGate::new(Arc::clone(&db));
 
         for id in [
@@ -647,7 +774,8 @@ mod tests {
             first.collection_id.as_str(),
         ] {
             assert_eq!(
-                gate.decide("peer", id, Some("bae-doc")).await,
+                gate.decide("peer", id, Some("bae-doc"), Duration::MAX)
+                    .await,
                 PeerReadVerdict::Refused,
                 "{id} is governed and refused"
             );
@@ -663,11 +791,11 @@ mod tests {
     #[nuclei::test]
     async fn an_older_version_id_is_allowed_by_an_allowing_validator() {
         let (db, first, _second) = patched_users().await;
-        db.set_peer_read_validator(Fixed::new(true, true));
+        db.set_peer_read_validator(Fixed::new(true, true)).unwrap();
         let gate = DbPeerReadGate::new(Arc::clone(&db));
 
         assert_eq!(
-            gate.decide("peer", &first.version_id, Some("bae-doc"))
+            gate.decide("peer", &first.version_id, Some("bae-doc"), Duration::MAX)
                 .await,
             PeerReadVerdict::Allowed
         );
@@ -677,11 +805,11 @@ mod tests {
     async fn one_lookup_gives_one_answer() {
         let (db, first, _second) = patched_users().await;
         let validator = Fixed::new(true, true);
-        db.set_peer_read_validator(validator.clone());
+        db.set_peer_read_validator(validator.clone()).unwrap();
         let gate = DbPeerReadGate::new(Arc::clone(&db));
 
         assert_eq!(
-            gate.decide("peer", &first.collection_id, Some("bae-doc"))
+            gate.decide("peer", &first.collection_id, Some("bae-doc"), Duration::MAX)
                 .await,
             PeerReadVerdict::Allowed
         );
@@ -693,11 +821,11 @@ mod tests {
     async fn an_ungoverned_collection_is_not_asked_about_documents() {
         let (db, first, _second) = patched_users().await;
         let validator = Fixed::new(false, true);
-        db.set_peer_read_validator(validator.clone());
+        db.set_peer_read_validator(validator.clone()).unwrap();
         let gate = DbPeerReadGate::new(Arc::clone(&db));
 
         assert_eq!(
-            gate.decide("peer", &first.collection_id, Some("bae-doc"))
+            gate.decide("peer", &first.collection_id, Some("bae-doc"), Duration::MAX)
                 .await,
             PeerReadVerdict::Ungoverned
         );
@@ -711,21 +839,115 @@ mod tests {
         let gate = DbPeerReadGate::new(Arc::clone(&db));
 
         assert_eq!(
-            gate.decide("peer", &first.collection_id, Some("bae-doc"))
+            gate.decide("peer", &first.collection_id, Some("bae-doc"), Duration::MAX)
                 .await,
             PeerReadVerdict::Ungoverned
         );
         assert_eq!(
-            gate.decide("peer", "no-such-collection", Some("bae-doc"))
+            gate.decide("peer", "no-such-collection", Some("bae-doc"), Duration::MAX)
                 .await,
             PeerReadVerdict::Ungoverned
         );
         assert!(DbPeerReadGate::new_arc(Arc::clone(&db)).is_none());
     }
 
+    /// Cannot decide, as when its own rules cannot be read.
+    struct Fails;
+
+    #[async_trait]
+    impl PeerReadValidator for Fails {
+        fn governs(&self, _collection: &CollectionVersion) -> bool {
+            true
+        }
+
+        async fn may_receive(&self, _request: &PeerReadRequest<'_>) -> db::Result<bool> {
+            Err(db::Error::Other("no rules".into()))
+        }
+    }
+
+    #[nuclei::test]
+    #[mantra_macros::req_test("defra.peer_read_validator.failure")]
+    async fn a_validator_that_returns_an_error_refuses() {
+        let (db, first, _second) = patched_users().await;
+        db.set_peer_read_validator(Arc::new(Fails)).unwrap();
+        let gate = DbPeerReadGate::new(Arc::clone(&db));
+
+        assert_eq!(
+            gate.decide("peer", &first.version_id, Some("bae-doc"), Duration::MAX)
+                .await,
+            PeerReadVerdict::Refused
+        );
+    }
+
+    /// Refuses nothing, panics on every question.
+    struct Panics;
+
+    #[async_trait]
+    impl PeerReadValidator for Panics {
+        fn governs(&self, _collection: &CollectionVersion) -> bool {
+            true
+        }
+
+        async fn may_receive(&self, _request: &PeerReadRequest<'_>) -> db::Result<bool> {
+            panic!("the validator panicked");
+        }
+    }
+
+    /// A database given no pool runs its validator on the process pool: one
+    /// that never answers and one that panics are both refused.
+    #[test]
+    #[mantra_macros::req_test("defra.peer_read_validator.failure")]
+    fn a_database_without_a_pool_refuses_a_silent_and_a_panicking_validator() {
+        let (silent, panicking) = workers::block_on_timeout(
+            async {
+                let context = defra_core::RequestContext::ambient();
+
+                let slow = empty_db();
+                slow.add_collection(&context, "type Users { name: String }")
+                    .await
+                    .unwrap();
+                let collection = slow.get_collection("Users").unwrap().unwrap();
+                slow.set_peer_read_validator(NeverAnswers::new()).unwrap();
+                let gate =
+                    DbPeerReadGate::new(Arc::clone(&slow)).with_limit(Duration::from_millis(50));
+                let silent = gate
+                    .decide(
+                        "peer",
+                        collection.collection_id(),
+                        Some("bae-doc"),
+                        Duration::MAX,
+                    )
+                    .await;
+
+                let panics = empty_db();
+                panics
+                    .add_collection(&context, "type Users { name: String }")
+                    .await
+                    .unwrap();
+                let collection = panics.get_collection("Users").unwrap().unwrap();
+                panics.set_peer_read_validator(Arc::new(Panics)).unwrap();
+                let gate = DbPeerReadGate::new(Arc::clone(&panics));
+                let panicking = gate
+                    .decide(
+                        "peer",
+                        collection.collection_id(),
+                        Some("bae-doc"),
+                        Duration::MAX,
+                    )
+                    .await;
+                (silent, panicking)
+            },
+            DEADLINE,
+        )
+        .unwrap();
+        assert_eq!(silent, PeerReadVerdict::Refused);
+        assert_eq!(panicking, PeerReadVerdict::Refused);
+    }
+
     /// A validator that never answers is refused, its place on the pool freed
     /// for the next question.
     #[test]
+    #[mantra_macros::req_test("defra.peer_read_validator.failure")]
     fn a_validator_that_never_answers_is_refused_and_frees_its_worker() {
         let pool = one_worker_pool();
         let (refused, allowed) = workers::block_on_timeout(
@@ -737,11 +959,16 @@ mod tests {
                     .unwrap();
                 let collection = slow.get_collection("Users").unwrap().unwrap();
                 let never = NeverAnswers::new();
-                slow.set_peer_read_validator(never.clone());
+                slow.set_peer_read_validator(never.clone()).unwrap();
                 let gate =
                     DbPeerReadGate::new(Arc::clone(&slow)).with_limit(Duration::from_millis(50));
                 let refused = gate
-                    .decide("peer", collection.collection_id(), Some("bae-doc"))
+                    .decide(
+                        "peer",
+                        collection.collection_id(),
+                        Some("bae-doc"),
+                        Duration::MAX,
+                    )
                     .await;
                 until(&never.dropped).await;
                 assert!(
@@ -755,11 +982,18 @@ mod tests {
                     .await
                     .unwrap();
                 let collection = allows.get_collection("Users").unwrap().unwrap();
-                allows.set_peer_read_validator(Fixed::new(true, true));
+                allows
+                    .set_peer_read_validator(Fixed::new(true, true))
+                    .unwrap();
                 let gate =
                     DbPeerReadGate::new(Arc::clone(&allows)).with_limit(Duration::from_millis(50));
                 let allowed = gate
-                    .decide("peer", collection.collection_id(), Some("bae-doc"))
+                    .decide(
+                        "peer",
+                        collection.collection_id(),
+                        Some("bae-doc"),
+                        Duration::MAX,
+                    )
                     .await;
                 (refused, allowed)
             },
@@ -784,13 +1018,18 @@ mod tests {
                     .unwrap();
                 let collection = slow.get_collection("Users").unwrap().unwrap();
                 let never = NeverAnswers::new();
-                slow.set_peer_read_validator(never.clone());
+                slow.set_peer_read_validator(never.clone()).unwrap();
                 let gate =
                     DbPeerReadGate::new(Arc::clone(&slow)).with_limit(Duration::from_millis(50));
                 let mut gone = Box::pin(workers::timeout_on(
                     Some(&pool),
                     Duration::from_millis(5),
-                    gate.decide("peer", collection.collection_id(), Some("bae-doc")),
+                    gate.decide(
+                        "peer",
+                        collection.collection_id(),
+                        Some("bae-doc"),
+                        Duration::MAX,
+                    ),
                 ));
                 let _ =
                     std::future::poll_fn(|cx| std::task::Poll::Ready(gone.as_mut().poll(cx))).await;
@@ -808,11 +1047,18 @@ mod tests {
                     .await
                     .unwrap();
                 let collection = allows.get_collection("Users").unwrap().unwrap();
-                allows.set_peer_read_validator(Fixed::new(true, true));
+                allows
+                    .set_peer_read_validator(Fixed::new(true, true))
+                    .unwrap();
                 let gate =
                     DbPeerReadGate::new(Arc::clone(&allows)).with_limit(Duration::from_millis(50));
-                gate.decide("peer", collection.collection_id(), Some("bae-doc"))
-                    .await
+                gate.decide(
+                    "peer",
+                    collection.collection_id(),
+                    Some("bae-doc"),
+                    Duration::MAX,
+                )
+                .await
             },
             DEADLINE,
         )
@@ -834,10 +1080,16 @@ mod tests {
                     .await
                     .unwrap();
                 let collection = db.get_collection("Users").unwrap().unwrap();
-                db.set_peer_read_validator(ReadsThroughPool::new(Arc::clone(&db)));
+                db.set_peer_read_validator(ReadsThroughPool::new(Arc::clone(&db)))
+                    .unwrap();
                 let gate = DbPeerReadGate::new(Arc::clone(&db));
-                gate.decide("peer", collection.collection_id(), Some("bae-doc"))
-                    .await
+                gate.decide(
+                    "peer",
+                    collection.collection_id(),
+                    Some("bae-doc"),
+                    Duration::MAX,
+                )
+                .await
             },
             DEADLINE,
         )
@@ -861,10 +1113,15 @@ mod tests {
                     .unwrap();
                 let collection = db.get_collection("Users").unwrap().unwrap();
                 let validator = ReadsThroughPool::new(Arc::clone(&db));
-                db.set_peer_read_validator(validator.clone());
+                db.set_peer_read_validator(validator.clone()).unwrap();
                 let gate = DbPeerReadGate::new(Arc::clone(&db));
                 let answered = gate
-                    .decide("peer", collection.collection_id(), Some("bae-doc"))
+                    .decide(
+                        "peer",
+                        collection.collection_id(),
+                        Some("bae-doc"),
+                        Duration::MAX,
+                    )
                     .await;
                 (answered, validator.on_worker(), validator.thread())
             },

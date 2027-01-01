@@ -25,8 +25,9 @@ pub struct PeerReadRequest<'a> {
     pub collection_id: &'a str,
     /// The same collection by name.
     pub collection_name: &'a str,
-    /// The document asked about; `None` names a collection commit, which
-    /// names no document.
+    /// The document asked about, by its canonical id: an old id this node
+    /// still maps is resolved before the validator is asked. `None` names a
+    /// collection commit, which names no document.
     pub doc_id: Option<&'a str>,
     /// This node's view of the document, read from one snapshot taken for
     /// this answer and dropped after it.
@@ -60,12 +61,16 @@ pub trait PeerReadView: MaybeSendSync {
 /// nothing from the next answer on. It may await while it decides: the serving
 /// path holds no lock and no write transaction; a view that was read keeps its
 /// snapshot until the answer.
+///
+/// It is not asked about an encrypted-search artifact query, a key request, or
+/// a document this node pushes to a replicator or on a topic: those keep the
+/// answers they have.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait PeerReadValidator: MaybeSendSync {
     /// Whether this validator decides what peers may receive from
-    /// `collection`. A collection it does not govern answers as if no
-    /// validator were installed, at no extra cost.
+    /// `collection`. A collection it does not govern is served as if no
+    /// validator were installed; the node still looks the collection up.
     fn governs(&self, collection: &CollectionVersion) -> bool;
 
     /// Whether `request.peer_id` may receive the document it names. An `Err`
@@ -107,7 +112,9 @@ impl PeerReadView for SnapshotPeerReadView<'_> {
 /// Ask `validator` whether `peer_id` may receive `doc_id` of `collection`.
 ///
 /// All reads of the answer come from one read-only snapshot, taken here and
-/// dropped before this returns.
+/// dropped before this returns. An old id that this node maps to a document is
+/// resolved to that document's canonical id before the validator is asked;
+/// an id it does not map is asked as sent.
 pub async fn may_receive(
     db: &Arc<DB>,
     validator: &Arc<dyn PeerReadValidator>,
@@ -117,6 +124,14 @@ pub async fn may_receive(
 ) -> crate::Result<bool> {
     let view = DbMergeView::over_db(db);
     let answer = {
+        let canonical = match doc_id {
+            Some(id) => view
+                .canonical_doc_id(&collection.name, id)
+                .await
+                .map_err(crate::Error::Other)?,
+            None => None,
+        };
+        let doc_id = canonical.as_deref().or(doc_id);
         let read = SnapshotPeerReadView {
             view: &view,
             collection: &collection.name,

@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use db::peer_read::{PeerReadRequest, PeerReadValidator};
@@ -139,19 +140,25 @@ fn chunk_collection_id(db: &db::DB) -> String {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.peer_read_validator.chunk")]
 async fn a_chunk_is_refused_when_its_parent_collection_refuses() {
     let db = chunked_db().await;
     let validator = GovernsParent::new(true, false);
-    db.set_peer_read_validator(validator.clone());
+    db.set_peer_read_validator(validator.clone()).unwrap();
     let parent = document::DocID::new_v0_from_seed("parent").to_string();
     plant_parent(&db, &parent).await;
     let chunk = plant_chunk(&db, &parent).await;
     let gate = DbPeerReadGate::new(Arc::clone(&db));
 
-    assert!(gate.governs(&chunk_collection_id(&db)).await);
+    assert!(gate.governs(&chunk_collection_id(&db), Duration::MAX).await);
     assert_eq!(
-        gate.decide("peer", &chunk_collection_id(&db), Some(&chunk))
-            .await,
+        gate.decide(
+            "peer",
+            &chunk_collection_id(&db),
+            Some(&chunk),
+            Duration::MAX
+        )
+        .await,
         PeerReadVerdict::Refused
     );
     assert_eq!(
@@ -160,25 +167,32 @@ async fn a_chunk_is_refused_when_its_parent_collection_refuses() {
         "the parent the chunk names is the document judged"
     );
     assert_eq!(
-        gate.decide("peer", &chunk_collection_id(&db), None).await,
+        gate.decide("peer", &chunk_collection_id(&db), None, Duration::MAX)
+            .await,
         PeerReadVerdict::Refused,
         "a chunk collection commit is refused with its parent"
     );
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.peer_read_validator.chunk")]
 async fn a_chunk_is_allowed_when_its_parent_is_allowed() {
     let db = chunked_db().await;
     let validator = GovernsParent::new(true, true);
-    db.set_peer_read_validator(validator.clone());
+    db.set_peer_read_validator(validator.clone()).unwrap();
     let parent = document::DocID::new_v0_from_seed("allowed parent").to_string();
     plant_parent(&db, &parent).await;
     let chunk = plant_chunk(&db, &parent).await;
     let gate = DbPeerReadGate::new(Arc::clone(&db));
 
     assert_eq!(
-        gate.decide("peer", &chunk_collection_id(&db), Some(&chunk))
-            .await,
+        gate.decide(
+            "peer",
+            &chunk_collection_id(&db),
+            Some(&chunk),
+            Duration::MAX
+        )
+        .await,
         PeerReadVerdict::Allowed
     );
     assert!(validator.asked.load(Ordering::Acquire) > 0);
@@ -190,33 +204,47 @@ async fn a_chunk_is_allowed_when_its_parent_is_allowed() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.peer_read_validator.chunk")]
 async fn a_chunk_whose_parent_has_not_arrived_is_refused() {
     let db = chunked_db().await;
-    db.set_peer_read_validator(GovernsParent::new(true, true));
+    db.set_peer_read_validator(GovernsParent::new(true, true))
+        .unwrap();
     let parent = document::DocID::new_v0_from_seed("parent not merged").to_string();
     let chunk = plant_chunk(&db, &parent).await;
     let gate = DbPeerReadGate::new(Arc::clone(&db));
 
     assert_eq!(
-        gate.decide("peer", &chunk_collection_id(&db), Some(&chunk))
-            .await,
+        gate.decide(
+            "peer",
+            &chunk_collection_id(&db),
+            Some(&chunk),
+            Duration::MAX
+        )
+        .await,
         PeerReadVerdict::Refused
     );
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.peer_read_validator.chunk")]
 async fn a_chunk_of_an_ungoverned_parent_is_not_governed() {
     let db = chunked_db().await;
-    db.set_peer_read_validator(GovernsParent::new(false, true));
+    db.set_peer_read_validator(GovernsParent::new(false, true))
+        .unwrap();
     let parent = document::DocID::new_v0_from_seed("ungoverned parent").to_string();
     plant_parent(&db, &parent).await;
     let chunk = plant_chunk(&db, &parent).await;
     let gate = DbPeerReadGate::new(Arc::clone(&db));
 
-    assert!(!gate.governs(&chunk_collection_id(&db)).await);
+    assert!(!gate.governs(&chunk_collection_id(&db), Duration::MAX).await);
     assert_eq!(
-        gate.decide("peer", &chunk_collection_id(&db), Some(&chunk))
-            .await,
+        gate.decide(
+            "peer",
+            &chunk_collection_id(&db),
+            Some(&chunk),
+            Duration::MAX
+        )
+        .await,
         PeerReadVerdict::Ungoverned
     );
 }
@@ -225,8 +253,9 @@ async fn a_chunk_of_an_ungoverned_parent_is_not_governed() {
 async fn an_unnamed_collection_is_governed_only_when_a_validator_is_installed() {
     let db = chunked_db().await;
     let gate = DbPeerReadGate::new(Arc::clone(&db));
-    assert!(!gate.governs("no-such-collection").await);
+    assert!(!gate.governs("no-such-collection", Duration::MAX).await);
 
-    db.set_peer_read_validator(GovernsParent::new(true, false));
-    assert!(gate.governs("no-such-collection").await);
+    db.set_peer_read_validator(GovernsParent::new(true, false))
+        .unwrap();
+    assert!(gate.governs("no-such-collection", Duration::MAX).await);
 }
