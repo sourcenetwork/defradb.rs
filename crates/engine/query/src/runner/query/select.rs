@@ -90,6 +90,9 @@ impl QueryRunner {
                 .await;
         }
 
+        let settled = self.settled_select(select).await?;
+        let select = settled.as_ref().unwrap_or(select);
+
         // Check if _version is selected - it needs special handling since it's commit data
         // not a schema field. Extract the _version Select for later use.
         let version_selection: Option<&Select> = select.fields.iter().find_map(|f| {
@@ -359,9 +362,6 @@ impl QueryRunner {
             .iter()
             .any(|f| matches!(f, Requestable::FullTextSearch(_)));
 
-        let has_relation_blob_candidate =
-            crate::planner::has_relation_blob_candidate(select, &collection);
-
         // Validate similarity fields against the collection schema
         if has_similarity {
             let mut chunk_collections = None;
@@ -465,7 +465,6 @@ impl QueryRunner {
             || has_or_filter_index
             || has_similarity
             || has_fulltext_search
-            || has_relation_blob_candidate
             // Only the planner can check a `@chunk` chunk against its parent,
             // through its shared fetcher.
             || collection.chunk_of.is_some()
