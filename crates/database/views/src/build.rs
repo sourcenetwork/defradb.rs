@@ -112,7 +112,8 @@ where
         })
         .collect();
 
-    let mut selection = crate::selection::cache_selection(view, &query_source.query)?;
+    let mut selection =
+        crate::selection::cache_selection(view, &query_source.query, &live_collections)?;
     if sources {
         selection.push(' ');
         selection.push_str(SOURCE);

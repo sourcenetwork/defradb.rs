@@ -49,6 +49,7 @@ pub mod test_utils;
 pub mod doc_stream;
 pub mod fetcher;
 pub mod mutator;
+mod plain_fields;
 pub mod plan;
 pub mod planner;
 #[cfg(not(target_arch = "wasm32"))]

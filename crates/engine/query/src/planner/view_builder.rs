@@ -8,48 +8,14 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value;
 
 use crate::document::DocumentMapping;
-use crate::error::{QueryError, Result};
-use crate::mapper::{Requestable, Select};
+use crate::error::Result;
+use crate::mapper::Select;
 use crate::plan::row_key::RowKeys;
 use crate::plan::{lens_node::LensNode, view::ViewNode, SelectNode};
 use crate::planner::cached_view_builder::order_and_limit;
 use crate::planner::{PlanNode, PlanResult, Planner};
 
 impl Planner {
-    /// Validate that all nested select fields exist in the target collection's schema.
-    ///
-    /// This catches invalid field references in view queries, e.g. querying
-    /// `books { author { name } }` when `BookView` only defines `name`.
-    /// In Go, this is caught by the GraphQL schema validator. In Rust, we
-    /// do it here during plan building.
-    pub(crate) fn validate_nested_select_fields(
-        &self,
-        select: &Select,
-        collection: &schema::CollectionVersion,
-    ) -> Result<()> {
-        for requestable in &select.fields {
-            if let Requestable::Select(nested) = requestable {
-                let field_name = &nested.field.name;
-                if field_name == "GROUP" || field_name == "_version" {
-                    continue;
-                }
-                let field = collection.field_by_name(field_name).ok_or_else(|| {
-                    QueryError::unknown_field(format!(
-                        "Cannot query field \"{}\" on type \"{}\". ",
-                        field_name, collection.name
-                    ))
-                })?;
-                // Recurse into the target collection for deeper validation
-                if let Some(target_id) = field.kind.relation_collection_id() {
-                    if let Some(target) = self.get_collection(target_id) {
-                        self.validate_nested_select_fields(nested, &target)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// A plan of `select`, a query of the view `collection`: one this node
     /// stores reads its stored output, and an `OnDemand` one runs live, as a
     /// stored one does until its first output is built.
@@ -80,11 +46,6 @@ impl Planner {
         query_source: &schema::QuerySource,
         keyed: bool,
     ) -> Result<PlanResult> {
-        // Validate user's query fields against the view's schema types.
-        // This catches references to fields that don't exist in the view's SDL,
-        // e.g. circular view references where an embedded type omits a relation.
-        self.validate_nested_select_fields(select, collection)?;
-
         let source_select =
             self.view_source_select(&select.collection_name, &query_source.query)?;
         let source_fields_json = crate::select_decode::fields_of(&query_source.query);
@@ -127,9 +88,13 @@ impl Planner {
                     .get("Alias")
                     .and_then(|v| v.as_str())
                     .unwrap_or_else(|| crate::select_decode::name_of(field_json));
-                if let Some(field_index) = target_mapping.first_index_of_name(field_name) {
-                    target_mapping
-                        .set_child_at(field_index, child_mapping_from_fields(inner_fields));
+                // A query may select the relation more than once.
+                let indexes = target_mapping
+                    .indexes_of_name(field_name)
+                    .map(|indexes| indexes.to_vec())
+                    .unwrap_or_default();
+                for index in indexes {
+                    target_mapping.set_child_at(index, child_mapping_from_fields(inner_fields));
                 }
             }
         }

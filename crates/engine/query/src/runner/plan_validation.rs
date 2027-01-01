@@ -4,6 +4,7 @@ use schema::CollectionVersion;
 
 use crate::error::{QueryError, Result};
 use crate::mapper::{Filter, Requestable, Select};
+use crate::plain_fields::field_exists_in;
 
 use super::plan_formatting::format_graphql_conditions;
 
@@ -25,33 +26,20 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
 
     // Note: Nested selections (relations) are now supported via the Planner
 
-    // Helper to check if a field exists in the collection schema
-    // Special fields: _docID (document ID), _group (groupBy results), __typename (GraphQL introspection),
-    // _version (CRDT version metadata), _deleted (document deletion status)
-    let field_exists = |name: &str| -> bool {
-        name == "_docID"
-            || name == "_deleted"
-            || name == "GROUP"
-            || name == "__typename"
-            || name == "_version"
-            || collection.fields.iter().any(|f| f.name == name)
-    };
+    let field_exists = |name: &str| -> bool { field_exists_in(collection, name) };
 
     // Validate that all requested simple fields exist in schema.
     // Skip _<relation>ID fields here; they are validated separately below
     // with a more specific error message for array relations.
     for requestable in &select.fields {
         if let Requestable::Field(field) = requestable {
-            if !field_exists(&field.name) {
-                let is_relation_id = field.name.starts_with('_')
-                    && field.name.ends_with("ID")
-                    && field.name.len() > 3;
-                if !is_relation_id {
-                    return Err(QueryError::unknown_field(format!(
-                        "Cannot query field \"{}\" on type \"{}\".",
-                        field.name, select.collection_name
-                    )));
-                }
+            let is_relation_id =
+                field.name.starts_with('_') && field.name.ends_with("ID") && field.name.len() > 3;
+            if !is_relation_id && !field_exists(&field.name) {
+                return Err(QueryError::undefined_field(
+                    &field.name,
+                    &select.collection_name,
+                ));
             }
         }
     }
