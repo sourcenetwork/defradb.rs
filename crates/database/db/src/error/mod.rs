@@ -349,6 +349,10 @@ pub enum Error {
     #[error(transparent)]
     BlobUpload(#[from] crate::write::blob_upload::BlobUploadError),
 
+    /// The embedded Blob writer is gone: it ended or a write failed.
+    #[error("blob writer is closed")]
+    BlobWriterClosed,
+
     #[error(transparent)]
     Transaction(query::QueryError),
 

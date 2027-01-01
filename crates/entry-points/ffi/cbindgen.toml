@@ -81,6 +81,10 @@ static inline struct DefraResult defra_block_verify(uintptr_t target, const char
     return defra_block_verify_sized(target, cid, key_type, public_key, &opts, (uint32_t)sizeof opts);
 }
 
+static inline struct DefraResult defra_blob_writer_open(uintptr_t target, const char *collection, const char *field, DefraBlobWriterOptions opts) {
+    return defra_blob_writer_open_sized(target, collection, field, &opts, (uint32_t)sizeof opts);
+}
+
 static inline struct DefraResult defra_collection_add(uintptr_t target, const char *sdl, DefraCollectionAddOptions opts) {
     return defra_collection_add_sized(target, sdl, &opts, (uint32_t)sizeof opts);
 }

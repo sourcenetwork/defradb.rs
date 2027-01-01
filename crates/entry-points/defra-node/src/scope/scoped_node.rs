@@ -1,5 +1,6 @@
 //! A node acting as a caller, outside any transaction.
 
+use db::write::blob_stream::BlobStream;
 use defra_core::signing::SigningConfig;
 use defra_core::{RequestContext, TxnId};
 use identity::Did;
@@ -119,6 +120,18 @@ impl<'n> ScopedNode<'n> {
         core.execute_request(&context, request)
             .await
             .unwrap_or_else(crate::Error::into_response)
+    }
+
+    /// Open a writer for the Blob `field` of `collection`: it takes a value of
+    /// any size in chunks, outside any transaction, and answers the hash and
+    /// size a write of the same caller may name it by.
+    pub async fn write_blob(&self, collection: &str, field: &str) -> Result<BlobStream> {
+        let (_, context) = self.in_scope();
+        Ok(self
+            .node
+            .database()
+            .write_blob(&context, collection, field)
+            .await?)
     }
 
     transactional_ops!(forward);

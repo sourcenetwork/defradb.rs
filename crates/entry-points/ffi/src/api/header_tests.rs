@@ -7,6 +7,7 @@ use std::path::Path;
 
 const SOURCES: &[&str] = &[
     "acp.rs",
+    "blob.rs",
     "collection.rs",
     "document.rs",
     "identity.rs",
@@ -124,8 +125,8 @@ fn every_sized_call_has_its_inline_wrapper() {
 }
 
 #[test]
-fn the_api_has_seventy_three_calls_with_options() {
-    assert_eq!(expected().len(), 73);
+fn the_api_has_seventy_four_calls_with_options() {
+    assert_eq!(expected().len(), 74);
 }
 
 #[test]
