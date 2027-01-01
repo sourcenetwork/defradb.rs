@@ -907,7 +907,7 @@ impl DB {
             .await?;
         let known = self.get_all_collection_versions_with_txn(txn).await?;
         let views: Vec<&CollectionVersion> = collections.iter().collect();
-        views::check_blob_members_named(&views, &known)?;
+        ::views::check_blob_members_named(&views, &known)?;
         let created = self
             .stage_new_collections(
                 txn,
