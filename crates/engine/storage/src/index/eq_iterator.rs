@@ -98,7 +98,7 @@ impl ExactMatchIterator {
             // of this value elsewhere must not fail the reader's commit. A
             // writer's own uniqueness check is validated in `UniqueIndex::save`.
             let unique_result = if let Some(value_bytes) = txn.get_parts(&key_prefix, &[]).await? {
-                let doc_short_id = decode_doc_short_id(&value_bytes)?;
+                let doc_short_id = super::unique::decode_holders(&value_bytes)?.0;
                 Some(IndexEntry::new(doc_short_id, values.to_vec()))
             } else {
                 None

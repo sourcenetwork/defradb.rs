@@ -28,7 +28,8 @@ Plan ==  \* Decide which indexes get a fresh walk.
     \/ (version < 9 /\ IsId /\ Fault # "SkipId")  \* Replace obsolete identity keys.
     \/ (version < 8 /\ kind = "json" /\ Fault # "SkipJson")  \* Preserve the earlier repair.
     \/ Fault = "All"  \* Wrongly rebuild unrelated indexes.
-Init == /\ version \in {5,7,8,9}  \* Old, boundary and current stores.
+\* UniqueSurvivor models the additional unique-slot repair through version 9.
+Init == /\ version \in {5,7,8,9,10}  \* Column encoding boundaries and current stores.
         /\ kind \in {"id","ordinary","json"}  \* An ID, a nullable field or older JSON.
         /\ keys = IF Stale THEN {<<0,1>>,<<0,2>>} ELSE Rows("live")  \* Old or live keys.
         /\ phase = "open" /\ rebuilt = FALSE  \* No repair yet.

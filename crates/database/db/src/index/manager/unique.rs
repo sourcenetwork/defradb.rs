@@ -60,37 +60,64 @@ impl IndexManager {
         doc_short_id: u64,
         values: &[document::NormalValue],
     ) -> std::result::Result<(), storage::corekv::Error> {
-        match index.save_storage(datastore, doc_short_id, values).await {
-            Err(storage::corekv::Error::UniqueConstraintViolation) => {
-                let IndexType::Unique(unique) = index else {
-                    return Err(storage::corekv::Error::UniqueConstraintViolation);
-                };
-                if self.collection_id.is_empty() {
-                    return Err(storage::corekv::Error::UniqueConstraintViolation);
-                }
-                let Some(holder) = unique.conflicting_doc_id(datastore, values).await? else {
-                    return Err(storage::corekv::Error::UniqueConstraintViolation);
-                };
-                if holder == doc_short_id {
-                    // Re-indexing the same document with the same values is
-                    // idempotent, not a conflict (content-addressed docIDs make
-                    // identical-content recreates land on the same id).
-                    return unique.save_blind(datastore, doc_short_id, values).await;
-                }
-                if doc_is_live(datastore, &self.collection_id, holder).await? {
-                    return Err(storage::corekv::Error::UniqueConstraintViolation);
-                }
-                tracing::info!(
-                    collection_id = %self.collection_id,
-                    index = %index.description().name,
-                    stale_doc_short_id = holder,
-                    new_doc_short_id = doc_short_id,
-                    "reclaimed stale unique index entry pointing at a deleted or missing document"
-                );
-                unique.save_blind(datastore, doc_short_id, values).await
-            }
-            other => other,
+        let claims = self
+            .save_or_get_conflict(datastore, index, doc_short_id, values)
+            .await?;
+        if claims.is_empty() {
+            Ok(())
+        } else {
+            Err(storage::corekv::Error::UniqueConstraintViolation)
         }
+    }
+
+    /// Return the live holders in public order only on a real conflict. Most
+    /// saves need no additional reads or allocation. On a damaged slot, finding
+    /// a stale winner does not mean every other claim has gone away.
+    async fn save_or_get_conflict(
+        &self,
+        datastore: &mut NamespaceView,
+        index: &IndexType,
+        doc_short_id: u64,
+        values: &[document::NormalValue],
+    ) -> storage::corekv::Result<Vec<u64>> {
+        match index.save_storage(datastore, doc_short_id, values).await {
+            Ok(()) => return Ok(Vec::new()),
+            Err(storage::corekv::Error::UniqueConstraintViolation) => {}
+            Err(error) => return Err(error),
+        }
+        let IndexType::Unique(unique) = index else {
+            return Err(storage::corekv::Error::UniqueConstraintViolation);
+        };
+        let mut holders = unique.holders(datastore, values).await?;
+        if holders.is_empty() || self.collection_id.is_empty() {
+            return Err(storage::corekv::Error::UniqueConstraintViolation);
+        }
+        let mut live = 0;
+        for i in 0..holders.len() {
+            let id = holders[i];
+            if id == doc_short_id || doc_is_live(datastore, &self.collection_id, id).await? {
+                holders[live] = id;
+                live += 1;
+            } else {
+                tracing::info!(collection_id = %self.collection_id, index = %index.description().name,
+                    stale_doc_short_id = id, "discarding a stale unique index claim");
+            }
+        }
+        if live == 0 {
+            unique.save_blind(datastore, doc_short_id, values).await?;
+            return Ok(Vec::new());
+        }
+        if holders[..live].contains(&doc_short_id) {
+            // Replay of either the winner or another claimant is idempotent.
+            if live != holders.len() {
+                unique
+                    .save_holders(datastore, values, &holders[..live])
+                    .await?;
+            }
+            return Ok(Vec::new());
+        }
+        holders.truncate(live);
+        Ok(holders)
     }
 
     /// Save an index entry while resolving live unique conflicts deterministically (#1111/#1308).
@@ -119,61 +146,49 @@ impl IndexManager {
         doc_id: &str,
         values: &[document::NormalValue],
     ) -> std::result::Result<Option<events::UniqueIndexConflictData>, storage::corekv::Error> {
-        match self
-            .save_healing_stale_unique(datastore, index, doc_short_id, values)
-            .await
-        {
-            Ok(()) => Ok(None),
-            Err(storage::corekv::Error::UniqueConstraintViolation) => {
-                let IndexType::Unique(unique) = index else {
-                    return Err(storage::corekv::Error::UniqueConstraintViolation);
-                };
-                let Some(holder) = unique.conflicting_doc_id(datastore, values).await? else {
-                    return Err(storage::corekv::Error::UniqueConstraintViolation);
-                };
-                // The deterministic winner is decided on the PUBLIC DocID, which
-                // is byte-identical on every replica. The holder is stored as a
-                // node-local short id (different per node), so it must be resolved
-                // back to its public DocID before comparison — comparing short ids
-                // would let replicas pick different winners and silently diverge.
-                let Some(holder_doc_id) = holder_public_doc_id(systemstore, holder).await? else {
-                    return Err(storage::corekv::Error::UniqueConstraintViolation);
-                };
-                if doc_id < holder_doc_id.as_str() {
-                    unique.save_blind(datastore, doc_short_id, values).await?;
-                    tracing::error!(
-                        collection_id = %self.collection_id,
-                        index = %index.description().name,
-                        winner_doc_id = %doc_id,
-                        unindexed_doc_id = %holder_doc_id,
-                        "unique index conflict: incoming document wins the \
-                         deterministic pick; the previous holder is no longer indexed"
-                    );
-                    Ok(Some(events::UniqueIndexConflictData {
-                        collection_id: self.collection_id.to_string(),
-                        index: index.description().name.clone(),
-                        winner_doc_id: doc_id.to_string(),
-                        unindexed_doc_id: holder_doc_id.to_string(),
-                    }))
-                } else {
-                    tracing::error!(
-                        collection_id = %self.collection_id,
-                        index = %index.description().name,
-                        winner_doc_id = %holder_doc_id,
-                        unindexed_doc_id = %doc_id,
-                        "unique index conflict: existing holder wins the \
-                         deterministic pick; the incoming document is persisted unindexed"
-                    );
-                    Ok(Some(events::UniqueIndexConflictData {
-                        collection_id: self.collection_id.to_string(),
-                        index: index.description().name.clone(),
-                        winner_doc_id: holder_doc_id.to_string(),
-                        unindexed_doc_id: doc_id.to_string(),
-                    }))
+        let mut holders = self
+            .save_or_get_conflict(datastore, index, doc_short_id, values)
+            .await?;
+        let Some(&holder) = holders.first() else {
+            return Ok(None);
+        };
+        let IndexType::Unique(unique) = index else {
+            return Err(storage::corekv::Error::UniqueConstraintViolation);
+        };
+        // The stored numbers are node-local. Resolve public IDs to place a new
+        // claimant, so removing the head promotes the same ID on every replica.
+        let holder_doc_id = holder_public_doc_id(systemstore, holder)
+            .await?
+            .ok_or(storage::corekv::Error::UniqueConstraintViolation)?;
+        let mut at = 0;
+        if doc_id > holder_doc_id.as_str() {
+            at = 1;
+            while at < holders.len() {
+                let other = holder_public_doc_id(systemstore, holders[at])
+                    .await?
+                    .ok_or(storage::corekv::Error::UniqueConstraintViolation)?;
+                if doc_id < other.as_str() {
+                    break;
                 }
+                at += 1;
             }
-            Err(other) => Err(other),
         }
+        holders.insert(at, doc_short_id);
+        unique.save_holders(datastore, values, &holders).await?;
+        let (winner, loser) = if at == 0 {
+            (doc_id.to_owned(), holder_doc_id)
+        } else {
+            (holder_doc_id, doc_id.to_owned())
+        };
+        tracing::error!(collection_id = %self.collection_id, index = %index.description().name,
+            winner_doc_id = %winner, unindexed_doc_id = %loser,
+            "unique index conflict: only the smallest public document ID is visible in the index");
+        Ok(Some(events::UniqueIndexConflictData {
+            collection_id: self.collection_id.to_string(),
+            index: index.description().name.clone(),
+            winner_doc_id: winner,
+            unindexed_doc_id: loser,
+        }))
     }
 
     /// Save one unique value set during a rebuild, after the entries were

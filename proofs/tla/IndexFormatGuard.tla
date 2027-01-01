@@ -9,7 +9,8 @@
 \* prefix. A crash or rebuild failure leaves the stamp old and retry safe.
 \* Each attempt uses a fresh reindex token. A pre-upgrade walk cursor is
 \* never resumed, and a retry starts rebuilding each collection again.
-\* This projection excludes identity indexes (see DocumentIdIndex.tla);
+\* This projection excludes identity and unique repairs (DocumentIdIndex.tla
+\* and UniqueSurvivor.tla model the corresponding format changes);
 \* format 8 is current for it. Formats 5, 6 and 7 need JSON repair: backfill
 \* could have mixed native scalar keys with JSON leaf keys. Format 5 also
 \* lacked empty-array entries. A model collection represents one index;

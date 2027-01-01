@@ -303,7 +303,7 @@ impl RangeIterator {
     }
 
     /// Extract the doc short ID and field values from an index key.
-    fn extract_entry(&self, key: &[u8], value: &[u8]) -> Result<IndexEntry> {
+    fn extract_entry(&self, key: &[u8], value: &[u8], document: Option<u64>) -> Result<IndexEntry> {
         // Decode field values and get remaining bytes (doc short ID suffix)
         let (values, doc_suffix) = self.decode_field_values(key)?;
 
@@ -312,7 +312,10 @@ impl RangeIterator {
 
         let doc_short_id = if self.is_unique && !never_unique && !value.is_empty() {
             // Unique index with non-NULL value: doc short ID is in the value
-            decode_doc_short_id(value)?
+            let (winner, mut others) = super::unique::decode_holders(value)?;
+            document
+                .filter(|id| *id != winner && others.any(|other| other == *id))
+                .unwrap_or(winner)
         } else {
             // Simple index or unique with NULL: doc short ID is in the key suffix
             Self::extract_doc_short_id_from_suffix(doc_suffix)?
@@ -441,10 +444,14 @@ fn prefix_successor(prefix: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl IndexIterator for RangeIterator {
-    async fn next(&mut self) -> Result<Option<IndexEntry>> {
+impl RangeIterator {
+    /// Recover the old rows of one document, including a hidden unique claim
+    /// whose opaque JSON can no longer be projected from the document body.
+    pub async fn next_for_document(&mut self, id: u64) -> Result<Option<IndexEntry>> {
+        self.next_matching(Some(id)).await
+    }
+
+    async fn next_matching(&mut self, document: Option<u64>) -> Result<Option<IndexEntry>> {
         if self.exhausted {
             return Ok(None);
         }
@@ -490,7 +497,10 @@ impl IndexIterator for RangeIterator {
                         continue;
                     }
 
-                    let entry = self.extract_entry(&kv.key, &kv.value)?;
+                    let entry = self.extract_entry(&kv.key, &kv.value, document)?;
+                    if document.is_some_and(|id| id != entry.doc_short_id) {
+                        continue;
+                    }
                     return Ok(Some(entry));
                 }
                 None => {
@@ -499,6 +509,14 @@ impl IndexIterator for RangeIterator {
                 }
             }
         }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl IndexIterator for RangeIterator {
+    async fn next(&mut self) -> Result<Option<IndexEntry>> {
+        self.next_matching(None).await
     }
 
     async fn close(&mut self) -> Result<()> {

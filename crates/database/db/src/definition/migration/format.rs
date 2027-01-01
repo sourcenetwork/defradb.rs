@@ -23,7 +23,8 @@ use crate::DB;
 /// arrays as JSON leaves, just like fresh writes. A store may contain both
 /// native and leaf keys for one document, so the rebuild clears both first.
 /// Version 9 replaces null `_docID` columns with public document IDs.
-pub const CURRENT_INDEX_FORMAT: u32 = 9;
+/// Version 10 preserves every live claim behind a unique index winner.
+pub const CURRENT_INDEX_FORMAT: u32 = 10;
 
 /// Systemstore key holding the format the indexes on disk were written with.
 pub use storage::keys::systemstore::INDEX_FORMAT_KEY;
@@ -111,7 +112,7 @@ impl DB {
             Some(CURRENT_INDEX_FORMAT) => {
                 return self.rebuild_indexes_owed(CURRENT_INDEX_FORMAT).await
             }
-            Some(format @ 5..=8) => self.rebuild_indexes_owed(format).await?,
+            Some(format @ 5..=9) => self.rebuild_indexes_owed(format).await?,
             _ => self.rebuild_every_index(stored).await?,
         }
         self.stamp_index_format().await
@@ -139,7 +140,8 @@ impl DB {
                     collection.write_indexes()
                 };
                 for index in indexes {
-                    if (format < 9 && crate::index::indexes_doc_id(index))
+                    if (format < 10 && index.is_ordered() && index.resolved_unique())
+                        || (format < 9 && crate::index::indexes_doc_id(index))
                         || (format < 8 && uses_json_leaves(index, collection.schema()))
                     {
                         reset = true;

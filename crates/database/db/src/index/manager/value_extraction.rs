@@ -75,10 +75,8 @@ impl IndexManager {
         )
         .await?;
         let mut values = Vec::new();
-        while let Some(entry) = entries.next().await? {
-            if entry.doc_short_id == doc_short_id {
-                values.push(entry.values);
-            }
+        while let Some(entry) = entries.next_for_document(doc_short_id).await? {
+            values.push(entry.values);
         }
         entries.close().await?;
         Ok(values)
@@ -136,7 +134,26 @@ impl IndexManager {
             }
             result => result?,
         };
-        Ok((old != new).then_some((old, new)))
+        if old == new {
+            return Ok(None);
+        }
+        // In a multi-valued unique index a surviving leaf may also belong to
+        // a peer. Deleting and re-claiming it would turn an unchanged claim
+        // into a new local uniqueness violation.
+        if desc.resolved_unique() && (old.len() > 1 || new.len() > 1) {
+            let mut retained = rapidhash::RapidHashSet::new();
+            for values in &new {
+                retained.insert(self.encode_index_key(desc, values)?);
+            }
+            let mut removed = Vec::new();
+            for values in old {
+                if !retained.contains(&self.encode_index_key(desc, &values)?) {
+                    removed.push(values);
+                }
+            }
+            return Ok(Some((removed, new)));
+        }
+        Ok(Some((old, new)))
     }
 
     /// Project owned rows onto their opaque columns as a tuple: a unique

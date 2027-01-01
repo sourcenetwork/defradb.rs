@@ -3620,7 +3620,7 @@ fn remote_composite_merge_with_unique_index_twin_conflict_merges_via_canonical_p
 
 /// #1128 composed with #1126: #1126's merge-path resolution heals the
 /// common live-twin case (above), but its degenerate arms — reached when
-/// `UniqueIndex::conflicting_doc_id` cannot identify a holder for a key
+/// `UniqueIndex::holders` cannot identify a holder for a key
 /// it just observed as present — still propagate
 /// `storage::corekv::Error::UniqueConstraintViolation` unchanged. That is
 /// internal index-state inconsistency (damaged data), not a live
@@ -3746,7 +3746,7 @@ async fn read_session_doc(
 /// `make_handler_with_unique_index_schema`) with an entry whose key is
 /// present but whose value is empty. `UniqueIndex::save()` treats
 /// key-presence alone as a violation regardless of value content, while
-/// `conflicting_doc_id()` only reports a holder for a non-empty value —
+/// `holders()` only reports claims for a non-empty value —
 /// so a merge that targets `session_id` afterward trips the degenerate
 /// arm in `save_healing_stale_unique`/`save_resolving_unique_conflict`
 /// (#1126) that #1128's classification seam still converts to

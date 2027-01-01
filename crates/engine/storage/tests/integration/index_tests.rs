@@ -564,6 +564,129 @@ fn test_composite_unique_partial_null_second_field() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.unique_survivor")]
+fn unique_update_preserves_singleton_across_equivalent_encodings() {
+    on_workers(|| async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let index = UniqueIndex::new(1, unique_index_description());
+        let original = [NormalValue::String("alice".into())];
+        index.save(&mut txn, 1, &original).await.unwrap();
+
+        for equivalent in [
+            [NormalValue::Bytes(b"alice".to_vec())],
+            [NormalValue::NillableString(Some("alice".into()))],
+        ] {
+            index
+                .update(&mut txn, 1, &original, &equivalent)
+                .await
+                .unwrap();
+            assert_eq!(index.holders(&txn, &original).await.unwrap(), [1]);
+            assert!(matches!(
+                index.save(&mut txn, 2, &equivalent).await,
+                Err(storage::corekv::Error::UniqueConstraintViolation)
+            ));
+        }
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.unique_survivor")]
+fn unique_empty_slot_blocks_save_until_deleted() {
+    use storage::corekv::Writer;
+    use storage::keys::{IndexDataStoreKey, IndexedField};
+
+    on_workers(|| async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let index = UniqueIndex::new(1, unique_index_description());
+        let values = [NormalValue::String("alice".into())];
+        let key = IndexDataStoreKey::new(
+            1,
+            index.id(),
+            vec![IndexedField::new(values[0].clone(), false)],
+        )
+        .try_bytes()
+        .unwrap();
+        txn.set(&key, &[]).await.unwrap();
+
+        assert!(index.holders(&txn, &values).await.unwrap().is_empty());
+        assert!(matches!(
+            index.save(&mut txn, 1, &values).await,
+            Err(storage::corekv::Error::UniqueConstraintViolation)
+        ));
+        index.delete(&mut txn, 1, &values).await.unwrap();
+        index.save(&mut txn, 2, &values).await.unwrap();
+        assert_eq!(index.holders(&txn, &values).await.unwrap(), [2]);
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.unique_survivor")]
+fn unique_reads_and_updates_preserve_competing_claims() {
+    use storage::index::IndexIterator;
+    on_workers(|| async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let index = UniqueIndex::new(1, unique_index_description());
+        let old = [NormalValue::String("old".into())];
+        let moved = [NormalValue::String("new".into())];
+        index
+            .save_holders(&mut txn, &old, &[5000, 2, 300])
+            .await
+            .unwrap();
+        index.update(&mut txn, 5000, &old, &old).await.unwrap();
+        index.delete(&mut txn, 2, &old).await.unwrap();
+        for expected in [5000, 300] {
+            let mut exact = index.get(&txn, &old).await.unwrap();
+            assert_eq!(exact.next().await.unwrap().unwrap().doc_short_id, expected);
+            assert!(exact.next().await.unwrap().is_none());
+            exact.close().await.unwrap();
+            assert_eq!(
+                index.conflicting_entry_validated(&txn, &old).await.unwrap(),
+                Some(expected)
+            );
+            for reverse in [false, true] {
+                let mut range = index.scan_prefix(&txn, &old, reverse).await.unwrap();
+                assert_eq!(range.next().await.unwrap().unwrap().doc_short_id, expected);
+                assert!(range.next().await.unwrap().is_none());
+                range.close().await.unwrap();
+            }
+            if expected == 5000 {
+                let mut maintenance = index.scan(&txn, false).await.unwrap();
+                let hidden = maintenance.next_for_document(300).await.unwrap().unwrap();
+                assert_eq!(hidden.doc_short_id, 300);
+                assert!(maintenance.next_for_document(300).await.unwrap().is_none());
+                maintenance.close().await.unwrap();
+                // A range scan decodes a string key as bytes. Its values must
+                // still identify the same physical slot during maintenance.
+                assert_eq!(
+                    index
+                        .conflicting_doc_id(&txn, &hidden.values)
+                        .await
+                        .unwrap(),
+                    Some(5000)
+                );
+                index
+                    .update(&mut txn, 5000, &hidden.values, &old)
+                    .await
+                    .unwrap();
+                assert_eq!(index.holders(&txn, &old).await.unwrap(), [5000, 300]);
+                index.update(&mut txn, 5000, &old, &moved).await.unwrap();
+            }
+        }
+        assert_eq!(
+            index.conflicting_doc_id(&txn, &moved).await.unwrap(),
+            Some(5000)
+        );
+        index.delete(&mut txn, 300, &old).await.unwrap();
+        assert_eq!(index.conflicting_doc_id(&txn, &old).await.unwrap(), None);
+        index.save(&mut txn, 2, &old).await.unwrap();
+        assert_eq!(index.conflicting_doc_id(&txn, &old).await.unwrap(), Some(2));
+    });
+}
+
+#[test]
 fn test_composite_unique_enforced_on_non_null() {
     on_workers(|| async {
         let store = RegolithStore::in_memory().unwrap();

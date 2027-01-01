@@ -35,6 +35,23 @@ Index behaviour beyond what Go's integration suite checks.
 
 Secondary index entries occupy a keyspace disjoint from document and schema-version keys. Querying and dropping an index or truncating its collection leaves other collections' documents and definitions intact, including for collection short IDs whose legacy index prefixes overlapped other key families.
 
+# `defra.index.unique_survivor`: A shared unique value stays indexed until the last holder leaves
+
+- **Parents:** ["defra.index"]
+- **Scenarios:** ["index::unique_survivor::a_unique_lookup_promotes_the_surviving_document", "manager::unique_boundaries::three_claimants_promote_in_public_id_order", "unique_upgrade::an_upgrade_recovers_the_surviving_unique_holder", "index_tests::unique_reads_and_updates_preserve_competing_claims", "index_tests::unique_update_preserves_singleton_across_equivalent_encodings", "index_tests::unique_empty_slot_blocks_save_until_deleted"]
+- **Scope:** "Testo observes the promoted document but cannot install historical slot formats or inspect the stored claimants. Native tests in crates/database/db/tests/index/manager.rs, crates/database/db/tests/index/unique_upgrade.rs and crates/engine/storage/tests/integration/index_tests.rs cover those boundaries."
+
+If replicas create different documents with the same unique email, a lookup
+shows the smallest public document ID. When that document is deleted or its
+email changes, the next smallest remaining ID is immediately searchable.
+Removing a different document or receiving the same document again does not
+change the winner. Local writes cannot claim the email until everyone leaves.
+Reading the same key back as bytes instead of text does not release it.
+A damaged zero-byte entry blocks a claim until deleted. A replicated claim
+against that entry is rejected, not retried as a storage failure.
+Null entries remain independent. Opening an older store restores these choices
+from the live documents, including stores written with index formats 8 and 9.
+
 # `defra.index.unique_writer`: Unique-index errors name only the writer
 
 - **Parents:** ["defra.index"]

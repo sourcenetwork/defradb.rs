@@ -92,6 +92,7 @@ mod remove_indexed_field;
 mod resume_after_open;
 mod status;
 mod unique_refusal_code;
+mod unique_survivor;
 mod unique_writer;
 mod update_filter;
 mod update_filter_candidates;

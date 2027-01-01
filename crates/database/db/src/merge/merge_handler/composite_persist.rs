@@ -456,8 +456,8 @@ impl DbMergeHandler {
                     // unique-conflict case deterministically without erroring.
                     // What still surfaces `UniqueConstraintViolation` here are
                     // the degenerate arms (non-Unique index type mismatch,
-                    // empty collection_id, `conflicting_doc_id` returning
-                    // None) — internal index-state inconsistency, not a
+                    // empty collection_id, no holders for an occupied
+                    // slot) — internal index-state inconsistency, not a
                     // transient storage failure. Classify and reject rather
                     // than retrying forever.
                     if e.is_unique_constraint_violation() {

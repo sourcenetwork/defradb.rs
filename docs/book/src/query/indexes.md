@@ -24,6 +24,9 @@ typed conflict. Two subtleties are deliberate:
   the lexicographically smallest public DocID wins the entry, both documents exist, and a
   `UniqueIndexConflict` event tells the operator. Local writes stay strict; only
   replicated concurrency resolves this way.
+  If that winner is deleted or moves to a different value, the index immediately
+  shows the smallest remaining public DocID. The value becomes available for a
+  new local write only after its last holder leaves.
 
 ## Full-text
 
