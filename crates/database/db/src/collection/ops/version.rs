@@ -195,11 +195,13 @@ impl crate::database::DB {
     }
 
     /// An import's activation of a stored version (`defra.backup.car.import`):
-    /// as an activation, except that a generated chunk collection is restored
-    /// with its parent, as the collection that made it serves it. A user
-    /// activates no chunk collection of its own, and is refused as
+    /// as an activation, with two exceptions. A generated chunk collection is
+    /// restored with its parent, as the collection that made it serves it: a
+    /// user activates no chunk collection of its own, and is refused as
     /// `ensure_admin_changeable` refuses, but an import restores the node the
-    /// backup was taken from, chunk collections and all.
+    /// backup was taken from, chunk collections and all. And no name is refused
+    /// as reserved (`defra.collection_version.define.builtin_type_names`): an
+    /// import activates what its backup records as active.
     #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     pub(crate) async fn stage_restored_collection_version(
         &self,

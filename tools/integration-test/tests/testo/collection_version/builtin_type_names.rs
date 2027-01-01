@@ -1,7 +1,9 @@
 //! Collection names that clash with built-in GraphQL types are refused.
 
+use std::collections::BTreeMap;
+
 use integration_test::actions::{
-    AddCollection, GetCollections, PatchCollection, Request, SetActiveCollectionVersion,
+    AddCollection, AddView, GetCollections, PatchCollection, Request, SetActiveCollectionVersion,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -22,6 +24,70 @@ fn refused_name(sdl: &str, name: &str) {
         .into()])
     }
     .execute();
+}
+
+/// A view's types are new collections, its embedded ones included, so one
+/// reserved name refuses the whole view.
+fn refused_view(view_sdl: &str) {
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(vec![
+            AddCollection {
+                sdl: "type Author { name: String  books: [Book] } \
+                      type Book { name: String  author: Author }"
+                    .into(),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                query: "Author { name books { name } }".into(),
+                sdl: view_sdl.into(),
+                expected_error: Some("schema type already exists. Name: Commit".into()),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                get_inactive: Some(true),
+                expected_data: json!({
+                    "collections": m::unordered(json!([
+                        m::object(json!({ "Name": "Author" })),
+                        m::object(json!({ "Name": "Book" })),
+                    ])),
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ])
+    }
+    .execute();
+}
+
+/// The node's one active collection is a placeholder called `name`.
+fn only_placeholder(name: &str, capture: BTreeMap<String, String>) -> GetCollections {
+    GetCollections {
+        expected_data: json!({
+            "collections": [m::object(json!({ "Name": name, "IsPlaceholder": true }))],
+        }),
+        common: Common {
+            capture,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// As [`only_placeholder`], still on the version captured as `placeholder`.
+fn unchanged_placeholder(name: &str) -> GetCollections {
+    GetCollections {
+        expected_data: json!({
+            "collections": [m::object(json!({
+                "Name": name,
+                "IsPlaceholder": true,
+                "VersionID": m::r("placeholder"),
+            }))],
+        }),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -58,6 +124,24 @@ fn ordinary_collection_name_is_accepted() {
 
 #[test]
 #[mantra_macros::req_test("defra.collection_version.define.builtin_type_names")]
+fn view_under_a_built_in_name_is_refused() {
+    refused_view(
+        "type Commit @materialized(if: false) { name: String  books: [BookView] } \
+         interface BookView { name: String }",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.define.builtin_type_names")]
+fn view_embedding_a_built_in_name_is_refused() {
+    refused_view(
+        "type AuthorView @materialized(if: false) { name: String  books: [Commit] } \
+         interface Commit { name: String }",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.collection_version.define.builtin_type_names")]
 fn renaming_a_placeholder_to_a_built_in_name_is_refused() {
     TestCase {
         client_types: Some(RUST_CLIENTS),
@@ -73,6 +157,11 @@ fn renaming_a_placeholder_to_a_built_in_name_is_refused() {
                 ..Default::default()
             }
             .into(),
+            only_placeholder(
+                "Users",
+                captures([("placeholder", "/collections/0/VersionID")]),
+            )
+            .into(),
             PatchCollection {
                 patch: r#"[
                     { "op": "replace", "path": "/Users/Name", "value": "Commit" },
@@ -83,6 +172,7 @@ fn renaming_a_placeholder_to_a_built_in_name_is_refused() {
                 ..Default::default()
             }
             .into(),
+            unchanged_placeholder("Users").into(),
         ])
     }
     .execute();
@@ -110,6 +200,11 @@ fn making_a_built_in_named_placeholder_concrete_is_refused() {
                 ..Default::default()
             }
             .into(),
+            only_placeholder(
+                "Commit",
+                captures([("placeholder", "/collections/0/VersionID")]),
+            )
+            .into(),
             PatchCollection {
                 patch: r#"[{ "op": "replace", "path": "/Commit/IsPlaceholder", "value": false }]"#
                     .into(),
@@ -117,6 +212,7 @@ fn making_a_built_in_named_placeholder_concrete_is_refused() {
                 ..Default::default()
             }
             .into(),
+            unchanged_placeholder("Commit").into(),
         ])
     }
     .execute();

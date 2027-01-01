@@ -14,7 +14,8 @@ as active. Three checks guard those doors with one fixed list of reserved
 names: `reserved_name_errors` for new collections,
 `validate_collection_name_reserved` for patches, and
 `DB::stage_collection_version` for activations. An import is let through the
-last one: it gives back what a node already served, so its names are not new.
+last one: it activates what the backup records as active, without checking
+those names.
 
 An activated version is served under two names, which a placeholder rename
 leaves different: the one its definition carries, which its types take, and
