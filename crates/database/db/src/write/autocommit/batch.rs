@@ -503,6 +503,7 @@ impl DocMutator for BatchMutator {
         self.validate_collection_for_write(&collection).await?;
         ensure_collection_is_active(&self.db, collection_name, &collection)?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc).await?;
         let chunk_plans = crate::chunk::sync::plan_chunks(
             collection.schema(),
             &doc,
@@ -648,6 +649,7 @@ impl DocMutator for BatchMutator {
         self.validate_collection_for_write(&collection).await?;
         ensure_collection_is_active(&self.db, collection_name, &collection)?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc).await?;
         let mut chunk_plans = crate::chunk::sync::plan_chunks(
             collection.schema(),
             &doc,

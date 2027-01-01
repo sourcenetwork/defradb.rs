@@ -159,3 +159,32 @@ fn a_related_document_at_an_older_commit_answers_its_blob() {
         .into(),
     ]);
 }
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read.version")]
+fn an_older_commit_reads_the_pieces_of_its_own_value() {
+    let value: Vec<u8> = (0..200 * 1024u32).map(|i| (i % 251) as u8).collect();
+    on_rust(vec![
+        add(recording(None)),
+        stores(
+            "Recording",
+            json!({ "title": "talk", "audio": STANDARD.encode(&value) }),
+            "doc",
+        ),
+        captures_commit("Recording", "doc"),
+        updates("Recording", "doc", json!({ "audio": "d29ybGQh" })),
+        Request {
+            expected_data: json!({
+                "Recording": [{
+                    "audio": { "size": value.len(), "bytes": STANDARD.encode(&value) },
+                    "part": { "bytes": STANDARD.encode(&value[100_000..101_024]) },
+                }]
+            }),
+            ..at_commit(
+                "Recording",
+                "audio { size bytes } part: audio { bytes(offset: 100000, length: 1024) }",
+            )
+        }
+        .into(),
+    ]);
+}

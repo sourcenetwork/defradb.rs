@@ -93,6 +93,8 @@ impl Planner {
         // are needed for correct field renaming during JSON filtering. The
         // view's own field has the selection's alias, if it has one.
         for field_json in source_fields_json {
+            // A Blob's stored members are the reads it was asked for, not a
+            // relation's fields, so they must not filter the Blob value.
             if is_blob_member_json(source_collection.as_deref(), field_json) {
                 continue;
             }

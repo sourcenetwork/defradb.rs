@@ -87,3 +87,7 @@ pub fn lists_pieces(collection: &str, field: &str, record: Value) -> Actions {
     }
     .into()
 }
+
+/// A cut value that still fits, in base64, in the one argument the CLI's update
+/// takes it as: Linux caps an argument at 128 KiB.
+pub const LARGE_UPDATE: usize = 80 * 1024;

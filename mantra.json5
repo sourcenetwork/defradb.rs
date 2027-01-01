@@ -62,6 +62,8 @@
             { path: "crates/engine/query/src/planner/builder/cursor/", source: "content", pattern: "*/round_trip.rs" },
             // The transaction test pins an inactive writer during definition deletion.
             { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
+            // How a value is cut into pieces and listed is not visible to a client.
+            { path: "crates/foundation/pieces/", source: "content", pattern: "*.rs" },
             // Only the database handle distinguishes the typed error after close.
             { path: "crates/database/db/src/database/", source: "content", pattern: "*/close_tests.rs" },
             // Node tests of requirements testo cannot reach: testo cannot

@@ -75,6 +75,15 @@ impl LensedAutoCommitFetcher {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for LensedAutoCommitFetcher {
+    async fn blob_bytes(
+        &self,
+        root: defra_core::ListRoot,
+        offset: u64,
+        len: u64,
+    ) -> query::error::Result<Vec<u8>> {
+        query::fetcher::read_blob_bytes(self.db.piece_store(), root, offset, len).await
+    }
+
     fn nac_enabled(&self) -> bool {
         self.db.nac_manager().is_some()
     }
