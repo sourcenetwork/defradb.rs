@@ -192,7 +192,7 @@ Peer key loading (`PeerKeyLoad`):
 Ordering publishers by a book's author (`OrderChain`):
 
 - `OrderChain.forwarded`: `[propext, Quot.sound]`. Each join passes on the remaining path.
-- `materialized`, `same_page`: *(no axioms)*
+- `private_fields`, `materialized`, `same_page`: *(no axioms)*. Each projection adds only the missing suffix and yields the same page.
 - `projected`: `[propext]`. A sort key does not become an extra result field.
 
 Hybrid pinc identity (`PincHybridIdentity`):

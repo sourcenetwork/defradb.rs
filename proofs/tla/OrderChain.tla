@@ -1,15 +1,23 @@
+---- MODULE OrderChain ---- \* Model one publisher pair in either insertion order.
 \* Publisher names and author names agree, but book titles run the opposite way.
 \* Plan each hop, compare two rows, page, and return just the chosen fields.
 \* The next request reverses direction. Missing keys must not become ties.
-\* Rust: crates/engine/query/src/planner/joins/selection.rs order_paths, collect_synthetic_order_selects
-\* Rust: crates/engine/query/src/planner/joins/child_mapping.rs enrich_child_scan_mapping_from_order_by
-\* Rust: crates/engine/query/src/planner/joins/sub_joins.rs apply_relation_sub_joins
-\* Rust: crates/engine/query/src/planner/joins/join_one.rs assemble_type_join_one
-\* Rust: crates/engine/query/src/plan/orderby.rs get_field_value_static, traverse_nested_value
-\* Rust: crates/engine/query/src/planner/builder/ordering_only.rs ordering_only_fields
-\* Rust: crates/engine/query/src/runner/query/nested.rs execute_nested_select_with_planner
-\* Rust: crates/engine/query/src/plan/limit.rs next
----- MODULE OrderChain ---- \* Model one publisher pair in either insertion order.
+\* Rust: crates/engine/query/src/planner/joins/selection.rs
+\* `order_paths`, `collect_synthetic_order_selects`
+\* Rust: crates/engine/query/src/planner/joins/child_mapping.rs
+\* `enrich_child_scan_mapping_from_order_by`
+\* Rust: crates/engine/query/src/planner/joins/sub_joins.rs
+\* `apply_relation_sub_joins`
+\* Rust: crates/engine/query/src/planner/joins/join_one.rs
+\* `assemble_type_join_one`
+\* Rust: crates/engine/query/src/plan/orderby.rs
+\* `get_field_value_static`, `traverse_nested_value`
+\* Rust: crates/engine/query/src/planner/builder/ordering_only.rs
+\* `ordering_only_fields`
+\* Rust: crates/engine/query/src/runner/query/nested.rs
+\* `execute_nested_select_with_planner`
+\* Rust: crates/engine/query/src/plan/limit.rs
+\* `next`
 EXTENDS Integers \* Use numeric ranks for the two rows and positions in the path.
 CONSTANT Fault \* Break a single rule, or leave them all intact.
 VARIABLES hops, shown, inverse, scan, skip, asc, phase, book, author, key, first, row, visible \* Track one request.

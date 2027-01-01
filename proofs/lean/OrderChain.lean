@@ -1,14 +1,26 @@
--- A path is a sequence of relation names ending at a scalar.  At each hop we
--- carry just the remaining names, never a request to sort the child rows.
--- Sorting with these private keys must give the same page as displaying them.
--- Rust: crates/engine/query/src/planner/joins/selection.rs order_paths, collect_synthetic_order_selects
--- Rust: crates/engine/query/src/planner/joins/child_mapping.rs enrich_child_scan_mapping_from_order_by
--- Rust: crates/engine/query/src/planner/joins/sub_joins.rs apply_relation_sub_joins
--- Rust: crates/engine/query/src/planner/joins/join_one.rs assemble_type_join_one
--- Rust: crates/engine/query/src/plan/orderby.rs get_field_value_static, traverse_nested_value
--- Rust: crates/engine/query/src/planner/builder/ordering_only.rs ordering_only_fields
--- Rust: crates/engine/query/src/runner/query/nested.rs execute_nested_select_with_planner
--- Rust: crates/engine/query/src/plan/limit.rs next
+/-!
+A reader sorts publishers by author name without necessarily displaying it.
+At each join the planner adds only the missing fields and passes on the
+remaining path, not a request to sort child rows. Hiding the sort key must
+neither change the page nor add a field to the result.
+
+Rust: crates/engine/query/src/planner/joins/selection.rs
+`order_paths`, `collect_synthetic_order_selects`
+Rust: crates/engine/query/src/planner/joins/child_mapping.rs
+`enrich_child_scan_mapping_from_order_by`
+Rust: crates/engine/query/src/planner/joins/sub_joins.rs
+`apply_relation_sub_joins`
+Rust: crates/engine/query/src/planner/joins/join_one.rs
+`assemble_type_join_one`
+Rust: crates/engine/query/src/plan/orderby.rs
+`get_field_value_static`, `traverse_nested_value`
+Rust: crates/engine/query/src/planner/builder/ordering_only.rs
+`ordering_only_fields`
+Rust: crates/engine/query/src/runner/query/nested.rs
+`execute_nested_select_with_planner`
+Rust: crates/engine/query/src/plan/limit.rs
+`next`
+-/
 namespace OrderChain -- Keep the statements about this planner together.
 
 abbrev Path := List String -- Field names in traversal order.
@@ -42,16 +54,40 @@ inductive View where -- Describe the caller's selected prefix.
   | authorId -- The author is displayed but not the name.
   | authorName -- The entire ordering path is displayed.
 
--- Decide what data reaches the comparator for a row with an arbitrary name rank.
-def joined (v : View) (rank : Nat) : Option Nat := -- A missing dependency would return none.
-  let book := match v with | .publisher => false | _ => true -- A book was explicitly requested.
-  let author := match v with | .authorId | .authorName => true | _ => false -- The author was selected.
-  let name := match v with | .authorName => true | _ => false -- Its name was selected.
+structure Fields where -- Distinguish the two joins from the scalar used for comparison.
+  book : Bool -- Read the publisher's book.
+  author : Bool -- Read that book's author.
+  name : Bool -- Include the author's name in the scan mapping.
+
+def selected : View → Fields -- Record only what the caller asked to see.
+  | .publisher => ⟨false, false, false⟩ -- Both joins are hidden.
+  | .book => ⟨true, false, false⟩ -- The first join already exists.
+  | .authorId => ⟨true, true, false⟩ -- The second join exists but lacks the sort key.
+  | .authorName => ⟨true, true, true⟩ -- The entire chain is visible.
+
+def helpers (v : View) : Fields := -- Add only dependencies absent from this selection.
+  let shown := selected v -- A selected join must be reused rather than synthesized again.
   let order := ["printed", "author", "name"] -- The publisher's comparison path.
-  let child := descend "printed" order -- Only the suffix belongs to the book.
-  let readBook := book || order.head? == some "printed" -- Synthesize the missing first hop.
-  let readAuthor := readBook && (author || child.any (fun p => p.head? == some "author")) -- Reuse or synthesize the second.
-  if readAuthor && (name || child.contains ["author", "name"]) then some rank else none -- Read the required leaf.
+  let child := descend "printed" order -- Forward the suffix even when the book was selected.
+  { book := !shown.book && order.head? == some "printed" -- Create the first join only if hidden.
+    author := !shown.author && child.any (fun p => p.head? == some "author") -- Create a missing author join.
+    name := !shown.name && child.contains ["author", "name"] } -- Add the missing leaf to the scan mapping.
+
+-- Each view needs exactly the suffix not already present in its selection.
+theorem private_fields (v : View) : helpers v = -- Check what the planner adds, not just the final rank.
+    (match v with -- The expected additions follow the caller's stopping point.
+     | .publisher => ⟨true, true, true⟩ -- Build both joins and fetch the leaf.
+     | .book => ⟨false, true, true⟩ -- Reuse the selected book.
+     | .authorId => ⟨false, false, true⟩ -- Only the name is missing.
+     | .authorName => ⟨false, false, false⟩) := by -- No helper is needed for a displayed name.
+  cases v <;> rfl -- Compute the additions independently for each projection.
+
+def joined (v : View) (rank : Nat) : Option Nat := -- Neither a missing join nor a missing leaf can supply a rank.
+  let shown := selected v -- Start with the selected prefix.
+  let added := helpers v -- The planner supplies the remaining suffix.
+  let book := shown.book || added.book -- A hidden book requires the first synthetic join.
+  let author := book && (shown.author || added.author) -- The second join needs the book.
+  if author && (shown.name || added.name) then some rank else none -- Only a complete chain reaches the comparator.
 
 -- A projected key is always as complete as a displayed key.
 theorem materialized (v : View) (rank : Nat) : joined v rank = some rank := by -- No names turn into missing keys.
@@ -80,5 +116,11 @@ theorem projected (shown hidden : Path) : strip shown (shown ++ hidden) = shown 
   induction shown with -- Inspect one displayed level at a time.
   | nil => rfl -- No book was requested.
   | cons field tail ih => simp [strip, ih] -- Keep the selected field and drop helpers below it.
+
+#print axioms forwarded -- Dependencies of suffix forwarding.
+#print axioms private_fields -- Dependencies of the exact per-view additions.
+#print axioms materialized -- Dependencies of the complete rank.
+#print axioms same_page -- Dependencies of page equivalence.
+#print axioms projected -- Dependencies of projection cleanup.
 
 end OrderChain -- End of the projection and ordering laws.
