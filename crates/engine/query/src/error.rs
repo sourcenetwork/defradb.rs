@@ -752,7 +752,14 @@ impl QueryError {
     /// `field` is named with its collection, as `Recording.audio`.
     pub fn blob_member_alias(field: &str, alias: &str) -> Self {
         Self::UnknownField(format!(
-            "a member of a Blob cannot be renamed. Field: {field}, Alias: {alias}"
+            "the source of a view cannot rename a member of a Blob. Field: {field}, Alias: {alias}"
+        ))
+    }
+
+    /// `field` is named with its collection, as `Recording.audio`.
+    pub fn blob_members_share_a_name(field: &str, name: &str) -> Self {
+        Self::parse(format!(
+            "two members of a Blob are answered under one name. Field: {field}, Name: {name}"
         ))
     }
 

@@ -327,23 +327,73 @@ fn a_blob_reached_through_a_one_to_many_relation_is_projected_as_its_members() {
     .unwrap()
 }
 
-/// Stores a materialized view of every recording's title and audio.
-async fn a_view(database: &DB) {
-    let source = query::parse_query_with_limits(
-        "query { Recording { title audio { hash size bytes } } }",
-        None,
-        QueryLimits::default(),
-    )
-    .unwrap()
-    .remove(0);
-    let mut view = query::parse_sdl("type RecordingView { title: String audio: Blob }")
+/// The stored query of `source`, as a peer's definition may store it.
+fn stored_query(source: &str) -> serde_json::Value {
+    let source = query::parse_query_with_limits(source, None, QueryLimits::default())
         .unwrap()
         .remove(0);
-    view.query = Some(schema::QuerySource::new(query::select_to_go_json(&source)));
+    query::select_to_go_json(&source)
+}
+
+/// Stores `sdl` over `stored` as a view, without the check adding one makes.
+async fn store_view(database: &DB, sdl: &str, stored: serde_json::Value) {
+    let mut view = query::parse_sdl_with_known_collections(sdl, Default::default())
+        .unwrap()
+        .remove(0);
+    view.query = Some(schema::QuerySource::new(stored));
     database
         .create_view_collections_as(&RequestContext::ambient(), vec![view], None, None)
         .await
         .expect("store the view");
+}
+
+/// Stores a materialized view of every recording's title and audio.
+async fn a_view(database: &DB) {
+    store_view(
+        database,
+        "type RecordingView { title: String audio: Blob }",
+        stored_query("query { Recording { title audio { hash size bytes } } }"),
+    )
+    .await;
+}
+
+#[test]
+fn a_view_stored_with_two_members_under_one_name_is_refused_when_read() {
+    workers::block_on(async {
+        let (database, executor) = node(BLOB_SDL, 1_048_576).await;
+        a_recording(executor.as_ref()).await;
+        let mut stored =
+            stored_query("query { Recording { title audio { bytes(offset: 0, length: 2) } } }");
+        let audio = stored["Fields"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|field| field["Name"] == "audio")
+            .and_then(|field| field["Fields"].as_array_mut())
+            .expect("the source selects audio's members");
+        let mut second = audio[0].clone();
+        second["Arguments"]["offset"] = 2.into();
+        audio.push(second);
+        store_view(
+            &database,
+            "type RecordingView @storage(mode: OnDemand) { title: String audio: Blob }",
+            stored,
+        )
+        .await;
+
+        let read = run(executor.as_ref(), "{ RecordingView { audio { bytes } } }").await;
+
+        assert!(read.has_errors(), "{:?}", read.errors);
+        let refused = first_error(&read).unwrap_or_default();
+        assert!(
+            refused.contains(
+                "two members of a Blob are answered under one name. \
+                 Field: Recording.audio, Name: bytes"
+            ),
+            "{refused}"
+        );
+    })
+    .unwrap()
 }
 
 async fn refresh(database: &Arc<DB>) -> db::Result<()> {

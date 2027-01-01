@@ -114,9 +114,25 @@ fn a_patched_view_names_the_members_too() {
 
 #[test]
 #[mantra_macros::req_test("defra.blob.read")]
-fn a_member_renamed_through_a_views_related_document_is_refused() {
+fn a_member_renamed_through_a_views_related_document_answers_under_its_name() {
     run(vec![
         add(PERSON.into()),
+        AddDoc {
+            collection: "Person".into(),
+            doc_map: Some(json!({ "name": "ann", "photo": "aGVsbG8=" })),
+            common: Common {
+                capture: captures([("ann", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Person".into(),
+            doc_map: Some(json!({ "name": "bob", "boss": m::r("ann") })),
+            ..Default::default()
+        }
+        .into(),
         view(
             "Person { name boss { name photo { hash size bytes } } }",
             "type People @storage(mode: OnDemand) { name: String boss: PeopleBoss }\n\
@@ -124,8 +140,11 @@ fn a_member_renamed_through_a_views_related_document_is_refused() {
                 .into(),
         ),
         Request {
-            request: "query { People { boss { photo { s: size } } } }".into(),
-            expected_error: Some("a member of a Blob cannot be renamed".into()),
+            request: "query { People(filter: {name: {_eq: \"bob\"}}) { boss { photo { s: size b: bytes } } } }"
+                .into(),
+            expected_data: json!({
+                "People": [{ "boss": { "photo": { "s": 5, "b": "aGVsbG8=" } } }]
+            }),
             ..Default::default()
         }
         .into(),

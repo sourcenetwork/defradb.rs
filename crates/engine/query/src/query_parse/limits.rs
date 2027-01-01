@@ -82,14 +82,28 @@ pub fn validate_requestable_limits_with(
 }
 
 fn validate_select_at_depth(select: &Select, depth: usize, limits: QueryLimits) -> Result<()> {
+    validate_depth(depth, limits)?;
+    validate_requestables_at_depth(&select.fields, depth, limits)
+}
+
+fn validate_depth(depth: usize, limits: QueryLimits) -> Result<()> {
     if limits.max_query_depth > 0 && depth > limits.max_query_depth {
         return Err(QueryError::parse(format!(
             "query exceeds maximum nesting depth of {}",
             limits.max_query_depth
         )));
     }
+    Ok(())
+}
 
-    validate_requestables_at_depth(&select.fields, depth, limits)
+fn validate_width(width: usize, depth: usize, limits: QueryLimits) -> Result<()> {
+    if limits.max_query_width > 0 && width > limits.max_query_width {
+        return Err(QueryError::parse(format!(
+            "query exceeds maximum field width of {} at depth {}",
+            limits.max_query_width, depth
+        )));
+    }
+    Ok(())
 }
 
 fn validate_requestables_at_depth(
@@ -97,16 +111,17 @@ fn validate_requestables_at_depth(
     depth: usize,
     limits: QueryLimits,
 ) -> Result<()> {
-    if limits.max_query_width > 0 && requestables.len() > limits.max_query_width {
-        return Err(QueryError::parse(format!(
-            "query exceeds maximum field width of {} at depth {}",
-            limits.max_query_width, depth
-        )));
-    }
+    validate_width(requestables.len(), depth, limits)?;
 
     for field in requestables {
-        if let Requestable::Select(nested) = field {
-            validate_select_at_depth(nested, depth + 1, limits)?;
+        match field {
+            Requestable::Select(nested) => validate_select_at_depth(nested, depth + 1, limits)?,
+            // Each slice is capped by itself, so only their number bounds the answer.
+            Requestable::Blob(blob) => {
+                validate_depth(depth + 1, limits)?;
+                validate_width(blob.members().count(), depth + 1, limits)?;
+            }
+            _ => {}
         }
     }
 

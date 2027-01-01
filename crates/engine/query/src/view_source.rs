@@ -6,6 +6,7 @@ use rapidhash::RapidHashMap;
 use schema::{CollectionVersion, FieldDescription, FieldKind};
 use serde_json::{json, Value};
 
+use crate::blob_select::is_blob_field;
 use crate::mapper::Select;
 
 /// Finds the collections a source query reads.
@@ -159,6 +160,48 @@ impl<'c> Documents<'c> {
             .filter(|field| schema::returned_name(field) == name)
             .collect()
     }
+}
+
+/// The first Blob `query` asks for two different members under one name, and that name.
+pub fn shared_blob_member<C>(query: &Value, collections: &C) -> Option<(String, String)>
+where
+    C: SourceCollections + ?Sized,
+{
+    let name = query.get("Name").and_then(Value::as_str)?;
+    let source = collections.source_collection(name)?;
+    shared_member_in(query, source, collections)
+}
+
+fn shared_member_in<C>(
+    query: &Value,
+    source: &CollectionVersion,
+    collections: &C,
+) -> Option<(String, String)>
+where
+    C: SourceCollections + ?Sized,
+{
+    let fields = query.get("Fields").and_then(Value::as_array)?;
+    fields.iter().find_map(|field| {
+        let name = field.get("Name").and_then(Value::as_str)?;
+        if !is_blob_field(source, name) {
+            let related = selected_from(source, name, collections)?;
+            return shared_member_in(field, related, collections);
+        }
+        let members = field.get("Fields").and_then(Value::as_array)?;
+        let differ = |one: &Value, other: &Value| {
+            ["Name", "Arguments"]
+                .into_iter()
+                .any(|key| one.get(key) != other.get(key))
+        };
+        let shared = members.iter().enumerate().find_map(|(at, member)| {
+            let name = schema::returned_name(member);
+            members[..at]
+                .iter()
+                .any(|earlier| schema::returned_name(earlier) == name && differ(earlier, member))
+                .then_some(name)
+        })?;
+        Some((format!("{}.{name}", source.name), shared.to_string()))
+    })
 }
 
 /// Selects the members of every Blob `query` names alone, which was how a view

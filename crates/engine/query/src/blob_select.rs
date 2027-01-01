@@ -3,7 +3,7 @@
 
 use schema::CollectionVersion;
 
-use crate::mapper::{Requestable, Select};
+use crate::mapper::{BlobMember, BlobSelection, Requestable, Select};
 use crate::view_source::{Documents, SourceCollections};
 
 pub(crate) fn is_blob_field(collection: &CollectionVersion, name: &str) -> bool {
@@ -76,6 +76,15 @@ where
     }
 }
 
+fn reads_bytes(blob: &BlobSelection) -> bool {
+    blob.bytes
+        || blob.slice.is_some()
+        || blob
+            .named
+            .iter()
+            .any(|named| matches!(named.member, BlobMember::Bytes(_)))
+}
+
 /// Drops from a view's `source` the bytes of related documents and groups that
 /// `asked`, the query of the view, does not select. A slice stays: it is checked.
 pub(crate) fn leave_out_unasked_bytes(source: &mut [Requestable], asked: &[&Requestable]) {
@@ -100,7 +109,7 @@ pub(crate) fn leave_out_unasked_bytes(source: &mut [Requestable], asked: &[&Requ
             blob.bytes &= fields.iter().any(|field| {
                 matches!(field, Requestable::Blob(asked)
                     if asked.field.name == blob.field.output_name()
-                        && (asked.bytes || asked.slice.is_some()))
+                        && reads_bytes(asked))
             });
         }
         leave_out_unasked_bytes(&mut nested.fields, &fields);

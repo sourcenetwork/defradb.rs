@@ -156,7 +156,7 @@ fn blob_pattern_named(
     Option::None
 }
 
-/// A Blob is selected by its members, each under its own name.
+/// A Blob is selected by its members.
 fn blob_members_in(select: &Select, documents: &Documents<'_>) -> Result<()> {
     for requestable in &select.fields {
         let name = requestable.field_name();
@@ -169,16 +169,14 @@ fn blob_members_in(select: &Select, documents: &Documents<'_>) -> Result<()> {
             Requestable::Select(nested) if nested.general_join.is_none() => {
                 let names = || nested.fields.iter().map(Requestable::field_name);
                 let unknown = names().find(|name| !BLOB_MEMBERS.contains(name));
-                let alias = nested.fields.iter().find_map(|member| match member {
-                    Requestable::Field(member) => member.alias.as_deref(),
-                    _ => None,
-                });
-                if let (None, Some(alias)) = (unknown, alias) {
-                    let field = format!("{}.{name}", documents.collection.name);
-                    return Err(QueryError::blob_member_alias(&field, alias));
-                }
                 let unknown = unknown.or_else(|| names().next()).unwrap_or_default();
                 return Err(QueryError::undefined_field(unknown, "Blob"));
+            }
+            Requestable::Blob(blob) => {
+                if let Some(shared) = blob.shared_name() {
+                    let field = format!("{}.{name}", documents.collection.name);
+                    return Err(QueryError::blob_members_share_a_name(&field, shared));
+                }
             }
             _ => {}
         }

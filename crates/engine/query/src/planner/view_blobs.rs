@@ -31,6 +31,10 @@ impl SourceCollections for Planner {
 impl Planner {
     /// The select `query` stores. Only the collections tell a Blob in it from a relation.
     pub(super) fn stored_select(&self, query: &Value) -> Result<Select> {
+        // A view from a peer was not checked when it was stored.
+        if let Some((field, name)) = crate::view_source::shared_blob_member(query, self) {
+            return Err(QueryError::blob_members_share_a_name(&field, &name));
+        }
         let mut query = query.clone();
         select_blob_members(&mut query, self);
         let mut select = select_from_go_json(&query)?;

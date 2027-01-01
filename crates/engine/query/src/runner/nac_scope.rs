@@ -1211,6 +1211,13 @@ mod tests {
                 ]
             );
             assert_eq!(
+                resolve("{ Author { books { length: size __typename } } }").await,
+                vec![
+                    ScopedCheck::collection("cid-author".into(), NodePermission::CollectionGet),
+                    ScopedCheck::collection("cid-book".into(), NodePermission::CollectionGet),
+                ]
+            );
+            assert_eq!(
                 resolve("{ Author { books { author { hash bytes } } } }").await,
                 vec![
                     ScopedCheck::collection("cid-author".into(), NodePermission::CollectionGet),

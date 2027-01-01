@@ -42,6 +42,20 @@ fn custom_query_width_limit_rejects_wide_selects() {
 }
 
 #[test]
+fn the_members_of_a_blob_count_as_a_level() {
+    let query = "{ Recording { audio { a: bytes(offset: 0) b: bytes(offset: 1) size } } }";
+    let refused = |limits| {
+        parse_request_with_limits(query, None, None, limits)
+            .unwrap_err()
+            .to_string()
+    };
+
+    assert!(refused(limits(20, 2, 50)).contains("maximum field width of 2 at depth 2"));
+    assert!(refused(limits(1, 100, 50)).contains("maximum nesting depth of 1"));
+    assert!(parse_request_with_limits(query, None, None, limits(2, 3, 50)).is_ok());
+}
+
+#[test]
 fn custom_filter_depth_limit_rejects_nested_filters() {
     let result = parse_request_with_limits(
         r#"{ Users(filter: {_and: [{_and: [{name: {_eq: "Alice"}}]}]}) { name } }"#,

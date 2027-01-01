@@ -155,10 +155,10 @@ fn a_mutation_answers_the_blob_of_a_related_document() {
     let mut actions = records(b"hello", b"ann");
     actions.push(answers(
         "mutation { update_Rec(filter: {title: {_eq: \"x\"}}, input: {n: 2}) \
-         { title audio { size } owner { called: name pic { size bytes } } } }",
+         { title audio { s: size } owner { called: name pic { size bytes } } } }",
         json!({ "update_Rec": [{
             "title": "x",
-            "audio": { "size": 5 },
+            "audio": { "s": 5 },
             "owner": { "called": "ann", "pic": { "size": 3, "bytes": "YW5u" } },
         }] }),
     ));
@@ -199,7 +199,6 @@ fn a_mutation_with_a_wrong_blob_selection_writes_nothing() {
     for (selection, error) in [
         ("audio", NO_MEMBERS),
         ("owner { pic }", NO_MEMBERS),
-        ("audio { s: size }", "a member of a Blob cannot be renamed"),
         (
             "audio { nope }",
             "Cannot query field \"nope\" on type \"Blob\".",
@@ -350,8 +349,8 @@ fn two_selections_of_one_blob_are_merged() {
 #[test]
 #[mantra_macros::req_test("defra.blob.read")]
 fn bytes_selected_twice_with_different_arguments_are_refused() {
-    let audio = "bytes of one Blob are selected twice with different arguments. Field: audio";
-    let pic = "bytes of one Blob are selected twice with different arguments. Field: pic";
+    let audio = "two members of a Blob are answered under one name. Field: Rec.audio, Name: bytes";
+    let pic = "two members of a Blob are answered under one name. Field: Own.pic, Name: bytes";
     let mut actions = records(b"hello", b"ann");
     actions.extend([
         refused(
@@ -421,7 +420,6 @@ fn an_older_commit_refuses_a_wrong_blob_selection() {
     for (selection, error) in [
         ("audio", NO_MEMBERS),
         ("owner { pic }", NO_MEMBERS),
-        ("audio { s: size }", "a member of a Blob cannot be renamed"),
         (
             "audio { nope }",
             "Cannot query field \"nope\" on type \"Blob\".",
@@ -597,7 +595,7 @@ fn a_related_document_of_a_view_selected_twice_answers_all_members_of_its_blob()
                     "query {{ {name} {{ owner {{ pic {{ bytes }} }} \
                      owner {{ pic {{ bytes(offset: 1) }} }} }} }}"
                 ),
-                "bytes of one Blob are selected twice with different arguments. Field: pic",
+                "two members of a Blob are answered under one name. Field: Own.pic, Name: bytes",
             ),
         ]
     });

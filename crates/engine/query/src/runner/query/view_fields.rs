@@ -84,7 +84,7 @@ fn asked_for<'a, 'c>(
             Some(key) => {
                 key.inner.extend(inner);
                 if let (Some(earlier), Some(blob)) = (&mut key.blob, blob) {
-                    earlier.merge(blob)?;
+                    earlier.merge(blob);
                 }
             }
             None => keys.push(Key {
@@ -108,16 +108,30 @@ fn asked_for<'a, 'c>(
                 }
                 _ => None,
             };
+            let blob = match documents.zip(key.blob) {
+                Some((documents, blob)) => Some(read_of(&blob, documents)?),
+                None => None,
+            };
             Ok(Asked {
                 stored: stored_name(key.first),
                 output: output_name(key.first),
                 nested,
-                blob: documents
-                    .zip(key.blob)
-                    .map(|(documents, blob)| blob.read(&documents.collection.name)),
+                blob,
             })
         })
         .collect()
+}
+
+/// Two selections of one Blob may each be right and still share a name.
+fn read_of(blob: &BlobSelection, documents: &Documents<'_>) -> Result<BlobRead> {
+    let collection = &documents.collection.name;
+    match blob.shared_name() {
+        Some(shared) => {
+            let field = format!("{collection}.{}", blob.field.name);
+            Err(QueryError::blob_members_share_a_name(&field, shared))
+        }
+        None => Ok(blob.read(collection)),
+    }
 }
 
 fn select_fields(value: &mut JsonValue, fields: &[Asked<'_>], refusals: &mut Vec<QueryError>) {

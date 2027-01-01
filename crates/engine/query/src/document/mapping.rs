@@ -7,7 +7,7 @@ use serde_json::Value as JsonValue;
 
 use crate::doc::Doc;
 use crate::error::{BlobRefusal, Result};
-use crate::mapper::{BlobSelection, BlobSlice};
+use crate::mapper::{BlobMember, BlobSelection, BlobSlice, NamedMember};
 
 /// Index of the DocID field in a document (always first)
 pub const DOC_ID_FIELD_INDEX: usize = 0;
@@ -26,6 +26,8 @@ pub struct BlobRead {
     /// `0` caps nothing.
     pub cap: u64,
     pub handle: bool,
+    /// The members answered under another name, and `__typename`.
+    pub named: Vec<NamedMember>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobBytes {
@@ -46,6 +48,24 @@ impl BlobRead {
             label: format!("{}.{}", collection, blob.field.name),
             cap: blob.cap,
             handle: blob.handle,
+            named: blob.named.clone(),
+        }
+    }
+
+    /// This read, of `member` alone.
+    fn only(&self, member: BlobMember) -> Self {
+        Self {
+            hash: member == BlobMember::Hash,
+            size: member == BlobMember::Size,
+            local: member == BlobMember::Local,
+            bytes: match member {
+                BlobMember::Bytes(bytes) => Some(bytes),
+                _ => None,
+            },
+            label: self.label.clone(),
+            cap: self.cap,
+            handle: false,
+            named: Vec::new(),
         }
     }
 
@@ -309,6 +329,29 @@ pub fn blob_read_span(
 }
 
 pub fn project_blob_partial(
+    value: &JsonValue,
+    read: &BlobRead,
+    doc_id: Option<&str>,
+) -> (JsonValue, Option<BlobRefusal>) {
+    let (mut projected, mut refusal) = project_members(value, read, doc_id);
+    if let Some(answer) = projected.as_object_mut() {
+        for NamedMember { name, member } in &read.named {
+            let own = member.field_name();
+            if *member == BlobMember::TypeName {
+                answer.insert(name.clone(), JsonValue::String("Blob".to_string()));
+                continue;
+            }
+            let (mut alone, refused) = project_members(value, &read.only(*member), doc_id);
+            refusal = refusal.or(refused);
+            if let Some(value) = alone.as_object_mut().and_then(|alone| alone.remove(own)) {
+                answer.insert(name.clone(), value);
+            }
+        }
+    }
+    (projected, refusal)
+}
+
+fn project_members(
     value: &JsonValue,
     read: &BlobRead,
     doc_id: Option<&str>,
@@ -782,6 +825,7 @@ mod tests {
             label: "Recording.audio".to_string(),
             cap,
             handle: false,
+            named: Vec::new(),
         }
     }
 
@@ -891,6 +935,27 @@ mod tests {
         assert!(projected["hash"].is_string(), "{projected:?}");
         assert_eq!(projected["size"], serde_json::json!(5));
         assert!(projected.get("bytes").is_none(), "{projected:?}");
+    }
+
+    #[test]
+    fn a_refused_renamed_member_leaves_the_others_answered() {
+        let named = |name: &str, member| NamedMember {
+            name: name.to_string(),
+            member,
+        };
+        let past_the_end = BlobBytes::Slice(BlobSlice::new(9, None));
+        let mut read = blob_read(None, 1_048_576);
+        read.named = vec![
+            named("a", BlobMember::Bytes(past_the_end)),
+            named("s", BlobMember::Size),
+            named("t", BlobMember::TypeName),
+        ];
+        let (projected, refusal) = project_blob_partial(&inline_blob(b"hello"), &read, Some("d"));
+        assert_eq!(
+            QueryError::from(refusal.expect("the offset is refused")).to_string(),
+            "bytes offset is past the end. Field: Recording.audio, Offset: 9, Size: 5"
+        );
+        assert_eq!(projected, serde_json::json!({ "s": 5, "t": "Blob" }));
     }
 
     #[test]

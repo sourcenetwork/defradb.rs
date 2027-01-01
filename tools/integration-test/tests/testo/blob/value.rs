@@ -1,7 +1,7 @@
 //! A `Blob` field reads back as `{hash size bytes}` and writes as base64
 //! (`defra.blob.read`, `defra.blob.write`).
 
-use integration_test::actions::{Actions, AddDoc, Request};
+use integration_test::actions::{Actions, AddDoc, AddView, Request};
 use integration_test::m;
 use integration_test::scenario::{captures, Common};
 use integration_test::test_case::TestCase;
@@ -350,13 +350,48 @@ fn a_blobs_members_may_come_through_fragments() {
 
 #[test]
 #[mantra_macros::req_test("defra.blob.read")]
-fn a_renamed_member_of_a_blob_is_refused() {
-    let refused = |members: &str, alias: &str| {
+fn a_blobs_members_answer_under_the_names_they_are_given() {
+    case(vec![
+        add(recording(None)),
+        hello_recording(),
+        hello_answers(
+            "query { Recording { audio { hash s: size here: local } } }",
+            json!({ "hash": HELLO, "s": 5, "here": true }),
+        ),
+        hello_answers(
+            "query { Recording { audio {
+                a: bytes(offset: 0, length: 2)
+                b: bytes(offset: 2, length: 2)
+                bytes
+            } } }",
+            json!({ "a": "aGU=", "b": "bGw=", "bytes": "aGVsbG8=" }),
+        ),
+        hello_answers(
+            "query { Recording { audio { __typename size } } }",
+            json!({ "__typename": "Blob", "size": 5 }),
+        ),
+        Request {
+            request: "query { Recording { audio { a: bytes(offset: 9) } } }".into(),
+            expected_data: json!(null),
+            expected_error: Some(
+                "bytes offset is past the end. Field: Recording.audio, Offset: 9, Size: 5".into(),
+            ),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn two_members_of_a_blob_under_one_name_are_refused() {
+    let refused = |members: &str, name: &str| -> Actions {
         Request {
             request: format!("query {{ Recording {{ audio {{ {members} }} }} }}").into(),
-            expected_data: json!(null),
             expected_error: Some(format!(
-                "a member of a Blob cannot be renamed. Field: Recording.audio, Alias: {alias}"
+                "two members of a Blob are answered under one name. \
+                 Field: Recording.audio, Name: {name}"
             )),
             ..Default::default()
         }
@@ -365,11 +400,123 @@ fn a_renamed_member_of_a_blob_is_refused() {
     case(vec![
         add(recording(None)),
         hello_recording(),
-        refused("s: size", "s"),
         refused(
-            "hash a: bytes(offset: 0, length: 2) b: bytes(offset: 2, length: 2)",
+            "a: bytes(offset: 0, length: 2) a: bytes(offset: 2, length: 2)",
             "a",
         ),
+        refused("bytes(offset: 0, length: 2) bytes", "bytes"),
+        refused("size: hash size", "size"),
+        refused("a: hash } audio { a: size", "a"),
+        refused("size: hash size } _version { cid", "size"),
+        // The same member twice is one member.
+        hello_answers(
+            "query { Recording { audio { s: size s: size hash hash } } }",
+            json!({ "s": 5, "hash": HELLO }),
+        ),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn slices_past_the_width_limit_are_refused() {
+    let slices = |count: usize| -> String {
+        let slices: String = (0..count)
+            .map(|slice| format!("a{slice}: bytes(offset: 0, length: 2) "))
+            .collect();
+        format!("query {{ Recording {{ audio {{ {slices} }} }} }}")
+    };
+    let answers: serde_json::Map<String, serde_json::Value> = (0..100)
+        .map(|slice| (format!("a{slice}"), json!("aGU=")))
+        .collect();
+    case(vec![
+        add(recording(None)),
+        hello_recording(),
+        hello_answers(&slices(100), answers.into()),
+        Request {
+            request: slices(101).into(),
+            expected_error: Some("query exceeds maximum field width of 100 at depth 2".into()),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_view_whose_source_gives_two_members_one_name_is_refused() {
+    let mut actions = vec![add(recording(None))];
+    for members in [
+        "bytes(offset: 0, length: 2) bytes(offset: 2, length: 2)",
+        "bytes bytes(offset: 0, length: 2)",
+    ] {
+        actions.extend(["OnDemand", "Dagless", "Materialized"].map(|mode| {
+            AddView {
+                query: format!("Recording {{ audio {{ {members} }} }}").into(),
+                sdl: format!("type Cut @storage(mode: {mode}) {{ audio: Blob }}").into(),
+                expected_error: Some(
+                    "two members of a Blob are answered under one name. \
+                     Field: Recording.audio, Name: bytes"
+                        .into(),
+                ),
+                ..Default::default()
+            }
+            .into()
+        }));
+    }
+    case(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_view_that_gives_two_members_of_a_related_blob_one_name_is_refused() {
+    case(vec![
+        add("type Author { name: String avatar: Blob books: [Book] }\n\
+             type Book { title: String author: Author }"
+            .into()),
+        AddView {
+            query: "Book { title author { avatar \
+                    { bytes(offset: 0, length: 2) bytes(offset: 2, length: 2) } } }"
+                .into(),
+            sdl: "type Cut @storage(mode: OnDemand) { title: String author: CutAuthor }\n\
+                  interface CutAuthor { avatar: Blob }"
+                .into(),
+            expected_error: Some(
+                "two members of a Blob are answered under one name. \
+                 Field: Author.avatar, Name: bytes"
+                    .into(),
+            ),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_view_whose_source_renames_a_member_of_a_blob_is_refused() {
+    case(vec![
+        add(recording(None)),
+        hello_recording(),
+        AddView {
+            query: "Recording { audio { s: size } }".into(),
+            sdl: "type SizeView @storage(mode: OnDemand) { audio: Blob }".into(),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { SizeView { audio { size } } }".into(),
+            expected_data: json!(null),
+            expected_error: Some(
+                "the source of a view cannot rename a member of a Blob. \
+                 Field: Recording.audio, Alias: s"
+                    .into(),
+            ),
+            ..Default::default()
+        }
+        .into(),
     ])
     .execute();
 }

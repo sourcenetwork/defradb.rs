@@ -2,7 +2,7 @@
 
 use schema::CollectionVersion;
 
-use crate::document::{BlobRead, DocumentMapping};
+use crate::document::{BlobBytes, BlobRead, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::mapper::cursor::{CursorAliases, CursorPageInfoFields, CursorParams};
 use crate::mapper::filter::Filter;
@@ -311,6 +311,35 @@ impl BlobSlice {
     }
 }
 
+/// One member of a Blob a selection asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobMember {
+    Hash,
+    Size,
+    Local,
+    Bytes(BlobBytes),
+    TypeName,
+}
+
+impl BlobMember {
+    pub fn field_name(self) -> &'static str {
+        match self {
+            Self::Hash => "hash",
+            Self::Size => "size",
+            Self::Local => "local",
+            Self::Bytes(_) => "bytes",
+            Self::TypeName => "__typename",
+        }
+    }
+}
+
+/// A member under the name its answer has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedMember {
+    pub name: String,
+    pub member: BlobMember,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlobSelection {
     pub field: Field,
@@ -322,6 +351,8 @@ pub struct BlobSelection {
     /// The most bytes one response carries; `0` caps nothing.
     pub cap: u64,
     pub handle: bool,
+    /// The members asked for under another name, and `__typename`.
+    pub named: Vec<NamedMember>,
 }
 
 impl BlobSelection {
@@ -335,6 +366,7 @@ impl BlobSelection {
             slice: None,
             cap: crate::limits::DEFAULT_MAX_BLOB_RESPONSE_BYTES,
             handle: false,
+            named: Vec::new(),
         }
     }
 
@@ -365,29 +397,65 @@ impl BlobSelection {
         self
     }
 
-    /// One name in the answer can hold only one reading of the bytes.
-    pub fn add_bytes(&mut self, slice: Option<BlobSlice>) -> Result<()> {
-        let asked = self.bytes || self.slice.is_some();
-        if asked && (self.bytes != slice.is_none() || self.slice != slice) {
-            return Err(QueryError::parse(format!(
-                "bytes of one Blob are selected twice with different arguments. Field: {}",
-                self.field.output_name()
-            )));
+    /// Every member asked for, with the name it is answered under.
+    pub fn members(&self) -> impl Iterator<Item = (&str, BlobMember)> {
+        let slice = self.slice.map(BlobBytes::Slice);
+        [
+            self.hash.then_some(BlobMember::Hash),
+            self.size.then_some(BlobMember::Size),
+            self.local.then_some(BlobMember::Local),
+            self.bytes.then_some(BlobMember::Bytes(BlobBytes::Whole)),
+            slice.map(BlobMember::Bytes),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|member| (member.field_name(), member))
+        .chain(
+            self.named
+                .iter()
+                .map(|named| (named.name.as_str(), named.member)),
+        )
+    }
+
+    /// A name two different members are answered under.
+    pub fn shared_name(&self) -> Option<&str> {
+        self.members()
+            .enumerate()
+            .find(|(position, (name, member))| {
+                self.members()
+                    .take(*position)
+                    .any(|(other, earlier)| other == *name && earlier != *member)
+            })
+            .map(|(_, (name, _))| name)
+    }
+
+    pub fn with_member(mut self, name: &str, member: BlobMember) -> Self {
+        if self.members().any(|asked| asked == (name, member)) {
+            return self;
         }
-        self.bytes = slice.is_none();
-        self.slice = slice;
-        Ok(())
+        let taken = self.members().any(|(other, _)| other == name);
+        if name == member.field_name() && !taken {
+            match member {
+                BlobMember::Hash => return self.with_hash(),
+                BlobMember::Size => return self.with_size(),
+                BlobMember::Local => return self.with_local(),
+                BlobMember::Bytes(BlobBytes::Whole) => return self.with_bytes(None),
+                BlobMember::Bytes(BlobBytes::Slice(slice)) => return self.with_bytes(Some(slice)),
+                BlobMember::TypeName => {}
+            }
+        }
+        self.named.push(NamedMember {
+            name: name.to_string(),
+            member,
+        });
+        self
     }
 
     /// Adds what `other`, a second selection of the same Blob, asks for.
-    pub fn merge(&mut self, other: &Self) -> Result<()> {
-        self.hash |= other.hash;
-        self.size |= other.size;
-        self.local |= other.local;
-        if other.bytes || other.slice.is_some() {
-            self.add_bytes(other.slice)?;
-        }
-        Ok(())
+    pub fn merge(&mut self, other: &Self) {
+        *self = other.members().fold(self.clone(), |blob, (name, member)| {
+            blob.with_member(name, member)
+        });
     }
 
     pub fn read(&self, collection: &str) -> BlobRead {
@@ -408,6 +476,13 @@ impl BlobSelection {
         }
         if self.bytes || self.slice.is_some() {
             select.fields.push(Requestable::Field(Field::new("bytes")));
+        }
+        for NamedMember { name, member } in self.named {
+            let field = match member.field_name() {
+                own if own == name => Field::new(own),
+                own => Field::with_alias(own, name),
+            };
+            select.fields.push(Requestable::Field(field));
         }
         select
     }
