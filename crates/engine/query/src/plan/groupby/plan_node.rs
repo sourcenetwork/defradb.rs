@@ -183,7 +183,7 @@ impl PlanNode for GroupByNode {
                 alias.order.as_ref(),
                 alias.limit.as_ref(),
                 alias.doc_ids.as_deref(),
-            );
+            )?;
             self.current_doc.set(alias.index, group_array);
         }
 

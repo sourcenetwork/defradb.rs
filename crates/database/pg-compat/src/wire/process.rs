@@ -22,7 +22,7 @@ use pgwire::api::copy::CopyHandler;
 use pgwire::api::query::{send_ready_for_query, ExtendedQueryHandler, SimpleQueryHandler};
 use pgwire::api::store::PortalStore;
 use pgwire::api::{
-    ClientInfo, ClientPortalStore, ErrorHandler, PgWireConnectionState, PgWireServerHandlers,
+    ClientInfo, ClientPortalStore, ErrorHandler, PgWireConnectionState, PgWireServerHandlers, Type,
 };
 use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
 use pgwire::messages::extendedquery::TARGET_TYPE_BYTE_PORTAL;
@@ -402,7 +402,20 @@ where
         },
         _ => match message {
             PgWireFrontendMessage::Query(query) => simple.on_query(connection, query).await?,
-            PgWireFrontendMessage::Parse(parse) => extended.on_parse(connection, parse).await?,
+            PgWireFrontendMessage::Parse(parse) => {
+                // pgwire maps both zero and an unknown OID to None. Only zero
+                // asks for inference, so check declarations before that conversion.
+                for &oid in &parse.type_oids {
+                    if oid != 0 && Type::from_oid(oid).is_none() {
+                        return Err(PgWireError::UserError(Box::new(ErrorInfo::new(
+                            "ERROR".into(),
+                            "42704".into(),
+                            format!("type with OID {oid} does not exist"),
+                        ))));
+                    }
+                }
+                extended.on_parse(connection, parse).await?;
+            }
             PgWireFrontendMessage::Bind(bind) => {
                 if let Some(name) = &bind.portal_name {
                     connection.suspended_rows.remove(name);
