@@ -102,6 +102,32 @@ inductive Step (kids : Nat → List Pend) :
   | open_ (ls : List Entry) (p : List Pend) (h : Nat) (q : List Pend) :
       Step kids ls (p ++ .read h :: q) [] ls (p ++ kids h ++ q)
 
+-- Turning a queue: its first `n` pieces go to its back, in order
+-- (`VecDeque::rotate_left`).
+def turn (n : Nat) (q : List α) : List α := q.drop n ++ q.take n
+
+-- Turning it back: its last `n` pieces return to its front
+-- (`VecDeque::rotate_right`).
+def turnBack (n : Nat) (q : List α) : List α := q.drop (q.length - n) ++ q.take (q.length - n)
+
+/-- How `RemoteWalk::open_at` puts a subtree's children where it stood: it takes the subtree out,
+turns the queue so that place is the front, puts the children there, and turns the queue back. That
+leaves the children between the pieces before the place and those after it, which is the `open_`
+step above. Each piece moves at most twice, however many children there are. -/
+theorem turned_open (before children after : List α) :
+    turnBack before.length (children ++ turn before.length (before ++ after)) =
+      before ++ children ++ after := by
+  -- Once turned, the queue is what was after the place, then what was before.
+  have turned : turn before.length (before ++ after) = after ++ before := by
+    simp [turn]
+  -- With the children in front, turning back takes the last pieces, those before the place.
+  have len : (children ++ (after ++ before)).length - before.length
+      = (children ++ after).length := by
+    simp only [List.length_append]; omega
+  rw [turned, turnBack, len, ← List.append_assoc]
+  -- The cut falls right between the two parts.
+  rw [List.drop_left, List.take_left, List.append_assoc]
+
 -- A run of the walk to `Progress::Done`, with everything it reported.
 inductive Run (kids : Nat → List Pend) : List Entry → List Pend → List Diff → Prop
   -- Done: no local entry and nothing of the peer's left.

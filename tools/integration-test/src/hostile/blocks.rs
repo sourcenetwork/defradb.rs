@@ -1,4 +1,4 @@
-//! The commit the `PushCommit` action pushes, built outside any node from the
+//! The commits the `PushCommit` and `PushLosingUpdate` actions push, built outside any node from the
 //! production block types.
 
 use cid::Cid;
@@ -68,28 +68,90 @@ pub fn genesis(fields: &Fields, version_id: &str, signer: &Author, priority: u64
         blocks.push((cid, bytes));
     }
 
+    let (root, signature) = composite(vec![], links, version_id, signer, priority, &mut blocks);
+    Fragment {
+        doc_id: DocID::new_v0(root).to_string(),
+        creator: signer.did.clone(),
+        root,
+        signature,
+        blocks,
+    }
+}
+
+/// The document an update follows, as the node it is pushed to holds it.
+pub struct Held {
+    pub doc_id: String,
+    pub version_id: String,
+    /// The composite's heads, and the highest priority among them.
+    pub composite: (Vec<Cid>, u64),
+    /// The updated field's heads, and the lowest priority among them.
+    pub field: (Vec<Cid>, u64),
+}
+
+/// An update of `field` in plaintext that names every head `held` has of it
+/// as its parent, at a priority below theirs: the field keeps its value, and
+/// its heads make way for this block. Returns its field block's CID too.
+pub fn losing_update(
+    held: &Held,
+    field: &str,
+    value: &NormalValue,
+    signer: &Author,
+) -> (Fragment, Cid) {
+    let block = Block::new(
+        CrdtDelta::Lww(LwwDeltaPayload {
+            field_name: field.to_owned(),
+            priority: held.field.1 - 1,
+            collection_version_id: held.version_id.clone(),
+            data: cbor(value),
+        }),
+        held.field.0.clone(),
+        vec![],
+    );
+    let (cid, bytes) = encode(&block);
+    let mut blocks = vec![(cid, bytes)];
+    let (root, signature) = composite(
+        held.composite.0.clone(),
+        vec![DAGLink::new(field.to_owned(), cid)],
+        &held.version_id,
+        signer,
+        held.composite.1 + 1,
+        &mut blocks,
+    );
+    let fragment = Fragment {
+        doc_id: held.doc_id.clone(),
+        creator: signer.did.clone(),
+        root,
+        signature,
+        blocks,
+    };
+    (fragment, cid)
+}
+
+/// Adds a composite over `links` that `signer` signs to `blocks`, and its
+/// signature. Returns both CIDs.
+fn composite(
+    heads: Vec<Cid>,
+    links: Vec<DAGLink>,
+    version_id: &str,
+    signer: &Author,
+    priority: u64,
+    blocks: &mut Vec<(Cid, Vec<u8>)>,
+) -> (Cid, Cid) {
     let mut composite = Block::new(
         CrdtDelta::Composite(CompositeDeltaPayload {
             collection_version_id: version_id.to_string(),
             priority,
             status: ACTIVE,
         }),
-        vec![],
+        heads,
         links,
     );
-    let (sig_cid, sig_bytes) = sign(&composite, &signer.key);
-    blocks.push((sig_cid, sig_bytes));
-    composite.signature = Some(sig_cid);
+    let (signature, sig_bytes) = sign(&composite, &signer.key);
+    blocks.push((signature, sig_bytes));
+    composite.signature = Some(signature);
     let (root, root_bytes) = encode(&composite);
     blocks.push((root, root_bytes));
-
-    Fragment {
-        doc_id: DocID::new_v0(root).to_string(),
-        creator: signer.did.clone(),
-        root,
-        signature: sig_cid,
-        blocks,
-    }
+    (root, signature)
 }
 
 fn cbor(value: &NormalValue) -> Vec<u8> {

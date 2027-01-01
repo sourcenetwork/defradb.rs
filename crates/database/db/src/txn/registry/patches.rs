@@ -54,7 +54,12 @@ impl DbTransactionRegistry {
                             if let Some(commit) = &commit {
                                 commit.landed();
                             }
-                            db.after_patch(patched, commit).await;
+                            db.after_patch(patched, commit.clone()).await;
+                            let owed = db.clone();
+                            db.beside_commit(commit, "db::view_build_start", async move {
+                                owed.build_owed_views().await;
+                            })
+                            .await;
                         })
                     })))?;
                     Ok(())
