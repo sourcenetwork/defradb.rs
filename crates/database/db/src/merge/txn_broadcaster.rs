@@ -103,6 +103,10 @@ impl TxnBroadcaster for SyncTxnBroadcaster {
                 drop(finished);
             });
     }
+
+    fn room_to_announce(&self) -> defra_core::thread_bounds::MaybeBoxFuture<'_, ()> {
+        Box::pin(self.sync.room_to_announce())
+    }
 }
 
 async fn broadcast(
@@ -200,8 +204,8 @@ async fn broadcast(
     .collect();
 
     // The transaction's broadcast is done once its scope markers are
-    // durable and its gossip holds a broadcast slot. Gossip still runs under
-    // the node lifecycle without holding the transaction open.
+    // durable. Gossip runs under the node lifecycle without holding the
+    // transaction open.
     spawn_gossip_or_report(
         sync,
         report_bus,
@@ -252,6 +256,5 @@ async fn broadcast(
                 );
             }
         },
-    )
-    .await;
+    );
 }

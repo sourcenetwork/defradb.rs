@@ -1,4 +1,4 @@
-use super::push_docs_replay::ConnectedPeerTransport;
+use super::connected_peer::ConnectedPeerTransport;
 use db::merge::{
     document_heads_acknowledged, push_existing_docs, push_existing_docs_by_id,
     PushExistingDocsSeOptions, SelectedPushStop,

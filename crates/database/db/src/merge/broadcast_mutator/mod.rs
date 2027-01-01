@@ -35,6 +35,7 @@ use self::broadcast::{
 use self::heads::{register_committed_heads, CommittedHead, DecidedBy};
 use crate::block::builder::{build_blocks_from_document, BlockResult};
 use crate::block::reader::read_latest_composite_block;
+use crate::collection::Collection;
 use crate::database::DB;
 use crate::event::emission::FollowedParent;
 use crate::merge::se_repusher::SeArtifactRepusher;
@@ -145,6 +146,23 @@ impl BroadcastMutator {
 
     fn load_se_options(&self) -> BroadcastSeOptions {
         self.se_options.load_clone()
+    }
+
+    /// Waits for room to announce a write to `collection`, before it is saved
+    /// (#4804). A `@dagless` collection has nothing to announce.
+    async fn room_for(&self, collection: &Collection) {
+        if !collection.schema().is_dagless {
+            self.sync.room_to_announce().await;
+        }
+    }
+
+    /// [`Self::room_for`] for a write whose collection only the inner mutator
+    /// looks up: a failed lookup waits, and is the write's to report.
+    async fn room_for_named(&self, collection_name: &str) {
+        match self.db.get_collection(collection_name) {
+            Ok(Some(collection)) => self.room_for(&collection).await,
+            _ => self.sync.room_to_announce().await,
+        }
     }
 
     fn generate_se_artifacts(
@@ -341,11 +359,7 @@ impl BroadcastMutator {
     }
 
     /// Gossips a write's derived writes once their markers are registered.
-    async fn gossip_derived(
-        &self,
-        context: &RequestContext,
-        derived: &[query::mutator::DerivedWrite],
-    ) {
+    fn gossip_derived(&self, context: &RequestContext, derived: &[query::mutator::DerivedWrite]) {
         if derived.is_empty() {
             return;
         }
@@ -394,8 +408,7 @@ impl BroadcastMutator {
                     );
                 }
             },
-        )
-        .await;
+        );
     }
 
     async fn broadcast_update_result(
@@ -437,7 +450,7 @@ impl BroadcastMutator {
                             "Failed to read composite block for P2P broadcast"
                         );
                         register_committed_heads(&self.sync, derived_heads).await;
-                        self.gossip_derived(context, &result.derived).await;
+                        self.gossip_derived(context, &result.derived);
                         return Ok(UpdateResult::with_broadcast(
                             result.document,
                             result.fields_modified,
@@ -492,7 +505,7 @@ impl BroadcastMutator {
                 derived_heads,
             )
             .await;
-        self.gossip_derived(context, &result.derived).await;
+        self.gossip_derived(context, &result.derived);
 
         let roots = gossip_roots(&block_result, branchable_data.as_ref(), &collection_id);
         let report_bus = bus.clone();
@@ -537,8 +550,7 @@ impl BroadcastMutator {
                     );
                 }
             },
-        )
-        .await;
+        );
 
         Ok(UpdateResult::with_broadcast(
             result.document,
@@ -740,6 +752,7 @@ impl DocMutator for BroadcastMutator {
             .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
         let collection_id = collection.collection_id().to_string();
 
+        self.room_for(&collection).await;
         // Execute the create mutation
         let result = self.inner.create_as(context, collection_name, doc).await?;
         if collection.schema().is_dagless {
@@ -772,7 +785,7 @@ impl DocMutator for BroadcastMutator {
                             "Failed to build blocks for P2P broadcast"
                         );
                         register_committed_heads(&self.sync, derived_heads).await;
-                        self.gossip_derived(context, &result.derived).await;
+                        self.gossip_derived(context, &result.derived);
                         return Ok(CreateResult::with_broadcast(
                             result.doc_id,
                             result.document,
@@ -833,10 +846,10 @@ impl DocMutator for BroadcastMutator {
                 derived_heads,
             )
             .await;
-        self.gossip_derived(context, &result.derived).await;
+        self.gossip_derived(context, &result.derived);
 
-        // The local transaction is already committed. Gossip delivery is not
-        // awaited, only a broadcast slot: gossip-only peers have no marker.
+        // The local transaction is already committed, so nothing about its
+        // gossip is awaited.
         let roots = gossip_roots(&block_result, branchable_data.as_ref(), &collection_id);
         let report_bus = bus.clone();
         spawn_gossip_or_report(
@@ -883,8 +896,7 @@ impl DocMutator for BroadcastMutator {
                     );
                 }
             },
-        )
-        .await;
+        );
 
         Ok(CreateResult::with_commit_and_broadcast(
             result.doc_id,
@@ -917,6 +929,7 @@ impl DocMutator for BroadcastMutator {
             .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
         let collection_id = collection.collection_id().to_string();
 
+        self.room_for(&collection).await;
         // Delegate to inner (single transaction for all docs)
         let results = self
             .inner
@@ -1079,7 +1092,7 @@ impl DocMutator for BroadcastMutator {
                     ),
                 }
             }
-            self.gossip_derived(context, &derived_writes).await;
+            self.gossip_derived(context, &derived_writes);
 
             let roots = broadcast_work
                 .iter()
@@ -1142,11 +1155,10 @@ impl DocMutator for BroadcastMutator {
                     );
                     futures::future::join_all(gossip).await;
                 },
-            )
-            .await;
+            );
         } else {
             register_committed_heads(&self.sync, derived_heads).await;
-            self.gossip_derived(context, &derived_writes).await;
+            self.gossip_derived(context, &derived_writes);
         }
 
         Ok(broadcast_results)
@@ -1175,6 +1187,7 @@ impl DocMutator for BroadcastMutator {
         modified_fields: rapidhash::RapidHashSet<String>,
     ) -> query::error::Result<UpdateResult> {
         let se_fields: Vec<String> = modified_fields.iter().cloned().collect();
+        self.room_for_named(collection_name).await;
         let result = self
             .inner
             .update_as(context, collection_name, doc, modified_fields)
@@ -1209,6 +1222,7 @@ impl DocMutator for BroadcastMutator {
         modified_fields: rapidhash::RapidHashSet<String>,
     ) -> query::error::Result<UpdateResult> {
         let se_fields: Vec<String> = modified_fields.iter().cloned().collect();
+        self.room_for_named(collection_name).await;
         let result = self
             .inner
             .update_if_unchanged_as(context, collection_name, expected, doc, modified_fields)
@@ -1239,6 +1253,7 @@ impl DocMutator for BroadcastMutator {
             .map_err(|e| query::error::QueryError::execution(e.to_string()))?
             .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
         let collection_id = collection.collection_id().to_string();
+        self.room_for(&collection).await;
         let pre_delete_document_json = match crate::block::reader::read_document_for_se(
             &self.db,
             &collection_id,
@@ -1268,7 +1283,7 @@ impl DocMutator for BroadcastMutator {
         // also avoids re-broadcasting the previous (stale) head.
         if !result.existed {
             register_committed_heads(&self.sync, derived_heads).await;
-            self.gossip_derived(context, &result.derived).await;
+            self.gossip_derived(context, &result.derived);
             return Ok(result);
         }
 
@@ -1297,7 +1312,7 @@ impl DocMutator for BroadcastMutator {
                             "Failed to read delete composite block for P2P broadcast"
                         );
                         register_committed_heads(&self.sync, derived_heads).await;
-                        self.gossip_derived(context, &result.derived).await;
+                        self.gossip_derived(context, &result.derived);
                         return Ok(DeleteResult::with_broadcast(
                             result.doc_id,
                             result.existed,
@@ -1344,10 +1359,10 @@ impl DocMutator for BroadcastMutator {
                 derived_heads,
             )
             .await;
-        self.gossip_derived(context, &result.derived).await;
+        self.gossip_derived(context, &result.derived);
 
-        // The local transaction is already committed; gossip delivery is not
-        // awaited, only a broadcast slot.
+        // The local transaction is already committed, so nothing about its
+        // gossip is awaited.
         let roots = gossip_roots(&block_result, branchable_data.as_ref(), &collection_id);
         let report_bus = bus.clone();
         spawn_gossip_or_report(
@@ -1388,8 +1403,7 @@ impl DocMutator for BroadcastMutator {
                     );
                 }
             },
-        )
-        .await;
+        );
 
         Ok(DeleteResult::with_broadcast(
             result.doc_id,

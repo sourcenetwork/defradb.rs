@@ -31,7 +31,7 @@ use crate::collection::Collection;
 use crate::database::DB;
 use crate::error::{Error, Result};
 use crate::txn::fence::CommitFences;
-use crate::txn::owner::{Owners, PreparedRun, TxnId, Unavailable};
+use crate::txn::owner::{Hold, Owners, PreparedRun, TxnId, Unavailable};
 
 mod blocks;
 mod cleanup;

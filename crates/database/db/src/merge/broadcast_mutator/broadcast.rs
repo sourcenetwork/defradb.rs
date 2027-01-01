@@ -40,12 +40,11 @@ pub type AnnouncedRoot = (cid::Cid, String, String, usize);
 /// envelope, IDs, signature and coalescer entry.
 const ANNOUNCEMENT_OVERHEAD_BYTES: usize = 512;
 
-/// Hands a committed write's gossip to the bounded pending-gossip budget,
-/// waiting for room while it is full. If the wait deadline passes first,
-/// every root the work would have announced is reported as
-/// `p2p-broadcast-dropped`, since gossip never re-announces it (#2489), and
-/// counted as a failed broadcast.
-pub async fn spawn_gossip_or_report<F>(
+/// Hands a saved write's gossip to the bounded pending-gossip budget, without
+/// waiting. When the budget is full and publishing is stuck, every root the
+/// work would have announced is reported as `p2p-broadcast-dropped`, since
+/// gossip never re-announces it (#2489), and counted as a failed broadcast.
+pub fn spawn_gossip_or_report<F>(
     sync: &SyncCoordinator,
     bus: Option<&Arc<dyn Bus>>,
     task_name: &'static str,
@@ -60,7 +59,6 @@ pub async fn spawn_gossip_or_report<F>(
         .sum();
     if sync
         .spawn_non_authoritative_broadcast_task(task_name, bytes, work)
-        .await
         .is_ok()
     {
         return;

@@ -884,15 +884,31 @@ fn activating_v2_directly_over_v0_releases_deferred_v1_chunk() {
     .unwrap();
 }
 
-/// Starts a counting mock embedding server returning 3-dim vectors for `m1`
-/// and 2-dim vectors for any other model (e.g. `m2`).
+/// Starts a counting mock embedding server.
 fn start_counting_embedder() -> (HttpServer, Arc<AtomicUsize>) {
     let requests = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&requests);
-    let server = HttpServer::start(
+    let server = start_embedder(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    (server, requests)
+}
+
+pub(super) trait OnEmbeddingRequest: Fn() + Send + Sync + 'static {}
+
+impl<Callback> OnEmbeddingRequest for Callback where Callback: Fn() + Send + Sync + 'static {}
+
+/// Starts a mock embedding server returning 3-dim vectors for `m1` and 2-dim
+/// vectors for any other model (e.g. `m2`). It calls `on_request` before it
+/// answers.
+pub(super) fn start_embedder<F>(on_request: F) -> HttpServer
+where
+    F: OnEmbeddingRequest,
+{
+    HttpServer::start(
         &["/embeddings", "/api/embed", "/api/embeddings"],
         move |request| {
-            counted.fetch_add(1, Ordering::SeqCst);
+            on_request();
             let model = request.body["model"].as_str().unwrap_or("");
             let dims = if model == "m1" { 3 } else { 2 };
             let make_vec = |text: &str| {
@@ -921,11 +937,10 @@ fn start_counting_embedder() -> (HttpServer, Arc<AtomicUsize>) {
                 json!({ "data": data })
             }
         },
-    );
-    (server, requests)
+    )
 }
 
-fn embedded_sdl_for(url: &str) -> String {
+pub(super) fn embedded_sdl_for(url: &str) -> String {
     format!(
         r#"
         type Article {{
@@ -937,7 +952,7 @@ fn embedded_sdl_for(url: &str) -> String {
     )
 }
 
-async fn copy_composite_block(from: &Node, to: &Node, cid: &Cid) -> bytes::Bytes {
+pub(super) async fn copy_composite_block(from: &Node, to: &Node, cid: &Cid) -> bytes::Bytes {
     let bytes = from
         .blockstore
         .get(cid)
@@ -963,7 +978,7 @@ async fn copy_composite_block(from: &Node, to: &Node, cid: &Cid) -> bytes::Bytes
     bytes
 }
 
-async fn replicate_composite_block(
+pub(super) async fn replicate_composite_block(
     from: &Node,
     to: &Node,
     cid: &Cid,
@@ -1162,7 +1177,7 @@ async fn activate_stored_version(node: &Node, version_id: &str) {
 }
 
 /// Returns the composite head CID for `doc_id` on `node`.
-async fn composite_head_cid(node: &Node, doc_id: &str) -> Cid {
+pub(super) async fn composite_head_cid(node: &Node, doc_id: &str) -> Cid {
     let txn = node.db.new_txn(true).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
     let headstore = txn.headstore().unwrap();

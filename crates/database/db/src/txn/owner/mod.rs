@@ -39,6 +39,7 @@ use workers::Target;
 use workers::{Pool, Submit};
 
 use actor::Message;
+pub(crate) use table::{Activity, Hold};
 use table::{Entry, Table};
 
 use crate::txn::fence::{CommitFences, CommitToken, Fence, Landing};
@@ -493,7 +494,8 @@ where
             };
             let id = TxnId::new(sequence, worker, workers, start_token)
                 .ok_or(Unavailable::Unroutable)?;
-            let txn = match open(id).await {
+            let activity = Arc::<Activity>::default();
+            let txn = match open(id, Arc::clone(&activity)).await {
                 Ok(txn) => txn,
                 Err(error) => return Ok(Err(error)),
             };
@@ -517,11 +519,20 @@ where
                     idle: Arc::clone(&idle),
                     key,
                     ending: false,
+                    activity: Arc::clone(&activity),
                 },
             );
             tables.outcomes[worker].insert(id, outcome);
             drop(tables);
-            if let Err(error) = start(actor::own(idle, id, worker, inbox, shared.clone(), status)) {
+            if let Err(error) = start(actor::own(
+                idle,
+                id,
+                worker,
+                inbox,
+                shared.clone(),
+                status,
+                activity,
+            )) {
                 if let Some(tables) = shared.upgrade() {
                     tables.tables[worker].take(id);
                     tables.outcomes[worker].remove(id);
@@ -666,7 +677,7 @@ where
         R: MaybeSend + 'static,
         L: FinishCallback<T, R> + MaybeSend + 'static,
     {
-        let prepared = self.prepare_finish(id, key, last);
+        let prepared = self.prepare_finish(id, key, move |txn, token, _| last(txn, token));
         self.await_finish(id, key, false, prepared)
     }
 
@@ -683,7 +694,7 @@ where
         R: MaybeSend + 'static,
         L: FinishCallback<T, R> + MaybeSend + 'static,
     {
-        let prepared = self.prepare_finish(id, key, last);
+        let prepared = self.prepare_finish(id, key, move |txn, token, _| last(txn, token));
         self.await_finish(id, key, true, prepared)
     }
 
@@ -695,15 +706,15 @@ where
     ) -> Option<(actor::Last<T>, regolith::sync::UnboundedReceiver<R>)>
     where
         R: MaybeSend + 'static,
-        L: FinishCallback<T, R> + MaybeSend + 'static,
+        L: EndCallback<T, R> + MaybeSend + 'static,
     {
         if !self.table(id).admits(id, key) {
             return None;
         }
         let (reply, answer) = unbounded();
-        let last: actor::Last<T> = Box::new(move |txn, token| {
+        let last: actor::Last<T> = Box::new(move |txn, token, activity| {
             Box::pin(async move {
-                let _ = reply.try_send(last(txn, token).await);
+                let _ = reply.try_send(last(txn, token, activity).await);
             })
         });
         Some((last, answer))
@@ -780,17 +791,21 @@ where
     {
         let shared = Arc::downgrade(&self.shared);
         let keeper = key.clone();
-        self.finish(id, key, move |txn, token| {
+        // The owner hands over `activity` of the transaction this end took
+        // out: a second look in the table could find none, between another
+        // end taking it and putting it back.
+        let prepared = self.prepare_finish(id, key, move |txn, token, activity| {
             Box::pin(async move {
                 match last(txn, token).await {
                     Ending::Ended(answer) => answer,
                     Ending::Kept(txn, answer) => {
-                        reinstate(&shared, id, keeper, txn);
+                        reinstate(&shared, id, keeper, txn, activity);
                         answer
                     }
                 }
             })
-        })
+        });
+        self.await_finish(id, key, false, prepared)
     }
 
     /// Lets go of transaction `id` without finishing it, at once and without
@@ -802,7 +817,14 @@ where
         self.table(id).abandon(id);
     }
 
-    /// Ends every transaction no request has used for at least `max_idle`,
+    /// Keeps the idle sweep from ending transaction `id` until the hold is
+    /// dropped: its caller's commit waits before it reaches the owner. None
+    /// when the transaction is gone or is another caller's.
+    pub(crate) fn hold(&self, id: TxnId, key: &K) -> Option<Hold> {
+        self.table(id).hold(id, key)
+    }
+
+    /// Ends every transaction nothing holds and no request has used for at least `max_idle`,
     /// each after the requests queued before this sweep reached it, and says
     /// how many ended.
     pub(crate) async fn expire_idle(&self, max_idle: Duration) -> Result<usize, Unavailable> {
@@ -986,7 +1008,7 @@ pub(crate) enum Ending<T, R> {
 /// Puts `txn` back on the calling worker, its owner, as transaction `id` of
 /// the caller `key`, with a new task and mailbox, taking no further request.
 /// A pool that cannot start the task discards it.
-fn reinstate<T, K>(shared: &Weak<Shared<T, K>>, id: TxnId, key: K, txn: T)
+fn reinstate<T, K>(shared: &Weak<Shared<T, K>>, id: TxnId, key: K, txn: T, activity: Arc<Activity>)
 where
     T: MaybeSend + 'static,
     K: Clone + PartialEq + Send + Sync + 'static,
@@ -1006,12 +1028,23 @@ where
             idle: Arc::clone(&idle),
             key,
             ending: true,
+            activity: Arc::clone(&activity),
         },
     );
     let status = tables.outcomes[worker]
         .cell(id)
         .unwrap_or_else(|| Arc::new(AtomicU8::new(Outcome::Open as u8)));
-    if start(actor::own(idle, id, worker, inbox, shared.clone(), status)).is_err() {
+    if start(actor::own(
+        idle,
+        id,
+        worker,
+        inbox,
+        shared.clone(),
+        status,
+        activity,
+    ))
+    .is_err()
+    {
         tables.tables[worker].take(id);
     }
 }
@@ -1049,7 +1082,7 @@ where
     Ok(())
 }
 
-pub(crate) trait BeginCallback<T, Fut, E>: FnOnce(TxnId) -> Fut
+pub(crate) trait BeginCallback<T, Fut, E>: FnOnce(TxnId, Arc<Activity>) -> Fut
 where
     T: MaybeSend + 'static,
     Fut: Future<Output = Result<T, E>> + 'static,
@@ -1062,7 +1095,7 @@ where
     T: MaybeSend + 'static,
     Fut: Future<Output = Result<T, E>> + 'static,
     E: MaybeSend + 'static,
-    CallbackImplementation: FnOnce(TxnId) -> Fut + ?Sized,
+    CallbackImplementation: FnOnce(TxnId, Arc<Activity>) -> Fut + ?Sized,
 {
 }
 
@@ -1095,6 +1128,25 @@ where
     T: MaybeSend + 'static,
     R: MaybeSend + 'static,
     CallbackImplementation: FnOnce(T, CommitToken) -> LocalBoxFuture<'static, R> + ?Sized,
+{
+}
+
+/// [`FinishCallback`] as the owner runs it, given what the transaction shares
+/// with the edge as well.
+pub(crate) trait EndCallback<T, R>:
+    FnOnce(T, CommitToken, Arc<Activity>) -> LocalBoxFuture<'static, R>
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T, R> EndCallback<T, R> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+    CallbackImplementation:
+        FnOnce(T, CommitToken, Arc<Activity>) -> LocalBoxFuture<'static, R> + ?Sized,
 {
 }
 

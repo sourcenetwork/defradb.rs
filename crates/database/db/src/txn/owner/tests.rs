@@ -12,7 +12,9 @@ use futures::future::join_all;
 use regolith::sync::Event;
 use workers::{block_on, Config, Placement, Pool, Workers};
 
-use super::{Outcome, OutcomeRecord, OutcomeStore, Owners, TxnId, Unavailable, OUTCOME_CAP};
+use super::{
+    Ending, Outcome, OutcomeRecord, OutcomeStore, Owners, TxnId, Unavailable, OUTCOME_CAP,
+};
 
 /// A transaction that names its worker and records its drop.
 struct Probe {
@@ -42,7 +44,7 @@ type Probes = Owners<Probe, &'static str>;
 
 fn begin(owners: &Probes, owner: &'static str, dropped: &Arc<AtomicUsize>) -> TxnId {
     let dropped = dropped.clone();
-    block_on(owners.begin(owner, move |_| async move {
+    block_on(owners.begin(owner, move |_, _| async move {
         Ok::<_, ()>(Probe {
             opened_on: workers::current_worker().unwrap().index,
             log: Vec::new(),
@@ -699,4 +701,28 @@ fn a_cancelled_caller_panicking_reply_drop_does_not_kill_the_actor() {
     }))
     .unwrap();
     assert_eq!(follow_up, Ok(id.owner(1)));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.p2p.announce_backlog")]
+fn a_kept_transaction_keeps_what_it_has_to_announce() {
+    let owners = Probes::new(pool(1));
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let id = block_on(owners.begin("alice", move |_, activity| async move {
+        activity.note_announcement();
+        Ok::<_, ()>(Probe {
+            opened_on: workers::current_worker().unwrap().index,
+            log: Vec::new(),
+            dropped,
+        })
+    }))
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    block_on(owners.finish_unless(id, &"alice", |probe, _token| {
+        Box::pin(async move { Ending::Kept(probe, ()) })
+    }))
+    .unwrap()
+    .unwrap();
+    assert!(owners.hold(id, &"alice").unwrap().announces());
 }

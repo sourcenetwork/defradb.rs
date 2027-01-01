@@ -22,7 +22,7 @@ use regolith::sync::{ArrayQueue, UnboundedReceiver, UnboundedSender};
 use web_time::Instant;
 
 use super::idle::expired;
-use super::{Shared, TxnId};
+use super::{Activity, Shared, TxnId};
 use crate::txn::fence::{CommitToken, Landing};
 
 /// A request's work on the transaction, given it by value: it puts the
@@ -36,12 +36,16 @@ pub(super) type Work<T> =
 pub(super) type Work<T> =
     Box<dyn for<'slot> FnOnce(T, &'slot ArrayQueue<T>) -> LocalBoxFuture<'slot, ()>>;
 
-/// The work that ends the transaction, given it by value.
+/// The work that ends the transaction, given it by value, and what the
+/// transaction shares with the edge, should it be kept.
 #[cfg(not(target_family = "wasm"))]
-pub(super) type Last<T> = Box<dyn FnOnce(T, CommitToken) -> LocalBoxFuture<'static, ()> + Send>;
-/// The work that ends the transaction, given it by value.
+pub(super) type Last<T> =
+    Box<dyn FnOnce(T, CommitToken, Arc<Activity>) -> LocalBoxFuture<'static, ()> + Send>;
+/// The work that ends the transaction, given it by value, and what the
+/// transaction shares with the edge, should it be kept.
 #[cfg(target_family = "wasm")]
-pub(super) type Last<T> = Box<dyn FnOnce(T, CommitToken) -> LocalBoxFuture<'static, ()>>;
+pub(super) type Last<T> =
+    Box<dyn FnOnce(T, CommitToken, Arc<Activity>) -> LocalBoxFuture<'static, ()>>;
 
 pub(super) enum Message<T> {
     /// A request.
@@ -59,8 +63,8 @@ pub(super) enum Message<T> {
     },
     /// The caller let go of the transaction without finishing it.
     Abandon,
-    /// End the transaction if no request has finished for at least
-    /// this long; the reply says whether it ended.
+    /// End the transaction if nothing holds it and no request has finished
+    /// for at least this long; the reply says whether it ended.
     Expire {
         max_idle: Duration,
         reply: Option<UnboundedSender<bool>>,
@@ -88,6 +92,7 @@ pub(super) async fn own<T, K>(
     mailbox: UnboundedReceiver<Message<T>>,
     shared: Weak<Shared<T, K>>,
     _status: Arc<std::sync::atomic::AtomicU8>,
+    activity: Arc<Activity>,
 ) where
     T: MaybeSend + 'static,
     K: Clone + PartialEq + Send + Sync + 'static,
@@ -127,7 +132,7 @@ pub(super) async fn own<T, K>(
                 }
                 let Some(txn) = idle.pop() else { break };
                 leave();
-                last(txn, fence.token()).await;
+                last(txn, fence.token(), activity).await;
                 if let Some(shared) = shared.upgrade() {
                     shared.outcomes[worker].touch(id, Instant::now());
                 }
@@ -144,7 +149,8 @@ pub(super) async fn own<T, K>(
                 break;
             }
             Message::Expire { max_idle, reply } => {
-                let stale = expired(active, Instant::now(), max_idle);
+                // A held one has a commit waiting on its caller's side (#4804).
+                let stale = !activity.held() && expired(active, Instant::now(), max_idle);
                 if let Some(reply) = reply {
                     let _ = reply.try_send(stale);
                 }

@@ -561,6 +561,8 @@ pub struct DbTxn {
     /// The ID of the handle an explicit transaction is known to its callers
     /// by, once its registry named it.
     handle_id: Option<u64>,
+    /// What an explicit transaction shares with the registry that owns it.
+    activity: Option<Arc<crate::txn::owner::Activity>>,
     /// The collections this transaction loaded, changed and created, and the
     /// branchable collection ACP registrations that must succeed before the
     /// storage commit, otherwise a protected collection could be persisted
@@ -605,6 +607,8 @@ struct StatementSavepoint {
     schema_heads: RapidHashMap<String, (Vec<Cid>, u64)>,
     /// The owed changes staged before the statement.
     owed_staged: u32,
+    /// Whether the commit had something to announce before the statement.
+    announces: bool,
 }
 
 /// A transaction lent to the handles of one request (its fetcher, mutator and
@@ -649,6 +653,7 @@ impl DbTxn {
             txn: Some(txn),
             explicit,
             handle_id: None,
+            activity: None,
             catalog: Catalog::new(),
             schema_heads: regolith::sync::Atom::new(RapidHashMap::default()),
             vector_codes,
@@ -799,6 +804,18 @@ impl DbTxn {
         self.handle_id = Some(id);
     }
 
+    /// Share `activity` with the registry that owns this transaction.
+    pub(crate) fn share_activity(&mut self, activity: Arc<crate::txn::owner::Activity>) {
+        self.activity = Some(activity);
+    }
+
+    /// This transaction registered something to announce once it commits.
+    pub(crate) fn note_announcement(&self) {
+        if let Some(activity) = &self.activity {
+            activity.note_announcement();
+        }
+    }
+
     /// The ID of the handle this transaction is known to its callers by;
     /// `None` for a transaction that commits on its own.
     pub fn handle_id(&self) -> Option<u64> {
@@ -841,6 +858,10 @@ impl DbTxn {
             catalog: self.catalog.snapshot(),
             schema_heads: self.schema_heads.peek(|heads| heads.clone()),
             owed_staged: self.owed_staged.get().map_or(0, acp::StagedCount::get),
+            announces: self
+                .activity
+                .as_ref()
+                .is_some_and(|activity| activity.announces()),
         });
         Ok(())
     }
@@ -862,6 +883,9 @@ impl DbTxn {
         self.schema_heads.store(savepoint.schema_heads);
         if let Some(staged) = self.owed_staged.get() {
             staged.restore(savepoint.owed_staged);
+        }
+        if let Some(activity) = &self.activity {
+            activity.restore_announcement(savepoint.announces);
         }
         Ok(())
     }

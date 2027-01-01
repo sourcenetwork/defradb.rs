@@ -68,11 +68,13 @@ pub const DEFAULT_RATE_LIMIT_BACKOFF_SECS: &[u64] = &[
 /// Default timeout for one outbound PushLog send to a replicator peer.
 pub const DEFAULT_PUSH_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Default wait of a committed write's gossip for room in the pending set or
-/// for a publish slot, past which it is dropped and reported (#2489).
-pub const DEFAULT_BROADCAST_WAIT_DEADLINE: Duration = Duration::from_secs(30);
+/// Default time nothing may be published before a write stops waiting for
+/// room and a saved write's gossip is dropped and reported (#2489, #4804).
+/// Well under the default query timeout of 30 seconds, so a stuck network
+/// slows a write down and does not fail it.
+pub const DEFAULT_BROADCAST_WAIT_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Default byte budget for committed writes' gossip waiting to be published
+/// Default byte budget for saved writes' gossip waiting to be published
 /// (their blocks, in the coalescing window or waiting for a slot, #2489).
 pub const DEFAULT_BROADCAST_PENDING_BYTES: usize = 64 * 1024 * 1024;
 
@@ -204,13 +206,14 @@ pub struct SyncConfig {
     /// refused gossip heads; keeps many peers from filling the disk.
     pub gossip_deferral_total_bytes: u64,
 
-    /// How long a committed write's gossip waits for room in the pending set
-    /// or for a publish slot. Past it the announcement is dropped, counted
-    /// and reported as a node event (#2489).
+    /// How long nothing may be published before the network counts as stuck.
+    /// Past it a write no longer waits for room, and a saved write's gossip
+    /// that finds no room or no publish slot is dropped, counted and reported
+    /// as a node event (#2489).
     pub broadcast_wait_deadline: Duration,
 
-    /// Bytes of committed writes' gossip that may wait to be published at
-    /// once. A writer that finds it full waits for room (#2489).
+    /// Bytes of saved writes' gossip that may wait to be published at once. A
+    /// write that finds them full waits for room before it is saved (#4804).
     pub broadcast_pending_bytes: usize,
 
     /// Maximum relayed head hints parked per origin that is not yet

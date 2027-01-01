@@ -1,4 +1,4 @@
-use super::push_docs_replay::ConnectedPeerTransport;
+use super::connected_peer::ConnectedPeerTransport;
 use db::merge::push_docs_common::*;
 use db::merge::{replication_acknowledged, retry_doc};
 use db::{AutoCommitMutator, DB};

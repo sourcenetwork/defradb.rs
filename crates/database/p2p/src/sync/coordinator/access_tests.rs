@@ -393,6 +393,7 @@ where
             broadcast_room: Arc::new(super::broadcast_room::BroadcastRoom::new(
                 crate::sync::DEFAULT_BROADCAST_PENDING_BYTES,
             )),
+            origin_signers: Arc::new(regolith::sync::Semaphore::new(1)),
             shutdown: shutdown.clone(),
             dispatch_diagnostics: Arc::new(crate::sync::DispatchDiagnostics::default()),
             filter_matcher: Arc::new(crate::replicator::EqOnlyFilterMatcher),

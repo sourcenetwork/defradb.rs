@@ -1,4 +1,4 @@
-use super::push_docs_replay::ConnectedPeerTransport;
+use super::connected_peer::ConnectedPeerTransport;
 use crate::common::counting_store::CountingStore;
 use crate::common::failing_write_store::FailingWriteStore;
 use db::merge::{

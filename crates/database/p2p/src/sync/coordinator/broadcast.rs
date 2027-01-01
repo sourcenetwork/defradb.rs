@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::push_worker::{report_observed_head, report_push_failure};
 use super::SyncCoordinator;
 use crate::error::Result;
-use crate::message::{PushSEArtifactsRequest, SEArtifact};
+use crate::message::{PushLogBroadcast, PushSEArtifactsRequest, SEArtifact};
 use crate::replicator::Admission;
 use crate::sync::broadcaster::Broadcaster;
 use crate::sync::push_backlog::{EnqueueOutcome, PushJobSpec};
@@ -166,15 +166,13 @@ impl SyncCoordinator {
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
         let mut broadcast =
             Broadcaster::create_broadcast(cid, block, doc_id, collection_id, creator);
-        // Carry and sign the publisher so a receiver authenticates the DAG
-        // owner however the hint reached it: a receiver connected to the
-        // owner recovers from it, and one that is not rejects the hint.
+        // Carry the publisher, whose signature `publish_signed` adds, so a
+        // receiver authenticates the DAG owner however the hint reached it: a
+        // receiver connected to the owner recovers from it, and one that is
+        // not rejects the hint.
         broadcast.source_peer_id = Some(self.access.local_peer_id.clone());
         broadcast.source_public_key =
             Some(self.runtime.transport.local_public_key_proto().to_vec());
-        let origin_bytes = broadcast.origin_signing_bytes()?;
-        broadcast.origin_signature = Some(self.runtime.transport.sign(&origin_bytes)?);
-        let broadcaster = self.runtime.broadcaster.clone();
         let publish_document_topics = self.runtime.publish_document_topics;
         // Go announces a write once, when it commits, to the peers subscribed
         // to its topics then (internal/db/p2p/p2p.go SendUpdate). With no
@@ -186,17 +184,11 @@ impl SyncCoordinator {
         let has_subscriber = peers.has_subscriber(collection_id)
             || (publish_document_topics && !doc_id.is_empty() && peers.has_subscriber(doc_id));
         if !has_subscriber {
-            let Some(_slot) = self.publish_slot().await else {
-                return Err(crate::error::Error::TopicPublish(
-                    crate::error::BROADCAST_SLOT_ELAPSED.to_string(),
-                ));
-            };
-            return broadcaster
-                .broadcast_update_with_policy(&broadcast, publish_document_topics)
-                .await;
+            return self.publish_signed(broadcast).await;
         }
-        // The slot is taken after the coalescing window, only for the publish:
-        // held across the window, 32 slots capped gossip near 128/s (#2489).
+        // The slot is taken after the coalescing window, only to sign and
+        // publish: held across the window, 32 slots capped gossip near 128/s
+        // (#2489).
         self.runtime
             .broadcast_coalescer
             .run(broadcast, move |latest| async move {
@@ -207,20 +199,52 @@ impl SyncCoordinator {
                 {
                     return Ok(BroadcastResult::NoSubscribers);
                 }
-                let Some(_slot) = self.publish_slot().await else {
-                    return Err(
-                        crate::sync::broadcast_coalescer::CoalescedError::TopicPublish(
-                            crate::error::BROADCAST_SLOT_ELAPSED.to_string(),
-                        ),
-                    );
-                };
-                broadcaster
-                    .broadcast_update_with_policy(&latest, publish_document_topics)
-                    .await
-                    .map_err(Into::into)
+                self.publish_signed(latest).await.map_err(Into::into)
             })
             .await
             .map_err(Into::into)
+    }
+
+    /// Signs `broadcast` and publishes it, once it holds a publish slot: a
+    /// head that a newer one replaced is never signed, and no more are signed
+    /// than can be published (#4804). It does not look for subscribers again:
+    /// a node that only publishes to a topic learns of them from its first
+    /// publish there, and would drop the rest of a burst.
+    async fn publish_signed(&self, broadcast: PushLogBroadcast) -> Result<BroadcastResult> {
+        let Some(_slot) = self.publish_slot().await else {
+            return Err(crate::error::Error::TopicPublish(
+                crate::error::BROADCAST_SLOT_ELAPSED.to_string(),
+            ));
+        };
+        let published = match self.sign_origin(broadcast).await {
+            Ok(signed) => {
+                self.runtime
+                    .broadcaster
+                    .broadcast_update_with_policy(&signed, self.runtime.publish_document_topics)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        self.runtime.broadcast_room.progressed();
+        published
+    }
+
+    /// `broadcast` with this node's signature over its origin, made off the
+    /// network's tasks: a hybrid signature takes about a millisecond.
+    async fn sign_origin(&self, mut broadcast: PushLogBroadcast) -> Result<PushLogBroadcast> {
+        let _signer = self.runtime.origin_signers.acquire_owned(1).await;
+        let transport = self.runtime.transport.clone();
+        self.runtime
+            .shutdown
+            .network()
+            .edge()
+            .spawn_blocking(move || {
+                let origin = broadcast.origin_signing_bytes()?;
+                broadcast.origin_signature = Some(transport.sign(&origin)?);
+                Ok(broadcast)
+            })
+            .await
+            .map_err(|error| crate::error::Error::TopicPublish(error.to_string()))?
     }
 
     /// Announce one current head block to replicator peers. The receiver pulls

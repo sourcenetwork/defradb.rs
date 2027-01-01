@@ -377,6 +377,14 @@ pub struct SyncTuning {
     /// Bytes of durable records all peers together may hold for refused
     /// gossip heads. Default: four times the per-peer budget.
     pub gossip_deferral_total_bytes: u64,
+    /// Bytes of saved writes' announcements that may wait to be published. A
+    /// write that finds them full waits for room before it is saved.
+    /// Default: 64 MiB.
+    pub broadcast_pending_bytes: usize,
+    /// How long nothing may be published before writes stop waiting for room
+    /// and announcements that find none are dropped and reported. Keep it
+    /// under the query timeout. Default: 10 seconds.
+    pub broadcast_wait_deadline: std::time::Duration,
     /// Seconds between replicator retries, the last one repeating; `None`
     /// keeps the Go-compatible default ladder.
     pub replicator_retry_intervals: Option<Vec<u64>>,
@@ -412,6 +420,8 @@ impl Default for SyncTuning {
             max_pending_dags: defaults.max_pending_dags,
             gossip_deferral_peer_bytes: defaults.gossip_deferral_peer_bytes,
             gossip_deferral_total_bytes: defaults.gossip_deferral_total_bytes,
+            broadcast_pending_bytes: defaults.broadcast_pending_bytes,
+            broadcast_wait_deadline: defaults.broadcast_wait_deadline,
             replicator_retry_intervals: None,
             governance_sweep_interval: db::merge::governance::SWEEP_INTERVAL,
             publish_document_topics: defaults.publish_document_topics,
@@ -434,6 +444,8 @@ impl SyncTuning {
             gossip_deferral_peer_bytes: self.gossip_deferral_peer_bytes,
             gossip_deferral_total_bytes: self.gossip_deferral_total_bytes,
             publish_document_topics: self.publish_document_topics,
+            broadcast_pending_bytes: self.broadcast_pending_bytes,
+            broadcast_wait_deadline: self.broadcast_wait_deadline,
             ..Default::default()
         }
     }
