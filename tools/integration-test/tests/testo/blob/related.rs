@@ -167,6 +167,33 @@ fn a_mutation_answers_the_blob_of_a_related_document() {
 
 #[test]
 #[mantra_macros::req_test("defra.blob.read")]
+fn an_explained_mutation_refuses_a_wrong_blob_selection() {
+    let mut actions = records(b"hello", b"ann");
+    for kind in ["simple", "debug", "predict"] {
+        for selection in ["audio", "owner { pic }"] {
+            actions.push(refused(
+                format!(
+                    "mutation @explain(type: {kind}) {{ add_Rec(input: {{title: \"y\"}}) \
+                     {{ {selection} }} }}"
+                ),
+                NO_MEMBERS,
+            ));
+            actions.push(refused(
+                format!(
+                    "mutation @explain(type: {kind}) \
+                     {{ update_Rec(filter: {{title: {{_eq: \"x\"}}}}, input: {{n: 9}}) \
+                     {{ {selection} }} }}"
+                ),
+                NO_MEMBERS,
+            ));
+        }
+    }
+    actions.push(nothing_was_written());
+    run(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
 fn a_mutation_with_a_wrong_blob_selection_writes_nothing() {
     let mut actions = records(b"hello", b"ann");
     for (selection, error) in [
@@ -315,6 +342,48 @@ fn two_selections_of_one_blob_are_merged() {
                 "audio": { "size": 5, "bytes": "aGVsbG8=" },
                 "owner": { "pic": pic },
             }] }),
+        ),
+    ]);
+    run(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn bytes_selected_twice_with_different_arguments_are_refused() {
+    let audio = "bytes of one Blob are selected twice with different arguments. Field: audio";
+    let pic = "bytes of one Blob are selected twice with different arguments. Field: pic";
+    let mut actions = records(b"hello", b"ann");
+    actions.extend([
+        refused(
+            "query { Rec { audio { bytes } audio { bytes(offset: 0, length: 2) } } }",
+            audio,
+        ),
+        refused(
+            "query { Rec { audio { bytes(offset: 0, length: 2) } audio { bytes } } }",
+            audio,
+        ),
+        refused(
+            "query { Rec { audio { bytes bytes(offset: 0, length: 2) } } }",
+            audio,
+        ),
+        refused(
+            "query { Rec { audio { bytes } ...F } } \
+             fragment F on Rec { audio { bytes(offset: 0, length: 2) } }",
+            audio,
+        ),
+        refused(
+            "query { Rec { owner { pic { bytes } pic { bytes(offset: 0, length: 2) } } } }",
+            pic,
+        ),
+        refused(
+            "mutation { update_Rec(filter: {title: {_eq: \"x\"}}, input: {n: 2}) \
+             { audio { bytes } audio { bytes(offset: 0, length: 2) } } }",
+            audio,
+        ),
+        answers(
+            "query { Rec { audio { bytes(offset: 0, length: 2) } \
+             audio { bytes(offset: 0, length: 2) } } }",
+            json!({ "Rec": [{ "audio": { "bytes": "aGU=" } }] }),
         ),
     ]);
     run(actions);
