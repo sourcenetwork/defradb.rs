@@ -64,6 +64,23 @@ impl Session for Memory {
             ],
         )
         .await?;
+        // Both groups straddle a page boundary in index order.
+        sql(&mut client, "CREATE INDEX parity_idx ON Notes (parity)").await?;
+        rows(
+            &mut client,
+            "SELECT parity, COUNT(*) FROM Notes GROUP BY parity HAVING COUNT(*) > 1 ORDER BY parity",
+            &[
+                &[Some("0"), Some("1200")],
+                &[Some("1"), Some("1200")],
+            ],
+        )
+        .await?;
+        rows(
+            &mut client,
+            "SELECT parity, COUNT(*) FROM Notes WHERE parity = 1 GROUP BY parity HAVING COUNT(*) > 1",
+            &[&[Some("1"), Some("1200")]],
+        )
+        .await?;
         let largest = format!("9{body}");
         rows(
             &mut client,

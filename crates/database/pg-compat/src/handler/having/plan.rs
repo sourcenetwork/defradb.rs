@@ -133,6 +133,13 @@ fn repeated(clause: &str) -> PgWireError {
 }
 
 impl Plan {
+    pub fn grouping_columns(&self) -> impl Iterator<Item = usize> + '_ {
+        self.keys.iter().filter_map(|key| match key {
+            Expression::Column(slot, _) => Some(*slot),
+            _ => None,
+        })
+    }
+
     pub fn input_slots(&self) -> RapidHashSet<usize> {
         let mut slots = RapidHashSet::default();
         for key in &self.keys {

@@ -40,6 +40,7 @@ struct Source {
     /// A view's rows have no document IDs to page by.
     view: bool,
     filter: Option<String>,
+    ordered: Vec<String>,
     inputs: Vec<Input>,
 }
 
@@ -135,7 +136,27 @@ impl DefraQueryHandler {
                 _ => None,
             }
         });
+        // A cursor ordered by a complete scalar index can seek to the
+        // previous page boundary, including within a run of equal keys.
+        let ordered = collection
+            .indexes
+            .iter()
+            .filter_map(|index| {
+                let [field] = index.fields.as_slice() else {
+                    return None;
+                };
+                if !index.is_ordered() || field.descending {
+                    return None;
+                }
+                use schema::ScalarKind::{Int, NillableInt, NillableString, String};
+                match types.get(&field.name)? {
+                    String | NillableString | Int | NillableInt => Some(field.name.clone()),
+                    _ => None,
+                }
+            })
+            .collect();
         Ok(Source {
+            ordered,
             filter,
             table,
             view: collection.query.is_some(),
@@ -230,6 +251,12 @@ impl DefraQueryHandler {
             .as_ref()
             .map(|predicate| format!(", filter: {{{predicate}}}"))
             .unwrap_or_default();
+        let order = plan
+            .grouping_columns()
+            .map(|slot| &source.inputs[slot].field)
+            .find(|name| source.ordered.contains(name))
+            .map(|name| format!(", order: [{{{name}: ASC}}]"))
+            .unwrap_or_default();
         let mut after = String::new();
         let mut slice = WorkSlice::default();
         loop {
@@ -237,7 +264,7 @@ impl DefraQueryHandler {
                 format!("query {{ {table} {{ {fields} }} }}")
             } else {
                 format!(
-                    "query {{ _cursor {{ {table}(first: {PAGE_ROWS}{filter}{after}) {{ {fields} }} \
+                    "query {{ _cursor {{ {table}(first: {PAGE_ROWS}{filter}{order}{after}) {{ {fields} }} \
                      _pageInfo {{ hasNext endCursor }} }} }}"
                 )
             };

@@ -1203,7 +1203,19 @@ impl QueryExecutor for PagedUsers {
             request.context.result_memory_bytes().is_some(),
             "each page must be bounded in bytes"
         );
-        self.pages.fetch_add(1, Ordering::SeqCst);
+        let page = self.pages.fetch_add(1, Ordering::SeqCst);
+        if page >= 4 {
+            assert!(
+                request.query.contains("order: [{name: ASC}]"),
+                "{}",
+                request.query
+            );
+            assert!(
+                request.query.contains("filter:") && request.query.contains("_eq"),
+                "{}",
+                request.query
+            );
+        }
         let second = request.query.contains(r#"after: "one""#);
         let (name, next) = if second {
             ("Bob", false)
@@ -1221,7 +1233,19 @@ impl QueryExecutor for PagedUsers {
         _context: defra_core::RequestContext,
         _handle: &TransactionHandle,
     ) -> query::Result<Arc<dyn query::CollectionProvider>> {
-        Ok(Arc::new(users_schema()))
+        let users = schema::CollectionVersion::new(
+            "Users",
+            "version",
+            "collection",
+            vec![schema::FieldDescription::new(
+                "field",
+                "name",
+                schema::FieldKind::Scalar(schema::ScalarKind::String),
+                schema::CType::LwwRegister,
+            )],
+        )
+        .with_index(schema::IndexDescription::new("by_name").with_field("name", false));
+        Ok(Arc::new(StaticCollectionProvider::new(vec![users])))
     }
 
     async fn begin_txn(&self, readonly: bool) -> query::Result<TransactionHandle> {
@@ -1276,6 +1300,14 @@ fn having_reads_every_page_from_one_snapshot() {
         }
         // The third statement fails to bind, before it reads a page.
         assert_eq!(executor.pages.load(Ordering::SeqCst), 4);
+
+        let (kinds, _) = statement(
+            &mut client,
+            "SELECT name FROM Users WHERE name = 'Alice' GROUP BY name HAVING COUNT(*) > 0",
+        )
+        .await;
+        assert_eq!(kinds, b"TDCZ");
+        assert_eq!(executor.pages.load(Ordering::SeqCst), 6);
 
         scope.close();
         assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
