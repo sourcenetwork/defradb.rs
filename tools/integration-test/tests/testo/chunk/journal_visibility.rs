@@ -2,7 +2,7 @@
 //! chunks it may read, and move their cursors past the others
 //! (`defra.events.arrivals.chunk`, `defra.events.delivery.chunk`).
 
-use integration_test::actions::{Actions, DeleteDoc, Request};
+use integration_test::actions::{Actions, DeleteDoc, Request, Truncate};
 use integration_test::m;
 use integration_test::scenario::{Common, Text};
 use integration_test::test_case::TestCase;
@@ -64,6 +64,26 @@ fn a_chunks_arrival_is_passed_for_a_reader_who_may_not_read_its_parent() {
         arrivals(r#"after: "0""#, None, page(n, n, [])),
     ]);
     let mut case = case(actions);
+    case.id = integration_test::scenario_id!();
+    case.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.arrivals.retention")]
+fn truncating_the_parent_retires_chunk_arrivals() {
+    let mut case = case(vec![
+        add_article_collection(),
+        add_article(&body(2, "plans"), "article"),
+        arrivals(r#"after: "0""#, None, page(2, 2, 1..=2)),
+        Truncate {
+            collection: "Article".into(),
+            ..Default::default()
+        }
+        .into(),
+        arrivals(r#"after: "0", limit: 1"#, None, page(2, 2, [])),
+        add_article(&body(1, "maps"), "replacement"),
+        arrivals(r#"after: "0", limit: 1"#, None, page(3, 3, [3])),
+    ]);
     case.id = integration_test::scenario_id!();
     case.execute();
 }

@@ -31,17 +31,18 @@ impl PartialEq for BlsPublicKey {
 impl Eq for BlsPublicKey {}
 
 impl BlsPublicKey {
-    /// Create from compressed G1 public key bytes (48 bytes)
+    /// Create from G1 public key bytes: 48 compressed, or 96 uncompressed.
+    ///
+    /// The key is kept in its compressed form, whichever the input is, so one
+    /// key has one `raw` (and one DID, and one hex spelling).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         if bytes.is_empty() {
             return Err(crypto_error("BLS12-381 public key cannot be empty"));
         }
         let key = blst::min_pk::PublicKey::from_bytes(bytes)
             .map_err(|e| crypto_error(format!("invalid BLS12-381 public key: {:?}", e)))?;
-        Ok(Self {
-            key,
-            raw_bytes: bytes.to_vec(),
-        })
+        let raw_bytes = key.to_bytes().to_vec();
+        Ok(Self { key, raw_bytes })
     }
 }
 

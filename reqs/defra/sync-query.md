@@ -7,9 +7,9 @@ A sync query is one collection and a filter on that collection's own fields. A n
 # `defra.sync_query.register`: Registering a query returns an ID every node computes alike
 
 - **Parents:** ["defra.sync_query"]
-- **Scenarios:** ["db::sync_query::register::a_registration_returns_the_query_and_refuses_an_unknown_collection", "db::sync_query::register::a_view_takes_no_query"]
+- **Scenarios:** ["db::sync_query::register::a_registration_returns_the_query_and_refuses_an_unknown_collection", "db::sync_query::register::a_view_takes_no_query", "db::sync_query::register::a_dagless_collection_takes_no_query"]
 
-`add_sync_query(collection, filter)` registers a query on the collection named `collection`, with `filter` given as GraphQL filter JSON, and returns the query: its ID, the collection's name and ID, the filter, and its state. An unknown collection fails with `collection '<name>' not found`. A view or an embedded type, whose rows are not documents of their own, fails with `collection '<name>' stores no documents of its own: a sync query needs one that does`.
+`add_sync_query(collection, filter)` registers a query on the collection named `collection`, with `filter` given as GraphQL filter JSON, and returns the query: its ID, the collection's name and ID, the filter, and its state. An unknown collection fails with `collection '<name>' not found`. A view or an embedded type, whose rows are not documents of their own, fails with `collection '<name>' stores no documents of its own: a sync query needs one that does`. A `@dagless` collection, which keeps no commit history, fails with `collection <name> is @dagless: it keeps no commit history, which a sync query needs`. A refused registration registers nothing.
 
 # `defra.sync_query.register.id`: The same query has the same ID on every node
 

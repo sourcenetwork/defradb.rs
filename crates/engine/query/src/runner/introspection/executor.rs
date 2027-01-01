@@ -193,26 +193,14 @@ pub(crate) fn execute_introspection_query(
         if !is_selected {
             continue;
         }
-        for def in var_defs {
-            let resolved = &resolved_vars[def.name.as_str()];
-            if let Some(value) = variables.and_then(|values| values.get(&def.name)) {
-                if !accepts_variable(schema, &resolved.ty, value) {
-                    return Err(QueryError::introspection(format!(
-                        r#"Variable "${}" has an invalid value for type "{}"."#,
-                        def.name,
-                        resolved.ty.to_graphql_string()
-                    )));
-                }
-            }
-            if resolved.value.is_none() && matches!(resolved.ty, TypeRef::NonNull(_)) {
-                return Err(QueryError::introspection(format!(
-                    "Variable \"${}\" of required type was not provided.",
-                    def.name
-                )));
-            }
-        }
-
-        result = Some(ctx.execute_root(root_type_name, is_query_root, selections)?);
+        result = Some((
+            root_type_name,
+            is_query_root,
+            selections,
+            var_defs,
+            resolved_vars,
+            operation_name,
+        ));
     }
     for definition in &document.definitions {
         if let Definition::Fragment(fragment) = definition {
@@ -225,7 +213,34 @@ pub(crate) fn execute_introspection_query(
         }
     }
 
-    result.ok_or_else(|| QueryError::introspection("No operation found in query."))
+    let (root_type_name, is_query_root, selections, var_defs, resolved_vars, operation_name) =
+        result.ok_or_else(|| QueryError::introspection("No operation found in query."))?;
+    for def in var_defs {
+        let resolved = &resolved_vars[def.name.as_str()];
+        if let Some(value) = variables.and_then(|values| values.get(&def.name)) {
+            if !accepts_variable(schema, &resolved.ty, value) {
+                return Err(QueryError::introspection(format!(
+                    r#"Variable "${}" has an invalid value for type "{}"."#,
+                    def.name,
+                    resolved.ty.to_graphql_string()
+                )));
+            }
+        }
+        if resolved.value.is_none() && matches!(resolved.ty, TypeRef::NonNull(_)) {
+            return Err(QueryError::introspection(format!(
+                "Variable \"${}\" of required type was not provided.",
+                def.name
+            )));
+        }
+    }
+
+    let ctx = ExecContext {
+        schema,
+        fragments: &fragments,
+        variables: &resolved_vars,
+        operation_name,
+    };
+    ctx.execute_root(root_type_name, is_query_root, selections)
 }
 
 fn op_name<'doc>(op: &'doc OperationDefinition<'_, String>) -> Option<&'doc str> {

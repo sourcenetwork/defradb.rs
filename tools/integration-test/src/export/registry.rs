@@ -132,6 +132,7 @@ registry! {
     Benchmark => [v("query.benchmarkIndex")],
     Close => [v("node.stopForRestart").all(&["keepData"]).implied(&[("keepData", "true")]), v("node.close")],
     ConfigureMigration => [v("migration.set")],
+    ConvertGoStore => [v("backup.convertGoStore")],
     ConnectPeers => [v("peer.connect")],
     DeleteCollection => [v("collection.delete")],
     DeleteCollectionSubscription => [v("peer.collections.remove")],

@@ -13,9 +13,12 @@ bench = false
 [dependencies]
 defra-core = { path = "../../foundation/defra-core", default-features = false }
 # Internal crates
+acp = { path = "../../engine/acp" }
 query = { path = "../../engine/query" }
 schema = { path = "../../foundation/schema" }
+storage = { path = "../../engine/storage" }
 identity = { path = "../../building-blocks/identity" }
+net = { path = "../../building-blocks/net", default-features = false }
 
 # Postgres wire protocol
 pgwire = { version = "0.38", default-features = false, features = ["server-api-aws-lc-rs", "pg-ext-types"] }
@@ -37,6 +40,7 @@ kovan.workspace = true
 regolith.workspace = true
 
 # Serialization
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Logging
@@ -58,7 +62,7 @@ db = { path = "../db", default-features = false }
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
-storage = { path = "../../engine/storage" }
+rcgen = "0.14"
 workers = { path = "../../foundation/workers" }
 
 [lints]

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+#[mantra_macros::req_test("defra.query.cursor.fragment_path")]
 fn cursor_wrapper_and_page_info_use_separate_paths() {
     let query = "query { _cursor { ...Page } } fragment Page on CursorQuery { User(first: 1) { name } _pageInfo { ...Status } } fragment Status on PageInfo { hasNext }";
     let limits = crate::QueryLimits {

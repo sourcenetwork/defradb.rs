@@ -403,9 +403,18 @@ fn native_introspection_checks_supplied_values_in_declaration_order() {
             .into(),
         );
     }
+    actions.push(
+        Request {
+            request: "query($x: Int!) { __typename User(limit: $x) { nope } }".into(),
+            variables: Some(json!({"x":"bad"})),
+            expected_error: Some(r#"Unknown field "nope" on type "User"."#.into()),
+            ..Default::default()
+        }
+        .into(),
+    );
     TestCase {
         id: integration_test::scenario_id!(),
-        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         ..TestCase::from_actions(actions)
     }
     .execute();

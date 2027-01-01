@@ -27,6 +27,11 @@ fn undeclared_relation_ids_do_not_invent_positions() {
         ))
     })
     .collect();
+    let document = graphql_parser::parse_query::<String>(
+        "query($o: AuthorOrderArg) { Post(order: {author: $o}) { _docID } }",
+    )
+    .unwrap();
+    check_document(&document, &collections).unwrap();
     for query in [
         "query($s: String) { Post { author { name @skip(if: $s) } } }",
         "query($o: String) { Post(order: {author: $o}) { _docID } }",

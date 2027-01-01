@@ -26,6 +26,7 @@ use storage::backends::DurabilityMode;
 pub use node::Node;
 pub(crate) use node::{embedding_api_key, regolith_options};
 pub use pool_args::{StartCommand, WorkerArgs};
+pub(crate) use server::compaction_options;
 
 const DEV_MODE_BANNER: &str = r#"
 ******************************************
@@ -118,6 +119,18 @@ pub struct StartArgs {
     /// index on the node (default: 268435456, 256 MiB)
     #[arg(long)]
     pub vector_memory_budget: Option<u64>,
+
+    /// Seconds without a committed write before the node compacts its store
+    /// (0 = never, default: 60)
+    #[arg(long, value_name = "SECONDS", env = "DEFRA_COMPACT_IDLE_SECS")]
+    pub compact_idle_secs: Option<u64>,
+
+    /// Soft deadline in seconds for compacting the store on a clean
+    /// shutdown, checked before each slice; planning and a slice already
+    /// running may overrun it
+    /// (0 = never, default: 10)
+    #[arg(long, value_name = "SECONDS", env = "DEFRA_COMPACT_ON_CLOSE_SECS")]
+    pub compact_on_close_secs: Option<u64>,
 
     /// Disable the peer-to-peer network synchronization system
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
@@ -366,6 +379,18 @@ pub struct StartArgs {
     #[cfg(feature = "postgres")]
     #[arg(long)]
     pub pg_address: Option<String>,
+
+    /// Refuse plaintext clients on the Postgres wire endpoint (requires TLS)
+    #[cfg(feature = "postgres")]
+    #[arg(
+        long,
+        env = "DEFRA_PG_REQUIRE_TLS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        value_parser = crate::cli::bool_value_parser()
+    )]
+    pub pg_require_tls: Option<bool>,
 
     /// Working memory per Postgres JOIN in bytes (default: 64 MiB). Zero allows no working memory, not unlimited.
     #[cfg(feature = "postgres")]
@@ -700,6 +725,12 @@ impl StartArgs {
         if let Some(bytes) = self.vector_memory_budget {
             config.datastore.vector_memory_budget = bytes;
         }
+        if let Some(seconds) = self.compact_idle_secs {
+            config.datastore.compact_idle_secs = seconds;
+        }
+        if let Some(seconds) = self.compact_on_close_secs {
+            config.datastore.compact_on_close_secs = seconds;
+        }
         if let Some(no_p2p) = self.no_p2p {
             config.net.p2p_disabled = no_p2p;
         }
@@ -837,6 +868,10 @@ impl StartArgs {
             config.api.pg_address = addr.clone();
         }
         #[cfg(feature = "postgres")]
+        if let Some(require) = self.pg_require_tls {
+            config.api.pg_require_tls = require;
+        }
+        #[cfg(feature = "postgres")]
         if let Some(bytes) = self.pg_join_memory_bytes {
             config.api.pg_join_memory_bytes = bytes;
         }
@@ -901,7 +936,7 @@ mod tests {
         config.net.pinc_hub_ca = Some(std::path::PathBuf::from("/srv/node/certs/hub.pem"));
         let endpoint = Node::pinc_endpoint_config(
             &config,
-            zeroize::Zeroizing::new([7u8; 32]),
+            defra_pinc::PeerSeeds::from_arrays([7u8; 32], [8u8; 32]),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
             None,
         );

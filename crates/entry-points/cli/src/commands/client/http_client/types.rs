@@ -17,18 +17,49 @@ pub struct GraphQLRequest {
 
 /// GraphQL response from server
 #[derive(Debug, Deserialize)]
+#[serde(try_from = "QueryEnvelope")]
 pub struct GraphQLResponse {
     pub data: Option<JsonValue>,
-    #[serde(default)]
     pub errors: Vec<GraphQLError>,
     /// Extra information about a request that worked, such as warnings.
-    #[serde(default)]
     pub extensions: Option<JsonValue>,
     /// Whether the request may commit: a mutation sent outside a
     /// transaction. Set by the client that sent it; only then do its
     /// errors carry a commit outcome.
-    #[serde(skip)]
     pub commits: bool,
+}
+
+#[derive(Deserialize)]
+struct QueryEnvelope {
+    #[serde(default, deserialize_with = "present_data")]
+    data: Option<JsonValue>,
+    #[serde(default)]
+    errors: Vec<GraphQLError>,
+    extensions: Option<JsonValue>,
+}
+
+// The field's default handles absence. A supplied null is still a result.
+fn present_data<'de, D>(deserializer: D) -> Result<Option<JsonValue>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    JsonValue::deserialize(deserializer).map(Some)
+}
+
+impl TryFrom<QueryEnvelope> for GraphQLResponse {
+    type Error = &'static str;
+
+    fn try_from(reply: QueryEnvelope) -> Result<Self, Self::Error> {
+        if reply.data.is_none() && reply.errors.is_empty() {
+            return Err("GraphQL response must contain data or at least one error");
+        }
+        Ok(Self {
+            data: reply.data.filter(|value| !value.is_null()),
+            errors: reply.errors,
+            extensions: reply.extensions,
+            commits: false,
+        })
+    }
 }
 
 /// GraphQL error: its message, and the server's extensions when it sent

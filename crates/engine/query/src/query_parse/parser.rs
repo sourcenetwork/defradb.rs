@@ -625,7 +625,7 @@ pub fn parse_request_with_limits(
     limits: QueryLimits,
 ) -> Result<ParsedOperation> {
     parse_request_document(
-        parse_document(query)?,
+        &parse_document(query)?,
         query,
         variables,
         operation_name,
@@ -645,18 +645,17 @@ pub(crate) fn parse_document(query: &str) -> Result<Document<'_, String>> {
 }
 
 pub(crate) fn parse_request_document(
-    doc: Document<'_, String>,
+    doc: &Document<'_, String>,
     query: &str,
     variables: Option<&RapidHashMap<String, JsonValue>>,
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> Result<ParsedOperation> {
-    let operation_name = operation_name.filter(|name| !name.is_empty());
-    check_operation_names(&doc)?;
-    super::fragment_depth::check_graph(&doc.definitions)?;
-    check_subscription_roots(&doc, limits)?;
+    check_operation_names(doc)?;
+    super::fragment_cycles::check_fragment_cycles(&doc.definitions)?;
+    check_subscription_roots(doc, limits)?;
     if query.contains("export") {
-        if let Some(plan) = super::export::plan(&doc, operation_name, limits)? {
+        if let Some(plan) = super::export::plan(doc, operation_name, limits)? {
             return Ok(ParsedOperation::Export(std::sync::Arc::new(plan)));
         }
     }
@@ -704,20 +703,20 @@ fn check_subscription_roots(doc: &Document<'_, String>, limits: QueryLimits) -> 
 }
 
 pub(super) fn parse_operation_document(
-    mut doc: Document<'_, String>,
+    doc: &Document<'_, String>,
     query: &str,
     variables: Option<&RapidHashMap<String, JsonValue>>,
     operation_name: Option<&str>,
     limits: QueryLimits,
     projection_fragments: bool,
 ) -> Result<ParsedOperation> {
-    check_operation_names(&doc)?;
-    super::variables::omit_unset_variables(&mut doc, variables, operation_name);
+    check_operation_names(doc)?;
+    let doc = &*super::variables::omit_unset_variables(doc, variables, operation_name);
 
     // Check for introspection queries (__schema, __type, __typename) before
     // normal parsing. These are handled separately by executing against the
     // GraphQL schema.
-    if is_introspection_query(&doc, operation_name) {
+    if is_introspection_query(doc, operation_name) {
         return Ok(ParsedOperation::Introspection {
             query: query.to_string(),
             variables: variables.cloned(),
@@ -725,6 +724,10 @@ pub(super) fn parse_operation_document(
                 .filter(|name| !name.is_empty())
                 .map(str::to_string),
         });
+    }
+
+    if operation_name == Some("") {
+        return Err(QueryError::parse("Unknown operation named \"\"."));
     }
 
     // First pass: collect all fragment definitions

@@ -173,6 +173,34 @@ fn analyze_selected<'document>(
             );
         }
     }
+    let mut roots = Vec::new();
+    for definition in definitions {
+        if let Definition::Operation(operation) = definition {
+            if operation_name.is_some()
+                && super::parser::operation_name_of(operation) != operation_name
+            {
+                continue;
+            }
+        }
+        let root = match definition {
+            Definition::Fragment(_) => continue,
+            Definition::Operation(OperationDefinition::Query(operation)) => {
+                &operation.selection_set
+            }
+            Definition::Operation(OperationDefinition::Mutation(operation)) => {
+                &operation.selection_set
+            }
+            Definition::Operation(OperationDefinition::Subscription(operation)) => {
+                &operation.selection_set
+            }
+            Definition::Operation(OperationDefinition::SelectionSet(selections)) => selections,
+        };
+        roots.push(summarize(root, count_inline));
+    }
+    let needs_cursor = roots
+        .iter()
+        .chain(summaries.values().map(|(summary, _)| summary))
+        .any(|summary| summary.spreads.iter().any(|(_, _, cursor)| *cursor));
     for &name in summaries.keys() {
         let mut pending = vec![(name, false)];
         while let Some((name, ready)) = pending.pop() {
@@ -182,7 +210,11 @@ fn analyze_selected<'document>(
             let (summary, selections) = &summaries[name];
             if ready {
                 let ordinary = summary.depth(&depths.heights);
-                let (wrapper, inner) = cursor_height(selections, &depths.heights);
+                let (wrapper, inner) = if needs_cursor {
+                    cursor_height(selections, &depths.heights)
+                } else {
+                    (0, 0)
+                };
                 depths.heights.insert(
                     name,
                     Height {
@@ -206,30 +238,8 @@ fn analyze_selected<'document>(
             }
         }
     }
-    for definition in definitions {
-        if let Definition::Operation(operation) = definition {
-            if operation_name.is_some()
-                && super::parser::operation_name_of(operation) != operation_name
-            {
-                continue;
-            }
-        }
-        let root = match definition {
-            Definition::Fragment(_) => continue,
-            Definition::Operation(OperationDefinition::Query(operation)) => {
-                &operation.selection_set
-            }
-            Definition::Operation(OperationDefinition::Mutation(operation)) => {
-                &operation.selection_set
-            }
-            Definition::Operation(OperationDefinition::Subscription(operation)) => {
-                &operation.selection_set
-            }
-            Definition::Operation(OperationDefinition::SelectionSet(selections)) => selections,
-        };
-        depths.maximum = depths
-            .maximum
-            .max(summarize(root, count_inline).depth(&depths.heights));
+    for root in roots {
+        depths.maximum = depths.maximum.max(root.depth(&depths.heights));
     }
     depths
 }

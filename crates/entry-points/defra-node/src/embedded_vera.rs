@@ -71,7 +71,7 @@ pub(crate) async fn start(
     let provider = match startup {
         Err(certificate) => {
             tracing::debug!(
-                term = certificate.change.term,
+                term = certificate.change().term,
                 "embedded Vera startup discovered a successor"
             );
             let superseded = node.prepare_superseded_restart(certificate).await;

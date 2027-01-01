@@ -764,6 +764,10 @@ fn empty_operation_name_and_supplied_variables_follow_the_declaration() {
             Some(json!({"__typename":"Query"})),
             "{result:?}"
         );
+        let ordinary = runner
+            .execute(QueryRequest::new("query Read { User { _docID } }").with_operation_name(""))
+            .await;
+        assert!(ordinary.has_errors(), "{ordinary:?}");
         #[cfg(feature = "introspection")]
         for value in [json!(1), Value::Null, json!("bad")] {
             let result = runner

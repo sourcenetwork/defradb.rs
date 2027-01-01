@@ -44,8 +44,10 @@ In `crates/engine/query/src/query_parse/cursor.rs`, `parse_cursor_wrapper`
 and `parse_page_info_selection` forward the same path to `collect_fields`,
 which checks before entering a spread and removes it on return.
 The preflight in query_parse/fragment_depth.rs check_selected obeys the same bound.
-It delegates cursor subtrees to parse_cursor_wrapper, whose separate flattened
-wrapper, collection and page-info walks each start at the enclosing depth.
+The native preflight memoizes ordinary, wrapper and inner heights per fragment.
+A spread at enclosing depth d contributes max (d + 1 + wrapper) (d + inner).
+The spread enters the wrapper walk only. Collection and page-info walks
+restart at d, so the same bound applies separately to each walk.
 -/
 
 namespace FragmentNesting
@@ -230,6 +232,21 @@ def offByOneWalk (limit : Nat) (d : Nat) : Sel → Option Nat
 theorem off_by_one_accepts_too_deep :
     offByOneWalk 1 0 (spread (spread field)) = some 2 ∧
       walk 1 0 (spread (spread field)) = none := by
+  decide
+
+-- A spread in a cursor wrapper enters one more fragment. The collection
+-- and page-info walks have already left that fragment when they begin.
+def cursorSpreadDepth (d wrapper inner : Nat) : Nat :=
+  max (d + 1 + wrapper) (d + inner)
+
+theorem cursor_spread_within_limit (d wrapper inner limit : Nat) :
+    cursorSpreadDepth d wrapper inner ≤ limit ↔
+      d + 1 + wrapper ≤ limit ∧ d + inner ≤ limit := by
+  unfold cursorSpreadDepth
+  omega
+
+theorem separate_cursor_paths_fit :
+    cursorSpreadDepth 0 0 1 = 1 ∧ cursorSpreadDepth 0 1 0 = 2 := by
   decide
 
 end FragmentNesting
