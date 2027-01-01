@@ -158,7 +158,7 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     let certificate = nuclei::time::timeout(PATIENCE, laptop.demoted())
         .await
         .expect("the laptop learns of the term");
-    assert_eq!(certificate.change.term, 1);
+    assert_eq!(certificate.change().term, 1);
     let discarded = laptop.follow(certificate).await.expect("follow");
     assert!(!discarded.is_empty(), "the registration was voided");
     assert_eq!(laptop.rpc_addr(), Some(rpc_addr));
@@ -228,12 +228,46 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     laptop.stop().await.unwrap();
 }
 
-/// The same committee proof must fail before the client learns of the
-/// verified handoff and succeed after it, without rebuilding the client.
+struct WithoutTermHistory(vera_embedded::EmbeddedTransport);
+
+impl vera::vera_rs::AcpTransport for WithoutTermHistory {
+    fn call(
+        &self,
+        method: &'static str,
+        params: serde_json::Value,
+        max_bytes: usize,
+    ) -> futures::future::BoxFuture<'_, Result<serde_json::Value, vera::vera_rs::TransportError>>
+    {
+        if method == "vera_getTermHistory" {
+            return Box::pin(async { Ok(serde_json::Value::Null) });
+        }
+        self.0.call(method, params, max_bytes)
+    }
+
+    fn subscribe_headers(
+        &self,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<vera::vera_rs::HeaderStream, vera::vera_rs::TransportError>,
+    > {
+        self.0.subscribe_headers()
+    }
+}
+
+/// A client needs either the verified history or a previously verified handoff.
 async fn verify_handoff_authority(node: &EmbeddedNode, epoch: u64, edge: &edge::Edge) {
+    use vera_domain::FinalityTrust as _;
     let genesis = vera_embedded::home_trust(&node.record().unwrap(), node.genesis_id().0).unwrap();
     let transport = vera_embedded::EmbeddedTransport::new(node.rpc().clone(), PATIENCE, edge);
-    let schedule = acp_light_client::FollowedSchedule::new(genesis, Arc::new(transport));
+    let recovered = acp_light_client::FollowedSchedule::new(genesis.clone(), Arc::new(transport));
+    assert!(recovered.refresh_through(epoch).await.unwrap());
+    assert_eq!(
+        recovered.home_terms().unwrap().newest(),
+        node.accepted_home_terms().unwrap().newest()
+    );
+    let transport = vera_embedded::EmbeddedTransport::new(node.rpc().clone(), PATIENCE, edge);
+    let schedule =
+        acp_light_client::FollowedSchedule::new(genesis, Arc::new(WithoutTermHistory(transport)));
     let refusal = schedule.refresh_through(epoch).await.unwrap_err();
     assert!(
         matches!(

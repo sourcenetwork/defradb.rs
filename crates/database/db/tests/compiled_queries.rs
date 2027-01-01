@@ -189,14 +189,15 @@ fn registering_in_one_call_or_one_at_a_time_gives_the_same_ids() {
     assert_eq!(distinct.len(), 12);
 }
 
-/// Fills a cache directory with compiled plans the way a node's first run would, with native
-/// code compiled at the first run so the test does not depend on the interpreter's timings.
-fn warm_cache(
+/// A runtime over the cache directory `dir` that has answered [`QUERIES`] and run none of the jobs
+/// they queued. Native code compiles at the first run, so a test does not depend on the
+/// interpreter's timings.
+fn runtime_with_jobs(
     db: &Arc<DB>,
     versions: &[CollectionVersion],
     dir: &Path,
     at_rest_key: Option<[u8; 32]>,
-) -> u64 {
+) -> Arc<SagaxRuntime> {
     let derive = |info: &[u8]| at_rest_key.map(|key| crypto::derive_subkey(&key, info).unwrap());
     let runtime = Arc::new(
         SagaxRuntime::new(SagaxConfig {
@@ -224,6 +225,17 @@ fn warm_cache(
         }
     })
     .unwrap();
+    runtime
+}
+
+/// Fills a cache directory with compiled plans the way a node's first run would.
+fn warm_cache(
+    db: &Arc<DB>,
+    versions: &[CollectionVersion],
+    dir: &Path,
+    at_rest_key: Option<[u8; 32]>,
+) -> u64 {
+    let runtime = runtime_with_jobs(db, versions, dir, at_rest_key);
     runtime.drain_all_jobs();
     assert!(
         runtime.stats().compiled >= 1,
@@ -232,6 +244,61 @@ fn warm_cache(
         runtime.metrics().jobs
     );
     runtime.stats().compiled
+}
+
+/// Whether a job has begun to write compiled queries under `dir`.
+fn has_segment(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .any(|entry| entry.unwrap().path().extension() == Some("sgax".as_ref()))
+}
+
+/// A close that meets a job holding the cache is refused, because the directory is still locked. A
+/// close that succeeds leaves it free at once.
+#[test]
+#[mantra_macros::req_test("defra.node.close.releases_compiled_query_cache")]
+fn a_close_succeeds_only_once_the_cache_directory_is_free() {
+    let (db, versions) = workers::block_on(seeded(20)).unwrap();
+    let reopen = |dir: &Path| {
+        SagaxRuntime::new(SagaxConfig {
+            cache_dir: Some(dir.to_path_buf()),
+            ..SagaxConfig::default()
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(Instant::now() < deadline, "no close met a running job");
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = runtime_with_jobs(&db, &versions, dir.path(), None);
+        let jobs = std::thread::spawn({
+            let runtime = Arc::clone(&runtime);
+            move || runtime.drain_all_jobs()
+        });
+        // The job that writes creates the segment file, then syncs it while it holds the cache.
+        while !has_segment(dir.path()) && !jobs.is_finished() {
+            std::thread::yield_now();
+        }
+        let refused = match runtime.close() {
+            Ok(()) => {
+                reopen(dir.path()).expect("a close that succeeded left the directory locked");
+                false
+            }
+            Err(error) => {
+                assert_eq!(
+                    error.to_string(),
+                    "compiled queries could not close: a background job still \
+                     holds the cache"
+                );
+                true
+            }
+        };
+        jobs.join().unwrap();
+        reopen(dir.path()).expect("the job that held the cache left the directory locked");
+        runtime.close().unwrap();
+        if refused {
+            return;
+        }
+    }
 }
 
 #[test]
@@ -274,6 +341,7 @@ fn compiled_queries_start_registers_and_recovers() {
 /// A gate that is never released, so every round waits out its deadline.
 struct StuckGate {
     entered: Arc<AtomicUsize>,
+    ran: Arc<AtomicUsize>,
 }
 
 impl CompiledQueryGate for StuckGate {
@@ -284,6 +352,10 @@ impl CompiledQueryGate for StuckGate {
         self.entered.fetch_add(1, Ordering::SeqCst);
         // Never ready: the round can only run because its wait timed out.
         Box::pin(std::future::pending())
+    }
+
+    fn ran(&self) {
+        self.ran.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -351,6 +423,7 @@ fn a_timed_out_gate_leaves_the_job_loop_running(
     versions: &[CollectionVersion],
     handle: &CompiledQueries,
     entered: &AtomicUsize,
+    ran: &AtomicUsize,
 ) {
     workers::block_on(async {
         let runner = compiled(db, versions, handle.runtime());
@@ -359,6 +432,11 @@ fn a_timed_out_gate_leaves_the_job_loop_running(
     .unwrap();
     wait_until("the timed-out round to run a job", || {
         handle.runtime().metrics().jobs.jobs_run > 0
+    });
+    // A round runs every job queued before it ends, so a query sent while the first round still
+    // runs would be served without a second round reaching the gate.
+    wait_until("the timed-out round to end", || {
+        ran.load(Ordering::SeqCst) > 0
     });
     let first = handle.runtime().metrics().jobs.jobs_run;
     workers::block_on(async {
@@ -383,17 +461,19 @@ fn a_gate_that_times_out_does_not_end_the_job_loop() {
     let dir = tempfile::tempdir().unwrap();
     let (db, versions) = workers::block_on(seeded(20)).unwrap();
     let entered = Arc::new(AtomicUsize::new(0));
+    let ran = Arc::new(AtomicUsize::new(0));
     let handle = workers::block_on(CompiledQueries::start(
         &db,
         options(dir.path(), None)
             .with_query_gate(Arc::new(StuckGate {
                 entered: Arc::clone(&entered),
+                ran: Arc::clone(&ran),
             }))
             .with_query_gate_wait(Duration::from_millis(20)),
     ))
     .unwrap()
     .unwrap();
-    a_timed_out_gate_leaves_the_job_loop_running(&db, &versions, &handle, &entered);
+    a_timed_out_gate_leaves_the_job_loop_running(&db, &versions, &handle, &entered, &ran);
     release(handle);
 }
 
@@ -413,17 +493,19 @@ fn a_gate_that_times_out_does_not_end_the_job_loop_on_a_pool() {
     );
     let (db, versions) = workers::block_on(populate(db, 20)).unwrap();
     let entered = Arc::new(AtomicUsize::new(0));
+    let ran = Arc::new(AtomicUsize::new(0));
     let handle = workers::block_on(CompiledQueries::start(
         &db,
         options(dir.path(), None)
             .with_query_gate(Arc::new(StuckGate {
                 entered: Arc::clone(&entered),
+                ran: Arc::clone(&ran),
             }))
             .with_query_gate_wait(Duration::from_millis(20)),
     ))
     .unwrap()
     .unwrap();
-    a_timed_out_gate_leaves_the_job_loop_running(&db, &versions, &handle, &entered);
+    a_timed_out_gate_leaves_the_job_loop_running(&db, &versions, &handle, &entered, &ran);
     release(handle);
     workers::block_on(pool.stop())
         .expect("a thread runs the stop")

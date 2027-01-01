@@ -177,15 +177,19 @@ fn wide_roots_count_every_spread_without_owning_payloads() {
 fn a_collection_root_through_one_spread_scopes_like_a_direct_root_and_a_repeat_is_refused() {
     use crate::subscription::{subscription_to_scoped_query, validate_subscription};
 
-    let direct =
-        subscription_to_scoped_query("subscription { Doc { label } }", "bae-1", "cid-1", None)
-            .unwrap();
+    let direct = subscription_to_scoped_query(
+        "subscription { Doc { label } }",
+        "bae-1",
+        Some("cid-1"),
+        None,
+    )
+    .unwrap();
     for query in [
         "subscription { ...F } fragment F on Subscription { Doc { label } }",
         "subscription { ... on Subscription { ...F } } fragment F on Subscription { Doc { label } }",
     ] {
         validate_subscription(query, None).unwrap();
-        let scoped = subscription_to_scoped_query(query, "bae-1", "cid-1", None).unwrap();
+        let scoped = subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None).unwrap();
         assert_eq!(scoped.split_once("fragment").unwrap().0.trim(), direct.trim());
     }
     for query in [

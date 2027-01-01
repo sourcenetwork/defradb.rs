@@ -28,6 +28,8 @@ pub enum SigningMisstep {
     PingBeforeStart,
     /// Sends a second start between two waves, which ends the socket.
     SecondStartBetweenWaves,
+    /// Writes its start's public key in capital letters.
+    KeyInCapitals,
 }
 
 /// Creates one document over the HTTP client-signing WebSocket, signing every
@@ -215,7 +217,12 @@ async fn converse(
             .await
             .map_err(|error| error.to_string())?;
     }
-    let mut opening = vec![json!({"query": request, "public_key_hex": public_key_hex})];
+    let start_key = if misstep == Some(SigningMisstep::KeyInCapitals) {
+        public_key_hex.to_uppercase()
+    } else {
+        public_key_hex.clone()
+    };
+    let mut opening = vec![json!({"query": request, "public_key_hex": start_key})];
     if misstep == Some(SigningMisstep::UnrequestedWave) {
         opening.push(json!({"wave": 9, "signatures": []}));
     }
@@ -254,6 +261,11 @@ async fn converse(
         let wave = value["wave"]
             .as_u64()
             .ok_or_else(|| format!("unexpected signing message {value}"))?;
+        if misstep == Some(SigningMisstep::KeyInCapitals) {
+            return Err(format!(
+                "a signing wave went out for a refused key: {value}"
+            ));
+        }
         let signatures = value["blocks"]
             .as_array()
             .ok_or_else(|| format!("unexpected signing message {value}"))?
