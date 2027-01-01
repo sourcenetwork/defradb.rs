@@ -98,9 +98,10 @@
 \*   crates/database/db/src/block/verify.rs          load_authorized_block_signature (the chunk branch)
 \*   crates/surfaces/http/src/handlers/events.rs     can_observe_document_event (an unknown collection's event)
 \*   crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info (rows_rejected_above_the_scan: no route under read rules)
-\*   crates/engine/query/src/plan/chunk_similarity/widen.rs Widening::run (nearest first, widening)
-\*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, Found::take (the checks per
-\*                                          chunk, the score from the chunks the index returned)
+\*   crates/engine/query/src/plan/chunk_similarity/widen.rs Widening::run (nearest first, widening, candidate
+\*                                          exclusion and the k + 1 tie window)
+\*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, Found::take, Found::skip (the
+\*                                          checks per chunk, the score from the chunks the index returned)
 \*   crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::score_fallback_page, scoring (the
 \*                                          fallback: the copies the route held and the chunks on the
 \*                                          list of the rest, or every current chunk without a list)
@@ -108,6 +109,8 @@
 \*   crates/engine/query/src/plan/chunk_similarity/listed.rs rest_of (the stored chunks the route was not
 \*                                          given, or no list when they don't fit)
 \*   crates/database/db/src/read/index_entries.rs   entries_outside (the list, read from the chunk collection's index)
+\*   crates/database/db/src/read/index_entries.rs   prefix_entries (the chunks of the parents already found, read
+\*                                          within the candidate budget)
 \*   crates/database/db/src/index/vector/index.rs   VectorIndex::vector_of (a vector with no usable direction
 \*                                          gets no entry)
 \*   crates/engine/query/src/plan/chunk_similarity/node.rs ChunkSimilarityNode::score_page (no route)

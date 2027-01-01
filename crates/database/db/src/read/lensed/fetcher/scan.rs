@@ -59,6 +59,7 @@ impl LensedDocFetcher {
         collection_name: &str,
         index_name: &str,
         prefixes: &[Vec<document::NormalValue>],
+        limit: Option<u64>,
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
@@ -75,8 +76,11 @@ impl LensedDocFetcher {
             &systemstore,
             Some(&self.lens_store),
             &collection,
-            index_name,
-            prefixes,
+            crate::read::index_entries::PrefixRead {
+                index_name,
+                prefixes,
+                limit,
+            },
         )
         .await
     }

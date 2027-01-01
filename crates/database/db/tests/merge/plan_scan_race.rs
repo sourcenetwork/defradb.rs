@@ -382,7 +382,7 @@ fn a_prefix_read_with_an_owed_reindex_answers_none() {
         merge_at_v1(&db, &store, "Ada").await;
         assert!(!db.owed_reindexes().await.unwrap().is_empty());
         let owed = fetcher
-            .index_prefix_entries("Users", "idx_name", &prefix)
+            .index_prefix_entries("Users", "idx_name", &prefix, None)
             .await
             .unwrap();
         assert!(owed.is_none());
@@ -390,7 +390,7 @@ fn a_prefix_read_with_an_owed_reindex_answers_none() {
         db.settle_owed_reindexes().await.unwrap();
         let lensed = [vec![NormalValue::String(LENSED.to_string())]];
         let settled = fetcher
-            .index_prefix_entries("Users", "idx_name", &lensed)
+            .index_prefix_entries("Users", "idx_name", &lensed, None)
             .await
             .unwrap();
         assert_eq!(settled.map(|pages| pages[0].len()), Some(1));

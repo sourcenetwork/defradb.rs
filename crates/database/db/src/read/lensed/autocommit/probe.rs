@@ -108,6 +108,7 @@ impl LensedAutoCommitFetcher {
         collection_name: &str,
         index_name: &str,
         prefixes: &[Vec<document::NormalValue>],
+        limit: Option<u64>,
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
         let collection = self
             .db
@@ -136,8 +137,11 @@ impl LensedAutoCommitFetcher {
             &systemstore,
             Some(self.db.lens_store()),
             &collection,
-            index_name,
-            prefixes,
+            crate::read::index_entries::PrefixRead {
+                index_name,
+                prefixes,
+                limit,
+            },
         )
         .await;
         let _ = txn.discard();

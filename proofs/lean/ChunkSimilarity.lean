@@ -9,8 +9,8 @@ chunk's score.
 The fast way asks the vector index for the nearest chunks first. Some of them
 are thrown away: a chunk the article's current text no longer uses, a forged
 one, or one whose article the reader may not see or the filter rejects. The
-rest are "accepted". Once the accepted chunks read so far name at least `k`
-different articles, the query stops reading and ranks those articles by the
+rest are "accepted". The next search can skip chunks of articles already found.
+Once the accepted chunks read so far name at least `k` different articles, the query stops reading and ranks those articles by the
 best accepted chunk it saw for each.
 
 The slow way reads every chunk of every article and does the same ranking.
@@ -56,8 +56,9 @@ own entry in the list, so an article's best is the highest over every copy.
 
 Code it models:
   crates/engine/query/src/plan/chunk_similarity/best.rs   best_per_parent
-  crates/engine/query/src/plan/chunk_similarity/widen.rs  Widening::run (stops at k accepted articles)
+  crates/engine/query/src/plan/chunk_similarity/widen.rs  Widening::run (stops at k accepted articles, settling their ties)
   crates/engine/query/src/plan/chunk_similarity/search.rs Found::take (how many articles the chunks read name)
+  crates/engine/query/src/plan/chunk_similarity/search.rs Found::skip (accepted articles' chunks, to skip)
   crates/engine/query/src/plan/chunk_similarity/best.rs   top_with_ties (the articles kept for the page)
   crates/engine/query/src/plan/chunk_similarity/search.rs Known::returned_best, Searched::Exhausted (rest)
   crates/engine/query/src/plan/chunk_similarity/listed.rs rest_of, best_scores (the returned chunks and the rest)
@@ -427,5 +428,60 @@ theorem short_alone_lowers_an_article :
       < best 0 (allOf [(⟨0, 1, true⟩, true), (⟨0, 2, true⟩, false)]) := by
   -- Both sides are small numbers to compute.
   decide
+
+end ChunkSimilarity
+
+namespace ChunkSimilarity
+
+-- When Found::skip adds only chunks whose parent is already
+-- accepted, excluding those chunks cannot remove a chunk of the new article.
+theorem excluding_found_keeps_other_articles (p : Nat) (cs : List Chunk)
+    -- The list of article IDs already accepted in ChunkSearch::run.
+    (accepted : List Nat) (newArticle : p ∉ accepted) :
+    -- For a new article, filtering those IDs leaves its best score unchanged.
+    best p (cs.filter (fun c => !(accepted.contains c.parent))) = best p cs := by
+  -- Consider the chunks from nearest to farthest, one at a time.
+  induction cs with
+  -- Neither list holds a chunk at the end.
+  | nil => rfl
+  -- Either the first chunk stays, or it belongs to a found article.
+  | cons c cs ih =>
+    -- The tail has the same score by induction.
+    simp only [List.filter_cons]
+    -- Branch on whether the first chunk survives the filter.
+    split
+    -- A retained chunk competes in both lists.
+    · simp only [best, ih]
+    -- A removed chunk cannot belong to the new article.
+    · rename_i removed
+      -- An article ID present in the accepted list differs from the new ID.
+      have different : c.parent ≠ p := by
+        -- If the IDs were equal the filter would have kept this chunk.
+        intro same
+        -- Substitute and use the fact that the new article is not accepted.
+        simp [same, newArticle] at removed
+      -- Removing another article's chunk does not change this article's best.
+      rw [ih]; simp [best, counts, different]
+
+-- Removing found articles cannot remove an unfound article from the candidate list.
+theorem excluding_found_keeps_discovery (p : Nat) (cs : List Chunk)
+    -- The search is still looking for this article.
+    (accepted : List Nat) (newArticle : p ∉ accepted) :
+    -- Some chunk qualifies before the filter exactly when one qualifies after it.
+    found (cs.filter (fun c => !(accepted.contains c.parent))) p ↔ found cs p := by
+  -- Check each direction.
+  constructor
+  -- A chunk remaining after filtering was already in the original list.
+  · rintro ⟨c, present, ok⟩
+    -- Keep that same witness in the original list.
+    exact ⟨c, (List.mem_filter.mp present).1, ok⟩
+  -- A qualifying chunk has the new article's ID and so survives the filter.
+  · rintro ⟨c, present, ok⟩
+    -- A chunk counts only when it belongs to the article being scored.
+    have same : c.parent = p := by
+      -- Read the ID equality from the second half of the validity check.
+      exact (show c.ok = true ∧ c.parent = p by simpa [counts] using ok).2
+    -- The same chunk now witnesses discovery in the filtered list.
+    exact ⟨c, List.mem_filter.mpr ⟨present, by simp [same, newArticle]⟩, ok⟩
 
 end ChunkSimilarity
