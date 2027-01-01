@@ -223,7 +223,7 @@ fn txn_ttl_given_expired_http_transaction_on_get_collections_returns_non_graph_q
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": null,
                             "VersionID": "bafyreihsneodeja4lfer5puptim3lkwvketyckrmkhfpgxm67ch5wenjwq",

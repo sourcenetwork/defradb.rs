@@ -298,6 +298,12 @@ impl crate::database::DB {
         let db = Arc::clone(self);
         let auth = auth.map(|(ctx, cid)| (ctx.clone(), cid.to_owned()));
         let collection = collection.clone();
+        // A truncated view serves a new, empty generation, its ID taken
+        // before the transaction so a re-run reuses it.
+        let view_generation = match collection.schema().query {
+            Some(_) => Some(self.allocate_view_generation().await?),
+            None => None,
+        };
         self.transact_db(move |txn| {
             let db = Arc::clone(&db);
             let auth = auth.clone();
@@ -312,7 +318,7 @@ impl crate::database::DB {
                     )
                     .await?;
                 }
-                Self::truncate_metadata_in(txn, &collection).await
+                Self::truncate_metadata_in(txn, &collection, view_generation).await
             })
         })
         .await
@@ -360,9 +366,14 @@ impl crate::database::DB {
         Ok(())
     }
 
-    async fn truncate_metadata_in(txn: &DbTxn, collection: &Collection) -> Result<()> {
+    async fn truncate_metadata_in(
+        txn: &DbTxn,
+        collection: &Collection,
+        view_generation: Option<u64>,
+    ) -> Result<()> {
         use storage::index::FullTextIndex;
         use storage::keys::datastore::ViewCacheKey;
+        use storage::keys::view::{ViewEntryCountKey, ViewPositionKey};
         use storage::keys::{
             DatastoreSE, HeadstoreColPublishedKey, HeadstoreColSetKey, IndexDataStoreKey,
         };
@@ -436,8 +447,34 @@ impl crate::database::DB {
         // Searchable-encryption artifacts, including those a replicator
         // received for documents it may not hold (Go collection_truncate.go).
         delete_prefix(&datastore, DatastoreSE::collection_prefix(collection_id)).await?;
-        // A materialized view's rows live in its cache, not as documents.
+        // A materialized view's rows live in its cache, or for a Single
+        // view in its position keys and their entry counts, not as documents.
         delete_prefix(&datastore, ViewCacheKey::collection_prefix(short_id)).await?;
+        delete_prefix(&datastore, ViewPositionKey::view_prefix(short_id)).await?;
+        delete_prefix(&headstore, ViewEntryCountKey::view_prefix(short_id)).await?;
+        views::tree::drop_trees(&headstore, short_id).await?;
+        if let Some(generation) = view_generation {
+            let view = collection.schema();
+            let record = views::generation::read_record(&headstore, short_id).await?;
+            if views::generation::running_switch(&record).is_some() {
+                // A switch has no task of its own to end its action.
+                crate::database::action::delete_refresh_records(&txn.systemstore()?, collection_id)
+                    .await?;
+            }
+            views::generation::truncate(
+                &headstore,
+                short_id,
+                views::generation::Generation {
+                    id: generation,
+                    version_id: view.version_id.clone(),
+                    role: views::role::ViewRole::Maintains,
+                    sources: Vec::new(),
+                },
+                !view.view_storage.is_stored(),
+            )
+            .await?;
+            views::tree::start(&headstore, short_id, generation, view.view_storage).await?;
+        }
 
         // Collect block CIDs from the collection's heads, then delete them
         // with the guards that record their publication.
