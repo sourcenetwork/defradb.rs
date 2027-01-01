@@ -3,6 +3,7 @@
 use serde_json::Value as JsonValue;
 
 use crate::error::BlobRefusal;
+use crate::plan::row_key::RowKey;
 
 /// Document status (active or deleted)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -35,6 +36,8 @@ pub struct Doc {
     refusals: Vec<(usize, BlobRefusal)>,
     /// The document a view row's Blobs belong to, when the row names none.
     blob_source: Option<String>,
+    /// What orders a view's row among the rows a view above it reads.
+    row_key: Option<Box<RowKey>>,
 }
 
 impl Doc {
@@ -49,6 +52,7 @@ impl Doc {
             unrenderable_json: false,
             refusals: Vec::new(),
             blob_source: None,
+            row_key: None,
         }
     }
 
@@ -63,6 +67,7 @@ impl Doc {
             unrenderable_json: false,
             refusals: Vec::new(),
             blob_source: None,
+            row_key: None,
         }
     }
 
@@ -89,6 +94,15 @@ impl Doc {
             self.fields.push(None);
         }
         self.fields[0] = Some(JsonValue::String(doc_id.into()));
+    }
+
+    /// The row key of a view's row, when a view above it sorts by it.
+    pub(crate) fn row_key(&self) -> Option<&RowKey> {
+        self.row_key.as_deref()
+    }
+
+    pub(crate) fn set_row_key(&mut self, key: RowKey) {
+        self.row_key = Some(Box::new(key));
     }
 
     /// Get a field value by index

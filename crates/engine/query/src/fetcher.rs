@@ -10,10 +10,11 @@ use bytes::Bytes;
 use document::{CommitRow, Document, NormalValue};
 use identity::Did;
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
+use serde_json::Value as JsonValue;
 use storage::corekv::{MaybeSend, MaybeSendSync};
 
 use crate::doc_stream::DocStream;
-use crate::error::Result;
+use crate::error::{QueryError, Result};
 use crate::planner::index_selection::IndexScanParams;
 
 /// Where a Blob value's bytes live.
@@ -237,7 +238,28 @@ pub struct RawDocEntry {
 #[derive(Debug, Clone)]
 pub struct ViewCacheItem {
     pub position: u64,
-    pub bytes: Bytes,
+    pub row: ViewCacheRow,
+}
+
+/// A stored view's row, as its storage holds it.
+#[derive(Debug, Clone)]
+pub enum ViewCacheRow {
+    /// The bytes of a JSON object, as a plain row is stored.
+    Bytes(Bytes),
+    /// A JSON object, read from a view block.
+    Json(JsonValue),
+}
+
+impl ViewCacheRow {
+    /// The row's JSON.
+    pub fn into_json(self) -> Result<JsonValue> {
+        match self {
+            Self::Bytes(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                QueryError::internal(format!("failed to deserialize view cache item: {error}"))
+            }),
+            Self::Json(json) => Ok(json),
+        }
+    }
 }
 
 /// One bounded materialized-view cache page and whether the stream ended.
@@ -405,7 +427,7 @@ impl IndexScanResult {
 
     pub fn with_doc_short_ids(mut self, ids: Vec<u64>) -> Result<Self> {
         if ids.len() != self.doc_ids.len() {
-            return Err(crate::error::QueryError::execution(
+            return Err(QueryError::execution(
                 "index physical IDs do not match public IDs",
             ));
         }
@@ -577,7 +599,7 @@ pub trait DocFetcher: MaybeSendSync {
         _actor: &defra_core::RequestContext,
         _inputs: &crate::prepared::PreparedInputMemo,
     ) -> Result<()> {
-        Err(crate::error::QueryError::execution(
+        Err(QueryError::execution(
             "transaction-bound host projection is unavailable",
         ))
     }
@@ -623,7 +645,7 @@ pub trait DocFetcher: MaybeSendSync {
         &self,
         _name: &str,
     ) -> Result<Option<std::sync::Arc<schema::CollectionVersion>>> {
-        Err(crate::error::QueryError::execution(
+        Err(QueryError::execution(
             "transaction-bound schema is unavailable",
         ))
     }
@@ -807,7 +829,7 @@ pub trait DocFetcher: MaybeSendSync {
         reader: &DocumentReader<'_>,
     ) -> Result<DocumentArrivalPage> {
         let _ = (options, reader);
-        Err(crate::error::QueryError::execution(
+        Err(QueryError::execution(
             "document arrival queries are unsupported",
         ))
     }
@@ -823,7 +845,7 @@ pub trait DocFetcher: MaybeSendSync {
         reader: &DocumentReader<'_>,
     ) -> Result<DocumentUpdatePage> {
         let _ = (options, reader);
-        Err(crate::error::QueryError::execution(
+        Err(QueryError::execution(
             "document update queries are unsupported",
         ))
     }
@@ -832,7 +854,7 @@ pub trait DocFetcher: MaybeSendSync {
     /// concurrent edits its winner beat.
     async fn get_json_conflicts(&self, options: &JsonConflictOptions) -> Result<Vec<JsonConflict>> {
         let _ = options;
-        Err(crate::error::QueryError::execution(
+        Err(QueryError::execution(
             "json conflict queries are unsupported",
         ))
     }
@@ -853,7 +875,7 @@ pub trait DocFetcher: MaybeSendSync {
     /// collectionVersionId, links, heads, signature.
     async fn get_commits(&self, options: &CommitsQueryOptions) -> Result<Vec<CommitRow>> {
         let _ = options;
-        Err(crate::error::QueryError::execution(
+        Err(QueryError::execution(
             "_commits queries are not supported by this fetcher".to_string(),
         ))
     }
@@ -891,7 +913,7 @@ pub trait DocFetcher: MaybeSendSync {
         params: &IndexScanParams,
     ) -> Result<IndexScanResult> {
         let _ = (collection_name, params);
-        Err(crate::error::QueryError::execution(
+        Err(QueryError::execution(
             "Index-based queries are not supported by this fetcher".to_string(),
         ))
     }
@@ -1022,7 +1044,7 @@ pub trait DocFetcher: MaybeSendSync {
         effort: Option<usize>,
     ) -> Result<VectorCandidates> {
         let _ = (collection_name, index_id, query_vector, k, effort);
-        Err(crate::error::QueryError::execution(
+        Err(QueryError::execution(
             "Vector search is not supported by this fetcher".to_string(),
         ))
     }
@@ -1060,7 +1082,7 @@ pub trait DocFetcher: MaybeSendSync {
         caller_identity: Option<&Did>,
     ) -> Result<Document> {
         let _ = (cid, expected_doc_id, collection, caller_identity);
-        Err(crate::error::QueryError::execution(
+        Err(QueryError::execution(
             "CID-based time-travel queries are not supported by this fetcher".to_string(),
         ))
     }
@@ -1088,7 +1110,7 @@ pub trait DocFetcher: MaybeSendSync {
         caller_identity: Option<&Did>,
     ) -> Result<Vec<Document>> {
         let _ = (collection, cid, expected_doc_id, caller_identity);
-        Err(crate::error::QueryError::execution(
+        Err(QueryError::execution(
             "CID-based time-travel queries are not supported by this fetcher".to_string(),
         ))
     }
@@ -1104,37 +1126,24 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(AnchoredDocument::Unrecorded)
     }
 
-    /// Get all cached view items for a materialized view.
+    /// Open a bounded stream over the rows a stored view serves, read a page
+    /// at a time from the generation it serves.
     ///
-    /// Returns serialized view items (JSON bytes) that can be deserialized
-    /// using `unmarshal_view_item`.
-    ///
-    /// # Arguments
-    ///
-    /// * `collection_id` - The collection root ID of the materialized view
-    ///
-    /// # Returns
-    ///
-    /// A vector of serialized view items (each as JSON bytes).
-    ///
-    /// Default implementation returns an empty vector - implementations that support
-    /// materialized views should override this.
-    async fn get_view_cache_items(&self, collection_id: u32) -> Result<Vec<Bytes>> {
-        let _ = collection_id;
-        Ok(Vec::new())
-    }
-
-    /// Open a bounded stream over a materialized view's cache rows.
-    ///
-    /// Defaulted to `None`; callers fall back to
-    /// [`get_view_cache_items`](Self::get_view_cache_items) when a fetcher does
-    /// not support streaming.
+    /// `None` when this fetcher reads no stored view: the view returns no rows.
     async fn open_view_cache_stream(
         &self,
         collection_id: u32,
     ) -> Result<Option<Box<dyn ViewCacheStream>>> {
         let _ = collection_id;
         Ok(None)
+    }
+
+    /// Whether queries of the stored view `collection_id` run live now: it was
+    /// `OnDemand` before, and no build of it has completed since
+    /// (`defra.view.settings.storage.change`).
+    async fn view_runs_live(&self, collection_id: u32) -> Result<bool> {
+        let _ = collection_id;
+        Ok(false)
     }
 
     /// Compute BM25 scores for documents matching a full-text search query.

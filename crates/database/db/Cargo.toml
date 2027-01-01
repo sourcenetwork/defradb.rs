@@ -90,6 +90,7 @@ document = { path = "../../building-blocks/document" }
 # The tree each sync query keeps of its documents.
 prolly = { path = "../../foundation/prolly" }
 query = { path = "../../engine/query" }
+views = { path = "../../database/views" }
 blockstore = { path = "../../engine/blockstore" }
 crypto = { path = "../../foundation/crypto" }
 defra-core = { path = "../../foundation/defra-core" }
