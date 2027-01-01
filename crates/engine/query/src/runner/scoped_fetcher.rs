@@ -51,10 +51,10 @@ use storage::corekv::MaybeSendSync;
 use crate::doc_stream::DocStream;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{
-    AnchoredDocument, CommitsQueryOptions, DocFetcher, DocumentArrivalOptions, DocumentArrivalPage,
-    DocumentReader, DocumentUpdateOptions, DocumentUpdatePage, FetchByIdsResult, HistoricalAnchor,
-    IndexEntryValues, IndexScanEntry, IndexScanResult, JsonConflict, JsonConflictOptions,
-    RawDocStream, VectorCandidates,
+    AnchoredDocument, BlobSource, CommitsQueryOptions, DocFetcher, DocumentArrivalOptions,
+    DocumentArrivalPage, DocumentReader, DocumentUpdateOptions, DocumentUpdatePage,
+    FetchByIdsResult, HistoricalAnchor, IndexEntryValues, IndexScanEntry, IndexScanResult,
+    JsonConflict, JsonConflictOptions, RawDocStream, VectorCandidates,
 };
 use crate::planner::index_selection::IndexScanParams;
 
@@ -195,6 +195,10 @@ where
         self.inner
             .compute_function_fields(collection_name, document)
             .await
+    }
+
+    async fn blob_bytes(&self, source: BlobSource, offset: u64, len: u64) -> Result<Vec<u8>> {
+        self.inner.blob_bytes(source, offset, len).await
     }
 
     async fn change_node_admin_relationship(

@@ -184,7 +184,7 @@ fn creation_accepts_supported_scalar_defaults() {
             age: Int @default(value: 40)
             points: Float @default(value: 10)
             metadata: JSON @default(value: "{\"one\":1}")
-            image: Blob @default(value: "ff0099")
+            image: Blob @default(value: "/wCZ")
         }
         "#,
             )

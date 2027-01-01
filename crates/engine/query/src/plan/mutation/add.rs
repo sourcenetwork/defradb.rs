@@ -19,7 +19,8 @@ use crate::fetcher::DocFetcher;
 use crate::mutator::{CreateResult, DocMutator};
 use crate::planner::{Doc, PlanNode};
 
-use super::create_conversions::{json_to_normal_value_with_kind_and_time, normal_value_to_json};
+use super::answer::answer_doc;
+use super::create_conversions::json_to_normal_value_for_field;
 
 /// Input for a create mutation - field values to set on the new document.
 #[derive(Debug, Clone)]
@@ -66,15 +67,10 @@ impl AddInput {
         for (field_name, value) in &self.fields {
             // Look up the field in the schema to get its kind and CRDT type
             let field_def = collection.fields.iter().find(|f| f.name == *field_name);
-            let field_kind = field_def.map(|f| &f.kind);
 
             // Convert JsonValue to appropriate NormalValue, using schema for type coercion
-            let normal_value = json_to_normal_value_with_kind_and_time(
-                value,
-                field_kind,
-                Some(field_name),
-                request_time,
-            )?;
+            let normal_value =
+                json_to_normal_value_for_field(value, &collection.name, field_def, request_time)?;
 
             doc.set(field_name.clone(), normal_value).map_err(|e| {
                 QueryError::execution(format!("Failed to set field '{}': {}", field_name, e))
@@ -96,14 +92,12 @@ impl AddInput {
                 None => continue,
             };
 
-            let field_kind = Some(&field_def.kind);
-
             // Convert the default value using schema-aware coercion.
-            // This handles UTC_NOW for DateTime fields via json_to_normal_value_with_kind_and_time.
-            let normal_value = json_to_normal_value_with_kind_and_time(
+            // This handles UTC_NOW for DateTime fields via json_to_normal_value_for_field.
+            let normal_value = json_to_normal_value_for_field(
                 default_value,
-                field_kind,
-                Some(&field_def.name),
+                &collection.name,
+                Some(field_def),
                 request_time,
             )?;
 
@@ -267,20 +261,11 @@ impl AddNode {
     /// fill in the function fields the response selects: the created document
     /// holds stored fields only.
     async fn create_result_to_doc(&self, result: &CreateResult) -> Result<Doc> {
-        let num_fields = self.document_mapping.next_index();
-        let mut doc = Doc::new(num_fields);
-
-        // Set document ID at index 0
-        doc.set_doc_id(result.doc_id.to_string());
-
-        // Map each field from the created document
-        for (field_name, field_value) in result.document.values() {
-            if let Some(index) = self.document_mapping.first_index_of_name(field_name) {
-                // Convert NormalValue back to JsonValue for the plan Doc
-                let json_value = normal_value_to_json(field_value.value())?;
-                doc.set(index, json_value);
-            }
-        }
+        let mut doc = answer_doc(
+            &result.document,
+            Some(result.doc_id.to_string()),
+            &self.document_mapping,
+        )?;
         super::response_fields::fill_response_function_fields(
             self.fetcher.as_ref(),
             self.collection.as_ref(),

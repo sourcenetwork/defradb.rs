@@ -12,6 +12,7 @@ use rapidhash::{HashSetExt, RapidHashSet};
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
+use crate::document::project_blob_partial;
 use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
 use crate::fetcher::{AnchoredDocument, HistoricalAnchor};
@@ -48,6 +49,7 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         version_selection: Option<&Select>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         let cids = select.cid.as_ref().ok_or_else(|| {
             QueryError::internal("execute_cid_query called without CID - this is a bug")
@@ -276,7 +278,7 @@ impl QueryRunner {
         let mapping = plan::build_mapping(&select_for_mapping, &collection)?;
 
         // Process each document into a JSON object
-        let mut result_array = Vec::new();
+        let mut result_array = crate::limits::ResultRows::new(self.context().result_memory_bytes());
 
         for (document, cid) in &documents {
             // Convert the document to JSON with only the requested scalar fields
@@ -301,6 +303,14 @@ impl QueryRunner {
                 } else {
                     JsonValue::Null
                 };
+                let value = match &render_key.blob {
+                    Some(read) => {
+                        let (projected, refusal) = project_blob_partial(&value, read);
+                        refusals.extend(refusal.map(QueryError::from));
+                        projected
+                    }
+                    None => value,
+                };
 
                 obj.insert(render_key.key.clone(), value);
             }
@@ -318,7 +328,13 @@ impl QueryRunner {
                 };
                 for nested in &nested_selects {
                     let value = self
-                        .render_historical_relation(&relations, &collection, document, nested)
+                        .render_historical_relation(
+                            &relations,
+                            &collection,
+                            document,
+                            nested,
+                            refusals,
+                        )
                         .await?;
                     obj.insert(nested.field.output_name().to_string(), value);
                 }
@@ -342,10 +358,12 @@ impl QueryRunner {
                 }
             }
 
-            result_array.push(JsonValue::Object(obj));
+            let mut row = JsonValue::Object(obj);
+            crate::document::fill(&mut row, fetcher, refusals).await;
+            result_array.push(row)?;
         }
 
-        Ok(JsonValue::Array(result_array))
+        Ok(JsonValue::Array(result_array.into_rows()))
     }
 
     /// Execute a regular query with _version field support.
@@ -359,6 +377,7 @@ impl QueryRunner {
         caller_identity: Option<Did>,
         version_selection: Option<&Select>,
         warnings: &mut Vec<GqlWarning>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         // Get collection schema
         let collection = self.get_collection(&select.collection_name).await?;
@@ -434,6 +453,7 @@ impl QueryRunner {
                 fetcher,
                 caller_identity,
                 warnings,
+                refusals,
             )
             .await?
         } else {
@@ -444,6 +464,7 @@ impl QueryRunner {
                 &collection,
                 caller_identity,
                 &fields,
+                refusals,
             )
             .await?
         };
@@ -507,6 +528,7 @@ impl QueryRunner {
         parent: &CollectionVersion,
         document: &Document,
         select: &Select,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         let relation_name = &select.field.name;
         let fk = CollectionVersion::relation_id_field_name(relation_name);
@@ -591,7 +613,8 @@ impl QueryRunner {
                 }
             }
         };
-        let mut object = self.render_document_fields(&related, select)?;
+        let mut object =
+            self.render_document_fields(&related, select, &collection.name, refusals)?;
         for field in &select.fields {
             if let Requestable::Select(nested) = field {
                 if nested.field.name == "_version" {
@@ -602,6 +625,7 @@ impl QueryRunner {
                     &collection,
                     &related,
                     nested,
+                    refusals,
                 ))
                 .await?;
                 object.insert(nested.field.output_name().to_string(), value);

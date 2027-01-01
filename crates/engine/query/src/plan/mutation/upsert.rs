@@ -23,7 +23,8 @@ use crate::mutator::DocMutator;
 use crate::planner::{Doc, PlanNode};
 
 use super::add::AddInput;
-use super::create_conversions::{json_to_normal_value_with_kind_and_time, normal_value_to_json};
+use super::answer::answer_doc;
+use super::create_conversions::json_to_normal_value_for_field;
 use super::update::UpdateInput;
 
 /// Input for an upsert mutation - field values for create or update.
@@ -375,15 +376,11 @@ impl UpsertNode {
                 .ok_or_else(|| QueryError::execution("upsert has no collection definition"))?;
             let mut doc = Document::with_id(doc_id, collection.clone());
             for (field_name, value) in &input.fields {
-                let field_kind = collection
-                    .fields
-                    .iter()
-                    .find(|f| f.name == *field_name)
-                    .map(|f| &f.kind);
-                let normal_value = json_to_normal_value_with_kind_and_time(
+                let field_def = collection.fields.iter().find(|f| f.name == *field_name);
+                let normal_value = json_to_normal_value_for_field(
                     value,
-                    field_kind,
-                    Some(field_name),
+                    &self.collection_name,
+                    field_def,
                     Some(utc_now),
                 )?;
                 doc.set(field_name.clone(), normal_value).map_err(|e| {
@@ -444,21 +441,11 @@ impl UpsertNode {
     /// in the function fields the response selects: the written document holds
     /// stored fields only.
     async fn result_to_doc(&self, document: &Document) -> Result<Doc> {
-        let num_fields = self.document_mapping.next_index();
-        let mut doc = Doc::new(num_fields);
-
-        // Set document ID at index 0
-        if let Some(doc_id) = document.id() {
-            doc.set_doc_id(doc_id.to_string());
-        }
-
-        // Map each field from the document
-        for (field_name, field_value) in document.values() {
-            if let Some(index) = self.document_mapping.first_index_of_name(field_name) {
-                let json_value = normal_value_to_json(field_value.value())?;
-                doc.set(index, json_value);
-            }
-        }
+        let mut doc = answer_doc(
+            document,
+            document.id().map(|id| id.to_string()),
+            &self.document_mapping,
+        )?;
         if let Some(doc_id) = document.id() {
             super::response_fields::fill_response_function_fields(
                 Some(&self.fetcher),

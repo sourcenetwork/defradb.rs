@@ -174,7 +174,11 @@ impl Planner {
                                             .first_index_of_name(&filter_field)
                                             .is_none()
                                         {
-                                            child_mapping.add(idx, &filter_field);
+                                            child_mapping.add_schema_field_named(
+                                                &target_collection,
+                                                idx,
+                                                &filter_field,
+                                            );
                                         }
                                         if !child_mapping
                                             .render_keys
@@ -209,7 +213,11 @@ impl Planner {
                                     {
                                         if child_mapping.first_index_of_name(order_field).is_none()
                                         {
-                                            child_mapping.add(idx, order_field);
+                                            child_mapping.add_schema_field_named(
+                                                &target_collection,
+                                                idx,
+                                                order_field,
+                                            );
                                         }
                                         if !child_mapping
                                             .render_keys
@@ -239,7 +247,11 @@ impl Planner {
                             .iter()
                             .position(|f| f.name == *field_name)
                         {
-                            child_mapping.add(idx, field_name);
+                            child_mapping.add_schema_field_named(
+                                &target_collection,
+                                idx,
+                                field_name,
+                            );
                             child_mapping.add_render_key(idx, field_name);
                         }
                     }
@@ -265,7 +277,11 @@ impl Planner {
                                     target_collection.fields[idx].kind.is_relation();
                                 // Add to child mapping if not already present
                                 if child_mapping.first_index_of_name(&filter_field).is_none() {
-                                    child_mapping.add(idx, &filter_field);
+                                    child_mapping.add_schema_field_named(
+                                        &target_collection,
+                                        idx,
+                                        &filter_field,
+                                    );
                                     child_mapping.add_render_key(idx, &filter_field);
                                 }
                             }
@@ -286,7 +302,11 @@ impl Planner {
                                     .position(|f| f.name == *order_field)
                                 {
                                     if child_mapping.first_index_of_name(order_field).is_none() {
-                                        child_mapping.add(idx, order_field);
+                                        child_mapping.add_schema_field_named(
+                                            &target_collection,
+                                            idx,
+                                            order_field,
+                                        );
                                         child_mapping.add_render_key(idx, order_field);
                                     }
                                 }
@@ -320,7 +340,11 @@ impl Planner {
                                     .max(target_collection.fields.len()),
                             };
                             if child_mapping.first_index_of_name(&group_field) != Some(idx) {
-                                child_mapping.add(idx, &group_field);
+                                child_mapping.add_schema_field_named(
+                                    &target_collection,
+                                    idx,
+                                    &group_field,
+                                );
                             }
                             child_mapping.add_render_key(idx, &group_field);
                         }

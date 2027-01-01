@@ -86,7 +86,26 @@ fn convert_between_maps(src_map: &DocumentMapping, dst_map: &DocumentMapping, sr
         }
     }
 
+    for (field, refusal) in src.refused() {
+        if let Some(index) = answered_at(src_map, dst_map, field) {
+            dst.refuse(index, [refusal.clone()]);
+        }
+    }
     dst
+}
+
+/// Where `dst_map` has the value that `src_map` has at `index`.
+fn answered_at(
+    src_map: &DocumentMapping,
+    dst_map: &DocumentMapping,
+    index: usize,
+) -> Option<usize> {
+    let render_key = src_map.render_keys.iter().rfind(|key| key.index == index);
+    let name = match render_key {
+        Some(render_key) => render_key.key.as_str(),
+        None => src_map.try_find_name_from_index(index)?,
+    };
+    dst_map.first_index_of_name(name)
 }
 
 /// Build a rename map from source field name → target render key name.

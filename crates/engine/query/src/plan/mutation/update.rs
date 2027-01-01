@@ -22,7 +22,8 @@ use crate::mapper::{Filter, InputOp};
 use crate::mutator::{DocMutator, UpdateResult};
 use crate::planner::{Doc, PlanNode};
 
-use super::create_conversions::{json_to_normal_value_with_kind_and_time, normal_value_to_json};
+use super::answer::answer_doc;
+use super::create_conversions::{json_to_normal_value_for_field, normal_value_to_json};
 use super::update_ops;
 use chrono::{DateTime, FixedOffset};
 
@@ -85,16 +86,13 @@ impl UpdateInput {
         request_time: Option<DateTime<FixedOffset>>,
     ) -> Result<usize> {
         let mut modified_count = 0;
+        let owner = collection.map(|c| c.name.as_str()).unwrap_or_default();
 
         for (field_name, value) in &self.fields {
             let field_def =
                 collection.and_then(|c| c.fields.iter().find(|f| f.name == *field_name));
-            let normal_value = json_to_normal_value_with_kind_and_time(
-                value,
-                field_def.map(|f| &f.kind),
-                Some(field_name),
-                request_time,
-            )?;
+            let normal_value =
+                json_to_normal_value_for_field(value, owner, field_def, request_time)?;
             let op = update_ops::implicit_op(crdts, field_def, normal_value)?;
             update_ops::write_op(crdts, doc, field_name, field_def, op)?;
             modified_count += 1;
@@ -103,7 +101,7 @@ impl UpdateInput {
         for (field_name, op) in &self.ops {
             let field_def =
                 collection.and_then(|c| c.fields.iter().find(|f| f.name == *field_name));
-            let op = update_ops::named_op(crdts, field_name, field_def, op, request_time)?;
+            let op = update_ops::named_op(crdts, owner, field_name, field_def, op, request_time)?;
             update_ops::write_op(crdts, doc, field_name, field_def, op)?;
             modified_count += 1;
         }
@@ -342,27 +340,6 @@ impl UpdateNode {
             doc.set(index, value);
         }
         Ok(())
-    }
-
-    /// Convert an UpdateResult to a plan Doc using our document mapping.
-    fn update_result_to_doc(&self, result: &UpdateResult) -> Result<Doc> {
-        let num_fields = self.document_mapping.next_index();
-        let mut doc = Doc::new(num_fields);
-
-        // Set document ID at index 0
-        if let Some(doc_id) = result.document.id() {
-            doc.set_doc_id(doc_id.to_string());
-        }
-
-        // Map each field from the updated document
-        for (field_name, field_value) in result.document.values() {
-            if let Some(index) = self.document_mapping.first_index_of_name(field_name) {
-                let json_value = normal_value_to_json(field_value.value())?;
-                doc.set(index, json_value);
-            }
-        }
-
-        Ok(doc)
     }
 
     /// The parts this update decides on, or `None` when it reads its
@@ -644,7 +621,11 @@ impl PlanNode for UpdateNode {
                     };
 
                     // Convert to plan Doc
-                    let mut plan_doc = self.update_result_to_doc(&result)?;
+                    let mut plan_doc = answer_doc(
+                        &result.document,
+                        result.document.id().map(|id| id.to_string()),
+                        &self.document_mapping,
+                    )?;
                     self.refresh_function_fields(&result, &mut plan_doc).await?;
 
                     // Go does NOT re-filter after update: the filter is only used to
@@ -759,7 +740,7 @@ impl PlanNode for UpdateNode {
 mod prepared_target_tests {
     use super::*;
     use crate::{
-        mutator::{CreateResult, DeleteResult},
+        mutator::{CreateResult, DeleteResult, UpdateResult},
         planner::PlanNode,
         test_utils::MockFetcher,
     };

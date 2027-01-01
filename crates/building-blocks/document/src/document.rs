@@ -9,7 +9,7 @@ use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::encoding::{
     canonical_cbor_key_order, cbor_to_normal_value, infer_json_value, normal_value_to_cbor,
-    normal_value_to_json, retype_float32, retype_stored_value,
+    normal_value_to_json, retype_float32, retype_stored_value, stored_blob,
 };
 use crate::error::{Error, Result};
 use crate::field::special::DOC_ID;
@@ -78,6 +78,11 @@ pub struct Document {
     /// document stores adds them to the ones it can see.
     #[serde(skip)]
     unread_fields: usize,
+
+    /// The Blob lists this write cut. A stored field proves no ownership: a
+    /// synced value has a root too, but its pieces may not be here.
+    #[serde(skip)]
+    cut_roots: Vec<defra_core::ListRoot>,
 }
 
 impl Document {
@@ -95,6 +100,23 @@ impl Document {
         self.write_preparation = None;
     }
 
+    /// Remember that this write cut the Blob value whose list has `root`.
+    pub fn record_cut(&mut self, root: defra_core::ListRoot) {
+        if !self.cut_roots.contains(&root) {
+            self.cut_roots.push(root);
+        }
+    }
+
+    /// The roots of every Blob list this write cut.
+    pub fn cut_roots(&self) -> &[defra_core::ListRoot] {
+        &self.cut_roots
+    }
+
+    /// Forget the cut roots that are not in `named`.
+    pub fn retain_cuts(&mut self, named: &[defra_core::ListRoot]) {
+        self.cut_roots.retain(|root| named.contains(root));
+    }
+
     /// Create a new empty document for a collection.
     pub fn new(collection: impl Into<Arc<CollectionVersion>>) -> Self {
         Self {
@@ -108,6 +130,7 @@ impl Document {
             pending_ops: RapidHashMap::new(),
             write_preparation: None,
             unread_fields: 0,
+            cut_roots: Vec::new(),
         }
     }
 
@@ -317,9 +340,15 @@ impl Document {
     /// current definition lacks (data written under an older schema version);
     /// such a field is kept by name with no CRDT type.
     pub fn load(&mut self, field: String, value: NormalValue) {
+        self.insert_loaded(field, value, true);
+    }
+
+    fn insert_loaded(&mut self, field: String, value: NormalValue, from_storage: bool) {
         let definition = self.collection.field_by_name(&field);
         let crdt_type = definition.map_or(CType::None, |f| f.crdt_type);
         let value = match definition {
+            // Only storage holds a Blob as text; from a lens a text is not one.
+            Some(definition) if from_storage && definition.kind.is_blob() => stored_blob(value),
             Some(definition) => retype_stored_value(value, &definition.kind),
             None => value,
         };
@@ -330,7 +359,7 @@ impl Document {
     /// Set a value the definition has not vouched for, as a lens or a
     /// migration produces it: kept dirty, never checked against the definition.
     pub fn set_unchecked(&mut self, field: String, value: NormalValue) {
-        self.load(field.clone(), value);
+        self.insert_loaded(field.clone(), value, false);
         if let Some(fv) = self.values.get_mut(&field) {
             fv.mark_dirty();
         }

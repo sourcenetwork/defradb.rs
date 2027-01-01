@@ -22,6 +22,7 @@
 
 mod arrivals;
 pub(crate) mod atomic;
+mod blob_selections;
 mod chunk_access;
 mod commits;
 mod commits_height;
@@ -60,7 +61,7 @@ mod prepare_fetcher;
 #[cfg(test)]
 mod prepare_parse_tests;
 mod query;
-pub(crate) use plan::doc_to_json;
+pub(crate) use plan::doc_to_json_with_refusals;
 pub(crate) use query::RelationRowFinish;
 mod remembered;
 mod remote_authority;
@@ -92,17 +93,15 @@ use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
-use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{CollectionProvider, StaticCollectionProvider};
 use crate::limits::QueryLimits;
 use crate::mutator::CollectionTruncator;
 use crate::mutator::DocMutator;
-use crate::planner::Doc;
 use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, TransactionRegistry};
 
 // Re-export for backwards compatibility
-pub use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
+pub use crate::fetcher::{BlobSource, DocFetcher, FetchByIdsResult, IndexScanResult};
 
 struct NoOpDocumentAcp;
 
@@ -819,11 +818,6 @@ impl QueryRunner {
             }
         }
         Ok(map)
-    }
-
-    /// Convert a plan Doc to JSON for output.
-    pub(crate) fn doc_to_json(&self, doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
-        plan::doc_to_json(doc, mapping)
     }
 
     /// Execute an introspection query (__schema, __type).

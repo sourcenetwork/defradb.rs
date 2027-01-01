@@ -80,3 +80,57 @@ deleted one book. `legacy_expected.json` holds each query
 stores contain identical documents. The generator was a test file added to a scratch
 checkout of main for the purpose and is not kept in the tree; each archive is
 `tar --sort=name --mtime=@0 -C <store> -cf - . | zstd -19 | base64 -w 76`.
+
+# A store whose Blobs are text
+
+`main_blobs.regolith.tar.zst.b64` is a regolith store written by the `defradb`
+binary of main at `277f6f55e2`, before a Blob was named by its hash and size. It
+kept a Blob as the text it was given and indexed that text (index format 8). It
+holds:
+
+```graphql
+type Recording {
+  title: String @index
+  audio: Blob @index
+  cover: Blob
+}
+
+type Clip {
+  name: String
+  data: Blob @index(unique: true)
+}
+
+type Shelf {
+  name: String
+  tomes: [Tome]
+}
+
+type Tome {
+  title: String
+  cover: Blob
+  shelf: Shelf
+}
+
+type Person {
+  name: String
+  photo: Blob
+  boss: Person @primary @relation(name: "boss")
+  team: [Person] @relation(name: "boss")
+}
+```
+
+Four recordings: `hello` (`48656c6c6f`), `world` (`776F726C64`, updated once),
+`not hex` (the text `not hex!`, which main accepted) and `none` (no value). One
+clip: `6869`. One shelf, `poems`, with the tome `odes` (`6f646573`). Two persons:
+`ann` (`616e6e`) and `bob` (`626f62`), whose boss is `ann`.
+
+Eight views name a Blob without members, as a view had to. Each comes live and
+materialized, its name starting with `Live` or `Kept`:
+
+- `Recording` over `Recording { title audio }`
+- `Shelf` over `Shelf { name tomes { title cover } }`
+- `Person` over `Person { name boss { name photo } }`
+- `Group` over `Recording(groupBy: [title]) { title recs: GROUP { audio } }`
+
+The materialized ones were refreshed, so their rows hold the text.
+`old_blob_store.rs` opens it.

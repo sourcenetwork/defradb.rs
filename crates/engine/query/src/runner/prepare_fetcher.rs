@@ -5,7 +5,7 @@ use document::Document;
 use storage::corekv::MaybeSendSync;
 
 use crate::error::{QueryError, Result};
-use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
+use crate::fetcher::{BlobSource, DocFetcher, FetchByIdsResult, IndexScanResult};
 use crate::planner::index_selection::IndexScanParams;
 
 /// Storage seen through what earlier statements of a preparation staged.
@@ -56,6 +56,10 @@ where
         self.base()
             .compute_function_fields(collection_name, document)
             .await
+    }
+
+    async fn blob_bytes(&self, source: BlobSource, offset: u64, len: u64) -> Result<Vec<u8>> {
+        self.base().blob_bytes(source, offset, len).await
     }
 
     async fn get_all(&self, collection: &str) -> Result<Vec<Document>> {

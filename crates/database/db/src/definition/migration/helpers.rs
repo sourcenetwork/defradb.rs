@@ -122,10 +122,8 @@ pub fn lens_doc_to_document(
             continue;
         }
         if let Some(value) = lens_doc.remove(&field.name) {
-            doc.set_unchecked(
-                field.name.clone(),
-                json_to_native_value(&value, &field.name, collection.schema()),
-            );
+            let value = json_to_native_value(&value, &field.name, collection.schema());
+            doc.set_unchecked(field.name.clone(), with_seal_key(value, original_doc));
         } else if original_doc.get(&field.name).is_some() {
             // Go's updateDataStore treats a field removed by a lens as an
             // explicit nil assignment. Rust omits nils from CBOR storage, but
@@ -137,6 +135,30 @@ pub fn lens_doc_to_document(
 
     doc.set_collection_version_id(collection.version_id());
     doc
+}
+
+/// A lens never sees a piece key, so a sealed value it answers has none. The
+/// migrated document gets a key only for a value the lens's own input held.
+fn with_seal_key(value: document::NormalValue, original: &Document) -> document::NormalValue {
+    let document::NormalValue::Blob(blob) = &value else {
+        return value;
+    };
+    let defra_core::BlobBody::Sealed(sealed) = blob.body() else {
+        return value;
+    };
+    // The input may hold the value under a name the active version no longer has.
+    original
+        .values()
+        .keys()
+        .find_map(|field| match original.get(field)? {
+            document::NormalValue::Blob(held)
+                if held.id() == blob.id() && held.seal() == Some(sealed.seal()) =>
+            {
+                Some(document::NormalValue::Blob(held.clone()))
+            }
+            _ => None,
+        })
+        .unwrap_or(value)
 }
 
 /// What reading a stored document at its collection's active version takes.

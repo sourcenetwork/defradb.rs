@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::io::{self, Write};
 
+use base64::Engine;
 use schema::ScalarKind;
 use serde_json::Value as JsonValue;
 use sqlparser::ast::{BinaryOperator, Expr, OrderByExpr, SelectItem, Value};
@@ -115,6 +116,15 @@ impl Filter<'_> {
 
 impl<'a> WhereFilter<'a> for Filter<'a> {
     fn literal(expr: &'a Expr, hint: Option<&ScalarKind>) -> Result<Self, PgCompatError> {
+        if hint.is_some_and(crate::blob::is_blob) {
+            return Ok(match blob_identity(expr)? {
+                Some((hash, size)) => Filter::Raw(Cow::Owned(format!(
+                    "{{hash: {}, size: {size}}}",
+                    graphql_string(&hash)
+                ))),
+                None => Filter::null(),
+            });
+        }
         let filter = typed_literal(expr, hint)?;
         // Check the final sign: the magnitude of i64::MIN only fits when negative.
         // DELETE instead binds JSON and can represent positive u64 values.
@@ -159,12 +169,53 @@ impl<'a> WhereFilter<'a> for Filter<'a> {
     }
 }
 
+/// A Blob filter names a value by its content identity.
+fn blob_identity(expr: &Expr) -> Result<Option<(String, u64)>, PgCompatError> {
+    let mut literal = expr;
+    loop {
+        match literal {
+            Expr::Cast { expr, .. } | Expr::Nested(expr) => literal = expr,
+            Expr::Value(value) => {
+                return match &value.value {
+                    Value::Null => Ok(None),
+                    Value::SingleQuotedString(text) | Value::DoubleQuotedString(text) => {
+                        let bytes = crate::blob::parse_bytea(text)?;
+                        let id = defra_core::BlobValue::inline(bytes).id();
+                        Ok(Some((id.to_cid().to_string(), id.size())))
+                    }
+                    other => Err(PgCompatError::UnsupportedSql(format!(
+                        "unsupported bytea value: {other}"
+                    ))),
+                };
+            }
+            _ => {
+                return Err(PgCompatError::UnsupportedSql(format!(
+                    "unsupported value expression: {literal}"
+                )));
+            }
+        }
+    }
+}
+
 fn is_integer_token(text: &str) -> bool {
     matches!(text.as_bytes().first(), Some(b'-' | b'0'..=b'9')) && !text.contains(['.', 'E', 'e'])
 }
 
 impl WhereFilter<'_> for JsonValue {
     fn literal(expr: &Expr, hint: Option<&ScalarKind>) -> Result<Self, PgCompatError> {
+        if hint.is_some_and(crate::blob::is_blob) {
+            return Ok(match blob_identity(expr)? {
+                Some((hash, size)) => JsonValue::Object(
+                    [
+                        ("hash".to_owned(), hash.into()),
+                        ("size".to_owned(), size.into()),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                None => JsonValue::Null,
+            });
+        }
         let text = typed_graphql_value(expr, hint)?;
         // Never let serde_json round an out-of-range integer to a float.
         if is_integer_token(&text) {
@@ -263,6 +314,19 @@ where
             ..
         } => {
             let field = field_name(inner)?;
+            if types
+                .and_then(|types| types.get(field))
+                .is_some_and(crate::blob::is_blob)
+            {
+                let operator = if matches!(expr, Expr::Like { .. }) {
+                    "LIKE"
+                } else {
+                    "ILIKE"
+                };
+                return Err(PgCompatError::OperatorDoesNotExist(format!(
+                    "operator does not exist: bytea {operator} text"
+                )));
+            }
             // Defra's matcher implements only %, with no SQL escape syntax.
             // Inspect SQL literals before GraphQL adds escapes for quotes.
             let mut operand = pattern.as_ref();
@@ -534,6 +598,13 @@ fn typed_literal<'a>(
                         .ok_or_else(|| {
                             PgCompatError::UnsupportedSql(format!("invalid float: {text}"))
                         })
+                }
+                Some(ScalarKind::NillableBlob) => {
+                    let bytes = crate::blob::parse_bytea(text)?;
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    Ok(Filter::Raw(Cow::Owned(
+                        serde_json::to_string(&encoded).expect("a string always serializes"),
+                    )))
                 }
                 Some(ScalarKind::NillableBool) if signed => Err(PgCompatError::UnsupportedSql(
                     "unary sign requires a numeric literal".into(),

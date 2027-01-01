@@ -135,6 +135,9 @@ pub(crate) fn collect_requestables(fields: &[Requestable], names: &mut RapidHash
             Requestable::Field(field) => {
                 names.insert(field.name.clone());
             }
+            Requestable::Blob(blob) => {
+                names.insert(blob.field.name.clone());
+            }
             Requestable::Select(select) => collect_select(select, names),
             Requestable::Aggregate(aggregate) => collect_aggregate(aggregate, names),
             Requestable::Similarity(similarity) => {

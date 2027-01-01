@@ -30,7 +30,7 @@ use async_trait::async_trait;
 use document::Document;
 use lens::{TargetedHistoryLink, TransformStore};
 use query::function_fields::FunctionFields;
-use query::runner::{DocFetcher, FetchByIdsResult};
+use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
 
 use crate::collection::provider::TxnCollectionProvider;
 use crate::database::DB;
@@ -236,6 +236,15 @@ impl DocFetcher for LensedDocFetcher {
             &self.function_fields,
         )
         .await
+    }
+
+    async fn blob_bytes(
+        &self,
+        source: BlobSource,
+        offset: u64,
+        len: u64,
+    ) -> query::error::Result<Vec<u8>> {
+        query::fetcher::read_blob_bytes(self.db.piece_store(), source, offset, len).await
     }
 
     #[allow(clippy::too_many_arguments)]
