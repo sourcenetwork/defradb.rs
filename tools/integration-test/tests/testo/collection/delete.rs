@@ -98,7 +98,7 @@ fn materialized_rows_block_deletion() {
         alice(),
         AddView {
             query: "Users { name }".into(),
-            sdl: "type Names @materialized(if: true) { name: String }".into(),
+            sdl: "type Names @storage(mode: Materialized) { name: String }".into(),
             ..Default::default()
         }
         .into(),

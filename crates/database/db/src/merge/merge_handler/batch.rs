@@ -761,6 +761,15 @@ impl DbMergeHandler {
                         doc_short_id,
                     )
                     .await?;
+                if result.applied && block.is_encrypted() {
+                    // The value changed before the composite that links this
+                    // block marks the document.
+                    let mut write = storage::merge::head_set::Write::default();
+                    crate::block::heads::document::mark_encrypted(&mut write);
+                    crate::block::heads::document::commit(headstore, doc_short_id, &write, None)
+                        .await
+                        .map_err(MergeError::from_storage_boundary)?;
+                }
                 if result.replicated_op() {
                     pending_field_block_finalizations
                         .push(PendingFieldBlockFinalization { cids: vec![*cid] });

@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use defra_node::{AccessHooks, Node, NodeBuilder, PincConfig, StreamContext};
+use defra_node::{AccessHooks, Node, PincConfig, StreamContext};
 use defra_pinc::{
     InboundStream, Priority, ProtocolRecvStream, ProtocolSendStream, StreamHandler, StreamProtocol,
 };
@@ -200,7 +200,7 @@ pub fn build(spec: &StreamNodeSpec) -> crate::Result<(Arc<Node>, Option<StreamCo
     {
         block_handlers();
     }
-    let mut builder = NodeBuilder::default();
+    let mut builder = crate::node_builder();
     if !spec.without_network {
         builder = builder.with_pinc(PincConfig {
             bind: std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),

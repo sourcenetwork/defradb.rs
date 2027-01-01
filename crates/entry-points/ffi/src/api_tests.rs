@@ -30,7 +30,7 @@ fn a_view_answers_with_its_query_and_refreshes() {
     );
 
     let view_query = cstr("User { name }");
-    let sdl = cstr("type UserView @materialized(if: false) { name: String }");
+    let sdl = cstr("type UserView @storage(mode: OnDemand) { name: String }");
     let created = ok_json(unsafe {
         crate::view::defra_view_add(node, view_query.as_ptr(), sdl.as_ptr(), ptr::null(), 0)
     });

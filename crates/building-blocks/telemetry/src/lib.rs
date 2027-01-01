@@ -23,6 +23,9 @@ mod metrics;
 mod transport;
 #[cfg(feature = "otlp")]
 mod util;
+mod view_push;
+mod view_staged;
+mod view_switch;
 
 pub use config::TelemetryConfig;
 #[cfg(feature = "otlp")]
@@ -39,6 +42,14 @@ pub use metrics::{
     register_vector_memory_budget, storage_background_error_count, storage_event_count,
     vector_merge_error_count, ConflictMetricsSnapshot, EngineRetrySnapshot, RetryLayer,
     RetryLayerSnapshot, StorageEvent, VectorMemoryBudgetSnapshot, VectorMemoryBudgetSource,
+};
+pub use view_push::{record_view_push_refused, view_push_refusals};
+pub use view_staged::{
+    record_view_staged_dropped, set_view_staged, view_staged_snapshot, StagedDrop,
+    ViewStagedSnapshot,
+};
+pub use view_switch::{
+    record_view_switch_attempt, set_view_switch_pending, view_switch_snapshots, ViewSwitchSnapshot,
 };
 
 #[cfg(feature = "otlp")]

@@ -143,7 +143,12 @@ fn splice(items: Vec<Item>, low: &[u8], high: &[u8], replacement: Vec<Item>) -> 
 
 /// The chunk of `level` holding `key`: the first whose last key is at least
 /// `key`, or the level's last chunk when every key is smaller.
-async fn seek_at_least<S>(store: &S, root: &Arc<Node>, level: u8, key: &[u8]) -> Result<Arc<Node>>
+pub(crate) async fn seek_at_least<S>(
+    store: &S,
+    root: &Arc<Node>,
+    level: u8,
+    key: &[u8],
+) -> Result<Arc<Node>>
 where
     S: Store,
 {
@@ -161,7 +166,7 @@ where
 }
 
 /// The chunk of `level` right after the one whose last key is `key`.
-async fn seek_after<S>(
+pub(crate) async fn seek_after<S>(
     store: &S,
     root: &Arc<Node>,
     level: u8,

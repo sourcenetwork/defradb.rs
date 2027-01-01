@@ -139,6 +139,8 @@ pub struct NodeSpec {
     /// How many times the node re-runs a transaction that lost a race, if
     /// not the default.
     pub max_txn_retries: Option<u32>,
+    /// How many workers run the node's database work, if not the default.
+    pub workers: Option<usize>,
     pub deferred_index_sweep: Option<Duration>,
     /// How often the vector index rebuild and merge sweep runs, if not the
     /// default; zero disables it.
@@ -206,6 +208,10 @@ pub struct NodeSpec {
     pub no_purge_handler: bool,
     /// A process node keeps its keyring on, so its peer key lives there.
     pub keyring: bool,
+    /// Keep the product's worker placement, pinned on Linux, in place of the
+    /// harness's unpinned one ([`crate::node_builder`]). Stream nodes and
+    /// `own_process` nodes under a remote client ignore it.
+    pub product_placement: bool,
     /// More `start` flags for a process node.
     pub start_args: Vec<String>,
     /// The embedder's replication filter the node asks about each
@@ -309,6 +315,11 @@ impl Started {
     /// the URL it serves at.
     pub fn wait_restarted(&self, seen: usize) -> crate::Result<String> {
         self.node.wait_restarted(seen)
+    }
+
+    /// What the node's process logged before it first served HTTP.
+    pub fn boot_log(&self) -> &str {
+        self.node.boot_log()
     }
 }
 
@@ -510,6 +521,7 @@ impl TestNode {
             keyring: spec.keyring,
             start_args: spec.start_args.clone(),
             start: spec.process_start.clone(),
+            product_placement: spec.product_placement,
             action_gate_dir: spec
                 .action_gate
                 .as_deref()
@@ -724,7 +736,10 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     // match with both, as the FFI's `defra_init` sets them for Go's suite.
     crypto::encryption::nonce::set_deterministic_nonce(true);
     defra_core::encryption::set_deterministic_encryption_key(true);
-    let mut builder = Node::builder();
+    let mut builder = match spec.product_placement {
+        true => Node::builder(),
+        false => crate::node_builder(),
+    };
     if let Some(dir) = &spec.dir {
         builder = builder.data_path(dir.path());
     }
@@ -793,6 +808,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
+    }
+    if let Some(workers) = spec.workers {
+        builder = builder.with_workers(workers::Config::unplaced(workers));
     }
     builder = builder
         .with_store_tuning(spec.store_tuning)

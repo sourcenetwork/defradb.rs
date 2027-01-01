@@ -132,10 +132,14 @@ fn test_datastore_se() {
 
 #[test]
 fn test_view_cache_key() {
-    let key = ViewCacheKey::new(1, 5);
+    let key = ViewCacheKey::new(1, 3, 5);
 
     let string = key.to_string();
-    assert_eq!(string, "/collection/vi/1/5");
+    assert_eq!(string, "/collection/vi/1/3/5");
+    assert!(key
+        .bytes()
+        .starts_with(&ViewCacheKey::generation_prefix(1, 3)));
+    assert!(ViewCacheKey::generation_prefix(1, 3).starts_with(&ViewCacheKey::collection_prefix(1)));
 
     let bytes = key.bytes();
     assert!(!bytes.is_empty());

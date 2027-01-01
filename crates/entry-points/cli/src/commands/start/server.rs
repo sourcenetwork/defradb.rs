@@ -141,7 +141,9 @@ impl Node {
             info!("Idle store compaction enabled");
         }
 
+        let tree_reclaim_task = Some(database.start_tree_reclaim());
         database.start_resumed_index_backfills();
+        database.start_owed_view_builds();
 
         let acp_setup = Self::setup_document_acp(
             config,
@@ -385,6 +387,7 @@ impl Node {
             vector_rebuild_task,
             compaction_task,
             deferred_index_task,
+            tree_reclaim_task,
             #[cfg(feature = "vera")]
             refused_create_cleanup,
             txn_cleanup_task,
