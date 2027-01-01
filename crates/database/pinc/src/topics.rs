@@ -523,6 +523,12 @@ where
             .collect()
     }
 
+    /// Whether a publish now is sent to anyone: always to a hub, which knows
+    /// the topic's members, and to connected peers without one.
+    pub(super) fn publish_reaches(&self) -> bool {
+        self.has_hubs || !self.peers.borrow().is_empty()
+    }
+
     /// Hubless delivery has no remote subscription state: every connected
     /// peer is a candidate and the receiver applies its own topic filter.
     fn direct_peers(&self) -> Vec<PeerId> {
@@ -833,7 +839,7 @@ mod tests {
     use p2p::transport::PeerId;
 
     fn signed_origin() -> (Keypair, PushLogBroadcast) {
-        let seed = crate::identity::hybrid_seed(&[3; 32]);
+        let seed = crate::identity::hybrid_seed(&crate::PeerSeeds::from_arrays([3; 32], [4; 32]));
         let key = Keypair::from_seed(IdentityAlg::Hybrid, seed.as_slice()).unwrap();
         let mut public_key = vec![0; IdentityAlg::Hybrid.public_key_len()];
         let len = key.public_key(&mut public_key).unwrap();

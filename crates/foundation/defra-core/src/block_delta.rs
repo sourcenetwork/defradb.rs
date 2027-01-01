@@ -270,6 +270,13 @@ pub struct FieldDefinitionDeltaPayload {
     )]
     pub relative_id: Option<i32>,
 
+    /// Whether a relation field holds a list, such as a view's embedded
+    /// `[BookView]`. Skipped when false, so a field without a list relation
+    /// serialises to the bytes it did before this field existed. Go's block
+    /// has no such key.
+    #[serde(rename = "isArray", default, skip_serializing_if = "is_false")]
+    pub is_array: bool,
+
     /// Whether the field is set once and never changed.
     ///
     /// A commitment to writers, not a local choice, so it belongs in the
@@ -332,6 +339,7 @@ impl FieldDefinitionDeltaPayload {
             scalar_kind: None,
             collection_id: None,
             relative_id: None,
+            is_array: false,
             immutable: false,
             policy_relation: None,
             pieces: None,
@@ -371,6 +379,12 @@ impl FieldDefinitionDeltaPayload {
     /// Set the relative ID
     pub fn with_relative_id(mut self, id: i32) -> Self {
         self.relative_id = Some(id);
+        self
+    }
+
+    /// Mark a relation field as holding a list.
+    pub fn with_is_array(mut self, is_array: bool) -> Self {
+        self.is_array = is_array;
         self
     }
 
@@ -440,6 +454,11 @@ pub struct CollectionDefinitionDeltaPayload {
     /// it belongs in the identity. Skipped when false.
     #[serde(rename = "branchable", default, skip_serializing_if = "is_false")]
     pub is_branchable: bool,
+
+    /// Whether the collection keeps its documents' current state only, with
+    /// no commits to replicate. Skipped when false.
+    #[serde(rename = "dagless", default, skip_serializing_if = "is_false")]
+    pub is_dagless: bool,
 
     /// The collection's policy, as a CID over its reference.
     ///
@@ -595,6 +614,7 @@ impl CollectionDefinitionDeltaPayload {
             query_transform: None,
             governance_root: None,
             is_branchable: false,
+            is_dagless: false,
             policy_cid: None,
             chunked_fields: Vec::new(),
             chunk_of: None,
@@ -631,6 +651,12 @@ impl CollectionDefinitionDeltaPayload {
     /// Mark the collection's history as one verifiable entity.
     pub fn with_branchable(mut self, is_branchable: bool) -> Self {
         self.is_branchable = is_branchable;
+        self
+    }
+
+    /// Mark the collection as keeping no commit history.
+    pub fn with_dagless(mut self, is_dagless: bool) -> Self {
+        self.is_dagless = is_dagless;
         self
     }
 

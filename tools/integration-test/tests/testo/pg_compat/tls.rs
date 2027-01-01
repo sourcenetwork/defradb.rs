@@ -79,6 +79,7 @@ async fn start_node(
     config.datastore.store = cli::config::DatastoreType::Memory;
     config.net.p2p_disabled = true;
     config.keyring.disabled = true;
+    integration_test::unpin_workers(&mut config);
     if let Some((cert, key)) = certificate {
         config.api.pubkey_path = cert.display().to_string();
         config.api.privkey_path = key.display().to_string();

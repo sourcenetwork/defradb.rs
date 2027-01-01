@@ -61,7 +61,7 @@ impl Planner {
         let child_scan_mapping = {
             let mut m = DocumentMapping::new();
             for (i, field) in target_collection.fields.iter().enumerate() {
-                m.add(i, &field.name);
+                m.add_schema_field(i, field);
                 // Add render_key so field appears in merged JSON for filter evaluation
                 m.add_render_key(i, &field.name);
             }

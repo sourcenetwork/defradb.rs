@@ -3,3 +3,5 @@
 
 pub mod blocks;
 pub mod peer;
+pub mod stalling_peer;
+pub mod view_peer;

@@ -248,6 +248,24 @@ impl QueryExecutor for PooledExecutor {
         self.inner.discard_txn_as(context, handle).await
     }
 
+    async fn on_commit_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnCommit,
+    ) -> crate::Result<()> {
+        self.inner.on_commit_in_txn(context, handle, callback).await
+    }
+
+    async fn on_abort_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnAbort,
+    ) -> crate::Result<()> {
+        self.inner.on_abort_in_txn(context, handle, callback).await
+    }
+
     async fn txn_outcome_as(
         &self,
         context: &RequestContext,

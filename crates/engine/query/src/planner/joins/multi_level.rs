@@ -74,7 +74,7 @@ impl Planner {
         let mut child_scan_mapping = {
             let mut m = DocumentMapping::new();
             for (i, field) in target_collection.fields.iter().enumerate() {
-                m.add(i, &field.name);
+                m.add_schema_field(i, field);
                 m.add_render_key(i, &field.name);
             }
             m

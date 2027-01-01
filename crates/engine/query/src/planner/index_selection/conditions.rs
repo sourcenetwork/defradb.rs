@@ -46,6 +46,10 @@ pub(super) fn should_fallback_to_full_scan(
     // JSON indexes only store leaf values (scalars), not objects or arrays.
     // If the filter value is a complex type, fall back to full scan.
     if is_json_field {
+        if holds_object(&cond.value) {
+            return true;
+        }
+
         // An element that is an object or an array has no entry, and a negative
         // op passes it, so the index would miss the document. A property under
         // an array operator is an error the full scan must raise.
@@ -104,6 +108,14 @@ pub(super) fn should_fallback_to_full_scan(
     field_kind.map(|kind| kind.is_array()).unwrap_or(false)
         && matches!(cond.op, FilterOp::Eq | FilterOp::Ne)
         && matches!(cond.value, ConditionValue::Multiple(_))
+}
+
+fn holds_object(value: &ConditionValue) -> bool {
+    match value {
+        ConditionValue::Single(value) => value.as_blob().is_some(),
+        ConditionValue::Multiple(values) => values.iter().any(|value| value.as_blob().is_some()),
+        ConditionValue::Pattern(_) => false,
+    }
 }
 
 fn looks_for_null(cond: &FieldCondition) -> bool {
@@ -373,6 +385,16 @@ pub fn can_be_ordered_by_filtered_index(
             return (false, false);
         }
         reversed = Some(reverse);
+    }
+    // InScan can reverse the lookup keys, but scans each matching prefix
+    // forward. Leave the varying suffix to the per-prefix sort before paging.
+    if reversed == Some(true)
+        && ordered.len() > 1
+        && conditions.iter().any(|condition| {
+            condition.field_name == index.fields[0].name && condition.op == FilterOp::In
+        })
+    {
+        return (false, false);
     }
     (true, reversed.unwrap_or(false))
 }

@@ -20,37 +20,38 @@ pub(crate) fn parse_crypto_key_type(
     }
 }
 
-pub(crate) fn decode_and_validate_public_key(
-    did: &str,
-    public_key_hex: &str,
-    key_type: defra_core::signing::SigningKeyType,
-) -> Result<Vec<u8>, String> {
-    let public_key_bytes = hex::decode(public_key_hex)
-        .map_err(|error| format!("invalid public key hex: {}", error))?;
-
-    validate_public_key_bytes(did, &public_key_bytes, key_type)?;
-    Ok(public_key_bytes)
-}
-
-pub(crate) fn validate_public_key_bytes(
+/// The canonical bytes of the key `public_key_bytes` holds, once it is the key
+/// of `did`: its `raw` form, which is a compressed point for the secp256
+/// curves whether the host gave a compressed or an uncompressed one.
+///
+/// A signed block records the signer's hex as written, so a registration keeps
+/// only this form: another spelling of the same key (an uncompressed point)
+/// would give a document another ID.
+pub(crate) fn canonical_public_key_bytes(
     did: &str,
     public_key_bytes: &[u8],
     key_type: defra_core::signing::SigningKeyType,
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
     let crypto_key_type = parse_crypto_key_type(key_type)?;
-
     let public_key = crypto::public_key_from_bytes(crypto_key_type, public_key_bytes)
         .map_err(|error| format!("invalid public key bytes: {}", error))?;
     let derived_did = public_key
         .did()
         .map_err(|error| format!("failed to derive DID from public key: {}", error))?;
-
     if derived_did != did {
         return Err(format!(
             "public key DID mismatch: expected {}, derived {}",
             did, derived_did
         ));
     }
+    Ok(public_key.raw_owned())
+}
 
-    Ok(())
+/// The bytes of `public_key_hex`, which is the key in lowercase hex: capitals
+/// are another spelling of the key's hex, so they are refused.
+pub(crate) fn decode_lowercase_hex(public_key_hex: &str) -> Result<Vec<u8>, String> {
+    if public_key_hex.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return Err("public key hex must be lowercase".to_string());
+    }
+    hex::decode(public_key_hex).map_err(|error| format!("invalid public key hex: {}", error))
 }

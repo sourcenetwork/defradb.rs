@@ -3123,6 +3123,7 @@ dependencies = [
  "n0-future",
  "nuclei",
  "p2p",
+ "pieces",
  "prolly",
  "proptest",
  "query",
@@ -3141,6 +3142,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "views",
  "web-time",
  "workers",
  "zanzibar",
@@ -3212,6 +3214,7 @@ name = "defra-core"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "blake3",
  "bytes",
  "ciborium",
  "cid",
@@ -3223,6 +3226,7 @@ dependencies = [
  "multihash",
  "multihash-codetable",
  "nuclei",
+ "pieces",
  "proptest",
  "rand 0.10.3",
  "rapidhash",
@@ -3397,6 +3401,7 @@ dependencies = [
  "mantra-macros",
  "nuclei",
  "p2p",
+ "prolly",
  "query",
  "rapidhash",
  "regolith",
@@ -3408,9 +3413,11 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "storage",
+ "telemetry",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "views",
  "web-time",
  "workers",
  "zeroize",
@@ -3453,6 +3460,7 @@ dependencies = [
  "pinc-connect",
  "pinc-core",
  "pinc-crypto",
+ "prolly",
  "rand 0.10.3",
  "rapidhash",
  "regolith",
@@ -3460,6 +3468,7 @@ dependencies = [
  "serde_bytes",
  "sha1 0.11.0",
  "sha2 0.11.1",
+ "subtle",
  "telemetry",
  "thiserror 2.0.21",
  "tracing",
@@ -3503,6 +3512,7 @@ dependencies = [
  "mantra-macros",
  "query",
  "rapidhash",
+ "regolith",
  "schema",
  "serde",
  "serde-wasm-bindgen",
@@ -3726,6 +3736,7 @@ dependencies = [
  "ciborium",
  "cid",
  "defra-core",
+ "mantra-macros",
  "multibase",
  "multihash",
  "rapidhash",
@@ -5346,6 +5357,7 @@ dependencies = [
  "hex",
  "http",
  "identity",
+ "ipld-core",
  "keyring 0.5.0",
  "kovan",
  "kovan-channel",
@@ -5357,6 +5369,8 @@ dependencies = [
  "p2p",
  "paste",
  "pinc-crypto",
+ "proc-macro2",
+ "prolly",
  "query",
  "rapidhash",
  "rcgen",
@@ -5370,10 +5384,12 @@ dependencies = [
  "serial_test",
  "socket2",
  "storage",
+ "tar",
  "telemetry",
  "tempfile",
  "testo",
  "thiserror 2.0.21",
+ "tracing",
  "tracing-subscriber",
  "vera",
  "vera-client",
@@ -5384,9 +5400,11 @@ dependencies = [
  "vera-harness",
  "vera-modules",
  "vera-node",
+ "views",
  "wat",
  "workers",
  "zeroize",
+ "zstd 0.14.3",
 ]
 
 [[package]]
@@ -5664,7 +5682,7 @@ dependencies = [
 [[package]]
 name = "jsonrpsee-server"
 version = "0.26.1"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "futures-util",
  "http",
@@ -7242,7 +7260,9 @@ dependencies = [
 name = "pg-compat"
 version = "0.5.0"
 dependencies = [
+ "acp",
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "crypto",
@@ -7250,6 +7270,7 @@ dependencies = [
  "defra-core",
  "edge",
  "futures",
+ "hex",
  "identity",
  "kovan",
  "mantra-macros",
@@ -7262,6 +7283,7 @@ dependencies = [
  "regolith",
  "rustls",
  "schema",
+ "serde",
  "serde_json",
  "sqlparser",
  "storage",
@@ -8040,8 +8062,10 @@ dependencies = [
  "kovan-queue",
  "lens",
  "mantra-macros",
+ "pieces",
  "proptest",
  "query",
+ "rand 0.10.3",
  "rapidhash",
  "regolith",
  "sagax",
@@ -8915,8 +8939,8 @@ dependencies = [
 
 [[package]]
 name = "sagax"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "kovan",
  "rapidhash",
@@ -8931,8 +8955,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-cache"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "kovan",
@@ -8949,8 +8973,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-core"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "kovan",
@@ -8960,8 +8984,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-data"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "rapidhash",
@@ -8970,8 +8994,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-jit"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "cranelift-codegen",
@@ -8985,8 +9009,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-plan"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "rapidhash",
@@ -8995,8 +9019,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-simd"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "rapidhash",
  "sagax-core",
@@ -9004,8 +9028,8 @@ dependencies = [
 
 [[package]]
 name = "sagax-vm"
-version = "0.1.2"
-source = "git+https://github.com/sourcenetwork/sagax?rev=09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38#09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38"
+version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/sagax?rev=0152d186225f3c57b5361940ecb0f1423269d68e#0152d186225f3c57b5361940ecb0f1423269d68e"
 dependencies = [
  "blake3",
  "rapidhash",
@@ -9049,6 +9073,7 @@ version = "0.5.0"
 dependencies = [
  "cid",
  "defra-core",
+ "mantra-macros",
  "multihash",
  "proptest",
  "rapidhash",
@@ -9834,6 +9859,7 @@ dependencies = [
  "hex",
  "kovan",
  "mantra-macros",
+ "n0-future",
  "pieces",
  "prolly",
  "proptest",
@@ -9843,6 +9869,7 @@ dependencies = [
  "schema",
  "serde",
  "serde_json",
+ "serial_test",
  "sha2 0.11.1",
  "stop-words",
  "storage",
@@ -10966,7 +10993,7 @@ dependencies = [
 [[package]]
 name = "vera-app"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -10992,7 +11019,7 @@ dependencies = [
 [[package]]
 name = "vera-backend"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -11014,7 +11041,7 @@ dependencies = [
 [[package]]
 name = "vera-cli"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "libc",
 ]
@@ -11022,7 +11049,7 @@ dependencies = [
 [[package]]
 name = "vera-client"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11055,7 +11082,7 @@ dependencies = [
 [[package]]
 name = "vera-config"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "commonware-codec",
  "commonware-cryptography",
@@ -11070,7 +11097,7 @@ dependencies = [
 [[package]]
 name = "vera-consensus"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "commonware-codec",
  "parking_lot 0.12.5",
@@ -11081,7 +11108,7 @@ dependencies = [
 [[package]]
 name = "vera-crypto"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "base64 0.22.1",
  "blst",
@@ -11133,7 +11160,7 @@ dependencies = [
 [[package]]
 name = "vera-domain"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -11193,7 +11220,7 @@ dependencies = [
 [[package]]
 name = "vera-epoch"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "bytes",
  "commonware-actor",
@@ -11219,7 +11246,7 @@ dependencies = [
 [[package]]
 name = "vera-executor"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11242,7 +11269,7 @@ dependencies = [
 [[package]]
 name = "vera-genesis"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -11261,7 +11288,7 @@ dependencies = [
 [[package]]
 name = "vera-harness"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "commonware-codec",
  "commonware-consensus",
@@ -11288,7 +11315,7 @@ dependencies = [
 [[package]]
 name = "vera-identity"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -11297,7 +11324,7 @@ dependencies = [
 [[package]]
 name = "vera-indexer"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "parking_lot 0.12.5",
@@ -11309,7 +11336,7 @@ dependencies = [
 [[package]]
 name = "vera-jsonrpc"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -11335,7 +11362,7 @@ dependencies = [
 [[package]]
 name = "vera-light-client"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -11366,7 +11393,7 @@ dependencies = [
 [[package]]
 name = "vera-modules"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11393,7 +11420,7 @@ dependencies = [
 [[package]]
 name = "vera-node"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -11454,7 +11481,7 @@ dependencies = [
 [[package]]
 name = "vera-permission"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -11472,7 +11499,7 @@ dependencies = [
 [[package]]
 name = "vera-test-infra"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=512f1b0e4f4d91b12ac5bc04341ce478b5a37278#512f1b0e4f4d91b12ac5bc04341ce478b5a37278"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
 dependencies = [
  "eyre",
  "libc",
@@ -11487,6 +11514,30 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "views"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "cid",
+ "datastore",
+ "defra-core",
+ "futures",
+ "lens",
+ "mantra-macros",
+ "prolly",
+ "query",
+ "rapidhash",
+ "regolith",
+ "schema",
+ "serde",
+ "serde_json",
+ "storage",
+ "thiserror 2.0.21",
+ "tracing",
+ "workers",
+]
 
 [[package]]
 name = "wait-timeout"

@@ -38,6 +38,7 @@ members = [
     "crates/database/pg-compat",
     "crates/entry-points/defra-node",
     "crates/database/replication-filter",
+    "crates/database/views",
     "crates/building-blocks/telemetry",
     "crates/foundation/edge",
     "crates/building-blocks/net",
@@ -219,10 +220,9 @@ proptest = "1.11.0"
 criterion = { version = "0.8", features = ["async"] }
 
 # Query acceleration engine
-# The cache close API this needs (#4109) lives in sourcenetwork/sagax#19, pinned here at
-# 09bbeb3; switch to the published sagax 0.1.2 before merge.
-sagax = { git = "https://github.com/sourcenetwork/sagax", rev = "09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38", default-features = false }
-sagax-jit = { git = "https://github.com/sourcenetwork/sagax", rev = "09bbeb3f14ee33d3c49229ddfb78ede1a26b4f38", default-features = false }
+# sagax master, version 0.2.0; switch to the published 0.2.0 once it is on crates.io.
+sagax = { git = "https://github.com/sourcenetwork/sagax", rev = "0152d186225f3c57b5361940ecb0f1423269d68e", default-features = false }
+sagax-jit = { git = "https://github.com/sourcenetwork/sagax", rev = "0152d186225f3c57b5361940ecb0f1423269d68e", default-features = false }
 
 # Synchronization (non-poisoning locks)
 
@@ -618,13 +618,13 @@ opt-level = "z"
 
 [patch.crates-io]
 # Use one Vera revision for the client and embedded node.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
-vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "512f1b0e4f4d91b12ac5bc04341ce478b5a37278" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
+vera-light-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d91be133a383a3698c8236a8a73fc3e303fa5ef7" }
 
 # Temporary: pinc 0.1.0 lacks Identity::from_seed_alg (#3920) and
 # Builder::optional_relay_role / Option<Box<Part>> runtime role toggle (#4534).

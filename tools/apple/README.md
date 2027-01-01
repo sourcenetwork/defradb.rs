@@ -192,11 +192,13 @@ another handle for the same signer.
 Setting `public_key` and `public_key_len` is the most direct Swift path when
 the app already has the public key as `Data`. The public key formats:
 
-- `secp256r1` / `secp256k1`: uncompressed SEC1 / X9.63 bytes (`0x04 || X || Y`)
+- `secp256r1` / `secp256k1`: SEC1 / X9.63 bytes, uncompressed (`0x04 || X || Y`,
+  what a Secure Enclave emits) or compressed; the identity keeps the compressed
+  point, so both give the same DID
 - `ed25519`: the raw 32-byte public key
 
-`public_key_hex` is the same bytes, hex-encoded. An empty or null `key_type`
-means `secp256r1`.
+`public_key_hex` is the same bytes, hex-encoded in lowercase: capitals are
+refused. An empty or null `key_type` means `secp256r1`.
 
 ## Callback Contract
 

@@ -29,9 +29,11 @@ pub struct DefraIdentityBearerOptions {
 /// Options of `defra_identity_new_remote`: the public key as hex or as
 /// bytes, and exactly one of the two signing callbacks.
 ///
-/// Public key format, as bytes or hex-encoded:
-/// - `secp256r1` / `secp256k1`: uncompressed SEC1 / X9.63 bytes
-///   (`0x04 || X || Y`)
+/// Public key format, as bytes or hex-encoded (hex in lowercase):
+/// - `secp256r1` / `secp256k1`: SEC1 / X9.63 bytes, uncompressed
+///   (`0x04 || X || Y`, what a Secure Enclave emits) or compressed. The
+///   identity keeps the compressed point whichever is given, so both give the
+///   same DID and the same document IDs.
 /// - `ed25519`: the raw 32-byte public key
 /// - `mldsa65`: the raw 1952-byte FIPS 204 public key
 /// - `ed25519-mldsa65`: the 32-byte Ed25519 public key followed by the

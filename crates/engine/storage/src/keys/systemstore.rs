@@ -772,6 +772,49 @@ impl Key for LensConfigKey {
     }
 }
 
+/// PieceOwnerKey: Records that a document owns the pieces of a cut Blob value.
+/// Only the write that cut the value may add it.
+///
+/// Structure: `/blob/owner/[ListRootCID]/[DocID]`  →  (empty)
+/// Example: /blob/owner/bafyr4ihk62lqc4mrxbqabje2b6hfqx72xqbhll6xd2z7gg6gloc5dnu/bae-c7276b3a5a2a2a
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PieceOwnerKey {
+    /// The list root's CID string form.
+    pub root: String,
+    /// Public document ID string.
+    pub doc_id: String,
+}
+
+impl PieceOwnerKey {
+    /// Create a new PieceOwnerKey.
+    pub fn new(root: impl Into<String>, doc_id: impl Into<String>) -> Self {
+        Self {
+            root: root.into(),
+            doc_id: doc_id.into(),
+        }
+    }
+
+    /// The key's bytes for `root` and `doc_id`, without building the key.
+    pub fn bytes_for(root: &str, doc_id: &str) -> Vec<u8> {
+        format!("/blob/owner/{root}/{doc_id}").into_bytes()
+    }
+
+    /// Prefix covering every DocID owning the pieces of `root` (trailing '/').
+    pub fn prefix_for(root: &str) -> Vec<u8> {
+        format!("/blob/owner/{root}/").into_bytes()
+    }
+}
+
+impl Key for PieceOwnerKey {
+    fn bytes(&self) -> Vec<u8> {
+        Self::bytes_for(&self.root, &self.doc_id)
+    }
+
+    fn to_string(&self) -> String {
+        format!("/blob/owner/{}/{}", self.root, self.doc_id)
+    }
+}
+
 /// Last collection ID issued by the legacy counter. Rust wrote big-endian
 /// u32; initialization also accepts a big-endian u64 that fits in a short ID.
 /// Read only to initialize the engine's collection root allocator.
@@ -1011,6 +1054,15 @@ mod tests {
             P2PQuarantinedDagKey::p2p_quarantined_dag_prefix(),
             b"/p2p/quarantined_dag/".to_vec()
         );
+    }
+
+    #[test]
+    fn test_piece_owner_key() {
+        let key = PieceOwnerKey::new("bafyx", "bae-x");
+        assert_eq!(key.to_string(), "/blob/owner/bafyx/bae-x");
+        assert_eq!(key.bytes(), b"/blob/owner/bafyx/bae-x");
+        assert_eq!(PieceOwnerKey::bytes_for("bafyx", "bae-x"), key.bytes());
+        assert_eq!(PieceOwnerKey::prefix_for("bafyx"), b"/blob/owner/bafyx/");
     }
 
     #[test]

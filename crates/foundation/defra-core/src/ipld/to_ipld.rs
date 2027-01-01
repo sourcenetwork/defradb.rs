@@ -310,6 +310,9 @@ impl From<&FieldDefinitionDeltaPayload> for Ipld {
         if let Some(rid) = payload.relative_id {
             map.insert("relativeID".to_string(), Ipld::Integer(rid as i128));
         }
+        if payload.is_array {
+            map.insert("isArray".to_string(), Ipld::Bool(true));
+        }
         if payload.immutable {
             map.insert("immutable".to_string(), Ipld::Bool(true));
         }
@@ -373,6 +376,9 @@ impl TryFrom<&CollectionDefinitionDeltaPayload> for Ipld {
         }
         if payload.is_branchable {
             map.insert("branchable".to_string(), Ipld::Bool(true));
+        }
+        if payload.is_dagless {
+            map.insert("dagless".to_string(), Ipld::Bool(true));
         }
         if let Some(ref policy_cid) = payload.policy_cid {
             map.insert("policy".to_string(), Ipld::Link(*policy_cid));

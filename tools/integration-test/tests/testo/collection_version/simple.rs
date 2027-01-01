@@ -26,7 +26,7 @@ fn col_version_simple_adds_col_given_empty_type() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [
@@ -210,7 +210,7 @@ fn collection_version_simple_adds_collection_given_type_with_blob_field() {
                             },
                             {
                                 "name": "data",
-                                "type": { "kind": "SCALAR", "name": "Blob", "ofType": null },
+                                "type": { "kind": "OBJECT", "name": "Blob", "ofType": null },
                             },
                         ],
                     },
@@ -722,7 +722,7 @@ fn collection_version_simple_with_all_types_adds_collection_given_types() {
                             },
                             {
                                 "name": "tBlob",
-                                "type": { "kind": "SCALAR", "name": "Blob", "ofType": null },
+                                "type": { "kind": "OBJECT", "name": "Blob", "ofType": null },
                             },
                             {
                                 "name": "tBool",

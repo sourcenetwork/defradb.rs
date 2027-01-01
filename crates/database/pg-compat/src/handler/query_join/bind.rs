@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::{pg_error, predicate, JoinItem, JoinPlan};
 use crate::bridge::expr::Filter;
+use crate::bridge::graphql_name;
 use crate::bridge::join::{JoinColumn, JoinTable};
 use crate::bridge::{AggFunc, JoinType};
 use crate::encode::pg_type_name;
@@ -34,6 +35,7 @@ pub(super) struct BoundJoin<'plan> {
     pub on: Vec<OnTypes>,
     pub projection: Projection<'plan>,
     pub filters: Vec<Vec<Filter<'plan>>>,
+    pub blobs: Vec<Vec<String>>,
 }
 
 pub(super) struct OnTypes {
@@ -104,6 +106,9 @@ fn expand_wildcards(
                 continue;
             }
             for field in schema.fields.iter().filter(|field| field.kind.is_scalar()) {
+                // The expansion names what the stored definition names, which
+                // becomes the request the table is read with.
+                graphql_name(&field.name).map_err(translation_error)?;
                 check_width(projection.len() + 1)?;
                 projection.push(JoinItem::Column {
                     source: JoinColumn {
@@ -180,6 +185,10 @@ impl<'plan> BoundJoin<'plan> {
         }
 
         expand_wildcards(&mut plan.projection, schemas)?;
+        let blobs = schemas
+            .iter()
+            .map(|col| crate::blob::blob_fields(col))
+            .collect();
         let projection = if plan.grouped() {
             Projection::Grouped(GroupedJoin::bind(plan, schemas)?)
         } else {
@@ -209,6 +218,7 @@ impl<'plan> BoundJoin<'plan> {
             on,
             projection,
             filters,
+            blobs,
         })
     }
 }
@@ -413,6 +423,11 @@ impl<'plan> GroupedJoin<'plan> {
             .iter()
             .map(|(key, folded)| Column::group_key(schemas, key, folded.as_deref(), plan))
             .collect::<PgWireResult<Vec<_>>>()?;
+        // A key that is a label may still bind an input of that name, which
+        // then becomes the request: the input is a name, whatever the label is.
+        for key in &keys {
+            graphql_name(key.field).map_err(translation_error)?;
+        }
         let mut aggregates = Vec::new();
         let mut fields = Vec::with_capacity(plan.projection.len());
         let mut output = Vec::with_capacity(plan.projection.len());

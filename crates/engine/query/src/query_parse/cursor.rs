@@ -190,7 +190,7 @@ fn parse_page_info_selection<'source>(
 ///
 /// `visiting` limits named spreads on the active expansion path. Document validation
 /// already rejects cycles; the local check keeps the walker safe when called on its own.
-fn collect_fields<'document, 'source>(
+pub(super) fn collect_fields<'document, 'source>(
     selections: &'document [Selection<'source, String>],
     fragments: &FragmentMap<'document, 'source>,
     out: &mut Vec<&'document Field<'source, String>>,

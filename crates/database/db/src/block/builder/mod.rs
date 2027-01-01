@@ -70,6 +70,10 @@ use storage::corekv::Key;
 pub use storage::keys::doc_id_index::DocRef;
 use storage::keys::headstore::HeadstorePriorityKey;
 
+/// What a client that signs its own write is refused as doing on a `@dagless`
+/// collection.
+pub(crate) const CLIENT_SIGNING: &str = "client signing";
+
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
     #[error("signature verification failed")]
@@ -80,6 +84,18 @@ pub enum BuildError {
     Message(String),
     #[error("external signature input required")]
     NeedsInput(query::prepared::PreparedInputRequest),
+}
+
+/// A `Blob` field about to be encrypted must not hold pieces cut in the clear.
+fn guard_sealed_blob(field_name: &str, value: &NormalValue) -> Result<(), BuildError> {
+    if matches!(value, NormalValue::Blob(blob)
+        if matches!(blob.body(), defra_core::BlobBody::Pieces(_)))
+    {
+        return Err(BuildError::Message(format!(
+            "the pieces of field {field_name} are not encrypted"
+        )));
+    }
+    Ok(())
 }
 
 impl From<String> for BuildError {
@@ -554,6 +570,16 @@ impl DocHeadsSnapshot {
                 .push(cid);
         }
         Ok(snapshot)
+    }
+
+    /// The heads of a document that keeps no blocks: every one of `fields` at
+    /// the same priority.
+    pub(crate) fn at_priority(fields: impl Iterator<Item = String>, priority: u64) -> Self {
+        Self {
+            max_priority: priority,
+            max_priority_by_field: fields.map(|field| (field, priority)).collect(),
+            heads_by_field: RapidHashMap::new(),
+        }
     }
 
     pub fn max_priority(&self) -> u64 {

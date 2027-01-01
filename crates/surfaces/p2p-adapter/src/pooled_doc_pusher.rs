@@ -255,6 +255,10 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.list_collections()
     }
 
+    fn require_history(&self, name: &str, operation: &'static str) -> P2PResult<()> {
+        self.inner.require_history(name, operation)
+    }
+
     fn validate_replication_filters(&self, filters: &p2p::ReplicationFilters) -> P2PResult<()> {
         self.inner.validate_replication_filters(filters)
     }
@@ -308,6 +312,27 @@ impl TransportDocPusher for PooledDocPusher {
 
     fn validate_collection_exists(&self, name: &str) -> P2PResult<()> {
         self.inner.validate_collection_exists(name)
+    }
+
+    async fn refuse_unsyncable_views(&self, collection_ids: &[String]) -> P2PResult<()> {
+        let collection_ids = collection_ids.to_vec();
+        run_on_pool!(self, |inner| async move {
+            inner.refuse_unsyncable_views(&collection_ids).await
+        })
+    }
+
+    async fn warn_unsyncable_views(&self, collections: &[String]) -> P2PResult<()> {
+        let collections = collections.to_vec();
+        run_on_pool!(self, |inner| async move {
+            inner.warn_unsyncable_views(&collections).await
+        })
+    }
+
+    async fn refuse_unsyncable_view_pull(&self, collection: &str) -> P2PResult<()> {
+        let collection = collection.to_owned();
+        run_on_pool!(self, |inner| async move {
+            inner.refuse_unsyncable_view_pull(&collection).await
+        })
     }
 
     fn validate_branchable_collection(&self, collection_id: &str) -> P2PResult<()> {

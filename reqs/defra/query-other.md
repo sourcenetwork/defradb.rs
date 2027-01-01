@@ -68,6 +68,22 @@ A composite `_C` commit links to the field commits it changed (create: `age` and
 
 `COUNT(field: links)` and `COUNT(field: heads)` inside `_commits(docID: ...)` return per-commit counts: after one create the composite has 2 links and field commits 0; after an update the new composite has 1 link and 1 head, the new `age` commit 0 links and 1 head.
 
+# `go.query.commits.group`: Grouping commits
+
+- **Parents:** ["go.query.commits"]
+- **Scenarios:** ["query::commits::with_group::query_commits_empty_group", "query::commits::with_group::query_commits_keyed_groups", "query::commits::with_doc_id_group_order::query_commits_ordered_and_grouped_by_doc_id"]
+
+`_commits(groupBy: [height|cid|docID|fieldName])` returns one row per distinct value with a `GROUP` sub-list of the member commits, and combines with `order` (`groupBy: [docID], order: {docID: DESC}`). Selecting a non-grouped field at group level (e.g. `groupBy: [cid] { cid height }`, `groupBy: [] { cid }`, `links`/`heads` at group level, or grouped nested `links`/`heads`) errors with `cannot select a non-group-by field at group-level`.
+
+Unlike an omitted or `null` `groupBy`, `groupBy: []` groups all matching commits into one row before pagination. `GROUP` contains each matching commit once, and `COUNT(field: links)` counts the links across those commits. With no matches there are no groups.
+
+# `defra.query.commits.group-count`: Counting commits without a field
+
+- **Parents:** ["go.query.commits"]
+- **Scenarios:** ["query::commits::with_group::query_commits_empty_group_count"]
+
+Rust accepts `COUNT` without a field in `_commits`. With `groupBy: []`, `COUNT` alone returns one total for all matching commits, or no rows when no commits match or the group is skipped. Go requires a field to count.
+
 # `go.query.commits.docid`: Commits by document ID
 
 - **Parents:** ["go.query.commits"]
@@ -502,6 +518,15 @@ A flat `_alias` filter that names a relation aggregate is checked before any row
 - **Go-Bug-Suspect:** "without 'order' the window depends on internal child ordering (the test comment says 'internal ordering selects Painted House + A Time for Mercy'); the expected sums 9.4 and 8.7 encode docID order, not any defined order"
 
 `SUM(published: {field: rating, limit: 2})` and `{offset: 1, limit: 2}` sum the children in Go's internal (docID) order: 9.4 and 8.7 for John Grisham, and 4.8 / 0 for an author with one book.
+
+# `defra.query.one_to_many.aggregate.logical-filter`: Logical filters on a relation aggregate
+
+- **Parents:** ["go.query.one_to_many.aggregate"]
+- **Scenarios:** ["query::one_to_many::with_logical_aggregate_filters::child_fields", "query::one_to_many::with_logical_aggregate_filters::negated_child", "query::one_to_many::with_logical_aggregate_filters::publisher_and", "query::one_to_many::with_logical_aggregate_filters::publisher_or", "query::one_to_many::with_logical_aggregate_filters::publisher_not", "query::one_to_many::with_logical_aggregate_filters::null_logical_operand", "query::one_to_many::with_logical_aggregate_filters::inline_scores", "query::one_to_many::with_logical_aggregate_filters::average_skips_nulls_before_paging"]
+
+For books with scores 1 and 5 and respective publisher ranks 5 and 1, `SUM(books: {field: score, filter: {score: {_gt: 2}}})` returns 5. A single `_and` or `_or` clause returns the same sum, and `_not` returns 1. Under `publisher`, the same operators on `rank` test the publisher of each book: `publisher: {_and: [{rank: {_gt: 2}}]}` sums to 1, as does `_or`, while `_not` sums to 5. A null logical operand adds no restriction. A filter that matches no books gives 0. An inline array of scores still tests each number itself, so `{_and: [{_gt: 2}]}` sums to 5.
+
+A filter on a joined publisher does not let a null score consume a place in an ordered `AVG` page. With scores `null, 10, 20` in position order and `filter: {publisher: {}}`, a limit of one gives `10`, and adding offset one gives `20`. `COUNT` still counts all three matching books.
 
 # `defra.query.one_to_many.aggregate.beside-paged-selection`: Aggregates beside a paged selection read every matching child
 

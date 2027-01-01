@@ -221,6 +221,27 @@ fn test_filter_to_scan_in_with_order_follows_the_scan() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.index.order.membership")]
+fn reverse_membership_pages_wait_for_suffix_order() {
+    let filter = make_filter(map([("a".into(), json!({"_in":[1,2]}))]));
+    let index = composite_index(&["a", "b"]);
+    let order = OrderBy::new()
+        .with_condition(OrderCondition::new("a", OrderDirection::Desc))
+        .with_condition(OrderCondition::new("b", OrderDirection::Desc));
+    assert_eq!(
+        filtered_index_order_prefix(&order, &index, &filter),
+        (1, true)
+    );
+    let scan = filter_to_index_scan(&filter, &index, Some(&order), &[], Some(1), 1).unwrap();
+    assert_eq!(scan.index_name, "composite_idx");
+    assert_eq!((scan.limit, scan.offset), (None, 0));
+    let IndexScanType::InScan { values, .. } = scan.scan_type else {
+        panic!("expected membership lookups");
+    };
+    assert_eq!(values, [NormalValue::Int(2), NormalValue::Int(1)]);
+}
+
+#[test]
 fn test_filter_to_scan_range() {
     let filter = make_filter(map([("age".to_string(), json!({"_gte": 18, "_lt": 65}))]));
     let index = single_field_index("age");

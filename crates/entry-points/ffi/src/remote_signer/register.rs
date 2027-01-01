@@ -8,7 +8,7 @@ use std::ffi::{c_char, CString};
 use std::sync::Arc;
 
 use crate::acp::identity_ops::{
-    decode_and_validate_public_key, parse_signing_key_type, validate_public_key_bytes,
+    canonical_public_key_bytes, decode_lowercase_hex, parse_signing_key_type,
 };
 use crate::state::{IdentityState, IDENTITIES};
 use crate::types::{c_str_to_string, DefraNewIdentityResult};
@@ -34,13 +34,16 @@ pub(crate) unsafe fn register_hex(
             .unwrap_or_else(|| "secp256r1".to_string());
         let signing_key_type = parse_signing_key_type(&key_type_str)?;
 
-        let public_key_bytes =
-            decode_and_validate_public_key(&did_str, &pub_hex, signing_key_type)?;
+        let public_key_bytes = canonical_public_key_bytes(
+            &did_str,
+            &decode_lowercase_hex(&pub_hex)?,
+            signing_key_type,
+        )?;
 
         store(
             did_str,
-            public_key_bytes,
-            pub_hex,
+            public_key_bytes.clone(),
+            hex::encode(&public_key_bytes),
             signing_key_type,
             signer_handle,
             callback,
@@ -91,7 +94,8 @@ pub(crate) unsafe fn register_bytes(
         // valid for `public_key_len` bytes.
         let public_key_bytes = std::slice::from_raw_parts(public_key_ptr, public_key_len).to_vec();
 
-        validate_public_key_bytes(&did_str, &public_key_bytes, signing_key_type)?;
+        let public_key_bytes =
+            canonical_public_key_bytes(&did_str, &public_key_bytes, signing_key_type)?;
 
         store(
             did_str,

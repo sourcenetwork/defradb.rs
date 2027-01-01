@@ -29,6 +29,7 @@ struct MergeRetryAttempt {
     authorization: Option<ExplicitReplayAuthorization>,
     is_recovery: bool,
     is_schema_block: bool,
+    is_embedded_type: bool,
     is_restore: bool,
     history_rejection: Option<Box<super::HistoryRejection>>,
 }
@@ -94,6 +95,7 @@ impl MergeRetryAttempt {
             verified_creator: None,
             is_recovery: self.is_recovery,
             is_schema_block: self.is_schema_block,
+            is_embedded_type: self.is_embedded_type,
             is_restore: self.is_restore,
         };
         let result = if let Some(rejection) = &self.history_rejection {
@@ -337,6 +339,7 @@ impl DbMergeHandler {
             verified_creator: None,
             is_recovery: metadata.is_recovery,
             is_schema_block: metadata.is_schema_block,
+            is_embedded_type: metadata.is_embedded_type,
             is_restore: metadata.is_restore,
         };
         let kms_context = Self::kms_request_context(Some(&retry_metadata));
@@ -375,6 +378,7 @@ impl DbMergeHandler {
                 authorization: metadata.explicit_replay_authorization.clone(),
                 is_recovery: metadata.is_recovery,
                 is_schema_block: metadata.is_schema_block,
+                is_embedded_type: metadata.is_embedded_type,
                 is_restore: metadata.is_restore,
                 history_rejection: history_rejection.take(),
             };

@@ -24,7 +24,7 @@ Selecting a field the type does not define fails validation with `Cannot query f
 - **Parents:** ["go.query.simple.select"]
 - **Scenarios:** ["query.simple.alias", "query.simple.collection-alias"]
 
-`Users { username: Name age: Age }` returns the values under the alias keys, and `allUsers: Users { ... }` returns the document list under `allUsers`.
+`Users { username: Name age: Age }` returns the values under the alias keys, and `allUsers: Users { ... }` returns the document list under `allUsers`. A field selected more than once, under different keys, answers its value under each of them: `Users { a: Name b: Name }`, `_docID` included, and also in a mutation's answer, a related record and a view.
 
 # `go.query.simple.select.typename`: `__typename` meta field
 
@@ -45,7 +45,7 @@ Selecting `__typename` (also under an alias such as `t1: __typename`) returns `"
 - **Parents:** ["go.query.simple.filter.equality"]
 - **Scenarios:** ["query.simple.with_filter.filter-float-eq-value", "query.simple.with_filter.filter-int-eq", "query.simple.with_filter.filter-select-different-field", "query.simple.with_filter.filter-select-same-field", "query.simple.with_filter.filter-string-eq", "query.simple.with_filter.filter-string-no-match", "query.simple.with_filter.with-date-time-equals-filter-block", "query.simple.with_filter.with-eq-op-on-blob-field-should-filter", "query.simple.with_filter.with-nil-date-time-equals-and-non-nil-filter-block-should-succeed", "explain::default::filter_applied_once::filter_with_order_and_limit_returns_only_matching_documents"]
 
-`filter: {Age: {_eq: 21}}` (and the same on Float, String, DateTime and Blob hex such as `"00FF99AA"`) returns only documents whose field equals the value; documents with the field unset never match, the filtered field need not be selected, and no match returns an empty list. Adding an `order` and a `limit` keeps the result to the matching documents only.
+`filter: {Age: {_eq: 21}}` (and the same on Float, String and DateTime) returns only documents whose field equals the value; on a Blob field `_eq` compares `{hash, size}` (`defra.blob.filter.eq`); documents with the field unset never match, the filtered field need not be selected, and no match returns an empty list. Adding an `order` and a `limit` keeps the result to the matching documents only.
 
 # `go.query.simple.filter.equality.eq-null`: `_eq: null` matches unset fields
 
@@ -108,14 +108,14 @@ On Int, Float and DateTime, `null` sorts below every value: `{_gt: null}` return
 - **Parents:** ["go.query.simple.filter"]
 - **Scenarios:** ["query.simple.with_filter.with-in-op-on-blob-field-should-filter", "query.simple.with_filter.with-int-in-filter", "query.simple.with_filter.with-int-in-filter-on-float", "query.simple.with_filter.with-int-in-filter-with-null-value", "query.simple.with_filter.with-not-in-filter"]
 
-`filter: {Age: {_in: [19, 40, 55]}}` returns documents whose value is in the list; a `null` element also matches documents with the field unset, Int elements match equal Float values (`HeightM: {_in: [21, 21.2]}` matches 21.0 and 21.2), and Blob hex strings work. `_nin: [19, 40, 55, null]` returns documents whose value is set and not in the list.
+`filter: {Age: {_in: [19, 40, 55]}}` returns documents whose value is in the list; a `null` element also matches documents with the field unset, Int elements match equal Float values (`HeightM: {_in: [21, 21.2]}` matches 21.0 and 21.2), and on a Blob field the list holds values compared by `{hash, size}` (`defra.blob.filter.in`). `_nin: [19, 40, 55, null]` returns documents whose value is set and not in the list.
 
 # `go.query.simple.filter.pattern.like`: `_like` and `_ilike`
 
 - **Parents:** ["go.query.simple.filter.pattern"]
 - **Scenarios:** ["query.simple.with_filter.with-case-insensitive-like-should-match-string", "query.simple.with_filter.with-case-insensitive-like-string-should-match-exact-string", "query.simple.with_filter.with-case-insensitive-like-string-should-match-prefix-string", "query.simple.with_filter.with-case-insensitive-like-string-should-match-suffix-string", "query.simple.with_filter.with-like-op-on-blob-field-should-filter", "query.simple.with_filter.with-like-string-contains-filter-block-as-prefix-string", "query.simple.with_filter.with-like-string-contains-filter-block-as-suffix-string", "query.simple.with_filter.with-like-string-contains-filter-block-contains-string", "query.simple.with_filter.with-like-string-contains-filter-block-contains-string-muplitple-results", "query.simple.with_filter.with-like-string-contains-filter-block-exact-string", "query.simple.with_filter.with-like-string-contains-filter-block-has-both", "query.simple.with_filter.with-like-string-contains-filter-block-has-either", "query.simple.with_filter.with-like-string-contains-filter-block-has-start-and-end", "query.simple.with_filter.with-like-string-contains-filter-block-prop-not-set"]
 
-`_like` matches contains (`"%Stormborn%"`), prefix (`"Viserys%"`), suffix (`"%Andals"`), exact and start-and-end (`"Daenerys%Name"`) patterns case-sensitively; `_ilike` does the same ignoring case. Patterns combine under `_and`/`_or`, documents with the field unset never match, and `_like: "%FF99%"` matches a Blob by its hex form.
+`_like` matches contains (`"%Stormborn%"`), prefix (`"Viserys%"`), suffix (`"%Andals"`), exact and start-and-end (`"Daenerys%Name"`) patterns case-sensitively; `_ilike` does the same ignoring case. Patterns combine under `_and`/`_or`, documents with the field unset never match, and `_like` on a Blob field is refused (`defra.blob.filter.like`).
 
 # `go.query.simple.filter.pattern.nlike`: `_nlike` and `_nilike`
 
@@ -178,16 +178,16 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 # `go.query.simple.doc-id.filter`: `_docID` in `filter`
 
 - **Parents:** ["go.query.simple.doc-id"]
-- **Scenarios:** ["query.simple.with-doc-idfilter-block", "query.simple.with-doc-idfilter-in-block"]
+- **Scenarios:** ["query.simple.with-doc-idfilter-block", "query.simple.with-doc-idfilter-in-block", "query::simple::with_doc_id_exclusions::negated_filters_return_the_complement", "query::simple::with_doc_id_exclusions::negated_filters_return_the_complement_volcano"]
 
-`filter: {_docID: {_eq: "<id>"}}` returns that document and `filter: {_docID: {_in: [...]}}` returns the listed ones.
+`filter: {_docID: {_eq: "<id>"}}` returns that document and `filter: {_docID: {_in: [...]}}` returns the listed ones. `_neq` excludes one ID and `_nin` excludes the listed IDs, just as wrapping the corresponding `_eq` or `_in` filter in `_not` does. Unknown IDs exclude nothing. `_nin: []` returns every document, and `_nin` listing every ID returns none.
 
 # `go.query.simple.order.single-field`: Ordering by one field
 
 - **Parents:** ["go.query.simple.order"]
 - **Scenarios:** ["query.simple.order-int-ascending", "query.simple.order-int-descending", "query.simple.orders-by-doc-id", "query.simple.wit-float64-order-descending", "query.simple.with-blob-order-ascending", "query.simple.with-blob-order-descending", "query.simple.with-date-time-order-ascending", "query.simple.with-date-time-order-descending", "query.simple.with-empty-order", "query.simple.with-float32-order-ascending", "query.simple.with-float32-order-descending", "query.simple.with-float64-order-ascending", "query.simple.with-numeric-greater-than-filter-and-numeric-order-descending"]
 
-`order: {Age: ASC}` / `DESC` sorts by Int, Float32, Float64, Blob, DateTime or `_docID` in the requested direction; ordering combines with `filter`, and `order: {}` returns documents unsorted without error.
+`order: {Age: ASC}` / `DESC` sorts by Int, Float32, Float64, DateTime or `_docID` in the requested direction, and ordering by a Blob field is refused (`defra.blob.filter.order`); ordering combines with `filter`, and `order: {}` returns documents unsorted without error.
 
 # `go.query.simple.order.multi-field`: Ordering by a list of fields
 
@@ -276,6 +276,13 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 `SUM` over signed 64-bit Int values returns the exact total when it fits in a signed 64-bit integer, including odd totals above `2^53` and cancellation between large positive and negative values. For nested `SUM(GROUP: {field: SUM})`, this applies when the inner totals and the final total all fit: the `Cancel` group in the tagged scenario has inner totals of `9007199254740993` and `-9007199254740992`, and returns `1`. A `SUM` over a floating-point source still uses floating-point arithmetic, even if a subtotal is rendered as a whole JSON number and read by an outer `SUM` under an alias. Exactness applies to the selected operands; it does not specify filter comparisons, ordering, or what an executor returns for a total outside `i64`.
 
 When one `SUM` names both Int and floating-point sources, it adds in floating point from the first value, in the requested order. A declared floating-point source selects that arithmetic even if it is empty or comes last. For example, with `testScores: [9007199254740992, 1, 1]` and `pageRatings: [0.5]`, both `SUM(testScores: {}, pageRatings: {})` and `SUM(pageRatings: {}, testScores: {})` return `9007199254740992`. An inline Float32 array still adds its own values in Float32 before contributing its subtotal; a Float32 field of a related document is widened before it is added.
+
+# `defra.query.aggregate.filtered-any-size`: Filtered totals work at any number of matches
+
+- **Parents:** ["go.query.simple.aggregate"]
+- **Scenarios:** ["query::filtered_totals::filtered_totals_cover_every_match_of_a_large_collection"]
+
+`COUNT`, `SUM` and `AVG` with a `filter` cover every matching document, however many match, and so does `COUNT(GROUP: {})` in a filtered selection with `groupBy`. With 8,000 documents whose `amount` runs from 0 to 7999, of which the first three in every twenty match, `COUNT` returns `1200`, `SUM` of `amount` returns `4789200`, `AVG` returns `3991`, and grouping the matches by the filtered field returns one group with a count of `1200`.
 
 # `go.query.simple.aggregate.average`: `AVG`
 
@@ -405,6 +412,13 @@ With `GROUP(groupBy: [Verified]) { AVG(GROUP: {field: Age}) }`, an outer `AVG(GR
 - **Scenarios:** ["query.simple.test-query-simple-with-group-by-string-with-inner-group-boolean-and-max-of-average-of-int-succeeds", "query.simple.test-query-simple-with-group-by-string-with-inner-group-boolean-and-min-of-average-of-int-succeeds", "query.simple.with-group-by-string-with-inner-group-boolean-and-max-of-count-succeeds", "query.simple.with-group-by-string-with-inner-group-boolean-and-min-of-count-succeeds", "query.simple.with-group-by-string-with-inner-group-boolean-and-sum-of-count", "query.simple.with-group-by-string-with-inner-group-boolean-and-sum-of-count-of-int"]
 
 `MAX`, `MIN` and `SUM(GROUP: {field: AVG})` aggregate the inner groups' `AVG` values, and `MAX`, `MIN` and `SUM(GROUP: {field: COUNT})` aggregate the inner groups' `COUNT` values.
+
+# `defra.query.group.target_filter`: Nested aggregates select their own members
+
+- **Parents:** ["go.query.simple.group.aggregate"]
+- **Scenarios:** ["query::simple::with_group_target_filter::a_regrouped_sum_keeps_its_own_members", "query::simple::with_group_target_filter::third_level_sums_keep_independent_filters", "query::simple::with_group_target_filter::each_nested_reducer_filters_before_reading_its_field"]
+
+At either level of a nested `GROUP(groupBy: ...)`, each aggregate's target filter selects from that subgroup's visible documents. It does not change the group's members or a sibling aggregate. For ages 10 and 30, sums above and below 20 are 30 and 10, a sum above 40 is 0, and the unfiltered sum is still 40. A predicate may read a field other than the one being aggregated.
 
 # `go.query.simple.group.aggregate.filtered-average`: `AVG(GROUP: {filter})`
 
@@ -612,7 +626,14 @@ A top-level `SIMILARITY` query on a collection under a document policy, or under
 
 Every filter a request writes (a collection, relation selection, `GROUP`, `_commits` or `encrypted_<Collection>` filter; the `links` and `heads` filter of a commit under `_commits` or a collection's `_version`; an aggregate selector's `filter`; the `filter` of `update_`, `delete_`, `upsert_` and `truncate_`, and the filters of a mutation's selection), under every root of the request and in a mutation `@skip` or `@include` leaves out (which still does not run), is checked against the input type Go generates for it before anything runs. A key the type does not define fails with graphql-go's text: `Argument "filter" has invalid value {nope: {_eq: 1}}.` then one line per bad key, such as `In field "nope": Unknown field.`, `In field "name": In field "_eqq": Unknown field.` or `In field "_and": In element #1: In field "nope": Unknown field.`. An aggregate selector names its own argument and prefixes `In field "filter": `: `Argument "books" has invalid value {filter: {nope: {_eq: 1}}, limit: 2}.`. A bad variable fails with `Variable "$f" got invalid value {"nope":{"_eq":1}}.` and the same lines, its value printed as Go's JSON (keys sorted, `<`, `>` and `&` escaped, and a number that is not an `int64` printed as the `float64` Go decodes it to: `1.0` as `1`, `1e17` as `100000000000000000`, `1e21` as `1e+21`); a variable that fills a whole `_and` or `_or` list is checked as that list: `Variable "$c" got invalid value [{"nope":{"_eq":1}}].` then `In element #1: In field "nope": Unknown field.`. Literal errors are reported before any variable's, whichever root each is under. A variable that gives a value neither an object nor null where a filter object belongs fails with graphql-go's text, naming the type: a whole filter variable with `Variable "$f" got invalid value [{"nope":{"_eq":1}}].` then `Expected "AuthorFilterArg", found not an object.`; an aggregate selector variable's `filter` with `Variable "$t" got invalid value {"filter":[{"nope":{"_eq":1}}]}.` then `In field "filter": Expected "BookFilterArg", found not an object.`; a variable in a relation's place with `Variable "$a" got invalid value 1.` then `Expected "AuthorFilterArg", found not an object.`; a variable in a field's operator block with `Variable "$v" got invalid value 7.` then `Expected "StringOperatorBlock", found not an object.`, the block named as Go names it (`IDOperatorBlock` for `_docID`, `NotNullStringListOperatorBlock` for a `[String!]` field and `NotNullStringOperatorBlock` for its `_any`, `NotNullStringFilterArg` for its aggregate's `filter`). `truncate_` checks its filter as written, before its `docID` list is folded in. A subscription is checked when it opens: a refused one sends that error as its stream's first and only result, then completes. Only an invalid request is refused this way (an unknown filter field, a non-object filter, a type error, a bad variable, an access denial); a check that fails for a reason that may pass (a store or collection lookup that fails, a provider that does not answer, a deadline, a spent retry budget) does not close the subscription, which keeps streaming the updates that follow; an update that then finds the request invalid sends that error as the last result and completes the subscription, over HTTP and FFI alike. Filters the collection API builds are not checked, as Go's collection API does not check them. An `encrypted_<Collection>` query on a collection with no encrypted index fails with `Cannot query field "encrypted_<Collection>" on type "Query".` whatever its filter holds, because Go generates no such field to check arguments on. Checking loads another collection only for a filter that reaches a relation, and then once for the whole request: a root or selection with no filter below it is not walked or looked up. A relation is checked against the collection it points at, a self reference in a set of collections against that set's member. Once a literal error is known with no relation filter before it left unchecked, nothing more is looked up, so a failed lookup does not replace it.
 
-Divergences from Go, kept on purpose: a transient failure of a subscription's open check keeps the subscription, where Go's `execSSESubscription` ends the stream with that error; a literal's keys print sorted where Go prints them as written; the operator aliases `_ne`, `_gte`, `_ge`, `_lte` and `_le`, the range operators `_gt`, `_geq`, `_lt` and `_leq` (and their aliases) on `String` and `Blob` fields, which compare text lexicographically and RFC 3339 text as time, the list operator `_count`, the `_commits` key `height`, and the keys `_deleted`, `_version`, `GROUP` and `__typename` are accepted, only the first bad argument is reported where Go reports each, and of several bad variables the one reported is the first the request uses, where Go reports the first it declares.
+Divergences from Go, kept on purpose: a transient failure of a subscription's open check keeps the subscription, where Go's `execSSESubscription` ends the stream with that error; a literal's keys print sorted where Go prints them as written; the operator aliases `_ne`, `_gte`, `_ge`, `_lte` and `_le`, the range operators `_gt`, `_geq`, `_lt` and `_leq` (and their aliases) on `String` fields, which compare text lexicographically and RFC 3339 text as time, the list operator `_count`, the `_commits` key `height`, and the keys `_deleted`, `_version`, `GROUP` and `__typename` are accepted, only the first bad argument is reported where Go reports each, and of several bad variables the one reported is the first the request uses, where Go reports the first it declares.
+
+# `defra.query.aggregate.relation-join`: An aggregate over a relation reads that relation's documents
+
+- **Parents:** ["go.query.one_to_many"]
+- **Scenarios:** ["query::one_to_many::with_aggregate_relation_match::an_aggregate_reads_its_own_relation_of_two_to_one_collection", "query::one_to_many::with_aggregate_relation_match::an_aggregate_over_a_relation_answers_after_its_collection_is_patched"]
+
+`Author { COUNT(edited: {}) }` calculates over the documents `Author { edited { title } }` returns, as in Go. That holds when another relation, such as `wrote`, links the same two collections, and after either collection is patched.
 
 # `defra.query.variables.allowed-position`: Variable declarations fit every use
 

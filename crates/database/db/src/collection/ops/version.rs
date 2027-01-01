@@ -177,6 +177,7 @@ impl crate::database::DB {
                         "Set active collection version"
                     );
                     self.settle_owed_reindexes_after_commit().await;
+                    self.build_owed_views().await;
                     return Ok(());
                 }
             }
@@ -479,15 +480,19 @@ impl crate::database::DB {
                 crate::database::action::retire_active_refresh(&systemstore, &collection_id)
                     .await?;
             }
+            let replaces_on_demand =
+                crate::view::activation::serves_on_demand(&systemstore, &name).await?;
+            self.activate_view_generation(
+                txn,
+                &target_schema,
+                target_schema.is_active,
+                replaces_on_demand,
+            )
+            .await?;
             target_schema.is_active = true;
 
             // Store the updated target schema
-            let target_data = serde_json::to_vec(&target_schema).map_err(|e| {
-                Error::collection_schema_json(
-                    format!("failed to serialize schema for version_id '{}'", version_id),
-                    e,
-                )
-            })?;
+            let target_data = crate::definition::stored_definition(&target_schema)?;
             systemstore
                 .set(&collection_key.bytes(), &target_data)
                 .await
@@ -771,6 +776,7 @@ impl crate::database::DB {
             forbidden_collection_ids: self.forbidden_collection_ids.clone(),
             schema_heads: self.schema_heads.clone(),
             vector_codes: self.vector_codes.clone(),
+            switches: self.view_switches.clone(),
             requests: self.owed.requests.clone(),
         }
     }
@@ -812,20 +818,6 @@ impl crate::database::DB {
         version: &CollectionVersion,
     ) -> Result<()> {
         ensure_collection_empty(&txn.datastore()?, version).await
-    }
-
-    /// Dematerialization only concerns the current version's storage kind.
-    pub(crate) async fn collection_has_data_with_txn(
-        &self,
-        txn: &DbTxn,
-        version: &CollectionVersion,
-    ) -> Result<bool> {
-        let datastore = txn.datastore()?;
-        if version.query.is_some() {
-            has_view_rows(&datastore, version.root_id).await
-        } else {
-            has_document_rows(&datastore, &version.collection_id).await
-        }
     }
 }
 
@@ -907,6 +899,7 @@ pub(super) struct DeleteVersions {
     forbidden_collection_ids: Arc<HopscotchMap<String, (), RandomState>>,
     schema_heads: Arc<HopscotchMap<String, (Vec<cid::Cid>, u64), RandomState>>,
     vector_codes: Arc<CodeCaches>,
+    switches: Arc<views::switch_wait::SwitchWaits>,
     requests: crate::owed::Requests,
 }
 
@@ -1014,6 +1007,8 @@ impl DeleteVersions {
         let schema_heads = self.schema_heads.clone();
         let vector_codes = self.vector_codes.clone();
         let root_id = target_schema.resolved_root_id();
+        let switches = self.switches.clone();
+        let deleted = remove_collection.then(|| target_schema.clone());
         // A sync may have put an inactive version in the only cache slot.
         // Restore the registered survivor with this transaction's index
         // statuses, but only if the deleted version still owns that slot.
@@ -1063,6 +1058,9 @@ impl DeleteVersions {
                         }
                         cache
                     });
+                }
+                if let Some(deleted) = &deleted {
+                    switches.end_latest(deleted, views::AbandonReason::Deleted);
                 }
                 if let Some((cid, height)) = remaining_head {
                     schema_heads.insert(collection_id.clone(), (vec![cid], height));
@@ -1408,9 +1406,17 @@ async fn has_document_rows(datastore: &NamespaceView, collection_id: &str) -> Re
 }
 
 async fn has_view_rows(datastore: &NamespaceView, root_id: u32) -> Result<bool> {
-    has_rows(
+    if has_rows(
         datastore,
         storage::keys::datastore::ViewCacheKey::collection_prefix(root_id),
+    )
+    .await?
+    {
+        return Ok(true);
+    }
+    has_rows(
+        datastore,
+        storage::keys::view::ViewPositionKey::view_prefix(root_id),
     )
     .await
 }

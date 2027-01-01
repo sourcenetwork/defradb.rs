@@ -49,10 +49,16 @@ pub struct CollectionJs<'a> {
     policy: Option<PolicyJs<'a>>,
     #[serde(rename = "IsActive")]
     is_active: bool,
-    #[serde(rename = "IsMaterialized")]
-    is_materialized: bool,
+    #[serde(rename = "ViewStorage")]
+    view_storage: schema::ViewStorage,
+    #[serde(rename = "ViewHeadMerge")]
+    view_head_merge: schema::ViewHeadMerge,
+    #[serde(rename = "ViewSourceRetention")]
+    view_source_retention: schema::ViewSourceRetention,
     #[serde(rename = "IsBranchable")]
     is_branchable: bool,
+    #[serde(rename = "IsDagless", skip_serializing_if = "std::ops::Not::not")]
+    is_dagless: bool,
     #[serde(rename = "IsEmbeddedOnly")]
     is_embedded_only: bool,
     #[serde(rename = "IsPlaceholder")]
@@ -174,8 +180,11 @@ impl<'a> From<&'a CollectionVersion> for CollectionJs<'a> {
             encrypted_indexes: &collection.encrypted_indexes,
             policy: collection.policy.as_ref().map(PolicyJs::from),
             is_active: collection.is_active,
-            is_materialized: collection.is_materialized,
+            view_storage: collection.view_storage,
+            view_head_merge: collection.view_head_merge,
+            view_source_retention: collection.view_source_retention,
             is_branchable: collection.is_branchable,
+            is_dagless: collection.is_dagless,
             is_embedded_only: collection.is_embedded_only,
             is_placeholder: collection.is_placeholder,
             vector_embeddings: &collection.vector_embeddings,
@@ -253,9 +262,8 @@ impl<'a> From<&'a IndexDescription> for IndexJs<'a> {
                     ssg: vector
                         .ssg
                         .filter(|_| vector.algorithm == VectorAlgorithm::Ssg),
-                    diskann: vector
-                        .diskann
-                        .filter(|_| vector.algorithm == VectorAlgorithm::DiskAnn),
+                    diskann: (vector.algorithm == VectorAlgorithm::DiskAnn)
+                        .then(|| vector.diskann_params()),
                 },
                 false,
             ),

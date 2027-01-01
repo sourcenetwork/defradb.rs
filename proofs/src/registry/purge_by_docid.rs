@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "db";
+pub(super) const CRATES: &str = "db, storage";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -12,6 +12,24 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_MergedCompositeGeneration_{Green,Red_Late,Red_Early,Red_EntryOnly}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/merge/collection_history_control.rs late_merge_cannot_displace_a_resynced_composite, invalidation_commit_waits_for_its_ordered_generation_bump; crates/database/db/tests/merge/collection_block_links.rs a_truncated_collections_block_merges_again",
+    },
+    Property {
+        family: "Purge by DocID",
+        name: "CorpusExact / PostingsExact / Purged",
+        axis: Tla,
+        anchor: "crates/database/db/src/collection/ops/purge.rs DB::purge_rows; crates/database/db/src/collection/index.rs Collection::delete_with_indexes_checked, Collection::set_deletion_marker, Collection::legacy_cleanup_pending; crates/database/db/src/merge/merge_handler/composite_persist.rs DbMergeHandler::handle_deletion; crates/engine/storage/src/index/fulltext.rs FullTextIndex::delete",
+        model_ref: "MC_PurgeFulltext_{Green,Red_Deleted,Red_Live,Red_Keep,Red_Hidden,Red_Overwrite,Red_Forget,Red_LegacySkip,Red_LegacyRepeat}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/mutation/purge.rs purging_a_deleted_document_preserves_the_survivors_score",
+    },
+    Property {
+        family: "Purge by DocID",
+        name: "purge_live / purge_deleted / purge_marked / purge_legacy / purge_again / double_removal",
+        axis: Lean,
+        anchor: "crates/database/db/src/collection/ops/purge.rs DB::purge_rows; crates/database/db/src/collection/index.rs Collection::set_deletion_marker, Collection::legacy_cleanup_pending; crates/engine/storage/src/index/fulltext.rs FullTextIndex::delete",
+        model_ref: "PurgeFulltext (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/collection/purge.rs purge_after_interrupted_truncate_removes_only_outstanding_entries",
     },
     Property {
         // Purging documents by DocID: values, index entries, the primary

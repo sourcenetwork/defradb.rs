@@ -270,7 +270,9 @@ impl DocFetcher for IndexedSideFetcher {
                 ));
             }
             if params.index_name == "Book__authorID_ASC" {
-                let IndexScanType::ExactMatch { values } = &params.scan_type else {
+                let (IndexScanType::ExactMatch { values } | IndexScanType::InScan { values, .. }) =
+                    &params.scan_type
+                else {
                     panic!("unexpected author index scan type: {:?}", params.scan_type);
                 };
                 let author_ids: Vec<&str> = values
@@ -631,3 +633,6 @@ fn no_matching_child_reads_no_parent_of_an_index_ordered_scan() {
     })
     .unwrap()
 }
+
+#[path = "view_list_tests.rs"]
+mod view_lists;

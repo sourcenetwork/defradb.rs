@@ -38,6 +38,9 @@ impl std::fmt::Display for KeyType {
 /// AES nonce size in bytes (96 bits)
 pub const AES_NONCE_SIZE: usize = 12;
 
+/// AES-GCM tag size in bytes (128 bits)
+pub const AES_TAG_SIZE: usize = 16;
+
 /// AES-256 key size in bytes
 pub const AES_KEY_SIZE: usize = 32;
 

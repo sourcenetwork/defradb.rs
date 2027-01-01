@@ -157,12 +157,15 @@ impl Planner {
         //   runs per parent (when filter_child_plan exists, it handles globally)
         // - With ordering + no FK index + no parent filter: Go scans the
         //   ordering index per parent without FK index for efficient matching
-        let use_per_parent = nested_limit.is_some()
-            || (child_uses_index
-                && ((nested_select.filter.is_some() && filter_child_plan.is_none())
-                    || (filter_child_plan.is_none()
-                        && nested_order_by.is_some()
-                        && !has_child_fk_index)));
+        // A view's list is read once: no parent's scan could stop early, and
+        // its page is cut after the join either way.
+        let use_per_parent = !nested_select.read_once
+            && (nested_limit.is_some()
+                || (child_uses_index
+                    && ((nested_select.filter.is_some() && filter_child_plan.is_none())
+                        || (filter_child_plan.is_none()
+                            && nested_order_by.is_some()
+                            && !has_child_fk_index))));
         let has_filter_child_plan = filter_child_plan.is_some();
 
         // Apply filter child plan for indexed relation filter evaluation
@@ -228,13 +231,23 @@ impl Planner {
                         // Build mapping for _group contents using child_scan_mapping indices
                         let mut group_mapping = DocumentMapping::new();
                         for group_field in &group_select.fields {
-                            if let Requestable::Field(f) = group_field {
-                                // Use the index from child_scan_mapping
-                                if let Some(idx) = child_scan_mapping.first_index_of_name(&f.name) {
-                                    let output_name = f.output_name().to_string();
-                                    group_mapping.add(idx, &output_name);
-                                    group_mapping.add_render_key(idx, output_name);
-                                }
+                            let field = match group_field {
+                                Requestable::Field(field) => field,
+                                Requestable::Blob(blob) => &blob.field,
+                                _ => continue,
+                            };
+                            // Use the index from child_scan_mapping
+                            let Some(idx) = child_scan_mapping.first_index_of_name(&field.name)
+                            else {
+                                continue;
+                            };
+                            let output_name = field.output_name().to_string();
+                            group_mapping.add(idx, &output_name);
+                            if let Requestable::Blob(blob) = group_field {
+                                let read = blob.read(&target_collection.name);
+                                group_mapping.add_blob_render_key(idx, output_name, read);
+                            } else {
+                                group_mapping.add_render_key(idx, output_name);
                             }
                         }
                         join_many = join_many.with_group_mapping(group_mapping);

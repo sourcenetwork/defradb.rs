@@ -122,6 +122,11 @@ pub fn encode_field_value(buf: Vec<u8>, val: &NormalValue, descending: bool) -> 
         } else {
             encoding::encode_bytes_ascending(buf, v)
         }),
+        NormalValue::Blob(blob) => Ok(if descending {
+            encoding::encode_bytes_descending(buf, &blob.index_key())
+        } else {
+            encoding::encode_bytes_ascending(buf, &blob.index_key())
+        }),
         NormalValue::Time(v) => encode_time_value(buf, v, descending),
         NormalValue::NillableTime(Some(v)) => encode_time_value(buf, v, descending),
         // JSON leaf values with path+value encoding
@@ -138,7 +143,7 @@ pub fn encode_field_value(buf: Vec<u8>, val: &NormalValue, descending: bool) -> 
         // Unsupported types return an error with helpful context
         _ => Err(crate::corekv::Error::Other(format!(
             "unsupported field type for indexing: {:?}. Supported types: Bool, Int, Float32, \
-             Float64, String, Bytes, Time, JsonLeaf (and their Nillable variants). Arrays and nested \
+             Float64, String, Bytes, Blob, Time, JsonLeaf (and their Nillable variants). Arrays and nested \
              objects cannot be indexed.",
             val
         ))),

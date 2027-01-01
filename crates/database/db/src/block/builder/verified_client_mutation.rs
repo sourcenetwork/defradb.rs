@@ -51,8 +51,9 @@ impl ClientMutationEvidence {
         if total > 1024 * 1024 {
             return Err(VerifiedMutationError::InvalidEvidence);
         }
-        let public = crypto::public_key_from_string(crypto::KeyType::Ed25519, &self.public_key_hex)
-            .map_err(|_| VerifiedMutationError::InvalidEvidence)?;
+        let public =
+            crypto::public_key_from_canonical_hex(crypto::KeyType::Ed25519, &self.public_key_hex)
+                .ok_or(VerifiedMutationError::InvalidEvidence)?;
         let did = public
             .did()
             .map_err(|_| VerifiedMutationError::InvalidEvidence)?;

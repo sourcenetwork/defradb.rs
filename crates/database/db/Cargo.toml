@@ -90,9 +90,12 @@ document = { path = "../../building-blocks/document" }
 # The tree each sync query keeps of its documents.
 prolly = { path = "../../foundation/prolly" }
 query = { path = "../../engine/query" }
+views = { path = "../../database/views" }
 blockstore = { path = "../../engine/blockstore" }
 crypto = { path = "../../foundation/crypto" }
 defra-core = { path = "../../foundation/defra-core" }
+# The cut a large Blob value is stored as: its pieces and the list of them.
+pieces = { path = "../../foundation/pieces" }
 kms = { path = "../../database/kms" }
 # Remote signatures and embeddings: single-flight, waves, deadlines, retries,
 # and the embedding requests themselves.
