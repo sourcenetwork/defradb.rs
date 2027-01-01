@@ -34,7 +34,7 @@ fn collection_version_with_default_field_values() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [

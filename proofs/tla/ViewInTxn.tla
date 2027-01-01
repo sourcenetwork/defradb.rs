@@ -3,7 +3,7 @@
 \* before anyone else. Failure or conflict must not publish cleared rows.
 \* A bootstrap or a collection registration may need a remote input. Only after undoing its statement
 \* may it go get that input. This models:
-\*   crates/database/db/src/view/ops.rs DB::refresh_views_with_txn
+\*   crates/database/db/src/view/builds.rs DB::build_views_on_commit
 \*   crates/database/db/src/txn/registry/views.rs DB::stage_view,
 \*     DbTransactionRegistry::add_view_collections and refresh_views_in_txn
 \*   crates/database/db/src/downsample/execute.rs DB::bootstrap_downsamples_with_txn

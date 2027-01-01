@@ -69,7 +69,7 @@ fn only_materialized_views_are_refreshable() {
     );
 
     let mut unmaterialized = materialized("OrdersView");
-    unmaterialized.is_materialized = false;
+    unmaterialized.view_storage = schema::ViewStorage::OnDemand;
     assert!(
         !is_refreshable_view(&unmaterialized),
         "an unmaterialized view has no cache to rebuild"
@@ -166,9 +166,9 @@ fn get_inactive_is_allowed_when_no_inactive_view_is_selected() {
     .unwrap()
 }
 
-/// Refusing beats corrupting. `build_view_cache` resolves against the active
-/// schemas and matches by name, so refreshing an actually inactive version
-/// would clear the shared cache and rebuild it from the active definition.
+/// Refusing beats corrupting. A build resolves the view's active definition
+/// when it starts (`DB::run_view_builds`), so refreshing an inactive version
+/// would rebuild the view from another definition than the one asked for.
 #[test]
 fn refreshing_a_selected_inactive_view_is_refused() {
     workers::block_on(async {
@@ -346,6 +346,47 @@ fn a_view_collection_with_an_index_one_insert_outgrows_is_refused_whoever_create
         assert!(db.get_collection("Embedded").unwrap().is_none());
     })
     .unwrap();
+}
+
+/// The batch switches together or not at all, so the view whose own build was
+/// fine must not stay marked as building once another one's failed: nothing
+/// runs that build any more, and the node would never start another by itself.
+#[test]
+#[mantra_macros::req_test("defra.view.generation.failed_build")]
+fn a_failed_build_leaves_no_view_of_its_batch_building() {
+    workers::block_on(async {
+        let db = with_view("OrdersView").await;
+        // The node holds the view's source, so it builds the view itself, and
+        // only the build reads the query's fields.
+        let mut broken = materialized("BrokenView");
+        broken.query = Some(QuerySource::new(serde_json::json!({ "Name": "Orders" })));
+        db.create_view_collections_as(
+            &defra_core::RequestContext::ambient(),
+            vec![broken],
+            None,
+            None,
+        )
+        .await
+        .expect("store the broken view");
+
+        let error = db
+            .refresh_views(CollectionSelector::all())
+            .await
+            .expect_err("a view whose query has no fields cannot be built");
+        assert!(error.to_string().contains("missing 'Fields'"), "{error}");
+
+        let txn = db.new_txn(true).await.unwrap();
+        for name in ["OrdersView", "BrokenView"] {
+            let view = db.get_collection(name).unwrap().unwrap();
+            let record =
+                views::generation::read_record(&txn.headstore().unwrap(), view.resolved_root_id())
+                    .await
+                    .unwrap();
+            assert_eq!(record.building, None, "{name} is left building");
+            assert_eq!(record.serving, None, "{name} switched without its batch");
+        }
+    })
+    .unwrap()
 }
 
 /// Every name in a view's source query is a GraphQL name, however the query

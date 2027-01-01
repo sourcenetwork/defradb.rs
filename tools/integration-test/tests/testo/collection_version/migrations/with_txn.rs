@@ -43,7 +43,7 @@ fn collection_migration_get_migrations_with_txn() {
                     "collections": [
                         m::object(json!({
                             "Name": "",
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsActive": false,
                             "IsBranchable": false,
                             "VersionID": "also does not exist",
@@ -54,7 +54,7 @@ fn collection_migration_get_migrations_with_txn() {
                         })),
                         m::object(json!({
                             "Name": "",
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsActive": false,
                             "IsBranchable": false,
                             "VersionID": "does not exist",
