@@ -151,27 +151,26 @@ impl Expression {
                 let text = row[*index].as_str().unwrap_or_default();
                 Ok(super::value::instant(text)?.into())
             }
-            Self::Column(index, kind) => Ok(typed(row[*index].clone(), || kind.clone())),
+            Self::Column(index, kind) => Ok(typed(row[*index].clone(), kind)),
             Self::Key(index, _) => Ok(keys[*index].clone()),
             Self::Aggregate(index, _) => Ok(aggregates[*index].clone()),
             Self::Binary(left, op, right) => {
                 use BinaryOperator::*;
                 let a = evaluate(left)?;
-                let b = evaluate(right)?;
                 if matches!(op, And | Or) {
-                    let (a, b) = (
-                        truth(&a, "Boolean expression")?,
-                        truth(&b, "Boolean expression")?,
-                    );
-                    return Ok(match (op, a, b) {
-                        (And, Some(false), _) | (And, _, Some(false)) => false.into(),
-                        (Or, Some(true), _) | (Or, _, Some(true)) => true.into(),
-                        (_, Some(a), Some(b)) => {
-                            Value::Bool(if *op == And { a && b } else { a || b })
-                        }
+                    let left = truth(&a, "Boolean expression")?;
+                    let decisive = *op == Or;
+                    if left == Some(decisive) {
+                        return Ok(decisive.into());
+                    }
+                    let right = truth(&evaluate(right)?, "Boolean expression")?;
+                    return Ok(match (left, right) {
+                        (_, Some(value)) if value == decisive => decisive.into(),
+                        (Some(_), Some(_)) => (!decisive).into(),
                         _ => Value::Null,
                     });
                 }
+                let b = evaluate(right)?;
                 if matches!(op, Eq | NotEq | Gt | GtEq | Lt | LtEq) {
                     let Some(order) = left.order(&a, right, &b)? else {
                         return Ok(Value::Null);
@@ -282,19 +281,19 @@ impl Expression {
                         None => truth(&value, "CASE")? == Some(true),
                     };
                     if applies {
-                        return Ok(typed(evaluate(result)?, || kind.clone()));
+                        return Ok(typed(evaluate(result)?, kind));
                     }
                 }
                 otherwise
                     .as_ref()
-                    .map(|expression| Ok(typed(evaluate(expression)?, || kind.clone())))
+                    .map(|expression| Ok(typed(evaluate(expression)?, kind)))
                     .unwrap_or(Ok(Value::Null))
             }
             Self::Coalesce(args, kind) => {
                 for expression in args {
                     let value = evaluate(expression)?;
                     if !value.is_null() {
-                        return Ok(typed(value, || kind.clone()));
+                        return Ok(typed(value, kind));
                     }
                 }
                 Ok(Value::Null)
@@ -384,12 +383,9 @@ impl Expression {
 
 /// A read answers a whole float as an integer, and a CASE may mix the two.
 /// Arithmetic needs the value in the type its expression has.
-fn typed<F>(value: Value, kind: F) -> Value
-where
-    F: FnOnce() -> Type,
-{
+fn typed(value: Value, kind: &Type) -> Value {
     match integer(&value) {
-        Some(whole) if is_float(&kind()) => (whole as f64).into(),
+        Some(whole) if is_float(kind) => (whole as f64).into(),
         _ => value,
     }
 }

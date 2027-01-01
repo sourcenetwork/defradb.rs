@@ -39,6 +39,7 @@ struct Source {
     table: String,
     /// A view's rows have no document IDs to page by.
     view: bool,
+    filter: Option<String>,
     inputs: Vec<Input>,
 }
 
@@ -103,7 +104,39 @@ impl DefraQueryHandler {
                 datatype: crate::types::field_kind_to_pg_type(&field.kind),
             })
             .collect();
+        let types: crate::bridge::FieldTypeMap = collection
+            .fields
+            .iter()
+            .filter_map(|field| {
+                if let FieldKind::Scalar(kind) = &field.kind {
+                    Some((field.name.clone(), *kind))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let filter = select.selection.as_ref().and_then(|expr| {
+            use crate::bridge::expr::{bind_filter, Filter};
+            use schema::ScalarKind;
+            let bound = bind_filter(expr, Some(&types)).ok()?;
+            // Only push comparisons whose literal and column have the same
+            // representation. The plan still applies the SQL predicate.
+            let Filter::Compare(field, "_eq", value) = &bound else {
+                return None;
+            };
+            match (types.get(*field)?, value.as_ref()) {
+                (ScalarKind::NillableString | ScalarKind::String, Filter::Text(_)) => {
+                    Some(bound.render())
+                }
+                (
+                    ScalarKind::NillableInt | ScalarKind::Int,
+                    Filter::Numeric { quoted: false, .. },
+                ) if bound.compares_exactly(&|_| true) => Some(bound.render()),
+                _ => None,
+            }
+        });
         Ok(Source {
+            filter,
             table,
             view: collection.query.is_some(),
             inputs,
@@ -192,6 +225,11 @@ impl DefraQueryHandler {
             .collect::<Vec<_>>()
             .join(" ");
         let fields = if fields.is_empty() { "_docID" } else { &fields };
+        let filter = source
+            .filter
+            .as_ref()
+            .map(|predicate| format!(", filter: {{{predicate}}}"))
+            .unwrap_or_default();
         let mut after = String::new();
         let mut slice = WorkSlice::default();
         loop {
@@ -199,7 +237,7 @@ impl DefraQueryHandler {
                 format!("query {{ {table} {{ {fields} }} }}")
             } else {
                 format!(
-                    "query {{ _cursor {{ {table}(first: {PAGE_ROWS}{after}) {{ {fields} }} \
+                    "query {{ _cursor {{ {table}(first: {PAGE_ROWS}{filter}{after}) {{ {fields} }} \
                      _pageInfo {{ hasNext endCursor }} }} }}"
                 )
             };

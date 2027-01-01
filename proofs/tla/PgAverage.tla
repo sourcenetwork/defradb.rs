@@ -18,7 +18,7 @@ VARIABLES input, floating, next, small, residual, total, correction, failed
 vars == <<input, floating, next, small, residual, total, correction, failed>>
 \* Seven and minus eight stand for the integer type's limits, twelve for the float limit.
 Cases == {<<<<7, 7>>, FALSE>>, <<<<-8, -8>>, FALSE>>, <<<<7, 7, -8, -8>>, FALSE>>,
-          <<<<12, 12>>, TRUE>>, <<<<12, -12>>, TRUE>>, <<<<3, 12, 3>>, TRUE>>,
+          <<<<12, 12>>, TRUE>>, <<<<-12, -12>>, TRUE>>, <<<<12, -12>>, TRUE>>, <<<<3, 12, 3>>, TRUE>>,
           <<<<3, 6, 12>>, TRUE>>, <<<<6, 3, -12>>, TRUE>>, <<<<0, 0>>, TRUE>>, <<<<12, 1, -12>>, TRUE>>, <<<<12, 2, -12>>, TRUE>>}
 \* The fixed divisor is exact for all the large terms in these cases.
 Scale == 2
@@ -65,8 +65,14 @@ Next == ReadInteger \/ ReadFloat
 \* The exact sum of the first n rows.
 RECURSIVE Sum(_)
 Sum(n) == IF n = 0 THEN 0 ELSE Sum(n - 1) + input[n]
-\* Restore the large bucket's units and include the unscaled residual.
-Numerator == IF floating THEN (total + correction) * Scale + small + residual ELSE total
+\* Keep the quotient as a rational pair. When restoring the scale would
+\* overflow, clamp the divided bucket to [-12 / Scale, 12 / Scale].
+\* Multiplication by the common denominator keeps the comparison exact.
+Large == total + correction
+Bound == (12 \div Scale) * Len(input)
+Limited == IF Large > Bound THEN Bound ELSE IF Large < -Bound THEN -Bound ELSE Large
+Restored == IF Abs(Large) <= 12 \div Scale THEN Large * Scale ELSE Limited * Scale
+Numerator == IF floating THEN Restored + small + residual ELSE total
 \* The planted bug forgets to divide by the number of rows.
 Denominator == IF Bug = "divide" THEN 1 ELSE Len(input)
 \* No mean is refused because of a narrow sum or difference.

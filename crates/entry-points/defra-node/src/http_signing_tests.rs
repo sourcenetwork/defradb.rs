@@ -121,7 +121,7 @@ fn http_client_signs_the_complete_agent_create_graph() {
             let response: query::QueryResponse = http.post(format!("http://{address}/api/v0/graphql"))
                 .bearer_auth(&token).json(&json!({"query":history.query,"variables":history.variables}))
                 .send().await.unwrap().json().await.unwrap();
-            let snapshot = db::stream::signing::update::snapshot_from_response(doc_id, &response).unwrap();
+            let snapshot = db::stream::signing::update::snapshot_from_response(&schema, doc_id, &response).unwrap();
             let patch = json!({"display_name":"Updated"});
             let mut update = db::block::builder::ClientUpdateSignatures::from_input(
                 &storage::Crdts::default(), &schema, doc_id, &patch, &snapshot, &signing,
@@ -443,10 +443,10 @@ fn http_client_signs_a_single_document_update() {
             .bearer_auth(&token).json(&json!({"query":query.query, "variables":query.variables}))
             .send().await.unwrap().json().await.unwrap();
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let snapshot = db::stream::signing::update::snapshot_from_response(&doc_id, &response).unwrap();
+        let snapshot = db::stream::signing::update::snapshot_from_response(&schema, &doc_id, &response).unwrap();
         let mut forged = response.clone();
         forged.data.as_mut().unwrap()["_commits"][0]["height"] = json!(999);
-        assert!(db::stream::signing::update::snapshot_from_response(&doc_id, &forged).is_err());
+        assert!(db::stream::signing::update::snapshot_from_response(&schema, &doc_id, &forged).is_err());
 
         let patch = json!({"name":"after", "tags":null, "host":{"url":"after"}});
         let mut graph = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &snapshot, &signing).unwrap();
@@ -472,7 +472,7 @@ fn http_client_signs_a_single_document_update() {
         let history_query = db::stream::signing::update::history_request(&doc_id);
         let latest: query::QueryResponse = http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(&token)
             .json(&json!({"query":history_query.query, "variables":history_query.variables})).send().await.unwrap().json().await.unwrap();
-        let latest = db::stream::signing::update::snapshot_from_response(&doc_id, &latest).unwrap();
+        let latest = db::stream::signing::update::snapshot_from_response(&schema, &doc_id, &latest).unwrap();
         let mut transactions = Vec::new();
         for _ in 0..2 {
             let value: Value = http.post(format!("http://{address}/api/v0/tx")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
@@ -495,7 +495,7 @@ fn http_client_signs_a_single_document_update() {
         let history_query = db::stream::signing::update::history_request(&doc_id);
         let merged: query::QueryResponse = http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(&token)
             .json(&json!({"query":history_query.query, "variables":history_query.variables})).send().await.unwrap().json().await.unwrap();
-        let merged = db::stream::signing::update::snapshot_from_response(&doc_id, &merged).unwrap();
+        let merged = db::stream::signing::update::snapshot_from_response(&schema, &doc_id, &merged).unwrap();
         let mut transactions = Vec::new();
         for _ in 0..2 {
             let value: Value = http.post(format!("http://{address}/api/v0/tx")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
@@ -521,7 +521,7 @@ fn http_client_signs_a_single_document_update() {
         let history_query = db::stream::signing::update::history_request(&doc_id);
         let latest: query::QueryResponse = http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(&token)
             .json(&json!({"query":history_query.query, "variables":history_query.variables})).send().await.unwrap().json().await.unwrap();
-        let latest = db::stream::signing::update::snapshot_from_response(&doc_id, &latest).unwrap();
+        let latest = db::stream::signing::update::snapshot_from_response(&schema, &doc_id, &latest).unwrap();
         let mut transactions = Vec::new();
         for _ in 0..2 {
             let value: Value = http.post(format!("http://{address}/api/v0/tx")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
@@ -548,7 +548,7 @@ fn http_client_signs_a_single_document_update() {
         let history_query = db::stream::signing::update::history_request(&doc_id);
         let current: query::QueryResponse = http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(&token)
             .json(&json!({"query":history_query.query, "variables":history_query.variables})).send().await.unwrap().json().await.unwrap();
-        let current = db::stream::signing::update::snapshot_from_response(&doc_id, &current).unwrap();
+        let current = db::stream::signing::update::snapshot_from_response(&schema, &doc_id, &current).unwrap();
         let patch = json!({"extra":"accepted"});
         let request = |predicate: &str| query::QueryRequest::new(format!(r#"mutation($id:ID!, $input:SettingsMutationInputArg!) {{ update_Settings(filter:{{_docID:{{_eq:$id}}, name:{{_eq:"{predicate}"}}}},input:$input) {{ _docID _version {{ cid }} }} }}"#))
             .with_variables(json!({"id":doc_id,"input":patch}));
@@ -624,7 +624,7 @@ resources:
         let http = net::http::Client::builder(edge::testing::edge()).no_proxy().build().unwrap();
         let history: query::QueryResponse = http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(&owner_token)
             .json(&json!({"query":query.query,"variables":query.variables})).send().await.unwrap().json().await.unwrap();
-        let snapshot = db::stream::signing::update::snapshot_from_response(&doc_id, &history).unwrap();
+        let snapshot = db::stream::signing::update::snapshot_from_response(&schema, &doc_id, &history).unwrap();
         node.with_identity(identity::Did::new(owner_did.clone()).unwrap()).add_dac_actor_relationship("ProtectedSettings", &doc_id, "reader", &editor_did).await.unwrap();
         let patch = json!({"name":"after"});
         let request = || query::QueryRequest::new("mutation($id:[ID!], $input:ProtectedSettingsMutationInputArg!) { update_ProtectedSettings(docID:$id,input:$input) { _docID _version { cid } } }")
@@ -680,7 +680,7 @@ resources:
         let query = db::stream::signing::update::history_request(&doc_id);
         let history: query::QueryResponse = http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(&owner_token)
             .json(&json!({"query":query.query,"variables":query.variables})).send().await.unwrap().json().await.unwrap();
-        let latest = db::stream::signing::update::snapshot_from_response(&doc_id, &history).unwrap();
+        let latest = db::stream::signing::update::snapshot_from_response(&schema, &doc_id, &history).unwrap();
         let patch = json!({"name":"unknown-outcome"});
         let mut uncertain = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &latest, &editor_signing).unwrap();
         let handshake = defra_http::client_signed::websocket_request(&url, &format!("Bearer {editor_token}")).unwrap();
@@ -768,9 +768,9 @@ resources:
         let query_history = |token: &str| http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(token)
             .json(&json!({"query":history.query,"variables":history.variables}));
         let hidden: query::QueryResponse = query_history(&other_token).send().await.unwrap().json().await.unwrap();
-        assert!(db::stream::signing::update::snapshot_from_response(&doc_id, &hidden).is_err());
+        assert!(db::stream::signing::update::snapshot_from_response(&schema, &doc_id, &hidden).is_err());
         let visible: query::QueryResponse = query_history(&owner_token).send().await.unwrap().json().await.unwrap();
-        let snapshot = db::stream::signing::update::snapshot_from_response(&doc_id, &visible).unwrap();
+        let snapshot = db::stream::signing::update::snapshot_from_response(&schema, &doc_id, &visible).unwrap();
         let delete = || query::QueryRequest::new("mutation($id: ID!) { delete_DeleteRecord(docIDs: [$id]) { _docID } }").with_variables(json!({"id":doc_id}));
         let make_graph = |signing: &SigningConfig| ClientDeleteSignatures::from_snapshot(&schema, &doc_id, &snapshot, signing).unwrap();
         let mut hidden_graph = make_graph(&other_signing);
@@ -823,7 +823,7 @@ resources:
         let query = db::stream::signing::update::history_request(&unknown_id);
         let history: query::QueryResponse = http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(&owner_token)
             .json(&json!({"query":query.query,"variables":query.variables})).send().await.unwrap().json().await.unwrap();
-        let snapshot = db::stream::signing::update::snapshot_from_response(&unknown_id, &history).unwrap();
+        let snapshot = db::stream::signing::update::snapshot_from_response(&schema, &unknown_id, &history).unwrap();
         let mut unknown = ClientDeleteSignatures::from_snapshot(&schema, &unknown_id, &snapshot, &owner_signing).unwrap();
         let handshake = defra_http::client_signed::websocket_request(&ws, &auth(&owner_token)).unwrap();
         let stream = net::connect(handshake.uri()).await.unwrap();

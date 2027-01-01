@@ -127,6 +127,7 @@ pub(crate) async fn read(
         .get_collection(&options.collection)
         .await?
         .ok_or_else(|| Error::CollectionNotFound(options.collection.clone()))?;
+    collection.schema().require_history("_documentArrivals")?;
     let page = rows(txn, collection.resolved_root_id(), options).await?;
 
     let bound = reader.acp.bind_read_transaction(txn.acpstore()?);

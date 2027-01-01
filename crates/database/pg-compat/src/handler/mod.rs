@@ -1,6 +1,7 @@
 pub(crate) mod auth;
 mod cascade;
 pub(crate) mod catalog;
+mod ddl;
 mod execute;
 mod having;
 mod protocol;
@@ -8,6 +9,8 @@ mod query_aggregate;
 mod query_distinct;
 mod query_join;
 mod query_set_ops;
+#[cfg(test)]
+mod test_client;
 
 use std::sync::Arc;
 
@@ -19,6 +22,7 @@ use pgwire::api::ClientInfo;
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::PgWireBackendMessage;
 use query::{CollectionProvider, QueryExecutor, QueryRequest, TransactionHandle};
+use rapidhash::{HashMapExt, RapidHashMap};
 use tracing::debug;
 
 use crate::bridge::MutationKind;
@@ -38,8 +42,16 @@ fn session_context(caller: Option<&Caller>) -> defra_core::RequestContext {
 /// Trait for creating DefraDB schemas from SQL DDL.
 #[async_trait::async_trait]
 pub trait SchemaManager: Send + Sync {
-    /// Add a schema from a GraphQL SDL string.
-    async fn add_collection(&self, sdl: &str) -> crate::Result<()>;
+    /// Add a schema from a GraphQL SDL string, as the identity acting in
+    /// `context`: the session that sent the statement. A node that refuses
+    /// the identity fails with [`PgCompatError::NotAuthorized`].
+    ///
+    /// [`PgCompatError::NotAuthorized`]: crate::PgCompatError::NotAuthorized
+    async fn add_collection(
+        &self,
+        context: &defra_core::RequestContext,
+        sdl: &str,
+    ) -> crate::Result<()>;
 }
 
 /// Handler for Postgres wire protocol queries.
@@ -51,7 +63,8 @@ pub struct DefraQueryHandler {
     collections: Arc<dyn CollectionProvider>,
     parser: Arc<DefraQueryParser>,
     schema_manager: Option<Arc<dyn SchemaManager>>,
-    ddl_metadata: Atom<DdlMetadata>,
+    ddl_metadata: Arc<Atom<DdlMetadata>>,
+    handed_over: Arc<ddl::HandedOverChanges>,
     pub(super) join_memory_bytes: usize,
     #[cfg(test)]
     join_visits: std::sync::atomic::AtomicUsize,
@@ -71,7 +84,8 @@ impl DefraQueryHandler {
             collections,
             parser,
             schema_manager,
-            ddl_metadata: Atom::new(DdlMetadata::default()),
+            ddl_metadata: Arc::new(Atom::new(DdlMetadata::default())),
+            handed_over: Arc::new(Atom::new(RapidHashMap::new())),
             join_memory_bytes: crate::DEFAULT_JOIN_MEMORY_BYTES,
             #[cfg(test)]
             join_visits: std::sync::atomic::AtomicUsize::new(0),
@@ -309,18 +323,38 @@ impl DefraQueryHandler {
             ));
         }
 
+        let owner = session_context(auth::session_caller(client).as_ref());
         let handle = self
             .executor
-            .begin_txn_as(
-                &session_context(auth::session_caller(client).as_ref()),
-                false,
-            )
+            .begin_txn_as(&owner, false)
             .await
             .map_err(|e| pg_error("XX000", e.to_string()))?;
+        // The guard abandons the transaction if this future is dropped, or
+        // a registration is refused, before the session owns it.
+        let guard = query::TransactionGuard::adopt(self.executor.as_ref(), owner.clone(), handle);
+        let handle = guard.handle().cloned().ok_or_else(|| {
+            pg_error(
+                "XX000",
+                "the transaction began without a handle".to_string(),
+            )
+        })?;
+        // The hook that publishes what the block registers is the first the
+        // transaction registers, so it is the first its commit runs once
+        // it is durable, ahead of the hooks its statements register. What
+        // takes a hand-over back is registered with it, so the transaction
+        // owns the hand-over whatever happens to its caller.
+        let txn_id = handle.to_string();
+        self.executor
+            .on_commit_in_txn(&owner, &handle, self.publication(txn_id.clone()))
+            .await
+            .map_err(|e| pg_error("XX000", e.to_string()))?;
+        self.executor
+            .on_abort_in_txn(&owner, &handle, self.withdrawal(txn_id.clone()))
+            .await
+            .map_err(|e| pg_error("XX000", e.to_string()))?;
+        guard.into_handle();
 
-        client
-            .metadata_mut()
-            .insert(TXN_ID_KEY.to_string(), handle.to_string());
+        client.metadata_mut().insert(TXN_ID_KEY.to_string(), txn_id);
 
         Ok(Response::TransactionStart(Tag::new("BEGIN")))
     }
@@ -338,15 +372,37 @@ impl DefraQueryHandler {
             .parse()
             .map_err(|e: query::TransactionError| pg_error("XX000", e.to_string()))?;
 
+        let staged = Self::staged_ddl(client)?;
         let owner = session_context(auth::session_caller(client).as_ref());
         client.metadata_mut().remove(TXN_ID_KEY);
+        Self::drop_staged_ddl(client);
         // The guard finalizes or abandons the handle even on failure. Report
         // errors outside the block so the next statement can start afresh.
         client.set_transaction_status(pgwire::messages::response::TransactionStatus::Idle);
-        query::TransactionGuard::adopt(self.executor.as_ref(), owner, handle)
-            .commit()
-            .await
-            .map_err(commit_error)?;
+        // What the block registered is published by the hook `BEGIN`
+        // registered, the first thing the commit does once it is durable:
+        // nothing awaits between the two, so no other session reads the
+        // block's rows without the references that came with them (a reader
+        // that starts in the few instructions between the two can still miss
+        // them). The hand-over belongs to the transaction: it is published if
+        // the commit lands, even when this future is dropped before it
+        // returns, and taken back if the transaction ends without committing.
+        let guard =
+            query::TransactionGuard::adopt(self.executor.as_ref(), owner.clone(), handle.clone());
+        let handed = !staged.is_empty();
+        if handed {
+            self.hand_over(txn_id.clone(), staged);
+        }
+        if let Err(error) = guard.commit().await {
+            // A commit that failed takes the hand-over back here, not when the
+            // future is dropped (a commit that lands after that must still
+            // publish), and not only by the abort callback, which never runs
+            // for a transaction that had ended already.
+            if handed {
+                self.take_back(&txn_id);
+            }
+            return Err(commit_error(error));
+        }
 
         Ok(Response::TransactionEnd(Tag::new("COMMIT")))
     }
@@ -366,6 +422,7 @@ impl DefraQueryHandler {
 
         let owner = session_context(auth::session_caller(client).as_ref());
         client.metadata_mut().remove(TXN_ID_KEY);
+        Self::drop_staged_ddl(client);
         client.set_transaction_status(pgwire::messages::response::TransactionStatus::Idle);
         query::TransactionGuard::adopt(self.executor.as_ref(), owner, handle)
             .discard()
@@ -376,7 +433,9 @@ impl DefraQueryHandler {
     }
 
     /// Drops the session's open transaction, if any, without committing it:
-    /// a session ending without a ROLLBACK leaves nothing registered.
+    /// a session ending without a ROLLBACK leaves nothing registered. What
+    /// the transaction staged stays in the metadata of the closed connection,
+    /// where nothing reads it, and is never published.
     fn abandon_open_txn<C>(&self, client: &mut C)
     where
         C: ClientInfo,
@@ -419,6 +478,19 @@ fn pg_error(code: &str, message: String) -> PgWireError {
         code.to_owned(),
         message,
     )))
+}
+
+/// What a node access check that did not pass answers: a refusal is
+/// `insufficient_privilege`, a failure to decide an error of the node.
+fn access_error(error: query::QueryError) -> PgWireError {
+    match error {
+        query::QueryError::Transaction(query::TransactionError::Operation(message))
+            if message.starts_with("not authorized to perform operation") =>
+        {
+            pg_error("42501", message)
+        }
+        other => pg_error("XX000", other.to_string()),
+    }
 }
 
 fn format_errors(errors: &[query::QueryResponseError]) -> String {
@@ -490,5 +562,207 @@ mod tests {
             "mutation { add_User(input: {name: \"Alice\"}) { _docID name } }",
         );
         assert_eq!(fields, "_docID name");
+    }
+
+    use async_trait::async_trait;
+    use query::{QueryResponse, StaticCollectionProvider};
+    use regolith::sync::SegQueue;
+    use storage::corekv::{OnAbort, OnCommit};
+
+    use super::test_client::Client;
+    use crate::metadata::{DdlChange, ForeignKeyInfo};
+
+    /// An executor that takes the callbacks a transaction registers and runs
+    /// them as the database does. A commit it is asked for never returns to
+    /// its caller; it lands when the test says so (`land`), or is refused
+    /// (`refuse`), as a commit a worker finishes after its caller went away.
+    #[derive(Default)]
+    struct DetachedCommit {
+        hooks: SegQueue<OnCommit>,
+        aborts: SegQueue<OnAbort>,
+        refuse: std::sync::atomic::AtomicBool,
+        /// A commit that fails for a transaction that ended already: no abort
+        /// callback runs.
+        ended: std::sync::atomic::AtomicBool,
+        submitted: std::sync::atomic::AtomicBool,
+    }
+
+    impl DetachedCommit {
+        /// The commit becomes durable: its hooks run, in registration order.
+        async fn land(&self) {
+            while let Some(hook) = self.hooks.pop() {
+                match hook {
+                    OnCommit::OrderedAsync(hook) => hook().await.unwrap(),
+                    _ => unreachable!("only asynchronous hooks are registered"),
+                }
+            }
+        }
+
+        /// The transaction ends without committing: its abort callbacks run.
+        fn abort(&self) {
+            while let Some(abort) = self.aborts.pop() {
+                match abort {
+                    OnAbort::Sync(callback) => callback(),
+                    OnAbort::Async(_) => unreachable!("only synchronous callbacks are registered"),
+                }
+            }
+        }
+    }
+
+    #[async_trait]
+    impl QueryExecutor for DetachedCommit {
+        async fn execute(&self, _request: QueryRequest) -> QueryResponse {
+            QueryResponse::success(serde_json::json!({}))
+        }
+
+        async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+            Ok(TransactionHandle::new("txn".to_owned()))
+        }
+
+        async fn on_commit_in_txn(
+            &self,
+            _context: &defra_core::RequestContext,
+            _handle: &TransactionHandle,
+            callback: OnCommit,
+        ) -> query::Result<()> {
+            self.hooks.push(callback);
+            Ok(())
+        }
+
+        async fn on_abort_in_txn(
+            &self,
+            _context: &defra_core::RequestContext,
+            _handle: &TransactionHandle,
+            callback: OnAbort,
+        ) -> query::Result<()> {
+            self.aborts.push(callback);
+            Ok(())
+        }
+
+        async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+            self.submitted
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if self.ended.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(query::TransactionError::execution("no such transaction").into());
+            }
+            if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+                self.abort();
+                return Err(query::TransactionError::execution("commit refused").into());
+            }
+            std::future::pending().await
+        }
+
+        async fn execute_in_txn(
+            &self,
+            request: QueryRequest,
+            _handle: &TransactionHandle,
+        ) -> QueryResponse {
+            self.execute(request).await
+        }
+
+        async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+            self.abort();
+            Ok(())
+        }
+
+        /// The transaction a commit was submitted for is the worker's now:
+        /// abandoning it ends nothing.
+        fn abandon_txn(&self, _handle: &TransactionHandle) {
+            if !self.submitted.load(std::sync::atomic::Ordering::SeqCst) {
+                self.abort();
+            }
+        }
+
+        fn collections_in_txn(
+            &self,
+            _context: defra_core::RequestContext,
+            _handle: &TransactionHandle,
+        ) -> query::Result<Arc<dyn CollectionProvider>> {
+            Ok(Arc::new(StaticCollectionProvider::new(vec![])))
+        }
+
+        async fn schema(&self) -> query::Result<String> {
+            Ok(String::new())
+        }
+    }
+
+    fn a_reference() -> DdlChange {
+        DdlChange::ForeignKey(ForeignKeyInfo {
+            constraint_name: "posts_author".into(),
+            from_table: "Posts".into(),
+            from_column: "author".into(),
+            to_table: "Users".into(),
+            to_column: "name".into(),
+            on_delete_cascade: true,
+            from_collection: Some("posts".into()),
+            to_collection: Some("users".into()),
+        })
+    }
+
+    fn handler_over(executor: &Arc<DetachedCommit>) -> DefraQueryHandler {
+        DefraQueryHandler::new(
+            executor.clone(),
+            Arc::new(StaticCollectionProvider::new(vec![])),
+            None,
+        )
+    }
+
+    fn published_references(handler: &DefraQueryHandler) -> usize {
+        handler.ddl_view(&[], |record: &DdlMetadata| record.foreign_keys.len())
+    }
+
+    /// A COMMIT whose future is dropped after the commit was submitted still
+    /// publishes what its block registered when the commit lands: the
+    /// transaction owns the hand-over, not the future.
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.ddl_transaction")]
+    fn a_commit_that_lands_after_its_caller_went_away_still_publishes() {
+        let edge = edge::testing::edge();
+        edge.block_on(async {
+            let executor = Arc::new(DetachedCommit::default());
+            let handler = handler_over(&executor);
+            let mut client = Client::named("anonymous");
+            handler.handle_begin_single(&mut client).await.unwrap();
+            handler.register_ddl(&mut client, &[a_reference()]).unwrap();
+
+            {
+                let mut commit = Box::pin(handler.handle_commit_single(&mut client));
+                assert!(futures::poll!(commit.as_mut()).is_pending());
+            }
+            assert!(executor.submitted.load(std::sync::atomic::Ordering::SeqCst));
+            assert_eq!(published_references(&handler), 0, "not durable yet");
+
+            executor.land().await;
+            assert_eq!(published_references(&handler), 1);
+            assert!(handler.handed_over.peek(|handed| handed.is_empty()));
+        })
+        .unwrap();
+    }
+
+    /// A commit the database refuses leaves nothing handed over and publishes
+    /// nothing, whether or not its transaction runs its abort callbacks.
+    #[test]
+    #[mantra_macros::req_test("defra.pg_compat.ddl_transaction")]
+    fn a_transaction_that_ends_without_committing_keeps_no_hand_over() {
+        for (refused, ended) in [(true, false), (false, true)] {
+            let edge = edge::testing::edge();
+            edge.block_on(async move {
+                let executor = Arc::new(DetachedCommit::default());
+                executor
+                    .refuse
+                    .store(refused, std::sync::atomic::Ordering::SeqCst);
+                executor
+                    .ended
+                    .store(ended, std::sync::atomic::Ordering::SeqCst);
+                let handler = handler_over(&executor);
+                let mut client = Client::named("anonymous");
+                handler.handle_begin_single(&mut client).await.unwrap();
+                handler.register_ddl(&mut client, &[a_reference()]).unwrap();
+                assert!(handler.handle_commit_single(&mut client).await.is_err());
+                assert!(handler.handed_over.peek(|handed| handed.is_empty()));
+                assert_eq!(published_references(&handler), 0);
+            })
+            .unwrap();
+        }
     }
 }

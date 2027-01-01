@@ -587,12 +587,14 @@ impl<'docs> JoinWalker<'docs> {
     }
 }
 
+type BudgetError = fn() -> PgWireError;
+
 // DataRowEncoder grows a private buffer before exposing the encoded size.
 // JOIN fields are text-format, including arrays (JSONB). Write their length
 // prefixes and payloads here so even a single field cannot outrun the budget.
 pub(super) struct JoinRowEncoder {
     budget: Budget,
-    exceeded: fn() -> PgWireError,
+    exceeded: BudgetError,
     data: Vec<u8>,
     scalar: BytesMut,
 }
@@ -603,7 +605,7 @@ impl JoinRowEncoder {
     }
 
     /// An encoder that may use `bytes` and reports `exceeded` beyond them.
-    pub(super) fn reporting(bytes: usize, exceeded: fn() -> PgWireError) -> Self {
+    pub(super) fn reporting(bytes: usize, exceeded: BudgetError) -> Self {
         Self {
             budget: Budget(bytes),
             exceeded,
@@ -1341,6 +1343,11 @@ mod walk_tests {
             assert_eq!(count[0].data.as_ref(), &[0, 0, 0, 2, b'6', b'4']);
             let reads = handler.join_reads.load(Ordering::Relaxed);
             let missing = r#"column "s.nonexistent" does not exist"#;
+            let refused = format!(
+                "unsupported SQL: {}",
+                schema::name_refusal("x } other { _docID")
+            );
+            let refused = refused.as_str();
             for (sql, code, message) in [
                 ("SELECT s.label FROM JoinNumber p LEFT JOIN JoinB s ON p.ordinal = s.label", "42883", "operator does not exist: bigint = text"),
                 ("SELECT s.label FROM JoinNumber p INNER JOIN JoinB s ON s.label = p.ordinal", "42883", "operator does not exist: text = bigint"),
@@ -1357,6 +1364,8 @@ mod walk_tests {
                 ("SELECT COUNT(*) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket GROUP BY nonexistent", "42703", "column \"nonexistent\" does not exist"),
                 ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket WHERE p.nonexistent = 1", "42703", "column \"p.nonexistent\" does not exist"),
                 ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket WHERE nonexistent = 1", "42703", "column \"nonexistent\" does not exist"),
+                (r#"SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket WHERE p."x } other { _docID" = 1"#, "42601", refused),
+                (r#"SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket WHERE "x } other { _docID" = 1"#, "42601", refused),
                 ("SELECT SUM(JoinB.nonexistent) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "42703", "column \"JoinB.nonexistent\" does not exist"),
                 ("SELECT n.label, COUNT(*) FROM JoinA p LEFT JOIN Nope n ON p.bucket = n.bucket GROUP BY n.label", "42P01", "relation \"Nope\" does not exist"),
                 ("SELECT p.label, missing.* FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "42P01", "relation \"missing\" does not exist"),

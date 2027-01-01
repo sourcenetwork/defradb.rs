@@ -113,7 +113,11 @@ pub(super) fn translate_group_by(
         let (expr, alias) = match item {
             SelectItem::ExprWithAlias { expr, alias } => (expr, Some(alias.value.clone())),
             SelectItem::UnnamedExpr(expr) => (expr, None),
-            _ => continue,
+            _ => {
+                return Err(PgCompatError::UnsupportedSql(format!(
+                    "unsupported SELECT item: {item}"
+                )))
+            }
         };
 
         if let Some(mut agg) = parse_aggregate_function(expr)? {
@@ -126,9 +130,13 @@ pub(super) fn translate_group_by(
                 agg.alias = format!("agg_{}", idx);
             }
             aggregates.push(agg);
-        } else if let Ok(field) = expr_to_field_name(expr) {
-            let col_alias = alias.unwrap_or_else(|| field.clone());
-            non_agg_columns.push(col_alias);
+        } else if let Some(column) = projected_column(expr) {
+            let field = expr_to_field_name(column)?;
+            non_agg_columns.push(alias.unwrap_or(field));
+        } else {
+            return Err(PgCompatError::UnsupportedSql(format!(
+                "unsupported SELECT expression: {expr}"
+            )));
         }
     }
 
@@ -145,6 +153,15 @@ pub(super) fn translate_group_by(
         non_agg_columns,
         filter,
     })
+}
+
+/// The column a projected expression names, through the parentheses and casts
+/// around it.
+fn projected_column(mut expr: &Expr) -> Option<&Expr> {
+    while let Expr::Nested(inner) | Expr::Cast { expr: inner, .. } = expr {
+        expr = inner;
+    }
+    matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_)).then_some(expr)
 }
 
 pub(super) fn aggregate_function(expr: &Expr) -> Option<(AggFunc, &Function)> {
@@ -183,8 +200,8 @@ fn parse_aggregate_function(expr: &Expr) -> Result<Option<AggregateExpr>, PgComp
                 }
                 [FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))] => {
                     let expr = peel_nested(expr);
-                    if let Ok(field) = expr_to_field_name(expr) {
-                        (Some(field), distinct, None)
+                    if matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+                        (Some(expr_to_field_name(expr)?), distinct, None)
                     } else if let Some(constant) = aggregate_constant(expr, distinct) {
                         if kind != AggFunc::Count {
                             return Err(PgCompatError::UnsupportedSql(

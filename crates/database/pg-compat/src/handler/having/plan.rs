@@ -13,7 +13,7 @@ use super::expression::Expression;
 use super::memory::Budget;
 use super::value::{compare, truth, Identity};
 use super::Input;
-use crate::bridge::catalog::bind::row_bound;
+use crate::bridge::catalog::bind::window_value;
 use crate::bridge::join::{alias_name, unsupported_page, validate_with, JoinPlan};
 use crate::handler::query_join::{JoinRowEncoder, WorkSlice};
 
@@ -284,7 +284,7 @@ impl Plan {
             })
             .collect();
         let bound = |expression: &Expr| {
-            row_bound(expression, describe)
+            window_value(expression, describe)
                 .ok_or_else(|| unsupported("LIMIT and OFFSET require nonnegative integers"))
         };
         let mut offset = None;

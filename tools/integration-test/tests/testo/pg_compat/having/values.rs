@@ -41,7 +41,7 @@ impl Session for ValueSession {
         let response = self
             .http
             .post(format!("http://{addr}/api/v0/collections"))
-            .body("type Items { name: String age: Int big: Int f: Float r: Float32 }")
+            .body("type Items { name: String age: Int big: Int f: Float r: Float32 recorded: DateTime }")
             .send()
             .await
             .unwrap();
@@ -66,6 +66,8 @@ async fn accepted(client: &mut TcpStream) -> Result<(), WireError> {
     for (text, expected) in [
         ("SELECT 1 HAVING false", &[] as &[&[_]]),
         ("SELECT COUNT(*) HAVING true", one),
+        ("SELECT 1 FROM Items HAVING COUNT(*) > 0 OR 1 / 0 > 0", one),
+        ("SELECT COUNT(*) FROM Items WHERE age <> 1 AND 2 / (age - 1) > 1 HAVING true", one),
         ("SELECT COUNT(*) WHERE false HAVING COUNT(*) = 0", &[&[Some("0")]]),
         ("SELECT COUNT(*) FROM Items WHERE age = +'1' HAVING COUNT(*) = +'1'", one),
         ("SELECT COUNT(*) FROM Items WHERE age IN (-'2', 1) HAVING '1' IN (1, 2)", one),
@@ -373,6 +375,21 @@ async fn refused(client: &mut TcpStream) -> Result<(), WireError> {
             "SELECT SUM(name) FROM Items WHERE age > 100 HAVING COUNT(*) = 0",
             "42883",
             "function sum(text) does not exist",
+        ),
+        (
+            "SELECT COUNT(*) FROM Items WHERE recorded > 'invalid' HAVING true",
+            "22007",
+            "invalid timestamp in HAVING query",
+        ),
+        (
+            "SELECT COUNT(*) FROM generate_series(1, 3) HAVING true",
+            "42601",
+            "unsupported SQL: HAVING requires a simple table source",
+        ),
+        (
+            "SELECT LOWER(42) FROM Items HAVING true",
+            "42883",
+            "function lower(bigint) does not exist",
         ),
         (
             "SELECT AVG(age > 1) FROM Items HAVING true",

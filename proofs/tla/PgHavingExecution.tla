@@ -16,9 +16,9 @@ EXTENDS Naturals, Sequences, FiniteSets
 CONSTANT Bug
 \* The page in hand, the next row to fetch, the rows counted, both groups'
 \* counters, the allowance and what was paid from it, and the answer.
-VARIABLES page, cursor, done, counts, seen, budget, paid, failed, output, finished, tested
+VARIABLES request, answer, page, cursor, done, counts, seen, budget, paid, failed, output, finished, tested
 \* List every state component for stuttering steps.
-vars == <<page, cursor, done, counts, seen, budget, paid, failed, output, finished, tested>>
+vars == <<request, answer, page, cursor, done, counts, seen, budget, paid, failed, output, finished, tested>>
 \* The group of each row: three rows belong to group one and one to group two.
 Input == <<1, 1, 1, 2>>
 \* Zero stands for SQL NULL in the counted column.
@@ -41,7 +41,8 @@ Bound == IF Bug = "alias"
                 Projection[i].label = "x" /\ \A j \in 1..(i - 1) : Projection[j].label # "x"].slot
          ELSE Wanted
 \* Nothing is fetched or counted yet; try an allowance that is one short and one that fits.
-Init == /\ page = <<>> /\ cursor = 1 /\ done = 0
+Init == /\ request = <<"pending">> /\ answer = FALSE
+        /\ page = <<>> /\ cursor = 1 /\ done = 0
         /\ counts = [g \in {1, 2} |-> [s \in Slots |-> 0]]
         /\ seen = [g \in {1, 2} |-> {}]
         /\ budget \in {3, 4} /\ paid = 0 /\ failed = FALSE
@@ -90,7 +91,7 @@ Finish == /\ ~finished /\ ~failed
           /\ tested' = counts[1][Bound] /\ finished' = TRUE
           /\ UNCHANGED <<page, cursor, done, counts, seen, budget, paid, failed>>
 \* The clerk fetches a page, counts a row or answers.
-Next == Fetch \/ Read \/ Finish
+Run == Fetch \/ Read \/ Finish
 \* The rows of one group counted so far.
 Rows(group) == {row \in 1..done : Input[row] = group}
 \* HAVING tested the aggregate the client wrote, whatever its column is called.
@@ -112,7 +113,7 @@ WithinBudget == Cardinality({g \in {1, 2} : Kept(g)})
 \* An allowance that fits the whole answer never refuses the query.
 NoFalseRefusal == budget = 4 => ~failed
 \* Weak fairness ensures every query eventually answers or is refused.
-Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
+
 \* Before any input is read the binder sees the left and right operand types.
 \* Rust: crates/database/pg-compat/src/handler/having/bind.rs comparison_items, check_comparable.
 \* Rust: crates/database/pg-compat/src/handler/having/plan.rs Plan::bind_mode.
@@ -125,39 +126,35 @@ Typed(x, y) == IF x = "quoted-number" /\ y = "int" THEN "int"
                ELSE x
 \* NULL has no type. The planted bug waits until an actual row is evaluated.
 AdmittedAtBind(x, y) == Bug = "late" \/ x = "null" \/ y = "null" \/ Typed(x, y) = Typed(y, x)
-\* Empty input cannot hide a mismatch.
-EarlyTypeCheck == done = 0 => /\ ~AdmittedAtBind("int", "bool")
-                  /\ ~AdmittedAtBind("bool", "bad-quote")
-                  /\ \A x, y \in Operands : AdmittedAtBind(x, y) = AdmittedAtBind(y, x)
-\* A list and a range use the same type hint as the single comparison.
-HintedType == IF Bug = "no-hint" THEN "text" ELSE Typed("quoted-number", "int")
-\* The list item is an integer, so the quoted number should bind as an integer too.
-ListHint == done = 0 => HintedType = "int"
-\* Only a projected expression can sort the rows of a DISTINCT result.
-OrderAccepted(projected) == projected \/ Bug = "hidden-order"
-\* Two groups with equal output cannot disagree on their sort value.
-ProjectedOrder == done = 0 => OrderAccepted(TRUE) /\ ~OrderAccepted(FALSE)
-\* Rust: crates/database/pg-compat/src/handler/having/value.rs instant.
-\* Two clocks can show the same instant in different time zones.
-Key(wall, zone) == IF Bug = "wall" THEN wall ELSE wall - zone
-\* The grouping key includes the offset adjustment and keeps neighboring instants distinct.
-InstantKey == done = 0 => Key(1, 1) = Key(0, 0) /\ Key(1, 1) < Key(2, 1)
-\* Rust: crates/database/pg-compat/src/handler/having/plan.rs Plan::bind_mode.
-\* Count columns before allocating the output. A signed short can hold 32767.
-WidthAllowed(n) == n <= 32767 \/ Bug = "wide"
-\* Both edges of the supported range matter.
-WidthBound == done = 0 => WidthAllowed(32767) /\ ~WidthAllowed(32768)
-\* Rust: crates/database/pg-compat/src/handler/having/mod.rs having_source.
-\* Rust: crates/database/pg-compat/src/handler/having/bind.rs Binder::expression, Binder::function.
-\* A table modifier or a different cast or aggregate must not slip through.
-Supports(feature) == feature = "ordinary" \/ Bug = feature
-\* A modifier with no supported semantics cannot disappear from the query.
-NoIgnoredModifier == done = 0 => /\ Supports("ordinary")
-                                  /\ \A f \in {"sample", "alias-list", "try-cast", "all-star"} : ~Supports(f)
-\* Rust: crates/database/pg-compat/src/bridge/dml.rs is_having.
-\* Rust: crates/database/pg-compat/src/handler/having/mod.rs handle_having.
-\* A query without FROM starts with one row, and HAVING still decides the answer.
-SyntheticRows(predicate) == IF predicate \/ Bug = "synthetic" THEN 1 ELSE 0
-\* A false predicate cannot leak the synthetic row.
-SyntheticFilter == done = 0 => SyntheticRows(FALSE) = 0 /\ SyntheticRows(TRUE) = 1
+\* One binding per run. Rejected requests never reach the fetch step.
+Modifiers == {"ordinary", "sample", "alias-list", "try-cast", "all-star"}
+Requests == {<<"scan">>, <<"hint">>} \cup {<<m>> : m \in Modifiers}
+    \cup {<<"compare", x, y>> : x, y \in Operands}
+    \cup {<<"order", b>> : b \in BOOLEAN}
+    \cup {<<"synthetic", b>> : b \in BOOLEAN}
+    \cup {<<"width", n>> : n \in {32767, 32768}}
+    \cup {<<"instant", w, z>> : w \in 1..2, z \in 0..1}
+Bind(r) ==
+    IF r[1] = "scan" THEN TRUE
+    ELSE IF r[1] = "hint" THEN IF Bug = "no-hint" THEN "text" ELSE Typed("quoted-number", "int")
+    ELSE IF r[1] \in Modifiers THEN r[1] = "ordinary" \/ Bug = r[1]
+    ELSE CASE r[1] = "compare" -> AdmittedAtBind(r[2], r[3])
+           [] r[1] = "order" -> r[2] \/ Bug = "hidden-order"
+           [] r[1] = "synthetic" -> IF r[2] \/ Bug = "synthetic" THEN 1 ELSE 0
+           [] r[1] = "width" -> r[2] <= 32767 \/ Bug = "wide"
+           [] r[1] = "instant" -> IF Bug = "wall" THEN r[2] ELSE r[2] - r[3]
+Prepare == /\ request = <<"pending">>
+           /\ request' \in Requests
+           /\ answer' = Bind(request')
+           /\ UNCHANGED <<page, cursor, done, counts, seen, budget, paid, failed, output, finished, tested>>
+Next == Prepare \/ (request = <<"scan">> /\ Run /\ UNCHANGED <<request, answer>>)
+Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
+EarlyTypeCheck == \A x, y \in Operands : request = <<"compare", x, y>> =>
+    answer = (x = "null" \/ y = "null" \/ Typed(x, y) = Typed(y, x))
+ListHint == request = <<"hint">> => answer = "int"
+ProjectedOrder == \A b \in BOOLEAN : request = <<"order", b>> => answer = b
+InstantKey == \A w \in 1..2, z \in 0..1 : request = <<"instant", w, z>> => answer + z = w
+WidthBound == \A n \in {32767,32768} : request = <<"width", n>> => answer = (n < 32768)
+NoIgnoredModifier == request[1] \in Modifiers => answer = (request[1] = "ordinary")
+SyntheticFilter == \A b \in BOOLEAN : request = <<"synthetic", b>> => answer = (IF b THEN 1 ELSE 0)
 ====================================================

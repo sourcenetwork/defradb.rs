@@ -11,6 +11,8 @@ use super::FieldTypeMap;
 
 use super::SqlStatement;
 
+type IntegerColumn<'a> = dyn Fn(&str) -> bool + 'a;
+
 pub(crate) fn peel_nested(mut expr: &Expr) -> &Expr {
     while let Expr::Nested(inner) = expr {
         expr = inner;
@@ -108,10 +110,7 @@ impl Filter<'_> {
     /// Whether the read compares every number as SQL does. It compares an
     /// integer with a decimal or exponent through a double, which rounds, and
     /// cannot parse a literal beyond a double or a whole number beyond an i64.
-    pub(crate) fn compares_exactly<F>(&self, integer: &F) -> bool
-    where
-        F: Fn(&str) -> bool,
-    {
+    pub(crate) fn compares_exactly(&self, integer: &IntegerColumn<'_>) -> bool {
         fn exact(value: &Filter<'_>, integer: bool) -> bool {
             match value {
                 Filter::Numeric {
@@ -448,11 +447,11 @@ pub(crate) fn expr_to_field_name(expr: &Expr) -> Result<String, PgCompatError> {
 
 fn field_name(expr: &Expr) -> Result<&str, PgCompatError> {
     match expr {
-        Expr::Identifier(ident) => Ok(&ident.value),
+        Expr::Identifier(ident) => super::graphql_name(&ident.value),
         Expr::CompoundIdentifier(parts) => parts
             .last()
-            .map(|p| p.value.as_str())
-            .ok_or_else(|| PgCompatError::UnsupportedSql("empty compound identifier".into())),
+            .ok_or_else(|| PgCompatError::UnsupportedSql("empty compound identifier".into()))
+            .and_then(|part| super::graphql_name(&part.value)),
         _ => Err(PgCompatError::UnsupportedSql(format!(
             "expected column name, got: {}",
             expr
@@ -611,14 +610,6 @@ pub(crate) fn translate_order(exprs: &[OrderByExpr]) -> Result<String, PgCompatE
     }
 }
 
-pub(crate) fn translate_limit_expr(expr: &Expr) -> Result<String, PgCompatError> {
-    super::catalog::bind::window_value(expr)
-        .map(|value| value.to_string())
-        .ok_or_else(|| {
-            PgCompatError::UnsupportedSql(format!("unsupported LIMIT/OFFSET expression: {expr}"))
-        })
-}
-
 pub(crate) fn translate_projection(items: &[SelectItem]) -> Result<String, PgCompatError> {
     let mut fields = Vec::new();
     for item in items {
@@ -628,8 +619,8 @@ pub(crate) fn translate_projection(items: &[SelectItem]) -> Result<String, PgCom
                 fields.push(name);
             }
             SelectItem::ExprWithAlias { expr, alias } => {
-                let _name = projection_expr_to_field(expr)?;
-                fields.push(alias.value.clone());
+                projection_expr_to_field(expr)?;
+                fields.push(super::graphql_name(&alias.value)?.to_owned());
             }
             SelectItem::Wildcard(_) => {
                 fields.push("*".to_string());
@@ -647,11 +638,7 @@ pub(crate) fn translate_projection(items: &[SelectItem]) -> Result<String, PgCom
 
 fn projection_expr_to_field(expr: &Expr) -> Result<String, PgCompatError> {
     match expr {
-        Expr::Identifier(ident) => Ok(ident.value.clone()),
-        Expr::CompoundIdentifier(parts) => parts
-            .last()
-            .map(|p| p.value.clone())
-            .ok_or_else(|| PgCompatError::UnsupportedSql("empty compound identifier".into())),
+        Expr::Identifier(_) | Expr::CompoundIdentifier(_) => field_name(expr).map(str::to_owned),
         Expr::Cast { expr, .. } => projection_expr_to_field(expr),
         _ => Err(PgCompatError::UnsupportedSql(format!(
             "unsupported SELECT expression: {}",
