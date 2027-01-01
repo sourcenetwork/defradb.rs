@@ -163,19 +163,27 @@ impl QueryRunner {
         explain_type: ExplainType,
     ) -> Result<JsonValue> {
         // Build the plan using the Planner
-        let provider = self.effective_provider();
-        let collection_names = provider.list_collections().await?;
-        let mut collections = Vec::new();
-        for name in collection_names {
-            if let Some(coll) = provider.get_collection(&name).await? {
-                collections.push((*coll).clone());
-            }
-        }
+        let collections_map = self.collections_map().await?;
+        let view_orders = self
+            .view_orders(&select.collection_name, &collections_map)
+            .await;
+        let live_views = super::super::live_views::live_views(
+            self.read_fetcher().as_ref(),
+            &select.collection_name,
+            &collections_map,
+        )
+        .await?;
+        let collections: Vec<CollectionVersion> = collections_map
+            .values()
+            .map(|collection| (**collection).clone())
+            .collect();
 
         let mut planner = Planner::new(collections)
             .with_query_limits(self.query_limits)
             .with_chunk_cut_cache(self.chunk_cuts.clone())
-            .with_cutters(self.cutters.clone());
+            .with_cutters(self.cutters.clone())
+            .with_live_views(live_views)
+            .with_view_orders(view_orders);
         if explain_type == ExplainType::Predict {
             planner = planner.with_index_estimates(
                 estimate_select(self.read_fetcher().as_ref(), root_collection, select).await?,

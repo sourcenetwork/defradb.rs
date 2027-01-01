@@ -1,8 +1,9 @@
 use integration_test::actions::shared::ExpectedAction;
 use integration_test::actions::{
-    AddCollection, AddDoc, AddView, ListActions, PatchCollection, RefreshViews, Request, Truncate,
-    TxnBegin, TxnCommit, TxnDiscard, UpdateDoc, Wait,
+    AddCollection, AddDoc, AddView, ListActions, PatchCollection, RefreshViews, Request, TxnBegin,
+    TxnCommit, TxnDiscard, UpdateDoc, Wait,
 };
+use integration_test::failing_view_build;
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -22,7 +23,7 @@ fn view(txn: Option<usize>) -> AddView {
     AddView {
         txn,
         query: "User { name }".into(),
-        sdl: "type UserView @materialized(if: true) { name: String }".into(),
+        sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
         ..Default::default()
     }
 }
@@ -32,6 +33,43 @@ fn add(txn: Option<usize>, name: &str) -> AddDoc {
         txn,
         collection: "User".into(),
         doc_map: Some(json!({"name": name})),
+        ..Default::default()
+    }
+}
+
+/// The source and view of a failed build: the view's lens fails on a `User`
+/// without an `age` (`integration_test::failing_view_build`).
+fn counted_source() -> AddCollection {
+    AddCollection {
+        sdl: "type User { name: String age: Int }".into(),
+        ..Default::default()
+    }
+}
+
+fn counted_view(txn: Option<usize>) -> AddView {
+    AddView {
+        txn,
+        query: "User { name age }".into(),
+        sdl: "type UserView @storage(mode: Materialized) { name: String age: Int }".into(),
+        transform_cid: failing_view_build::transform(),
+        ..Default::default()
+    }
+}
+
+fn counted(txn: Option<usize>, name: &str) -> AddDoc {
+    AddDoc {
+        txn,
+        collection: "User".into(),
+        doc_map: Some(json!({"name": name, "age": 0})),
+        ..Default::default()
+    }
+}
+
+/// A `User` without an `age`, which the failing view's lens fails on.
+fn uncounted() -> AddDoc {
+    AddDoc {
+        collection: "User".into(),
+        doc_map: Some(json!({"name": "uncounted"})),
         ..Default::default()
     }
 }
@@ -64,7 +102,7 @@ fn add_view_builds_from_the_callers_pending_writes() {
             TxnBegin::default().into(),
             add(Some(0), "before").into(),
             view(Some(0)).into(),
-            read(Some(0), &["before"]).into(),
+            read_at(Some(0), "InTransaction", &[]).into(),
             Request {
                 request: "{ UserView { name } }".into(),
                 expected_error: Some(r#"Cannot query field "UserView" on type "Query"."#.into()),
@@ -77,7 +115,7 @@ fn add_view_builds_from_the_callers_pending_writes() {
                 ..Default::default()
             }
             .into(),
-            read(None, &["before"]).into(),
+            read(None, &["before", "later"]).into(),
         ],
         ..Default::default()
     }
@@ -99,7 +137,7 @@ fn refresh_replaces_the_cache_at_the_statement_and_can_be_discarded() {
                 ..Default::default()
             }
             .into(),
-            read(Some(0), &["discarded"]).into(),
+            read_at(Some(0), "InTransaction", &[]).into(),
             ListActions {
                 expected_data: json!({"actions": []}),
                 ..Default::default()
@@ -111,6 +149,11 @@ fn refresh_replaces_the_cache_at_the_statement_and_can_be_discarded() {
             }
             .into(),
             read_at(None, "AfterDiscard", &[]).into(),
+            ListActions {
+                expected_data: json!({"actions": []}),
+                ..Default::default()
+            }
+            .into(),
             TxnBegin::default().into(),
             add(Some(1), "before").into(),
             RefreshViews {
@@ -119,14 +162,12 @@ fn refresh_replaces_the_cache_at_the_statement_and_can_be_discarded() {
             }
             .into(),
             add(Some(1), "later").into(),
-            read(Some(1), &["before"]).into(),
+            read_at(Some(1), "BeforeCommit", &[]).into(),
             TxnCommit {
                 txn: 1,
                 ..Default::default()
             }
             .into(),
-            read(None, &["before"]).into(),
-            RefreshViews::default().into(),
             read(None, &["before", "later"]).into(),
         ],
         ..Default::default()
@@ -150,9 +191,10 @@ fn explicit_refresh_conflict_preserves_the_newer_cache() {
                 ..Default::default()
             }
             .into(),
-            read(Some(0), &["original", "stale"]).into(),
+            read_at(Some(0), "InTransaction", &["original"]).into(),
             add(None, "newer").into(),
             RefreshViews::default().into(),
+            read_at(None, "Refreshed", &["original", "stale", "newer"]).into(),
             TxnCommit {
                 txn: 0,
                 expected_error: Some("transaction conflict".into()),
@@ -172,29 +214,21 @@ fn failed_autocommit_refresh_keeps_the_previous_cache() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![
-            source().into(),
+            counted_source().into(),
+            failing_view_build::add_lens("age").into(),
             TxnBegin::default().into(),
-            add(Some(0), "original").into(),
-            view(Some(0)).into(),
-            read(Some(0), &["original"]).into(),
+            counted(Some(0), "original").into(),
+            counted_view(Some(0)).into(),
+            read(Some(0), &[]).into(),
             TxnCommit {
                 txn: 0,
                 ..Default::default()
             }
             .into(),
             read_at(None, "BeforeFailure", &["original"]).into(),
-            Truncate {
-                collection: "User".into(),
-                ..Default::default()
-            }
-            .into(),
-            PatchCollection {
-                patch: r#"[{"op":"remove","path":"/User"}]"#.into(),
-                ..Default::default()
-            }
-            .into(),
+            uncounted().into(),
             RefreshViews {
-                expected_error: Some("collection not found".into()),
+                expected_error: Some(failing_view_build::BUILD_ERROR.into()),
                 ..Default::default()
             }
             .into(),
@@ -211,19 +245,11 @@ fn failed_refresh_in_txn_keeps_the_cache_and_earlier_writes() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![
-            source().into(),
-            add(None, "original").into(),
-            view(None).into(),
-            Truncate {
-                collection: "User".into(),
-                ..Default::default()
-            }
-            .into(),
-            PatchCollection {
-                patch: r#"[{"op":"remove","path":"/User"}]"#.into(),
-                ..Default::default()
-            }
-            .into(),
+            counted_source().into(),
+            failing_view_build::add_lens("age").into(),
+            counted(None, "original").into(),
+            counted_view(None).into(),
+            uncounted().into(),
             AddCollection {
                 sdl: "type Earlier { name: String }".into(),
                 ..Default::default()
@@ -237,8 +263,8 @@ fn failed_refresh_in_txn_keeps_the_cache_and_earlier_writes() {
                 ..Default::default()
             }
             .into(),
-            refresh_in_txn_expected_to_fail().into(),
-            read_at(Some(0), "AfterFailure", &["original"]).into(),
+            refresh_in_txn().into(),
+            read_at(Some(0), "InTransaction", &["original"]).into(),
             TxnCommit {
                 txn: 0,
                 ..Default::default()
@@ -251,16 +277,31 @@ fn failed_refresh_in_txn_keeps_the_cache_and_earlier_writes() {
                 ..Default::default()
             }
             .into(),
+            errored_build().into(),
         ],
         ..Default::default()
     }
     .execute();
 }
 
-fn refresh_in_txn_expected_to_fail() -> RefreshViews {
+fn refresh_in_txn() -> RefreshViews {
     RefreshViews {
         txn: Some(0),
-        expected_error: Some("collection not found".into()),
+        ..Default::default()
+    }
+}
+
+/// The view's build, failed after the commit that started it, listed with
+/// its error.
+fn errored_build() -> ListActions {
+    ListActions {
+        expected_data: json!({"actions": [m::object(json!({
+            "CollectionID": m::cid(),
+            "Action": 2,
+            "Status": 2,
+            "Subject": m::cid(),
+            "Reason": m::substring(failing_view_build::BUILD_ERROR),
+        }))]}),
         ..Default::default()
     }
 }
@@ -270,7 +311,7 @@ fn refresh_in_txn_expected_to_fail() -> RefreshViews {
 fn a_refused_inactive_refresh_preserves_the_previous_action() {
     let previous = || ListActions {
         expected_data: json!({"actions": [m::object(json!({
-            "Action": 2, "Status": 2, "Reason": m::substring("collection not found"),
+            "Action": 2, "Status": 2, "Reason": m::substring(failing_view_build::BUILD_ERROR),
         }))]}),
         ..Default::default()
     };
@@ -278,16 +319,13 @@ fn a_refused_inactive_refresh_preserves_the_previous_action() {
         id: integration_test::scenario_id!(),
         client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         actions: vec![
-            source().into(), view(None).into(),
+            counted_source().into(), failing_view_build::add_lens("age").into(), counted_view(None).into(),
             PatchCollection {
                 patch: r#"[{"op":"add","path":"/UserView/Fields/-","value":{"Name":"note","Kind":"String"}}]"#.into(),
                 ..Default::default()
             }.into(),
-            PatchCollection {
-                patch: r#"[{"op":"remove","path":"/User"}]"#.into(),
-                ..Default::default()
-            }.into(),
-            RefreshViews { expected_error: Some("collection not found".into()), ..Default::default() }.into(),
+            uncounted().into(),
+            RefreshViews { expected_error: Some(failing_view_build::BUILD_ERROR.into()), ..Default::default() }.into(),
             previous().into(),
             RefreshViews { get_inactive: true,
                 expected_error: Some("refreshing inactive collection version".into()),
@@ -303,34 +341,42 @@ fn a_refused_inactive_refresh_preserves_the_previous_action() {
 #[mantra_macros::req_test("go.collection.refresh_actions")]
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions")]
 fn failed_refresh_in_txn_leaves_a_visible_action() {
-    let actions = || ListActions {
-        expected_data: json!({"actions": [m::object(json!({
-            "CollectionID": "bafyreihsteqa43456nvq2wqaiowf7kknoxufiokwcc3cz5lt4aeiransnu",
-            "Action": 2,
-            "Status": 2,
-            "Subject": "",
-        }))]}),
-        ..Default::default()
-    };
     TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![
-            source().into(),
-            view(None).into(),
-            PatchCollection {
-                patch: r#"[{"op":"remove","path":"/User"}]"#.into(),
+            counted_source().into(),
+            failing_view_build::add_lens("age").into(),
+            counted_view(None).into(),
+            uncounted().into(),
+            TxnBegin::default().into(),
+            refresh_in_txn().into(),
+            ListActions {
+                expected_data: json!({"actions": []}),
                 ..Default::default()
             }
             .into(),
-            TxnBegin::default().into(),
-            refresh_in_txn_expected_to_fail().into(),
-            actions().into(),
             TxnDiscard {
                 txn: 0,
                 ..Default::default()
             }
             .into(),
-            actions().into(),
+            ListActions {
+                expected_data: json!({"actions": []}),
+                ..Default::default()
+            }
+            .into(),
+            TxnBegin::default().into(),
+            RefreshViews {
+                txn: Some(1),
+                ..Default::default()
+            }
+            .into(),
+            TxnCommit {
+                txn: 1,
+                ..Default::default()
+            }
+            .into(),
+            errored_build().into(),
         ],
         ..Default::default()
     }
@@ -381,16 +427,14 @@ fn failed_autocommit_add_view_leaves_a_visible_action() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![
-            source().into(),
-            PatchCollection {
-                patch: r#"[{"op":"remove","path":"/User"}]"#.into(),
-                ..Default::default()
-            }
-            .into(),
+            counted_source().into(),
+            uncounted().into(),
+            failing_view_build::add_lens("age").into(),
             AddView {
-                query: "User { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
-                expected_error: Some("collection not found".into()),
+                query: "User { name age }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String age: Int }".into(),
+                transform_cid: failing_view_build::transform(),
+                expected_error: Some(failing_view_build::BUILD_ERROR.into()),
                 ..Default::default()
             }
             .into(),
@@ -398,17 +442,13 @@ fn failed_autocommit_add_view_leaves_a_visible_action() {
                 expected_data: json!({"actions": [m::object(json!({
                     "Action": 2,
                     "Status": 2,
-                    "Subject": "",
+                    "Subject": m::cid(),
+                    "Reason": m::substring(failing_view_build::BUILD_ERROR),
                 }))]}),
                 ..Default::default()
             }
             .into(),
-            Request {
-                request: "{ UserView { name } }".into(),
-                expected_error: Some(r#"Cannot query field "UserView" on type "Query"."#.into()),
-                ..Default::default()
-            }
-            .into(),
+            read_at(None, "UserView", &[]).into(),
         ],
         ..Default::default()
     }
