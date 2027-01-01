@@ -37,6 +37,7 @@ pub(crate) async fn cut_blobs(
             continue;
         }
         let (id, root) = cut(db, field.pieces.as_ref(), &bytes).await?;
+        doc.record_cut(root);
         let cut = BlobValue::with_body(id, BlobBody::Pieces(root))
             .map_err(|error| query::error::QueryError::execution(format!("cut blob: {error}")))?;
         doc.set(field.name.clone(), NormalValue::Blob(cut))?;

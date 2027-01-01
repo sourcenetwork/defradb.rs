@@ -753,6 +753,7 @@ impl DocMutator for BatchMutator {
             )
             .await?;
         }
+        let cut_roots = doc.cut_roots().to_vec();
         let update_pipeline::Updated {
             cid: doc_cid,
             block: doc_block,
@@ -766,6 +767,7 @@ impl DocMutator for BatchMutator {
             heads,
             context,
             self.prepared_inputs.as_ref(),
+            &cut_roots,
         )
         .await?;
 
