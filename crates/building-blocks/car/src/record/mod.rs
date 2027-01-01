@@ -28,6 +28,7 @@ pub use header::{read_major, scan_major, BackupKind, HeaderRecord, FORMAT_MAJOR,
 pub use state::{
     CollectionSetRef, FieldTarget, IndexDef, IndexField, IndexKind, LensRef, LensState, PolicyRef,
     PolicyState, RelationField, RelationshipState, StateRecord, UncarriedField, VersionState,
+    ViewState,
 };
 pub use tag::{
     CollTag, DocTag, HeaderTag, LensTag, PolicyTag, RelationshipTag, StateTag, Tagged, TrailerTag,

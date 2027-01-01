@@ -39,7 +39,7 @@ fn view_one_to_one_embedded_schema_is_not_lost_on_next_update() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         books: [BookView]
                     }
@@ -101,7 +101,7 @@ fn view_one_to_one_same_schema() {
                 "#
                 .into(),
                 sdl: r#"
-                    type HandView @materialized(if: false) {
+                    type HandView @storage(mode: OnDemand) {
                         name: String
                         holding: HandView @primary
                         heldBy: HandView

@@ -18,6 +18,11 @@ impl DbMergeHandler {
             .await
             .map_err(storage_error)?;
         let mut write = storage::merge::head_set::Write::default();
+        // Also for a field this node holds no key for, whose head it does not
+        // publish: nodes with other keys skip the same documents.
+        if context.block.is_encrypted() || !state.linked_encryption_cids.is_empty() {
+            crate::block::heads::document::mark_encrypted(&mut write);
+        }
         let head = HeadstoreDocKey::new(context.doc_short_id, "C", *context.cid);
         let published = crate::block::heads::document::publish(
             headstore,

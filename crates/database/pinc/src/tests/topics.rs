@@ -1472,3 +1472,20 @@ fn collection_only_publishes_well_past_topic_limit_deliver_every_document() {
         publisher.shutdown().await;
     });
 }
+
+/// A publish is sent to a hub whoever is on the topic, and without one only to
+/// connected peers.
+#[test]
+fn a_publish_reaches_a_hub_or_a_connected_peer() {
+    run(async {
+        let hub = hub().await;
+        let on_hub = node_on(&hub).await;
+        assert!(on_hub.transport.publish_reaches().await.unwrap());
+
+        let a = hubless_node(seeds()).await;
+        let b = hubless_node(seeds()).await;
+        assert!(!a.transport.publish_reaches().await.unwrap());
+        connect(&a.transport, &b.transport).await;
+        assert!(a.transport.publish_reaches().await.unwrap());
+    });
+}
