@@ -39,7 +39,7 @@ fn col_version_update_replace_query_source_query_name() {
                 "#
                 .into(),
                 sdl: r#"
-                    type View @materialized(if: false) {
+                    type View @storage(mode: OnDemand) {
                         name: String
                     }
                 "#
@@ -120,7 +120,7 @@ fn col_version_update_replace_query_source_query() {
                 "#
                 .into(),
                 sdl: r#"
-                    type View @materialized(if: false) {
+                    type View @storage(mode: OnDemand) {
                         name: String
                     }
                 "#

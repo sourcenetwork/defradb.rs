@@ -20,6 +20,7 @@ mod field_kind;
 mod field_rename;
 mod index;
 mod kept;
+mod name;
 mod pieces;
 mod pieces_rules;
 mod policy;
@@ -32,6 +33,7 @@ mod validation;
 mod vector_index_defaults;
 mod vector_maintenance;
 mod vector_pending_limit;
+mod view_settings;
 
 pub mod definition_validation;
 
@@ -74,6 +76,7 @@ pub use index::{
     DISKANN_WRITE_OVERHEAD,
 };
 pub use kept::{Counterpart, KeptCollections};
+pub use name::{is_name, name_refusal, query_select_refusal};
 pub use pieces::{
     PieceSettings, DEFAULT_PIECE_AVG_KIB, DEFAULT_PIECE_CUTTER, DEFAULT_PIECE_CUTTER_VERSION,
     DEFAULT_PIECE_MAX_KIB, DEFAULT_PIECE_MIN_KIB,
@@ -96,3 +99,6 @@ pub use source::{
 pub use validation::{validate_schema, SchemaValidator};
 pub use vector_maintenance::VectorIndexMaintenance;
 pub use vector_pending_limit::{DeferredVectorIndexConfig, PendingLimit};
+pub use view_settings::{
+    ViewHeadMerge, ViewSetting, ViewSettings, ViewSourceRetention, ViewStorage,
+};

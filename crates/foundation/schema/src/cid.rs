@@ -48,6 +48,10 @@ pub struct Commitments<'a> {
     pub governance_root: Option<&'a str>,
     /// Whether the collection's history is one verifiable entity.
     pub is_branchable: bool,
+    /// Whether the collection keeps no commit history. It reaches the delta
+    /// for every schema, so a peer's history of the same type without
+    /// `@dagless` belongs to another collection and can't land in this one.
+    pub is_dagless: bool,
     /// The collection's policy, as a CID over its reference.
     ///
     /// **Version ID only.** The collection ID derivation leaves this unset, so
@@ -129,6 +133,7 @@ impl<'a> Commitments<'a> {
         Self {
             governance_root: version.governance_root.as_deref(),
             is_branchable: version.is_branchable,
+            is_dagless: version.is_dagless,
             policy_cid: policy_commitment(version.policy.as_ref()),
             chunked_fields: &version.chunked_fields,
             chunk_of: version.chunk_of.as_ref(),
@@ -342,7 +347,9 @@ fn build_collection_delta(
     // Outside the gate: a peer that holds only this block cannot otherwise
     // tell a branchable collection from a flat one, and would replicate and
     // store it as flat.
-    delta = delta.with_branchable(commitments.is_branchable);
+    delta = delta
+        .with_branchable(commitments.is_branchable)
+        .with_dagless(commitments.is_dagless);
     // Sorted, so the order fields appear in the SDL doesn't change the identity.
     let mut chunked: Vec<ChunkedFieldDelta> = commitments
         .chunked_fields
@@ -521,10 +528,19 @@ fn field_to_delta_with_priority(
         FieldKind::ScalarArray(k) => {
             delta = delta.with_scalar_kind(*k as u8);
         }
-        FieldKind::Relation { collection_id, .. } => {
-            delta = delta.with_collection_id(collection_id);
+        FieldKind::Relation {
+            collection_id,
+            is_array,
+        } => {
+            delta = delta
+                .with_collection_id(collection_id)
+                .with_is_array(*is_array);
         }
-        FieldKind::SelfRef { relative_id, .. } => {
+        FieldKind::SelfRef {
+            relative_id,
+            is_array,
+        } => {
+            delta = delta.with_is_array(*is_array);
             if !relative_id.is_empty() {
                 let rel_id = relative_id.parse::<i32>().map_err(|e| {
                     crate::SchemaError::CidGeneration(format!(

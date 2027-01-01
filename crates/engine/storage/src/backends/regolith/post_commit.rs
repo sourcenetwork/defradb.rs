@@ -16,21 +16,25 @@ use std::sync::Arc;
 
 use telemetry::StorageEvent;
 
+use super::abort_watch::AbortWatch;
 use super::event_order::{Binding, EventOrder};
 use crate::corekv::{CommitHook, Committed, Ended, TxnCallbacks};
 
 /// What one commit registered for after its outcome: its events and hooks,
-/// bound to the stream, and its other callbacks.
+/// bound to the stream, its abort callbacks, bound to the outcome, and its
+/// other callbacks. Dropped before its owner learned the outcome, it still
+/// sends the events of a commit that landed and runs the abort callbacks of
+/// one that did not.
 pub(super) struct PostCommit {
     binding: Option<Binding>,
     hooks: Vec<CommitHook>,
     committed: Ended,
-    aborted: Ended,
+    aborted: Option<AbortWatch>,
 }
 
 impl PostCommit {
-    /// Binds the ordered work of `callbacks` to `txn`, which regolith
-    /// commits next.
+    /// Binds the ordered work and the abort callbacks of `callbacks` to
+    /// `txn`, which regolith commits next.
     pub(super) fn bind(
         order: &Arc<EventOrder>,
         txn: &mut regolith::Transaction,
@@ -50,7 +54,7 @@ impl PostCommit {
             binding,
             hooks,
             committed: then,
-            aborted,
+            aborted: AbortWatch::bind(txn, aborted),
         }
     }
 
@@ -58,6 +62,9 @@ impl PostCommit {
     /// returned), its events go out in receipt order, and its other commit
     /// callbacks run.
     pub(super) async fn committed(self) {
+        if let Some(aborted) = self.aborted {
+            aborted.committed();
+        }
         let running = self.binding.and_then(|binding| binding.hand_over(true));
         if let Some(running) = running {
             for hook in self.hooks {
@@ -74,7 +81,9 @@ impl PostCommit {
         if let Some(binding) = self.binding {
             binding.hand_over(false);
         }
-        self.aborted.run().await;
+        if let Some(aborted) = self.aborted {
+            aborted.failed().await;
+        }
     }
 }
 

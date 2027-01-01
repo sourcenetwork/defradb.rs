@@ -34,6 +34,7 @@ use crate::plan::{IndexScanNode, PermissionFilterNode, SEFilterNode, ScanNode, S
 use crate::planner::index_selection::{IndexScanParams, SelectEstimates};
 use crate::planner::vector_routing;
 use crate::planner::PlanNode;
+use crate::planner::ViewOrders;
 
 /// Maximum allowed nesting depth for nested queries (0-indexed).
 /// A depth of 0 is the root query, depth 1 is the first nested level, etc.
@@ -85,6 +86,14 @@ pub struct Planner {
     pub(super) cutters: chunk_split::split::Cutters,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
+    /// A view's outputs carry their source document as their `_docID`.
+    pub(crate) view_sources: bool,
+    /// How the views the request reads order their documents
+    /// ([`Planner::with_view_orders`]).
+    pub(crate) view_orders: ViewOrders,
+    /// The stored views that run live now, by root ID
+    /// ([`DocFetcher::view_runs_live`]).
+    pub(super) live_views: rapidhash::RapidHashSet<u32>,
     /// Optional ACP for permission filtering in plans
     acp: Option<Arc<dyn DocumentACP>>,
     pub(super) acp_registration_projection: Option<Arc<crate::txn::AcpRegistrationProjection>>,
@@ -143,6 +152,9 @@ impl Planner {
             chunk_cuts: None,
             cutters: Default::default(),
             lens_store: None,
+            view_sources: false,
+            view_orders: ViewOrders::default(),
+            live_views: Default::default(),
             acp: None,
             acp_registration_projection: None,
             identity_did: None,
@@ -178,6 +190,27 @@ impl Planner {
     /// Set a lens transform store for view queries with transforms.
     pub fn with_lens_store(mut self, store: Arc<dyn lens::TransformStore>) -> Self {
         self.lens_store = Some(store);
+        self
+    }
+
+    /// Makes a view's outputs carry the source document each came from as
+    /// their `_docID` (`QueryRunner::with_view_sources`).
+    pub fn with_view_sources(mut self) -> Self {
+        self.view_sources = true;
+        self
+    }
+
+    /// Orders the documents of the views the request reads as `orders` says;
+    /// a view it does not name is All scope (`QueryRunner::view_orders`).
+    pub(crate) fn with_view_orders(mut self, orders: ViewOrders) -> Self {
+        self.view_orders = orders;
+        self
+    }
+
+    /// The stored views that run live now, by root ID
+    /// (`runner::live_views::live_views`).
+    pub(crate) fn with_live_views(mut self, views: rapidhash::RapidHashSet<u32>) -> Self {
+        self.live_views = views;
         self
     }
 
@@ -348,12 +381,8 @@ impl Planner {
             .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?
             .clone();
 
-        // Route views through either the cached or live view planner based on materialization.
         if let Some(ref query_source) = collection.query {
-            if collection.is_materialized {
-                return self.build_cached_view_plan(select, &collection);
-            }
-            return self.build_view_plan(select, &collection, query_source);
+            return self.plan_view(select, &collection, query_source, false);
         }
 
         if let Some(plan) = self.plan_grouped_similarity(select, &collection)? {
@@ -841,6 +870,9 @@ impl Planner {
         {
             index_scan
                 .as_ref()
+                // Concatenating individually ordered branches guarantees no
+                // common prefix. A later branch can still win the first page.
+                .filter(|scan| !index_methods::is_merged(scan))
                 .and_then(|scan| {
                     let index = collection
                         .indexes

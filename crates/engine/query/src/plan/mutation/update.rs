@@ -91,6 +91,7 @@ impl UpdateInput {
             let normal_value = json_to_normal_value_with_kind_and_time(
                 value,
                 field_def.map(|f| &f.kind),
+                Some(field_name),
                 request_time,
             )?;
             let op = update_ops::implicit_op(crdts, field_def, normal_value)?;

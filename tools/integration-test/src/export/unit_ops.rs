@@ -29,6 +29,7 @@ pub const UNIT_OPS: &[&str] = &[
     "nac.disable",
     "nac.reEnable",
     "node.close",
+    "node.expectLog",
     "node.open",
     "node.openCLI",
     "node.openHTTP",

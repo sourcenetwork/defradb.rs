@@ -28,7 +28,7 @@ fn add_collection_with_stringified_kinds_round_trips_to_original_versions() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "User",
                             "PreviousVersion": null,
@@ -82,7 +82,7 @@ fn add_collection_with_stringified_kinds_round_trips_to_original_versions() {
                         })),
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Dog",
                             "PreviousVersion": null,
@@ -176,7 +176,7 @@ fn get_collection_version_renders_and_round_trips_stringified_kinds() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Dog",
                             "PreviousVersion": null,
@@ -243,7 +243,7 @@ fn get_collection_version_renders_and_round_trips_stringified_kinds() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "User",
                             "PreviousVersion": null,

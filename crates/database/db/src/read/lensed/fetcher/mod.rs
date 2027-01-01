@@ -23,7 +23,6 @@ pub mod migration;
 mod scan;
 pub mod stream;
 
-use bytes::Bytes;
 use rapidhash::{RapidHashMap, RapidHashSet};
 use std::sync::Arc;
 
@@ -928,8 +927,8 @@ impl DocFetcher for LensedDocFetcher {
             })
     }
 
-    async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
-        self.get_view_cache_items_impl(collection_id).await
+    async fn view_runs_live(&self, collection_id: u32) -> query::error::Result<bool> {
+        crate::read::view_cache::runs_live(&*self.shared_txn()?, collection_id).await
     }
 
     async fn open_view_cache_stream(

@@ -67,6 +67,20 @@ pub(crate) fn compute_document_blocks_with_inputs(
     no_owner: bool,
 ) -> Result<ComputedBlocks, BuildError> {
     doc.check_create_ops().map_err(|error| error.to_string())?;
+    if schema.is_dagless {
+        if encryption_config.is_some_and(|config| config.is_enabled()) {
+            schema
+                .require_history("field encryption")
+                .map_err(|error| error.to_string())?;
+        }
+        for (name, value) in doc.values().iter().filter(|(name, _)| *name != "_docID") {
+            field_crdt_of(crdts, doc, name)?
+                .op(value.value().clone(), true)
+                .map_err(|error| error.to_string())?;
+        }
+        return crate::write::dagless::identify(doc, schema, identity)
+            .map_err(|error| error.to_string().into());
+    }
     let collection_version_id = schema.version_id.as_str();
     let doc_ref_bytes = identity.encode();
 
@@ -250,6 +264,9 @@ pub(crate) fn compute_document_blocks_with_inputs(
             &crate::block::heads::document::name(field_name, &field_cid),
             priority,
         );
+        if field_block.is_encrypted() {
+            crate::block::heads::document::mark_encrypted(&mut head_write);
+        }
         headstore_entries.push((
             priority_index_key(identity.doc_short_id, priority, field_cid),
             vec![],
@@ -354,6 +371,10 @@ pub async fn insert_computed_blocks(
     batch_session: Option<&str>,
     requests: Option<&crate::owed::Requests>,
 ) -> crate::Result<()> {
+    // A dagless write: no blocks, heads or history to record.
+    if blocks.block_result.block.is_empty() {
+        return Ok(());
+    }
     for (key, value) in &blocks.blockstore_entries {
         blockstore
             .set(key, value)

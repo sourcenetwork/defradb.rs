@@ -103,7 +103,8 @@ async fn wait_for_purge(node: &Node, ids: &[&str]) {
 #[serial_test::serial]
 #[mantra_macros::req_test("defra.acp.create_gate.refused_cleanup")]
 async fn a_final_refusal_releases_the_doc_id_and_unique_value() {
-    edge::compat(async {
+    // Boxed: a plain test thread's stack is too small for copies of this body.
+    edge::compat(Box::pin(async {
         let hosted = embedded::Embedded::start().await;
         let root = tempfile::tempdir().unwrap();
         let provider: Arc<dyn vera::VeraProvider> = Arc::new(
@@ -117,7 +118,7 @@ async fn a_final_refusal_releases_the_doc_id_and_unique_value() {
         // same content gets the same ID again.
         let node_key = integration_test::scenario::identity::node_private_key(NODE_SEED);
         let builder = |provider| {
-            Node::builder()
+            integration_test::node_builder()
                 .data_path(root.path().join("documents"))
                 .with_signing_key(SigningKey::Secp256k1(node_key.to_vec()))
                 .with_requests_as_callers()
@@ -371,6 +372,6 @@ async fn a_final_refusal_releases_the_doc_id_and_unique_value() {
         node.shutdown().await.unwrap();
         drop(node);
         hosted.stop().await;
-    })
+    }))
     .await;
 }

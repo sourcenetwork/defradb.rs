@@ -209,7 +209,7 @@ Replacing a view's source query, the queried collection name or its Lens transfo
 - **Scope:** "ErrorsIfNotTruncated runs only with materialized views; the policy test only with cacheless views"
 - **Go-Bug-Suspect:** "The policy error says 'materialized views do not support ACP' although the test sets the policy on a non-materialized (cacheless) view; the inverse case is untestable pending Go issue #2983."
 
-Setting `IsMaterialized` false on a materialized view with data fails with `cannot dematerialize a materialized view that has data, first truncate it and then try again.`; after truncating it succeeds and the view queries its source directly. Adding a policy to a cacheless view fails with `materialized views do not support ACP. Collection: UserView`.
+Setting `ViewStorage` to `OnDemand` on a view stored `Dagless` or `Materialized` succeeds whether or not the view holds output, and from then on the view queries its source directly; its stored output is removed in the background (`defra.view.settings.storage.change`). This deliberately diverges from Go, where setting `IsMaterialized` false on a materialized view with data fails with `cannot dematerialize a materialized view that has data, first truncate it and then try again.` and succeeds only after a truncate, so the change that implements it lists `TestColVersionUpdateReplaceIsMaterialized_GivenFalseAndView_ErrorsIfNotTruncated` in `.github/testo/divergences.txt`; `ViewStorage` replaces `IsMaterialized` (`defra.view.settings.storage.wire`). Adding a policy to a cacheless (`OnDemand`) view fails with `materialized views do not support ACP. Collection: UserView`.
 
 # `go.collection_version.migrations`: Lens migrations between collection versions
 
@@ -364,9 +364,9 @@ Truncating a DAC-protected collection removes the documents but keeps their ACP 
 
 - **Parents:** ["go.collection.truncate"]
 - **Go-Tests:** ["collection/truncate/view_test.go::TestTruncateCollectionViewAdd_RemovesDocument", "collection/truncate/view_test.go::TestTruncateCollectionViewAdd_TruncatingSourceDoesNotTruncateView"]
-- **Scope:** "materialized views only"
+- **Scope:** "stored views only (`ViewStorage` `Dagless` or `Materialized`)"
 
-Truncating a materialized view empties its cache until the next `RefreshViews` rebuilds it from the source; truncating the source collection leaves the view's cached documents in place.
+Truncating a stored view makes it return nothing, and marks it truncated, until a build started by the next `RefreshViews` (or by an activation of one of its definitions) completes from the sources this node holds, writes made during that build included; while it is truncated, source writes do not bring its output back (`defra.view.truncate.view`). Truncating the source collection, in full or with a filter, leaves every view over it returning the same output, and owes the views no maintenance; a later refresh drops the truncated documents' outputs (`defra.view.truncate.source`).
 
 # `go.view`: Views
 
@@ -393,7 +393,7 @@ A filter in the view query limits the documents the view returns, and a filter i
 - **Parents:** ["go.view"]
 - **Go-Tests:** ["view/simple/with_introspection_test.go::TestView_Simple_GQLIntrospectionTest", "view/one_to_many/with_introspection_test.go::TestView_OneToMany_GQLIntrospectionTest"]
 
-A view's GraphQL type has its SDL fields, aggregates and `_group` but no `_docID`, `_version` or `_deleted`, and a one-to-many view exposes only the declared nested field, not the relation's ID field.
+A view's GraphQL type has its SDL fields, aggregates and `GROUP` but no `_docID`, `_version` or `_deleted`, and a one-to-many view exposes only the declared nested field, not the relation's ID field.
 
 # `go.view.transforms`: Lens transforms on views
 
@@ -415,7 +415,7 @@ A view can reuse a lens already added by passing its CID; an unknown CID fails w
 - **Go-Tests:** ["view/simple/materialized_test.go::TestView_SimpleMaterialized_AutoUpdatesOnViewAdd", "view/simple/materialized_test.go::TestView_SimpleMaterialized_RefreshesAfterEarlierRefresh", "view/simple/materialized_test.go::TestView_SimpleMaterialized_DoesNotAutoUpdate"]
 - **Scope:** "the refresh tests run only with materialized views"
 
-A materialized view is populated when added, does not reflect later source changes until `RefreshViews` is called, and refreshes correctly after an earlier refresh with data.
+A stored view (`ViewStorage` `Dagless`, the default, or `Materialized`) is populated when added, and refreshes correctly after an earlier refresh with data. An All-scope view (`defra.view.maintenance.all_scope`) does not reflect later source changes until `RefreshViews` is called, as in Go. This deliberately diverges from Go in two ways, each listed in `.github/testo/divergences.txt` by the change that implements it: a stored view that is not All scope follows its sources shortly after each write commits, without `RefreshViews` (`defra.view.maintenance.follow`), so `TestView_SimpleMaterialized_DoesNotAutoUpdate`, whose view has no lens and one source collection, sees the new document; and `ViewStorage` (`Dagless`, `OnDemand`, `Materialized`) and `@storage(mode: …)` replace Go's `IsMaterialized` and `@materialized(if: …)` (`defra.view.settings.storage.wire`).
 
 # `go.view.constraints`: Size constraints are not enforced on views
 
@@ -447,7 +447,7 @@ A view over a one-to-many query returns nested related documents (with mixed SDL
 - **Go-Tests:** ["view/one_to_many/with_count_test.go::TestView_OneToManyWithCount_Errors", "view/one_to_many/with_count_test.go::TestView_OneToManyWithAliasedCount", "view/one_to_many/with_count_test.go::TestView_OneToManyWithCountInQueryButNotSDL"]
 - **Go-Bug-Suspect:** "The unaliased-count error test partially documents Go issue #2113."
 
-An aliased `_count` in a view query maps to an SDL field and returns the count; a count in the query but not the SDL is dropped; an unaliased `COUNT(books: {})` mapped to SDL field `COUNT` fails at query time with `aggregate must be provided with a property to aggregate`.
+An aliased `COUNT` in a view query maps to an SDL field and returns the count; a count in the query but not the SDL is dropped; an unaliased `COUNT(books: {})` mapped to SDL field `COUNT` fails at query time with `aggregate must be provided with a property to aggregate`.
 
 # `go.view.one_to_one`: One-to-one views and embedded types
 

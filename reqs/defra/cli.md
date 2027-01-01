@@ -1,3 +1,13 @@
+# `defra.cli.config.rootdir`: A relative root selects the same files as its absolute path
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::rootdir::relative_and_absolute_roots_share_paths", "node::rootdir::checkpoint_uses_the_selected_root_once", "node::rootdir::empty_file_keyring_opens_under_the_selected_root"]
+
+From a fixed working directory, `--rootdir workspace`, `DEFRA_ROOTDIR=workspace` and the absolute path to `workspace` select the same `workspace/config.yaml`, datastore and file keyring. The flag wins over the environment. Relative `datastore.path` and `keyring.path` start at that root exactly once, even before the directories exist. Absolute paths stay unchanged. A newly created `config.yaml` keeps the defaults `data` and `keys` relative to its own directory.
+
+When the selected store has no manifest, `defradb storage checkpoint <destination>` exits 1 with `Error: invalid datastore type: storage checkpoint source has no manifest: <absolute store path>` and creates neither store nor checkpoint.
+With a new file keyring, `defradb keyring list` creates the selected directory, prints `No keys found in the keyring.` and exits 0. On Unix, a relative root stays in the actual working directory even if its name contains non-UTF-8 bytes.
+
 # `defra.cli.config.go_layout`: A Go-written `config.yaml` loads with every key it sets
 
 - **Parents:** ["go.node"]
@@ -15,6 +25,14 @@ A Rust key that is present in the same section wins over its Go spelling. Keys o
 - **Scenarios:** ["node::go_config::an_unknown_net_key_fails_the_load"]
 
 A `config.yaml` whose `net` section holds a key the node has no setting for (after known Go and legacy Rust keys are handled) fails to load with ``failed to parse config file <path>: unknown field `<key>`, expected one of …``, naming the key and every key the section takes. A misspelt `net.pinc_allowed_peers` stops the start.
+
+# `defra.cli.config.global_options`: The last explicit value of a single-value global option wins
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["cli_surface_tests::the_last_global_value_wins_across_command_levels", "cli_surface_tests::global_precedence_preserves_lists_and_local_conflicts"]
+- **Scope:** "Native tests in crates/entry-points/cli/tests/integration/cli_surface_tests.rs: Testo cannot inspect parsed values before a command is dispatched or vary the same option across multiple command levels."
+
+When a single-value global option appears more than once, the last explicit value wins, including when the command or a nested command separates two occurrences. For example, `--log-level info version --log-level debug` selects `debug`, just as it does with both flags before or after `version`. A value from the environment never replaces an explicit one. Repeatable lists still collect values, and repeating a single-value local option such as `version --format` is still a usage conflict.
 
 # `defra.cli.config.legacy_rust_net`: Load pre-pinc-only Rust config files
 
@@ -222,6 +240,14 @@ A `defradb start` node whose document ACP is `vera` or `vera-embedded` refuses a
 ```
 
 The in-process node and the Rust HTTP client report the same code on the same error. Go reports no code. As before this requirement, the command still exits non-zero and prints `Error: server returned error: <the messages, joined by "; ">` to stderr when the response has errors; Go exits zero.
+
+# `defra.cli.query.envelope`: A successful transport still needs a GraphQL response
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["query_envelope::client_query_requires_data_or_errors"]
+- **Scope:** "The native binary test in `crates/entry-points/cli/tests/integration/query_envelope.rs` controls the exact response bytes from a one-request HTTP endpoint. A Testo database never emits a successful envelope with neither data nor errors."
+
+`client query` rejects an HTTP success with no `data` member and no nonempty `errors` list. It exits nonzero, prints no fabricated result on stdout and reports `GraphQL response must contain data or at least one error`. Explicit `data: null` is valid. Responses with errors still print their data and error extensions and exit nonzero, including when data is absent.
 
 # `defra.cli.version`: `defradb version` names the build in Go DefraDB's shape
 

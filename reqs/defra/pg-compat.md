@@ -9,6 +9,22 @@ In an aborted transaction, an empty simple query or portal execution still retur
 
 Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalog.pg_type WHERE (`, portal `Describe` reports SQLSTATE `42601`. If the client skips `Describe`, `Execute` reports the same SQLSTATE.
 
+# `defra.pg_compat.jsonb_results`: JSONB result cells preserve JSON types
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::jsonb::jsonb_results_preserve_types", "encode::tests::jsonb_cells_round_trip"]
+
+For a collection field returned as `jsonb` (OID 3802, text format), `SELECT` and `RETURNING` send each non-null value as one JSON document. Parsing it once recovers the original type and value. Strings are quoted and escaped, so `"123"` is distinct from `123` and `"null"` is not a null. Booleans are `true` and `false`. Numbers, arrays and objects are not wrapped in strings.
+
+A missing field or a top-level null returns SQL `NULL`, not the text `null`. Ordinary `text` stays unquoted and ordinary `boolean` stays `t` or `f`. None of these values causes a SQL error.
+
+# `defra.pg_compat.create_table_source`: A table cannot silently lose its source query
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::create_table::create_table_as_never_creates_an_empty_substitute"]
+
+A `CREATE TABLE` with an `AS` query is unsupported. Both inferred columns and an explicit typed column list report SQLSTATE `42601` with `unsupported SQL: CREATE TABLE AS is not supported` before any table is created. A subsequent plain `CREATE TABLE` with the same name and a typed column still creates an empty table.
+
 # `defra.pg_compat.like_escape`: WHERE rejects explicit pattern escapes
 
 - **Parents:** ["defra"]
@@ -133,6 +149,13 @@ A `NULL` bound, including `LIMIT +$1` or `OFFSET +$1` bound to `NULL`, means no 
 
 In a primary-key probe, binding the text `123` to `$1::regclass` describes and executes the same query as `'123'::regclass`. A numeric-looking name still identifies a relation, not an integer. Each binding looks up its own name: a missing relation returns no keys, while binding `NaN` for a table named `"NaN"` returns its primary-key columns.
 
+# `defra.pg_compat.parameter_oid`: Parse distinguishes unknown parameter types from unspecified ones
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::parameter_oid::parse_distinguishes_unknown_and_unspecified_parameter_types"]
+
+A PostgreSQL client may leave a parameter type unspecified with OID zero, or declare a known type. If any nonzero type OID is unknown, `Parse` reports SQLSTATE `42704` and names that OID instead of sending `ParseComplete`. No statement is installed for a failed new name. After `Sync`, the client's earlier statements still work.
+
 # `defra.pg_compat.parameters`: Parameter values follow their destination columns
 
 - **Parents:** ["defra"]
@@ -145,6 +168,14 @@ A numeric predicate accepts a unary plus on its operand, including `+$1`. In a t
 Parentheses around a literal or signed parameter preserve its value. Mixed unary signs apply equally to numeric literals and bound numbers. With `-50` bound to `$1`, `-$1` and `(+ -$1)` both mean `50`. Both `+ -42` and `- +42` compare as `-42` on numeric columns and as the text `-42` on text columns.
 
 In ordinary single-quoted patterns, `%` is a wildcard and `"` is literal. Explicit `ESCAPE`, any backslash (including `\b`, `\%` and `\_`) and the single-character wildcard `_` fail with `42601`. This includes `_` in numeric operands such as `1_0` and `CAST(1_0 AS TEXT)`. Escape strings (`E'…'`), dollar-quoted strings and Unicode escape strings (`U&'…'`) are outside this pattern contract.
+
+# `defra.pg_compat.null_window`: A NULL page bound is omitted independently
+
+- **Parents:** ["defra.pg_compat.parameters"]
+- **Scenarios:** ["pg_compat::prepared::null_page_bounds_are_omitted_independently"]
+
+For an ordinary or joined `SELECT`, a literal or bound `LIMIT NULL` leaves rows uncapped and `OFFSET NULL` skips no rows. Each preserves the other bound. When both are null all matching rows remain. `LIMIT 0` returns no rows, and `OFFSET 0` skips none. Invalid numeric bounds are still refused.
+
 
 # `defra.pg_compat.where.nulls`: Negation does not turn an unknown predicate into a match
 
@@ -195,3 +226,33 @@ Unsupported forms return SQLSTATE `42601`:
 
 When `api.pubkey_path` and `api.privkey_path` are configured, the Postgres wire endpoint accepts both an `SSLRequest` followed by TLS and a direct TLS ClientHello, using the same certificate files and rustls/AWS-LC provider as HTTPS, which prefers `X25519MLKEM768`. A TLS client negotiates `X25519MLKEM768` when it offers that group, and `ClientInfo::is_secure` reports true for the session. The endpoint advertises the `postgresql` ALPN protocol, which libpq requires on direct TLS; a client that offers no ALPN still connects. Bytes a client sends after its `SSLRequest` and before the TLS handshake close the connection, as PostgreSQL refuses unencrypted data there. With `api.pg_require_tls` set, a client that sends a startup packet or a cancel request without TLS is refused with a fatal SQLSTATE `28000` error saying `TLS is required on this Postgres endpoint`; without the setting, plaintext remains accepted. Configuring `api.pg_require_tls` without certificates is invalid; `defradb start` checks this on its effective configuration, after start flags and the rootdir's `certs/server.crt` and `certs/server.key`, so either can satisfy a setting from `config.yaml`.
 
+
+# `defra.pg_compat.foreign_key_access`: A reference between tables is a change to both
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::foreign_key_access::a_reference_the_caller_may_not_change_is_refused_and_never_followed", "wire::a_cascading_reference_needs_the_permission_that_changes_both_tables", "wire::a_reference_to_a_table_not_yet_created_needs_the_node_permission", "wire::a_reference_is_not_followed_into_a_collection_that_took_a_tables_name", "wire::a_reference_is_checked_again_after_the_table_it_belongs_to_is_made", "wire::a_cascade_resolves_its_tables_in_the_snapshot_of_its_transaction", "wire::a_reference_of_the_table_a_create_table_made_binds_the_collection_it_is_now", "bridge::tests::the_names_of_a_reference_are_graphql_names"]
+
+A `CREATE TABLE ... REFERENCES` or `ALTER TABLE ... ADD FOREIGN KEY` registers a reference, which a later `DELETE` of any session follows only if it is declared `ON DELETE CASCADE` (one without that action is checked and stored, and no delete follows it). It is refused with `42501` unless the caller holds `patch-collection` on each collection it joins: both tables for an `ALTER TABLE`, and each table a `CREATE TABLE` points to, and, once it is made, the table it creates. A reference to a table that does not exist yet needs `patch-collection` node-wide, as it applies to whichever collection takes that name. The columns and tables a reference names are GraphQL names (`unsupported SQL: Names must match /^[_a-zA-Z][_a-zA-Z0-9]*$/ but "<name>" does not.`). A reference, and the primary key of a new table, is registered only after the statement succeeds, so a `CREATE TABLE` that fails registers nothing. It is checked again, with the session, immediately before it is registered, and a `CREATE TABLE` that is refused then leaves its table. That check covers the table it made, as the collection it is by then (`42501` unless the caller may patch it), and a table that is gone by then registers nothing (`42P01`, to every caller, before any permission is asked of them). A reference is of the collections its tables were when it was registered (a table that did not exist is any collection that takes its name): a `DELETE` does not follow it into a collection that has since taken a table's name, the names resolved as the transaction the delete runs in sees them. The deletes of a cascade run as the session that deletes, with its own permissions.
+
+# `defra.pg_compat.identifiers`: A statement's identifiers are GraphQL names
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::identifiers::a_statement_naming_something_that_is_not_a_graphql_name_is_refused_and_runs_nothing", "bridge::tests::every_identifier_of_a_statement_is_a_graphql_name", "wire::a_join_wildcard_refuses_a_stored_column_that_is_not_a_graphql_name"]
+
+Every table and column a `SELECT`, `INSERT`, `UPDATE`, `DELETE` or reference names, and every selection alias, that is written into the GraphQL it becomes is a GraphQL name, `/^[_a-zA-Z][_a-zA-Z0-9]*$/`, wherever it is written, and wherever the statement is run without a clause and the clause is read for its names: a name that only a clause the statement drops holds is not read. A statement with any other name is refused with `unsupported SQL: Names must match /^[_a-zA-Z][_a-zA-Z0-9]*$/ but "<name>" does not.` and nothing runs. A `RETURNING` item other than a column or `*` is refused with `unsupported SQL: unsupported RETURNING item: <item>`. The columns `SELECT *` expands to over a join are the stored definitions', and one that is not a GraphQL name is refused the same way. The label of an output column that is not written into GraphQL may be any text: that of an aggregate, of a column of a grouped projection and of a column of a join, and a key of a join's `GROUP BY` that is exactly such a label, unless it is also a stored column of a joined table, which is a column name as it is the one the request reads (any other key of it is a column name). A column of the projection of a `GROUP BY` is refused as any other is, whether or not it is grouped on, through the parentheses and casts around it, and so is the argument of an aggregate over a join, a column of a join's `WHERE` (`42601`, not as a column the join does not have) and a conflict target (before it is refused as not in the column list). A projection of a `GROUP BY` that is not a column or an aggregate is refused with `unsupported SQL: unsupported SELECT expression: <expression>`, as the answer would leave it out. Every column a foreign key lists is a name, not only the pair it stores.
+
+# `defra.pg_compat.ddl_transaction`: What a DDL statement registers follows its transaction
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::ddl_transaction::a_rolled_back_reference_is_never_followed", "pg_compat::ddl_transaction::a_committed_reference_cascades", "pg_compat::ddl_transaction::a_statement_outside_a_block_registers_at_once", "pg_compat::ddl_transaction::a_reference_is_private_to_its_transaction_until_it_commits", "pg_compat::ddl_transaction::a_failed_block_commits_nothing", "pg_compat::ddl_transaction::a_refused_commit_registers_nothing", "pg_compat::ddl_transaction::keys_and_indexes_follow_their_transaction", "handler::ddl::tests::staged_statements_come_back_in_order", "pg_compat::ddl_transaction::a_transaction_stages_a_bounded_amount", "pg_compat::ddl_transaction::a_session_that_ends_registers_nothing", "pg_compat::ddl_transaction::references_follow_their_transaction_in_the_catalog", "handler::ddl::tests::a_transaction_stages_a_bounded_amount", "handler::ddl::tests::a_transaction_may_stage_exactly_the_bound", "wire::a_commit_publishes_what_its_block_registered_when_it_is_durable", "wire::a_session_its_token_ends_publishes_nothing_it_staged", "handler::tests::a_commit_that_lands_after_its_caller_went_away_still_publishes", "handler::tests::a_transaction_that_ends_without_committing_keeps_no_hand_over", "handler::auth::tests::a_startup_parameter_cannot_stage_ddl"]
+
+A `CREATE TABLE ... REFERENCES`, `CREATE TABLE ... PRIMARY KEY`, `CREATE INDEX` or `ALTER TABLE ... ADD FOREIGN KEY` run between `BEGIN` and its end registers the references, keys and indexes it declares for that transaction alone. The statements that follow in the same block see them: a `DELETE` cascades through a reference the block registered, and the catalog queries list its keys and indexes. No other session sees them. `COMMIT` publishes everything the block registered together, in statement order, by a hook `BEGIN` registered on the transaction before any of the block's statements could register one, so it is the first hook the commit runs once it is durable, ahead of the hooks those statements registered, and it awaits nothing. The references are therefore public before any hook that can take long has run, and while the commit has not yet returned to its caller; but nothing serialises the durable commit and the hook, so a session that reads in the few instructions between them can still miss a reference of the rows it sees. The hand-over belongs to the transaction, not to the `COMMIT` statement: a commit that lands after that statement was dropped still publishes, and one that fails, or a transaction that ends without committing, takes its hand-over back. `ROLLBACK`, `ABORT`, a `COMMIT` of a block that failed (which rolls back), a `COMMIT` the database refuses, and a session that ends or whose login expires register nothing: a later `DELETE` does not follow a reference of such a block, and a later block does not inherit it. Outside a block a statement registers at once. A block may stage at most 1 MiB (1048576 bytes) of DDL, counted as the bytes of its log: the statement that would take it past that is refused with `54000` and `a transaction may stage at most 1048576 bytes of DDL; roll back and declare less in each transaction`; like any refused statement it fails the block, which then ends with `ROLLBACK` (a `COMMIT` rolls back).
+
+The collection a `CREATE TABLE` makes is not part of the transaction: it exists whatever becomes of the block, and only what the statement registered about it (its references, primary key and indexes) follows the transaction.
+
+# `defra.pg_compat.create_table_access`: A table is made as the session that asked for it
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::create_table_access::a_table_is_made_as_the_session_that_asked_for_it", "pg_compat::create_table_access::a_table_is_made_by_any_session_while_access_control_is_off"]
+
+A `CREATE TABLE` adds its collection as the identity its session logged in as, so a node with access control on decides by that identity, as it does for a collection added over any other surface (`defra.acp.nac_collection_scope.create`). A session that holds `create-collection` or `patch-collection` makes the table and owns it (`defra.acp.nac_collection_scope.owner_recorded`), and so may then change it. A session that never logged in is anonymous and holds neither unless the node grants the wildcard. One the wildcard lets in makes the table but does not own it, since no owner is recorded for an anonymous creator, so owning it never lets that session change it. A session that holds neither is refused with `42501` and `not authorized to perform operation. Permission: patch-collection`, and no table is made. Inside `BEGIN` it is made as the same session, so a refusal fails the block. With node access control off nothing changes: every session may make a table.
