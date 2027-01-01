@@ -57,7 +57,7 @@ fn collection_version_patch_view_source_query_name_is_not_a_graphql_name() {
             .into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type View @materialized(if: false) { name: String }".into(),
+                sdl: "type View @storage(mode: OnDemand) { name: String }".into(),
                 ..Default::default()
             }
             .into(),

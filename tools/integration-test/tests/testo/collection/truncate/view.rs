@@ -30,7 +30,7 @@ fn truncate_collection_view_add_removes_document() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: true) {
+                    type UserView @storage(mode: Materialized) {
                         name: String
                     }
                 "#
@@ -121,7 +121,7 @@ fn truncate_collection_view_add_truncating_source_does_not_truncate_view() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: true) {
+                    type UserView @storage(mode: Materialized) {
                         name: String
                     }
                 "#
