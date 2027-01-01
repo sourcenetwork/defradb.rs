@@ -243,3 +243,59 @@ fn source_mutation_rejects_unbound_persistent_store() {
     })
     .unwrap();
 }
+
+/// While NAC is off or was never set up there is no decision, for a named
+/// identity and for the wildcard, from the published snapshot and from a store
+/// without one: a caller that requires NAC is never handed the ordinary "yes".
+#[test]
+fn nac_that_is_off_has_no_decision_to_give() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let backing: [Arc<dyn acp::ZanzibarStore>; 2] = [
+            Arc::new(PersistentZanzibarStore::from_store(store)),
+            Arc::new(acp::MemoryZanzibarStore::new()),
+        ];
+        for zanzibar in backing {
+            let manager = NacManager::new(zanzibar, NacConfig::new());
+            let owner = Did::new("did:key:owner").unwrap();
+            let stranger = Did::new("did:key:stranger").unwrap();
+            let add = [NodePermission::P2pCollectionAdd];
+            let decided = |identity: Did| {
+                let manager = &manager;
+                async move { manager.decide_while_enabled(&identity, &add).await.unwrap() }
+            };
+
+            manager.initialize(None).await.unwrap();
+            for identity in [owner.clone(), Did::wildcard()] {
+                assert_eq!(decided(identity).await, None, "never set up");
+            }
+            manager.enable(&owner).await.unwrap();
+            assert_eq!(decided(owner.clone()).await, Some(NodeDecision::Granted));
+            assert_eq!(
+                manager.decide_while_enabled(&stranger, &[]).await.unwrap(),
+                Some(NodeDecision::Granted),
+                "no permission asked, only the status"
+            );
+            for identity in [stranger, Did::wildcard()] {
+                assert_eq!(decided(identity).await, Some(NodeDecision::Refused(add[0])));
+            }
+            let caller = db::NacCaller {
+                identity: Some(owner.clone()),
+                node: None,
+            };
+            manager.disable_as(&caller).await.unwrap();
+            for identity in [owner.clone(), Did::wildcard()] {
+                assert_eq!(
+                    manager.decide(&identity, &add).await.unwrap(),
+                    NodeDecision::Granted
+                );
+                assert_eq!(decided(identity).await, None, "disabled");
+            }
+            assert_eq!(
+                manager.decide_while_enabled(&owner, &[]).await.unwrap(),
+                None
+            );
+        }
+    })
+    .unwrap()
+}

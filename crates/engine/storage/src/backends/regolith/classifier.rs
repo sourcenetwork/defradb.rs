@@ -1,11 +1,13 @@
 //! The store's key classes, declared to regolith's commit validator.
 //!
-//! The class of every family is declared once, in `families`: blocks are
-//! content addressed, the arrival journal is a log, and every other key is
-//! ordinary. A head set is one ordinary key: a merge into it is blind at every
-//! class, and it is read with `get_parts(key, &[])`, which validates nothing.
-//! A key a family does not recognise, or one cut short or malformed, stays
-//! ordinary.
+//! The class of every family is declared once, in `families`: blocks and
+//! pieces are content addressed under the shape of key their family names, the
+//! arrival journal is a log, and every other key is ordinary. A content
+//! addressed key that does not have its family's shape names no bytes, so it
+//! stays ordinary. A head set is one ordinary key: a merge into it is blind at
+//! every class, and it is read with `get_parts(key, &[])`, which validates
+//! nothing. A key a family does not recognise, or one cut short or malformed,
+//! stays ordinary.
 
 use regolith::{KeyClass, KeyClassifier};
 
@@ -20,12 +22,10 @@ impl KeyClassifier for DefraKeyClassifier {
         };
         match family.class() {
             Class::Ordinary => KeyClass::Ordinary,
-            // CID parsing uses fixed-size multihash storage and allocates
-            // nothing.
-            Class::ContentAddressed if cid::Cid::try_from(family.rest(key)).is_ok() => {
+            Class::ContentAddressed(shape) if shape.matches(family.rest(key)) => {
                 KeyClass::ContentAddressed
             }
-            Class::ContentAddressed => KeyClass::Ordinary,
+            Class::ContentAddressed(_) => KeyClass::Ordinary,
             Class::Log => KeyClass::Log,
         }
     }

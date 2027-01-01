@@ -64,11 +64,15 @@ impl ManageRequester for ManageClient {
 
 /// Preserve a p2p [`Error`], normalizing the
 /// authorization-denied case to the [`crate::MANAGE_UNAUTHORIZED`] sentinel so the HTTP layer
-/// can detect it regardless of the inner message.
+/// can detect it regardless of the inner message. A target whose node access
+/// control is off refuses with text of its own, passed on as it is.
 fn map_error(error: Error) -> crate::Error {
     match error {
         denied @ Error::Unauthorized(_) => {
             crate::Error::ManagementDenied(crate::CapturedCause::new(denied))
+        }
+        Error::Transport(refusal) if crate::management_refused(&refusal) => {
+            crate::Error::Management(refusal)
         }
         other => other.into(),
     }
@@ -175,6 +179,14 @@ mod boundary_tests {
         assert!(
             matches!(source.cause(), p2p::Error::Unauthorized(reason) if reason == "provider refused the actor")
         );
+    }
+
+    #[test]
+    fn a_target_without_node_access_control_is_quoted_exactly() {
+        let refusal = defra_core::P2P_MANAGEMENT_REFUSED;
+        let error = map_error(p2p::Error::Transport(refusal.to_owned()));
+        assert!(matches!(&error, crate::Error::Management(text) if text == refusal));
+        assert_eq!(error.to_string(), refusal);
     }
 
     #[test]

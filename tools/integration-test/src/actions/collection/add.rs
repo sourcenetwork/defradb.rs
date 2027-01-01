@@ -149,13 +149,15 @@ impl AddCollection {
                 Self::name()
             )));
         }
-        match go && self.sdl.as_str().contains("@chunk") {
-            true => Err(Failure::unsupported(format!(
-                "{} directive @chunk on a Go node",
+        if let Some(directive) =
+            crate::actions::shared::rust_only_directive(self.sdl.as_str()).filter(|_| go)
+        {
+            return Err(Failure::unsupported(format!(
+                "{} directive {directive} on a Go node",
                 Self::name()
-            ))),
-            false => Ok(()),
+            )));
         }
+        Ok(())
     }
 }
 

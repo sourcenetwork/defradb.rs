@@ -22,6 +22,7 @@ pub mod composite_persist;
 mod create_gate;
 mod definition;
 mod definition_chunks;
+mod definition_pieces;
 mod dispatch;
 mod doc_identity;
 mod encryption;

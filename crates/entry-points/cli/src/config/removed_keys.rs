@@ -1,7 +1,8 @@
 //! Compatibility for settings removed from older Rust config files.
 
 use serde::Deserialize;
-use serde_yaml::{Mapping, Value};
+
+use super::yaml_value::{ConfigYamlError, YamlMap, YamlValue};
 
 /// A removed `acp` key and what the operator does instead.
 const REMOVED_ACP_KEYS: &[(&str, &str)] = &[
@@ -75,7 +76,7 @@ pub struct PendingNetError {
 }
 
 impl PendingNetError {
-    fn new(key: super::NetSetting, path: &std::path::Path, error: serde_yaml::Error) -> Self {
+    fn new(key: super::NetSetting, path: &std::path::Path, error: ConfigYamlError) -> Self {
         Self {
             key,
             path: path.to_path_buf(),
@@ -85,21 +86,21 @@ impl PendingNetError {
 }
 
 pub(super) fn apply(
-    root: &mut Value,
+    root: &mut YamlValue,
     path: &std::path::Path,
     warnings: &mut Vec<String>,
     pending: &mut Vec<PendingNetError>,
 ) {
-    if let Some(Value::Mapping(acp)) = root.get_mut("acp") {
+    if let Some(YamlValue::Map(acp)) = root.get_mut("acp") {
         for (key, instead) in REMOVED_ACP_KEYS {
-            if acp.remove(*key).is_some() {
+            if acp.remove(key).is_some() {
                 warnings.push(format!("acp.{key} is ignored: {instead}"));
             }
         }
     }
-    if let Some(Value::Mapping(net)) = root.get_mut("net") {
+    if let Some(YamlValue::Map(net)) = root.get_mut("net") {
         for (key, instead) in REMOVED_NET_KEYS {
-            if net.remove(*key).is_some() {
+            if net.remove(key).is_some() {
                 warnings.push(format!("net.{key} is ignored: {instead}"));
             }
         }
@@ -132,7 +133,7 @@ pub(super) fn apply(
 /// value the flags leave: a `--pinc-allowed-peers` flag replaces the file's
 /// list, so its failure does not fail the start.
 fn migrate_allowlist(
-    net: &mut Mapping,
+    net: &mut YamlMap,
     path: &std::path::Path,
     warnings: &mut Vec<String>,
     pending: &mut Vec<PendingNetError>,
@@ -141,9 +142,7 @@ fn migrate_allowlist(
     const NEW: &str = "pinc_allowed_peers";
 
     let migration = |reason: &str| migration_error(OLD, NEW, reason, "the intended pinc peer IDs");
-    let current = |reason: &str| {
-        <serde_yaml::Error as serde::de::Error>::custom(format!("invalid net.{NEW}: {reason}"))
-    };
+    let current = |reason: &str| ConfigYamlError::Invalid(format!("invalid net.{NEW}: {reason}"));
     let legacy = net.remove(OLD);
     // A value that cannot be read is taken out of the map, so the strict
     // parser does not report it first in its own words, and the failure is
@@ -172,7 +171,7 @@ fn migrate_allowlist(
         return;
     }
     match legacy.as_sequence() {
-        Some(peers) if peers.is_empty() => {
+        Some([]) => {
             warnings.push(format!(
                 "net.{OLD} is empty and ignored; net.{NEW} is unchanged"
             ));
@@ -215,9 +214,9 @@ fn migrate_allowlist(
     }
 }
 
-type PeerIdError = fn(&str) -> serde_yaml::Error;
+type PeerIdError = fn(&str) -> ConfigYamlError;
 
-fn parse_peer_ids(value: &Value, error: PeerIdError) -> Result<Vec<String>, serde_yaml::Error> {
+fn parse_peer_ids(value: &YamlValue, error: PeerIdError) -> Result<Vec<String>, ConfigYamlError> {
     let peers = value
         .as_sequence()
         .ok_or_else(|| error("expected a list"))?;
@@ -245,7 +244,7 @@ fn parse_peer_ids(value: &Value, error: PeerIdError) -> Result<Vec<String>, serd
 /// `--pinc-bind-addr` or `--pinc-bind-port` flag fails the start for its own
 /// value instead.
 fn migrate_bind<T>(
-    net: &mut Mapping,
+    net: &mut YamlMap,
     old: &str,
     new: &str,
     key: super::NetSetting,
@@ -255,10 +254,9 @@ fn migrate_bind<T>(
 ) where
     T: serde::de::DeserializeOwned + PartialEq,
 {
-    let parse = |key: &str, raw: &Value| {
-        Option::<T>::deserialize(raw).map_err(|err| {
-            <serde_yaml::Error as serde::de::Error>::custom(format!("invalid net.{key}: {err}"))
-        })
+    let parse = |key: &str, raw: &YamlValue| {
+        Option::<T>::deserialize(raw.clone())
+            .map_err(|err| ConfigYamlError::Invalid(format!("invalid net.{key}: {err}")))
     };
     let legacy = net.remove(old);
     // The outer option says whether the key is there at all: a key set to
@@ -315,8 +313,8 @@ fn migrate_bind<T>(
     }
 }
 
-fn migration_error(old: &str, new: &str, reason: &str, intended: &str) -> serde_yaml::Error {
-    <serde_yaml::Error as serde::de::Error>::custom(format!(
+fn migration_error(old: &str, new: &str, reason: &str, intended: &str) -> ConfigYamlError {
+    ConfigYamlError::Invalid(format!(
         "cannot migrate net.{old}: {reason}; set net.{new} to {intended} and remove net.{old}"
     ))
 }
@@ -372,7 +370,7 @@ mod tests {
             keys,
             ["iroh_allowed_peers", "iroh_bind_addr", "iroh_bind_port"]
         );
-        let mut root = serde_yaml::from_str(
+        let mut root = crate::config::yaml_value::parse_yaml_value(
             "net:\n  iroh_allowed_peers: []\n  iroh_bind_addr: null\n  iroh_bind_port: null\n",
         )
         .unwrap();

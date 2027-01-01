@@ -540,9 +540,7 @@ pub(crate) fn store_named(config: Option<&str>, start_args: &[String]) -> bool {
 /// Whether a `config.yaml` body sets `section.key`, whatever its value: the
 /// loaded config cannot tell a key written as its default from one left out.
 pub(crate) fn config_names(config: Option<&str>, section: &str, key: &str) -> bool {
-    config
-        .and_then(|body| serde_yaml::from_str::<serde_yaml::Value>(body).ok())
-        .is_some_and(|file| file.get(section).and_then(|s| s.get(key)).is_some())
+    config.is_some_and(|body| cli::config::config_names(body, section, key))
 }
 
 /// Whether the node signs: it says so, or the `signed-docs` multiplier turns

@@ -12,6 +12,10 @@
 //! and the boundaries are a fixed distance apart, so a small value is mostly
 //! the one piece.
 //!
+//! The `store` group is the piece store over the engine: a piece put that is new
+//! to the store, the same piece put again once it is stored, and a 4 KiB window
+//! of a three-part piece read across the part boundary it straddles.
+//!
 //! `cut` and `hash` are byte rates over the value itself. The `list` group is a
 //! byte rate over the list's own encoding instead — forty bytes per piece at
 //! these sizes, where a length spends its full five bytes, so tens of bytes to a
@@ -19,11 +23,29 @@
 //! that size but out of step with the two above.
 
 use std::hint::black_box;
+use std::sync::Arc;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use pieces::{CutSpec, PieceCutter, PieceHash, PieceList, PieceSizes};
+use storage::corekv::engine_retry_options;
+use storage::stores::piece_store::PieceStore;
+use storage::RegolithStore;
 
 const SIZES: [usize; 3] = [1 << 20, 4 << 20, 16 << 20];
+
+/// The bytes each part of a split piece holds, as the store lays pieces out.
+const PART_LEN: usize = storage::stores::piece_layout::PART_LEN;
+
+/// A piece of a size past the part the store lays pieces out at, so a put
+/// writes a header and two parts.
+const PIECE: usize = PART_LEN + 1;
+
+/// The piece a range read is taken from: three parts, so a window can straddle
+/// a part boundary without reaching the piece's end.
+const READ_PIECE: usize = 3 * PART_LEN;
+
+/// The bytes a range read of a piece returning to a client touches.
+const WINDOW: usize = 4 * 1024;
 
 /// A value no compressor could shrink, so the cut sees real entropy rather than
 /// a long repeated run a content-defined boundary would never fall inside.
@@ -86,5 +108,71 @@ fn list(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, cut, hash, list);
+/// A piece new to the store put, the same piece put again once stored, and a
+/// window of a split piece read across a part boundary, over an in-memory
+/// engine.
+fn store(c: &mut Criterion) {
+    let store = Arc::new(RegolithStore::in_memory().expect("an in-memory store"));
+    let pieces =
+        PieceStore::new(store, engine_retry_options(5)).expect("an in-memory store takes a part");
+    let bytes = value(PIECE);
+    let stored = workers::block_on(pieces.put(&bytes))
+        .expect("the store to run")
+        .expect("a piece");
+    let read_bytes = value(READ_PIECE);
+    let read_hash = workers::block_on(pieces.put(&read_bytes))
+        .expect("the store to run")
+        .expect("a piece");
+    // The window straddles the first part boundary: a read of it reaches two
+    // parts, which is the path a client's range read takes.
+    let window = PART_LEN - WINDOW / 2..PART_LEN + WINDOW / 2;
+
+    let mut group = c.benchmark_group("piece_store");
+    group.throughput(Throughput::Bytes(PIECE as u64));
+    // A store of its own and a piece it does not hold, per iteration: a reused
+    // store or a reused piece would measure the has-first skip instead.
+    let mut seed = 0u64;
+    group.bench_function("put", |b| {
+        b.iter_batched(
+            || {
+                seed += 1;
+                let store = Arc::new(RegolithStore::in_memory().expect("an in-memory store"));
+                let pieces = PieceStore::new(store, engine_retry_options(5))
+                    .expect("an in-memory store takes a part");
+                let mut piece = value(PIECE);
+                piece[..8].copy_from_slice(&seed.to_le_bytes());
+                (pieces, piece)
+            },
+            // The store is handed back so its teardown is billed to the
+            // batch's output, dropped after the measurement ends.
+            |(pieces, piece)| {
+                workers::block_on(pieces.put(black_box(&piece)))
+                    .expect("the store to run")
+                    .expect("a piece");
+                pieces
+            },
+            criterion::BatchSize::PerIteration,
+        )
+    });
+    // The other side of the same call: a piece the store holds, rewritten.
+    group.bench_function("put_stored", |b| {
+        b.iter(|| {
+            workers::block_on(pieces.put(black_box(&bytes)))
+                .expect("the store to run")
+                .expect("a piece")
+        })
+    });
+    debug_assert!(stored == PieceHash::of(&bytes));
+    group.throughput(Throughput::Bytes(WINDOW as u64));
+    group.bench_function("read_range", |b| {
+        b.iter(|| {
+            workers::block_on(pieces.read_range(read_hash, black_box(window.clone())))
+                .expect("the store to run")
+                .expect("a window")
+        })
+    });
+    group.finish();
+}
+
+criterion_group!(benches, cut, hash, list, store);
 criterion_main!(benches);

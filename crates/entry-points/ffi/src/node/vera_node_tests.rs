@@ -2,7 +2,6 @@
 //! running in the test process.
 
 use std::ffi::{c_char, c_int, CStr};
-use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use kovan_map::HopscotchMap;
@@ -134,12 +133,12 @@ fn start_vera_node(directory: &std::path::Path) -> Result<HostedNode, StartError
                 devices: Vec::new(),
             },
             device: HostDevice::Alone,
-            listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            listen: edge::testing::reserved_loopback(),
             dialable: None,
             start_deadline: Duration::from_secs(60),
             stop_deadline: Duration::from_secs(30),
         },
-        Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+        Some(edge::testing::reserved_loopback()),
         edge,
     );
     Ok(edge.block_on(start)??)

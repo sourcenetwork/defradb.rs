@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn an_empty_section_writes_nothing() {
         assert_eq!(
-            serde_yaml::to_string(&WorkersConfig::default()).unwrap(),
+            serde_saphyr::to_string(&WorkersConfig::default()).unwrap(),
             "{}\n"
         );
     }

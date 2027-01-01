@@ -48,7 +48,7 @@ impl Home {
             directory.path(),
             EmbeddedVeraActor::Signer(Arc::clone(&signer)),
             Vec::new(),
-            Some(([127, 0, 0, 1], 0).into()),
+            Some(edge::testing::reserved_loopback()),
             |builder| builder.with_http(defra_node::HttpConfig::with_listener(listener).unwrap()),
         )
         .await

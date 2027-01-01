@@ -3,6 +3,8 @@
 //! This module provides the `DocFetcher` trait which abstracts storage access
 //! for query execution, along with result types for handling partial fetches.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use document::{CommitRow, Document, NormalValue};
@@ -13,6 +15,9 @@ use storage::corekv::{MaybeSend, MaybeSendSync};
 use crate::doc_stream::DocStream;
 use crate::error::Result;
 use crate::planner::index_selection::IndexScanParams;
+
+/// The field names a scan needs materialized from each stored document.
+pub type FieldProjection = Arc<RapidHashSet<String>>;
 
 /// Maximum documents returned per bounded raw page in [`RawDocStream::next_page`].
 pub const RAW_PAGE_MAX_DOCS: usize = 256;

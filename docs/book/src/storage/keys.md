@@ -12,9 +12,10 @@ implementing `KeyClassifier` ([`crates/engine/storage/src/backends/regolith/clas
 - **Ordinary**: last-writer-wins keys. A read of an Ordinary key inside a write
   transaction is validated at commit (an identical rewrite is not a change), and two
   different puts of the same key race; one wins.
-- **ContentAddressed**: the key *is* the content's hash (a CID). Identical writes are
-  literally the same bytes, so both commit; different bytes under one block key are
-  rejected. A read that found the key is validated only for removal.
+- **ContentAddressed**: the key *is* the content's hash (a CID), in the shape its family
+  names: the CID alone, or the CID and the four big-endian bytes of a piece's part index.
+  Identical writes are literally the same bytes, so both commit; different bytes under one
+  block key are rejected. A read that found the key is validated only for removal.
 - **Log**: a commit-ordered, engine-assigned append-only sequence. Writes never conflict;
   the engine assigns positions in commit order (the arrival journal).
 - **CommutativePrefix**: keys whose writes commute within a prefix, so a scan of the
@@ -24,9 +25,11 @@ implementing `KeyClassifier` ([`crates/engine/storage/src/backends/regolith/clas
 
 The classifier is one lookup: it finds the key's family in a static table
 (`families::family_of`) and maps the family's `Class` to the engine class. A
-`ContentAddressed` family key that does not parse as a CID falls back to Ordinary; a key
-of no family, cut short or malformed, stays Ordinary. Unknown keys are never rejected:
-they are simply ordinary.
+`ContentAddressed` family key whose rest is not its family's shape falls back to
+Ordinary: a key that does not parse as a CID, one with bytes after a CID where the family
+names a CID alone, or one whose bytes after a part's CID are not exactly four. A key of no
+family, cut short or malformed, stays Ordinary. Unknown keys are never rejected: they are
+simply ordinary.
 
 ## The family table
 
@@ -39,6 +42,9 @@ then the family prefix. First match wins; longer prefixes sort before shorter on
 |---|---|---|
 | `bm` | Ordinary | block merge markers |
 | `b` | ContentAddressed | blocks, keyed by CID |
+| `t` | ContentAddressed | prolly tree nodes, keyed by CID |
+| `fp` | ContentAddressed | parts of a piece, keyed by its CID and four index bytes |
+| `f` | ContentAddressed | pieces and piece lists, keyed by CID; in no namespace |
 | `s/arrival/` | Log | arrival journal: head, rows, once keys |
 | `h/hd/` | Ordinary | document head sets |
 | `h/hc/` | Ordinary | collection head sets |

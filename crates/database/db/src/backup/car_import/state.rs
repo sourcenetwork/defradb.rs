@@ -212,11 +212,7 @@ pub(super) async fn name_policies(
                         }
                     }
                     version.policy = Some(policy.clone());
-                    let bytes = serde_json::to_vec(&version).map_err(|error| {
-                        BackupError::Corrupt(format!(
-                            "collection version {version_id} does not encode: {error}"
-                        ))
-                    })?;
+                    let bytes = crate::definition::stored_definition(&version)?;
                     systemstore.set(&key, &bytes).await?;
                 }
                 Ok(())
@@ -225,13 +221,12 @@ pub(super) async fn name_policies(
         .await
 }
 
-/// Marks each stored version the backup records as `@branchable` so: a
-/// collection definition block commits to `@branchable` only under a
-/// governance root, so the merged definition of one without it reads as a
-/// plain collection, and the record is where the flag comes from. A version
-/// the node serves as a plain collection is refused: the file would give a
-/// collection whose documents have no collection history one
-/// (`defra.backup.car.import.populated`).
+/// Marks each stored version the backup records as `@branchable` so: the
+/// record carries the flag whatever the definition block states, so a file
+/// whose definition block predates the flag being in the delta still restores
+/// a branchable collection. A version the node serves as a plain collection
+/// is refused: the file would give a collection whose documents have no
+/// collection history one (`defra.backup.car.import.populated`).
 pub(super) async fn mark_branchable(
     caller: &RequestContext,
     database: &Arc<DB>,
@@ -277,11 +272,7 @@ pub(super) async fn mark_branchable(
                         );
                     }
                     version.is_branchable = true;
-                    let bytes = serde_json::to_vec(&version).map_err(|error| {
-                        BackupError::Corrupt(format!(
-                            "collection version {version_id} does not encode: {error}"
-                        ))
-                    })?;
+                    let bytes = crate::definition::stored_definition(&version)?;
                     systemstore.set(&key, &bytes).await?;
                 }
                 Ok(())
@@ -396,12 +387,7 @@ pub(super) async fn relate(
                         &version,
                     )
                     .await?;
-                    let bytes = serde_json::to_vec(&version).map_err(|error| {
-                        BackupError::Corrupt(format!(
-                            "collection version {} does not encode: {error}",
-                            entry.version_id
-                        ))
-                    })?;
+                    let bytes = crate::definition::stored_definition(&version)?;
                     systemstore.set(&key, &bytes).await?;
                     if served_now {
                         let collection = crate::collection::Collection::load_index_actions(
@@ -1308,5 +1294,40 @@ mod tests {
         order_fields(&mut fields, &order);
         let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
         assert_eq!(names, ["_docID", "dogs", "name", "note"]);
+    }
+
+    /// A record restores a field only under a GraphQL name.
+    #[test]
+    fn a_carried_field_is_restored_only_under_a_graphql_name() {
+        use schema::CType;
+
+        let relation = |name: &str| car::record::RelationField {
+            name: name.to_string(),
+            relation_name: "dog_user".to_string(),
+            primary: false,
+            uncarried: Some(car::record::UncarriedField {
+                id: "7".to_string(),
+                target: car::record::FieldTarget::Collection {
+                    id: car::record_cid(b"dogs").expect("cid"),
+                    array: true,
+                },
+                crdt: CType::Object.to_u8(),
+                custom_crdt: None,
+            }),
+        };
+        let mut fields = Vec::new();
+        assert!(relate_field(&mut fields, &relation("dogs")).expect("a name restores"));
+
+        // The version a record restores is stored only under GraphQL names.
+        for name in ["dogs } other { _docID", "dog s", ""] {
+            let mut fields = Vec::new();
+            assert!(relate_field(&mut fields, &relation(name)).expect("the field restores"));
+            let version = schema::CollectionVersion::new("Users", "v", "c", fields);
+            let error = crate::definition::stored_definition(&version).expect_err(name);
+            assert!(
+                error.to_string().contains(&schema::name_refusal(name)),
+                "{name:?}: {error}"
+            );
+        }
     }
 }

@@ -29,9 +29,7 @@ pub trait WrapRpcTransport: FnOnce(Arc<dyn RpcTransport>) -> Arc<dyn RpcTranspor
 impl<F> WrapRpcTransport for F where F: FnOnce(Arc<dyn RpcTransport>) -> Arc<dyn RpcTransport> {}
 
 impl Embedded {
-    /// Starts the node, on a new port and directory each try: the RPC port
-    /// is picked before the node binds it, and another process may take it
-    /// in between.
+    /// Starts the node, on a new directory each try.
     pub async fn start() -> Self {
         let mut last = None;
         for _ in 0..3 {
@@ -45,10 +43,7 @@ impl Embedded {
 
     async fn start_once() -> vera_embedded::Result<Self> {
         let directory = tempfile::tempdir().expect("directory");
-        // A port that was free a moment ago; the node binds it next.
-        let rpc = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("free port");
+        let rpc = edge::testing::reserved_loopback();
         let node = HostedNode::start_serving(
             HostConfig {
                 transport: Default::default(),
@@ -66,7 +61,7 @@ impl Embedded {
                     devices: Vec::new(),
                 },
                 device: vera_embedded::HostDevice::Alone,
-                listen: "127.0.0.1:0".parse().expect("address"),
+                listen: edge::testing::reserved_loopback(),
                 dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),

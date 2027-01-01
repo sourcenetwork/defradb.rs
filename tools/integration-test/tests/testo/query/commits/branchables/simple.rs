@@ -107,7 +107,7 @@ fn query_commits_branchables_with_all_fields() {
                     "_commits": [
                         {
                             "cid": m::all(json!([m::same("collectionCid"), m::unique("uniqueCid")])),
-                            "collectionVersionId": "bafyreihsneodeja4lfer5puptim3lkwvketyckrmkhfpgxm67ch5wenjwq",
+                            "collectionVersionId": "bafyreia2xlilxkrnxu6vlgbun534yxyruin2tegrcsowvyc5ik544alyp4",
                             "delta": null,
                             "docID": null,
                             "fieldName": null,
@@ -117,7 +117,7 @@ fn query_commits_branchables_with_all_fields() {
                         },
                         {
                             "cid": m::all(json!([m::same("ageCid"), m::unique("uniqueCid")])),
-                            "collectionVersionId": "bafyreihsneodeja4lfer5puptim3lkwvketyckrmkhfpgxm67ch5wenjwq",
+                            "collectionVersionId": "bafyreia2xlilxkrnxu6vlgbun534yxyruin2tegrcsowvyc5ik544alyp4",
                             "delta": "FQ==",
                             "docID": m::r("doc0_0"),
                             "fieldName": "age",
@@ -127,7 +127,7 @@ fn query_commits_branchables_with_all_fields() {
                         },
                         {
                             "cid": m::all(json!([m::same("nameCid"), m::unique("uniqueCid")])),
-                            "collectionVersionId": "bafyreihsneodeja4lfer5puptim3lkwvketyckrmkhfpgxm67ch5wenjwq",
+                            "collectionVersionId": "bafyreia2xlilxkrnxu6vlgbun534yxyruin2tegrcsowvyc5ik544alyp4",
                             "delta": "ZEpvaG4=",
                             "docID": m::r("doc0_0"),
                             "fieldName": "name",
@@ -137,7 +137,7 @@ fn query_commits_branchables_with_all_fields() {
                         },
                         {
                             "cid": m::all(json!([m::same("compositeCid"), m::unique("uniqueCid")])),
-                            "collectionVersionId": "bafyreihsneodeja4lfer5puptim3lkwvketyckrmkhfpgxm67ch5wenjwq",
+                            "collectionVersionId": "bafyreia2xlilxkrnxu6vlgbun534yxyruin2tegrcsowvyc5ik544alyp4",
                             "delta": null,
                             "docID": m::r("doc0_0"),
                             "fieldName": "_C",

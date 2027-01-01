@@ -55,6 +55,13 @@ pub enum TransactionError {
     #[error("{0}")]
     Operation(String),
 
+    /// An operation inside the transaction was refused as invalid (a patch, a
+    /// document, a name). It is answered as an invalid request whatever its
+    /// message says, so a name or other text in the message cannot change the
+    /// answer. The message is the same as [`Self::Operation`]'s.
+    #[error("{0}")]
+    Invalid(String),
+
     /// A field type declaration inside the transaction was refused, in Go's
     /// words, with the code it reaches a client with.
     #[error(transparent)]
@@ -99,6 +106,11 @@ impl TransactionError {
         Self::Operation(msg.into())
     }
 
+    /// Create an invalid-operation error.
+    pub fn invalid(msg: impl Into<String>) -> Self {
+        Self::Invalid(msg.into())
+    }
+
     /// Create a write-conflict error.
     pub fn conflict(msg: impl Into<String>) -> Self {
         Self::Conflict(msg.into())
@@ -125,7 +137,7 @@ impl TransactionError {
     /// - `AlreadyFinalized`: Not retryable - the transaction was already committed
     ///   or rolled back.
     /// - `NotSupported`: Not retryable - transactions aren't available in this config.
-    /// - `Operation`, `UnsupportedFieldType`: Not retryable - the operation
+    /// - `Operation`, `Invalid`, `UnsupportedFieldType`: Not retryable - the operation
     ///   itself was refused.
     /// - `Execution`: Retryable - transient storage errors that may succeed on retry
     ///   with a new transaction.
@@ -144,7 +156,7 @@ impl TransactionError {
             Self::NotFound(_) => false,
             Self::AlreadyFinalized(_) => false,
             Self::NotSupported(_) => false,
-            Self::Operation(_) | Self::UnsupportedFieldType(_) => false,
+            Self::Operation(_) | Self::Invalid(_) | Self::UnsupportedFieldType(_) => false,
             Self::Execution(_) | Self::CommitRefused(_) => true,
             Self::Storage(source) => source.is_retriable(),
             Self::Conflict(_) => true,
@@ -193,6 +205,8 @@ pub struct Missing {
 /// Query error types
 #[derive(Debug, Error)]
 pub enum QueryError {
+    #[error("signature verification failed")]
+    SignatureVerification(#[source] identity::Error),
     #[error(transparent)]
     Rest(Box<crate::rest::RestError>),
     #[error(transparent)]
@@ -209,6 +223,9 @@ pub enum QueryError {
     /// caller answers the query another way.
     #[error("the compiled query tracks fewer documents than this index scan returns")]
     IndexScanOutgrown,
+
+    #[error("query result memory limit exceeded")]
+    ResultMemoryExceeded,
 
     #[error(transparent)]
     Documents(#[from] crate::documents::Error),
@@ -497,12 +514,14 @@ impl QueryError {
             | Self::Deadline(_)
             | Self::VectorRouting(_)
             | Self::IndexScanOutgrown
+            | Self::ResultMemoryExceeded
             | Self::Documents(_)
             | Self::Document(_)
             | Self::FragmentNesting(_)
             | Self::Transaction(_)
             | Self::Core(_)
             | Self::CoreContext { .. }
+            | Self::SignatureVerification(_)
             | Self::TransactionConflict(_)
             | Self::OwnerChanged(_)
             | Self::TransactionRetryExhausted(_)
@@ -534,6 +553,7 @@ impl QueryError {
             }
             Self::DocumentDeleted(_) => Some(crate::executor::DOCUMENT_DELETED_ERROR_CODE),
             Self::VectorPendingLimit(_) => Some(crate::executor::VECTOR_PENDING_LIMIT_ERROR_CODE),
+            Self::ResultMemoryExceeded => Some(crate::limits::RESULT_MEMORY_EXCEEDED),
             _ => None,
         }
     }

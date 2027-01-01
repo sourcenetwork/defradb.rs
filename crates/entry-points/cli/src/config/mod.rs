@@ -13,13 +13,14 @@ mod sections;
 mod signing;
 mod types;
 mod workers;
+pub(crate) mod yaml_value;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::cli::Cli;
+use crate::cli::{Cli, Command};
 use crate::error::{Error, Result};
 
 // Re-export types and sections for external use
@@ -29,6 +30,7 @@ pub use sections::{
 };
 pub use types::{AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput, StoreProfile};
 pub use workers::WorkersConfig;
+pub use yaml_value::{ConfigSerializeError, ConfigYamlError};
 // KeyringBackend is available but not currently used externally
 #[allow(unused_imports)]
 pub use types::KeyringBackend;
@@ -102,6 +104,14 @@ impl Default for Config {
     }
 }
 
+/// Whether a `config.yaml` body sets `section.key`, whatever its value: the
+/// loaded config cannot tell a key written as its default from one left out.
+pub fn config_names(body: &str, section: &str, key: &str) -> bool {
+    yaml_value::parse_yaml_value(body)
+        .ok()
+        .is_some_and(|file| file.get(section).and_then(|s| s.get(key)).is_some())
+}
+
 impl Config {
     /// Load configuration from CLI args, environment, and config file
     pub fn load(cli: &Cli) -> Result<Self> {
@@ -111,15 +121,11 @@ impl Config {
         // Load from config file if it exists, otherwise use defaults
         let config_path = rootdir.join("config.yaml");
         let mut config = if config_path.exists() {
-            let mut cfg = Self::load_from_file(&config_path)?;
-            cfg.rootdir = rootdir.clone();
-            cfg
+            Self::load_from_file(&config_path)?
         } else {
-            Self {
-                rootdir: rootdir.clone(),
-                ..Default::default()
-            }
+            Self::default()
         };
+        config.rootdir = rootdir;
 
         // Override with CLI flags (environment variables are handled by clap)
         // This now returns an error if any flag value is invalid
@@ -169,7 +175,7 @@ impl Config {
         match self.pending_net_errors.first() {
             Some(pending) => Err(Error::ParseConfig {
                 path: pending.path.clone(),
-                source: <serde_yaml::Error as serde::de::Error>::custom(pending.message.clone()),
+                source: ConfigYamlError::Invalid(pending.message.clone()),
             }),
             None => Ok(()),
         }
@@ -203,20 +209,24 @@ impl Config {
         .map_err(Error::InvalidRetrySchedule)
     }
 
-    /// Resolve the rootdir path
+    /// Anchor the root before resolving children, even on the first run
+    /// when there is no directory to canonicalize.
     fn resolve_rootdir(cli_rootdir: Option<&str>) -> Result<PathBuf> {
-        if let Some(dir) = cli_rootdir {
-            return Ok(PathBuf::from(dir));
-        }
+        let root = if let Some(dir) = cli_rootdir {
+            PathBuf::from(dir)
+        } else if let Ok(dir) = std::env::var("DEFRA_ROOTDIR") {
+            PathBuf::from(dir)
+        } else {
+            dirs::home_dir()
+                .ok_or(Error::HomeDirectory)?
+                .join(".defradb")
+        };
 
-        // Check environment variable
-        if let Ok(dir) = std::env::var("DEFRA_ROOTDIR") {
-            return Ok(PathBuf::from(dir));
+        if root.is_absolute() {
+            Ok(root)
+        } else {
+            Ok(std::env::current_dir()?.join(root))
         }
-
-        // Use default: $HOME/.defradb
-        let home = dirs::home_dir().ok_or(Error::HomeDirectory)?;
-        Ok(home.join(".defradb"))
     }
 
     /// Load configuration from a YAML file
@@ -226,15 +236,18 @@ impl Config {
             source: e,
         })?;
 
-        let parse_error = |source| Error::ParseConfig {
-            path: path.to_path_buf(),
-            source,
-        };
-        let mut value: serde_yaml::Value = serde_yaml::from_str(&contents).map_err(parse_error)?;
+        let mut value =
+            yaml_value::parse_yaml_value(&contents).map_err(|source| Error::ParseConfig {
+                path: path.to_path_buf(),
+                source: ConfigYamlError::from(source),
+            })?;
         let mut ignored_keys = go_layout::apply(&mut value);
         let mut pending_net_errors = Vec::new();
         removed_keys::apply(&mut value, path, &mut ignored_keys, &mut pending_net_errors);
-        let config: Self = serde_yaml::from_value(value).map_err(parse_error)?;
+        let config: Self = value.into_typed().map_err(|source| Error::ParseConfig {
+            path: path.to_path_buf(),
+            source: ConfigYamlError::from(source),
+        })?;
         Ok(Self {
             ignored_keys,
             pending_net_errors,
@@ -273,9 +286,12 @@ impl Config {
             self.log.color_disabled = no_color;
         }
 
-        // API
+        // API. Client commands connect to --url, so the configured address goes unused.
         if let Some(ref url) = cli.url {
-            self.api.address = url.clone();
+            self.api.address = match &cli.command {
+                Command::Client(_) => ApiConfig::default().address,
+                _ => url.clone(),
+            };
         }
 
         // Keyring
@@ -356,14 +372,15 @@ impl Config {
     pub fn resolve_paths(&mut self) {
         let rootdir = &self.rootdir;
 
-        // Datastore path
-        if !self.datastore.path.is_empty() && !Path::new(&self.datastore.path).is_absolute() {
-            self.datastore.path = rootdir.join(&self.datastore.path).display().to_string();
-        }
-
-        // Keyring path
-        if !self.keyring.path.is_empty() && !Path::new(&self.keyring.path).is_absolute() {
-            self.keyring.path = rootdir.join(&self.keyring.path).display().to_string();
+        // A non-UTF-8 working directory cannot go into a String. Leave the
+        // child relative in that case so the getters join it losslessly.
+        for path in [&mut self.datastore.path, &mut self.keyring.path] {
+            if path.is_empty() || Path::new(path).is_absolute() {
+                continue;
+            }
+            if let Ok(full) = rootdir.join(path.as_str()).into_os_string().into_string() {
+                *path = full;
+            }
         }
 
         // The hub CA a `wss://` carrier is trusted with
@@ -394,7 +411,7 @@ impl Config {
 
         let config_path = self.rootdir.join("config.yaml");
         if !config_path.exists() {
-            let yaml = serde_yaml::to_string(&Self::default())?;
+            let yaml = yaml_value::serialize_yaml(&Self::default())?;
             fs::write(&config_path, yaml).map_err(|e| Error::WriteConfig {
                 path: config_path,
                 source: e,
@@ -423,7 +440,6 @@ impl Config {
     }
 
     /// Get the full keyring path
-    #[allow(dead_code)]
     pub fn keyring_path(&self) -> PathBuf {
         if Path::new(&self.keyring.path).is_absolute() {
             PathBuf::from(&self.keyring.path)

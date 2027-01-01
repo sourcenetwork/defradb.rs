@@ -289,6 +289,31 @@ pub struct FieldDefinitionDeltaPayload {
         skip_serializing_if = "Option::is_none"
     )]
     pub policy_relation: Option<String>,
+
+    /// A `Blob` field's `@pieces` settings. They decide how its content is
+    /// cut, so two nodes must not hold one field with different settings.
+    /// Skipped when absent, so a non-`Blob` field's delta keeps its bytes.
+    #[serde(rename = "pieces", default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<PieceSettingsDelta>,
+}
+
+/// A `Blob` field's `@pieces` settings in its field's delta.
+///
+/// The members keep the casing the definition lists them in, beside the
+/// field-delta members Go names. Sizes are KiB, the one unit the SDL, the
+/// definition and the listing state them in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PieceSettingsDelta {
+    #[serde(rename = "Cutter")]
+    pub cutter: String,
+    #[serde(rename = "Version")]
+    pub version: u32,
+    #[serde(rename = "MinKiB")]
+    pub min_kib: u32,
+    #[serde(rename = "AvgKiB")]
+    pub avg_kib: u32,
+    #[serde(rename = "MaxKiB")]
+    pub max_kib: u32,
 }
 
 /// `skip_serializing_if` for a flag whose absence means false.
@@ -309,6 +334,7 @@ impl FieldDefinitionDeltaPayload {
             relative_id: None,
             immutable: false,
             policy_relation: None,
+            pieces: None,
         }
     }
 
@@ -357,6 +383,12 @@ impl FieldDefinitionDeltaPayload {
     /// Bind the field's value to a policy relation, or leave it unbound.
     pub fn with_policy_relation(mut self, relation: Option<String>) -> Self {
         self.policy_relation = relation;
+        self
+    }
+
+    /// Set a `Blob` field's `@pieces` settings.
+    pub fn with_pieces(mut self, pieces: PieceSettingsDelta) -> Self {
+        self.pieces = Some(pieces);
         self
     }
 }
@@ -408,6 +440,11 @@ pub struct CollectionDefinitionDeltaPayload {
     /// it belongs in the identity. Skipped when false.
     #[serde(rename = "branchable", default, skip_serializing_if = "is_false")]
     pub is_branchable: bool,
+
+    /// Whether the collection keeps its documents' current state only, with
+    /// no commits to replicate. Skipped when false.
+    #[serde(rename = "dagless", default, skip_serializing_if = "is_false")]
+    pub is_dagless: bool,
 
     /// The collection's policy, as a CID over its reference.
     ///
@@ -563,6 +600,7 @@ impl CollectionDefinitionDeltaPayload {
             query_transform: None,
             governance_root: None,
             is_branchable: false,
+            is_dagless: false,
             policy_cid: None,
             chunked_fields: Vec::new(),
             chunk_of: None,
@@ -599,6 +637,12 @@ impl CollectionDefinitionDeltaPayload {
     /// Mark the collection's history as one verifiable entity.
     pub fn with_branchable(mut self, is_branchable: bool) -> Self {
         self.is_branchable = is_branchable;
+        self
+    }
+
+    /// Mark the collection as keeping no commit history.
+    pub fn with_dagless(mut self, is_dagless: bool) -> Self {
+        self.is_dagless = is_dagless;
         self
     }
 

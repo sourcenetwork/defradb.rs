@@ -1,0 +1,69 @@
+name: Prune Cargo dependency caches
+
+# The repo's GitHub-hosted cache is capped at 10 GiB across everything, and
+# cargo-deps entries store the crates.io index and .crate archives plus git/db
+# and git/checkouts. A lockfile bump saves a new key and leaves the old entry
+# behind, and checkouts accumulate across git revision bumps. Only main saves,
+# so on main this keeps the newest cargo-deps entry per OS and cache group on
+# refs/heads/main for the current key version and deletes older entries, entries
+# saved by any other ref, and superseded key versions. RunsOn's S3 Magic Cache
+# is separate and not listed here.
+on:
+  push:
+    branches: [main]
+  # The nightly main run saves new entries too; sweep after it.
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: cargo-deps-prune
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: Prune older Cargo dependency caches
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          retries: 3
+          script: |
+            // The key is cargo-deps-v3-<os>-<group>-<lockfile hash>; anything
+            // else is a superseded key version no job restores.
+            const current = /^cargo-deps-v3-([^-]+)-(.+)-[0-9a-f]{64}$/;
+            // Octokit normalizes this endpoint's response to the cache array,
+            // so paginate returns the caches directly.
+            const caches = await github.paginate(
+              github.rest.actions.getActionsCacheList,
+              { ...context.repo, key: 'cargo-deps-', per_page: 100 },
+            );
+            const newest = new Map();
+            for (const cache of caches) {
+              if (cache.ref !== 'refs/heads/main') continue;
+              const match = current.exec(cache.key);
+              if (!match) continue;
+              const stream = `${match[1]}/${match[2]}`;
+              const kept = newest.get(stream);
+              if (!kept || Date.parse(cache.created_at) > Date.parse(kept.created_at)) {
+                newest.set(stream, cache);
+              }
+            }
+            let removed = 0;
+            for (const cache of caches) {
+              if (!cache.key.startsWith('cargo-deps-')) continue;
+              const match = current.exec(cache.key);
+              if (match && newest.get(`${match[1]}/${match[2]}`)?.id === cache.id) continue;
+              try {
+                await github.rest.actions.deleteActionsCacheById({ ...context.repo, cache_id: cache.id });
+                removed++;
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }
+            core.info(`Pruned ${removed} of ${caches.length} cargo-deps cache entries`);

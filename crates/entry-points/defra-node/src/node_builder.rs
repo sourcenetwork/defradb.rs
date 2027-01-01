@@ -7,7 +7,9 @@ use std::time::Duration;
 #[cfg(feature = "p2p")]
 use crate::assemble::check_access_hooks;
 use crate::assemble::{assemble, Extras};
-use crate::config::{NodeConfig, NodeSigning, Persistence, SigningKey, TransportConfig};
+use crate::config::{
+    CompiledQueryGateHandle, NodeConfig, NodeSigning, Persistence, SigningKey, TransportConfig,
+};
 #[cfg(feature = "p2p")]
 use crate::AccessHooks;
 #[cfg(feature = "vera")]
@@ -53,7 +55,7 @@ pub struct NodeBuilder {
     #[cfg(feature = "p2p")]
     access_hooks: Option<AccessHooks>,
     #[cfg(feature = "p2p")]
-    stream_protocols: Vec<defra_pinc::StreamRegistration>,
+    stream_protocols: Vec<crate::stream_protocols::BuilderStreamProtocol>,
     #[cfg(feature = "p2p")]
     local_links: Option<defra_pinc::LinkConfig>,
     #[cfg(feature = "otel")]
@@ -345,6 +347,27 @@ impl NodeBuilder {
         self
     }
 
+    /// Set how long the node commits no write before it compacts its store;
+    /// zero turns idle compaction off.
+    pub fn with_compact_idle_after(mut self, idle: Duration) -> Self {
+        self.config.compact_idle_after = Some(idle);
+        self
+    }
+
+    /// Set the soft deadline a clean close checks before each compaction slice; zero turns
+    /// it off.
+    pub fn with_compact_on_close_budget(mut self, budget: Duration) -> Self {
+        self.config.compact_on_close_budget = Some(budget);
+        self
+    }
+
+    /// Set the interval at which the vector index sweep looks for HNSW
+    /// rebuilds and DiskANN merges; zero disables the sweep.
+    pub fn with_vector_index_sweep(mut self, every: Duration) -> Self {
+        self.config.vector_index_sweep = Some(every);
+        self
+    }
+
     /// Set the bytes vector indexes may keep in memory between searches,
     /// across every index on the node.
     pub fn with_vector_memory_budget(mut self, bytes: u64) -> Self {
@@ -518,6 +541,16 @@ impl NodeBuilder {
     /// shape it compiled after running it, and prepares the shapes they tell it.
     pub fn with_compiled_query_sharing(mut self, enabled: bool) -> Self {
         self.config.compiled_query_sharing = Some(enabled);
+        self
+    }
+
+    /// Hold every compiled-query round at `gate` before it runs, so a test can watch a round in
+    /// flight while the node stops.
+    pub fn with_compiled_query_gate(
+        mut self,
+        gate: Arc<dyn db::compiled_queries::CompiledQueryGate>,
+    ) -> Self {
+        self.config.compiled_query_gate = Some(CompiledQueryGateHandle(gate));
         self
     }
 
@@ -784,19 +817,59 @@ impl NodeBuilder {
     /// with its tag is admitted as Defra's own are, then handed to `handler`,
     /// which runs on the edge runtime's pool, off the endpoint's thread. The
     /// handler reaches the database through the node's request path
-    /// ([`Node::execute_request`]);
-    /// see [`defra_pinc::StreamHandler`]. A handler made before the node holds
-    /// a `Weak<Node>` set once `build` returns, and resets streams that arrive
-    /// before then by dropping them. `build` fails without a P2P transport,
-    /// for a protocol [`defra_pinc::StreamProtocol::validate`] refuses, and
-    /// for a tag given twice.
+    /// ([`Node::execute_request`]); see [`defra_pinc::StreamHandler`]. The
+    /// endpoint owns the handler. A handler must not hold an `Arc<Node>`: the
+    /// node owns the endpoint, so a strong handle makes a cycle. Use
+    /// [`with_stream_protocol_with`](Self::with_stream_protocol_with) when the
+    /// handler needs the node and take its weakly held context from there.
+    /// `build` fails without a P2P transport, for a protocol
+    /// [`defra_pinc::StreamProtocol::validate`] refuses, and for a tag given
+    /// twice.
     #[cfg(feature = "p2p")]
     pub fn with_stream_protocol(
         mut self,
         protocol: defra_pinc::StreamProtocol,
         handler: Arc<dyn defra_pinc::StreamHandler>,
     ) -> Self {
-        self.stream_protocols.push((protocol, handler));
+        self.stream_protocols
+            .push(crate::stream_protocols::BuilderStreamProtocol::ready(
+                protocol, handler,
+            ));
+        self
+    }
+
+    /// Serve `protocol` with a handler built from [`StreamContext`], once the
+    /// node is assembled. The context holds the node weakly and names the
+    /// serving node's peer ID; [`crate::StreamContext::node`] returns a handle to the
+    /// node's request path while it is live, and `None` after shutdown or
+    /// drop. The handler is freed when the node is shut down or dropped, on
+    /// a runtime the node owns and on one given with
+    /// [`with_edge`](Self::with_edge). The handler must not retain an
+    /// `Arc<Node>`: the node owns the endpoint that owns the handler, so a
+    /// strong handle leaks both. A stream is reset if its handler task runs
+    /// before installation, and served if it runs afterwards, even if the
+    /// stream arrived earlier.
+    ///
+    /// `make` runs once, synchronously inside `build` on the caller's thread,
+    /// after the P2P endpoint has started and before `build` returns; it may
+    /// call [`crate::StreamContext::node`]. Keep it quick, and do not panic in it: a
+    /// panic unwinds out of `build` and drops the assembled node without
+    /// [`Node::shutdown`].
+    ///
+    /// [`StreamContext`]: crate::StreamContext
+    #[cfg(feature = "p2p")]
+    pub fn with_stream_protocol_with<F>(
+        mut self,
+        protocol: defra_pinc::StreamProtocol,
+        make: F,
+    ) -> Self
+    where
+        F: crate::MakeHandler,
+    {
+        self.stream_protocols
+            .push(crate::stream_protocols::BuilderStreamProtocol::with(
+                protocol, make,
+            ));
         self
     }
 
@@ -845,6 +918,9 @@ impl NodeBuilder {
         {
             return Err(Error::StreamProtocolsNeedP2P);
         }
+        #[cfg(feature = "p2p")]
+        let (stream_protocols, deferred_stream_protocols) =
+            crate::stream_protocols::split(std::mem::take(&mut self.stream_protocols));
         #[cfg(feature = "p2p")]
         if let Some(links) = &self.local_links {
             if matches!(self.config.transport, TransportConfig::None) {
@@ -897,6 +973,10 @@ impl NodeBuilder {
                     self.storage_profile == StoreProfile::Embedded,
                 )
                 .with_sharing(self.config.compiled_query_sharing.unwrap_or(true));
+                let options = match self.config.compiled_query_gate.take() {
+                    Some(gate) => options.with_query_gate(gate.0),
+                    None => options,
+                };
                 options.validate().map(|()| options)
             })
             .transpose()?;
@@ -926,7 +1006,7 @@ impl NodeBuilder {
             #[cfg(feature = "p2p")]
             access_hooks: self.access_hooks.take(),
             #[cfg(feature = "p2p")]
-            stream_protocols: std::mem::take(&mut self.stream_protocols),
+            stream_protocols,
             #[cfg(feature = "p2p")]
             local_links: self.local_links.take(),
             #[cfg(feature = "otel")]
@@ -946,11 +1026,34 @@ impl NodeBuilder {
         let node_acp_enabled = config.node_acp_enabled;
         query_limits.check_fragment_nesting()?;
         let workers = self.workers.take();
-        let node = assemble(|pool| self.open_store(pool, crdts), config, workers, extras).await?;
+        #[cfg(feature = "http")]
+        let http_config = self.http_config.take();
+        // Borrowing the builder across assembly would require the one-shot
+        // stream factories to be Sync for the build future to be Send.
+        let node = Box::pin(assemble(
+            move |pool| self.open_store(pool, crdts),
+            config,
+            workers,
+            extras,
+        ))
+        .await?;
+        #[cfg(feature = "p2p")]
+        let node = if deferred_stream_protocols.is_empty() {
+            node
+        } else {
+            let context = crate::StreamContext::new(
+                Arc::downgrade(&node.stream_node),
+                node.stream_node.local_peer_id().clone(),
+            );
+            for deferred in deferred_stream_protocols {
+                deferred.build(context.clone()).install();
+            }
+            node
+        };
 
         // Spawn the HTTP server if configured.
         #[cfg(feature = "http")]
-        if let Some(http_cfg) = self.http_config.take() {
+        if let Some(http_cfg) = http_config {
             let network = node.network.as_ref().ok_or(Error::HttpNeedsNetwork)?;
             let server_config = defra_http::ServerConfig {
                 address: http_cfg.address,
@@ -1039,6 +1142,15 @@ impl NodeBuilder {
                 server.with_p2p_arc(p2p)
             } else {
                 server
+            };
+
+            #[cfg(feature = "p2p")]
+            let server = match node
+                .p2p_system()
+                .and_then(|system| system.manage_requester())
+            {
+                Some(requester) => server.with_manage_arc(Arc::clone(requester)),
+                None => server,
             };
 
             let server = match http_cfg.authenticated_routes {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,10 @@ func Open(root string) (*Store, error) {
 
 	options := badger.DefaultOptions(dataDir)
 	options.ReadOnly = true
+	// An encrypted store's newest data key older than this is rotated on open,
+	// and a read-only open cannot write the new one: Badger ends the process.
+	// This store is never written, so no age calls for a new key.
+	options.EncryptionKeyRotationDuration = math.MaxInt64
 	options.Logger = nil
 	if keys != nil {
 		key, err := keys.Get(EncryptionKeyName)
@@ -185,12 +190,21 @@ func prefixEnd(prev []byte) []byte {
 	return end
 }
 
+// ErrMissingBlock is a block the store does not hold.
+var ErrMissingBlock = errors.New("not in the store")
+
 // ReadBlock returns the whole bytes of the block the CID names.
 //
 // The lookup is a prefix scan, so it reads a block a value-size-limited store
 // chunked as readily as one it stored whole.
 func (s *Store) ReadBlock(c cid.Cid) ([]byte, error) {
-	prefix := append([]byte{BlockPrefix}, c.Bytes()...)
+	return s.readFrom(BlockPrefix, c)
+}
+
+// readFrom reads the block the CID names from the block store under the
+// namespace byte.
+func (s *Store) readFrom(namespace byte, c cid.Cid) ([]byte, error) {
+	prefix := append([]byte{namespace}, c.Bytes()...)
 	var chunks [][]byte
 	var lastKey []byte
 	err := s.ScanPrefix(prefix, func(pair Pair) error {
@@ -209,13 +223,30 @@ func (s *Store) ReadBlock(c cid.Cid) ([]byte, error) {
 		return nil, err
 	}
 	if len(chunks) == 0 {
-		return nil, fmt.Errorf("block %s is not in the store", c)
+		return nil, fmt.Errorf("block %s is %w", c, ErrMissingBlock)
 	}
 	whole := bytes.Join(chunks, nil)
 	if err := verify(c, whole); err != nil {
 		return nil, fmt.Errorf("block %s is damaged: %w", c, err)
 	}
 	return whole, nil
+}
+
+// get returns the value of one key, or nil when the store has none.
+func (s *Store) get(key []byte) ([]byte, error) {
+	var value []byte
+	err := s.db.View(func(txn *badger.Txn) error {
+		item, err := txn.Get(key)
+		if errors.Is(err, badger.ErrKeyNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		value, err = item.ValueCopy(nil)
+		return err
+	})
+	return value, err
 }
 
 // ScanPrefix calls visit for every key that starts with prefix, in key order.

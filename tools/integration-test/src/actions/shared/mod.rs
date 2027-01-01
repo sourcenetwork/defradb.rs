@@ -7,6 +7,7 @@ mod key_type;
 mod lens;
 mod node_client;
 mod replication_filter;
+mod sdl_directive;
 mod topic;
 mod write_validator;
 
@@ -19,5 +20,6 @@ pub use key_type::KeyType;
 pub use lens::{Lens, LensModule};
 pub use node_client::NodeClient;
 pub use replication_filter::RefuseReplication;
+pub use sdl_directive::rust_only_directive;
 pub use topic::Topic;
 pub use write_validator::RefuseWrites;

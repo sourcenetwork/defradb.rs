@@ -15,10 +15,17 @@ multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
 - **Topics through hubs**: gossip head hints and the KMS key exchange are published on
   topics that hubs carry to every node that joined them
   ([`crates/database/pinc/src/topics.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/topics.rs)).
-  A node names its hubs (`net.pinc_hubs`); `defradb hub` runs one. Topics go only
-  through hubs, never peer to peer: a node that names none syncs only over direct
-  requests, and a node takes a hub's message only while it holds a session with some
-  peer. A topic message is at most 64 KiB: an update
+  A node names its hubs (`net.pinc_hubs`); `defradb hub` runs one. A node that names
+  none publishes topic messages directly to every connected peer, whose subscription
+  filter decides whether the topic reaches its engine. Publishing to connected
+  non-subscribers is accepted for this version; hubless topic peer listings report
+  connected peers rather than subscribers, so `wait_for_subscriber` can wake before a
+  subscriber joins. The KMS republishes during its five-second response window;
+  a key holder joining after that window does not rescue the attempt, which can
+  return `KeyUnavailable`. Mixed hubless and
+  hub-backed pairs are unsupported and replies can flow only one way. A node takes a
+  hub's message only while it holds a session with some peer. A topic message is at
+  most 64 KiB: an update
   announcement over that goes to every connected peer as a direct PushLog request
   instead, a larger raw publish fails with `GossipTooLarge` before anything is sent, and
   the KMS splits its key requests so that each request and its reply fit (459 keys a
@@ -86,8 +93,9 @@ recorded in the `defradb.pinc.stream.handler.hold` histogram.
 
 ## Peer identity
 
-A node has one peer key (Ed25519, from the keyring: name `peer-key`); its seed is the
-pinc identity, and a peer is addressed as `<peer id>@<udp address>`. pinc's handshake
+A node has one peer key in two independent halves, both from the keyring: an Ed25519 key
+(name `peer-key`) and an ML-DSA-65 seed (name `peer-key-ml-dsa`). The two are the pinc
+identity: changing either changes the peer id. A peer is addressed as `<peer id>@<udp address>`. pinc's handshake
 authenticates the connection; on top of it, an optional Defra identity challenge binds
 the peer's Defra DID to the connection. An FFI node keeps its peer key in its store, so
 a node reopened on the same store keeps its peer id.

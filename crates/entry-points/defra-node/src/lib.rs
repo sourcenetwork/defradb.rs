@@ -8,7 +8,8 @@
 //!
 //! ## Cargo features
 //!
-//! - `native` — native host (event channel). Default-on.
+//! - `native` — native host (event channel and provider-backed embeddings).
+//!   Default-on.
 //! - `vera` — on-chain document ACP. Default-on. Omit for local-only ACP.
 //! - `wasmtime-runtime` — Lens WASM execution. Default-on. Without it,
 //!   [`Node::set_migration`] returns an explicit error.
@@ -96,6 +97,8 @@ mod scope;
 mod signed_query;
 mod signer_credential;
 mod start_peer_key;
+#[cfg(feature = "p2p")]
+mod stream_protocols;
 mod transaction;
 #[cfg(feature = "vera")]
 mod vera_config;
@@ -144,14 +147,18 @@ pub use config::PeerKeySource;
 #[cfg(feature = "p2p")]
 pub use config::PincConfig;
 #[cfg(feature = "p2p")]
+pub use config::ReplicatorChangeGateHandle;
+#[cfg(feature = "p2p")]
 pub use config::SyncTuning;
 pub use config::{
-    ActionStartGateHandle, BackupExportGateHandle, CommitGateHandle, DocumentAcpConfig,
-    IndexBuildGateHandle, NodeConfig, NodeSigning, Persistence, ReplicationFilterHandle,
-    SigningKey, TransportConfig,
+    ActionStartGateHandle, BackupExportGateHandle, CommitGateHandle, CompiledQueryGateHandle,
+    DocumentAcpConfig, IndexBuildGateHandle, NodeConfig, NodeSigning, Persistence,
+    ReplicationFilterHandle, SigningKey, TransportConfig,
 };
 /// The hook [`NodeBuilder::with_backup_export_gate`] takes.
 pub use db::backup::{ExportGate, ExportStep};
+/// The hook [`NodeBuilder::with_compiled_query_gate`] takes, and the stop a gated round waits on.
+pub use db::compiled_queries::{CompiledQueryGate, CompiledQueryGateWait, QueryGateStop};
 /// The hook [`NodeBuilder::with_index_build_gate`] takes.
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
@@ -168,6 +175,8 @@ pub use defra_p2p_adapter::{
     ReplicationFilter, ReplicationFilters, ReplicatorPushOptions, ReplicatorPushOptionsState,
     TransportPeerId,
 };
+#[cfg(feature = "p2p")]
+pub use defra_p2p_adapter::{ReplicatorChange, ReplicatorChangeGate, ReplicatorChangeWait};
 /// The pinc transport crate whose types `PincConfig` and the stream
 /// protocol API name (`PincAllowlistConfig`, `StreamProtocol`,
 /// `StreamHandler`, `parse_public_peer_addr`, ...), so an embedder needs no
@@ -208,6 +217,8 @@ pub use signer_credential::SignerCredential;
 pub use start_peer_key::StartPeerKey;
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage::WipeTarget;
+#[cfg(feature = "p2p")]
+pub use stream_protocols::{MakeHandler, NodeHandle, StreamContext};
 pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
@@ -229,6 +240,10 @@ use network::NodeEdge;
 
 /// An embedded DefraDB node with query execution and event subscription.
 pub struct Node {
+    // Fields drop in declaration order. Refuse new stream requests before
+    // tearing down the executor, network, or the peer that owns the handler.
+    #[cfg(feature = "p2p")]
+    _stream_node_stop: stream_protocols::StopOnDrop,
     database: Arc<db::DB>,
     txn_registry: Arc<db::DbTransactionRegistry>,
     nac_manager: Arc<dyn db::NacManagerApi>,
@@ -285,6 +300,8 @@ pub struct Node {
     prolly_reclaim: Arc<background_tasks::ReclaimLifecycle>,
     #[cfg(feature = "managed-p2p")]
     p2p: Option<Arc<ManagedP2PSystem>>,
+    #[cfg(feature = "p2p")]
+    stream_node: Arc<NodeHandle>,
     /// Application-owned raw topics on the pinc peer.
     #[cfg(feature = "p2p")]
     application_topics: Option<defra_p2p_adapter::ApplicationTopics>,
@@ -295,9 +312,11 @@ pub struct Node {
     #[cfg(not(target_arch = "wasm32"))]
     wipe_target: storage::WipeTarget,
     /// Idempotency guard for [`Node::shutdown`]: set by its first caller.
-    shutdown_started: std::sync::atomic::AtomicBool,
+    shutdown_started: Arc<std::sync::atomic::AtomicBool>,
     /// Set once the teardown has finished.
     shutdown_finished: std::sync::atomic::AtomicBool,
+    /// The teardown failure, kept so concurrent and later callers see it.
+    shutdown_failure: regolith::sync::OnceCell<String>,
     /// Wakes concurrent shutdown callers once teardown is complete.
     shutdown_notify: regolith::sync::Notify,
     #[cfg(feature = "otel")]
@@ -547,7 +566,8 @@ impl Node {
         })
     }
 
-    /// Subscribe to DefraDB events.
+    /// Subscribe to DefraDB events. The subscription ends when the node shuts
+    /// down: [`Node::shutdown`] closes the event bus.
     pub fn subscribe(&self, event_names: &[EventName]) -> events::Subscription {
         self.event_bus.subscribe(event_names)
     }
@@ -884,10 +904,11 @@ impl Node {
     ///
     /// Every step of the teardown runs; the database close error, if any, is
     /// returned once it has. With `embedded-vera`, a Vera node that did not
-    /// stop is returned when the database closed cleanly; when both fail the
-    /// database error is returned and the Vera one is logged. Only the first
-    /// caller gets that outcome: a
-    /// concurrent or later caller waits for the teardown and returns `Ok`.
+    /// stop is returned when the database closed cleanly; with a compiled
+    /// queries cache, a close that failed is returned when both succeeded.
+    /// The completed outcome is kept: a concurrent or later caller waits for
+    /// the teardown and returns the same failure (as its error text), or
+    /// `Ok` when it succeeded.
     pub async fn shutdown(&self) -> Result<()> {
         // The first caller tears the node down; a concurrent caller waits for
         // that teardown, so `shutdown().await` always means it has finished.
@@ -896,13 +917,15 @@ impl Node {
             .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
             self.wait_for_shutdown().await;
-            return Ok(());
+            return self.recorded_shutdown();
         }
-        self.teardown().await
+        self.teardown(true).await
     }
 
-    /// The teardown [`Node::shutdown`]'s first caller runs.
-    async fn teardown(&self) -> Result<()> {
+    /// The teardown [`Node::shutdown`]'s first caller runs. `compact` says
+    /// whether the store is compacted as it closes: not for one about to be
+    /// wiped.
+    async fn teardown(&self, compact: bool) -> Result<()> {
         tracing::info!("node shutdown: begin");
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -970,9 +993,29 @@ impl Node {
             }
         }
 
+        // No request or peer opens a subscription or writes through the node
+        // any more: the event bus closes, so a subscription an embedder still
+        // holds ends instead of waiting for an update that cannot come.
+        self.event_bus.close();
+
         // Nothing reaches the data path any more: the worker pool finishes
         // what it admitted and stops, then the store closes.
-        let closed = self.database.close().await;
+        let closed = if compact {
+            self.database.close().await
+        } else {
+            self.database.close_without_compaction().await
+        };
+
+        // The compiled queries close after the pool stopped, not before: a round that outlasted
+        // the wait in `background_tasks.shutdown` has then ended, where an earlier close would
+        // meet it and be refused (`defra.node.close.releases_compiled_query_cache`, #5441). The
+        // query runner still holds the runtime, so waiting for its drop would not free the
+        // directory. A failure is returned after the rest of the teardown has run.
+        #[cfg(not(target_arch = "wasm32"))]
+        let compiled_queries_closed = match &self.compiled_queries {
+            Some(runtime) => runtime.close().map_err(Error::from),
+            None => Ok(()),
+        };
 
         // Flush buffered spans / metrics. Done after P2P shutdown so trailing
         // shutdown spans are still captured. Go DefraDB never calls provider
@@ -1023,14 +1066,21 @@ impl Node {
             network.stop_owned().await;
         }
 
+        let outcome: Result<()> = closed.map_err(Error::from);
+        #[cfg(feature = "embedded-vera")]
+        let outcome: Result<()> = outcome.and(vera_stopped.map_err(Error::from));
+        #[cfg(not(target_arch = "wasm32"))]
+        let outcome: Result<()> = outcome.and(compiled_queries_closed);
+        // Kept before the waiters wake, so a concurrent or later caller
+        // returns the failure instead of `Ok`.
+        if let Err(error) = &outcome {
+            let _ = self.shutdown_failure.set(error.to_string());
+        }
         self.shutdown_finished
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.shutdown_notify.notify_waiters();
         tracing::info!("node shutdown: complete");
-        closed.map_err(Error::from)?;
-        #[cfg(feature = "embedded-vera")]
-        vera_stopped?;
-        Ok(())
+        outcome
     }
 
     async fn wait_for_shutdown(&self) {
@@ -1043,6 +1093,14 @@ impl Node {
                 return;
             }
             notified.await;
+        }
+    }
+
+    /// The outcome a caller that waited for another's teardown returns.
+    fn recorded_shutdown(&self) -> Result<()> {
+        match self.shutdown_failure.get() {
+            Some(failure) => Err(Error::Shutdown(failure.clone())),
+            None => Ok(()),
         }
     }
 }
@@ -1479,6 +1537,9 @@ mod vera_mode_signing_tests;
 
 #[cfg(all(test, feature = "http"))]
 mod http_signing_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod shutdown_bus_tests;
 
 #[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
 mod export_stop_tests;

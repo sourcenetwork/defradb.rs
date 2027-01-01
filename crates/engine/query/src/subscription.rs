@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
+use rapidhash::RapidHashMap;
 
 use graphql_parser::query::{
     Definition, Field, FragmentDefinition, OperationDefinition, Query as GqlQuery, Selection,
@@ -17,7 +17,14 @@ use crate::mapper::AggregateType;
 use crate::query_parse::{parse_request_with_limits, ParsedOperation};
 use crate::{QueryLimits, QueryResponse};
 
-type FragmentMap<'a> = RapidHashMap<String, &'a FragmentDefinition<'static, String>>;
+mod operation_kind;
+mod root_fields;
+pub use operation_kind::selected_operation_is_subscription_with_limits;
+pub(crate) use root_fields::check_subscription_root;
+use root_fields::single_root_field;
+
+type FragmentMap<'document, 'source> =
+    RapidHashMap<String, &'document FragmentDefinition<'source, String>>;
 
 /// The error a valid subscription gets when run as a plain request. The HTTP
 /// server reads it to answer Go's `invalid subscription transport`.
@@ -167,18 +174,12 @@ pub fn subscription_collection_name_with_limits(
     else {
         return None;
     };
-    // `_commits`, `_documentUpdates` and `_jsonConflicts` are not collections.
-    if select.collection_name.starts_with('_') {
+    if root_shape_name(&select.field.name).ok()? != SubscriptionRootShape::Collection {
         return None;
     }
     // A `_cursor` wrapper is resolved to the collection it wraps, but its
     // scoping arguments are the cursor's, not a plain select's.
     if select.is_cursor || select.is_encrypted {
-        return None;
-    }
-    // A top-level aggregate names the collection it counts in its argument,
-    // and its selection is the aggregate, not a document.
-    if AggregateType::parse(&select.field.name).is_some() {
         return None;
     }
     Some(select.collection_name.clone())
@@ -204,10 +205,14 @@ pub fn subscription_collection_filter(collection: &schema::CollectionVersion) ->
 /// Normal collection subscriptions are narrowed by both `docID` and `cid`, matching Go's
 /// `Select.ToSubscriptionSelect(docID, cid)` semantics. `_commits` subscriptions preserve
 /// the original arguments and replace only `cid`, matching Go's commit subscription path.
+///
+/// `event_cid` is `None` for a document that has no commits
+/// (`events::Update::commit`): its current state answers a collection
+/// subscription, and a `_commits` subscription selects no commit.
 pub fn subscription_to_scoped_query(
     subscription_query: &str,
     event_doc_id: &str,
-    event_cid: &str,
+    event_cid: Option<&str>,
     operation_name: Option<&str>,
 ) -> Result<String> {
     subscription_to_scoped_query_with_limits(
@@ -221,11 +226,11 @@ pub fn subscription_to_scoped_query(
 
 /// [`subscription_to_scoped_query`] under the node's `limits`: the root's
 /// fragments nest no deeper than `max_fragment_nesting`, the bound the
-/// parser keeps, since expanding them recurses.
+/// parser keeps. The root walk uses an explicit stack and memoized suffix depths.
 pub fn subscription_to_scoped_query_with_limits(
     subscription_query: &str,
     event_doc_id: &str,
-    event_cid: &str,
+    event_cid: Option<&str>,
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> Result<String> {
@@ -263,7 +268,9 @@ pub fn subscription_to_scoped_query_with_limits(
     Ok(graphql_parser::query::Document { definitions }.to_string())
 }
 
-fn fragment_map<'a>(definitions: &'a [Definition<'static, String>]) -> FragmentMap<'a> {
+fn fragment_map<'document, 'source>(
+    definitions: &'document [Definition<'source, String>],
+) -> FragmentMap<'document, 'source> {
     definitions
         .iter()
         .filter_map(|definition| match definition {
@@ -284,6 +291,27 @@ pub fn validate_subscription(subscription_query: &str, operation_name: Option<&s
     validate_subscription_with_limits(subscription_query, operation_name, QueryLimits::default())
 }
 
+/// What the text of a subscription request alone refuses, before any node
+/// state decides anything: [`validate_subscription_with_limits`], then the
+/// query parser's own refusals (a fragment chain nested past the node's
+/// limit, a missing variable). The error is the one the open query would
+/// report, so a caller may answer with it ahead of its access decision.
+pub fn refuse_subscription_text(
+    subscription_query: &str,
+    variables: Option<&JsonValue>,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+) -> Result<()> {
+    validate_subscription_with_limits(subscription_query, operation_name, limits)?;
+    parse_request_with_limits(
+        subscription_query,
+        variables_to_map(variables).as_ref(),
+        operation_name,
+        limits,
+    )
+    .map(drop)
+}
+
 /// [`validate_subscription`] under the node's `limits`.
 pub fn validate_subscription_with_limits(
     subscription_query: &str,
@@ -301,18 +329,19 @@ pub fn validate_subscription_with_limits(
     crate::query_parse::check_fragment_cycles(&fragments)?;
     let fragment_map = fragment_map(&fragments);
 
-    let selected = matching_subscription(&operations, operation_name)?;
-    let Definition::Operation(OperationDefinition::Subscription(subscription)) =
-        &operations[selected]
-    else {
-        return Err(QueryError::parse("subscription operation not found"));
-    };
-    single_root_field(
-        &subscription.selection_set,
-        &fragment_map,
-        limits.max_fragment_nesting,
-    )
-    .map(|_| ())
+    // Every subscription's roots are checked before one is selected, as the
+    // parser does, so an unsupported root in an unselected subscription is
+    // refused too.
+    for definition in &operations {
+        if let Definition::Operation(OperationDefinition::Subscription(subscription)) = definition {
+            check_subscription_root(
+                &subscription.selection_set,
+                &fragment_map,
+                limits.max_fragment_nesting,
+            )?;
+        }
+    }
+    matching_subscription(&operations, operation_name).map(drop)
 }
 
 /// Index of the one subscription operation a request selects.
@@ -342,7 +371,11 @@ fn matching_subscription(
     selected.ok_or_else(|| QueryError::parse("subscription operation not found"))
 }
 
-fn variables_to_map(variables: Option<&JsonValue>) -> Option<RapidHashMap<String, JsonValue>> {
+/// A request's variables as the query parser takes them: its object's
+/// entries, or none when they are not an object.
+pub(crate) fn variables_to_map(
+    variables: Option<&JsonValue>,
+) -> Option<RapidHashMap<String, JsonValue>> {
     variables.and_then(|value| {
         value.as_object().map(|map| {
             map.iter()
@@ -360,9 +393,9 @@ fn operation_matches(name: &Option<String>, operation_name: Option<&str>) -> boo
 
 fn scoped_subscription_query(
     subscription: Subscription<'static, String>,
-    fragments: &FragmentMap<'_>,
+    fragments: &FragmentMap<'_, 'static>,
     event_doc_id: &str,
-    event_cid: &str,
+    event_cid: Option<&str>,
     max_nesting: usize,
 ) -> Result<GqlQuery<'static, String>> {
     let mut selection_set = subscription.selection_set;
@@ -385,13 +418,13 @@ fn scoped_subscription_query(
 
 fn scope_root_selection(
     selection_set: &mut SelectionSet<'static, String>,
-    fragments: &FragmentMap<'_>,
+    fragments: &FragmentMap<'_, 'static>,
     event_doc_id: &str,
-    event_cid: &str,
+    event_cid: Option<&str>,
     max_nesting: usize,
 ) -> Result<()> {
-    let mut field = single_root_field(selection_set, fragments, max_nesting)?;
-    scope_root_field(&mut field, event_doc_id, event_cid);
+    let mut field = single_root_field(selection_set, fragments, max_nesting)?.clone();
+    scope_root_field(&mut field, event_doc_id, event_cid)?;
     // The root becomes the resolved field. A fragment that fed only the root
     // is left unreferenced in the emitted document, which the executor's
     // parser does not mind.
@@ -399,100 +432,62 @@ fn scope_root_selection(
     Ok(())
 }
 
-/// Resolve a subscription's root selection to the one field it selects.
-///
-/// A root fragment is legal GraphQL: the spec's "exactly one root field" rule
-/// (5.2.3.1) is about the selection after fragments are expanded, not before.
-/// Expansion mirrors the query parser -- same cycle detection, and inline
-/// fragment type conditions are ignored for the same reason, that DefraDB has
-/// no interface or union types.
-fn single_root_field(
-    selection_set: &SelectionSet<'static, String>,
-    fragments: &FragmentMap<'_>,
-    max_nesting: usize,
-) -> Result<Field<'static, String>> {
-    let mut fields = Vec::new();
-    let walk = RootWalk {
-        fragments,
-        max_nesting,
-    };
-    collect_root_fields(
-        &selection_set.items,
-        &walk,
-        &mut RapidHashSet::new(),
-        0,
-        &mut fields,
-    )?;
+/// The root fields a subscription can answer for one document update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubscriptionRootShape {
+    Collection,
+    Commits,
+}
 
-    if fields.len() != 1 {
-        return Err(QueryError::parse(format!(
-            "subscription must have exactly one root field, found {}",
-            fields.len()
-        )));
+/// Classify a subscription root before either opening it or scoping it for an
+/// update. Both paths use this so a subscription cannot open for a shape that
+/// would fail every time an update runs it.
+fn root_shape(field: &Field<'_, String>) -> Result<SubscriptionRootShape> {
+    root_shape_name(&field.name)
+}
+
+fn root_shape_name(name: &str) -> Result<SubscriptionRootShape> {
+    if name == "_commits" {
+        return Ok(SubscriptionRootShape::Commits);
     }
-    Ok(fields.remove(0))
+    if matches!(
+        name,
+        "_cursor"
+            | "SIMILARITY"
+            | "_documentUpdates"
+            | "_documentArrivals"
+            | "_jsonConflicts"
+            | "_join"
+            | "_explainType"
+    ) || name.starts_with("__")
+        || name.starts_with("encrypted_")
+        || AggregateType::parse(name).is_some()
+    {
+        return Err(QueryError::undefined_field(name, "Subscription"));
+    }
+    Ok(SubscriptionRootShape::Collection)
 }
 
-/// What a root walk reads: the document's fragments and how deep they may
-/// nest.
-struct RootWalk<'walk, 'doc> {
-    fragments: &'walk FragmentMap<'doc>,
-    max_nesting: usize,
-}
-
-fn collect_root_fields(
-    items: &[Selection<'static, String>],
-    walk: &RootWalk<'_, '_>,
-    visiting: &mut RapidHashSet<String>,
-    depth: usize,
-    out: &mut Vec<Field<'static, String>>,
+fn scope_root_field(
+    field: &mut Field<'static, String>,
+    event_doc_id: &str,
+    event_cid: Option<&str>,
 ) -> Result<()> {
-    if depth > walk.max_nesting {
-        return Err(crate::query_parse::fragment_nesting_error(walk.max_nesting));
-    }
-    let fragments = walk.fragments;
-
-    for item in items {
-        match item {
-            Selection::Field(field) => out.push(field.clone()),
-            Selection::InlineFragment(inline) => {
-                collect_root_fields(&inline.selection_set.items, walk, visiting, depth + 1, out)?;
+    match root_shape(field)? {
+        SubscriptionRootShape::Commits => replace_argument(field, "cid", cid_argument(event_cid)),
+        SubscriptionRootShape::Collection => {
+            remove_argument(field, "docID");
+            remove_argument(field, "docIDs");
+            match event_cid {
+                Some(_) => replace_argument(field, "cid", cid_argument(event_cid)),
+                None => remove_argument(field, "cid"),
             }
-            Selection::FragmentSpread(spread) => {
-                if !visiting.insert(spread.fragment_name.clone()) {
-                    return Err(QueryError::parse(format!(
-                        "circular fragment reference detected: '{}'",
-                        spread.fragment_name
-                    )));
-                }
-                let fragment = fragments.get(&spread.fragment_name).ok_or_else(|| {
-                    QueryError::parse(format!("Unknown fragment \"{}\".", spread.fragment_name))
-                })?;
-                collect_root_fields(
-                    &fragment.selection_set.items,
-                    walk,
-                    visiting,
-                    depth + 1,
-                    out,
-                )?;
-                visiting.remove(&spread.fragment_name);
-            }
+            field
+                .arguments
+                .push(("docID".to_string(), Value::String(event_doc_id.to_string())));
         }
     }
     Ok(())
-}
-
-fn scope_root_field(field: &mut Field<'static, String>, event_doc_id: &str, event_cid: &str) {
-    if field.name == "_commits" {
-        replace_argument(field, "cid", cid_argument(event_cid));
-    } else {
-        remove_argument(field, "docID");
-        remove_argument(field, "docIDs");
-        replace_argument(field, "cid", cid_argument(event_cid));
-        field
-            .arguments
-            .push(("docID".to_string(), Value::String(event_doc_id.to_string())));
-    }
 }
 
 fn replace_argument(field: &mut Field<'static, String>, name: &str, value: Value<'static, String>) {
@@ -504,8 +499,12 @@ fn remove_argument(field: &mut Field<'static, String>, name: &str) {
     field.arguments.retain(|(arg_name, _)| arg_name != name);
 }
 
-fn cid_argument(cid: &str) -> Value<'static, String> {
-    Value::List(vec![Value::String(cid.to_string())])
+fn cid_argument(cid: Option<&str>) -> Value<'static, String> {
+    Value::List(
+        cid.map(|cid| Value::String(cid.to_owned()))
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// Why a subscription's open check did not accept it.
@@ -614,9 +613,13 @@ mod tests {
     /// a plain root field does.
     #[test]
     fn a_root_fragment_resolves_to_the_field_it_selects() {
-        let plain =
-            subscription_to_scoped_query("subscription { User { name } }", "bae-1", "cid-1", None)
-                .unwrap();
+        let plain = subscription_to_scoped_query(
+            "subscription { User { name } }",
+            "bae-1",
+            Some("cid-1"),
+            None,
+        )
+        .unwrap();
 
         for query in [
             "subscription { ...F } fragment F on Subscription { User { name } }",
@@ -626,7 +629,7 @@ mod tests {
              fragment Outer on Subscription { ...Inner } \
              subscription { ...Outer }",
         ] {
-            let scoped = subscription_to_scoped_query(query, "bae-1", "cid-1", None).unwrap();
+            let scoped = subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None).unwrap();
             let (scoped_op, _) = scoped.split_once("fragment").unwrap_or((&scoped, ""));
             let (plain_op, _) = plain.split_once("fragment").unwrap_or((&plain, ""));
             assert_eq!(scoped_op.trim(), plain_op.trim(), "for: {query}");
@@ -639,7 +642,7 @@ mod tests {
             "subscription { ...F } fragment F on Subscription { User { name } Device { label } }";
         let error = validate_subscription(query, None).unwrap_err().to_string();
         assert!(error.contains("exactly one root field"), "{error}");
-        assert!(subscription_to_scoped_query(query, "bae-1", "cid-1", None).is_err());
+        assert!(subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None).is_err());
     }
 
     #[test]
@@ -664,7 +667,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("nests fragments more than"), "{error}");
-        assert!(subscription_to_scoped_query(&document, "bae-1", "cid-1", None).is_err());
+        assert!(subscription_to_scoped_query(&document, "bae-1", Some("cid-1"), None).is_err());
     }
 
     #[test]
@@ -683,7 +686,7 @@ mod tests {
             }
         }
         validate_subscription(&document, None).unwrap();
-        assert!(subscription_to_scoped_query(&document, "bae-1", "cid-1", None).is_ok());
+        assert!(subscription_to_scoped_query(&document, "bae-1", Some("cid-1"), None).is_ok());
     }
 
     /// A plain collection selection names its collection however deep its
@@ -693,6 +696,8 @@ mod tests {
     fn a_plain_root_select_names_its_collection_and_no_other_shape_does() {
         for (query, expected) in [
             ("subscription { User { name } }", Some("User")),
+            ("subscription { _Doc { label } }", Some("_Doc")),
+            ("subscription { docs: _Doc { label } }", Some("_Doc")),
             (
                 "subscription { User { name author { name } } }",
                 Some("User"),
@@ -763,11 +768,11 @@ mod tests {
         };
         validate_subscription_with_limits(&deep, None, raised).unwrap();
         let scoped =
-            subscription_to_scoped_query_with_limits(&deep, "bae-1", "cid-1", None, raised)
+            subscription_to_scoped_query_with_limits(&deep, "bae-1", Some("cid-1"), None, raised)
                 .unwrap();
         assert!(scoped.contains("bae-1"), "{scoped}");
 
-        let error = subscription_to_scoped_query(&deep, "bae-1", "cid-1", None)
+        let error = subscription_to_scoped_query(&deep, "bae-1", Some("cid-1"), None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("more than 32 deep"), "{error}");
@@ -775,7 +780,7 @@ mod tests {
         let error = subscription_to_scoped_query_with_limits(
             &root_chain(49),
             "bae-1",
-            "cid-1",
+            Some("cid-1"),
             None,
             raised,
         )
@@ -810,16 +815,16 @@ mod tests {
 
         // Ambiguous without a name, on both paths.
         assert!(validate_subscription(document, None).is_err());
-        assert!(subscription_to_scoped_query(document, "bae-1", "cid-1", None).is_err());
+        assert!(subscription_to_scoped_query(document, "bae-1", Some("cid-1"), None).is_err());
 
         validate_subscription(document, Some("Watch")).unwrap();
         let scoped =
-            subscription_to_scoped_query(document, "bae-1", "cid-1", Some("Watch")).unwrap();
+            subscription_to_scoped_query(document, "bae-1", Some("cid-1"), Some("Watch")).unwrap();
         assert!(scoped.contains("User"), "{scoped}");
         assert!(!scoped.contains("Device"), "{scoped}");
 
         let scoped =
-            subscription_to_scoped_query(document, "bae-1", "cid-1", Some("Other")).unwrap();
+            subscription_to_scoped_query(document, "bae-1", Some("cid-1"), Some("Other")).unwrap();
         assert!(scoped.contains("Device"), "{scoped}");
 
         assert!(validate_subscription(document, Some("Missing")).is_err());
@@ -835,12 +840,87 @@ mod tests {
             "subscription { ...F } fragment F on Subscription { User { name } }",
             "subscription { ... on Subscription { User { name } } }",
             "subscription { _commits { cid } }",
+            "subscription { COUNT(User: {}) }",
+            r#"subscription { _documentUpdates(collection: "User") { head } }"#,
+            "subscription { _cursor { User(order: {name: ASC}) { name } } }",
         ] {
             assert_eq!(
                 validate_subscription(query, None).is_ok(),
-                subscription_to_scoped_query(query, "bae-1", "cid-1", None).is_ok(),
+                subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None).is_ok(),
                 "disagreement for: {query}"
             );
+        }
+    }
+
+    #[test]
+    fn top_level_aggregate_subscriptions_are_refused_at_open_time() {
+        for (name, query) in [
+            ("COUNT", "subscription { COUNT(User: {}) }"),
+            ("SUM", "subscription { SUM(User: {field: age}) }"),
+            ("AVG", "subscription { AVG(User: {field: age}) }"),
+            ("MIN", "subscription { MIN(User: {field: age}) }"),
+            ("MAX", "subscription { MAX(User: {field: age}) }"),
+        ] {
+            let error = validate_subscription(query, None).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                format!("Cannot query field \"{name}\" on type \"Subscription\"."),
+                "for: {query}"
+            );
+            assert!(subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None).is_err());
+        }
+    }
+
+    #[test]
+    fn scoping_a_top_level_aggregate_fails_before_an_update_runs() {
+        let query = "subscription { ...F } fragment F on Subscription { COUNT(User: {}) }";
+        let error = validate_subscription(query, None).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "Cannot query field \"COUNT\" on type \"Subscription\"."
+        );
+        let error = subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "Cannot query field \"COUNT\" on type \"Subscription\"."
+        );
+    }
+
+    #[test]
+    fn system_roots_without_subscription_scoping_are_refused_at_open_time() {
+        for (name, query) in [
+            (
+                "_documentUpdates",
+                r#"subscription { _documentUpdates(collection: "User") { head } }"#,
+            ),
+            (
+                "_documentArrivals",
+                r#"subscription { _documentArrivals(collection: "User") { head } }"#,
+            ),
+            (
+                "_jsonConflicts",
+                r#"subscription { _jsonConflicts(collection: "User") { field } }"#,
+            ),
+            (
+                "_cursor",
+                "subscription { _cursor { User(order: {name: ASC}) { name } } }",
+            ),
+            (
+                "encrypted_User",
+                "subscription { encrypted_User { docIDs } }",
+            ),
+            ("_join", "subscription { _join { name } }"),
+            ("__typename", "subscription { __typename }"),
+        ] {
+            let error = validate_subscription(query, None).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                format!("Cannot query field \"{name}\" on type \"Subscription\"."),
+                "for: {query}"
+            );
+            assert!(subscription_to_scoped_query(query, "bae-1", Some("cid-1"), None).is_err());
         }
     }
 
@@ -869,7 +949,7 @@ mod tests {
         let scoped = subscription_to_scoped_query(
             r#"subscription { User(docID: "old-doc", filter: {active: {_eq: true}}) { _docID name } }"#,
             "event-doc",
-            "event-cid",
+            Some("event-cid"),
             None,
         )
         .expect("subscription should scope");
@@ -886,7 +966,7 @@ mod tests {
         let scoped = subscription_to_scoped_query(
             r#"subscription { _commits(docID: ["target-doc"], cid: ["old-cid"], depth: 3) { cid docID } }"#,
             "ignored-doc",
-            "event-cid",
+            Some("event-cid"),
             None,
         )
         .expect("commit subscription should scope");
@@ -920,7 +1000,7 @@ mod tests {
         );
 
         let scoped =
-            subscription_to_scoped_query(query, "event-doc", "event-cid", Some("WatchUser"))
+            subscription_to_scoped_query(query, "event-doc", Some("event-cid"), Some("WatchUser"))
                 .expect("subscription should scope");
         let select = parse_scoped_select(&scoped, Some(&variables), Some("WatchUser"));
 

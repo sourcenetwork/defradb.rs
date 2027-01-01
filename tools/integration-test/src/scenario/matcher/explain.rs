@@ -4,21 +4,15 @@ use crate::scenario::number::json_eq;
 
 use super::contains_matcher;
 
+// Structural keys other than the select wrappers shared with explainScan.
 const PLAN_NODES: &[&str] = &[
     "explain",
     "root",
     "subType",
-    "averageNode",
-    "countNode",
     "addNode",
     "dagScanNode",
     "deleteNode",
-    "groupNode",
-    "limitNode",
-    "maxNode",
-    "minNode",
     "multiScanNode",
-    "orderNode",
     "orphanNode",
     "parallelNode",
     "sequenceNode",
@@ -26,7 +20,6 @@ const PLAN_NODES: &[&str] = &[
     "scanNode",
     "selectNode",
     "selectTopNode",
-    "sumNode",
     "topLevelNode",
     "typeIndexJoin",
     "typeJoinMany",
@@ -37,7 +30,6 @@ const PLAN_NODES: &[&str] = &[
     "viewNode",
     "lensNode",
     "operationNode",
-    "similarityNode",
     "bm25Node",
     "permissionFilterNode",
 ];
@@ -53,7 +45,7 @@ const SCAN_METRICS: &[&str] = &[
 ];
 
 fn is_plan_node(key: &str) -> bool {
-    PLAN_NODES.contains(&key)
+    PLAN_NODES.contains(&key) || WRAPPER_NODES.contains(&key)
 }
 
 pub fn valid_explain_scan(map: &Map<String, Value>) -> bool {
@@ -281,7 +273,9 @@ fn count_matches(value: Option<&Value>, expected: &Value) -> bool {
 
 /// Nodes that wrap a request's `selectNode`, in whatever order each runtime
 /// nests them (Go puts `sumNode` above `countNode`, Rust the other way round).
-const WRAPPER_NODES: [&str; 9] = [
+const WRAPPER_NODES: &[&str] = &[
+    "cursorNode",
+    "allDocsNode",
     "limitNode",
     "orderNode",
     "similarityNode",
@@ -351,7 +345,7 @@ pub fn match_explain_scan(want: &Map<String, Value>, actual: &Value) -> bool {
 mod tests {
     use serde_json::json;
 
-    use super::{count_matches, match_explain_scan};
+    use super::{count_matches, match_explain_graph, match_explain_scan};
 
     #[test]
     fn a_permission_filter_reports_the_metrics_of_the_select_it_wraps() {
@@ -388,6 +382,30 @@ mod tests {
             },
         });
         assert!(match_explain_scan(want.as_object().unwrap(), &actual));
+    }
+
+    #[test]
+    fn explain_target_reaches_a_scan_below_a_permission_filter() {
+        let actual = json!({
+            "explain": {
+                "executionSuccess": true,
+                "operationNode": [{"selectTopNode": {"limitNode": {"orderNode": {"similarityNode": {
+                    "permissionFilterNode": {"selectNode": {
+                        "filterMatches": 2,
+                        "iterations": 3,
+                        "scanNode": {"docFetches": 2, "fieldFetches": 4, "indexFetches": 7, "iterations": 3, "vectorIndex": "Note_vec_ASC"},
+                    }},
+                }}}}}],
+            },
+        });
+        let want = json!({
+            "$match": "explainTarget",
+            "name": "scanNode",
+            "includeChildren": false,
+            "skip": 0,
+            "attributes": {"docFetches": 2, "fieldFetches": 4, "indexFetches": 7, "iterations": 3, "vectorIndex": "Note_vec_ASC"},
+        });
+        assert!(match_explain_graph(want.as_object().unwrap(), &actual));
     }
 
     #[test]

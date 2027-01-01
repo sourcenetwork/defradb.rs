@@ -7,7 +7,9 @@
 /// - Maintaining indexes during document mutations
 pub mod value_extraction;
 
+use crate::collection::Collection;
 use crate::index::error::{Error, Result};
+use crate::index::vector::documents::VectorField;
 use datastore::NamespaceView;
 use document::Document;
 use rapidhash::{HashMapExt, RapidHashMap};
@@ -74,22 +76,6 @@ fn generate_index_name(
         }
         suffix += 1;
     }
-}
-
-/// Check if an index name is valid per Go's rules.
-///
-/// Must start with a letter or underscore, and contain only alphanumeric characters
-/// and underscores. Matches Go's `isValidIndexName()`.
-fn is_valid_index_name(name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    let mut chars = name.chars();
-    let first = chars.next().unwrap();
-    if !first.is_ascii_alphabetic() && first != '_' {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Reject the unset doc short ID (0): index maintenance requires a mapped document.
@@ -236,6 +222,11 @@ impl IndexManager {
         self
     }
 
+    /// The drain a write through this manager asks, when it has one.
+    pub(crate) fn owed_requests(&self) -> Option<&crate::owed::Requests> {
+        self.asks.as_ref().map(crate::owed::Asks::requests)
+    }
+
     /// Marks this manager as maintaining indexes for a peer's writes (a
     /// merge): a deferred vector index's positive `pendingLimit` refuses none
     /// of them, since it bounds this node's own writers only.
@@ -327,6 +318,18 @@ impl IndexManager {
     /// Get an index by name.
     pub fn get_index(&self, name: &str) -> Option<&IndexType> {
         self.indexes.get(name)
+    }
+
+    /// Lets this manager's vector indexes read the vector of a node that holds
+    /// none from the document it indexes.
+    pub fn over_collection(mut self, collection: &Collection) -> Self {
+        for index in self.indexes.values_mut() {
+            let field = VectorField::on(collection, index.description());
+            if let (Some(field), Some(vector)) = (field, index.as_vector_mut()) {
+                vector.set_vector_field(field);
+            }
+        }
+        self
     }
 
     /// Check if an index exists.
@@ -436,6 +439,12 @@ impl IndexManager {
                 fields.len()
             )));
         }
+        if fields[0].descending {
+            return Err(Error::Other(format!(
+                "vector index cannot have a direction. Field: {}",
+                fields[0].name
+            )));
+        }
         Ok(IndexKind::Vector(vector.normalized()))
     }
 
@@ -452,6 +461,22 @@ impl IndexManager {
         name: String,
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
+    ) -> Result<IndexDescription> {
+        self.create_index_of_kind_as(datastore, collection_name, name, fields, kind, false)
+            .await
+    }
+
+    /// [`create_index_of_kind`](Self::create_index_of_kind), for `restore` an
+    /// index a backup restores: one the exporting node already held, which an
+    /// insert bound added since may not refuse.
+    pub(crate) async fn create_index_of_kind_as(
+        &mut self,
+        datastore: &NamespaceView,
+        collection_name: &str,
+        name: String,
+        fields: Vec<IndexedFieldDescription>,
+        kind: IndexKind,
+        restore: bool,
     ) -> Result<IndexDescription> {
         if let IndexKind::FullText(fulltext) = &kind {
             #[cfg(not(target_arch = "wasm32"))]
@@ -487,7 +512,7 @@ impl IndexManager {
             name
         };
 
-        if !is_valid_index_name(&name) {
+        if !schema::is_name(&name) {
             return Err(Error::Other(format!(
                 "index with invalid name. Name: {}",
                 name
@@ -508,11 +533,29 @@ impl IndexManager {
         }
 
         if let IndexKind::Vector(vector) = &kind {
-            let errs = vector.creation_errors(&name);
+            let errs = if restore {
+                vector.restore_errors(&name)
+            } else {
+                let mut errs = vector.creation_errors(&name);
+                // Declaring an index is the one moment a browser can still say no.
+                errs.extend(vector.browser_creation_errors(&name));
+                errs
+            };
             if !errs.is_empty() {
                 return Err(Error::Other(errs.join("; ")));
             }
         }
+
+        // Stored with every DiskANN parameter, as the SDL stores them, so a
+        // later change of a default does not change this index. A backup
+        // restores an index exactly as it was exported: a legacy index keeps
+        // having stored nothing and still runs at 100 (`diskann_params`).
+        let kind = match kind {
+            IndexKind::Vector(vector) if !restore => {
+                IndexKind::Vector(vector.with_diskann_stored())
+            }
+            other => other,
+        };
 
         let index_id = self.next_index_id(datastore).await?;
 

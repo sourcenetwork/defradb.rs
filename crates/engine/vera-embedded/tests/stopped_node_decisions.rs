@@ -51,7 +51,7 @@ async fn a_remembered_decision_is_not_given_past_the_configured_freshness_limit(
     let node = EmbeddedNode::start(EmbeddedConfig::new(
         directory.path().join("vera"),
         genesis,
-        "127.0.0.1:0".parse().expect("address"),
+        edge::testing::reserved_loopback(),
     ))
     .await
     .expect("embedded node");

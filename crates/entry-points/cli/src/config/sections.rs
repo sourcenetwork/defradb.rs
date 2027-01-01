@@ -122,6 +122,10 @@ pub struct ApiConfig {
     #[cfg(feature = "postgres")]
     #[serde(default)]
     pub pg_address: String,
+    /// Refuse plaintext clients on the Postgres wire endpoint. Requires TLS.
+    #[cfg(feature = "postgres")]
+    #[serde(default)]
+    pub pg_require_tls: bool,
     /// Working memory per Postgres join, in bytes. Default: 64 MiB.
     /// Zero refuses any join that needs working memory; it is not unlimited.
     #[cfg(feature = "postgres")]
@@ -216,6 +220,8 @@ impl Default for ApiConfig {
             #[cfg(feature = "postgres")]
             pg_address: String::new(),
             #[cfg(feature = "postgres")]
+            pg_require_tls: false,
+            #[cfg(feature = "postgres")]
             pg_join_memory_bytes: pg_compat::DEFAULT_JOIN_MEMORY_BYTES,
         }
     }
@@ -248,6 +254,19 @@ impl ApiConfig {
             ));
         }
 
+        Ok(())
+    }
+
+    /// Refuse `pg_require_tls` without certificates. Run on the effective
+    /// configuration, after start flags and certificate discovery, so a flag
+    /// or the rootdir's `certs/` can satisfy a setting from `config.yaml`.
+    #[cfg(feature = "postgres")]
+    pub fn validate_pg_tls(&self) -> Result<()> {
+        if self.pg_require_tls && !self.tls_enabled() {
+            return Err(Error::InvalidConfig(
+                "api.pg_require_tls requires api.pubkey_path and api.privkey_path".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -348,6 +367,24 @@ pub struct DatastoreConfig {
     /// Room is first-come. Default: 256 MiB.
     #[serde(default = "default_vector_memory_budget")]
     pub vector_memory_budget: u64,
+    /// Seconds without a committed write before the node compacts its store,
+    /// freeing the superseded data the engine's own compaction has not yet
+    /// reached. 0 turns it off. Default: 60.
+    #[serde(default = "default_compact_idle_secs")]
+    pub compact_idle_secs: u64,
+    /// Soft deadline in seconds for compacting the store on a clean
+    /// shutdown, checked before each slice; planning and a slice already
+    /// running may overrun it. 0 turns it off. Default: 10.
+    #[serde(default = "default_compact_on_close_secs")]
+    pub compact_on_close_secs: u64,
+}
+
+fn default_compact_idle_secs() -> u64 {
+    db::DEFAULT_COMPACT_IDLE_AFTER.as_secs()
+}
+
+fn default_compact_on_close_secs() -> u64 {
+    db::DEFAULT_COMPACT_ON_CLOSE_BUDGET.as_secs()
 }
 
 fn default_vector_memory_budget() -> u64 {
@@ -378,6 +415,8 @@ impl Default for DatastoreConfig {
             max_merge_depth: default_max_merge_depth(),
             at_rest_encryption: false,
             vector_memory_budget: default_vector_memory_budget(),
+            compact_idle_secs: default_compact_idle_secs(),
+            compact_on_close_secs: default_compact_on_close_secs(),
         }
     }
 }
@@ -493,9 +532,8 @@ pub struct NetConfig {
     /// The pinc hubs topics run through, at most four, each `<peer
     /// id>@<address>` with one address: `<ip>:<port>` for the hub's UDP
     /// socket, `tcp://<ip>:<port>` for a plain TCP carrier, `ws://<ip>:<port>`
-    /// or `wss://<ip>:<port>` for a WebSocket one. Topic broadcasts and the
-    /// KMS key exchange reach peers only through a hub, so a node that names
-    /// none syncs only over direct requests.
+    /// or `wss://<ip>:<port>` for a WebSocket one. With no hubs, topic broadcasts
+    /// and the KMS key exchange go directly to connected peers.
     #[serde(default)]
     pub pinc_hubs: Vec<String>,
     /// The most established sessions with peers the node holds, 1 to 65,536
@@ -533,6 +571,15 @@ pub struct NetConfig {
     /// Default: 16.
     #[serde(default = "default_max_active_car_serves")]
     pub p2p_max_active_car_serves: usize,
+    /// Max completion events (fetch completions, replies, peer lifecycle)
+    /// handled at once by the event dispatcher, and peers asked at once by a
+    /// document or branchable collection sync. A value below 1 counts as 1 and
+    /// one above 2^58 - 1 (2^26 - 1 on a 32-bit node) as that limit.
+    /// Replies to management requests
+    /// use the same slots, so a low value can hold one past its 30-second
+    /// timeout although the peer applied the request. Default: 16.
+    #[serde(default = "default_max_active_completions")]
+    pub p2p_max_active_completions: usize,
     /// Seconds an unacknowledged pending-DAG entry lives before eviction; an
     /// acknowledged entry does not expire. Default: 300.
     #[serde(default = "default_pending_dag_ttl_secs")]
@@ -577,6 +624,9 @@ fn default_max_concurrent_dag_fetches() -> usize {
 fn default_max_active_car_serves() -> usize {
     p2p::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES
 }
+fn default_max_active_completions() -> usize {
+    p2p::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS
+}
 fn default_pending_dag_ttl_secs() -> u64 {
     p2p::sync::PENDING_DAG_TTL.as_secs()
 }
@@ -607,6 +657,7 @@ impl Default for NetConfig {
             p2p_max_pending_dags: default_max_pending_dags(),
             p2p_max_concurrent_dag_fetches: default_max_concurrent_dag_fetches(),
             p2p_max_active_car_serves: default_max_active_car_serves(),
+            p2p_max_active_completions: default_max_active_completions(),
             p2p_pending_dag_ttl_secs: default_pending_dag_ttl_secs(),
             p2p_rebroadcast_on_merge: false,
             p2p_push_queue_capacity: default_push_queue_capacity(),

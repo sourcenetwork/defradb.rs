@@ -569,7 +569,7 @@ fn a_flag_replaces_a_malformed_current_allowlist() {
 #[test]
 #[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
 fn a_flag_replaces_a_malformed_current_bind() {
-    let port = 39173;
+    let port = edge::testing::reserved_loopback().port();
     let config = LEGACY_RUST_CONFIG
         .replace(
             "iroh_bind_addr: null",
@@ -635,7 +635,7 @@ fn a_malformed_flag_allowlist_fails_the_start() {
 #[test]
 #[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
 fn legacy_bind_settings_migrate() {
-    let port = 39171;
+    let port = edge::testing::reserved_loopback().port();
     for (bind, addresses) in [
         (
             "0.0.0.0",
@@ -675,7 +675,7 @@ fn legacy_bind_settings_migrate() {
 #[test]
 #[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
 fn legacy_bind_values_preserve_current_settings() {
-    let port = 39172;
+    let port = edge::testing::reserved_loopback().port();
     for (legacy_addr, legacy_port, current_addr, current_port, address) in [
         (
             "null",

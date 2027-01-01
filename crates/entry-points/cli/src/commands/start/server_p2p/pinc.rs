@@ -2,8 +2,9 @@
 //! unless set, as Go) and `net.pinc_bind_port`, the extra addresses
 //! `net.pinc_public_addrs` lists, inbound admission from
 //! `net.pinc_allowed_peers`, topics through the hubs `net.pinc_hubs` names,
-//! at most `net.pinc_max_connections` sessions with peers, and a dial of
-//! each of `net.peers` at start.
+//! direct topic delivery when it names none, at most
+//! `net.pinc_max_connections` sessions with peers, and a dial of each of
+//! `net.peers` at start.
 
 use std::sync::Arc;
 
@@ -22,11 +23,11 @@ impl Node {
     /// endpoint the CLI start path would build, without starting a node.
     pub(crate) fn pinc_endpoint_config(
         config: &Config,
-        seed: zeroize::Zeroizing<[u8; 32]>,
+        seeds: defra_pinc::PeerSeeds,
         bind: std::net::SocketAddr,
         node_identity: Option<Arc<identity::RawIdentity>>,
     ) -> defra_pinc::PincEndpointConfig {
-        let mut endpoint = defra_pinc::PincEndpointConfig::new(seed, bind);
+        let mut endpoint = defra_pinc::PincEndpointConfig::new(seeds, bind);
         endpoint.public_addrs = config.net.pinc_public_addrs.clone();
         endpoint.node_identity = node_identity;
         endpoint.allowlist = if config.net.pinc_allowed_peers.is_empty() {
@@ -48,7 +49,7 @@ impl Node {
         database: Arc<db::DB>,
         event_bus: Arc<dyn events::Bus>,
         config: &Config,
-        peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
+        peer_seed: Option<defra_pinc::PeerSeeds>,
         node_identity: Option<Arc<identity::RawIdentity>>,
         se_key: Option<[u8; 32]>,
         document_acp: Arc<dyn acp::DocumentACP>,
@@ -59,18 +60,11 @@ impl Node {
         if !bind.ip().is_loopback() && config.net.pinc_allowed_peers.is_empty() {
             warn!(%bind, "the pinc endpoint is reachable from other hosts and net.pinc_allowed_peers is empty: any peer may connect");
         }
-        let seed = match peer_seed {
-            Some(seed) => seed,
-            None => defra_pinc::generate_seed()?,
+        let seeds = match peer_seed {
+            Some(seeds) => seeds,
+            None => defra_pinc::PeerSeeds::generate()?,
         };
-        let endpoint = Self::pinc_endpoint_config(config, seed, bind, node_identity);
-        // Without a hub topics reach no peer, which matters only to a node
-        // configured to have some: a peerless node starts quietly.
-        match (endpoint.hubs.is_empty(), config.net.peers.is_empty()) {
-            (true, false) => warn!("net.pinc_hubs names no hub: topic broadcasts and the KMS key exchange reach no peer"),
-            (true, true) => info!("net.pinc_hubs names no hub: topic broadcasts and the KMS key exchange reach no peer"),
-            (false, _) => {}
-        }
+        let endpoint = Self::pinc_endpoint_config(config, seeds, bind, node_identity);
         let mut peer_config =
             defra_p2p_adapter::PincPeerConfig::new(endpoint, document_acp, edge.clone());
         peer_config.sync = Self::sync_config(config);

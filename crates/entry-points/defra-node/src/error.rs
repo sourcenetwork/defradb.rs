@@ -279,6 +279,10 @@ pub enum Error {
     /// The store or a directory the node owns could not be wiped.
     #[error("failed to wipe the store: {0}")]
     Wipe(#[source] storage::Error),
+    /// The node's teardown failed; a caller that waited for another's
+    /// shutdown sees the failure the first caller was given.
+    #[error("{0}")]
+    Shutdown(String),
     /// The database did not open.
     #[error("failed to open database: {0}")]
     DatabaseOpen(#[source] db::Error),
@@ -424,6 +428,10 @@ pub enum Error {
     #[cfg(feature = "p2p")]
     #[error("failed to generate peer key: {0}")]
     PeerKeyGenerate(#[source] crypto::Error),
+    /// The keyring's ML-DSA-65 peer seed has the wrong length.
+    #[cfg(feature = "p2p")]
+    #[error("keyring ML-DSA-65 peer seed is corrupt: {0}")]
+    KeyringMlDsaSeedCorrupt(#[source] MlDsaSeedLength),
     /// The keyring did not take the peer key.
     #[cfg(feature = "p2p")]
     #[error("failed to persist peer key in keyring: {0}")]
@@ -452,6 +460,10 @@ pub enum Error {
     #[cfg(feature = "p2p")]
     #[error("stored peer key is corrupt: {0}")]
     StoredPeerKeyCorrupt(#[source] SeedLength),
+    /// The stored ML-DSA-65 peer seed has the wrong length.
+    #[cfg(feature = "p2p")]
+    #[error("stored ML-DSA-65 peer seed is corrupt: {0}")]
+    StoredMlDsaSeedCorrupt(#[source] MlDsaSeedLength),
     /// A peer key file has the wrong length.
     #[cfg(feature = "p2p")]
     #[error("peer key file '{}' is corrupt: {source}", path.display())]
@@ -489,6 +501,12 @@ pub enum Error {
 #[derive(Debug, thiserror::Error)]
 #[error("expected a 32-byte Ed25519 seed, got {0} bytes")]
 pub struct SeedLength(pub usize);
+
+/// An ML-DSA-65 peer seed was not 32 bytes.
+#[cfg(feature = "p2p")]
+#[derive(Debug, thiserror::Error)]
+#[error("expected a 32-byte ML-DSA-65 seed, got {0} bytes")]
+pub struct MlDsaSeedLength(pub usize);
 
 impl From<defra_core::Error> for Error {
     fn from(error: defra_core::Error) -> Self {

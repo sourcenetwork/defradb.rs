@@ -28,6 +28,8 @@ mod query_parse_tests;
 mod sagax_sharing;
 #[path = "integration/scalar_error_boundaries.rs"]
 mod scalar_error_boundaries;
+#[path = "integration/scan_projection.rs"]
+mod scan_projection;
 #[path = "integration/scan_short_id_restriction.rs"]
 mod scan_short_id_restriction;
 #[path = "integration/scan_vector_widening.rs"]

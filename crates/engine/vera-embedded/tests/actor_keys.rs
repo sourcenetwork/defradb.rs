@@ -42,7 +42,7 @@ async fn start(directory: &Path) -> EmbeddedNode {
             .expect("clock")
             .as_secs(),
     };
-    let config = EmbeddedConfig::new(directory, genesis, "127.0.0.1:0".parse().expect("address"));
+    let config = EmbeddedConfig::new(directory, genesis, edge::testing::reserved_loopback());
     EmbeddedNode::start(config).await.expect("embedded node")
 }
 

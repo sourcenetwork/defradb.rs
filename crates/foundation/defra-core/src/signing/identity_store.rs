@@ -208,6 +208,31 @@ pub fn get_identity(did: &str) -> Option<SigningConfig> {
         .and_then(|slot| slot.peek(|holders| holders.config.clone()))
 }
 
+/// Decides whether a configured signing identity's key matches a reference.
+pub trait PublicKeyMatch: Fn(super::SigningKeyType, &[u8]) -> bool {}
+
+impl<Match> PublicKeyMatch for Match where Match: Fn(super::SigningKeyType, &[u8]) -> bool {}
+
+/// The first configured signing identity's public key that `matches` accepts.
+///
+/// The store is read in place and only the match is copied; no private key
+/// material leaves it. Callers that resolve a key reference match against
+/// these keys without taking a hold on an identity.
+pub fn find_configured_public_key<F>(matches: F) -> Option<(super::SigningKeyType, Vec<u8>)>
+where
+    F: PublicKeyMatch,
+{
+    identity_store().iter().find_map(|(_, slot)| {
+        slot.peek(|holders| {
+            holders
+                .config
+                .as_ref()
+                .filter(|config| matches(config.key_type, &config.public_key_bytes))
+                .map(|config| (config.key_type, config.public_key_bytes.clone()))
+        })
+    })
+}
+
 /// Find a registered DID backed by a remote signer.
 ///
 /// This is used by HTTP request handling when the authenticated caller DID has no

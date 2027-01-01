@@ -43,21 +43,7 @@ impl Budget {
 
     // Charge retained storage, including payloads behind the inline Value.
     pub(super) fn document(&mut self, value: &Value) -> PgWireResult<()> {
-        match value {
-            Value::String(s) => self.debit(s.capacity()),
-            Value::Array(items) => {
-                self.debit(items.capacity() * size_of::<Value>())?;
-                items.iter().try_for_each(|item| self.document(item))
-            }
-            Value::Object(fields) => {
-                for (name, field) in fields {
-                    self.debit(name.capacity() + 4 * size_of::<(String, Value)>())?;
-                    self.document(field)?;
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
+        query::limits::debit_result_payload(&mut self.0, value).map_err(|_| Self::exceeded())
     }
 }
 
@@ -148,19 +134,29 @@ pub(super) enum Key<'row> {
 }
 
 impl<'row> Key<'row> {
-    // Mixed integer/float comparisons promote the integer to double precision.
-    // Two bigint columns, in contrast, must never pass through floating point.
+    // SQL bigint/float comparisons promote the integer to double precision.
+    // JSON integers can share a float key only if the conversion is exact.
     pub(super) fn on(ty: &Type, other: &Type, value: &'row Value) -> PgWireResult<Self> {
-        if matches!(*ty, Type::INT8 | Type::JSONB)
-            && matches!(*other, Type::FLOAT4 | Type::FLOAT8)
-            && value.is_number()
+        if matches!(*ty, Type::INT8 | Type::JSONB) && matches!(*other, Type::FLOAT4 | Type::FLOAT8)
         {
-            Self::new(&Type::FLOAT8, value)
-        } else if *ty == Type::INT8 && *other == Type::JSONB {
+            if let Value::Number(n) = value {
+                let float = n.as_f64().expect("JSON numbers are finite");
+                // i128 also covers u64::MAX rounded up to 2^64.
+                if *ty == Type::JSONB && n.as_i128().is_some_and(|i| float as i128 != i) {
+                    return Ok(Self::Jsonb(Jsonb(value)));
+                }
+                return Ok(Self::float(float));
+            }
+        }
+        if *ty == Type::INT8 && *other == Type::JSONB {
             Self::new(&Type::JSONB, value)
         } else {
             Self::new(ty, value)
         }
+    }
+
+    fn float(number: f64) -> Self {
+        Self::Float(if number == 0.0 { 0 } else { number.to_bits() })
     }
 
     fn new(ty: &Type, value: &'row Value) -> PgWireResult<Self> {
@@ -177,11 +173,7 @@ impl<'row> Key<'row> {
         // A Float can be stored as an integer. Never round an actual bigint.
         if matches!(*ty, Type::FLOAT4 | Type::FLOAT8) {
             if let Some(number) = float_input(ty, value) {
-                return Ok(Self::Float(if number == 0.0 {
-                    0
-                } else {
-                    number.to_bits()
-                }));
+                return Ok(Self::float(number));
             }
         }
         Ok(Self::Value(value))
@@ -402,6 +394,8 @@ pub(super) async fn encode_grouped_join_rows(
 ) -> PgWireResult<Response> {
     let plan = walker.plan;
     let mut groups = RapidHashMap::<Vec<Key>, Group>::new();
+    let scratch_bytes = group.keys.len() * size_of::<Key>();
+    budget.debit(scratch_bytes)?;
     let mut key = Vec::with_capacity(group.keys.len());
     let end = plan.offset.saturating_add(plan.limit);
     let width = group.aggregates.len();
@@ -432,6 +426,8 @@ pub(super) async fn encode_grouped_join_rows(
         }
     }
 
+    drop(key);
+    budget.0 += scratch_bytes;
     let schema = Arc::new(group.fields);
     let page_len = groups.len().saturating_sub(plan.offset);
     budget.debit(page_len * size_of::<Option<DataRow>>())?;
@@ -496,6 +492,25 @@ mod tests {
             (json!({"a": 1}), json!({"b": 1})),
         ] {
             assert!(Key::new(&Type::JSONB, &a).unwrap() != Key::new(&Type::JSONB, &b).unwrap());
+        }
+    }
+
+    #[test]
+    fn json_integer_join_requires_an_exact_float_even_at_integer_bounds() {
+        for (number, float, matches) in [
+            (json!(9_007_199_254_740_992_i64), 2_f64.powi(53), true),
+            (json!(9_007_199_254_740_993_i64), 2_f64.powi(53), false),
+            (json!(i64::MIN), -2_f64.powi(63), true),
+            (json!(i64::MAX), 2_f64.powi(63), false),
+            (json!(u64::MAX), 2_f64.powi(64), false),
+            (json!(0), -0.0, true),
+        ] {
+            let value = json!(float);
+            for ty in [Type::FLOAT4, Type::FLOAT8] {
+                let left = Key::on(&Type::JSONB, &ty, &number).unwrap();
+                let right = Key::on(&ty, &Type::JSONB, &value).unwrap();
+                assert_eq!(left == right, matches, "{number} = {float} ({ty})");
+            }
         }
     }
 

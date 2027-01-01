@@ -146,7 +146,7 @@ impl Planner {
                 child_scan = child_scan.with_fetcher(fetcher.clone());
             }
             let child_plan =
-                self.maybe_wrap_with_acp_filter(Box::new(child_scan), &target_collection);
+                self.maybe_wrap_with_acp_filter(Box::new(child_scan), &target_collection, None);
 
             // Get child relation field index
             let child_relation_index = target_relation_field

@@ -52,6 +52,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-${{ matrix.platform }}
+      - uses: ./.github/actions/cargo-deps
+        with:
+          # macOS is saved by ci-macos on the same push; hosted Linux would
+          # otherwise only save on ci.yml's nightly schedule.
+          save: ${{ matrix.platform == 'x86_64-unknown-linux-gnu' && github.ref == 'refs/heads/main' }}
       - name: Build release binaries
         run: |
           mkdir -p artifacts

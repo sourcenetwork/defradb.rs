@@ -72,6 +72,12 @@ pub struct Document {
 
     #[serde(skip)]
     write_preparation: Option<std::sync::Arc<crate::WritePreparation>>,
+
+    /// Stored fields a projected read left undecoded: the fields the document
+    /// holds but this value does not. A reader that counts the fields a
+    /// document stores adds them to the ones it can see.
+    #[serde(skip)]
+    unread_fields: usize,
 }
 
 impl Document {
@@ -101,6 +107,7 @@ impl Document {
             deleted: false,
             pending_ops: RapidHashMap::new(),
             write_preparation: None,
+            unread_fields: 0,
         }
     }
 
@@ -198,6 +205,16 @@ impl Document {
     /// - After migrating a document (set to target version)
     pub fn set_collection_version_id(&mut self, version_id: impl Into<String>) {
         self.collection_version_id = Some(version_id.into());
+    }
+
+    /// Stored fields a projected read left undecoded, so absent from this value.
+    pub fn unread_fields(&self) -> usize {
+        self.unread_fields
+    }
+
+    /// Record how many stored fields a projected read left undecoded.
+    pub fn set_unread_fields(&mut self, count: usize) {
+        self.unread_fields = count;
     }
 
     /// Check if this document needs migration to the target schema version.

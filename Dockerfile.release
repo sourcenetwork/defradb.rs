@@ -2,5 +2,6 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
 ARG TARGETPLATFORM
 COPY ${TARGETPLATFORM}/defradb /usr/local/bin/defradb
+COPY ${TARGETPLATFORM}/defradb-convert /usr/local/bin/defradb-convert
 EXPOSE 9161 9171 9181
 ENTRYPOINT ["defradb"]

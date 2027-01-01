@@ -241,6 +241,9 @@ struct FaultyTransactStore {
     io_failures: AtomicUsize,
     conflicts: AtomicUsize,
     attempts: Arc<AtomicUsize>,
+    /// The competitor commits a newer replicator incarnation instead of a
+    /// rewritten row.
+    newer_incarnation: bool,
 }
 
 impl FaultyTransactStore {
@@ -267,6 +270,20 @@ impl FaultyTransactStore {
             io_failures: AtomicUsize::new(failures),
             conflicts: AtomicUsize::new(conflicts),
             attempts: Arc::new(AtomicUsize::new(0)),
+            newer_incarnation: false,
+        })
+    }
+
+    /// Loses the next `conflicts` commits to a writer that commits an
+    /// incarnation newer than any allocation.
+    fn losing_to_newer_incarnation(conflicts: usize) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new(RegolithStore::in_memory().unwrap()),
+            failure: crate::corekv::Error::from(std::io::Error::other("unused")),
+            io_failures: AtomicUsize::new(0),
+            conflicts: AtomicUsize::new(conflicts),
+            attempts: Arc::new(AtomicUsize::new(0)),
+            newer_incarnation: true,
         })
     }
 
@@ -311,6 +328,7 @@ impl Store for FaultyTransactStore {
             inner: attempt,
             competitor: conflicts,
             attempts: Arc::clone(&self.attempts),
+            newer_incarnation: self.newer_incarnation,
         });
         self.inner.transact_retry(options, attempt).await
     }
@@ -327,6 +345,7 @@ struct LosingAttempt {
     inner: crate::corekv::RetryAttempt,
     competitor: Option<Arc<RegolithStore>>,
     attempts: Arc<AtomicUsize>,
+    newer_incarnation: bool,
 }
 
 impl crate::corekv::RetryAttemptFn for LosingAttempt {
@@ -340,9 +359,22 @@ impl crate::corekv::RetryAttemptFn for LosingAttempt {
             if let Some(store) = &self.competitor {
                 let peers = NamespacedStore::new(Arc::clone(store), Namespace::Peerstore);
                 let mut competitor = peers.new_txn(false).await?;
-                competitor
-                    .set(&ReplicatorKey::new("peer").bytes(), b"replicator-rewritten")
-                    .await?;
+                match self.newer_incarnation {
+                    true => {
+                        competitor
+                            .set(
+                                &crate::keys::peerstore::ReplicatorIncarnationKey::new("peer")
+                                    .bytes(),
+                                &encode_retry_marker_generation(u64::MAX),
+                            )
+                            .await?
+                    }
+                    false => {
+                        competitor
+                            .set(&ReplicatorKey::new("peer").bytes(), b"replicator-rewritten")
+                            .await?
+                    }
+                }
                 competitor.commit().await?;
             }
             Ok(output)
@@ -1487,6 +1519,258 @@ fn peer_reconnect_activates_schedule_without_resetting_ladder() {
         assert_eq!(activated.num_retries, original_rung + 1);
         assert!(activated.is_due());
         assert!(!peerstore.activate_retry_peer("absent").await.unwrap());
+    })
+    .unwrap()
+}
+
+#[test]
+fn replicator_removal_returns_the_record_its_transaction_wrote() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let peerstore = Peerstore::new(store);
+        peerstore
+            .create_replicator("peer", b"users,posts")
+            .await
+            .unwrap();
+
+        let removal = peerstore
+            .remove_replicator_collections(
+                "peer",
+                false,
+                Box::new(|_| Ok(ReplicatorRemoveRewriteOutcome::Replace(b"posts".to_vec()))),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(removal.bytes.as_deref(), Some(b"posts".as_slice()));
+        assert_eq!(
+            peerstore.get_replicator("peer").await.unwrap().as_deref(),
+            Some(b"posts".as_slice())
+        );
+        assert!(peerstore.has_replicator("peer").await.unwrap());
+    })
+    .unwrap()
+}
+
+#[test]
+fn removing_the_last_collection_deletes_replicator_and_retry_state() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let peerstore = Peerstore::new(store);
+        peerstore.create_replicator("peer", b"users").await.unwrap();
+        let retry_info = super::super::RetryInfo::new_initial().to_bytes().unwrap();
+        peerstore
+            .record_push_failure("peer", "doc", "users", &retry_info)
+            .await
+            .unwrap();
+
+        let removal = peerstore
+            .remove_replicator_collections(
+                "peer",
+                false,
+                Box::new(|_| Ok(ReplicatorRemoveRewriteOutcome::Delete)),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(removal.bytes, None);
+        assert_eq!(removal.removed.as_deref(), Some(b"users".as_slice()));
+        assert!(!peerstore.has_replicator("peer").await.unwrap());
+        assert!(peerstore.get_retry_info("peer").await.unwrap().is_none());
+        assert!(peerstore
+            .get_retry_documents("peer")
+            .await
+            .unwrap()
+            .is_empty());
+    })
+    .unwrap()
+}
+
+#[test]
+fn an_add_after_a_full_removal_restores_the_replicator_row() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let peerstore = Peerstore::new(store);
+        peerstore.create_replicator("peer", b"users").await.unwrap();
+
+        let removal = peerstore
+            .remove_replicator_collections("peer", true, Box::new(|_| unreachable!()))
+            .await
+            .unwrap();
+        assert_eq!(removal.bytes, None);
+        assert_eq!(removal.removed.as_deref(), Some(b"users".as_slice()));
+        assert!(!peerstore.has_replicator("peer").await.unwrap());
+
+        peerstore.create_replicator("peer", b"users").await.unwrap();
+        assert_eq!(
+            peerstore.get_replicator("peer").await.unwrap().as_deref(),
+            Some(b"users".as_slice())
+        );
+    })
+    .unwrap()
+}
+
+/// A full removal must not be held off by an incarnation marker it cannot read:
+/// the marker names no owner to order against, and the removal replaces it. A
+/// partial rewrite keeps the marker it read, so it still refuses the bytes.
+#[test]
+fn a_full_removal_replaces_an_unreadable_incarnation_marker() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let peerstore = Peerstore::new(store.clone());
+        peerstore.create_replicator("peer", b"users").await.unwrap();
+        let peers = NamespacedStore::new(Arc::clone(&store), Namespace::Peerstore);
+        let mut txn = peers.new_txn(false).await.unwrap();
+        txn.set(
+            &crate::keys::peerstore::ReplicatorIncarnationKey::new("peer").bytes(),
+            b"not a marker",
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+
+        let refused = peerstore
+            .remove_replicator_collections(
+                "peer",
+                false,
+                Box::new(|_| Ok(ReplicatorRemoveRewriteOutcome::Delete)),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(crate::corekv::Error::Other(ref message)) if message.contains("invalid peer incarnation")),
+            "a partial rewrite rewrote a marker it could not read: {refused:?}"
+        );
+        assert!(peerstore.has_replicator("peer").await.unwrap());
+
+        let removal = peerstore
+            .remove_replicator_collections("peer", true, Box::new(|_| unreachable!()))
+            .await
+            .unwrap();
+        assert_eq!(removal.removed.as_deref(), Some(b"users".as_slice()));
+        assert!(!peerstore.has_replicator("peer").await.unwrap());
+    })
+    .unwrap()
+}
+
+/// The configured budget bounds the whole removal: a transaction that loses a
+/// conflict and a retry that meets a newer incarnation both spend it, so the
+/// removal runs at most `max_txn_retries + 1` transactions.
+#[test]
+fn the_removal_retry_budget_covers_conflicts_and_reallocations() {
+    workers::block_on(async {
+        let store = FaultyTransactStore::losing_to_newer_incarnation(1);
+        let peerstore = Peerstore::new(store.clone()).with_max_txn_retries(1);
+        peerstore.create_replicator("peer", b"users").await.unwrap();
+
+        // The first transaction reads the row and stages its deletion, then
+        // loses its commit to a writer of a newer incarnation; the re-run reads
+        // that incarnation and must reallocate. The two outcomes share the
+        // budget, so the second transaction is the last.
+
+        let removal = peerstore
+            .remove_replicator_collections(
+                "peer",
+                false,
+                Box::new(|_| Ok(ReplicatorRemoveRewriteOutcome::Delete)),
+            )
+            .await;
+        assert!(
+            matches!(removal, Err(crate::corekv::Error::TxnConflict)),
+            "{removal:?}"
+        );
+        assert_eq!(
+            store.attempts.load(AtomicOrdering::SeqCst),
+            2,
+            "the removal ran more transactions than the budget allows"
+        );
+        assert!(peerstore.has_replicator("peer").await.unwrap());
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_removal_always_outrun_by_a_newer_incarnation_ends_in_a_conflict() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let peerstore = Peerstore::new(store).with_max_txn_retries(3);
+        peerstore.create_replicator("peer", b"users").await.unwrap();
+        // An incarnation no allocation reaches: every attempt finds a newer
+        // add or removal committed and allocates again.
+        let mut txn = peerstore.store.new_txn(false).await.unwrap();
+        txn.set(
+            &crate::keys::peerstore::ReplicatorIncarnationKey::new("peer").bytes(),
+            &encode_retry_marker_generation(u64::MAX),
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+
+        let removal = peerstore
+            .remove_replicator_collections(
+                "peer",
+                false,
+                Box::new(|_| Ok(ReplicatorRemoveRewriteOutcome::Delete)),
+            )
+            .await;
+
+        assert!(
+            matches!(removal, Err(crate::corekv::Error::TxnConflict)),
+            "{removal:?}"
+        );
+        assert!(peerstore.has_replicator("peer").await.unwrap());
+    })
+    .unwrap()
+}
+
+/// A full removal of a peer that never had a replicator writes no incarnation,
+/// so removing strangers leaves no key behind.
+#[test]
+fn removing_a_peer_that_never_had_a_replicator_writes_nothing() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let peerstore = Peerstore::new(store);
+
+        let removal = peerstore
+            .remove_replicator_collections("stranger", true, Box::new(|_| unreachable!()))
+            .await
+            .unwrap();
+
+        assert_eq!(removal.incarnation, 0);
+        assert!(removal.removed.is_none());
+        let txn = peerstore.store.new_txn(true).await.unwrap();
+        let marker = txn
+            .get(&crate::keys::peerstore::ReplicatorIncarnationKey::new("stranger").bytes())
+            .await
+            .unwrap();
+        txn.discard();
+        assert!(
+            marker.is_none(),
+            "a stranger's removal wrote an incarnation"
+        );
+    })
+    .unwrap()
+}
+
+/// A removal that loses one commit and succeeds on its re-run counts one retry
+/// and one success in the push-marker layer, and no exhaustion.
+#[test]
+fn a_removal_won_on_its_second_transaction_counts_a_retry_success() {
+    workers::block_on(async {
+        let store = FaultyTransactStore::new(0, 1);
+        let peerstore = Peerstore::new(store.clone()).with_max_txn_retries(1);
+        peerstore.create_replicator("peer", b"users").await.unwrap();
+        let before = telemetry::conflict_metrics_snapshot().push_marker;
+
+        peerstore
+            .remove_replicator_collections("peer", true, Box::new(|_| unreachable!()))
+            .await
+            .unwrap();
+
+        let after = telemetry::conflict_metrics_snapshot().push_marker;
+        assert_eq!(store.attempts.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(after.attempts - before.attempts, 1);
+        assert_eq!(after.successes - before.successes, 1);
+        assert_eq!(after.exhaustions, before.exhaustions);
     })
     .unwrap()
 }

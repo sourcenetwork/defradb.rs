@@ -110,12 +110,9 @@ impl GeneralJoinNode {
                 return Err(join_cap_error(self.fields.max_rows));
             }
 
-            let child = self.child_plan.value();
-            if let Some(key) = Self::join_key(child, &self.fields.child_field_indices) {
-                self.child_cache
-                    .entry(key)
-                    .or_default()
-                    .push(child.deep_clone());
+            let child = self.child_plan.take_value();
+            if let Some(key) = Self::join_key(&child, &self.fields.child_field_indices) {
+                self.child_cache.entry(key).or_default().push(child);
             }
         }
 
@@ -177,7 +174,7 @@ impl PlanNode for GeneralJoinNode {
             return Ok(false);
         }
 
-        let mut parent = self.parent_plan.value().deep_clone();
+        let mut parent = self.parent_plan.take_value();
         self.attach_children(&mut parent);
         self.current_doc = parent;
         Ok(true)
@@ -185,6 +182,10 @@ impl PlanNode for GeneralJoinNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -197,6 +198,10 @@ impl PlanNode for GeneralJoinNode {
 
     fn source(&self) -> Option<&dyn PlanNode> {
         Some(self.parent_plan.as_ref())
+    }
+
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.parent_plan.set_parent_drain(draining);
     }
 
     async fn join_fetched(

@@ -136,7 +136,7 @@ pub(super) async fn build(
     if changed.is_empty() {
         return Ok(Built::Nothing);
     }
-    let heads = load_update_heads(datastore, item).await?;
+    let heads = load_update_heads(collection, datastore, item).await?;
     let blocks = build_document_blocks(
         &datastore.sibling(storage::namespace::Namespace::Blockstore),
         &datastore.sibling(storage::namespace::Namespace::Headstore),
@@ -154,6 +154,7 @@ pub(super) async fn build(
     .map_err(|error| match error {
         BuildError::NeedsInput(request) => Unbuilt::Needs(request),
         BuildError::Core(error) => Unbuilt::Chunk(error.to_string()),
+        error @ BuildError::SignatureVerification(_) => Unbuilt::Chunk(error.to_string()),
         BuildError::Message(message) => Unbuilt::Chunk(message),
     })?;
     Ok(Built::Update(Box::new(Update {
@@ -187,7 +188,14 @@ impl Update {
                 Some((&self.changed, &self.heads, Run::First)),
             )
             .await?;
-        insert_computed_blocks(&txn.blockstore(), &txn.headstore(), &self.blocks, None).await?;
+        insert_computed_blocks(
+            &txn.blockstore(),
+            &txn.headstore(),
+            &self.blocks,
+            None,
+            Some(&host.index_requests),
+        )
+        .await?;
         let block = self.blocks.block_result;
         register_block_doc_id_mappings(&systemstore, &block, &block.doc_id).await?;
         crate::event::updates::record(

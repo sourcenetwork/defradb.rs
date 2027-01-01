@@ -19,7 +19,7 @@ use storage::RegolithStore;
 async fn remove_composite_head(headstore: &datastore::NamespaceView, doc_short_id: u64, cid: Cid) {
     let mut write = storage::merge::head_set::Write::default();
     write.supersede(&db::block::heads::document::name("C", &cid));
-    db::block::heads::document::commit(headstore, doc_short_id, &write)
+    db::block::heads::document::commit(headstore, doc_short_id, &write, None)
         .await
         .unwrap();
 }

@@ -53,6 +53,8 @@ pub struct CollectionJs<'a> {
     is_materialized: bool,
     #[serde(rename = "IsBranchable")]
     is_branchable: bool,
+    #[serde(rename = "IsDagless", skip_serializing_if = "std::ops::Not::not")]
+    is_dagless: bool,
     #[serde(rename = "IsEmbeddedOnly")]
     is_embedded_only: bool,
     #[serde(rename = "IsPlaceholder")]
@@ -176,6 +178,7 @@ impl<'a> From<&'a CollectionVersion> for CollectionJs<'a> {
             is_active: collection.is_active,
             is_materialized: collection.is_materialized,
             is_branchable: collection.is_branchable,
+            is_dagless: collection.is_dagless,
             is_embedded_only: collection.is_embedded_only,
             is_placeholder: collection.is_placeholder,
             vector_embeddings: &collection.vector_embeddings,
@@ -253,9 +256,8 @@ impl<'a> From<&'a IndexDescription> for IndexJs<'a> {
                     ssg: vector
                         .ssg
                         .filter(|_| vector.algorithm == VectorAlgorithm::Ssg),
-                    diskann: vector
-                        .diskann
-                        .filter(|_| vector.algorithm == VectorAlgorithm::DiskAnn),
+                    diskann: (vector.algorithm == VectorAlgorithm::DiskAnn)
+                        .then(|| vector.diskann_params()),
                 },
                 false,
             ),

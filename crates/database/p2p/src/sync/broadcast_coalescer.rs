@@ -17,7 +17,47 @@ use crate::message::PushLogBroadcast;
 pub(crate) const DEFAULT_BROADCAST_COALESCING_WINDOW: Duration = Duration::from_millis(250);
 pub(crate) const DEFAULT_BROADCAST_MAX_COALESCING_DELAY: Duration = Duration::from_secs(1);
 
-type SharedResult = std::result::Result<BroadcastResult, String>;
+/// Cloneable publish error preserved across coalesced leader/follower callers.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum CoalescedError {
+    /// The transport's topic table reached its ceiling.
+    #[error("topics full: {0}")]
+    TopicsFull(String),
+    /// Any other topic publish failure.
+    #[error("failed to publish to topic: {0}")]
+    TopicPublish(String),
+    /// The connected-peer lookup passed its deadline.
+    #[error(transparent)]
+    Elapsed(#[from] crate::network::Elapsed),
+    /// The connected-peer lookup failed at the transport.
+    #[error("transport error: {0}")]
+    Transport(String),
+}
+
+impl From<crate::error::Error> for CoalescedError {
+    fn from(error: crate::error::Error) -> Self {
+        match error {
+            crate::error::Error::TopicsFull(message) => Self::TopicsFull(message),
+            crate::error::Error::TopicPublish(message) => Self::TopicPublish(message),
+            crate::error::Error::Elapsed(elapsed) => Self::Elapsed(elapsed),
+            crate::error::Error::Transport(message) => Self::Transport(message),
+            other => Self::TopicPublish(other.to_string()),
+        }
+    }
+}
+
+impl From<CoalescedError> for crate::error::Error {
+    fn from(error: CoalescedError) -> Self {
+        match error {
+            CoalescedError::TopicsFull(message) => Self::TopicsFull(message),
+            CoalescedError::TopicPublish(message) => Self::TopicPublish(message),
+            CoalescedError::Elapsed(elapsed) => Self::Elapsed(elapsed),
+            CoalescedError::Transport(message) => Self::Transport(message),
+        }
+    }
+}
+
+type SharedResult = std::result::Result<BroadcastResult, CoalescedError>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct BroadcastKey {
@@ -249,6 +289,11 @@ impl BroadcastCoalescer {
                 notified.await;
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_count(&self) -> usize {
+        self.pending.len()
     }
 }
 
@@ -513,6 +558,50 @@ mod tests {
             );
         }
         assert_eq!(sends.load(Ordering::Relaxed), 1);
+    }
+
+    #[nuclei::test(start_paused = true)]
+    async fn coalesced_topics_full_error_survives_for_leader_and_followers() {
+        let window = Duration::from_millis(40);
+        let coalescer = Arc::new(BroadcastCoalescer::with_window(window));
+        let leader = {
+            let coalescer = Arc::clone(&coalescer);
+            crate::rt::spawn(async move {
+                coalescer
+                    .run(broadcast(b"1"), |_| async {
+                        Err(CoalescedError::from(crate::error::Error::TopicsFull(
+                            "table full".to_string(),
+                        )))
+                    })
+                    .await
+            })
+        };
+        crate::rt::yield_now().await;
+        assert!(!coalescer.pending.is_empty());
+
+        let follower = {
+            let coalescer = Arc::clone(&coalescer);
+            crate::rt::spawn(async move {
+                coalescer
+                    .run(broadcast(b"22"), |_| async { unreachable!() })
+                    .await
+            })
+        };
+        crate::rt::yield_now().await;
+        assert_eq!(coalescer.coalesced(), 1);
+
+        nuclei::time::advance(window * 2).await;
+
+        let leader_err = crate::error::Error::from(leader.join().await.unwrap().unwrap_err());
+        let follower_err = crate::error::Error::from(follower.join().await.unwrap().unwrap_err());
+        assert!(
+            leader_err.is_topics_full(),
+            "expected TopicsFull, got {leader_err:?}"
+        );
+        assert!(
+            follower_err.is_topics_full(),
+            "expected TopicsFull, got {follower_err:?}"
+        );
     }
 
     #[nuclei::test(threads = 0)]

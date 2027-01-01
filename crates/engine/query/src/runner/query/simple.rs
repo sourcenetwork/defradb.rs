@@ -159,15 +159,14 @@ impl QueryRunner {
             self.init_query_plan(plan.as_mut()).await?;
             plan.start().await?;
 
-            let mut results = Vec::new();
+            let mut results = crate::limits::ResultRows::new(self.context().result_memory_bytes());
 
             while plan.next().await? {
-                let doc = plan.value();
-                let json = self.doc_to_json(doc, &mapping)?;
-                results.push(json);
+                let json = self.doc_to_json(plan.take_value(), &mapping)?;
+                results.push(json)?;
             }
 
-            Ok(results)
+            Ok(results.into_rows())
         }
         .await;
 

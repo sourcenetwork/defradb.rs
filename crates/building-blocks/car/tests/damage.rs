@@ -558,8 +558,8 @@ fn the_first_section_must_be_the_root() {
 fn a_file_that_does_not_start_with_a_backup_header_is_not_a_backup() {
     // An older JSON backup, which is not zstd at all.
     match read_all(br#"{"name":"Book","docs":[]}"#) {
-        Err(Error::NotABackup) => {}
-        other => panic!("expected not-a-backup, got {other:?}"),
+        Err(Error::JsonBackup) => {}
+        other => panic!("expected a JSON backup refusal, got {other:?}"),
     }
 
     // An empty file.
@@ -631,7 +631,8 @@ fn a_foreign_file_before_its_header_is_not_a_backup() {
     }
 
     // A short JSON document compressed the way the zstd tool does, checksum
-    // included: its first byte reads as a length no frame holds.
+    // included: it decompresses to JSON, whose first non-whitespace bytes are
+    // not a CAR header, so it is not a backup.
     match read_all(&support::zstd_frame(br#"{"a":1}"#)) {
         Err(Error::NotABackup) => {}
         other => panic!("expected not-a-backup, got {other:?}"),
@@ -727,14 +728,30 @@ fn a_file_shorter_than_a_frame_header_is_not_a_backup() {
     // A file of one to three bytes never reaches a frame's magic, and saying
     // "truncated" would claim it was a backup cut short.
     for file in [
-        b"{}".as_slice(),
-        b"[]".as_slice(),
         b"abc".as_slice(),
         b" ".as_slice(),
+        b"  abc".as_slice(),
+        b"\x0c{\"a\":1}".as_slice(),
     ] {
         match read_all(file) {
             Err(Error::NotABackup) => {}
             other => panic!("{} bytes: expected not-a-backup, got {other:?}", file.len()),
+        }
+    }
+
+    // A JSON backup of a few bytes, or whitespace before it, is still JSON:
+    // its first non-whitespace byte is an object or array open.
+    for file in [
+        b"{}".as_slice(),
+        b"[]".as_slice(),
+        b" \t\r\n{\"a\":1}".as_slice(),
+    ] {
+        match read_all(file) {
+            Err(Error::JsonBackup) => {}
+            other => panic!(
+                "{} bytes: expected a JSON backup refusal, got {other:?}",
+                file.len()
+            ),
         }
     }
 

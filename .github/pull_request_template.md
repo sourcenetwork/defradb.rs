@@ -2,6 +2,10 @@
 
 Resolves #
 
+## TLDR
+
+(*replace*) One or two sentences of prose on what changes and why, with no list of PRs or files, for a reader skimming the PR list.
+
 ## Description
 
 (*replace*) Summarize the change, its motivation and context, and any new dependencies it needs.

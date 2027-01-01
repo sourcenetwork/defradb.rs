@@ -84,13 +84,17 @@ func checkDestination(path, root string) error {
 	return nil
 }
 
-// protectedSourceDirs returns the resolved node root, data and keys
-// directories. A missing keys directory is skipped, since the store can be
-// opened without a keyring.
+// protectedSourceDirs returns the resolved node root, data, keys and
+// document ACP directories. A missing keys or document ACP directory is
+// skipped, since the store can be opened without either.
 func protectedSourceDirs(root string) ([]string, error) {
 	var dirs []string
 	seen := make(map[string]bool)
-	for _, candidate := range []string{root, filepath.Join(root, "data"), filepath.Join(root, "keys")} {
+	acp := filepath.Join(root, "local_document_acp")
+	for _, candidate := range []string{
+		root, filepath.Join(root, "data"), filepath.Join(root, "keys"),
+		acp, filepath.Join(acp, "acp-core.db"),
+	} {
 		resolved, err := filepath.EvalSymlinks(candidate)
 		if os.IsNotExist(err) {
 			continue

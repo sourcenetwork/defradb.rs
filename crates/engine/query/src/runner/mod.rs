@@ -47,6 +47,7 @@ mod mutation_inputs;
 mod nac_scope;
 mod owner_confirmation;
 mod owners;
+mod parsed_texts;
 mod pinned;
 mod plan;
 mod plan_aggregates;
@@ -213,6 +214,8 @@ pub struct QueryRunner {
     /// Cache of built introspection schemas, shared by the runners bound to
     /// requests from this one.
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
+    /// The request texts with variables this node parsed, shared the same way.
+    pub(crate) parsed_texts: Arc<parsed_texts::ParsedTexts>,
     /// Parent cuts keyed by text digest and splitter settings.
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
     /// The `@chunk` cutters this node cuts with.
@@ -282,6 +285,7 @@ impl QueryRunner {
             plan_ready: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            parsed_texts: Default::default(),
             chunk_cuts: Default::default(),
             cutters: Default::default(),
             backstop: None,
@@ -402,11 +406,15 @@ impl QueryRunner {
     /// for that request's own state, and its ACP acts with the credentials
     /// the request carries.
     pub fn for_request(&self, context: RequestContext) -> Self {
-        Self {
-            acp: acp::bound_to_request(&self.acp, &context),
-            context: Some(context),
-            ..self.clone()
+        let mut runner = self.clone();
+        // Compiled and remembered queries build the entire response outside
+        // the plan's bounded row collector.
+        if context.result_memory_bytes().is_some() {
+            runner.sagax = None;
         }
+        runner.acp = acp::bound_to_request(&self.acp, &context);
+        runner.context = Some(context);
+        runner
     }
 
     /// This runner serving `request`, in its context; a request built
@@ -784,7 +792,7 @@ impl QueryRunner {
     }
 
     /// Convert a plan Doc to JSON for output.
-    pub(crate) fn doc_to_json(&self, doc: &Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
+    pub(crate) fn doc_to_json(&self, doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
         plan::doc_to_json(doc, mapping)
     }
 
@@ -794,10 +802,10 @@ impl QueryRunner {
     /// schema based on the current collections, rather than against document storage.
     pub(crate) async fn execute_introspection(&self, query: &str) -> Result<JsonValue> {
         let schema = self.request_schema().await?;
-        introspection::execute_against(&schema, query).await
+        introspection::execute_against(&schema, query)
     }
 
-    async fn request_schema(&self) -> Result<async_graphql::dynamic::Schema> {
+    async fn request_schema(&self) -> Result<Arc<introspection::IntrospectionSchema>> {
         let provider = self.effective_provider();
         let cache = &self.introspection_cache;
 
@@ -839,8 +847,7 @@ impl QueryRunner {
         }
 
         let build_start = web_time::Instant::now();
-        let schema = introspection::build_introspection_schema(&collections)
-            .map_err(|e| QueryError::introspection(format!("failed to build schema: {}", e)))?;
+        let schema = introspection::build_introspection_schema(&collections)?;
         cache.note_build();
         tracing::debug!(
             collections = collections.len(),
@@ -864,29 +871,16 @@ impl QueryRunner {
         if request.parsed.is_some() || !request.query.contains('$') {
             return request.operation(variables, self.query_limits);
         }
-        let document = crate::query_parse::parse_document(&request.query)?;
-        use graphql_parser::query::{Definition, OperationDefinition};
-        if document
-            .definitions
-            .iter()
-            .any(|definition| match definition {
-                Definition::Operation(OperationDefinition::Query(operation)) => {
-                    !operation.variable_definitions.is_empty()
-                }
-                Definition::Operation(OperationDefinition::Mutation(operation)) => {
-                    !operation.variable_definitions.is_empty()
-                }
-                Definition::Operation(OperationDefinition::Subscription(operation)) => {
-                    !operation.variable_definitions.is_empty()
-                }
-                _ => false,
-            })
-        {
+        let text = self.parsed_texts.parse(&request.query)?;
+        if text.declares_variables {
             let schema = self.request_schema().await?;
-            crate::query_parse::variable_positions::check(&document, schema.registry())?;
+            if !text.checked_against(&schema) {
+                crate::query_parse::variable_positions::check(&text.document, &schema)?;
+                text.passed(&schema);
+            }
         }
         crate::query_parse::parse_request_document(
-            document,
+            &text.document,
             &request.query,
             variables,
             request.operation_name.as_deref(),
@@ -904,7 +898,7 @@ impl QueryRunner {
         provider: &Arc<dyn CollectionProvider>,
         stamp: Option<crate::collection_provider::ViewStamp>,
         collections: Vec<Arc<CollectionVersion>>,
-        schema: &async_graphql::dynamic::Schema,
+        schema: &Arc<introspection::IntrospectionSchema>,
     ) {
         let current = stamp.filter(|stamp| provider.view_stamp() == Some(*stamp));
         self.introspection_cache
@@ -920,7 +914,7 @@ impl QueryRunner {
         &self,
         provider: &Arc<dyn CollectionProvider>,
         epoch: Option<crate::collection_provider::SchemaEpoch>,
-        schema: &async_graphql::dynamic::Schema,
+        schema: &Arc<introspection::IntrospectionSchema>,
     ) {
         if let Some(epoch) = epoch {
             if provider.schema_epoch() == Some(epoch) {

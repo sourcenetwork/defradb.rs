@@ -282,7 +282,8 @@ pub fn file_sources(
 }
 
 /// The header and trailer CID of each file of a chain, in order, each read
-/// with `identities` (`defra.backup.car.encrypt`).
+/// with `identities` on `pool` (the process default pool without one)
+/// (`defra.backup.car.encrypt`).
 pub async fn read_headers(
     paths: &[PathBuf],
     identities: Option<&crate::backup::Identities>,
@@ -296,7 +297,8 @@ pub async fn read_headers(
 }
 
 /// The chain `paths` names, oldest first: each file is opened once, its header
-/// and trailer read, and its source reuses the same open file for every pass.
+/// and trailer read, and its source reuses the same open file for every pass,
+/// each on `pool` (the process default pool without one).
 pub async fn read_chain(
     paths: &[PathBuf],
     identities: Option<&crate::backup::Identities>,

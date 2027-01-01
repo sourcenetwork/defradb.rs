@@ -68,6 +68,22 @@ A composite `_C` commit links to the field commits it changed (create: `age` and
 
 `COUNT(field: links)` and `COUNT(field: heads)` inside `_commits(docID: ...)` return per-commit counts: after one create the composite has 2 links and field commits 0; after an update the new composite has 1 link and 1 head, the new `age` commit 0 links and 1 head.
 
+# `go.query.commits.group`: Grouping commits
+
+- **Parents:** ["go.query.commits"]
+- **Scenarios:** ["query::commits::with_group::query_commits_empty_group", "query::commits::with_group::query_commits_keyed_groups", "query::commits::with_doc_id_group_order::query_commits_ordered_and_grouped_by_doc_id"]
+
+`_commits(groupBy: [height|cid|docID|fieldName])` returns one row per distinct value with a `GROUP` sub-list of the member commits, and combines with `order` (`groupBy: [docID], order: {docID: DESC}`). Selecting a non-grouped field at group level (e.g. `groupBy: [cid] { cid height }`, `groupBy: [] { cid }`, `links`/`heads` at group level, or grouped nested `links`/`heads`) errors with `cannot select a non-group-by field at group-level`.
+
+Unlike an omitted or `null` `groupBy`, `groupBy: []` groups all matching commits into one row before pagination. `GROUP` contains each matching commit once, and `COUNT(field: links)` counts the links across those commits. With no matches there are no groups.
+
+# `defra.query.commits.group-count`: Counting commits without a field
+
+- **Parents:** ["go.query.commits"]
+- **Scenarios:** ["query::commits::with_group::query_commits_empty_group_count"]
+
+Rust accepts `COUNT` without a field in `_commits`. With `groupBy: []`, `COUNT` alone returns one total for all matching commits, or no rows when no commits match or the group is skipped. Go requires a field to count.
+
 # `go.query.commits.docid`: Commits by document ID
 
 - **Parents:** ["go.query.commits"]
@@ -381,6 +397,13 @@ An aggregate over two array fields (`total: SUM(testScores: {}, pageRatings: {})
 
 Array fields can be selected inside `GROUP` of a `groupBy: [name]` query, and `groupBy: [favouriteIntegers]` groups docs whose arrays are element-wise equal.
 
+# `defra.query.join.composite_fk`: Relations work with composite foreign-key indexes
+
+- **Parents:** ["go.query.one_to_many.join", "go.query.one_to_one.join"]
+- **Scenarios:** ["index::foreign_key_prefix::a_single_parent_uses_its_composite_fk_index", "index::foreign_key_prefix::a_secondary_one_to_one_uses_its_composite_fk_index", "index::foreign_key_prefix::an_exhaustive_join_keeps_only_real_orphans"]
+
+A relation query returns the same matching documents when the child foreign key is the first field of a composite index as it does with a single-field index. This includes a single selected parent, reverse one-to-one lookups and exhaustive joins that include documents without a matching relation. Unrelated foreign keys do not contribute rows.
+
 # `go.query.one_to_many.join`: Resolving the relation in both directions
 
 - **Parents:** ["go.query.one_to_many"]
@@ -480,6 +503,15 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 - **Go-Bug-Suspect:** "without 'order' the window depends on internal child ordering (the test comment says 'internal ordering selects Painted House + A Time for Mercy'); the expected sums 9.4 and 8.7 encode docID order, not any defined order"
 
 `SUM(published: {field: rating, limit: 2})` and `{offset: 1, limit: 2}` sum the children in Go's internal (docID) order: 9.4 and 8.7 for John Grisham, and 4.8 / 0 for an author with one book.
+
+# `defra.query.one_to_many.aggregate.logical-filter`: Logical filters on a relation aggregate
+
+- **Parents:** ["go.query.one_to_many.aggregate"]
+- **Scenarios:** ["query::one_to_many::with_logical_aggregate_filters::child_fields", "query::one_to_many::with_logical_aggregate_filters::negated_child", "query::one_to_many::with_logical_aggregate_filters::publisher_and", "query::one_to_many::with_logical_aggregate_filters::publisher_or", "query::one_to_many::with_logical_aggregate_filters::publisher_not", "query::one_to_many::with_logical_aggregate_filters::null_logical_operand", "query::one_to_many::with_logical_aggregate_filters::inline_scores", "query::one_to_many::with_logical_aggregate_filters::average_skips_nulls_before_paging"]
+
+For books with scores 1 and 5 and respective publisher ranks 5 and 1, `SUM(books: {field: score, filter: {score: {_gt: 2}}})` returns 5. A single `_and` or `_or` clause returns the same sum, and `_not` returns 1. Under `publisher`, the same operators on `rank` test the publisher of each book: `publisher: {_and: [{rank: {_gt: 2}}]}` sums to 1, as does `_or`, while `_not` sums to 5. A null logical operand adds no restriction. A filter that matches no books gives 0. An inline array of scores still tests each number itself, so `{_and: [{_gt: 2}]}` sums to 5.
+
+A filter on a joined publisher does not let a null score consume a place in an ordered `AVG` page. With scores `null, 10, 20` in position order and `filter: {publisher: {}}`, a limit of one gives `10`, and adding offset one gives `20`. `COUNT` still counts all three matching books.
 
 # `defra.query.one_to_many.aggregate.beside-paged-selection`: Aggregates beside a paged selection read every matching child
 
@@ -618,9 +650,11 @@ An SDL with mutually referential named relations (`Player`/`Deck`/`Game` with `d
 # `defra.query.pg_grouped_join`: Postgres aggregates over joined rows
 
 - **Parents:** []
-- **Scenarios:** ["pg_compat::grouped_join::aggregates_use_joined_values", "pg_compat::grouped_join::groups_and_distinct_use_typed_values", "pg_compat::grouped_join::equality::joins_compare_typed_on_keys", "pg_compat::grouped_join::joins_bind_input_columns_before_aliases", "pg_compat::grouped_join::joins_accept_null_pages_public_names_and_folded_aliases", "pg_compat::grouped_join::joins_report_sqlstates_and_messages", "pg_compat::grouped_join::snapshot::a_join_binds_the_schema_visible_at_begin", "pg_compat::grouped_join::numbers::joined_aggregates_preserve_real_and_nested_json_numbers", "pg_compat::grouped_join::numbers::joins_match_json_numbers_but_not_numeric_strings", "pg_compat::grouped_join::nulls::join_where_preserves_unknown_under_not", "pg_compat::grouped_join::memory::joins_bound_each_statements_working_memory"]
+- **Scenarios:** ["pg_compat::grouped_join::aggregates_use_joined_values", "pg_compat::grouped_join::groups_and_distinct_use_typed_values", "pg_compat::grouped_join::equality::joins_compare_typed_on_keys", "pg_compat::grouped_join::joins_bind_input_columns_before_aliases", "pg_compat::grouped_join::joins_accept_null_pages_public_names_and_folded_aliases", "pg_compat::grouped_join::joins_report_sqlstates_and_messages", "pg_compat::grouped_join::snapshot::a_join_binds_the_schema_visible_at_begin", "pg_compat::grouped_join::numbers::joined_aggregates_preserve_real_and_nested_json_numbers", "pg_compat::grouped_join::numbers::joins_match_json_numbers_but_not_numeric_strings", "pg_compat::grouped_join::nulls::join_where_preserves_unknown_under_not", "pg_compat::grouped_join::memory::joins_bound_each_statements_working_memory", "pg_compat::catalog::joins::join_binding_agrees_on_describe_and_execute"]
 
 A Postgres `JOIN ... GROUP BY` groups the joined rows by the named columns before `OFFSET` and `LIMIT`. Table aliases distinguish columns with the same name. The result contains only the selected columns, in select order and with their aliases. `COUNT(*)` counts rows, including unmatched rows of a left join; `COUNT(column)` counts non-null values. `SUM`, `AVG`, `MIN` and `MAX` use the named column's non-null values in each group and return SQL null if there are none. Counts and integer sums are `bigint`, floating sums and averages are `double precision`, and grouping columns and extrema keep their source type. For two scores of 10 and 20 in one group, the count, sum, average, minimum and maximum are 2, 30, 15, 10 and 20.
+
+Parentheses around an aggregate's column do not change name resolution: `SUM((s.points))` uses `s.points`, and `SUM((points))` fails with `42702` if both inputs have `points`. Apart from `COUNT(*)`, aggregates require a column; literals and arithmetic expressions fail with `42601`.
 
 Groups page in first-seen order. `GROUP BY` resolves a bare name against input columns before considering output names. Different expressions sharing an output name make that reference ambiguous (`42702`). Generated labels such as `sum_points` are not aliases unless explicitly selected with that name. A selected column outside the grouping keys fails with `42803`, `column "<name>" must appear in the GROUP BY clause or be used in an aggregate function`. Without `GROUP BY`, an aggregate over a join produces one group even with no matches. `ON` equality, grouping and aggregate `DISTINCT` count signed floating zeros as equal and compare timestamps by instant, as do timestamp extrema. `AVG` of two `1e308` values is `1e308`. `MIN` and `MAX` require numeric, text or timestamp columns (`42883`, `<alias> requires an orderable column`). In particular, this listener does not order `BYTEA` values for these aggregates, even though PostgreSQL does.
 
@@ -638,17 +672,31 @@ Each maximum is inclusive: `32767::smallint`, `2147483647::integer` and `9223372
 
 Missing columns in the projection, `GROUP BY` and `WHERE` include the qualifier, if supplied, in the `42703` message. `SUM` and `AVG` widen a `REAL` input from its single-precision value. `GROUP BY` and `COUNT(DISTINCT ...)` compare stored JSONB numbers by value, including within arrays and objects: `1` and `1.0` are equal, while the integers `9007199254740991`, `9007199254740992` and `9007199254740993` remain distinct.
 
-A JSON number can match a floating column of equal value. Two JSONB columns compare by JSON type and value: a string `"1"` does not equal the number `1`. Floating `AVG` divides the sum by the count when the sum is finite, so `1, 1, -2` averages to zero. A `WHERE` comparison against a null value is unknown, even under `NOT`; it cannot admit a row. An aggregate alias that names the same bound expression twice is not ambiguous, but grouping by it still fails with `42803`.
+In either join order a JSON number matches a floating column only at its exact value, using the stored single-precision value for `REAL`. A `double precision` value of `9007199254740992` matches the JSON integer `9007199254740992` but not `9007199254740993`. Two JSONB columns compare by JSON type and value: a string `"1"` does not equal the number `1`. A selected JSONB grouping column returns JSON: the string `"1.5"` keeps its quotes and the number `1.5` has none. A `text` column still returns its contents without JSON quoting.
+
+Floating `AVG` divides the sum by the count when the sum is finite, so `1, 1, -2` averages to zero. A `WHERE` comparison against a null value is unknown, even under `NOT`; it cannot admit a row. An aggregate alias that names the same bound expression twice is not ambiguous, but grouping by it still fails with `42803`.
 
 `ON` requires equality between columns, optionally parenthesized. Columns of the same type can be compared, as can any two numeric types and JSONB with a numeric type. Other pairs fail before reading any rows with `42883`, `operator does not exist: <left type> = <right type>`, in SQL operand order. For example, `bigint = text` and `text = timestamp with time zone` are not comparisons by spelling. A malformed `WITH … JOIN … ON` ending at `ON` fails in both `Describe` and execution with `42601`, `SQL parse error: sql parser error: Expected: an expression, found: EOF`.
 
 An explicit table alias must be unique (`42712`, `table name "<name>" specified more than once`). Unlike PostgreSQL, the listener accepts repeated unaliased joins and `*` includes every occurrence. An outer `OFFSET` and `LIMIT` page the result of a parenthesized join after any inner page. Both grouped and ungrouped joins report `54000`, `JOIN working memory limit exceeded` when the working set exceeds the per-statement budget (`api.pg_join_memory_bytes`, default 64 MiB). Zero allows no working memory.
 
-An unused `WITH` definition does not change the join result. `WHERE` conditions on separate tables may be combined with `AND`. A filter on the nullable side of a `LEFT JOIN` must exclude unmatched rows. See `defra.pg_compat.joins` for the errors on extra `FROM` inputs, invalid `ON` conditions, unsupported predicates, `SELECT DISTINCT` and ordering or fetching from a parenthesized join.
+With PostgreSQL enabled, `defradb start --pg-join-memory-bytes <bytes>` overrides `DEFRA_PG_JOIN_MEMORY_BYTES`, which overrides `api.pg_join_memory_bytes` in the configuration file. Unlike `--query-max-join-rows`, zero is a hard limit, not an unlimited budget.
+
+An unused `WITH` definition made up of read-only `SELECT` and `VALUES` queries does not change the join result. Parenthesized queries and set operations over those read-only bodies are also allowed. Other parsed bodies, including `INSERT`, `UPDATE`, `SELECT INTO` and `TABLE public.Teams`, fail during statement and portal `Describe` and `Execute` with `42601`, `unsupported SQL: WITH with JOIN`. This rule applies inside parentheses, nested `WITH` definitions, subqueries and both sides of a set operation. Referencing a CTE on either side of a join produces the same error, even if a collection has the same name.
+
+`WHERE` conditions on separate tables may be combined with `AND`. Each filter uses its own input's column types. Comparing an integer column with `'bad'` fails during both `Describe` and execution (`42601`, `unsupported SQL: invalid integer: bad`), even with `LIMIT 0`. A filter on the nullable side of a `LEFT JOIN` must exclude unmatched rows. See `defra.pg_compat.joins` for the errors on extra `FROM` inputs, invalid `ON` conditions, unsupported predicates, `SELECT DISTINCT` and ordering or fetching from a parenthesized join.
 
 Other unsupported forms fail with `42601`, `unsupported SQL: ` followed by `only simple table references in JOIN` (including a table call such as `Teams(1)`), `<clause> with JOIN` (`ORDER BY`, `HAVING`, `GROUP BY ALL`, `FETCH`, `SELECT INTO`, `QUALIFY`, `TABLESAMPLE`, `alias column list`) or `unsupported JOIN aggregate: <expression>` (including `COUNT(ALL *)`, `FILTER` or `OVER`).
 
-A join result with more than 32,767 columns after wildcard expansion fails at binding with `54011`, `too many columns in JOIN result`. The working memory limit includes generated fetch requests and encoded rows. A null `LIMIT` or `OFFSET` is equivalent to omitting that bound. Unquoted aliases compare case-insensitively; quoted aliases preserve case.
+A join result with more than 32,767 columns after wildcard expansion fails at binding with `54011`, `too many columns in JOIN result`. The working memory limit includes generated fetch requests, input rows, the current grouping key alongside retained groups, and encoded rows. Fetching a join input stops at the first row that would exceed the remaining budget, even when the output has a `LIMIT`.
+
+Each input's `WHERE` filter, including escaped values, must fit with its request, the rows collected for it and any rows already held. Filters for separate inputs need not fit simultaneously. This is a limit on charged bytes, not a guarantee about allocator usage.
+
+The generated request and the rows collected for it must fit together. Bounded join inputs stream a collection scan rather than materializing secondary-index results, even for an indexed filter. Document ID point reads remain available. Without `ORDER BY`, results need not follow index order.
+
+Repeating a `GROUP BY` column counts each occurrence in the key even though the column is fetched once. Repeated output columns keep their select order, including nulls for unmatched `LEFT JOIN` rows. A null `LIMIT` or `OFFSET` is equivalent to omitting that bound. Unquoted aliases compare case-insensitively; quoted aliases preserve case.
+
+JOIN output labels fold unquoted aliases to lowercase: `COUNT(*) AS N` returns `n`, while `COUNT(*) AS "N"` returns `N`. Single-table aggregates preserve the spelling `N` in both cases. Quote the alias for a consistent mixed-case label across these query shapes.
 
 A join can name a collection directly or qualify it with `public` (case-insensitive when unquoted) or `"public"`. Other schemas, including `"Public"`, and three-part relation names fail with `42P01` rather than falling back to the unqualified collection.
 
@@ -687,3 +735,10 @@ A secondary relation ID condition (`_publisherID` on `Book` where `Publisher { b
 - **Scenarios:** ["query::relation_order_with_filter::ascending::unindexed", "query::relation_order_with_filter::ascending::indexed", "query::relation_order_with_filter::descending::unindexed", "query::relation_order_with_filter::descending::indexed", "query::relation_order_with_filter::ascending_with_limit::unindexed", "query::relation_order_with_filter::ascending_with_limit::indexed", "query::relation_order_with_filter::descending_with_narrowing_filter::unindexed", "query::relation_order_with_filter::descending_with_narrowing_filter::indexed", "query::relation_order_with_filter::selected_relation::unindexed", "query::relation_order_with_filter::selected_relation::indexed", "query::relation_order_with_filter::same_field_filter::unindexed", "query::relation_order_with_filter::same_field_filter::indexed"]
 
 `Book(filter: {publisher: {rank: {_gt: 0}}}, order: {publisher: {score: ASC|DESC}})` returns the books whose related object passes the filter, ordered by the related `score`, whether or not the relation is selected, for a one-to-one relation and for the single side of a one-to-many one, with or without indexes on those fields. A `limit` takes the first rows of that order, and a selected relation renders only its selected fields.
+
+# `defra.query.unselected_fields`: A scan decodes only the fields its query uses
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["query::unselected_fields::a_filtered_search_scores_the_same_with_the_vector_selected", "query::unselected_fields::a_selected_vector_renders_its_decimal_values"]
+
+A query returns the same rows, in the same order and with the same scores, whether or not the documents it reads hold fields it never selects, filters, orders or aggregates. A `BM25` query over `Memory { memory user_id embedding }` filtered on `user_id` scores each row the same with `embedding` selected as without, and a selected `[Float32!]` field renders each element as its shortest decimal (`[0.1, 0.2, 0.3]`).

@@ -154,7 +154,16 @@ impl IndexDescription {
         self
     }
 
-    /// Set the index as unique.
+    /// This index with a DiskANN block set to what it runs with: the block it
+    /// stored, or [`DiskAnnParams::unstored`] for an index created without
+    /// one, so a listing shows the effective `lBuild` rather than none.
+    pub fn with_diskann_resolved(mut self) -> Self {
+        if let Some(IndexKind::Vector(vector)) = &mut self.kind {
+            *vector = vector.with_diskann_resolved();
+        }
+        self
+    }
+
     /// The vector configuration, when this is a vector index.
     pub fn vector(&self) -> Option<&VectorIndexDescription> {
         match self.kind.as_ref()? {
@@ -169,6 +178,15 @@ impl IndexDescription {
             IndexKind::FullText(fulltext) => Some(fulltext),
             IndexKind::Ordered(_) | IndexKind::Vector(_) => None,
         }
+    }
+
+    /// Whether this is a DiskANN index that keeps no copy of a vector in its
+    /// nodes once trained (`CodesOnly`).
+    pub fn is_codes_only(&self) -> bool {
+        self.vector().is_some_and(|vector| {
+            vector.algorithm == VectorAlgorithm::DiskAnn
+                && vector.diskann.is_some_and(|diskann| diskann.codes_only)
+        })
     }
 
     /// Whether this index is a vector index.
@@ -690,7 +708,16 @@ pub struct DiskAnnParams {
     /// Maximum out-degree of a node.
     #[serde(rename = "R", default = "default_diskann_r")]
     pub r: u32,
-    /// Candidate-list size while inserting.
+    /// Candidate-list size while inserting. New indexes default to 64; an
+    /// index that stored no DiskANN block runs with
+    /// [`DiskAnnParams::LEGACY_L_BUILD`].
+    ///
+    /// 64 was measured on a 1,000,000-record load (193,778 distinct vectors,
+    /// each repeated five or six times) on the #4371 build with the RobustPrune
+    /// duplicate-cover fix (`<=` to `<`, not on main): the merge's backlog
+    /// drained 32-36 % sooner with the same recall as 100. Unfiltered p50
+    /// search latency was 6-13 % higher (one run at 100, two at 64; the noise
+    /// was not separated).
     #[serde(rename = "LBuild", default = "default_diskann_l_build")]
     pub l_build: u32,
     /// Candidate-list size while searching.
@@ -711,6 +738,22 @@ pub struct DiskAnnParams {
     /// vector.
     #[serde(rename = "ResidentCodes", default)]
     pub resident_codes: bool,
+    /// Keep no copy of a vector in the index once it is trained: a node is an
+    /// id and a tombstone, and a search re-ranks its final candidates by the
+    /// vector read from the document. The index is smaller by the width of
+    /// one vector per document, and a search reads a document for each
+    /// candidate it re-ranks.
+    ///
+    /// An index cannot change this after it is created, as it cannot change
+    /// any other of its parameters. Left out of a stored definition while it
+    /// is false, so a definition written before the option existed reads, and
+    /// is written back, as it was.
+    #[serde(rename = "CodesOnly", default, skip_serializing_if = "is_false")]
+    pub codes_only: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_diskann_r() -> u32 {
@@ -718,7 +761,7 @@ fn default_diskann_r() -> u32 {
 }
 
 fn default_diskann_l_build() -> u32 {
-    100
+    64
 }
 
 fn default_diskann_l_search() -> u32 {
@@ -733,6 +776,21 @@ fn default_diskann_sample_bytes() -> u64 {
     128 << 20
 }
 
+impl DiskAnnParams {
+    /// The `lBuild` an index runs with when it stored no DiskANN block, as it
+    /// did while that was the default. Such an index keeps it.
+    pub const LEGACY_L_BUILD: u32 = 100;
+
+    /// What an index that stored no DiskANN block runs with: today's defaults
+    /// but the `lBuild` it was built with.
+    pub fn unstored() -> Self {
+        Self {
+            l_build: Self::LEGACY_L_BUILD,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for DiskAnnParams {
     fn default() -> Self {
         Self {
@@ -743,7 +801,141 @@ impl Default for DiskAnnParams {
             m: 0,
             sample_bytes: default_diskann_sample_bytes(),
             resident_codes: false,
+            codes_only: false,
         }
+    }
+}
+
+/// Most subquantizers a DiskANN index may use, and so bytes per code.
+pub const DISKANN_MAX_M: u32 = 4_096;
+
+/// How far past `R` a DiskANN record may grow from back-edges before it is
+/// pruned back to `R`, in percent. Microsoft's DiskANN uses the same 1.3:
+/// without slack every back-edge to a full node re-prunes it, which made
+/// pruning three quarters of a build.
+pub const DISKANN_SLACK_PERCENT: usize = 130;
+
+/// What a DiskANN write adds to the log beyond its key's and value's bytes,
+/// as a merge's byte budget counts it. Regolith frames a put as its key and
+/// value plus 17 bytes and a delete as its key plus 13, and the key it logs
+/// is the aux key's bytes under the index's own prefix; 64 covers both.
+pub const DISKANN_WRITE_OVERHEAD: u64 = 64;
+
+/// Most bytes one DiskANN insert may be able to stage. A merge always links
+/// at least one vector whatever it stages, and the storage engine refuses a
+/// write that would log over 1 GiB, so an index whose single insert could
+/// pass this half of that limit is refused when it is created: the other half
+/// is for what else a merge round stages with it.
+pub const DISKANN_INSERT_LIMIT: u64 = 512 << 20;
+
+impl DiskAnnParams {
+    /// The most edges a record holds: `R` plus its slack, rounded up.
+    ///
+    /// Computed in `u64`, so a 32-bit `usize` does not saturate it below `R`
+    /// before the division: an absurd `R` reads as a bound too large to
+    /// accept, not as a small one.
+    pub fn slack_edges(&self) -> u64 {
+        u64::from(self.r)
+            .saturating_mul(DISKANN_SLACK_PERCENT as u64)
+            .div_ceil(100)
+    }
+
+    /// [`slack_edges`](Self::slack_edges) as a `usize`, for the code that
+    /// counts the edges a record holds.
+    pub fn slack_limit(&self) -> usize {
+        usize::try_from(self.slack_edges()).unwrap_or(usize::MAX)
+    }
+
+    /// The largest `m` that divides the width and keeps subvectors at least 2
+    /// wide, matching IVF-PQ's derivation, unless one is configured.
+    pub fn resolved_m(&self, dimensions: usize) -> usize {
+        if self.m > 0 {
+            return self.m as usize;
+        }
+        let target = (dimensions / 8).clamp(1, DISKANN_MAX_M as usize);
+        (1..=target)
+            .rev()
+            .find(|m| dimensions.is_multiple_of(*m))
+            .unwrap_or(1)
+    }
+
+    /// The most bytes writing one graph record stages for codes `m` bytes
+    /// long: the record at its slack limit, which is as many edges as a
+    /// write leaves it with, and its key. These bounds saturate: `R` is
+    /// validated against them before it is validated on its own, so a value
+    /// far past any limit must come out over the limit, not wrap or panic.
+    pub fn record_bound(&self, m: usize) -> u64 {
+        let edges = self.slack_edges();
+        let m = m as u64;
+        let body = if self.resident_codes {
+            edges.saturating_mul(8).saturating_add(4)
+        } else {
+            edges
+                .saturating_mul(m.saturating_add(8))
+                .saturating_add(m)
+                .saturating_add(4)
+        };
+        body.saturating_add(DISKANN_WRITE_OVERHEAD + 12)
+    }
+
+    /// The most bytes linking one new node stages before its back-edges: its
+    /// record, and with resident codes its code.
+    pub fn insert_bound(&self, m: usize) -> u64 {
+        let code = if self.resident_codes {
+            (m as u64)
+                .saturating_add(DISKANN_WRITE_OVERHEAD)
+                .saturating_add(16)
+        } else {
+            0
+        };
+        self.record_bound(m).saturating_add(code)
+    }
+
+    /// The most bytes one insert stages with the record of each of its `R`
+    /// out-edges patched for the back-edge it owes.
+    pub fn worst_insert_bytes(&self, m: usize) -> u64 {
+        self.insert_bound(m)
+            .saturating_add(u64::from(self.r).saturating_mul(self.record_bound(m)))
+    }
+
+    /// Why an index named `index_name` over vectors of `dimensions` cannot be
+    /// created with these parameters, empty when it can.
+    pub fn creation_errors(&self, index_name: &str, dimensions: usize) -> Vec<String> {
+        let mut errs = self.shape_errors(index_name, dimensions);
+        if errs.is_empty() {
+            errs.extend(self.insert_bound_errors(index_name, dimensions));
+        }
+        errs
+    }
+
+    /// Why these parameters cannot describe an index over vectors of
+    /// `dimensions` at all, whenever it was created: `m` must divide them.
+    pub fn shape_errors(&self, index_name: &str, dimensions: usize) -> Vec<String> {
+        let mut errs = Vec::new();
+        let m = self.m as usize;
+        if m != 0 && (m > dimensions || !dimensions.is_multiple_of(m)) {
+            errs.push(format!(
+                "index '{index_name}' DiskANN m must divide the dimensions: {m} does not divide {dimensions}"
+            ));
+        }
+        errs
+    }
+
+    /// Why one insert under these parameters could stage more than a merge can
+    /// write. An index stored before the bound existed may exceed it and
+    /// still opens and takes writes, so only a creation is judged by this.
+    pub fn insert_bound_errors(&self, index_name: &str, dimensions: usize) -> Vec<String> {
+        let mut errs = Vec::new();
+        let worst = self.worst_insert_bytes(self.resolved_m(dimensions));
+        if worst > DISKANN_INSERT_LIMIT {
+            errs.push(format!(
+                "index '{index_name}' DiskANN R {} with codes of {} bytes makes one insert stage up to \
+                 {worst} bytes, over the {DISKANN_INSERT_LIMIT} a merge can write; lower R or m",
+                self.r,
+                self.resolved_m(dimensions)
+            ));
+        }
+        errs
     }
 }
 
@@ -867,6 +1059,58 @@ impl Default for IvfFlatParams {
 }
 
 impl VectorIndexDescription {
+    /// The DiskANN parameters the index runs with: those it stored, or, for an
+    /// index created without a DiskANN block, [`DiskAnnParams::unstored`].
+    pub fn diskann_params(&self) -> DiskAnnParams {
+        self.diskann.unwrap_or_else(DiskAnnParams::unstored)
+    }
+
+    /// This description with the DiskANN block a new index stores: the
+    /// parameters it asked for, or the defaults when it asked for none, so a
+    /// later change of a default never changes an index that exists. An index
+    /// that exists is read with [`Self::with_diskann_resolved`] instead.
+    pub fn with_diskann_stored(mut self) -> Self {
+        if self.algorithm == VectorAlgorithm::DiskAnn {
+            self.diskann = Some(self.diskann.unwrap_or_default());
+        }
+        self
+    }
+
+    /// This description with the DiskANN block it runs with: the one it
+    /// stored, or, for an index created without a block,
+    /// [`DiskAnnParams::unstored`]. Used wherever an index that exists is
+    /// built, listed or compared with a new request, so it keeps what it was
+    /// built with; a restore compares and stores the raw block instead.
+    pub fn with_diskann_resolved(mut self) -> Self {
+        if self.algorithm == VectorAlgorithm::DiskAnn {
+            self.diskann = Some(self.diskann_params());
+        }
+        self
+    }
+
+    /// Whether `self`, an index that exists, is the same index as `new`, one
+    /// a schema or request defines. Both are read in their stored and running
+    /// form, and a legacy stored 100 matches a new 64 because a schema that
+    /// omits `lBuild` parses to the current default while an index that stored
+    /// 100 omits it too (`DiskAnnLBuild.kept`). Per index, so a collection
+    /// holding both spellings in different indexes matches each on its own.
+    pub fn same_l_build_as_new(&self, new: &Self) -> bool {
+        let mut existing = self.with_diskann_resolved();
+        let new = new.with_diskann_stored();
+        if existing == new {
+            return true;
+        }
+        if let (Some(held), Some(asked)) = (&mut existing.diskann, new.diskann) {
+            if held.l_build == DiskAnnParams::LEGACY_L_BUILD
+                && asked.l_build == DiskAnnParams::default().l_build
+            {
+                held.l_build = asked.l_build;
+                return existing == new;
+            }
+        }
+        false
+    }
+
     /// A description carrying the chosen algorithm's default parameters.
     ///
     /// The per-algorithm block belongs to exactly one algorithm, so filling it
@@ -897,6 +1141,17 @@ impl VectorIndexDescription {
     /// The schema and the index API both call this, so an index the SDL
     /// refuses cannot be created through the CLI or HTTP instead.
     pub fn creation_errors(&self, index_name: &str) -> Vec<String> {
+        self.errors(index_name, true)
+    }
+
+    /// [`creation_errors`](Self::creation_errors) for an index a backup
+    /// restores: one the exporting node already held, so what bounds an insert
+    /// is not judged again, as it is not for an index that is already stored.
+    pub fn restore_errors(&self, index_name: &str) -> Vec<String> {
+        self.errors(index_name, false)
+    }
+
+    fn errors(&self, index_name: &str, judge_insert_bound: bool) -> Vec<String> {
         let mut errs = Vec::new();
         // Go required this from sourcenetwork/defradb#5188, which dropped
         // inferring the length from an `@embedding` on the same field. A
@@ -920,7 +1175,47 @@ impl VectorIndexDescription {
                 "index '{index_name}' cannot set deferred parameters unless maintenance is DEFERRED"
             ));
         }
+        if self.algorithm == VectorAlgorithm::DiskAnn && self.dimensions != 0 {
+            let params = self.diskann.unwrap_or_default();
+            let dimensions = self.dimensions as usize;
+            errs.extend(if judge_insert_bound {
+                params.creation_errors(index_name, dimensions)
+            } else {
+                params.shape_errors(index_name, dimensions)
+            });
+        }
         errs
+    }
+
+    /// Why a browser cannot declare an index named `index_name` with this
+    /// description, empty when it can.
+    ///
+    /// Kept apart from [`Self::creation_errors`] because this answer depends on
+    /// whether the index is being declared or merely carried along: a stored
+    /// description a browser could not build today must still load, or a store
+    /// an earlier build wrote becomes unopenable. The callers pass only the
+    /// indexes a definition is adding, the way the full-text language check
+    /// refuses a new Spanish index while still opening a stored one.
+    ///
+    /// The sweep in `rebuild_due_vector_indexes` is the only pass that yields in
+    /// bounded slices, and it maintains HNSW (rebuild) and DISKANN (merge)
+    /// alone. IVF-PQ, IVF-Flat and SSG are instead trained by `build` inside the
+    /// writing task, which `should_build_inline` answers true for them: over a
+    /// whole sample and with no yield, which on a page's one worker is the page.
+    /// FLAT builds nothing, and HNSW builds nothing inline, so both are fine.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+    pub fn browser_creation_errors(&self, index_name: &str) -> Vec<String> {
+        #[cfg(target_arch = "wasm32")]
+        if matches!(
+            self.algorithm,
+            VectorAlgorithm::IvfPq | VectorAlgorithm::IvfFlat | VectorAlgorithm::Ssg
+        ) {
+            return vec![format!(
+                "index '{index_name}': {} cannot run in the browser, which trains it inside a write on the page's one worker; use 'hnsw' or 'flat' instead",
+                self.algorithm.as_str()
+            )];
+        }
+        Vec::new()
     }
 }
 

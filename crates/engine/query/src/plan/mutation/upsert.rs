@@ -370,8 +370,12 @@ impl UpsertNode {
                     .iter()
                     .find(|f| f.name == *field_name)
                     .map(|f| &f.kind);
-                let normal_value =
-                    json_to_normal_value_with_kind_and_time(value, field_kind, Some(utc_now))?;
+                let normal_value = json_to_normal_value_with_kind_and_time(
+                    value,
+                    field_kind,
+                    Some(field_name),
+                    Some(utc_now),
+                )?;
                 doc.set(field_name.clone(), normal_value).map_err(|e| {
                     QueryError::execution(format!("Failed to set field '{}': {}", field_name, e))
                 })?;
@@ -548,13 +552,17 @@ impl PlanNode for UpsertNode {
             return Ok(false);
         }
 
-        self.current_doc = self.upserted_docs[self.position].deep_clone();
+        self.current_doc = std::mem::take(&mut self.upserted_docs[self.position]);
         self.position += 1;
         Ok(true)
     }
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

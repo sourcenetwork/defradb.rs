@@ -430,43 +430,103 @@ where
 
 /// Non-generic thread-parking poll loop backing [`block_on`],
 /// [`block_on_timeout`] and [`Completion::wait`].
+///
+/// A wake is remembered in the waker's own flag, not in the thread's park
+/// token. Code run inside a poll may park this same thread for its own
+/// reasons (regolith's commit path does, waiting on another thread's sync
+/// round), and every `park` takes the token: a wake that landed during the
+/// poll and was taken there would leave this loop parked for good after the
+/// poll returned `Pending`.
 #[cfg(not(target_family = "wasm"))]
 #[inline(never)]
 fn park_loop(deadline: Option<std::time::Instant>, step: &mut dyn PollStep) -> crate::Result<()> {
     if crate::worker::on_worker() {
         return Err(Error::OnWorker);
     }
-    let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+    let wake = Arc::new(Unpark {
+        thread: std::thread::current(),
+        woken: std::sync::atomic::AtomicBool::new(false),
+    });
+    let waker = std::task::Waker::from(Arc::clone(&wake));
     let mut cx = Context::from_waker(&waker);
     loop {
         if step.poll_step(&mut cx) {
             return Ok(());
         }
-        match deadline {
-            None => std::thread::park(),
-            Some(deadline) => {
-                let now = std::time::Instant::now();
-                if now >= deadline {
-                    return Err(Error::TimedOut);
+        // After every pending poll, so a future that wakes itself and stays
+        // pending still ends at its deadline. The instant read here is carried
+        // into the first sleep as well, so a pending poll reads the clock once.
+        let mut now = None;
+        if let Some(deadline) = deadline {
+            let at = std::time::Instant::now();
+            if at >= deadline {
+                return Err(Error::TimedOut);
+            }
+            now = Some(at);
+        }
+        // The swap takes the wake it reads, and a wake that came during the
+        // poll is still set here, so the loop polls once more instead of
+        // parking. A park can return with no wake (a token left over from a
+        // nested park, a spurious return), so the flag decides, not the park.
+        while !wake.woken.swap(false, Ordering::AcqRel) {
+            #[cfg(test)]
+            before_park();
+            match deadline {
+                None => std::thread::park(),
+                Some(deadline) => {
+                    let at = now.take().unwrap_or_else(std::time::Instant::now);
+                    if at >= deadline {
+                        return Err(Error::TimedOut);
+                    }
+                    std::thread::park_timeout(deadline - at);
                 }
-                std::thread::park_timeout(deadline - now);
             }
         }
     }
 }
 
-/// Wakes a thread parked in [`block_on`].
+/// Callback a test installs to run after the wake flag is read empty and
+/// before the thread parks, so it can place a wake in that window.
+#[cfg(all(test, not(target_family = "wasm")))]
+trait BeforeParkHook: FnMut() {}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+impl<Callback> BeforeParkHook for Callback where Callback: FnMut() {}
+
+// Test hook run after the wake flag is read empty and before the thread parks,
+// so a test can place a wake in that window deterministically.
+#[cfg(all(test, not(target_family = "wasm")))]
+thread_local! {
+    static BEFORE_PARK: std::cell::RefCell<Option<Box<dyn BeforeParkHook>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+fn before_park() {
+    BEFORE_PARK.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook();
+        }
+    });
+}
+
+/// Wakes a thread parked in [`block_on`], and records that it was woken.
 #[cfg(not(target_family = "wasm"))]
-struct Unpark(std::thread::Thread);
+struct Unpark {
+    thread: std::thread::Thread,
+    /// Set by every wake, taken by the loop after each pending poll.
+    woken: std::sync::atomic::AtomicBool,
+}
 
 #[cfg(not(target_family = "wasm"))]
 impl std::task::Wake for Unpark {
     fn wake(self: Arc<Self>) {
-        self.0.unpark();
+        self.wake_by_ref();
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.unpark();
+        self.woken.store(true, Ordering::Release);
+        self.thread.unpark();
     }
 }
 
@@ -548,6 +608,123 @@ mod tests {
         let sender_thread = std::thread::spawn(move || sender.send(9));
         assert_eq!(completion.wait(), Ok(9));
         sender_thread.join().unwrap();
+    }
+
+    /// Code inside a poll can park the polling thread for its own reasons
+    /// (a commit waiting on another thread's sync round does). That park
+    /// takes the thread's token, and the wake that came meanwhile with it:
+    /// the loop must still poll again at once rather than wait for a second
+    /// wake that never comes (and that only its deadline ends).
+    #[test]
+    fn a_wake_taken_by_a_park_inside_the_poll_still_repolls() {
+        let mut polls = 0;
+        let future = std::future::poll_fn(|cx| {
+            polls += 1;
+            if polls > 1 {
+                return Poll::Ready(polls);
+            }
+            // The wake lands while this poll runs, from another thread.
+            let waker = cx.waker().clone();
+            std::thread::scope(|scope| {
+                scope.spawn(move || waker.wake());
+            });
+            // The poll's own park takes the token that wake left.
+            std::thread::park_timeout(Duration::from_millis(50));
+            Poll::Pending
+        });
+        let started = std::time::Instant::now();
+        assert_eq!(block_on_timeout(future, Duration::from_secs(4)), Ok(2));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the loop waited for its deadline: the wake was lost"
+        );
+    }
+
+    /// Guards a hook installed with `before_park`.
+    struct BeforePark;
+
+    impl BeforePark {
+        fn set<Callback>(hook: Callback) -> Self
+        where
+            Callback: BeforeParkHook + 'static,
+        {
+            BEFORE_PARK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+            Self
+        }
+    }
+
+    impl Drop for BeforePark {
+        fn drop(&mut self) {
+            BEFORE_PARK.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+
+    /// A park token left on the thread (for example by a nested park whose
+    /// wake was already spent) is not a wake: the loop must still wait and
+    /// must not poll again until the wake flag says so.
+    #[test]
+    fn a_stray_park_token_does_not_make_the_loop_poll_again() {
+        // Clear any token, then leave one with no wake behind it.
+        std::thread::park_timeout(Duration::ZERO);
+        std::thread::current().unpark();
+        let mut polls = 0;
+        let future = std::future::poll_fn(|_| {
+            polls += 1;
+            Poll::<()>::Pending
+        });
+        assert_eq!(
+            block_on_timeout(future, Duration::from_millis(50)),
+            Err(Error::TimedOut)
+        );
+        assert_eq!(polls, 1, "the stray token was taken for a wake");
+    }
+
+    /// A wake that lands after the loop takes the flag empty and before the
+    /// thread parks is kept by the waker's own flag, so the park returns at
+    /// once and the loop polls again instead of sleeping to its deadline.
+    #[test]
+    fn a_wake_between_the_flag_swap_and_parking_is_not_lost() {
+        std::thread::park_timeout(Duration::ZERO);
+        let stored = std::rc::Rc::new(std::cell::RefCell::new(None::<std::task::Waker>));
+        let hook_waker = std::rc::Rc::clone(&stored);
+        let _hook = BeforePark::set(move || {
+            if let Some(waker) = hook_waker.borrow_mut().take() {
+                waker.wake_by_ref();
+            }
+        });
+        let mut polls = 0;
+        let future = std::future::poll_fn(|cx| {
+            polls += 1;
+            if polls > 1 {
+                return Poll::Ready(polls);
+            }
+            *stored.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        });
+        let started = std::time::Instant::now();
+        assert_eq!(
+            block_on_timeout(future, Duration::from_secs(2)),
+            Ok(2),
+            "the wake in the swap-to-park window was lost"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the loop waited for its deadline"
+        );
+    }
+
+    /// A future that wakes itself and stays pending never sleeps, so the
+    /// deadline is checked after the poll, not only before a sleep.
+    #[test]
+    fn a_future_that_wakes_itself_still_times_out() {
+        let future = std::future::poll_fn(|cx| {
+            cx.waker().wake_by_ref();
+            Poll::<()>::Pending
+        });
+        assert_eq!(
+            block_on_timeout(future, Duration::from_millis(100)),
+            Err(Error::TimedOut)
+        );
     }
 
     #[test]

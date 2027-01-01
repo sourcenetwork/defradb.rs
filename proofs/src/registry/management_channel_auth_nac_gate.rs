@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "http, db-nac, pg-compat";
+pub(super) const CRATES: &str = "http, p2p-adapter, db, acp, pg-compat";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -12,5 +12,26 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_Auth_{Green,Red_PeerOnly,Red_Stale,Red_WrongScope}.cfg",
         tiers: &[Behavioral],
         bound_by: "proofs/tests/behavioral/nac.rs nac_management_requires_admin",
+    },
+    Property {
+        // #4743, defra.net.management_channel: any peer can sign a token for a
+        // DID it just made, so the channel runs nothing on the strength of NAC
+        // being off, outside development mode.
+        family: "Management-channel auth (NAC gate)",
+        name: "INV_NoRunWhileOff / INV_OnlyPermittedRun / INV_Served: a peer's operation runs only while NAC is on and grants it",
+        axis: Tla,
+        anchor: "crates/surfaces/p2p-adapter/src/manage/serve.rs bind_actor; crates/surfaces/p2p-adapter/src/pinc.rs bind_request; crates/foundation/defra-core/src/request_context.rs with_node_acp_required; crates/database/db/src/access/nac.rs check_required_node_permissions; crates/database/db/src/nac/mod.rs decide_while_enabled; crates/database/db/src/nac/edge.rs check_all_while_enabled; crates/engine/acp/src/nac/node_acp/operations.rs check_in_order_while_enabled",
+        model_ref: "MC_ManageChannelGate_{Green,Red_OffAllows,Red_TwoReads,Red_NodeFirst,Red_Unbound,Red_DevRefused}.cfg",
+        tiers: &[Behavioral],
+        bound_by: "tools/integration-test/tests/testo/net/manage_channel.rs a_node_that_never_set_up_access_control_refuses_every_actor, disabling_access_control_closes_the_channel_to_its_owner_too, access_control_decides_who_manages_the_node, a_development_node_without_access_control_serves_any_actor",
+    },
+    Property {
+        family: "Management-channel auth (NAC gate)",
+        name: "the_ordinary_check_allows_everyone_while_off / required_allows_only_a_holder_while_on / required_agrees_while_on",
+        axis: Lean,
+        anchor: "crates/database/db/src/nac/mod.rs decide_while_enabled, decide; crates/database/db/src/access/nac.rs check_required_node_permissions",
+        model_ref: "NacToggle (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
     },
 ];

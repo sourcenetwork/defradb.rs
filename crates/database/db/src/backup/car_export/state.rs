@@ -27,11 +27,11 @@ use crate::backup::BackupError;
 const POLICY_PREFIX: &str = "/zanzibar/policy/";
 
 /// Every version's record, collection by collection, oldest first. Each
-/// says whether its collection is `@branchable`, as its active version
-/// does: a definition block commits to that only under a governance root.
-/// Each also carries what no definition block does: the collection set its
-/// relations may form, and both sides of each relation with the fields a
-/// block leaves out (`defra.backup.car.import.relations`).
+/// says whether its collection is `@branchable`, as its active version does,
+/// so a file written before a definition block carried the flag still
+/// restores it. Each also carries what no definition block does: the
+/// collection set its relations may form, and both sides of each relation
+/// with the fields a block leaves out (`defra.backup.car.import.relations`).
 pub(super) fn versions(scope: &Scope) -> crate::Result<Vec<VersionState>> {
     let mut records = Vec::new();
     for collection in &scope.collections {

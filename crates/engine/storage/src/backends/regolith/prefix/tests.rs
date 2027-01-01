@@ -41,6 +41,14 @@ fn the_extractor_is_named_for_its_cuts() {
     );
 }
 
+/// The CIDv1 of a piece's bytes sealed by BLAKE3, distinct per entity so a
+/// prefix names one piece.
+fn piece_cid(entity: u8) -> Vec<u8> {
+    let mut bytes = vec![0x01, 0x55, 0x1e, 0x20];
+    bytes.extend_from_slice(&[entity; 32]);
+    bytes
+}
+
 async fn scan(handle: &Arc<Handle>, options: &IterOptions) -> Vec<Vec<u8>> {
     let mut iter = RegolithIterator::open(Arc::clone(handle), options).unwrap();
     let mut keys = Vec::new();
@@ -48,6 +56,28 @@ async fn scan(handle: &Arc<Handle>, options: &IterOptions) -> Vec<Vec<u8>> {
         keys.push(pair.key);
     }
     keys
+}
+
+/// A piece and a part of one name no entity, as a node does not: their keys
+/// are read by key, never by entity.
+#[test]
+fn pieces_name_no_entity() {
+    let cid = piece_cid(1);
+    for key in [
+        [b"f".as_slice(), &cid].concat(),
+        [b"fp".as_slice(), &cid, b"\x00\x00\x00\x01"].concat(),
+        b"f".to_vec(),
+        b"fp".to_vec(),
+    ] {
+        assert_eq!(DefraPrefixExtractor.extract(&key), None, "{key:?}");
+        for cut in 0..=key.len() {
+            assert_eq!(
+                DefraPrefixExtractor.extract_query(&key[..cut]),
+                None,
+                "{key:?} cut to {cut}"
+            );
+        }
+    }
 }
 
 /// A read-only scan of a prefix reads exactly what a transaction's scan of
@@ -77,10 +107,14 @@ fn a_prefix_scan_reads_what_it_did_and_skips_tables_without_its_entity() {
                     b"/owner/x",
                 ]
                 .concat(),
+                [b"fp".as_slice(), &piece_cid(entity), b"\x00\x00\x00\x01"].concat(),
+                [b"f".as_slice(), &piece_cid(entity)].concat(),
             ]);
         }
         // A key that names no entity, between the others.
         keys.push(b"h/p/".to_vec());
+        keys.push(b"f".to_vec());
+        keys.push(b"fp".to_vec());
         keys.sort();
         for key in &keys {
             db.db().put(key, key).unwrap();
@@ -99,10 +133,19 @@ fn a_prefix_scan_reads_what_it_did_and_skips_tables_without_its_entity() {
                 [b"d/d/col".as_slice(), &[digit], b"/"].concat(),
                 [b"d/index/\x01/".as_slice(), &[entity], b"/value/"].concat(),
                 [b"a/zanzibar/1/rel/users/bae-".as_slice(), &[digit], b"/"].concat(),
+                [b"fp".as_slice(), &piece_cid(entity), b"\x00\x00\x00\x01"].concat(),
+                [b"f".as_slice(), &piece_cid(entity)].concat(),
             ]);
         }
         // Prefixes that stop short of an entity, or name none.
-        prefixes.extend([b"h/p/".to_vec(), b"h/".to_vec(), b"d/".to_vec(), Vec::new()]);
+        prefixes.extend([
+            b"h/p/".to_vec(),
+            b"h/".to_vec(),
+            b"d/".to_vec(),
+            b"f".to_vec(),
+            b"fp".to_vec(),
+            Vec::new(),
+        ]);
         prefixes.push(vec![0xff, 0xff]);
         for prefix in prefixes {
             let options = IterOptions::new().with_prefix(prefix.clone());
@@ -122,6 +165,8 @@ fn a_prefix_scan_reads_what_it_did_and_skips_tables_without_its_entity() {
             b"d/d/col2/",
             b"d/index/\x01/\x02/",
             b"a/zanzibar/1/rel/users/bae-2/",
+            b"f\x01\x55\x20",
+            b"fp\x01\x55\x20",
         ] {
             let options = IterOptions::new().with_prefix(absent.to_vec());
             assert!(scan(&snapshot, &options).await.is_empty(), "{absent:?}");

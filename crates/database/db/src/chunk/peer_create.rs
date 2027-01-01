@@ -34,7 +34,8 @@ pub(crate) async fn create_is_stale(
         chunks_col.resolved_root_id(),
         chunks_col.schema(),
         chunks_col.crdts(),
-    )?;
+    )?
+    .over_collection(chunks_col);
     let target = ChunkCollection::new(
         chunks_col.clone(),
         datastore.clone(),

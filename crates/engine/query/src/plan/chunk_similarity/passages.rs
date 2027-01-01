@@ -259,6 +259,10 @@ impl PlanNode for ChunkPassageScanNode {
         &self.current
     }
 
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current)
+    }
+
     async fn close(&mut self) -> Result<()> {
         self.rows.clear();
         Ok(())

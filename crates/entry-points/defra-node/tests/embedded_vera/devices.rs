@@ -1,5 +1,5 @@
 //! The account's devices, changed while the active device runs: a laptop
-//! that starts as the deployment's only device on a port the system picks,
+//! that starts as the deployment's only device on a reserved loopback port,
 //! and a phone the host adds later, which catches up from the address the
 //! laptop reports without the laptop restarting. A device removed from the
 //! list is cut off; one the host listed while the laptop ran is still
@@ -37,7 +37,7 @@ fn refusal(result: defra_node::Result<()>) -> DeviceRefusal {
     }
 }
 
-/// The laptop, active and listing no device, on a port the system picks.
+/// The laptop, active and listing no device, on a reserved loopback port.
 pub(super) async fn laptop(directory: &Path, deployment: &[u8], key: &DeviceKey) -> Node {
     device(
         directory,
@@ -50,8 +50,8 @@ pub(super) async fn laptop(directory: &Path, deployment: &[u8], key: &DeviceKey)
     .await
 }
 
-/// The phone, a backup of the laptop at `laptop`, on a port the system picks
-/// and reports: [`bound`] says where it bound, for the laptop to list.
+/// The phone, a backup of the laptop at `laptop`, on a reserved loopback
+/// port and reports: [`bound`] says where it bound, for the laptop to list.
 pub(super) async fn phone(
     directory: &Path,
     deployment: &[u8],
@@ -107,7 +107,7 @@ fn a_backup_added_at_runtime_catches_up_and_a_removed_one_is_cut_off() {
         let deployment = super::home::deal(&[(&keys[0], directories[0].path())]);
         let laptop = laptop(directories[0].path(), &deployment, &keys[0]).await;
         let address = bound(&laptop);
-        assert_ne!(address.port(), 0, "the port the system chose");
+        assert_ne!(address.port(), 0, "the node bound a port");
 
         // The phone's address is a placeholder until its node binds one: the
         // laptop takes it by key, and is told where it bound once it runs.

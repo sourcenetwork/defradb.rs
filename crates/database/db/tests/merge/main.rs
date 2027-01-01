@@ -5,8 +5,11 @@ mod common;
 
 mod acp_merge_handler;
 mod acp_protected_update;
+mod blob_pieces;
 #[cfg(feature = "p2p")]
 mod broadcast_chunk_filter;
+#[cfg(feature = "p2p")]
+mod broadcast_dagless_batch;
 #[cfg(feature = "p2p")]
 mod broadcast_marker_handoff;
 #[cfg(feature = "p2p")]
@@ -37,6 +40,7 @@ mod collection_guard_race;
 mod collection_heads;
 mod collection_predecessor;
 mod deferred_vector_limit;
+mod definition_names;
 mod field_definition_overlay;
 mod genesis_access;
 mod governance;
@@ -93,3 +97,6 @@ mod synced_binding_guard;
 mod synced_definition_cache;
 mod text_merge;
 mod update_journal;
+mod vector_codes_only;
+#[cfg(feature = "p2p")]
+mod version_identity;

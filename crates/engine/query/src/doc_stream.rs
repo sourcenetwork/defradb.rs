@@ -33,6 +33,12 @@ pub trait DocStream: MaybeSend {
         self.next().await
     }
 
+    /// Tell the stream which fields the consumer reads, so a source that
+    /// decodes stored documents can skip the rest (a 768-float embedding a
+    /// query never selects costs more to decode than the rest of the document).
+    /// Called before the first pull. The default reads every field.
+    fn set_projection(&mut self, _projection: crate::fetcher::FieldProjection) {}
+
     /// Number of index entries consumed by this stream, before filtering.
     fn index_fetches(&self) -> u64 {
         0

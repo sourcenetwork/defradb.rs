@@ -9,7 +9,9 @@ use schema::{ChunkedField, CollectionVersion, CHUNK_HASH_FIELD, CHUNK_SOURCE_ID_
 use crate::access_hooks::read::app_allows;
 use crate::access_hooks::AppReadCheck;
 use crate::error::{QueryError, Result};
-use crate::json_convert::normal_value_to_json;
+use crate::json_convert::{
+    float32_array_exact_to_json, nillable_float32_element_array_exact_to_json, normal_value_to_json,
+};
 use crate::mapper::Similarity;
 use crate::plan::chunk_parent::{chunk_cutter, cut_hashes};
 use crate::plan::similarity::{score_vectors, SimilarityNode};
@@ -152,10 +154,16 @@ pub(super) fn stored_vector(chunk: &Document, field: &str) -> Result<Option<Vec<
     let Some(value) = chunk.get(field) else {
         return Ok(None);
     };
-    // Through JSON, as `SimilarityNode` reads it, so both paths score alike.
-    Ok(SimilarityNode::extract_vector(&normal_value_to_json(
-        value,
-    )?))
+    // Through JSON, as `SimilarityNode` reads a scoring-only `[Float32!]` field:
+    // exact stored `f32` values rather than the shortest decimal they render as.
+    let json = match value {
+        document::NormalValue::Float32Array(arr) => float32_array_exact_to_json(arr)?,
+        document::NormalValue::NillableFloat32ElementArray(arr) => {
+            nillable_float32_element_array_exact_to_json(arr)?
+        }
+        _ => normal_value_to_json(value)?,
+    };
+    Ok(SimilarityNode::extract_vector(&json))
 }
 
 /// The documents a chunked similarity read, which explain reports.
@@ -170,5 +178,78 @@ impl Reads {
     pub(crate) fn count(&mut self, doc: &Document) {
         self.docs += 1;
         self.fields += doc.len() as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use schema::{CType, CollectionBuilder, FieldDescription, FieldKind};
+
+    const STORED_TENTH: f64 = 0.100_000_001_490_116_12;
+
+    fn chunk(value: document::NormalValue, kind: FieldKind) -> Document {
+        let collection = CollectionBuilder::new("Article__body_chunk", "bafytest")
+            .field(FieldDescription::new(
+                "1",
+                "body_v",
+                kind,
+                CType::LwwRegister,
+            ))
+            .build();
+        let mut chunk = Document::new(collection);
+        chunk.set("body_v", value).unwrap();
+        chunk
+    }
+
+    fn target() -> ChunkTarget {
+        ChunkTarget {
+            parent: "Article".into(),
+            chunked: schema::ChunkedField {
+                field_name: "body".into(),
+                max_chars: 64,
+                overlap: 0,
+                splitter_version: defra_core::DEFAULT_SPLITTER_VERSION,
+                cutter: defra_core::DEFAULT_CUTTER.into(),
+            },
+            chunks: "Article__body_chunk".into(),
+            source_index: None,
+            vector_indexes: Vec::new(),
+            field: "body_v".into(),
+            vector: vec![1.0, 0.0, 0.0],
+            metric: Metric::NegativeDot,
+            app: None,
+            cutter: None,
+        }
+    }
+
+    #[test]
+    fn stored_vector_reads_exact_float32_array_values() {
+        let chunk = chunk(
+            document::NormalValue::Float32Array(vec![0.1, 0.0, 0.0]),
+            FieldKind::float32_array(),
+        );
+        assert_eq!(
+            stored_vector(&chunk, "body_v").unwrap(),
+            Some(vec![STORED_TENTH, 0.0, 0.0])
+        );
+        assert_eq!(target().score(&chunk).unwrap(), Some(STORED_TENTH));
+    }
+
+    #[test]
+    fn stored_vector_reads_exact_nillable_float32_array_values() {
+        let chunk = chunk(
+            document::NormalValue::NillableFloat32ElementArray(vec![
+                Some(0.1),
+                Some(0.0),
+                Some(0.0),
+            ]),
+            FieldKind::nillable_float32_array(),
+        );
+        assert_eq!(
+            stored_vector(&chunk, "body_v").unwrap(),
+            Some(vec![STORED_TENTH, 0.0, 0.0])
+        );
+        assert_eq!(target().score(&chunk).unwrap(), Some(STORED_TENTH));
     }
 }

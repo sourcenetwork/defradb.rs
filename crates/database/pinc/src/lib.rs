@@ -1,15 +1,16 @@
 //! DefraDB's P2P transport: a node over a pinc endpoint.
 //!
 //! Built on pinc's async facade (`sourcenetwork/pinc`). It carries what
-//! DefraDB needs: a hybrid identity derived from the shared Ed25519 seed, dial
+//! DefraDB needs: a hybrid identity from two independent stored seeds, dial
 //! by address or by a peer id seen before, every request service with its reply
 //! on the request's own stream, CAR sync, urgency by service class, admission
 //! and revocation, path info, `network_change`, peer exchange (peers of a peer
 //! connect), local links to nearby devices, and topic pubsub (gossip head
-//! hints and the raw topics KMS uses) through the hubs the node names.
+//! hints and the raw topics KMS uses) through the hubs the node names, or
+//! directly between connected peers when it names none.
 //!
 //! One part is transport independent and builds for wasm32 as it does
-//! natively: address text, the hybrid identity derivation, configuration, the
+//! natively: address text, the hybrid identity, configuration, the
 //! command queue, the service classes and their urgency, the stream tags and
 //! registrations, the reply table, admission, the disconnect gate, the fetch
 //! statistics, the inbound budget and the wire format. A browser carrier drives
@@ -32,8 +33,8 @@
 //!   modeled in `proofs/tla/PincReplyBridge.tla` and its table proved in
 //!   `proofs/lean/PincReplyTable`.
 //! - Topics run through pinc hubs (`spawn_hub`, gated behind the `hub`
-//!   feature, runs one); what reaches the engine is modeled in
-//!   `proofs/tla/PincTopicDelivery.tla`.
+//!   feature, runs one) or directly between connected peers; what reaches the
+//!   engine is modeled in `proofs/tla/PincTopicDelivery.tla`.
 //!
 //! # Lints
 //!
@@ -92,7 +93,6 @@ mod local_link;
 mod node_carrier;
 #[cfg(not(target_arch = "wasm32"))]
 mod requests;
-#[cfg(not(target_arch = "wasm32"))]
 mod seed;
 #[cfg(not(target_arch = "wasm32"))]
 mod serve;
@@ -113,9 +113,13 @@ mod tests;
 pub use admission::{check_allowed_peer, AdmissionAuthority};
 pub use config::{PincAllowlistConfig, PincEndpointConfig};
 pub use error::{Error, Result};
-pub use identity::peer_id_from_seed;
+pub use identity::peer_id_from_seeds;
 pub use inbound_budget::peer_share_bytes;
-pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};
+pub use p2p::transport::PeerId;
+pub use protocol_stream::{
+    ProtocolRecvStream, ProtocolSendStream, APP_CODE_MAX, APP_CODE_MIN, RESET_CANCELLED,
+    STOP_HANDLED,
+};
 pub use services::{Priority, ALPN_MUX};
 pub use stream_protocols::{
     InboundStream, ProtocolRequest, StreamHandler, StreamProtocol, StreamRegistration,
@@ -146,7 +150,8 @@ pub use local_link::{
     Received,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use seed::{generate_seed, load_or_generate_seed};
+pub use seed::load_or_generate_seeds;
+pub use seed::{generate_ed25519_seed, generate_ml_dsa_seed, PeerSeeds};
 #[cfg(not(target_arch = "wasm32"))]
 pub use serve::{RESET_BUSY, RESET_MESSAGE_TOO_LARGE, RESET_STALLED, RESET_UNKNOWN_SERVICE};
 #[cfg(not(target_arch = "wasm32"))]

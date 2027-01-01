@@ -40,12 +40,13 @@ pub use timer::Timer;
 pub(crate) use drive::{Drive, Driven};
 pub(crate) use kind::{Kind, Page, Planned, Worked};
 pub(crate) use lanes::Crowd;
-pub(crate) use log::{first_page, position, waiting};
+pub(crate) use log::{first_page, item_bytes, position, waiting};
 pub(crate) use note::{ask, owe, Asks};
 pub(crate) use page::run_page;
 pub(crate) use size::PageSize;
 pub(crate) use status::{Board, Failing};
 pub(crate) use turn::drain_all;
+pub(crate) use turn::turn;
 pub(crate) use turn::{Progress, TurnReport};
 
 #[cfg(target_arch = "wasm32")]

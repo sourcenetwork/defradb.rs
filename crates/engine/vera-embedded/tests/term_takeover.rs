@@ -12,7 +12,6 @@
 //! `vera_node::EmbeddedNode`s driven here; the provider is the one a
 //! DefraDB node builds, over in-process transports.
 
-use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::{
@@ -158,13 +157,6 @@ fn timeout() -> Duration {
     AcpTuning::default().request_timeout
 }
 
-fn free_address() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-}
-
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -183,7 +175,10 @@ struct Paired {
 /// `keys`, which its genesis lists with each device's own voter key: a
 /// handover names a listed successor.
 fn pair(directories: [&Path; 2], record: &[u8], keys: [DeviceKey; 2]) -> [Paired; 2] {
-    let addresses = [free_address(), free_address()];
+    let addresses = [
+        edge::testing::reserved_loopback(),
+        edge::testing::reserved_loopback(),
+    ];
     std::array::from_fn(|this| {
         let other = 1 - this;
         let mut active = support::validating(directories[this], record, addresses[this]);
@@ -400,13 +395,13 @@ fn copy_worker_for_competing_rotation(source: &Path, target: &Path) {
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_takeover_report")]
 async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided() {
-    rotated_takeover(false).await;
+    Box::pin(rotated_takeover(false)).await;
 }
 
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_hybrid_worker_signing")]
 async fn a_competing_hybrid_rotation_blocks_replay_before_submission() {
-    rotated_takeover(true).await;
+    Box::pin(rotated_takeover(true)).await;
 }
 
 async fn rotated_takeover(competing_rotation: bool) {

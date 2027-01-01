@@ -48,13 +48,18 @@ impl Drive for Only {
         self.kind.name()
     }
 
-    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, String> {
-        let label = self.kind.target(db, self.target)?;
-        self.gone.set(label.is_none());
-        Ok(label
-            .map(|label| (label, self.target))
-            .into_iter()
-            .collect())
+    fn targets<'a>(
+        &'a self,
+        db: &'a DB,
+    ) -> LocalBoxFuture<'a, Result<Vec<(String, Target)>, String>> {
+        Box::pin(async move {
+            let label = self.kind.target(db, self.target).await?;
+            self.gone.set(label.is_none());
+            Ok(label
+                .map(|label| (label, self.target))
+                .into_iter()
+                .collect())
+        })
     }
 
     fn turn<'a>(
@@ -144,7 +149,7 @@ where
             }),
             running: FuturesUnordered::new(),
         };
-        router.open_all(&open);
+        router.open_all(&open).await;
         drop(open);
         loop {
             let Some(sweep) = router.timer.start().sleep(SWEEP) else {
@@ -159,7 +164,7 @@ where
                     Wake::Ended(target) => router.ended(target),
                     Wake::Request => router.route(),
                     Wake::Sweep => {
-                        router.open_all(&db);
+                        router.open_all(&db).await;
                         break;
                     }
                 }
@@ -191,9 +196,9 @@ where
     }
 
     /// Opens a lane for every target that has none. A new lane starts with a sweep.
-    fn open_all(&mut self, db: &DB) {
+    async fn open_all(&mut self, db: &DB) {
         for kind in self.kinds.clone() {
-            match kind.targets(db) {
+            match kind.targets(db).await {
                 Ok(targets) => {
                     for (_, target) in targets {
                         if !self.crowd.has(target) {

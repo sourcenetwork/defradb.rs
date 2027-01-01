@@ -72,6 +72,7 @@ impl RetryAttemptFn for FinishIndexAttempt {
                     &systemstore,
                     self.collection.name(),
                     &self.collection,
+                    true,
                 )
                 .await?;
                 ensure_backfill_index_unchanged(&self.plan, &collection)?;
@@ -79,7 +80,8 @@ impl RetryAttemptFn for FinishIndexAttempt {
                     collection.schema().resolved_root_id(),
                     collection.schema(),
                     collection.crdts(),
-                )?;
+                )?
+                .over_collection(&collection);
                 manager
                     .build_index(&datastore, self.plan.index_name())
                     .await?;

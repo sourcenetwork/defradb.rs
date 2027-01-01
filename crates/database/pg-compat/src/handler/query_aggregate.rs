@@ -8,7 +8,7 @@ use pgwire::error::PgWireResult;
 use rapidhash::{HashSetExt, RapidHashSet};
 use tracing::debug;
 
-use crate::bridge::{AggFunc, AggregateExpr, HavingOp, HavingPredicate};
+use crate::bridge::{AggFunc, AggregateExpr, ConstantArgument, HavingOp, HavingPredicate};
 
 use super::DefraQueryHandler;
 
@@ -34,7 +34,7 @@ impl DefraQueryHandler {
 
             let gql_name = agg_func_name(&agg.func);
             let mut inner_args = Vec::new();
-            if let Some(ref field) = agg.field {
+            if let Some(field) = &agg.field {
                 inner_args.push(format!("field: \"{}\"", field));
             }
             if let Some(f) = filter {
@@ -57,12 +57,18 @@ impl DefraQueryHandler {
                 ));
             }
 
-            let value = response
+            let mut value = response
                 .data
                 .as_ref()
                 .and_then(|d| d.get(gql_name))
                 .cloned()
                 .unwrap_or(serde_json::Value::Number(0.into()));
+            if agg.constant == Some(ConstantArgument::Distinct) {
+                let present = value.as_i64().is_some_and(|count| count > 0);
+                value = serde_json::Value::Number((present as i64).into());
+            } else if agg.constant == Some(ConstantArgument::Null) {
+                value = serde_json::Value::Number(0.into());
+            }
             result_values.push((agg.alias.clone(), value));
         }
 
@@ -152,7 +158,7 @@ impl DefraQueryHandler {
         }
         for agg in aggregates {
             let gql_name = agg_func_name(&agg.func);
-            let inner = if let Some(ref field) = agg.field {
+            let inner = if let Some(field) = &agg.field {
                 format!("field: \"{}\"", field)
             } else {
                 String::new()
@@ -306,6 +312,14 @@ fn encode_grouped_response(
         }
 
         for agg in aggregates {
+            if agg.constant == Some(ConstantArgument::Distinct) {
+                encoder.encode_field(&1_i64)?;
+                continue;
+            }
+            if agg.constant == Some(ConstantArgument::Null) {
+                encoder.encode_field(&0_i64)?;
+                continue;
+            }
             let gql_name = agg_func_name(&agg.func);
             let val = doc.get(gql_name);
             match val {

@@ -51,6 +51,13 @@ An embedder may give a node a `query::access_hooks::WriteValidator` (`AccessHook
 
 An autocommit `add`, `update` (by DocID or by filter) or `delete` asks the write validator once, while the request is prepared, and runs with that approval: its first attempt finds the answer and does not end asking for it again. This holds per mutation: a request of several, such as two `add_Note`, or an `update_Note` and an `add_Note` the validator refuses, asks once for each. A refusal is asked once too and fails the mutation with the validator's message, such as `a note needs a body`. The validator is asked again only when the attempt's question differs from the one preparation asked: an update of a document created earlier in the same request (preparation does not know that document's ID yet, so the attempt asks with it), other target documents, or another collection version.
 
+# `defra.node_options.rejected_attempt`: Rejected scoped retry I/O runs the supplied abort work
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["backends::regolith::retry::retry_read_tests::scoped_io_return_aborts_with_a_retained_iterator_and_commits_after_drop"]
+- **Scope:** "Native test in crates/engine/storage/src/backends/regolith/retry.rs: Testo cannot hold a view across the return of scoped retry I/O or register native transaction callbacks."
+
+A rejected return dispatches each synchronous and asynchronous abort callback once. It neither commits nor runs commit callbacks. A retained iterator still gives `retry transaction still has retained views or iterators`. Dropping it before the return allows the attempt to commit.
 # `defra.write_validator.truncate`: Truncate validation
 
 - **Parents:** ["defra.write_validator"]
@@ -78,6 +85,15 @@ without asking the validator or calling the truncator.
 - **Parents:** ["defra"]
 
 Node options an embedder (`NodeBuilder`), a C caller (`NodeInitOptions`) and `defradb start` set the same way, read by the node itself rather than by one of its surfaces.
+
+# `defra.node.start.go_datastore`: A Go DefraDB datastore is refused at start with what to do
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::go_datastore::a_go_badger_datastore_is_refused_with_what_to_do", "crates/entry-points/cli/tests/integration/go_datastore.rs::the_binary_refuses_a_go_datastore_before_start_and_storage_stats"]
+
+A node whose data directory holds the Badger datastore Go DefraDB writes there (a `MANIFEST` that starts with Badger's magic text `Bdgr`, or a `KEYREGISTRY` file), as a rootdir Go DefraDB created does, does not start. It fails before the storage engine opens the directory, so nothing in it changes, with `` the data directory '<path>' holds a Badger datastore written by Go DefraDB, which defradb.rs cannot read; stop the Go node, convert its root directory to a block backup with `defradb-convert <go-root> -o <file.car>`, start this node on an empty data directory (another --rootdir or datastore.path), and import that backup with `defradb client backup import <file.car>` ``. The conversion carries the collections with the documents, so starting on an empty directory and importing the converted backup needs no schema step.
+
+`defradb start --rootdir <go rootdir>` opens `config.data_path()` in its own process, and `defradb storage stats` opens it read-only; `crates/entry-points/cli/tests/integration/go_datastore.rs` runs the binary for both commands against a rootdir whose `data` folder holds Badger's `MANIFEST` header: it asserts the non-zero exit, the message above on stderr, and that the folder still holds only that `MANIFEST` with its bytes unchanged.
 
 # `defra.node_options.development`: Development mode is a node option
 
@@ -160,7 +176,15 @@ A node whose store is on disk keeps the compiled queries it writes in the direct
 - **Scenarios:** ["node::compiled_queries::a_node_reopened_on_its_store_at_once_finds_its_compiled_queries_free"]
 - **Scope:** "in-process only: the compiled-query directory's lock and the worker pool belong to the process, and a node in a process of its own gives both up when it exits"
 
-When a node on disk shuts down from outside its workers, its worker pool stops only once each of its blocking threads has run the jobs handed to it and stopped, so nothing such a job holds outlives the shutdown: a compiled-query round still running when the node shuts down has let go of the `compiled-queries` directory by the time the shutdown returns, and dropping the node then frees the directory. Before that, the shutdown stops the compiled-query task and waits up to one second for the round it started; a round takes no further compile once its task was told to stop, so both waits are for at most the one compile under way. A shutdown called on a worker thread cannot wait for its own pool and leaves it to its owner (`Pool::stop` answers `OnWorker`), so this guarantee is for a shutdown the pool's owner runs. When the stop cannot start its waiting thread, it waits on its own caller under the same deadline instead of returning `Spawn`, so the guarantee holds there too. A node opened again at once on the same store, in the same process, after the previous one shut down and was dropped, therefore starts and answers its queries; it never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`. The pool waits for its blocking threads up to its shutdown deadline; a blocking job still running past it keeps running, and only then can it outlive the shutdown.
+When a node on disk shuts down from outside its workers, its worker pool stops only once each of its blocking threads has run the jobs handed to it and stopped, so nothing such a job holds outlives the shutdown: a compiled-query round still running when the node shuts down has let go of the `compiled-queries` directory before the shutdown frees the directory (`defra.node.close.releases_compiled_query_cache`). Before that, the shutdown stops the compiled-query task and waits up to one second for the round it started; a round takes no further compile once its task was told to stop, so both waits are for at most the one compile under way. A shutdown called on a worker thread cannot wait for its own pool and leaves it to its owner (`Pool::stop` answers `OnWorker`), so this guarantee is for a shutdown the pool's owner runs. When the stop cannot start its waiting thread, it waits on its own caller under the same deadline instead of returning `Spawn`, so the guarantee holds there too. A node opened again at once on the same store, in the same process, after the previous one shut down and was dropped, therefore starts and answers its queries; it never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`. The pool waits for its blocking threads up to its shutdown deadline; a blocking job still running past it keeps running, and only then can it outlive the shutdown.
+
+# `defra.node_options.compiled_queries.dates`: A compiled query returns dates, and never compares them
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["node::compiled_queries::a_query_that_returns_a_date_is_compiled_and_one_that_compares_it_is_not"]
+- **Scope:** "in-process only: which queries a compiled form answered is read from the compiled-query report, a Rust surface with no HTTP, CLI or Go counterpart"
+
+Returning a `DateTime` field does not keep a query from being compiled: a query that returns one, and does not filter, sort, group or aggregate on one, is answered by its compiled form whenever the same query without that field would be. The field comes back exactly as it does without compiled queries: the time that was written, with its own offset and with the trailing zeros of its fraction of a second left out (`.120Z` comes back as `.12Z`), or null. A query that filters, sorts, groups or aggregates on a `DateTime` field is answered without a compiled form, so a filter still matches by the moment a value names and not by its text: `2026-01-01T00:30:00+01:00` is before `2026-01-01T00:00:00Z`.
 
 # `defra.node_options.compiled_queries.repeated`: A node answers a repeated query from its text
 
@@ -175,6 +199,13 @@ A node remembers each query it answered by the exact text of the request, and an
 - **Scenarios:** ["node::compiled_queries::a_peer_compiles_a_query_shape_another_node_ran", "node::compiled_queries::a_node_with_sharing_off_tells_its_peers_nothing"]
 
 A node with P2P on tells its admitted peers each query shape it compiled to machine code after running it for its own clients, on the application topic `defradb/compiled-queries/1`. A peer that hears a shape it does not have prepares and compiles it in the background, so its first query of that shape finds it ready. A shape names collections, fields, operators, order and limits; it never carries a compared value, a document, or a query on a collection under an access policy. A node tells only the shapes it ran for its own clients, so a shape it only heard is never passed on, and a shape it heard never changes an answer: the node checks the shape against its own collections and refuses one that does not fit. Sharing is on unless the node is started with it off (`NodeBuilder::with_compiled_query_sharing(false)`, `api.compiled_query_sharing: false`, or `defradb start --no-compiled-query-sharing`), and a node with compiled queries off shares and accepts nothing. `Node::compiled_query_stats` reports the shapes a node shared, the shapes it received and prepared, the messages it refused, and the compiled shapes that did not reach its peers.
+
+# `defra.node.close.releases_compiled_query_cache`: Closing a node releases its compiled-queries directory
+
+- **Parents:** ["defra.node_options.compiled_queries.cache"]
+- **Scenarios:** ["defra_node::compiled_query_release::a_reopened_node_always_finds_its_compiled_query_directory_free", "node::compiled_queries::a_closed_node_leaves_its_compiled_query_directory_free", "db::compiled_queries::a_close_succeeds_only_once_the_cache_directory_is_free", "node::compiled_queries::a_slow_compile_does_not_fail_a_shutdown"]
+
+A node holds its compiled-queries directory for as long as it is open, and a shutdown that succeeds (`Node::shutdown`, and with it `defradb start`'s shutdown) returns only once that directory is released: the close runs after the worker pool has stopped, so a compile that outlasts the shutdown's one-second wait for its round but ends within the pool's shutdown deadline (`defra.node_options.compiled_queries.cache.reopen`) does not fail the shutdown. The close fails only if a round is using the directory's files at that moment, which takes a round still running past that deadline, or past the one-second wait when the shutdown is called on a worker thread, which cannot wait for its own pool. A node built over the same store directory in the same process afterwards therefore never fails with `compiled queries could not start: cache directory is locked by another process: <dir>/compiled-queries`, over any number of open, close and reopen cycles. A close that fails fails the shutdown with `compiled queries could not close: a background job still holds the cache`, and the directory stays locked until that job ends. A concurrent or later `Node::shutdown` caller sees that same failure, and `defradb start` exits with the error whether a purge or a signal stopped it.
 
 # `defra.node_options.compiled_queries.uncommitted_schema`: A compiled query never outlives or predates its collection's committed definition
 

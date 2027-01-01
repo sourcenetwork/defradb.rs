@@ -22,6 +22,8 @@ mod http_client_tests;
 mod hub;
 #[path = "integration/identity_token.rs"]
 mod identity_token;
+#[path = "integration/index_output.rs"]
+mod index_output;
 #[path = "integration/index_vector_args.rs"]
 mod index_vector_args;
 #[path = "integration/node_identity_tests.rs"]
@@ -37,6 +39,8 @@ mod start_tests;
 mod startup_warnings;
 #[path = "integration/storage_stats.rs"]
 mod storage_stats;
+#[path = "integration/store_compaction.rs"]
+mod store_compaction;
 #[path = "integration/tls_tests.rs"]
 mod tls_tests;
 #[path = "integration/vector_memory_budget.rs"]

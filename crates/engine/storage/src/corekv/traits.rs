@@ -264,6 +264,13 @@ pub trait Store: MaybeSendSync + private::Sealed + std::any::Any {
     /// node's reads and its store's merges never disagree on a type.
     fn crdts(&self) -> &crdt::Crdts;
 
+    /// The largest value this store accepts under one key, when it limits it.
+    /// Store wrappers must forward it, so a caller that refuses a value the
+    /// backend cannot hold asks the same limit the backend enforces.
+    fn max_value_size(&self) -> Option<usize> {
+        None
+    }
+
     /// Transaction diagnostics for stores that keep them.
     fn transaction_stats_handle(&self) -> Option<crate::backends::TransactionStatsHandle> {
         None
@@ -351,7 +358,8 @@ pub trait Dropable: Store + private::Sealed {
 /// # Callback Panic Handling
 ///
 /// Transaction callbacks run directly. In dev/test profiles, a callback panic
-/// unwinds through the transaction API. In release builds this workspace uses
+/// unwinds through the transaction API; an abort callback's does so once the
+/// abort callbacks after it ran. In release builds this workspace uses
 /// `panic = "abort"`, so a panicking callback aborts the process.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]

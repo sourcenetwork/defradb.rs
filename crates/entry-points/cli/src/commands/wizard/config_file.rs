@@ -4,9 +4,10 @@
 use std::fs;
 use std::path::Path;
 
-use serde_yaml::{Mapping, Value};
-
 use super::replace_file::{self, Access};
+use crate::config::yaml_value::{
+    parse_yaml_value, to_yaml_string, ConfigYamlError, YamlMap, YamlValue,
+};
 use crate::error::{Error, Result};
 
 /// Sets every `(key, value)` of `values` in `section` of the YAML file at
@@ -43,7 +44,7 @@ pub(crate) fn set_values(path: &Path, section: &str, values: &[(&str, &str)]) ->
 /// `value` as a YAML scalar: as it is when it reads back as the same string,
 /// quoted when it would not (a path with `: ` or ` #`, `true`, `123`).
 fn scalar(value: &str) -> String {
-    serde_yaml::to_string(value)
+    to_yaml_string(&YamlValue::String(value.to_owned()))
         .map(|text| text.trim_end().to_owned())
         .unwrap_or_else(|_| format!("'{}'", value.replace('\'', "''")))
 }
@@ -125,55 +126,50 @@ pub(crate) fn edit_in_place(
 /// Whether `contents` parses with `section.key` (section matched as the
 /// loader matches it, case-insensitively) set to `value`.
 fn holds(contents: &str, section: &str, key: &str, value: &str) -> bool {
-    let Ok(Value::Mapping(root)) = serde_yaml::from_str::<Value>(contents) else {
+    let Ok(YamlValue::Map(root)) = parse_yaml_value(contents) else {
         return false;
     };
-    root.iter()
-        .find(|(name, _)| {
-            name.as_str()
-                .is_some_and(|name| name.eq_ignore_ascii_case(section))
-        })
+    let actual = root
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(section))
         .and_then(|(_, section)| section.get(key))
-        .and_then(Value::as_str)
-        == Some(value)
+        .and_then(YamlValue::as_str);
+    actual == Some(value)
 }
 
 fn rewrite(path: &Path, contents: &str, section: &str, values: &[(&str, &str)]) -> Result<String> {
-    let mut root: Value = serde_yaml::from_str(contents).map_err(|source| Error::ParseConfig {
+    let mut root = parse_yaml_value(contents).map_err(|source| Error::ParseConfig {
         path: path.to_path_buf(),
-        source,
+        source: ConfigYamlError::from(source),
     })?;
     // The loader matches names case-insensitively, so the section and key
     // the file already has are updated: adding `keyring` beside `Keyring`
     // would make the loader read one of them and lose the other's settings.
-    let root = mapping(&mut root);
-    let name = existing_name(root, section);
-    let section = mapping(root.entry(name).or_insert(Value::Null));
+    let root_map = mapping(&mut root);
+    let name = existing_name(root_map, section);
+    let section = mapping(root_map.get_or_insert(name, YamlValue::Null));
     for (key, value) in values {
         let name = existing_name(section, key);
         section.insert(name, (*value).into());
     }
-    Ok(serde_yaml::to_string(&root)?)
+    Ok(to_yaml_string(&root)?)
 }
 
 /// The key of `map` that is `name` in any case, or `name` if it has none.
-fn existing_name(map: &Mapping, name: &str) -> Value {
+fn existing_name(map: &YamlMap, name: &str) -> String {
     map.keys()
-        .find(|key| {
-            key.as_str()
-                .is_some_and(|key| key.eq_ignore_ascii_case(name))
-        })
-        .cloned()
-        .unwrap_or_else(|| name.into())
+        .find(|key| key.eq_ignore_ascii_case(name))
+        .map(str::to_owned)
+        .unwrap_or_else(|| name.to_owned())
 }
 
 /// `value` as a mapping, replacing whatever else it held with an empty one.
-fn mapping(value: &mut Value) -> &mut Mapping {
+fn mapping(value: &mut YamlValue) -> &mut YamlMap {
     if !value.is_mapping() {
-        *value = Value::Mapping(Mapping::new());
+        *value = YamlValue::Map(YamlMap::new());
     }
     match value {
-        Value::Mapping(map) => map,
+        YamlValue::Map(map) => map,
         _ => unreachable!("replaced by a mapping above"),
     }
 }

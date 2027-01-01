@@ -164,12 +164,7 @@ impl crate::database::DB {
                 .await
                 .map_err(Error::from)?;
         }
-        let data = serde_json::to_vec(&schema).map_err(|e| {
-            Error::collection_schema_json(
-                format!("failed to serialize schema for collection '{}'", name),
-                e,
-            )
-        })?;
+        let data = crate::definition::stored_definition(&schema)?;
         systemstore
             .set(&collection_key.bytes(), &data)
             .await
@@ -286,7 +281,12 @@ impl crate::database::DB {
         }
 
         // Add to transaction's cache
-        txn.cache_collection(Collection::new(schema.clone(), txn.crdts().clone()));
+        // A collection created now has no history for a lens to be in; one
+        // with no `CodesOnly` index is not asked.
+        txn.cache_collection(
+            Collection::new(schema.clone(), txn.crdts().clone())
+                .with_lens_in_history(schema.has_codes_only_index().then_some(false)),
+        );
         txn.mark_collection_created(&schema);
 
         tracing::info!(
@@ -311,6 +311,10 @@ impl crate::database::DB {
         document_acp: Option<std::sync::Arc<dyn acp::DocumentACP>>,
         creator: Option<identity::Did>,
     ) -> Result<Vec<CollectionVersion>> {
+        // A view's collections skip the checks a collection's definition runs,
+        // so a caller that does not come through `AddView` gets this one here.
+        schema::definition_validation::validate_new_vector_indexes(&schemas)
+            .map_err(Error::SchemaValidation)?;
         self.create_collections_atomic(context, schemas, document_acp, creator)
             .await
     }
@@ -470,12 +474,7 @@ impl crate::database::DB {
                 }
                 if changed {
                     let collection_key = CollectionKey::new(&schema.version_id);
-                    let data = serde_json::to_vec(&schema).map_err(|e| {
-                        Error::collection_schema_json(
-                            format!("failed to re-serialize schema for '{}'", schema.name),
-                            e,
-                        )
-                    })?;
+                    let data = crate::definition::stored_definition(schema)?;
                     systemstore
                         .set(&collection_key.bytes(), &data)
                         .await

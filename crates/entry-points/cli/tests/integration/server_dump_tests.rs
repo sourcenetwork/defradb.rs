@@ -21,7 +21,7 @@ async fn server_dump_reads_encrypted_regolith_store() {
 
     std::fs::write(
         root.path().join("config.yaml"),
-        serde_yaml::to_string(&config).unwrap(),
+        serde_saphyr::to_string(&config).unwrap(),
     )
     .unwrap();
 

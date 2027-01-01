@@ -579,6 +579,29 @@ fn diskann_resident_codes_must_be_a_boolean() {
 }
 
 #[test]
+fn diskann_codes_only_is_read_and_defaults_to_false() {
+    let codes_only = |sdl: &str| only_vector(sdl).diskann.expect("DISKANN params").codes_only;
+    assert!(codes_only(
+        r#"type Doc { e: [Float!] @index(vector: {dimensions: 8, diskann: {codesOnly: true}}) }"#
+    ));
+    assert!(!codes_only(
+        r#"type Doc { e: [Float!] @index(vector: {dimensions: 8, diskann: {codesOnly: false}}) }"#
+    ));
+    assert!(!codes_only(
+        r#"type Doc { e: [Float!] @index(vector: {dimensions: 8, diskann: {R: 8}}) }"#
+    ));
+}
+
+#[test]
+fn diskann_codes_only_must_be_a_boolean() {
+    let err = parse_sdl(
+        r#"type Doc { e: [Float!] @index(vector: {dimensions: 8, diskann: {codesOnly: 1}}) }"#,
+    )
+    .expect_err("codesOnly is a boolean");
+    assert!(err.to_string().contains("codesOnly"), "got: {err}");
+}
+
+#[test]
 fn diskann_defaults_are_kept() {
     let vector =
         only_vector(r#"type Doc { e: [Float!] @index(vector: {dimensions: 8, alg: DISKANN}) }"#);

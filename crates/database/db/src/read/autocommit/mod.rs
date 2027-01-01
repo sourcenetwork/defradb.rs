@@ -677,6 +677,12 @@ impl Drop for AutoCommitDocStream {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocStream for AutoCommitDocStream {
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        if let Some(inner) = self.inner.as_mut() {
+            inner.set_projection(projection);
+        }
+    }
+
     fn index_fetches(&self) -> u64 {
         self.inner
             .as_ref()

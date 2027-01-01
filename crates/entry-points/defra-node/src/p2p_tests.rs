@@ -37,9 +37,9 @@ fn test_p2p_config() -> PincConfig {
 /// the KMS key exchange reach peers only through one.
 #[cfg(feature = "pinc-hub")]
 async fn hub() -> (String, edge::Task<()>) {
-    let seed = defra_pinc::generate_seed().expect("hub seed");
+    let seeds = defra_pinc::PeerSeeds::generate().expect("hub seed");
     let bind = std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
-    let mut config = crate::PincHubConfig::new(seed, bind);
+    let mut config = crate::PincHubConfig::new(seeds, bind);
     config.members = defra_pinc::PincAllowlistConfig::AcceptAll;
     let (ticket, _, task) = crate::spawn_pinc_hub(config, edge::testing::edge())
         .await
@@ -2176,8 +2176,8 @@ fn encrypted_create_replicates_plaintext_to_replicator() {
     .unwrap()
 }
 
-/// The accept-side allowlist can close the pinc session after the local handshake, so
-/// rejection can surface either before or during the adapter's connected wait.
+/// The remote admission policy can close the pinc session before or after the
+/// local handshake, so an admission denial can surface through several transport errors.
 fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
     if let Err(error) = result {
         assert!(
@@ -2189,8 +2189,9 @@ fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
                     || reason.contains("the peer closed during the handshake"))
                 || matches!(&error, defra_p2p_adapter::P2PError::Unauthorized(reason)
                     if reason == "peer refused the connection: not authorized"
+                        // A remote DENIED close without a more specific adapter cause.
                         || reason == "failed to connect: dial: peer refused the connection"),
-            "refused dial failed before reaching the allowlist: {error}"
+            "refused dial failed for a reason other than a remote admission refusal or a dial timeout: {error}"
         );
     }
 }
@@ -2210,7 +2211,9 @@ fn refused_dial_accepts_a_remote_admission_denial() {
 }
 
 #[test]
-#[should_panic(expected = "refused dial failed before reaching the allowlist")]
+#[should_panic(
+    expected = "refused dial failed for a reason other than a remote admission refusal or a dial timeout"
+)]
 fn refused_dial_rejects_unrelated_authorization_error() {
     assert_refused_dial(Err(defra_p2p_adapter::P2PError::Unauthorized(
         "local permission denied".into(),
@@ -2868,6 +2871,36 @@ fn remote_key_arrival_wakes_a_parked_encrypted_merge() {
             assert_eq!(result.data.unwrap()["SecretNote"][0]["name"], "classified");
             writer.shutdown().await.unwrap();
             replica.shutdown().await.unwrap();
+        })
+        .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.p2p.completion_lane")]
+fn sync_tuning_max_active_completions_reaches_node_dispatch_status() {
+    edge::testing::edge()
+        .block_on(async {
+            for (configured, expected) in [(16, 16), (2, 2), (32, 32), (0, 1)] {
+                let mut pinc = test_p2p_config();
+                pinc.sync.max_active_completions = configured;
+                let node = Node::builder()
+                    .with_pinc(pinc)
+                    .build()
+                    .await
+                    .expect("build P2P node");
+                let status = node
+                    .p2p()
+                    .expect("P2P enabled")
+                    .sync_status()
+                    .await
+                    .expect("sync status");
+                assert_eq!(
+                    status["request_dispatch"]["completion_capacity"],
+                    serde_json::json!(expected),
+                    "configured={configured}"
+                );
+                node.shutdown().await.expect("shutdown node");
+            }
         })
         .unwrap();
 }

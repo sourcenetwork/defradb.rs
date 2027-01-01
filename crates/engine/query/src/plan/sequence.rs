@@ -56,14 +56,14 @@ impl PlanNode for SequenceNode {
 
         if !self.first_exhausted {
             if self.first.next().await? {
-                self.current_doc = self.first.value().deep_clone();
+                self.current_doc = self.first.take_value();
                 return Ok(true);
             }
             self.first_exhausted = true;
         }
 
         if self.second.next().await? {
-            self.current_doc = self.second.value().deep_clone();
+            self.current_doc = self.second.take_value();
             return Ok(true);
         }
 

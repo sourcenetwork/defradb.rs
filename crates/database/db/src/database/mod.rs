@@ -17,7 +17,7 @@ use kovan_map::HopscotchMap;
 use lens::TransformStore;
 use rapidhash::fast::RandomState;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use storage::corekv::{
     transact, Key, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryTxn, Store,
@@ -29,7 +29,9 @@ pub use development::DevelopmentOperation;
 
 pub mod action;
 mod background;
+mod compaction;
 pub use background::Background;
+pub use compaction::{DEFAULT_COMPACT_IDLE_AFTER, DEFAULT_COMPACT_ON_CLOSE_BUDGET};
 pub mod replication;
 pub(crate) mod spawn;
 pub mod storage_stats;
@@ -73,6 +75,9 @@ pub struct DbOptions {
     pub replication_filter: Option<Arc<dyn crate::replication_filter::ReplicationFilter>>,
     /// How often maintenance retries deferred indexes and owed reindexes. `None` is five seconds.
     pub deferred_index_sweep: Option<std::time::Duration>,
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. `None` is sixty seconds; zero disables the sweep.
+    pub vector_index_sweep: Option<std::time::Duration>,
     /// The gate every index backfill passes before each batch. `None` lets
     /// every batch run.
     pub index_build_gate: Option<Arc<dyn crate::index::build_gate::IndexBuildGate>>,
@@ -87,6 +92,12 @@ pub struct DbOptions {
     /// Documents an index backfill may index in one transaction. `None` uses
     /// the built-in page size.
     pub backfill_batch_size: Option<usize>,
+    /// How long the node commits no write before it compacts its store. `None`
+    /// is [`DEFAULT_COMPACT_IDLE_AFTER`]; zero turns idle compaction off.
+    pub compact_idle_after: Option<std::time::Duration>,
+    /// The soft deadline a clean close checks before each compaction slice. `None` is
+    /// [`DEFAULT_COMPACT_ON_CLOSE_BUDGET`]; zero turns it off.
+    pub compact_on_close_budget: Option<std::time::Duration>,
     /// The steady-state bytes vector indexes may keep in memory between
     /// searches, across every index on the node. `None` is
     /// [`DEFAULT_VECTOR_MEMORY_BUDGET`](crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET).
@@ -100,6 +111,9 @@ pub struct DbOptions {
     /// field's chunks asks this set, so a node never cuts a field with another
     /// cutter than the one its definition names.
     pub cutters: chunk_split::split::Cutters,
+    /// The bytes one DiskANN merge transaction may stage. `None` is
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES).
+    pub vector_merge_budget: Option<u64>,
     /// Development mode, the node's `development` option: only then does the
     /// database serve a dump, a backup import, or a lens read from a file on
     /// the node's disk, whatever the caller. A backup export needs it unless
@@ -137,6 +151,9 @@ impl std::fmt::Debug for DbOptions {
             .field("pool", &self.pool)
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
+            .field("compact_idle_after", &self.compact_idle_after)
+            .field("compact_on_close_budget", &self.compact_on_close_budget)
+            .field("vector_index_sweep", &self.vector_index_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
             .field("backup_export_gate", &self.backup_export_gate.is_some())
             .field("action_start_gate", &self.action_start_gate.is_some())
@@ -145,6 +162,7 @@ impl std::fmt::Debug for DbOptions {
             .field("vector_memory_budget", &self.vector_memory_budget)
             .field("max_merge_depth", &self.max_merge_depth)
             .field("cutters", &self.cutters)
+            .field("vector_merge_budget", &self.vector_merge_budget)
             .field("development", &self.development);
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("store_backups", &self.store_backups.is_some());
@@ -192,6 +210,15 @@ impl DbOptions {
             .unwrap_or(crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET)
     }
 
+    /// Bounds the bytes one DiskANN merge transaction stages to `bytes`
+    /// instead of
+    /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES),
+    /// so a test can make a small backlog take several merges.
+    pub fn with_vector_merge_budget(mut self, bytes: u64) -> Self {
+        self.vector_merge_budget = Some(bytes);
+        self
+    }
+
     /// Sets the maximum number of transaction retries.
     pub fn with_max_txn_retries(mut self, retries: u32) -> Self {
         self.max_txn_retries = Some(retries);
@@ -219,6 +246,54 @@ impl DbOptions {
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
+    }
+
+    /// Sets how long the node commits no write before it compacts its store;
+    /// zero turns idle compaction off.
+    pub fn with_compact_idle_after(mut self, idle: std::time::Duration) -> Self {
+        self.compact_idle_after = Some(idle);
+        self
+    }
+
+    /// How long the node commits no write before it compacts its store, or
+    /// `None` when idle compaction is off.
+    pub fn compact_idle_after(&self) -> Option<std::time::Duration> {
+        Some(
+            self.compact_idle_after
+                .unwrap_or(DEFAULT_COMPACT_IDLE_AFTER),
+        )
+        .filter(|d| !d.is_zero())
+    }
+
+    /// Sets the soft deadline a clean close checks before each compaction slice; zero turns
+    /// it off.
+    pub fn with_compact_on_close_budget(mut self, budget: std::time::Duration) -> Self {
+        self.compact_on_close_budget = Some(budget);
+        self
+    }
+
+    /// The soft deadline a clean close checks before each compaction slice, or `None` when
+    /// it does not.
+    pub fn compact_on_close_budget(&self) -> Option<std::time::Duration> {
+        Some(
+            self.compact_on_close_budget
+                .unwrap_or(DEFAULT_COMPACT_ON_CLOSE_BUDGET),
+        )
+        .filter(|d| !d.is_zero())
+    }
+
+    /// Sets how often the vector index sweep looks for HNSW rebuilds and
+    /// DiskANN merges.
+    pub fn with_vector_index_sweep(mut self, every: std::time::Duration) -> Self {
+        self.vector_index_sweep = Some(every);
+        self
+    }
+
+    /// How often the vector index sweep looks for HNSW rebuilds and DiskANN
+    /// merges. Zero disables the sweep.
+    pub fn vector_index_sweep(&self) -> std::time::Duration {
+        self.vector_index_sweep
+            .unwrap_or(crate::index::vector::rebuild_task::DEFAULT_VECTOR_INDEX_SWEEP)
     }
 
     /// Replaces the `@chunk` cutters this node cuts with. The builder with
@@ -368,6 +443,12 @@ pub struct DB {
     /// Set when the database starts to close, so work parked at a hook (an
     /// index build gate) stops waiting before the pool stops.
     closing: regolith::sync::Event,
+    /// The close's ownership: 0 no close started, 1 a close runs, 2 the
+    /// store is closed. A close dropped mid-run puts it back to 0 so a later
+    /// caller finishes it.
+    close_state: AtomicU8,
+    /// Told when a close ends or a dropped one releases ownership.
+    close_changed: regolith::sync::Notify,
     /// Commits whose caller stopped waiting, fenced until they land: every
     /// new transaction waits for them.
     commit_fences: Arc<crate::txn::fence::CommitFences>,
@@ -634,6 +715,8 @@ impl DB {
             migration_generation: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
+            close_state: AtomicU8::new(0),
+            close_changed: regolith::sync::Notify::new(),
             commit_fences: Arc::default(),
             owed: Default::default(),
             remote_owed: Default::default(),
@@ -745,6 +828,7 @@ impl DB {
         // keeping its index is rebuilt whole (`proofs/tla/DeferredIndexMode.tla`).
         self.migrate_index_format().await?;
         self.resume_index_drops().await?;
+        self.resume_vector_epoch_cleanups().await?;
         // Interrupted backfills resume once the database is up
         // (DB::start_resumed_index_backfills): an open that waited for them
         // would wait on a build held at a gate only its caller can open.
@@ -943,8 +1027,9 @@ impl DB {
     }
 
     /// Install app merge governance. First call wins; install it before any
-    /// replication starts so no composite of a claimed collection merges
-    /// ungoverned.
+    /// replication starts so no composite of a governed collection (one
+    /// claimed by name, or, with a validator, one that declares a governance
+    /// root and carries no `@policy`) merges ungoverned.
     pub fn set_merge_governance(&self, governance: crate::merge::governance::MergeGovernance) {
         let _ = self.merge_governance.set(governance);
     }
@@ -1354,8 +1439,63 @@ impl DB {
     /// shutdown deadline), then the store closes. Called on a worker, the
     /// pool is left to its owner: a worker cannot wait for itself to stop.
     pub async fn close(&self) -> Result<()> {
+        self.close_with(true).await
+    }
+
+    /// [`Self::close`] without the compaction a clean close runs, for a store
+    /// that is about to be deleted.
+    pub async fn close_without_compaction(&self) -> Result<()> {
+        self.close_with(false).await
+    }
+
+    /// The one close: the first caller runs it, and a caller that comes while
+    /// it runs waits for it to end instead of closing the store under it;
+    /// once a close has succeeded, a later caller returns `Ok` without
+    /// closing the store again. A close whose future is dropped mid-run, or
+    /// that fails, releases ownership, so a later caller finishes where it
+    /// left off and reaches the store. A caller that waited on a close that
+    /// failed becomes the owner and runs the close again, so concurrent
+    /// callers on a stuck store can each wait up to the store's close timeout
+    /// in turn before returning their error. A caller on a worker does not
+    /// wait: the close waits for the pool's workers to stop, and one of them
+    /// waiting for the close would hold it up for the pool's whole shutdown
+    /// deadline.
+    async fn close_with(&self, compact: bool) -> Result<()> {
         self.closed.store(true, Ordering::SeqCst);
         self.closing.set();
+        loop {
+            if self
+                .close_state
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                let mut ends = EndsClose {
+                    db: self,
+                    finished: false,
+                };
+                let result = self.run_close(compact).await;
+                ends.finished = true;
+                self.close_state
+                    .store(if result.is_ok() { 2 } else { 0 }, Ordering::SeqCst);
+                self.close_changed.notify_waiters();
+                return result;
+            }
+            if self.close_state.load(Ordering::SeqCst) == 2 {
+                return Ok(());
+            }
+            if workers::on_worker() {
+                return Ok(());
+            }
+            let changed = self.close_changed.notified();
+            if self.close_state.load(Ordering::SeqCst) == 1 {
+                changed.await;
+            }
+        }
+    }
+
+    /// The shutdown a close owner runs: the pool stops, the store compacts
+    /// for close when asked, then the store closes.
+    async fn run_close(&self, compact: bool) -> Result<()> {
         if let Some(pool) = &self.options.pool {
             match pool.stop().await {
                 Ok(()) | Err(workers::Error::OnWorker) => {}
@@ -1364,6 +1504,12 @@ impl DB {
                 }
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if compact {
+            self.compact_on_close().await;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = compact;
         self.store.close().await.map_err(Error::Storage)
     }
 
@@ -1493,6 +1639,21 @@ impl DB {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod close_tests;
+
+/// Releases a close's ownership when its future is dropped before finishing.
+struct EndsClose<'a> {
+    db: &'a DB,
+    finished: bool,
+}
+
+impl Drop for EndsClose<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.db.close_state.store(0, Ordering::SeqCst);
+            self.db.close_changed.notify_waiters();
+        }
+    }
+}
 
 /// The actor and document ACP a document projector was installed with.
 pub(crate) struct ProjectionBinding {

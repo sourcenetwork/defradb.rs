@@ -66,7 +66,7 @@ impl Home {
                     devices: Vec::new(),
                 },
                 device: defra_node::EmbeddedVeraDevice::Alone,
-                listen: "127.0.0.1:0".parse().expect("address"),
+                listen: edge::testing::reserved_loopback(),
                 dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),

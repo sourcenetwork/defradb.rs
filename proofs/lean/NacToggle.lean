@@ -26,7 +26,9 @@ Rust owners:
                                             NodeACP::enable (decideEnable)
   crates/database/db/src/nac/toggle.rs               NacManager::decide_toggle (decide),
                                             NacManager::toggle_as (the re-run)
-  crates/database/db/src/nac/mod.rs                  NacManager::initialize (startup)
+  crates/database/db/src/nac/mod.rs                  NacManager::initialize (startup),
+                                            NacManager::decide_while_enabled, NacManager::decide
+  crates/database/db/src/access/nac.rs               DB::check_required_node_permissions (decideRequired)
 -/
 
 namespace NacToggle
@@ -270,5 +272,43 @@ theorem startup_keeps_a_disabled_nac_off (option : Bool) (o : Nat) (s : Stored)
     (off : decode s = .disabled) : decode (startup option o s) = .disabled := by
   -- with the option the enable writes nothing; without it nothing runs
   cases option <;> simp [startup, enable_leaves_a_disabled_store o s off, off]
+
+-- `NacManager::decide_while_enabled`: the answer for a caller that `holds` the
+-- permission or not, `none` when NAC is not on. One read of the status decides
+-- both whether there is an answer and what it is.
+def decideWhileEnabled (st : Status) (holds : Bool) : Option Bool :=
+  -- only an enabled NAC has an opinion
+  if st = .enabled then some holds else none
+
+-- `NacManager::decide`, the ordinary check: NAC that is not on allows everyone.
+def decide (st : Status) (holds : Bool) : Bool :=
+  -- no answer reads as allowed
+  (decideWhileEnabled st holds).getD true
+
+-- `DB::check_required_node_permissions`, the check a peer's management request
+-- gets: NAC that is not on allows no one, except on a `development` node.
+def decideRequired (st : Status) (development holds : Bool) : Bool :=
+  -- no answer reads as the node's mode
+  (decideWhileEnabled st holds).getD development
+
+-- The ordinary check allows everyone while NAC is not on, which is why the
+-- management channel cannot use it.
+theorem the_ordinary_check_allows_everyone_while_off (st : Status) (holds : Bool)
+    (off : st ≠ .enabled) : decide st holds = true := by
+  -- there is no answer, so it reads as allowed
+  simp [decide, decideWhileEnabled, off]
+
+-- Outside development mode the stricter check allows only a caller that holds
+-- the permission on a node whose NAC is on.
+theorem required_allows_only_a_holder_while_on (st : Status) (holds : Bool)
+    (allowed : decideRequired st false holds = true) : st = .enabled ∧ holds = true := by
+  -- every other case refuses
+  cases st <;> cases holds <;> simp_all [decideRequired, decideWhileEnabled]
+
+-- While NAC is on the two checks agree, whatever the node's mode.
+theorem required_agrees_while_on (development holds : Bool) :
+    decideRequired .enabled development holds = decide .enabled holds := by
+  -- both give the holder's answer
+  simp [decideRequired, decide, decideWhileEnabled]
 
 end NacToggle

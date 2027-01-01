@@ -64,7 +64,7 @@ fn col_version_update_replace_is_branchable_updating_from_true_to_false_errors()
 					[
 						{
 							"op": "replace",
-							"path": "/bafyreibhpgygzsmki22sql5ejzcojrrxbc5iuhpydhdzxul5w2znc7zrgu/IsBranchable",
+							"path": "/bafyreib33ac6y2rzb6dt2mzwp72b5lpmrmgw3td4fjfnqaeqk7zbjlnkaq/IsBranchable",
 							"value": false
 						}
 					]

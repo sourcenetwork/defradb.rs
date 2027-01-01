@@ -6,6 +6,9 @@
 # c-api:break label) every break is still reported, as a warning, and passes.
 #
 # Usage: check-c-api.sh BASE
+#
+# C_API_BASE_TREE names a directory where BASE is already extracted; CI
+# extracts it before fetching the base tree's Cargo dependencies.
 set -euo pipefail
 
 if [ "$#" -ne 1 ]; then
@@ -23,9 +26,14 @@ generate() {
     cbindgen --quiet --config "$tree/crates/entry-points/ffi/cbindgen.toml" --crate ffi --output "$out" "$tree"
 }
 
-mkdir "$work/base"
-git -C "$root" archive "$BASE" | tar -x -C "$work/base"
-generate "$work/base" "$work/old.h"
+if [ -n "${C_API_BASE_TREE:-}" ]; then
+    base_tree="$C_API_BASE_TREE"
+else
+    mkdir "$work/base"
+    git -C "$root" archive "$BASE" | tar -x -C "$work/base"
+    base_tree="$work/base"
+fi
+generate "$base_tree" "$work/old.h"
 generate "$root" "$work/new.h"
 
 just --justfile "$root/justfile" check-ffi-header "$work/new.h"

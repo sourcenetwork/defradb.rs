@@ -1,8 +1,7 @@
 //! The Go keys spelled differently from their Rust fields, and the Go keys
 //! Rust has no setting for.
 
-use serde_yaml::{Mapping, Value};
-
+use super::super::yaml_value::{YamlMap, YamlValue};
 use super::set_default;
 
 /// Each Go key as viper writes it (`section.key`, or a root key) and the
@@ -35,7 +34,7 @@ enum GoDefault {
 }
 
 impl GoDefault {
-    fn is(&self, value: &Value) -> bool {
+    fn is(&self, value: &YamlValue) -> bool {
         match self {
             Self::Str(s) => value.as_str() == Some(*s),
             Self::Bool(b) => value.as_bool() == Some(*b),
@@ -72,7 +71,7 @@ const GO_ONLY: &[(&str, GoDefault)] = &[
 /// Moves every Go key in `root`, whose sections' keys are lowercased, onto its
 /// Rust key, unless the Rust key is already there, and pushes a warning onto
 /// `warnings` for each Go-only key set to something other than Go's default.
-pub(super) fn apply(root: &mut Mapping, warnings: &mut Vec<String>) {
+pub(super) fn apply(root: &mut YamlMap, warnings: &mut Vec<String>) {
     for (go, rust) in KEYS {
         if let Some(value) = take(root, go) {
             put_default(root, rust, value);
@@ -87,21 +86,19 @@ pub(super) fn apply(root: &mut Mapping, warnings: &mut Vec<String>) {
     }
 }
 
-fn take(root: &mut Mapping, path: &str) -> Option<Value> {
+fn take(root: &mut YamlMap, path: &str) -> Option<YamlValue> {
     match path.split_once('.') {
         Some((section, key)) => root.get_mut(section)?.as_mapping_mut()?.remove(key),
         None => root.remove(path),
     }
 }
 
-fn put_default(root: &mut Mapping, path: &str, value: Value) {
+fn put_default(root: &mut YamlMap, path: &str, value: YamlValue) {
     let Some((section, key)) = path.split_once('.') else {
         return set_default(root, path, value);
     };
-    let section = root
-        .entry(section.into())
-        .or_insert_with(|| Value::Mapping(Mapping::new()));
-    if let Value::Mapping(section) = section {
+    let section = root.get_or_insert(section.to_owned(), YamlValue::Map(YamlMap::new()));
+    if let YamlValue::Map(section) = section {
         set_default(section, key, value);
     }
 }

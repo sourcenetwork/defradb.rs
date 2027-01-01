@@ -34,6 +34,12 @@ impl Store for RootStore {
         self.store.crdts()
     }
 
+    /// Forwards the limit the wrapped store enforces, so a caller never takes a
+    /// value the backend refuses.
+    fn max_value_size(&self) -> Option<usize> {
+        self.store.max_value_size()
+    }
+
     fn allocate<'life0, 'life1, 'async_trait>(
         &'life0 self,
         key: &'life1 [u8],

@@ -6,11 +6,14 @@ mod routes;
 mod state;
 mod traits;
 
+#[cfg(test)]
+pub(crate) use defra_p2p_adapter::MANAGE_UNAUTHORIZED;
 #[cfg_attr(not(feature = "server"), allow(unused_imports))]
 pub(crate) use defra_p2p_adapter::{
-    peer, ExplicitReplayCapabilityInput, ManageRequester, P2PError, P2POperations, RemoteManageOp,
-    RemoteManageQueryOp, RemoteManageQueryResult, ReplicationFilters, SyncBranchableRequest,
-    SyncDocumentsRequest, SyncVersionsRequest, TransportPeerId, MANAGE_UNAUTHORIZED,
+    management_refused, peer, ExplicitReplayCapabilityInput, ManageRequester, P2PError,
+    P2POperations, RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult,
+    ReplicationFilters, SyncBranchableRequest, SyncDocumentsRequest, SyncVersionsRequest,
+    TransportPeerId,
 };
 #[cfg(any(test, feature = "test-utils"))]
 pub(crate) use defra_p2p_adapter::{

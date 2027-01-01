@@ -23,9 +23,9 @@ pub enum RunOutcome {
     Purged(Box<storage::WipeTarget>),
 }
 
-/// How a run ends once its teardown is over: a purge whose Vera stop or
-/// database close failed ends `defradb start` with that error and wipes
-/// nothing (the CliChecksVeraStop and CliChecksClose guards of
+/// How a run ends once its teardown is over: a teardown failure ends
+/// `defradb start` with that error, wiping nothing when a purge asked for the
+/// stop (the CliChecksVeraStop and CliChecksClose guards of
 /// `proofs/tla/StorePurge.tla`).
 pub(super) fn outcome(
     purge_requested: bool,
@@ -33,9 +33,20 @@ pub(super) fn outcome(
     target: &storage::WipeTarget,
 ) -> Result<RunOutcome> {
     match (purge_requested, teardown_failure) {
-        (false, _) => Ok(RunOutcome::Stopped),
+        (false, Some(reason)) => Err(Error::Shutdown(reason)),
+        (false, None) => Ok(RunOutcome::Stopped),
         (true, Some(reason)) => Err(Error::PurgeTeardown(reason)),
         (true, None) => Ok(RunOutcome::Purged(Box::new(target.clone()))),
+    }
+}
+
+/// Closes the database as the run ends: the store is compacted as it closes,
+/// unless a purge is about to wipe it.
+pub(super) async fn close_database(database: &db::DB, purge_requested: bool) -> db::Result<()> {
+    if purge_requested {
+        database.close_without_compaction().await
+    } else {
+        database.close().await
     }
 }
 
@@ -115,6 +126,31 @@ pub(super) fn wipe_target(config: &Config) -> Result<storage::WipeTarget> {
 mod tests {
     use super::*;
 
+    /// The compactions a database with something to compact makes as it
+    /// closes for `purge_requested`.
+    fn compactions_of_a_close(purge_requested: bool) -> storage::CompactionCounts {
+        use storage::corekv::{Store, Writer};
+        let dir = tempfile::tempdir().unwrap();
+        let store = storage::RegolithStore::open(dir.path()).unwrap();
+        let watch = store.compaction_watch();
+        let database = db::DB::with_options(store, db::DbOptions::default()).unwrap();
+        workers::block_on(async {
+            let mut txn = database.store().new_txn(false).await.unwrap();
+            txn.set(b"key", b"value").await.unwrap();
+            txn.commit().await.unwrap();
+            close_database(&database, purge_requested).await.unwrap();
+        })
+        .unwrap();
+        watch.counts()
+    }
+
+    #[test]
+    fn a_purge_closes_the_database_without_compacting_it_and_a_stop_compacts() {
+        let stopped = compactions_of_a_close(false);
+        assert_eq!((stopped.started, stopped.completed), (1, 1));
+        assert_eq!(compactions_of_a_close(true).started, 0);
+    }
+
     fn target() -> storage::WipeTarget {
         storage::WipeTarget {
             store: None,
@@ -143,9 +179,23 @@ mod tests {
             Ok(RunOutcome::Purged(got)) if got.owned_dirs == target().owned_dirs
         ));
         assert!(matches!(
-            outcome(false, Some("busy".into()), &target()),
+            outcome(false, None, &target()),
             Ok(RunOutcome::Stopped)
         ));
+    }
+
+    #[test]
+    fn a_failed_teardown_ends_a_signal_stop_with_its_error() {
+        match outcome(
+            false,
+            Some("the compiled queries did not close: busy".into()),
+            &target(),
+        ) {
+            Err(Error::Shutdown(got)) => {
+                assert_eq!(got, "the compiled queries did not close: busy")
+            }
+            other => panic!("a failed teardown must end the run, got {other:?}"),
+        }
     }
 
     fn config(keyring_path: &str) -> Config {

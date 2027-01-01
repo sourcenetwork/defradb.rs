@@ -2,15 +2,17 @@
 //!
 //! A collection ID is a CID over the type name and the CIDs of its field
 //! definitions; a field definition CID covers a field's name, CRDT type and
-//! kind. For a new schema the version ID equals the collection ID. Nothing
-//! about who governs a collection reaches either: `@policy`, `@immutable`,
-//! `@branchable` and `@index` all leave both exactly where the bare schema
-//! left them.
+//! kind. For a new schema the version ID equals the collection ID. `@policy`,
+//! `@immutable` and `@index` leave both exactly where the bare schema left
+//! them. `@branchable` does not: a peer holding only a definition block cannot
+//! otherwise tell a branchable collection from a flat one, so branchability is
+//! in the identity whether or not the schema has a governance root (#4291).
 //!
 //! The literals are the identities this tree produced at `288f1ffe`, the head
-//! of the interface PR, before governance entered the identities. They are
-//! here so that a change to what an identity commits to has to rewrite this
-//! file and say which identity it moved.
+//! of the interface PR, before governance entered the identities, except the
+//! branchable ones, which moved when branchability entered the identity. They
+//! are here so that a change to what an identity commits to has to rewrite
+//! this file and say which identity it moved.
 
 use super::parse_sdl;
 
@@ -23,8 +25,12 @@ struct Fixture {
 }
 
 /// Every ungoverned `Agent` fixture below derives this, whatever governance
-/// directives it carries.
+/// directives it carries, unless it is branchable.
 const UNGOVERNED_AGENT_ID: &str = "bafyreibeq6rbxfwgvzuaow4alns74u3f4t6wv7udfheyul4l5ju2vyblfy";
+
+/// The identity of an ungoverned branchable `Agent`, which commits to the flag.
+const UNGOVERNED_BRANCHABLE_AGENT_ID: &str =
+    "bafyreidglwp2myuvsvmevte22ujykec3uojeh45cyljse4d3csuxnat72e";
 
 const FIXTURES: &[Fixture] = &[
     Fixture {
@@ -45,7 +51,7 @@ const FIXTURES: &[Fixture] = &[
     Fixture {
         label: "branchable",
         sdl: r#"type Agent @branchable { did: String, body: String }"#,
-        identities: &[("Agent", UNGOVERNED_AGENT_ID)],
+        identities: &[("Agent", UNGOVERNED_BRANCHABLE_AGENT_ID)],
     },
     Fixture {
         label: "policy",
@@ -60,7 +66,7 @@ const FIXTURES: &[Fixture] = &[
                 body: String
             }
         "#,
-        identities: &[("Agent", UNGOVERNED_AGENT_ID)],
+        identities: &[("Agent", UNGOVERNED_BRANCHABLE_AGENT_ID)],
     },
     Fixture {
         label: "a non-default CRDT",
@@ -225,22 +231,40 @@ fn a_governed_identity_commits_to_immutability_and_branchability() {
     );
 }
 
-/// The gate is the root. An ungoverned collection derives what it always
-/// derived, whatever it declares about immutability or branchable history, so
-/// nothing anyone has today changes identity. The opt-in is in the schema
-/// because the identity is: an opt-in in node configuration would let two
-/// nodes running the same schema disagree about what the collection is.
+/// An ungoverned collection's identity commits to branchability and to nothing
+/// else. A branchable collection must reach a peer that holds only its
+/// definition block, so the flag is in its identity; immutability is a promise
+/// a local writer makes, so it stays behind the root. The opt-in is in the
+/// schema because the identity is: an opt-in in node configuration would let
+/// two nodes running the same schema disagree about what the collection is.
 #[test]
-fn an_ungoverned_identity_commits_to_neither() {
+fn an_ungoverned_identity_commits_to_branchability_alone() {
     let id_for = |sdl: &str| parse_sdl(sdl).unwrap()[0].collection_id.clone();
 
     for sdl in [
         r#"type Agent { did: String @immutable, body: String }"#,
-        r#"type Agent @branchable { did: String, body: String }"#,
-        r#"type Agent @branchable { did: String @immutable, body: String }"#,
+        r#"type Agent { did: String @immutable @index, body: String }"#,
     ] {
         assert_eq!(id_for(sdl), UNGOVERNED_AGENT_ID, "identity moved: {sdl}");
     }
+
+    for sdl in [
+        r#"type Agent @branchable { did: String, body: String }"#,
+        r#"type Agent @branchable { did: String @immutable, body: String }"#,
+        r#"type Agent @branchable(if: true) { did: String, body: String }"#,
+    ] {
+        assert_eq!(
+            id_for(sdl),
+            UNGOVERNED_BRANCHABLE_AGENT_ID,
+            "branchable identity moved: {sdl}"
+        );
+    }
+
+    assert_eq!(
+        id_for(r#"type Agent @branchable(if: false) { did: String, body: String }"#),
+        UNGOVERNED_AGENT_ID,
+        "a collection declared not branchable is the bare collection"
+    );
 }
 
 /// Each commitment moves a governed identity on its own, and no two of them

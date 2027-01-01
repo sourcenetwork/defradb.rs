@@ -95,6 +95,11 @@ impl Doc {
         self.fields.len()
     }
 
+    /// Move a field value out of the document, leaving `None` at its index.
+    pub fn take_field(&mut self, index: usize) -> Option<JsonValue> {
+        self.fields.get_mut(index).and_then(Option::take)
+    }
+
     /// Clone the document
     pub fn deep_clone(&self) -> Self {
         self.clone()

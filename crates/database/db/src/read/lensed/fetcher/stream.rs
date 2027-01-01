@@ -32,6 +32,12 @@ struct LensedDocStream {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocStream for LensedDocStream {
+    fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
+        if !self.has_migrations {
+            self.inner.set_projection(projection);
+        }
+    }
+
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let Some((doc, is_deleted)) = self.inner.next().await? else {
             return Ok(None);

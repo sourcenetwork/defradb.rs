@@ -428,9 +428,7 @@ impl Server {
 
     /// Set event bus for GraphQL subscriptions.
     ///
-    /// When an event bus is configured, the server enables WebSocket
-    /// subscriptions at `/api/v0/graphql/ws`. Without an event bus,
-    /// subscription requests will receive an error.
+    /// Subscription requests answer with an error when no event bus is set.
     pub fn with_event_bus_arc(mut self, bus: Arc<dyn events::Bus>) -> Self {
         self.event_bus = Some(bus);
         self
@@ -597,6 +595,7 @@ impl Server {
         // export with it at its next document. Accepted connections outlive
         // the accept loop.
         let edge = self.edge.clone();
+        let drains = std::sync::Arc::new(crate::unread_upload::Drains::default());
         let admitted = axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
                 // A safe method commits nothing, so a node that stops while it
@@ -604,6 +603,13 @@ impl Server {
                 // mutation (`defra.http.graphql_get_read_only`).
                 let commits = !request.method().is_safe();
                 let abort_if_left = streams_a_backup(request.uri().path());
+                // A refusal that leaves the file unread must not reset the
+                // connection under the client still sending it.
+                let request = if abort_if_left {
+                    crate::unread_upload::drained_when_left(request, &edge, &drains)
+                } else {
+                    request
+                };
                 let handled = AbortIfLeft {
                     task: Box::pin(edge.spawn(next.run(request)).within(Duration::MAX)),
                     abort: abort_if_left,

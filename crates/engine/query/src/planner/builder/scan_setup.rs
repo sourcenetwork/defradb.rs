@@ -302,6 +302,22 @@ impl Planner {
                 {
                     let idx = scan_mapping.next_index();
                     scan_mapping.add(idx, &sim.target_field);
+                    // No selection, filter, ordering or aggregate asked for the
+                    // field, so only the score reads it. A grouped query keeps
+                    // the vector for its groups, and a second similarity on the
+                    // same field scores from it after this one.
+                    let scored_once = select
+                        .fields
+                        .iter()
+                        .filter(|other| {
+                            matches!(other, Requestable::Similarity(other)
+                                if other.target_field == sim.target_field)
+                        })
+                        .count()
+                        == 1;
+                    if select.group_by.is_none() && scored_once {
+                        scan_mapping.mark_scoring_only(idx);
+                    }
                 }
 
                 // A chunked target scores from the row's text.

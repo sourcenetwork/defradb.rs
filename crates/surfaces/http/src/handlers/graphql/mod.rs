@@ -20,8 +20,7 @@ pub(crate) const TX_HEADER_NAME: &str = "x-defradb-tx";
 pub use meta::{health_check, schema, version};
 pub(crate) use query::{check_encrypted_fields, graphql_is_write, mark_write_error_outcome};
 pub use query::{
-    graphql, graphql_get, graphql_transactional, graphql_ws_handler, GraphqlQueryParams,
-    TransactionalQueryRequest,
+    graphql, graphql_get, graphql_transactional, GraphqlQueryParams, TransactionalQueryRequest,
 };
 pub use transactions::{
     tx_begin, tx_commit, tx_discard, tx_outcome, TxBeginQuery, TxBeginResponse, TxPathParam,

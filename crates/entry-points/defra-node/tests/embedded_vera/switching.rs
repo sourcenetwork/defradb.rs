@@ -53,12 +53,6 @@ const STOPPED: &str = "the embedded Vera node has stopped";
 /// sent to has stopped.
 const ASKS_APART: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// A loopback address whose port the system picks when the node binds it.
-/// A node handed it holds the port it chose from the moment it binds it, so
-/// no test can take it in between.
-pub(super) const PICKED: SocketAddr =
-    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
-
 /// An address no test binds, for a device whose node has not started or no
 /// longer runs.
 pub(super) const NOBODY: SocketAddr =
@@ -75,8 +69,8 @@ pub(super) fn bound(node: &Node) -> SocketAddr {
 #[derive(Clone)]
 pub(super) struct Paired {
     pub(super) key: DeviceKey,
-    /// Where its node bound its consensus listener: [`PICKED`] until the
-    /// node starts.
+    /// Where its node bound its consensus listener: a placeholder until
+    /// [`paired_devices`] starts it.
     pub(super) listen: SocketAddr,
     /// The account's other device, where its node bound.
     other: Device,
@@ -102,7 +96,7 @@ pub(super) fn pair() -> [Paired; 2] {
     ];
     std::array::from_fn(|this| Paired {
         key: keys[this].clone(),
-        listen: PICKED,
+        listen: NOBODY,
         other: Device {
             key: keys[1 - this].public_key(),
             address: NOBODY,
@@ -111,10 +105,10 @@ pub(super) fn pair() -> [Paired; 2] {
 }
 
 /// The laptop, active, and the phone, its backup, of `deployment`. Each
-/// node binds a port the system picks and reports it, so neither is handed
-/// a port another test can take before the node binds it. The laptop admits
-/// the phone by its key before the phone starts, and both then hold the
-/// other's bound address: what a switch between them dials.
+/// node is handed a reserved loopback port and reports it, so another test
+/// or an outgoing connection cannot take the port before the node binds it.
+/// The laptop admits the phone by its key before the phone starts, and both
+/// then hold the other's bound address: what a switch between them dials.
 pub(super) async fn paired_devices(
     [laptop_dir, phone_dir]: [&Path; 2],
     devices: &mut [Paired; 2],
@@ -180,7 +174,7 @@ async fn tuned(
             data_dir: directory.join("vera"),
             deployment: identity(),
             device,
-            listen: PICKED,
+            listen: edge::testing::reserved_loopback(),
             dialable: None,
             start_deadline: PATIENCE,
             stop_deadline: Duration::from_secs(30),

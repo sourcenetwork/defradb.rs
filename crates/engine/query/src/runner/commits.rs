@@ -270,43 +270,22 @@ impl QueryRunner {
             });
         }
 
-        // Apply groupBy if present - this changes how we process commits
-        // Each entry is (representative_commit, all_commits_in_group)
-        let grouped: Option<Vec<(document::CommitRow, Vec<document::CommitRow>)>> =
-            if let Some(ref group_by) = select.group_by {
-                if !group_by.fields.is_empty() {
-                    let mut groups: Vec<(String, document::CommitRow, Vec<document::CommitRow>)> =
-                        Vec::new();
-                    let mut group_map: RapidHashMap<String, usize> = RapidHashMap::new();
-
-                    for commit in commits.drain(..) {
-                        let key = Self::generate_commit_group_key(&commit, &group_by.fields);
-                        if let Some(&idx) = group_map.get(&key) {
-                            groups[idx].2.push(commit);
-                        } else {
-                            let idx = groups.len();
-                            group_map.insert(key.clone(), idx);
-                            groups.push((key, commit.clone(), vec![commit]));
-                        }
-                    }
-
-                    Some(
-                        groups
-                            .into_iter()
-                            .map(|(_, rep, docs)| (rep, docs))
-                            .collect(),
-                    )
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-        // Get the list of commits to process (either grouped representatives or all commits)
+        // An explicit [] projects every commit to the same key. Only omission or null
+        // leaves commits ungrouped.
         let mut work_items: Vec<(document::CommitRow, Option<Vec<document::CommitRow>>)> =
-            if let Some(grouped) = grouped {
-                grouped
+            if let Some(group_by) = &select.group_by {
+                let mut groups: Vec<(document::CommitRow, Vec<document::CommitRow>)> = Vec::new();
+                let mut group_map: RapidHashMap<String, usize> = RapidHashMap::new();
+                for commit in commits {
+                    let key = Self::generate_commit_group_key(&commit, &group_by.fields);
+                    if let Some(&idx) = group_map.get(&key) {
+                        groups[idx].1.push(commit);
+                    } else {
+                        group_map.insert(key, groups.len());
+                        groups.push((commit.clone(), vec![commit]));
+                    }
+                }
+                groups
                     .into_iter()
                     .map(|(rep, all)| (rep, Some(all)))
                     .collect()
@@ -534,7 +513,7 @@ impl QueryRunner {
                                                     } else {
                                                         nested_obj.insert(
                                                             inner_output.to_string(),
-                                                            JsonValue::Array(vec![]),
+                                                            rendering::missing_nested(inner_name),
                                                         );
                                                     }
                                                 }
@@ -573,7 +552,10 @@ impl QueryRunner {
                                 obj.insert(output_name.to_string(), JsonValue::Null);
                             }
                         } else {
-                            obj.insert(output_name.to_string(), JsonValue::Array(vec![]));
+                            obj.insert(
+                                output_name.to_string(),
+                                rendering::missing_nested(field_name),
+                            );
                         }
                     }
                     Requestable::Similarity(_) => {

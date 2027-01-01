@@ -21,6 +21,9 @@ use super::chunk_access::ChunkReads;
 use super::plan;
 use super::{DocFetcher, QueryRunner};
 
+/// What a query with a `cid` argument is refused as on a `@dagless` collection.
+pub(super) const AT_COMMIT: &str = "a read at a commit";
+
 struct HistoricalRelations<'query> {
     fetcher: &'query dyn DocFetcher,
     anchor: HistoricalAnchor<'query>,
@@ -60,6 +63,7 @@ impl QueryRunner {
 
         // Collection schema: scopes the fetch below, then builds the mapping.
         let collection = self.get_collection(&select.collection_name).await?;
+        collection.require_history(AT_COMMIT)?;
 
         // Fetch document(s) at the specified CIDs.
         // For collection-level CIDs (branchable), this returns multiple documents.
@@ -532,15 +536,19 @@ impl QueryRunner {
         if !allowed {
             return Ok(JsonValue::Null);
         }
-        let related = match relations
-            .fetcher
-            .get_document_at_anchor(&collection, &id, relations.anchor, relations.reader)
-            .await?
-        {
+        let anchored = if collection.is_dagless {
+            AnchoredDocument::Unrecorded
+        } else {
+            relations
+                .fetcher
+                .get_document_at_anchor(&collection, &id, relations.anchor, relations.reader)
+                .await?
+        };
+        let related = match anchored {
             AnchoredDocument::At(related) => *related,
             AnchoredDocument::Absent => return Ok(JsonValue::Null),
-            // A parent version with no recorded cutoff reads the related
-            // document as it is now.
+            // A parent version with no recorded cutoff, or a dagless document,
+            // which keeps no other state, is read as it is now.
             AnchoredDocument::Unrecorded => {
                 let result = relations
                     .fetcher

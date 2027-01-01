@@ -76,9 +76,9 @@ pub mod types;
 
 // Re-export commonly used types and traits for convenience
 pub use callbacks::{
-    make_async_callback, make_callback, AsyncTxnCallback, BeforeCommit, CallOnce, CallbackMark,
-    CallbackSink, CommitHook, Committed, Ended, OnAbort, OnCommit, QueuedCallbacks, Registration,
-    TxnCallback, TxnCallbacks,
+    make_async_callback, make_callback, Aborted, AsyncTxnCallback, BeforeCommit, CallOnce,
+    CallbackMark, CallbackSink, CommitHook, Committed, Ended, OnAbort, OnCommit, QueuedCallbacks,
+    Registration, TxnCallback, TxnCallbacks,
 };
 pub use errors::{Error, Result, TransactionConflict, UNIQUE_CONSTRAINT_VIOLATION_MESSAGE};
 pub use io_failure::IoFailure;
@@ -91,7 +91,9 @@ pub use retry::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use shared_failure::StoreBackupFailure;
-pub use shared_failure::{CidFailure, RetryPayloadFailure, SharedFailure};
+pub use shared_failure::{
+    CidFailure, PieceFailure, RangeFailure, RetryPayloadFailure, SharedFailure,
+};
 pub use traits::private;
 pub use traits::{
     Dropable, MaybeSend, MaybeSendSync, MaybeSync, Reader, ReaderWriter, Store, Txn, TxnStore,

@@ -1,3 +1,4 @@
+mod query_arguments;
 mod one_to_many {
     mod simple;
     mod with_alias;
@@ -15,6 +16,7 @@ mod simple {
     mod downsample_background;
     mod materialized;
     mod refresh_atomic;
+    mod refresh_selectors;
     mod simple;
     mod streaming_cache;
     mod transform_cid_presence;

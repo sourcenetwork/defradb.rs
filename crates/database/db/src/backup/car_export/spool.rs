@@ -44,7 +44,8 @@ const MAX_RECORD: usize = car::MAX_SECTION;
 const MAX_FRAME: usize = MAX_RECORD + 1;
 
 /// Writes the parent file at `path` to `sink`: its boundary, then its entries,
-/// so a chain of them keeps each file's range apart.
+/// so a chain of them keeps each file's range apart, each read on `pool` (the
+/// process default pool without one).
 pub async fn write_file(
     path: &Path,
     expected: Option<Cid>,

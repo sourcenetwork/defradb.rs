@@ -71,6 +71,26 @@ fn a_revoked_reader_stops_ranking_the_article() {
     TestCase::from_actions(actions).execute();
 }
 
+/// A chunk-embedded similarity on a collection under a document policy is not
+/// routed through the collection's vector index like a plain protected
+/// similarity is: it ranks through its chunks behind the read check, and says
+/// so with the `filter` warning. The page is still the reader's own.
+#[test]
+#[mantra_macros::req_test("defra.chunk.rank.access")]
+fn a_protected_chunk_embedded_similarity_warns_that_a_filter_kept_it_off_the_index() {
+    let mut actions = alice_secret_and_public();
+    let mut bob = ranked_as(", limit: 1", public(), Some(BOB));
+    bob.expected_extensions = json!(m::object(json!({
+        "warnings": [m::object(json!({
+            "code": "VECTOR_INDEX_UNUSED",
+            "detail": { "field": "body_v", "reason": "filter" },
+            "message": m::nonempty_string(),
+        }))],
+    })));
+    actions.push(bob.into());
+    TestCase::from_actions(actions).execute();
+}
+
 /// Alice's article about rivers under a local policy, and a public one about engines.
 fn alice_secret_and_public() -> Vec<Actions> {
     vec![

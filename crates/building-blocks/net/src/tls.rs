@@ -77,8 +77,8 @@ impl Certificate {
     }
 }
 
-/// The provider every configuration here uses.
-/// HTTPS servers and their clients enable hybrid TLS through `hybrid-tls`.
+/// The provider every configuration here uses. rustls prefers the hybrid
+/// X25519MLKEM768 group for TLS 1.3 and still accepts classical peers.
 pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
@@ -481,11 +481,20 @@ mod tests {
     use futures::executor::block_on;
     use futures::future::join_all;
     use regolith::sync::{Event, OnceCell};
-    use rustls::RootCertStore;
+    use rustls::{NamedGroup, RootCertStore};
 
     use super::{spawn_loader_thread, ClientTls, LazyTls, SystemRootsLoader, TlsError};
 
     const DEADLINE: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn provider_prefers_hybrid_key_exchange() {
+        let provider = super::provider();
+        assert_eq!(
+            provider.kx_groups.first().map(|group| group.name()),
+            Some(NamedGroup::X25519MLKEM768)
+        );
+    }
 
     /// What a stand-in loader waits on before it returns. Dropping the gate
     /// opens it, so a test that fails first never leaves a loader parked.

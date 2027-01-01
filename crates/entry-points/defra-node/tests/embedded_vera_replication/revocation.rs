@@ -56,6 +56,7 @@ fn a_revocation_on_the_creators_node_stops_the_revoked_writer_on_the_receiver() 
             .await;
 
             a.part_from(&c).await;
+            b.keep_apart(&c).await;
             let before = c.commits(&creator.did, &doc).await;
             c.write_while_unavailable(writer.signed(Peer::add_points(&doc, 1)), "update_Users")
                 .await;
@@ -81,6 +82,7 @@ fn a_revocation_on_the_creators_node_stops_the_revoked_writer_on_the_receiver() 
                 .await;
             }
 
+            b.rejoin(&c).await;
             c.replicate_to(&b).await;
             eventually("the receiver holds the revoked writer's change", || async {
                 b.holds_unapplied(&creator.did, &doc, &change).await

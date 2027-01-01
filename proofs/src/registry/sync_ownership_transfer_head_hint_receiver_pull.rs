@@ -631,12 +631,12 @@ pub(super) const PROPERTIES: &[Property] = &[
         // coalescing window holds no publish slot. Past a wait deadline it is
         // dropped and reported.
         family: "Sync ownership transfer (head hint / receiver pull)",
-        name: "INV_CommittedIsOwnedOrReported / INV_PendingBounded / INV_WindowHoldsNoSlot / INV_TasksBounded / LIVE_AllSettled: a committed write's gossip is published, or reported past a wait deadline, on one lane task",
+        name: "INV_CommittedIsOwnedOrReported / INV_PendingBounded / INV_WindowHoldsNoSlot / INV_TasksBounded / LIVE_AllSettled: a committed write's gossip is published, or reported past a wait deadline or on publish failure, on one lane task",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/coordinator/mod.rs spawn_non_authoritative_broadcast_task, spawn_non_authoritative_broadcast_task_boxed, publish_slot, acquire_non_authoritative_broadcast_slot; crates/database/p2p/src/sync/coordinator/broadcast_room.rs BroadcastRoom::reserve, BroadcastRoom::run, Work, lane; crates/database/p2p/src/sync/coordinator/broadcast.rs broadcast_local_update_with_creator; crates/database/db/src/merge/broadcast_mutator/broadcast.rs spawn_gossip_or_report, broadcast_with_creator",
-        model_ref: "MC_SenderBroadcast_{Green,Red_Shed,Red_SilentExpiry,Red_SlotAcrossWindow,Red_UnboundedPending,Red_TaskPerWrite}.cfg",
+        model_ref: "MC_SenderBroadcast_{Green,Red_Shed,Red_SilentExpiry,Red_SilentPublishFailure,Red_SlotAcrossWindow,Red_UnboundedPending,Red_TaskPerWrite}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/net/bounded_broadcast.rs broadcast_failure_emits_p2p_broadcast_dropped; crates/database/db/tests/merge/broadcast_mutator_broadcast.rs a_failed_broadcast_emits_p2p_broadcast_dropped, a_write_whose_gossip_is_not_admitted_is_counted_as_failed",
     },
     Property {
         family: "Sync ownership transfer (head hint / receiver pull)",

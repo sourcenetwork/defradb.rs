@@ -52,6 +52,8 @@ pub(crate) mod dag_fetcher;
 pub(crate) mod dag_retry;
 mod doc_claim;
 mod event_handler;
+mod failure_gate;
+pub use failure_gate::BROADCAST_FAILURE_SUMMARY_WINDOW;
 mod fetch_failures;
 mod fetch_logs;
 mod fetch_slots;
@@ -1224,6 +1226,12 @@ pub(super) struct SyncRuntime {
 
     /// Filter matcher used to evaluate replication filters during push.
     pub(super) filter_matcher: Arc<dyn ReplicationFilterMatcher>,
+
+    /// Whether local document broadcasts also publish on per-document topics.
+    pub(super) publish_document_topics: bool,
+
+    /// Per-coordinator rate-limit gates for broadcast failure summary logs.
+    pub(super) broadcast_failure_gates: Arc<failure_gate::BroadcastFailureGates>,
 }
 
 /// Build the late-bound document ACP cell. On wasm the trait object is
@@ -1363,6 +1371,11 @@ impl SyncCoordinator {
             handler,
         )
         .await;
+    }
+
+    /// Maximum completion events the event dispatcher runs at once (at least one).
+    pub fn completion_capacity(&self) -> usize {
+        self.runtime.dispatch_diagnostics.completion_capacity()
     }
 
     /// Install the KMS pubsub transport. First-call-wins (OnceCell semantics);
@@ -1787,13 +1800,27 @@ impl SyncCoordinator {
             .await
         else {
             self.runtime.shutdown.count_broadcast_rejected();
-            tracing::warn!(
-                task = task_name,
-                bytes,
-                in_use = self.runtime.broadcast_room.in_use(),
-                deadline_ms = deadline.as_millis() as u64,
-                "Pending gossip stayed full past the wait deadline; a committed write's gossip was dropped"
-            );
+            if let Some(suppressed) = self
+                .admit_broadcast_failure_log(true, failure_gate::BROADCAST_FAILURE_SUMMARY_WINDOW)
+            {
+                tracing::warn!(
+                    task = task_name,
+                    bytes,
+                    in_use = self.runtime.broadcast_room.in_use(),
+                    deadline_ms = deadline.as_millis() as u64,
+                    suppressed,
+                    window_secs = failure_gate::BROADCAST_FAILURE_SUMMARY_WINDOW.as_secs(),
+                    "Pending gossip stayed full past the wait deadline; a committed write's gossip was dropped"
+                );
+            } else {
+                tracing::debug!(
+                    task = task_name,
+                    bytes,
+                    in_use = self.runtime.broadcast_room.in_use(),
+                    deadline_ms = deadline.as_millis() as u64,
+                    "Pending gossip stayed full past the wait deadline; a committed write's gossip was dropped (suppressed into rate-limited summary)"
+                );
+            }
             return Err(crate::network::Elapsed.into());
         };
         self.runtime
@@ -1803,7 +1830,8 @@ impl SyncCoordinator {
     }
 
     /// A publish slot for one coalesced broadcast, waiting for one to free;
-    /// `None` past the wait deadline, which is counted and logged.
+    /// `None` past the wait deadline, which is counted and reported to the
+    /// caller's rate-limited failure summary.
     pub(super) async fn publish_slot(&self) -> Option<regolith::sync::OwnedSemaphorePermit> {
         let deadline = self.runtime.broadcast_wait_deadline;
         let slot = self
@@ -1812,7 +1840,7 @@ impl SyncCoordinator {
             .acquire_non_authoritative_broadcast_slot(deadline)
             .await;
         if slot.is_none() {
-            tracing::warn!(
+            tracing::debug!(
                 limit = NON_AUTHORITATIVE_BROADCAST_TASK_LIMIT,
                 deadline_ms = deadline.as_millis() as u64,
                 "Publish slots stayed full past the wait deadline; a committed write's gossip was dropped"
@@ -2000,7 +2028,11 @@ where
 }
 
 #[cfg(test)]
-mod access_tests;
+pub(crate) mod access_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "replicators_tests.rs"]
+mod replicators_tests;
 
 #[cfg(test)]
 mod broadcast_pool_tests;
@@ -2597,6 +2629,42 @@ mod shutdown_tests {
                 .expect("cancelled() lost the wakeup and parked forever")
                 .expect("waiter should not panic");
             signaller.join().await.expect("signaller should not panic");
+        }
+    }
+
+    #[nuclei::test(threads = 0)]
+    async fn coordinator_threads_max_active_completions_and_normalizes_zero() {
+        for (configured, expected) in [
+            (crate::sync::DEFAULT_MAX_ACTIVE_COMPLETIONS, 16),
+            (2, 2),
+            (32, 32),
+            (0, 1),
+        ] {
+            let blockstore = Arc::new(blockstore::DefraBlockstore::new(
+                Arc::new(storage::RegolithStore::in_memory().expect("in-memory store")),
+                true,
+            ));
+            let (coordinator, _events) = SyncCoordinator::new(
+                TestTransport::new(Vec::new()),
+                blockstore,
+                crate::network::test_network(),
+                crate::sync::SyncConfig {
+                    max_active_completions: configured,
+                    ..crate::sync::SyncConfig::default()
+                },
+            )
+            .await
+            .expect("coordinator");
+            assert_eq!(coordinator.completion_capacity(), expected);
+            assert_eq!(
+                coordinator
+                    .sync_status()
+                    .await
+                    .request_dispatch
+                    .completion_capacity,
+                expected
+            );
+            coordinator.shutdown().await;
         }
     }
 }

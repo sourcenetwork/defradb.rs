@@ -85,11 +85,14 @@ pub struct NodeInitOptions {
     /// Reserved, so the struct has no padding: leave it zero. Short of a C API
     /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved1: u32,
-    /// The Ed25519 private key the node's peer identity uses for this start
-    /// (its 32-byte seed, or seed and public key), or null for the node's
-    /// stored key. As Go's `P2PPrivateKey`, it applies to this start only: it
-    /// is never checked against or recorded in the store, so a later start
-    /// without it, or with another key, works and uses that start's key.
+    /// The private key the node's peer identity uses for this start: an
+    /// Ed25519 key (64 bytes: its seed, then its public key), or a
+    /// 96-byte hybrid key (the 64-byte Ed25519 key followed by the 32-byte
+    /// ML-DSA-65 seed), or null for the node's stored key. An Ed25519-only
+    /// start key gets a fresh independent ML-DSA-65 seed for that start. As
+    /// Go's `P2PPrivateKey`, it applies to this start only: it is never
+    /// checked against or recorded in the store, so a later start without it,
+    /// or with another key, works and uses that start's key.
     pub p2p_private_key: *const u8,
     /// Length of `p2p_private_key` in bytes.
     pub p2p_private_key_len: c_int,
@@ -148,8 +151,8 @@ pub struct NodeInitOptions {
     /// Comma-separated pinc hubs topics run through, each
     /// `<peer id>@<address>` with one address (`<ip>:<port>` for the hub's
     /// UDP socket, `tcp://`, `ws://` or `wss://` for a stream carrier), at
-    /// most four. Topic broadcasts and the KMS key exchange reach peers only
-    /// through a hub.
+    /// most four. With none, topic broadcasts and the KMS key exchange go
+    /// directly to connected peers.
     pub pinc_hubs: *const c_char,
     /// Comma-separated peer ids allowed to open an inbound connection. Empty
     /// admits every peer.
@@ -192,8 +195,11 @@ pub struct NodeInitOptions {
     /// `DefraKeyringGetCallback`, spelled out so C sees a nullable function
     /// pointer.
     ///
-    /// The node reads the key under the name `peer-key` when it starts, and
-    /// stores a new one there on its first start. A keyring failure stops
+    /// The peer key is two entries, which the node reads when it starts and
+    /// stores on its first start: the 64-byte Ed25519 key under the name
+    /// `peer-key` and the 32-byte ML-DSA-65 seed under `peer-key-ml-dsa`. A
+    /// keyring that holds only `peer-key` gets a seed once; after that, a
+    /// start that finds either entry missing or changed fails. A keyring failure stops
     /// `defra_node_new`, which never falls back to the store; a store that
     /// already holds a plaintext peer key is refused. The C API has no
     /// migration entry point, so such a store must keep starting without a
@@ -397,6 +403,9 @@ pub struct NodeInitOptions {
     /// The Ed25519 public key of the home's creator, 32 bytes in hex (an `0x`
     /// prefix is allowed), which holds term 0.
     pub vera_home_creator: *const c_char,
+    /// Maximum completion events handled at once by the event dispatcher.
+    /// Zero means use the default (16).
+    pub max_active_completions: usize,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -490,6 +499,7 @@ impl Default for NodeInitOptions {
             vera_home_activation_commitment: ptr::null(),
             vera_home_committee: ptr::null(),
             vera_home_creator: ptr::null(),
+            max_active_completions: 0,
         }
     }
 }

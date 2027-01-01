@@ -482,12 +482,7 @@ impl crate::database::DB {
             target_schema.is_active = true;
 
             // Store the updated target schema
-            let target_data = serde_json::to_vec(&target_schema).map_err(|e| {
-                Error::collection_schema_json(
-                    format!("failed to serialize schema for version_id '{}'", version_id),
-                    e,
-                )
-            })?;
+            let target_data = crate::definition::stored_definition(&target_schema)?;
             systemstore
                 .set(&collection_key.bytes(), &target_data)
                 .await
@@ -504,6 +499,14 @@ impl crate::database::DB {
                 &self.collections,
                 &collection_id,
                 None,
+            )
+            .await?;
+            crate::sync_query::refuse_filtered_field_change(&systemstore, &target_schema).await?;
+            crate::sync_query::restart_backfills(
+                &systemstore,
+                &txn.datastore()?,
+                target_schema.resolved_root_id(),
+                Some(&self.owed.requests),
             )
             .await?;
 
@@ -763,7 +766,8 @@ impl crate::database::DB {
             forbidden_collection_ids: self.forbidden_collection_ids.clone(),
             schema_heads: self.schema_heads.clone(),
             vector_codes: self.vector_codes.clone(),
-            requests: self.remote_owed.requests.clone(),
+            requests: self.owed.requests.clone(),
+            remote_requests: self.remote_owed.requests.clone(),
         }
     }
 
@@ -900,6 +904,7 @@ pub(super) struct DeleteVersions {
     schema_heads: Arc<HopscotchMap<String, (Vec<cid::Cid>, u64), RandomState>>,
     vector_codes: Arc<CodeCaches>,
     requests: crate::owed::Requests,
+    remote_requests: crate::owed::Requests,
 }
 
 impl DeleteVersions {
@@ -966,6 +971,15 @@ impl DeleteVersions {
                 .await
                 .map_err(Error::from)?;
 
+            if is_deleting_last_local_version {
+                crate::sync_query::forget_collection(
+                    systemstore,
+                    target_schema.resolved_root_id(),
+                    Some(&self.requests),
+                )
+                .await?;
+            }
+
             // 3. If version was active, delete /collection/name/{name}
             if target_schema.is_active {
                 if !is_deleting_last_local_version {
@@ -991,7 +1005,8 @@ impl DeleteVersions {
             crate::document_projection::project_document(&txn.datastore, &name, "").await?;
         }
         if target_schema.is_generated() {
-            crate::chunk::embed::gone::ask_on_commit(&txn.systemstore, &self.requests).await?;
+            crate::chunk::embed::gone::ask_on_commit(&txn.systemstore, &self.remote_requests)
+                .await?;
         }
 
         let remove_collection = target_schema.is_active || is_deleting_last_local_version;

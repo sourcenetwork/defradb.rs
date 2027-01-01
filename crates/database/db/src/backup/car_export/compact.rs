@@ -42,6 +42,8 @@ use crate::backup::BackupError;
 /// `include_keys` is the caller's consent to write the chain's encryption keys
 /// into the plaintext file it makes: without it, a chain holding one is
 /// refused before the output's first byte (`defra.backup.car.compact`).
+///
+/// Each chain file is read on `pool` (the process default pool without one).
 pub async fn compact(
     paths: &[PathBuf],
     identities: Option<crate::backup::Identities>,

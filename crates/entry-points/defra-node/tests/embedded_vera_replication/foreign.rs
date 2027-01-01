@@ -407,6 +407,7 @@ fn a_revoked_guests_change_parks_on_both_and_a_new_grant_releases_it() {
             .await;
 
             a.part_from(&c).await;
+            b.keep_apart(&c).await;
             let before = c.commits(&guest.did, doc).await;
             c.write_while_unavailable(guest.signed(Peer::add_points(doc, 1)), "update_Users")
                 .await;
@@ -425,6 +426,7 @@ fn a_revoked_guests_change_parks_on_both_and_a_new_grant_releases_it() {
                 .await;
             }
             a.rejoin(&c).await;
+            b.rejoin(&c).await;
             c.replicate_to(a).await;
             c.replicate_to(b).await;
             for (peer, reader) in [(a, owner), (b, owner)] {

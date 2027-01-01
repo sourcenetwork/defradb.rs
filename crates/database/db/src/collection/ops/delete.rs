@@ -15,6 +15,7 @@ struct DeleteCollection {
     collections: Arc<EpochedCollections>,
     codes: Arc<CodeCaches>,
     requests: crate::owed::Requests,
+    remote_requests: crate::owed::Requests,
 }
 
 impl BasicWrite for DeleteCollection {
@@ -165,7 +166,15 @@ impl DeleteCollection {
         crate::document_projection::project_document(datastore, name, "").await?;
         systemstore.delete(&version_index_key).await?;
         if schema.is_generated() {
-            crate::chunk::embed::gone::ask_on_commit(&systemstore, &self.requests).await?;
+            crate::chunk::embed::gone::ask_on_commit(&systemstore, &self.remote_requests).await?;
+        }
+        if !has_other_version {
+            crate::sync_query::forget_collection(
+                &systemstore,
+                schema.resolved_root_id(),
+                Some(&self.requests),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -292,7 +301,8 @@ impl crate::database::DB {
             auth: self.collection_txn_auth(context, acp::nac::NodePermission::CollectionPatch),
             collections: Arc::clone(&self.collections),
             codes: Arc::clone(&self.vector_codes),
-            requests: self.remote_owed.requests.clone(),
+            requests: self.owed.requests.clone(),
+            remote_requests: self.remote_owed.requests.clone(),
         })
         .await
     }

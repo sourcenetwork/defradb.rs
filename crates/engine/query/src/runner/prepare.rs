@@ -78,12 +78,9 @@ impl QueryRunner {
                     None => Utc::now().with_timezone(&FixedOffset::east_opt(0).unwrap()),
                 },
                 mutations: RapidHashMap::default(),
-                inputs: match (again, &request.known_inputs) {
-                    (Some((stale, _)), _) => stale.inputs.clone(),
-                    (None, Some(known)) => {
-                        crate::prepared::PreparedInputMemo::default().with_known(known.clone())
-                    }
-                    (None, None) => crate::prepared::PreparedInputMemo::default(),
+                inputs: match again {
+                    Some((stale, _)) => stale.inputs.clone(),
+                    None => crate::prepared::PreparedInputMemo::default(),
                 },
                 engine_managed_retry: mutator.engine_retries_batches(),
                 parsed: Some(Arc::new(parsed.clone())),
@@ -168,12 +165,9 @@ impl QueryRunner {
         let mut prepared = PreparedMutations {
             request_time,
             mutations: RapidHashMap::new(),
-            inputs: match (again, &request.known_inputs) {
-                (Some((stale, _)), _) => stale.inputs.clone(),
-                (None, Some(known)) => {
-                    crate::prepared::PreparedInputMemo::default().with_known(Arc::clone(known))
-                }
-                (None, None) => crate::prepared::PreparedInputMemo::default(),
+            inputs: match again {
+                Some((stale, _)) => stale.inputs.clone(),
+                None => crate::prepared::PreparedInputMemo::default(),
             },
             engine_managed_retry: !mutations
                 .iter()

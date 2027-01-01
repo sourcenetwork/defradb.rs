@@ -125,11 +125,11 @@ Plumbing/glue crates with no novel modelable invariant; behavior covered by
 integration tests, Go FFI parity, or unit tests. One line each on why.
 
 - **blockstore** — content-addressing + LRU caching + a clean trait surface; merge-tracking already modeled at protocol level; CID verify reduces to the assumed hash boundary.
-- **cli** — clap parsing + composition-root wiring; syncers/pushers delegate to db_merge/p2p/acp already modeled by B3 + replicator slices.
+- **cli** — argument parsing and adapter wiring delegate to the modeled protocols. Two CLI rules have their own models: checking the client endpoint scheme (`ClientEndpoint.tla`, `ClientEndpoint.lean`) and resolving the data root once (`CliRootdir.tla`, `CliRootdir.lean`).
 - **crypto** — stateless sign/verify/encrypt/hash/encode; correctness rests on vetted RustCrypto crates; round-trips pinned by go_compat parity tests.
 - **cursor** — pure base64url codec; round-trip + Go byte-parity pinned by go_fixtures cross-language tests.
 - **datastore** — txn-wrapper + namespace-prefix shim; lifecycle enforced by Rust ownership; real isolation lives in storage backends.
-- **db-backup** — JSON (de)serialization + deterministic 3-phase FK-remap transform; covered by `--test backup`; content-addressing belongs to document layer.
+- **db-backup** — zstd-framed CAR block backup export, import and offline checks; covered by `--test backup`; content-addressing belongs to document layer.
 - **db-blocks** — deterministic single-txn block construction; the produce-side twin of already-modeled CRDT/convergence/content-addressing properties.
 - **db-search** — linear embed→query→fuse flow; only RRF total-order determinism, a low-value v1 heuristic de-risked by a doc_id tie-break.
 - **db-nac** — config-aware wrapper; the real NAC state machine lives in crates/engine/acp; auth gate already in the Auth slice.

@@ -8,7 +8,7 @@ use tracing::info;
 use super::embedding_api_key;
 use super::node::{Node, ServerSetup};
 use super::server_http::HttpServerArgs;
-use crate::config::{AcpDocumentType, Config};
+use crate::config::{AcpDocumentType, Config, DatastoreConfig};
 use crate::error::{Error, Result};
 use identity::Identity;
 
@@ -24,11 +24,12 @@ impl Node {
     pub(super) async fn init_store_and_server(
         store: Arc<storage::DynStore>,
         config: &Config,
-        peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
+        peer_seed: Option<defra_pinc::PeerSeeds>,
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         acp_store: Arc<dyn acp::AcpStore>,
         zanzibar_store: Arc<dyn acp::ZanzibarStore>,
         node_identity: Option<Arc<identity::RawIdentity>>,
+        hardware_owner: Option<&identity::Did>,
         se_key: Option<[u8; 32]>,
         store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
@@ -90,7 +91,7 @@ impl Node {
             info!("Stored node identity signing config for DID {}", did);
         }
 
-        let mut db_options = db::DbOptions::new()
+        let mut db_options = compaction_options(db::DbOptions::new(), &config.datastore)
             .with_max_txn_retries(config.datastore.max_txn_retries)
             .with_vector_memory_budget(config.datastore.vector_memory_budget)
             .with_max_merge_depth(config.datastore.max_merge_depth)
@@ -135,6 +136,11 @@ impl Node {
         let vector_rebuild_task = Some(database.clone().start_vector_rebuild_task());
         info!("Vector index rebuild worker enabled");
 
+        let compaction_task = database.clone().start_compaction_task();
+        if compaction_task.is_some() {
+            info!("Idle store compaction enabled");
+        }
+
         database.start_resumed_index_backfills();
 
         let acp_setup = Self::setup_document_acp(
@@ -168,6 +174,7 @@ impl Node {
 
         let nac = Self::setup_nac_manager(
             config,
+            hardware_owner,
             user_did.as_ref(),
             database.store().clone(),
             database.pool(),
@@ -337,7 +344,8 @@ impl Node {
         #[cfg(feature = "postgres")]
         let (pg_scope, pg_server) = {
             let pg_scope = edge.scope();
-            let pg_server = Self::build_pg_server(client, config, &query_setup, pg_scope.edge())?;
+            let pg_server =
+                Self::build_pg_server(client, config, &query_setup, pg_scope.edge()).await?;
             (pg_scope, pg_server)
         };
 
@@ -375,6 +383,7 @@ impl Node {
             compiled_query_sharing,
             downsample_task,
             vector_rebuild_task,
+            compaction_task,
             deferred_index_task,
             #[cfg(feature = "vera")]
             refused_create_cleanup,
@@ -389,5 +398,43 @@ impl Node {
             #[cfg(feature = "embedded-vera")]
             embedded_vera: acp_setup.embedded_vera,
         })
+    }
+}
+
+/// `options` with the node's compaction periods: how long without a write
+/// before the store is compacted, and the soft deadline a clean close checks
+/// before each compaction slice.
+/// 0 turns the period off.
+pub(crate) fn compaction_options(
+    options: db::DbOptions,
+    datastore: &DatastoreConfig,
+) -> db::DbOptions {
+    options
+        .with_compact_idle_after(Duration::from_secs(datastore.compact_idle_secs))
+        .with_compact_on_close_budget(Duration::from_secs(datastore.compact_on_close_secs))
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+
+    #[test]
+    fn the_datastore_periods_become_the_databases_compaction_periods_and_zero_is_off() {
+        let mut datastore = DatastoreConfig {
+            compact_idle_secs: 300,
+            compact_on_close_secs: 20,
+            ..DatastoreConfig::default()
+        };
+        let options = compaction_options(db::DbOptions::new(), &datastore);
+        assert_eq!(options.compact_idle_after(), Some(Duration::from_secs(300)));
+        assert_eq!(
+            options.compact_on_close_budget(),
+            Some(Duration::from_secs(20))
+        );
+        datastore.compact_idle_secs = 0;
+        datastore.compact_on_close_secs = 0;
+        let options = compaction_options(db::DbOptions::new(), &datastore);
+        assert_eq!(options.compact_idle_after(), None);
+        assert_eq!(options.compact_on_close_budget(), None);
     }
 }

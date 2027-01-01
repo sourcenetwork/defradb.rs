@@ -26,8 +26,8 @@ pub(super) const PROPERTIES: &[Property] = &[
         // proofs/lean/Cid/SignedGenesis.lean: node_commits_precomputed,
         // client_signed_commits_precomputed, peer_commits_creators_id and
         // restore_keeps_the_creators_id (a backup import is the peer rule)
-        // with their RED theorems, recreating_import_moves_id among them,
-        // node_recompute_after_schema_change_moves_id (the node promise holds
+        // with their RED theorems, peer_without_hash_check_moves_id among
+        // them, node_recompute_after_schema_change_moves_id (the node promise holds
         // only on the prepared schema), the rekey exception, the
         // signature-reach and determinism theorems, collision_refused, and the
         // RED resign_after_encode_breaks_doc_id.

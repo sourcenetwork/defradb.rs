@@ -5,6 +5,7 @@ pub(crate) mod dml;
 pub(crate) mod expr;
 pub(crate) mod join;
 mod params;
+mod parser;
 pub(crate) mod set_ops;
 #[cfg(test)]
 mod tests;
@@ -12,8 +13,6 @@ mod tests;
 use rapidhash::RapidHashMap;
 use schema::ScalarKind;
 use sqlparser::ast::{ObjectName, Statement, TableFactor};
-use sqlparser::dialect::PostgreSqlDialect;
-use sqlparser::parser::Parser;
 
 use crate::error::PgCompatError;
 use crate::metadata::ParsedForeignKey;
@@ -87,12 +86,23 @@ pub enum AggFunc {
     Max,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstantArgument {
+    /// A non-NULL constant literal argument, counting like `COUNT(*)`.
+    NonNull,
+    /// A NULL argument, whose result is always zero.
+    Null,
+    /// A `DISTINCT` non-NULL constant, which is one for any non-empty input.
+    Distinct,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AggregateExpr {
     pub func: AggFunc,
     pub field: Option<String>,
     pub alias: String,
     pub distinct: bool,
+    pub constant: Option<ConstantArgument>,
 }
 
 /// A grouped predicate bound to a projected aggregate at SQL translation.
@@ -249,9 +259,8 @@ pub(crate) fn parse_statement(sql: &str) -> crate::Result<Option<Statement>> {
             savepoint: None,
         }));
     }
-    Parser::parse_sql(&PostgreSqlDialect {}, sql)
-        .map(|statements| statements.into_iter().next())
-        .map_err(|e| PgCompatError::SqlParse(e.to_string()))
+    let statements = parser::parse_tokens(parser::tokenize(sql)?)?;
+    Ok(statements.into_iter().next())
 }
 
 pub(crate) fn translate_statement(
@@ -303,9 +312,26 @@ fn statement_kind(stmt: &Statement) -> &'static str {
 
 // ── Shared helpers used across bridge submodules ──
 
+/// Whether `error` refuses a name that is not a GraphQL name, which a
+/// statement is refused with as it stands, whatever it was found in.
+pub(super) fn is_name_refusal(error: &PgCompatError) -> bool {
+    matches!(error, PgCompatError::UnsupportedSql(message) if message.starts_with("Names must match"))
+}
+
+/// An identifier a statement writes into the GraphQL it becomes: any other
+/// would be read as more GraphQL.
+pub(crate) fn graphql_name(name: &str) -> Result<&str, PgCompatError> {
+    match schema::is_name(name) {
+        true => Ok(name),
+        false => Err(PgCompatError::UnsupportedSql(schema::name_refusal(name))),
+    }
+}
+
 pub(crate) fn extract_table_name(table: &TableFactor) -> Result<String, PgCompatError> {
     match table {
-        TableFactor::Table { name, .. } => Ok(object_name_to_string(name)),
+        TableFactor::Table { name, .. } => {
+            graphql_name(&object_name_to_string(name)).map(str::to_owned)
+        }
         _ => Err(PgCompatError::UnsupportedSql(
             "only simple table references are supported".into(),
         )),

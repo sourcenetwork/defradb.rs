@@ -94,6 +94,9 @@ fn unparsed(token: &str) -> Rejection {
     let Ok(key_type) = key_type.parse::<IdentityKeyType>() else {
         return Rejection::InvalidSubject;
     };
+    if crate::token::uses_key_reference(token) {
+        return Rejection::InvalidToken;
+    }
     let subject = claims
         .get("sub")
         .and_then(Value::as_str)

@@ -465,8 +465,8 @@
       "tools/integration-test/tests/testo/collection_version/updates/add/field/kind/json.rs::collection_version_updates_add_field_kind_json_substitution_with_add",
       "tools/integration-test/tests/testo/collection_version/updates/add/field/kind/json.rs::collection_version_updates_add_field_kind_json_with_add"
     ],
-    "evidence": "Every generated testo test for this requirement passes in-process, on rust-http and on go-http (#2373).",
-    "note": "Searched patch values for Blob/JSON kinds (names and IDs) in all test dirs; none found."
+    "evidence": "The three JSON testo tests pass in-process and on rust-http. The three hand-ported Blob tests pass in-process and are listed in .github/testo/divergences.txt for go-http: Go accepts a patch adding a `Blob` field with no piece settings, Rust refuses it with `@pieces is required on a Blob field` (defra.blob.pieces.enforced).",
+    "note": "A hand port (tools/integration-test/tests/testo/collection_version/updates/add/field/kind/blob.rs) asserts the refusal, so the Blob kind is no longer queryable after a patch here."
   },
   {
     "id": "go.collection_version.patch.add_field.kind.arrays",

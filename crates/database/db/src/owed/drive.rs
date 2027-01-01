@@ -12,15 +12,25 @@ use crate::database::DB;
 pub(crate) trait Drive: 'static {
     fn name(&self) -> &'static str;
 
-    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, String>;
+    fn targets<'a>(
+        &'a self,
+        db: &'a DB,
+    ) -> LocalBoxFuture<'a, Result<Vec<(String, Target)>, String>>;
 
     /// The label of `target` if it is there now.
-    fn target(&self, db: &DB, target: Target) -> Result<Option<String>, String> {
-        Ok(self
-            .targets(db)?
-            .into_iter()
-            .find(|(_, listed)| *listed == target)
-            .map(|(label, _)| label))
+    fn target<'a>(
+        &'a self,
+        db: &'a DB,
+        target: Target,
+    ) -> LocalBoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            Ok(self
+                .targets(db)
+                .await?
+                .into_iter()
+                .find(|(_, listed)| *listed == target)
+                .map(|(label, _)| label))
+        })
     }
 
     fn turn<'a>(
@@ -44,12 +54,24 @@ where
         self.0.name()
     }
 
-    fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, String> {
-        self.0.targets(db).map_err(|error| error.to_string())
+    fn targets<'a>(
+        &'a self,
+        db: &'a DB,
+    ) -> LocalBoxFuture<'a, Result<Vec<(String, Target)>, String>> {
+        Box::pin(async move { self.0.targets(db).await.map_err(|error| error.to_string()) })
     }
 
-    fn target(&self, db: &DB, target: Target) -> Result<Option<String>, String> {
-        self.0.target(db, target).map_err(|error| error.to_string())
+    fn target<'a>(
+        &'a self,
+        db: &'a DB,
+        target: Target,
+    ) -> LocalBoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            self.0
+                .target(db, target)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn turn<'a>(

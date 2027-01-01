@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/ipfs/go-cid"
@@ -14,6 +15,10 @@ import (
 type lensModule struct {
 	ref  car.LensRef
 	wasm []byte
+	// raw is the module's wasm, and params its arguments decoded from the JSON
+	// text Go stored, for the conversion to run the module.
+	raw    []byte
+	params map[string]any
 }
 
 // lensBlock is one migration: the record the archive writes for it, and the
@@ -106,6 +111,10 @@ func lensModules(s *store.Store, config cid.Cid) ([]lensModule, error) {
 		if err != nil {
 			return nil, fmt.Errorf("module %s: %w", link, err)
 		}
+		params, err := lensParams(fields["arguments"])
+		if err != nil {
+			return nil, fmt.Errorf("module %s: %w", link, err)
+		}
 		block, err := car.Encode(car.Struct{}.Field("wasmBytes", car.Bytes(wasm)))
 		if err != nil {
 			return nil, fmt.Errorf("module %s: %w", link, err)
@@ -117,6 +126,9 @@ func lensModules(s *store.Store, config cid.Cid) ([]lensModule, error) {
 		modules = append(modules, lensModule{
 			ref:  car.LensRef{Wasm: wasmCID, Inverse: inverse, Arguments: arguments},
 			wasm: block,
+			raw:  wasm,
+
+			params: params,
 		})
 	}
 	return modules, nil
@@ -193,6 +205,27 @@ func lensArguments(value any) (map[string]car.Value, error) {
 		arguments[key] = car.Text(encoded)
 	}
 	return arguments, nil
+}
+
+// lensParams decodes a module's arguments, each the JSON text Go stored, into
+// the values the module's `set_param` takes.
+func lensParams(value any) (map[string]any, error) {
+	items, _ := value.([]any)
+	if len(items) == 0 {
+		return nil, nil
+	}
+	params := make(map[string]any, len(items))
+	for _, item := range items {
+		pair, _ := item.(map[string]any)
+		key, _ := pair["key"].(string)
+		encoded, _ := pair["value"].(string)
+		var decoded any
+		if err := json.Unmarshal([]byte(encoded), &decoded); err != nil {
+			return nil, fmt.Errorf("argument %q is not JSON: %w", key, err)
+		}
+		params[key] = decoded
+	}
+	return params, nil
 }
 
 // decodeBlock returns the DAG-CBOR value of the block the CID names.

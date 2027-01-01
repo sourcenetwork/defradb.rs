@@ -183,15 +183,9 @@ impl crate::database::DB {
 
         for (doc_short_id, canonical_doc_id, aliases) in &targets {
             let doc_short_id = *doc_short_id;
-            // Index entries are keyed by the field values, so they go before
-            // the values do.
-            if let Some((doc, _)) = collection
-                .get_with_datastore_include_deleted(
-                    &datastore,
-                    doc_short_id,
-                    canonical_doc_id,
-                    true,
-                )
+            let deleted_key = collection.deleted_key(doc_short_id);
+            if let Some(doc) = collection
+                .indexed_document(&datastore, doc_short_id, canonical_doc_id, &deleted_key)
                 .await?
             {
                 index_manager
@@ -200,7 +194,7 @@ impl crate::database::DB {
             }
             for key in [
                 collection.doc_key(doc_short_id),
-                collection.deleted_key(doc_short_id),
+                deleted_key,
                 collection.version_key(doc_short_id),
                 PrimaryDataStoreKey::new(collection.resolved_root_id(), doc_short_id).bytes(),
             ] {
@@ -285,6 +279,17 @@ impl crate::database::DB {
                 .await?;
             }
         }
+        // The drain finds the purged documents through the query's member
+        // index, since the purge drops their short-ID mappings.
+        let note = crate::sync_query::NoteTo {
+            collection_root_id: collection.resolved_root_id(),
+            requests: txn.owed_requests(),
+        };
+        let purged: Vec<u64> = targets
+            .iter()
+            .map(|(doc_short_id, ..)| *doc_short_id)
+            .collect();
+        crate::sync_query::note_many(&headstore, note, &purged).await?;
         Ok(targets.len())
     }
 }

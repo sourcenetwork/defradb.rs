@@ -5,7 +5,9 @@ use serde_json::Value as JsonValue;
 
 use crate::doc::{Doc, DocStatus};
 use crate::error::Result;
-use crate::json_convert::normal_value_to_json;
+use crate::json_convert::{
+    float32_array_exact_to_json, nillable_float32_element_array_exact_to_json, normal_value_to_json,
+};
 
 use crate::document::DocumentMapping;
 
@@ -76,8 +78,9 @@ pub fn document_to_plan_doc_with_status(
     }
 
     // Set other fields from the document.
-    // Count ALL stored fields (matching Go's KV-pair counting), not just those in the mapping.
-    let stored_field_count = doc.field_names().count();
+    // Count ALL stored fields (matching Go's KV-pair counting), not just those in the
+    // mapping: the ones a projected read left undecoded count as well.
+    let stored_field_count = doc.field_names().count() + doc.unread_fields();
     let mut unrenderable_json = false;
     for field_name in doc.field_names() {
         if let Some(index) = mapping.first_index_of_name(field_name) {
@@ -88,7 +91,19 @@ pub fn document_to_plan_doc_with_status(
                     unrenderable_json = true;
                     continue;
                 }
-                let json = normal_value_to_json(value)?;
+                let json = match value {
+                    // The shortest-decimal widening exists for rendering. A
+                    // vector only a similarity search reads takes its stored values.
+                    document::NormalValue::Float32Array(arr) if mapping.is_scoring_only(index) => {
+                        float32_array_exact_to_json(arr)?
+                    }
+                    document::NormalValue::NillableFloat32ElementArray(arr)
+                        if mapping.is_scoring_only(index) =>
+                    {
+                        nillable_float32_element_array_exact_to_json(arr)?
+                    }
+                    _ => normal_value_to_json(value)?,
+                };
                 fields[index] = Some(json);
             }
         }
@@ -170,4 +185,80 @@ pub(crate) fn matches_document_filter(
     let mapping = filter_mapping(collection, &filter);
     let doc = document_to_plan_doc(doc, &mapping)?;
     filter.matches(doc.fields(), &mapping)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use schema::{CType, CollectionBuilder, FieldDescription, FieldKind};
+
+    fn chunk(value: document::NormalValue, kind: FieldKind) -> Document {
+        let collection = CollectionBuilder::new("Article__body_chunk", "bafytest")
+            .field(FieldDescription::new(
+                "1",
+                "body_v",
+                kind,
+                CType::LwwRegister,
+            ))
+            .build();
+        let mut chunk = Document::new(collection);
+        chunk.set("body_v", value).unwrap();
+        chunk
+    }
+
+    #[test]
+    fn scoring_only_float32_arrays_convert_exact_values() {
+        let chunk = chunk(
+            document::NormalValue::Float32Array(vec![0.1, 0.0, 0.0]),
+            FieldKind::float32_array(),
+        );
+        let mut mapping = DocumentMapping::new();
+        mapping.add(0, "body_v");
+
+        assert_eq!(
+            document_to_plan_doc(&chunk, &mapping).unwrap().get(0),
+            Some(&JsonValue::Array(vec![
+                serde_json::json!(0.1),
+                serde_json::json!(0),
+                serde_json::json!(0),
+            ]))
+        );
+        mapping.mark_scoring_only(0);
+        assert_eq!(
+            document_to_plan_doc(&chunk, &mapping).unwrap().get(0),
+            Some(&JsonValue::Array(vec![
+                serde_json::json!(0.100_000_001_490_116_12),
+                serde_json::json!(0),
+                serde_json::json!(0),
+            ]))
+        );
+    }
+
+    #[test]
+    fn scoring_only_nillable_float32_arrays_convert_exact_values() {
+        let chunk = chunk(
+            document::NormalValue::NillableFloat32ElementArray(vec![None, Some(0.1), Some(0.0)]),
+            FieldKind::nillable_float32_array(),
+        );
+        let mut mapping = DocumentMapping::new();
+        mapping.add(0, "body_v");
+
+        assert_eq!(
+            document_to_plan_doc(&chunk, &mapping).unwrap().get(0),
+            Some(&JsonValue::Array(vec![
+                JsonValue::Null,
+                serde_json::json!(0.1),
+                serde_json::json!(0),
+            ]))
+        );
+        mapping.mark_scoring_only(0);
+        assert_eq!(
+            document_to_plan_doc(&chunk, &mapping).unwrap().get(0),
+            Some(&JsonValue::Array(vec![
+                JsonValue::Null,
+                serde_json::json!(0.100_000_001_490_116_12),
+                serde_json::json!(0),
+            ]))
+        );
+    }
 }

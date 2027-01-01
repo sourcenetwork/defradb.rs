@@ -96,18 +96,36 @@ impl EdgeSnapshot {
         identity: &Did,
         permissions: &[NodePermission],
     ) -> Vec<Result<bool>> {
+        self.check_all_while_enabled(identity, permissions)
+            .await
+            .unwrap_or_else(|| permissions.iter().map(|_| Ok(true)).collect())
+    }
+
+    /// [`Self::check_all`] when the copy was taken with NAC on, `None`
+    /// otherwise.
+    pub(super) async fn check_all_while_enabled(
+        &self,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> Option<Vec<Result<bool>>> {
         let Some(held) = self.held(identity) else {
-            return super::checked(self.grants.nac.check_in_order(identity, permissions).await);
+            return self
+                .grants
+                .nac
+                .check_in_order_while_enabled(identity, permissions)
+                .await
+                .map(super::checked);
         };
+        let held = held?;
         let mut outcomes = Vec::with_capacity(permissions.len());
         for permission in permissions {
-            let granted = held.is_none_or(|held| held.contains(permission));
+            let granted = held.contains(permission);
             outcomes.push(Ok(granted));
             if !granted {
                 break;
             }
         }
-        outcomes
+        Some(outcomes)
     }
 
     /// Whether `identity` holds any one of `permissions`, from the decision

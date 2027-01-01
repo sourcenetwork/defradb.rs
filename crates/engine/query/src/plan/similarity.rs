@@ -37,6 +37,11 @@ pub struct SimilarityNode {
     /// collection the way a routed one would. Cosine when the field has no
     /// vector index, matching the reference.
     metric: Metric,
+    /// Whether the target field stores `f32`s, so each element scores as the
+    /// `f32` it stores whichever way the row holds it: widened to its shortest
+    /// decimal for a render, or as stored. The score then does not depend on
+    /// whether the query also selects the vector.
+    stored_as_f32: bool,
     /// Current document with similarity result
     current_doc: Doc,
     /// Execution statistics
@@ -51,6 +56,7 @@ impl SimilarityNode {
         similarity_index: usize,
         vector: Vec<f64>,
         metric: Metric,
+        stored_as_f32: bool,
     ) -> Self {
         Self {
             source,
@@ -59,6 +65,7 @@ impl SimilarityNode {
             similarity_index,
             vector,
             metric,
+            stored_as_f32,
             current_doc: Doc::default(),
             exec_info: ExecInfo::default(),
         }
@@ -116,28 +123,37 @@ impl PlanNode for SimilarityNode {
             return Ok(false);
         }
 
-        let doc = self.source.value();
-        let mut new_doc = doc.deep_clone();
+        let mut new_doc = self.source.take_value();
 
-        // Get the document's vector field
-        if let Some(field_value) = doc.get(self.field_index) {
-            if let Some(doc_vector) = Self::extract_vector(field_value) {
-                let result = score_vectors(self.metric, &doc_vector, &self.vector)?;
-
-                // Store as Float (f64)
-                let json_result = serde_json::Number::from_f64(result)
-                    .map(JsonValue::Number)
-                    .unwrap_or(JsonValue::Null);
-
-                new_doc.set(self.similarity_index, json_result);
-            } else {
-                // Field value is not a numeric array
-                new_doc.set(self.similarity_index, JsonValue::Null);
-            }
+        // A vector only this node reads is dead once scored: take it out so it
+        // is dropped rather than kept in the row.
+        let scoring_only = self.document_mapping.is_scoring_only(self.field_index);
+        let field_value = if scoring_only {
+            new_doc.take_field(self.field_index)
         } else {
-            // Field not present in document
-            new_doc.set(self.similarity_index, JsonValue::Null);
-        }
+            None
+        };
+
+        // A field that is missing or not a numeric array scores null.
+        let score = field_value
+            .as_ref()
+            .or_else(|| new_doc.get(self.field_index))
+            .and_then(Self::extract_vector)
+            .map(|mut doc_vector| {
+                if self.stored_as_f32 {
+                    for element in &mut doc_vector {
+                        *element = f64::from(*element as f32);
+                    }
+                }
+                score_vectors(self.metric, &doc_vector, &self.vector)
+            })
+            .transpose()?;
+        drop(field_value);
+        let json_result = score
+            .and_then(serde_json::Number::from_f64)
+            .map(JsonValue::Number)
+            .unwrap_or(JsonValue::Null);
+        new_doc.set(self.similarity_index, json_result);
 
         self.current_doc = new_doc;
         Ok(true)
@@ -145,6 +161,10 @@ impl PlanNode for SimilarityNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

@@ -232,7 +232,7 @@ async fn config_file_enables_tls_with_root_relative_paths() {
     config.api.privkey_path = "key.pem".into();
     std::fs::write(
         root.path().join("config.yaml"),
-        serde_yaml::to_string(&config).unwrap(),
+        serde_saphyr::to_string(&config).unwrap(),
     )
     .unwrap();
     let mut node = RunningNode::start(root, false);

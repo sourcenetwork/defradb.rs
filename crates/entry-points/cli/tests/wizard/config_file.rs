@@ -81,8 +81,8 @@ fn a_flow_mapping_is_still_set_by_rewriting_the_file() {
     fs::write(&path, "keyring: {backend: system, namespace: defradb}\n").unwrap();
     set_values(&path, "keyring", &[("backend", "file")]).expect("set");
 
-    let written: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let written: serde_json::Value =
+        serde_saphyr::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(written["keyring"]["backend"], "file");
     assert_eq!(written["keyring"]["namespace"], "defradb");
 }
@@ -127,13 +127,13 @@ fn a_capitalised_flow_section_is_updated_not_joined_by_a_lowercase_one() {
     fs::write(&path, "Keyring: {Backend: system, namespace: custom}\n").unwrap();
     set_values(&path, "keyring", &[("backend", "file")]).expect("set");
 
-    let written: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    let root = written.as_mapping().expect("a mapping");
+    let written: serde_json::Value =
+        serde_saphyr::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let root = written.as_object().expect("a mapping");
     assert_eq!(root.len(), 1, "{written:?}");
     assert_eq!(written["Keyring"]["Backend"], "file");
     assert_eq!(written["Keyring"]["namespace"], "custom");
-    assert_eq!(written["Keyring"].as_mapping().unwrap().len(), 2);
+    assert_eq!(written["Keyring"].as_object().unwrap().len(), 2);
 }
 
 #[test]
@@ -169,9 +169,81 @@ fn a_value_yaml_would_misread_is_quoted() {
     fs::write(&path, "keyring:\n  backend: file\n").unwrap();
     for value in ["keys #1", "a: b", "true", "123", r"C:\keys"] {
         set_values(&path, "keyring", &[("path", value)]).expect("set");
-        let read: serde_yaml::Value =
-            serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let read: serde_json::Value =
+            serde_saphyr::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(read["keyring"]["path"].as_str(), Some(value), "{value}");
         assert_eq!(read["keyring"]["backend"].as_str(), Some("file"));
     }
+}
+
+#[test]
+fn rewrite_preserves_key_order_and_yaml12_string_scalars() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("config.yaml");
+    fs::write(
+        &path,
+        "datastore:\n  path: 1_234\nkeyring: {backend: system, namespace: 007}\napi:\n  address: 127.0.0.1:9181\n",
+    )
+    .unwrap();
+    set_values(&path, "keyring", &[("backend", "file")]).expect("set");
+
+    let text = fs::read_to_string(&path).unwrap();
+    let ds_pos = text.find("datastore:").expect("datastore present");
+    let kr_pos = text.find("keyring:").expect("keyring present");
+    let api_pos = text.find("api:").expect("api present");
+    assert!(
+        ds_pos < kr_pos && kr_pos < api_pos,
+        "order changed:\n{text}"
+    );
+
+    let parsed = crate::config::yaml_value::parse_yaml_value(&text).unwrap();
+    assert_eq!(
+        parsed
+            .get("datastore")
+            .and_then(|s| s.get("path"))
+            .and_then(|v| v.as_str()),
+        Some("1_234")
+    );
+    assert_eq!(
+        parsed
+            .get("keyring")
+            .and_then(|s| s.get("namespace"))
+            .and_then(|v| v.as_str()),
+        Some("007")
+    );
+    assert_eq!(
+        parsed
+            .get("keyring")
+            .and_then(|s| s.get("backend"))
+            .and_then(|v| v.as_str()),
+        Some("file")
+    );
+}
+
+#[test]
+fn long_scalar_value_preserves_comments_in_place() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("config.yaml");
+    let long_path = "/Users/example/Library/Application Support/defradb/nested/directory/structure/for/keyring/keys";
+    assert!(long_path.len() > 80);
+    fs::write(
+        &path,
+        "# user comment kept\nkeyring:\n  backend: file\n  path: keys\n",
+    )
+    .unwrap();
+    set_values(&path, "keyring", &[("path", long_path)]).expect("set");
+
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("# user comment kept"),
+        "long value triggered rewrite and dropped comments:\n{text}"
+    );
+    let parsed = crate::config::yaml_value::parse_yaml_value(&text).unwrap();
+    assert_eq!(
+        parsed
+            .get("keyring")
+            .and_then(|s| s.get("path"))
+            .and_then(|v| v.as_str()),
+        Some(long_path)
+    );
 }

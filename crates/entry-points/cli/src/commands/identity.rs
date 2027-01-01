@@ -19,7 +19,7 @@ pub struct IdentityArgs {
 pub enum IdentityCommand {
     /// Generate a new identity
     New(IdentityNewArgs),
-    /// Export a named identity as JWK
+    /// Export a named identity as JWK or a YubiKey public identity
     Export(IdentityExportArgs),
     /// Import a JWK identity into the keyring
     Import(IdentityImportArgs),
@@ -33,9 +33,10 @@ pub enum IdentityCommand {
 /// Arguments for identity new command
 #[derive(Args, Debug)]
 pub struct IdentityNewArgs {
-    /// Key type to generate (secp256k1, ed25519, secp256r1, or mldsa65)
-    #[arg(long = "type", default_value = "secp256k1")]
-    pub key_type: String,
+    /// Key type to generate (secp256k1, ed25519, mldsa65, or secp256r1).
+    /// File, system, and systemd-creds default to secp256k1; YubiKey accepts only secp256r1.
+    #[arg(long = "type")]
+    pub key_type: Option<String>,
 
     /// Store the key in the keyring under this name (outputs only DID)
     #[arg(long)]
@@ -142,7 +143,11 @@ impl IdentityNewArgs {
     pub fn execute(&self, config: Config) -> Result<()> {
         use identity::{Identity, RawIdentity};
 
-        let identity = match self.key_type.to_lowercase().as_str() {
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return super::yubikey::generate(&config, self);
+        }
+        let key_type = self.key_type.as_deref().unwrap_or("secp256k1");
+        let identity = match key_type.to_lowercase().as_str() {
             "secp256k1" => {
                 let private_key = crypto::generate_secp256k1().map_err(|e| {
                     Error::Keyring(format!("failed to generate secp256k1 key: {}", e))
@@ -168,7 +173,7 @@ impl IdentityNewArgs {
             _ => {
                 return Err(Error::InvalidIdentity(format!(
                     "unknown key type: '{}'. Valid types: secp256k1, ed25519, secp256r1, mldsa65",
-                    self.key_type
+                    key_type
                 )));
             }
         };
@@ -230,6 +235,9 @@ impl IdentityNewArgs {
 impl IdentityExportArgs {
     pub fn execute(&self, config: Config) -> Result<()> {
         let keyring = open_keyring(&config)?;
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return super::yubikey::export(keyring, &self.name, &self.output);
+        }
         let stored = keyring
             .get(&self.name)
             .map_err(|e| Error::Keyring(e.to_string()))?;
@@ -244,6 +252,11 @@ impl IdentityImportArgs {
     pub fn execute(&self, config: Config) -> Result<()> {
         use identity::{Identity, RawIdentity};
 
+        if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+            return Err(Error::Keyring(
+                keyring::Error::YubiKeyPrivateOperation.to_string(),
+            ));
+        }
         let jwk_text = if self.stdin {
             use std::io::Read;
             let mut buf = String::new();
@@ -315,22 +328,16 @@ impl IdentityDeleteArgs {
     }
 }
 
+/// Opens the keyring a token is minted from; a test supplies its own.
+pub(super) trait OpenKeyring: FnOnce() -> Result<Box<dyn keyring::Keyring>> {}
+
+impl<CallbackImplementation> OpenKeyring for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> Result<Box<dyn keyring::Keyring>>
+{
+}
+
 impl IdentityTokenArgs {
     pub fn execute(&self, config: Config) -> Result<()> {
-        // clap requires exactly one of --name and --identity.
-        let (name, key_bytes) = match &self.name {
-            Some(name) => {
-                let keyring = open_keyring(&config)?;
-                let key = keyring
-                    .get(name)
-                    .map_err(|e| Error::Keyring(e.to_string()))?;
-                (name.as_str(), key.to_vec())
-            }
-            None => (
-                "inline identity",
-                super::stored_identity::from_hex(self.identity.as_deref().unwrap_or_default())?,
-            ),
-        };
         if self.token_lifetime > LONG_TOKEN_LIFETIME {
             eprintln!(
                 "warning: this token is valid for {} hours; anyone who holds it acts as this \
@@ -339,15 +346,52 @@ impl IdentityTokenArgs {
                 self.audience
             );
         }
-        let token = super::client::mint_auth_token(
-            name,
-            &key_bytes,
-            &self.audience,
-            None,
-            self.token_lifetime,
-        )?;
+        let token = self.token(|| open_keyring(&config), config.keyring.backend)?;
         println!("{token}");
         Ok(())
+    }
+
+    /// Mint the token the command prints. Split from [`Self::execute`] so a
+    /// test can supply its own keyring and backend.
+    pub(super) fn token(
+        &self,
+        open_keyring: impl OpenKeyring,
+        backend: crate::config::KeyringBackend,
+    ) -> Result<String> {
+        match self.name.as_deref() {
+            Some(name) if backend == crate::config::KeyringBackend::YubiKey => {
+                super::yubikey::auth_token(
+                    open_keyring()?,
+                    name,
+                    &self.audience,
+                    None,
+                    self.token_lifetime,
+                )
+            }
+            Some(name) => {
+                let key = open_keyring()?
+                    .get(name)
+                    .map_err(|e| Error::Keyring(e.to_string()))?;
+                super::client::mint_auth_token(
+                    name,
+                    &key,
+                    &self.audience,
+                    None,
+                    self.token_lifetime,
+                )
+            }
+            None => {
+                let key =
+                    super::stored_identity::from_hex(self.identity.as_deref().unwrap_or_default())?;
+                super::client::mint_auth_token(
+                    "inline identity",
+                    &key,
+                    &self.audience,
+                    None,
+                    self.token_lifetime,
+                )
+            }
+        }
     }
 }
 

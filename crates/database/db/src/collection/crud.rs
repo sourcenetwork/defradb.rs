@@ -103,7 +103,7 @@ impl Collection {
         datastore: &NamespaceView,
         doc_short_id: u64,
     ) -> Result<Option<Document>> {
-        if datastore.has(&self.deleted_key(doc_short_id)).await? {
+        if self.is_deleted(datastore, doc_short_id).await? {
             return Ok(None);
         }
         let version = self.load_version(datastore, doc_short_id).await?;
@@ -125,7 +125,7 @@ impl Collection {
         datastore: &NamespaceView,
         doc_short_id: u64,
     ) -> Result<Option<Document>> {
-        if datastore.has(&self.deleted_key(doc_short_id)).await? {
+        if self.is_deleted(datastore, doc_short_id).await? {
             return Ok(None);
         }
         self.read_document_unvalidated(datastore, doc_short_id)
@@ -151,8 +151,7 @@ impl Collection {
         fields: &rapidhash::RapidHashSet<String>,
         version: Option<&str>,
     ) -> Result<Option<Document>> {
-        let deleted_key = self.deleted_key(doc_short_id);
-        if datastore.has(&deleted_key).await.map_err(Error::from)? {
+        if self.is_deleted(datastore, doc_short_id).await? {
             return Ok(None);
         }
         let parts = self
@@ -266,8 +265,7 @@ impl Collection {
         doc_id: &DocID,
     ) -> Result<Option<Document>> {
         // Check if document is deleted
-        let deleted_key = self.deleted_key(doc_short_id);
-        if datastore.has(&deleted_key).await.map_err(Error::from)? {
+        if self.is_deleted(datastore, doc_short_id).await? {
             return Ok(None);
         }
 
@@ -333,8 +331,7 @@ impl Collection {
 
                 // Check deletion status if requested
                 let is_deleted = if check_deleted {
-                    let deleted_key = self.deleted_key(doc_short_id);
-                    datastore.has(&deleted_key).await.map_err(Error::from)?
+                    self.is_deleted(datastore, doc_short_id).await?
                 } else {
                     false
                 };
@@ -622,6 +619,20 @@ impl Collection {
         doc_short_ids: &[u64],
         show_deleted: bool,
     ) -> Result<Vec<(u64, Document, bool)>> {
+        self.get_by_short_ids_projected(datastore, systemstore, doc_short_ids, show_deleted, None)
+            .await
+    }
+
+    /// [`get_by_short_ids`](Self::get_by_short_ids) materializing only the
+    /// fields named in `projection` (all when `None`).
+    pub async fn get_by_short_ids_projected(
+        &self,
+        datastore: &NamespaceView,
+        systemstore: &NamespaceView,
+        doc_short_ids: &[u64],
+        show_deleted: bool,
+        projection: Option<&rapidhash::RapidHashSet<String>>,
+    ) -> Result<Vec<(u64, Document, bool)>> {
         let mut docs = Vec::with_capacity(doc_short_ids.len());
         for &doc_short_id in doc_short_ids {
             let Some(bytes) = datastore
@@ -631,8 +642,13 @@ impl Collection {
             else {
                 continue;
             };
-            let doc = crdt::stored::document_from_storage(&bytes, self.schema_arc(), &self.crdts)
-                .map_err(|e| Error::crdt_at_key(&self.doc_key(doc_short_id), e))?;
+            let doc = crdt::stored::document_from_storage_projected(
+                &bytes,
+                self.schema_arc(),
+                &self.crdts,
+                projection.map(|keep| move |name: &str| keep.contains(name)),
+            )
+            .map_err(|e| Error::crdt_at_key(&self.doc_key(doc_short_id), e))?;
             if let Some(hydrated) = self
                 .hydrate(datastore, systemstore, doc_short_id, doc, show_deleted)
                 .await?
@@ -827,9 +843,7 @@ impl Collection {
             return Ok(false);
         }
         // Document exists, check if it's deleted
-        let deleted_key = self.deleted_key(doc_short_id);
-        let is_deleted = datastore.has(&deleted_key).await.map_err(Error::from)?;
-        Ok(!is_deleted)
+        Ok(!self.is_deleted(datastore, doc_short_id).await?)
     }
 
     /// Check if a document exists (regardless of deletion status).

@@ -84,12 +84,13 @@ async fn remove_checked(
         blockstore,
         headstore,
         &doc_id.to_string(),
-        doc_short_id,
+        storage::keys::doc_id_index::DocRef::new(collection.resolved_root_id(), doc_short_id),
         collection.version_id(),
         None,
         None,
         None,
         None,
+        target.index_manager.owed_requests(),
     )
     .await
     .map_err(|error| {

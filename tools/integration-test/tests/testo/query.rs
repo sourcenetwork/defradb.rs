@@ -34,6 +34,7 @@ mod commits {
     mod with_filter_compound;
     mod with_filter_in;
     mod with_filter_neq;
+    mod with_group;
     mod with_height_filter;
     mod with_link_delta;
     mod with_nested_links;
@@ -52,6 +53,7 @@ mod bm25 {
 mod cyclic_fragments;
 mod exact_sum;
 mod export_directive;
+mod filtered_totals;
 mod float_json_boundary;
 mod general_join;
 mod mutation_introspection;
@@ -60,6 +62,7 @@ mod relation_field_args;
 mod relation_order_with_filter;
 mod schema_descriptions;
 mod subscription_introspection;
+mod unselected_fields;
 mod variable_positions;
 mod inline_array {
     mod simple;
@@ -126,6 +129,7 @@ mod numeric_comparison;
 mod one_to_many {
     mod one_sided;
     mod simple;
+    mod with_aggregate_relation_match;
     mod with_average;
     mod with_cid_doc_id;
     mod with_cid_historical_relation;
@@ -148,6 +152,7 @@ mod one_to_many {
     mod with_limit;
     mod with_limit_aggregate;
     mod with_limited_selection_aggregates;
+    mod with_logical_aggregate_filters;
     mod with_max;
     mod with_min;
     mod with_order_filter;
@@ -229,6 +234,7 @@ mod simple {
     mod with_count_groupby;
     mod with_deleted_field;
     mod with_doc_id;
+    mod with_doc_id_exclusions;
     mod with_doc_id_filter;
     mod with_doc_ids;
     mod with_filter_unknown;
@@ -321,9 +327,11 @@ mod simple {
     mod with_order_filter;
     mod with_restart;
     mod with_similarity;
+    mod with_similarity_flat_index_limits;
     mod with_similarity_hnsw_repeated_vectors;
     mod with_similarity_hnsw_small_index;
     mod with_similarity_or_alias;
+    mod with_similarity_stored_values;
     mod with_similarity_vector_index;
     mod with_sum;
     mod with_sum_filter;
@@ -335,5 +343,6 @@ mod simple {
     mod with_version_cid_doc_ids;
     mod with_version_cid_long_history;
     mod with_version_cid_merged;
+    mod with_version_nested;
     mod with_version_order;
 }

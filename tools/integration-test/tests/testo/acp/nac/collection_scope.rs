@@ -9,10 +9,11 @@
 
 use integration_test::actions::shared::{IndexField, IndexSpec, Lens, LensModule};
 use integration_test::actions::{
-    Actions, AddCollection, AddNACActorRelationship, Close, ConfigureMigration, DeleteCollection,
-    DeleteEncryptedIndex, DeleteIndex, DeleteNACActorRelationship, EmbeddingModel, GetCollections,
-    ListEncryptedIndexes, ListIndexes, NewEncryptedIndex, NewIndex, PatchCollection, Request,
-    Start, Truncate, TxnBegin, TxnCommit, TxnDiscard, EMBEDDING_CAPTURE, MODEL_CAPTURE,
+    Actions, AddCollection, AddDoc, AddNACActorRelationship, Close, ConfigureMigration,
+    DeleteCollection, DeleteEncryptedIndex, DeleteIndex, DeleteNACActorRelationship,
+    EmbeddingModel, GetCollections, HttpAuth, ListEncryptedIndexes, ListIndexes, NewEncryptedIndex,
+    NewIndex, PatchCollection, Request, Start, Truncate, TxnBegin, TxnCommit, TxnDiscard,
+    EMBEDDING_CAPTURE, MODEL_CAPTURE,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -20,6 +21,8 @@ use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
 use testo::action::ActionInstance;
+
+use crate::chunk::embed_support::vectors_written_as;
 
 /// Go's parity pin has no `create-collection` permission, so Go answers
 /// `relation not in resource` at the grant: go-http is left out, and these
@@ -1161,6 +1164,7 @@ fn owner_switches_own_chunk_embedding_and_non_owner_is_refused() {
             ..Default::default()
         }
         .into(),
+        vectors_written_as(Some(1), None).into(),
         // Identity B (seed 3, holding only `create-collection`) tries to switch
         // Identity A's chunk embedding -> refused naming `patch-collection`.
         PatchCollection {
@@ -1209,6 +1213,93 @@ fn owner_switches_own_chunk_embedding_and_non_owner_is_refused() {
     TestCase {
         id: integration_test::scenario_id!(),
         client_types: Some(CLIENTS),
+        actions,
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A document ID in the path of `GET /collections/{name}/document/{id}` is
+/// quoted text, whatever it holds: an ID written to add another owner's
+/// collection to the read gets nothing of it, while the owner reads its own
+/// document through the same route.
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.isolation")]
+fn a_document_id_in_a_rest_read_adds_no_collection_to_it() {
+    let grant = |target: u64| -> ActionInstance<Actions> {
+        AddNACActorRelationship {
+            relation: "create-collection".into(),
+            target_identity_seed: Some(target),
+            expected_data: json!({ "existedAlready": false }),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into()
+    };
+    let add =
+        |collection: &str, title: &str, as_seed: u64, name: &str| -> ActionInstance<Actions> {
+            AddDoc {
+                collection: collection.into(),
+                doc_map: Some(json!({ "title": title })),
+                common: Common {
+                    capture: captures([(name, "/docID")]),
+                    ..seed(as_seed)
+                },
+                ..Default::default()
+            }
+            .into()
+        };
+    let read = |id: Text, expected: serde_json::Value| -> ActionInstance<Actions> {
+        HttpAuth {
+            get: Some(Text::concat([
+                Text::from("/api/v0/collections/Notes/document/"),
+                id,
+            ])),
+            expected_data: expected,
+            common: seed(2),
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut actions = nac_on();
+    actions.extend([
+        grant(2),
+        grant(3),
+        // Seed 2 owns Notes and seed 3 owns Secrets.
+        AddCollection {
+            sdl: "type Notes { title: String }".into(),
+            common: seed(2),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: "type Secrets { title: String }".into(),
+            common: seed(3),
+            ..Default::default()
+        }
+        .into(),
+        add("Notes", "mine", 2, "notes"),
+        add("Secrets", "not seed 2's", 3, "secret"),
+        read(
+            Text::reference("notes"),
+            json!({ "status": 200, "body": m::object(json!({ "title": "mine" })) }),
+        ),
+        // `x") @skip(if: true) { _docID } Notes: Secrets(docID: "<secret>`,
+        // percent-encoded as a client sends it.
+        read(
+            Text::concat([
+                Text::from(
+                    "x%22%29%20%40skip%28if%3A%20true%29%20%7B%20_docID%20%7D%20\
+                     Notes%3A%20Secrets%28docID%3A%20%22",
+                ),
+                Text::reference("secret"),
+            ]),
+            m::object(json!({ "status": 404 })),
+        ),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::RustHttp, ClientType::Cli]),
         actions,
         ..Default::default()
     }
