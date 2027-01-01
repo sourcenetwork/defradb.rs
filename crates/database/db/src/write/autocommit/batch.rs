@@ -503,7 +503,12 @@ impl DocMutator for BatchMutator {
         self.validate_collection_for_write(&collection).await?;
         ensure_collection_is_active(&self.db, collection_name, &collection)?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
-        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc).await?;
+        let sealed = crate::write::blob_cut::sealed_on_create(&collection, &doc, context);
+        let seals = crate::write::blob_cut::Seals::of(
+            self.prepared_inputs.as_ref(),
+            ordinal.unwrap_or_default(),
+        );
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals).await?;
         let chunk_plans = crate::chunk::sync::plan_chunks(
             collection.schema(),
             &doc,
@@ -649,7 +654,6 @@ impl DocMutator for BatchMutator {
         self.validate_collection_for_write(&collection).await?;
         ensure_collection_is_active(&self.db, collection_name, &collection)?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
-        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc).await?;
         let mut chunk_plans = crate::chunk::sync::plan_chunks(
             collection.schema(),
             &doc,
@@ -710,6 +714,18 @@ impl DocMutator for BatchMutator {
             headstore: &headstore,
             staged_downsamples: &staged_downsamples,
         };
+        let sealed = crate::write::blob_cut::sealed_on_update(
+            &collection,
+            &doc,
+            context,
+            &blockstore,
+            &headstore,
+            DocRef::new(collection.resolved_root_id(), doc_short_id),
+            &modified_fields,
+        )
+        .await?;
+        let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), 0);
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals).await?;
         let doc_id_text = canonical_doc_id.to_string();
         let target = update_pipeline::Target {
             collection_name,

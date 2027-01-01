@@ -66,6 +66,14 @@ pub(crate) async fn write_local_update(
     prepared_inputs: &query::prepared::PreparedInputMemo,
 ) -> query::error::Result<()> {
     apply_field_ops(datastore, collection, doc, doc_short_id, modified_fields).await?;
+    crate::write::blob_cut::keep_immutable_seals(
+        datastore,
+        collection,
+        doc,
+        doc_short_id,
+        modified_fields,
+    )
+    .await?;
     prepare_tagged_writes(
         datastore,
         collection,

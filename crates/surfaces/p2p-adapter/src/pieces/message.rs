@@ -25,6 +25,7 @@ pub enum Want {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PieceRequest {
     pub doc_id: String,
+    pub field: String,
     pub block: Cid,
     pub want: Want,
 }
@@ -39,9 +40,15 @@ pub enum PieceReply {
 }
 
 impl PieceRequest {
-    pub fn new(doc_id: impl Into<String>, block: Cid, want: Want) -> Self {
+    pub fn new(
+        doc_id: impl Into<String>,
+        field: impl Into<String>,
+        block: Cid,
+        want: Want,
+    ) -> Self {
         Self {
             doc_id: doc_id.into(),
+            field: field.into(),
             block,
             want,
         }

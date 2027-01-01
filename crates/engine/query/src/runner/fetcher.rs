@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 
 use crate::doc_stream::DocStream;
 use crate::error::{QueryError, Result};
-use crate::fetcher::{CommitsQueryOptions, DocFetcher, FetchByIdsResult, RawDocStream};
+use crate::fetcher::{BlobSource, CommitsQueryOptions, DocFetcher, FetchByIdsResult, RawDocStream};
 use crate::planner::index_selection::IndexScanParams;
 
 /// Wrapper to convert a `&dyn DocFetcher` reference into an owned `DocFetcher`.
@@ -109,13 +109,8 @@ fn planner_read_error(context: String, error: QueryError) -> QueryError {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for FetcherWrapper {
-    async fn blob_bytes(
-        &self,
-        root: defra_core::ListRoot,
-        offset: u64,
-        len: u64,
-    ) -> Result<Vec<u8>> {
-        self.get_fetcher().blob_bytes(root, offset, len).await
+    async fn blob_bytes(&self, source: BlobSource, offset: u64, len: u64) -> Result<Vec<u8>> {
+        self.get_fetcher().blob_bytes(source, offset, len).await
     }
 
     async fn get_all(&self, collection_name: &str) -> Result<Vec<Document>> {

@@ -42,6 +42,8 @@ pieces = { path = "../pieces" }
 
 # Hashing
 rapidhash.workspace = true
+# A piece key's fingerprint, which names the key without revealing it.
+blake3.workspace = true
 
 # Lock-free shared state
 kovan-map.workspace = true

@@ -715,6 +715,11 @@ impl NamespaceView {
         }
     }
 
+    /// The rootstore of the same transaction, with no namespace prefix.
+    pub fn root(&self) -> RootView {
+        RootView::new(self.txn.clone())
+    }
+
     /// A handle to this view that does not keep the transaction in use, so
     /// the transaction can still commit or roll back while it is held.
     pub fn downgrade(&self) -> WeakNamespaceView {

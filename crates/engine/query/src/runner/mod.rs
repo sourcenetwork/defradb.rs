@@ -101,7 +101,7 @@ use crate::mutator::DocMutator;
 use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, TransactionRegistry};
 
 // Re-export for backwards compatibility
-pub use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
+pub use crate::fetcher::{BlobSource, DocFetcher, FetchByIdsResult, IndexScanResult};
 
 struct NoOpDocumentAcp;
 
