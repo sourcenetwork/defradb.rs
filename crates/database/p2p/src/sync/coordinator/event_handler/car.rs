@@ -3,7 +3,7 @@
 use blockstore::{verify_block_cid, Blockstore};
 use cid::Cid;
 
-use crate::access::{BlockClass, ReplyBudget};
+use crate::access::BlockClass;
 use crate::error::Result;
 use crate::message::CarFetchRequest;
 use crate::sync::car::{
@@ -217,7 +217,7 @@ impl SyncCoordinator {
     /// The verdict for a document is not asked here: this block names no
     /// document, so only whether the collection is governed can decide.
     /// Kinds that carry no document data stay served.
-    async fn trusted_block_is_refused(&self, payload: &[u8], budget: &ReplyBudget) -> bool {
+    async fn trusted_block_is_refused(&self, payload: &[u8]) -> bool {
         if defra_core::Signature::from_dag_cbor(payload).is_ok() {
             return false;
         }
@@ -230,8 +230,7 @@ impl SyncCoordinator {
         let Some(collection_version_id) = block.delta.collection_version_id() else {
             return true;
         };
-        self.governed_by_peer_read(collection_version_id, budget)
-            .await
+        self.governed_by_peer_read(collection_version_id).await
     }
 
     async fn filter_car_response_blocks(
@@ -327,7 +326,7 @@ impl SyncCoordinator {
                             // A granted or open peer keeps the blocks it always
                             // received here, unless the payload names a
                             // collection the validator governs.
-                            if trusted && !self.trusted_block_is_refused(payload, &budget).await {
+                            if trusted && !self.trusted_block_is_refused(payload).await {
                                 blocks
                                     .blocks
                                     .push((cid, data.expect("classified from its own payload")));

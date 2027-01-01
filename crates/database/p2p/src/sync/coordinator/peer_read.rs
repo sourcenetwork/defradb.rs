@@ -102,35 +102,23 @@ impl SyncCoordinator {
         false
     }
 
-    /// Whether an installed validator decides anything for `collection_id`,
-    /// spending `budget`. A spent budget counts as governed.
-    pub(super) async fn governed_by_peer_read(
-        &self,
-        collection_id: &str,
-        budget: &ReplyBudget,
-    ) -> bool {
+    /// Whether an installed validator decides anything for `collection_id`.
+    pub(super) async fn governed_by_peer_read(&self, collection_id: &str) -> bool {
         let Some(gate) = self.peer_read.as_ref() else {
             return false;
         };
-        let Some(left) = budget.left() else {
-            return true;
-        };
-        crate::rt::time::timeout(left, gate.governs(collection_id, left))
-            .await
-            .unwrap_or(true)
+        gate.governs(collection_id).await
     }
 
     /// Whether `peer_id` may receive `doc_id` of `collection_id`, spending
     /// `budget`.
     ///
-    /// Asked for each answer and nothing is kept. With no gate installed this
-    /// allows and costs nothing. It runs after every other check this node
-    /// makes and only narrows: a refusal stands whatever the other checks
-    /// allowed, including a rooted CAR grant, a replicator registration and an
-    /// open access mode. `doc_id` `None` names a collection commit, which names
-    /// no document. A spent budget refuses without asking, and refuses
-    /// whatever is left in that reply, also from a collection the validator
-    /// does not govern; the peer gets it when it asks again.
+    /// It runs after every other check this node makes and only narrows: a
+    /// refusal stands whatever the other checks allowed, including a rooted
+    /// CAR grant, a replicator registration and an open access mode. `doc_id`
+    /// `None` names a collection commit, which names no document. A spent
+    /// budget refuses without asking, and refuses the rest of what the
+    /// validator governs in that reply; the peer gets it when it asks again.
     pub(super) async fn may_serve_to(
         &self,
         peer_id: &str,
@@ -141,18 +129,6 @@ impl SyncCoordinator {
         let Some(gate) = self.peer_read.as_ref() else {
             return true;
         };
-        let Some(left) = budget.left() else {
-            budget.spent(peer_id);
-            return false;
-        };
-        match crate::rt::time::timeout(left, gate.decide(peer_id, collection_id, doc_id, left))
-            .await
-        {
-            Ok(verdict) => verdict != PeerReadVerdict::Refused,
-            Err(_) => {
-                budget.exhausted(peer_id);
-                false
-            }
-        }
+        gate.decide(peer_id, collection_id, doc_id, budget).await != PeerReadVerdict::Refused
     }
 }

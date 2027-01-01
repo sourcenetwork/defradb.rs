@@ -109,12 +109,27 @@ impl PeerReadView for SnapshotPeerReadView<'_> {
     }
 }
 
+/// The canonical id of the document an old `doc_id` of `collection` names: `doc_id`
+/// itself when this node maps it to no other id.
+pub async fn canonical_doc_id(
+    db: &Arc<DB>,
+    collection: &CollectionVersion,
+    doc_id: &str,
+) -> crate::Result<Option<String>> {
+    let view = DbMergeView::over_db(db);
+    let canonical = view
+        .canonical_doc_id(&collection.name, doc_id)
+        .await
+        .map_err(crate::Error::Other);
+    view.finish().await;
+    canonical.map(|canonical| Some(canonical.unwrap_or_else(|| doc_id.to_string())))
+}
+
 /// Ask `validator` whether `peer_id` may receive `doc_id` of `collection`.
 ///
 /// All reads of the answer come from one read-only snapshot, taken here and
-/// dropped before this returns. An old id that this node maps to a document is
-/// resolved to that document's canonical id before the validator is asked;
-/// an id it does not map is asked as sent.
+/// dropped before this returns. `doc_id` is the document's canonical id, as
+/// [`canonical_doc_id`] resolves it.
 pub async fn may_receive(
     db: &Arc<DB>,
     validator: &Arc<dyn PeerReadValidator>,
@@ -124,14 +139,6 @@ pub async fn may_receive(
 ) -> crate::Result<bool> {
     let view = DbMergeView::over_db(db);
     let answer = {
-        let canonical = match doc_id {
-            Some(id) => view
-                .canonical_doc_id(&collection.name, id)
-                .await
-                .map_err(crate::Error::Other)?,
-            None => None,
-        };
-        let doc_id = canonical.as_deref().or(doc_id);
         let read = SnapshotPeerReadView {
             view: &view,
             collection: &collection.name,

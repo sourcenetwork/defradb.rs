@@ -45,13 +45,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         // A collection's history, a follower document and a collection this
         // node cannot name are each asked of the check: the history goes out
         // only when the peer may receive some document of the collection, a
-        // follower only when it may receive the follower, and an unknown
-        // collection never.
+        // follower only when it may receive the document whose followers were
+        // asked about and the follower itself, and an unknown collection never.
         family: "Peer read validator",
         name: "INV_NoRefusedDocumentServed on a history, a follower and an unknown collection",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/coordinator/event_handler/branchable_sync.rs handle_branchable_sync_request; crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs following_doc_ids; crates/surfaces/p2p-adapter/src/peer_read_gate.rs DbPeerReadGate::answer",
-        model_ref: "MC_PeerReadValidator_{Green,Red_HistorySkipsCheck,Red_FollowerSkipsCheck,Red_UnknownCollectionServed}.cfg",
+        model_ref: "MC_PeerReadValidator_{Green,Red_HistorySkipsCheck,Red_FollowerSkipsCheck,Red_FollowerOfRefused,Red_UnknownCollectionServed}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -68,14 +68,28 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
-        // One reply has one budget for the check's questions: a validator that
-        // never answers spends no more of the reply's time than that budget,
-        // and the rest of the reply is refused.
+        // One reply has one budget for the check's questions, spent only on the
+        // questions themselves: a validator that never answers spends no more
+        // than that budget, the rest of what the validator governs is refused
+        // without asking, and a collection the check does not govern is still
+        // served.
         family: "Peer read validator",
-        name: "INV_ReplyInTime on one reply's budget",
+        name: "INV_ReplyInTime / INV_NoAskAfterSpent on one reply's budget",
         axis: Tla,
         anchor: "crates/database/p2p/src/access/peer_read.rs ReplyBudget; crates/database/p2p/src/sync/coordinator/peer_read.rs reply_budget, may_serve_to, governed_by_peer_read; crates/surfaces/p2p-adapter/src/peer_read_gate.rs DbPeerReadGate::decide",
-        model_ref: "MC_PeerReadValidator_{Green,Red_PerQuestionBudget}.cfg",
+        model_ref: "MC_PeerReadValidator_{Green,Red_PerQuestionBudget,Red_SpentRefusesUngoverned}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A reply asks the check about a document once: the answer it keeps is
+        // used for the next document of the reply that names the same one, and
+        // costs nothing.
+        family: "Peer read validator",
+        name: "INV_OneAskPerReply on a repeated document",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/access/peer_read.rs ReplyBudget::ask, ReplyBudget::answered; crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs PeerReadHeads",
+        model_ref: "MC_PeerReadValidator_{Green,Red_AskAgain}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

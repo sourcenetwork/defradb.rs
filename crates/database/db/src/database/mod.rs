@@ -440,8 +440,6 @@ pub struct DB {
     migration_generation: AtomicU64,
     /// Whether the database has been closed.
     closed: AtomicBool,
-    /// Whether a peer was started over this database.
-    peer_started: AtomicBool,
     /// Set when the database starts to close, so work parked at a hook (an
     /// index build gate) stops waiting before the pool stops.
     closing: regolith::sync::Event,
@@ -538,7 +536,8 @@ pub struct DB {
     merge_governance: regolith::sync::OnceCell<crate::merge::governance::MergeGovernance>,
     /// The app's say over which documents a peer may receive. Set once,
     /// before any serving path answers.
-    peer_read_validator: regolith::sync::OnceCell<Arc<dyn crate::peer_read::PeerReadValidator>>,
+    peer_read_validator:
+        regolith::sync::OnceCell<Option<Arc<dyn crate::peer_read::PeerReadValidator>>>,
     /// Which replicated documents this node registers with a remote ACP
     /// provider. Set once, before replication starts.
     replica_registration: regolith::sync::OnceCell<Arc<crate::merge::ReplicaRegistration>>,
@@ -712,7 +711,6 @@ impl DB {
             txn_id_counter: AtomicU64::new(0),
             migration_generation: AtomicU64::new(0),
             closed: AtomicBool::new(false),
-            peer_started: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
             close_state: AtomicU8::new(0),
             close_changed: regolith::sync::Notify::new(),
@@ -1042,25 +1040,23 @@ impl DB {
         &self,
         validator: Arc<dyn crate::peer_read::PeerReadValidator>,
     ) -> Result<()> {
-        // Set before the look: a peer that starts meanwhile sees the validator.
-        let second = self.peer_read_validator.set(validator).is_err();
-        if second || self.peer_started.load(Ordering::SeqCst) {
-            return Err(Error::Other(
-                "install the peer-read validator before the peer starts".into(),
-            ));
-        }
-        Ok(())
+        // One decision: a started peer has already filled the cell with none.
+        self.peer_read_validator.set(Some(validator)).map_err(|_| {
+            Error::Other("install the peer-read validator before the peer starts".into())
+        })
     }
 
     /// Record that a peer runs over this database, so the peer-read validator
     /// can no longer be installed.
     pub fn mark_peer_started(&self) {
-        self.peer_started.store(true, Ordering::SeqCst);
+        let _ = self.peer_read_validator.set(None);
     }
 
     /// The installed peer-read validator, if any.
     pub fn peer_read_validator(&self) -> Option<&Arc<dyn crate::peer_read::PeerReadValidator>> {
-        self.peer_read_validator.get()
+        self.peer_read_validator
+            .get()
+            .and_then(|installed| installed.as_ref())
     }
 
     /// Register replicated documents of the listed collections with a remote

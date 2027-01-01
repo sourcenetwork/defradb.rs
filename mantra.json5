@@ -107,6 +107,8 @@
             { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_stored_l_build.rs" },
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/if_missing.rs" },
             { path: "crates/database/db/tests/database/", source: "content", pattern: "*/legacy_diskann_l_build.rs" },
+            // The refused installs name no testo client call, so the crate test holds them.
+            { path: "crates/database/db/tests/database/", source: "content", pattern: "*/db.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
             // Testo cannot inspect the raw CRDT byte before collection validation.

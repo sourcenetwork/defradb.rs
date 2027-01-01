@@ -95,19 +95,21 @@ the peer id the transport proves and never one a request names, the
 collection's id and name, the document id if there is one, and a read-only
 view of this node's copy of the document, read from one snapshot taken for
 the check and dropped after it; the validator may await while deciding, and
-nothing it decides is cached, so a peer that loses access gets nothing from
-the next answer on. An old document id this node still maps to a document is
-resolved to that document's canonical id before the validator is asked, so
-one document is asked about under one id; an id the node does not map is
-asked as sent. The check only narrows: it runs after every existing
+nothing it decides is kept beyond the reply, so a peer that loses access gets
+nothing from the next reply on. Each document is asked about once per reply.
+An old document id this node still maps to a document is resolved to that
+document's canonical id before the validator is asked (`.old_id`). The check
+only narrows: it runs after every existing
 check and vetoes a document, a block, a rooted CAR grant, a replicator
 registration and `AccessMode::Open`, and it never grants what another
 check refuses. A validator has 10 seconds for one question and one reply
-spends at most 20 seconds on the validator's questions. A question that has
-not been answered in its time counts as a refusal, and the peer is answered as
-for a refused document. Once the reply's budget is spent, the rest of the
-reply is refused without asking, also from a collection the validator does not
-govern; the peer gets that part when it asks again. With no
+spends at most 20 seconds on the validator's questions, and the node's own
+work does not count. A question that has not been answered in its time counts
+as a refusal, and the peer is answered as
+for a refused document. Once the reply's budget is spent, the rest of what the
+validator governs is refused without asking; a collection it does not govern
+is served whatever was spent. The retry asks in smaller requests
+(`defra.net.sync.retry_parts`), so it gets further than the one before. With no
 validator installed nothing changes, and a collection its `governs` returns
 false for is served as before. A refused peer sees exactly what it sees when
 it asks this node for a document the node never held: the call itself
@@ -171,14 +173,16 @@ block is served as before, and the validator is not asked about it.
 # `defra.peer_read_validator.reply_budget`: One reply spends at most 20 seconds on the validator
 
 - **Parents:** ["defra.peer_read_validator"]
-- **Scope:** "a crate test, not testo: the silent gate in `crates/database/p2p/tests/unit/peer_read_gate.rs` (`one_reply_budget_refuses_every_document_a_silent_gate_is_asked_about`, `one_reply_budget_refuses_every_car_block_a_silent_gate_is_asked_about`) shortens the reply through `SyncCoordinator::peer_read_reply_limit` and no testo client can hold a validator silent"
+- **Scope:** "a crate test, not testo: the silent gate and the counting gate in `crates/database/p2p/tests/unit/peer_read_gate.rs` (`one_reply_budget_refuses_every_document_a_silent_gate_is_asked_about`, `one_reply_budget_refuses_every_car_block_a_silent_gate_is_asked_about`, `each_document_of_a_reply_is_asked_about_once`, `an_ungoverned_collection_is_served_after_the_budget_is_spent`, `a_budget_spent_on_followers_fails_the_reply`) and the real gate in `crates/surfaces/p2p-adapter/src/peer_read_gate_chunk_tests.rs` (`thirty_chunks_of_one_parent_cost_one_question`, `the_gates_own_work_does_not_spend_the_reply`) shortens the reply through `SyncCoordinator::peer_read_reply_limit` and `DbPeerReadGate::with_limit`, and no testo client can hold a validator silent or replace the gate"
 
-A reply spends at most 20 seconds on the validator's questions, whether it
-answers two documents, five documents or every block of a CAR request. A
-question that has not been answered when the reply's budget is spent is a
-refusal, and the rest of that reply is refused without asking the validator
-again, so a peer asking about many documents of a validator that never
-answers is refused each of them and answered within the budget.
+A reply spends at most 20 seconds on the validator's questions; the node's own
+work does not count. Each document is asked about once per reply, and a chunk
+as its parent, so the chunks of one document cost one question. A question not
+answered when that time is used up is a refusal, and the rest of what the
+validator governs is refused without asking it. A collection it does not govern
+is served whatever was spent. A document sync reply that runs out of time while
+it judges which documents follow another fails as a whole rather than send a
+short list.
 
 # `defra.peer_read_validator.chunk`: A chunk is judged by its parent document
 
@@ -210,7 +214,18 @@ refusal; the reason is only in this node's debug log.
 
 `DB::set_peer_read_validator` succeeds once, before a peer starts over the
 database. A second call, or a call after the peer started, fails with
-`install the peer-read validator before the peer starts`.
+`install the peer-read validator before the peer starts`. A refused install
+changes nothing: what was installed before stays, and a late one leaves nothing
+installed.
+
+# `defra.peer_read_validator.old_id`: An old document id is judged by its current one
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scope:** "a crate test, not testo: `crates/surfaces/p2p-adapter/src/peer_read_gate.rs` plants a document id alias, which no testo client can write"
+
+An old document id this node still maps to a document is resolved to that
+document's canonical id before the validator is asked, so one document is
+asked about under one id; an id the node does not map is asked as sent.
 
 # `defra.node_options`: Options every node entry point takes
 
