@@ -113,6 +113,11 @@ impl PincTransport {
         .await
     }
 
+    /// Read the topic worker without sending a command to the endpoint.
+    pub fn topic_worker_status(&self) -> crate::TopicWorkerStatus {
+        self.publishes.progress.status()
+    }
+
     /// The publishes of this node that failed where no caller heard of it
     /// (hub or direct), were refused, or were retried.
     pub fn publish_stats(&self) -> PublishStats {

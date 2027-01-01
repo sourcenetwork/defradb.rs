@@ -180,7 +180,10 @@ pub trait P2POperations: defra_core::thread_bounds::MaybeSendSync {
     /// Live snapshot of sync resource state (push backlog occupancy,
     /// per-peer backlog, pending DAGs, overload counters) for diagnostics
     /// and downstream conformance (#1099). The JSON shape is owned by
-    /// `p2p::sync::SyncStatus`. Transports without a sync coordinator
+    /// `p2p::sync::SyncStatus`. PINC adds `topic_worker`. If endpoint diagnostics
+    /// do not finish in two seconds, only `topic_worker` and
+    /// `diagnostics_timed_out: true` are returned. Absent counters are unknown.
+    /// Transports without a sync coordinator
     /// return `Null`.
     async fn sync_status(&self) -> P2PResult<serde_json::Value> {
         Ok(serde_json::Value::Null)

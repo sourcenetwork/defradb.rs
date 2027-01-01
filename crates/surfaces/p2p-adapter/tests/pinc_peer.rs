@@ -584,6 +584,10 @@ async fn max_active_completions_reaches_the_started_peer() {
 
         assert_eq!(peer.coordinator.completion_capacity(), expected);
         let status = peer.ops.sync_status().await.expect("sync status");
+        assert!(matches!(
+            status["topic_worker"].as_str(),
+            Some("starting" | "running")
+        ));
         assert_eq!(
             status["request_dispatch"]["completion_capacity"],
             serde_json::json!(expected)
