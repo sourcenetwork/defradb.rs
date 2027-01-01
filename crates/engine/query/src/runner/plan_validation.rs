@@ -2,8 +2,10 @@
 
 use schema::CollectionVersion;
 
+use crate::blob_select::read_from;
 use crate::error::{QueryError, Result};
 use crate::mapper::{Filter, FilterOp, Requestable, Select};
+use crate::view_source::{selected_from, SourceCollections};
 
 use super::plan_formatting::format_graphql_conditions;
 
@@ -59,12 +61,15 @@ fn aliased_field(key: &str, select: Option<&Select>) -> Option<String> {
 /// The collection an aggregate target's filter reads: the select's own for a
 /// plain or grouped aggregate, the related one for a relation aggregate. `None`
 /// when that collection is not loaded, so the filter cannot be checked.
-fn aggregate_filter_collection<'a>(
+fn aggregate_filter_collection<'a, C>(
     select: &Select,
     host_name: &str,
     collection: &'a CollectionVersion,
-    collections: &'a [CollectionVersion],
-) -> Option<&'a CollectionVersion> {
+    collections: &'a C,
+) -> Option<&'a CollectionVersion>
+where
+    C: SourceCollections + ?Sized,
+{
     if host_name.is_empty()
         || host_name == "GROUP"
         || host_name == select.collection_name
@@ -72,8 +77,7 @@ fn aggregate_filter_collection<'a>(
     {
         return Some(collection);
     }
-    let host = collection.field_by_name(host_name)?;
-    schema::related_collection(collection, &host.kind, collections)
+    selected_from(collection, host_name, collections)
 }
 
 /// A `_like`-family operator on a Blob field of `collection`, under `conditions`.
@@ -187,11 +191,14 @@ fn blob_members_in(select: &Select, collection: &CollectionVersion) -> Result<()
 /// The Blob refusals a select owes: no pattern operator in its filter, no
 /// order by a Blob, and the same for every aggregate target filter and child
 /// select, which read other collections of their own.
-pub(crate) fn blob_checks_in(
+pub(crate) fn blob_checks_in<C>(
     select: &Select,
     collection: &CollectionVersion,
-    collections: &[CollectionVersion],
-) -> Result<()> {
+    collections: &C,
+) -> Result<()>
+where
+    C: SourceCollections + ?Sized,
+{
     blob_members_in(select, collection)?;
     if let Some(filter) = select.filter.as_ref() {
         if let Some(error) = blob_pattern_in(filter.conditions(), collection, Some(select)) {
@@ -242,20 +249,7 @@ pub(crate) fn blob_checks_in(
         let Requestable::Select(child) = requestable else {
             continue;
         };
-        let target = if child.general_join.is_some() {
-            collections
-                .iter()
-                .find(|loaded| loaded.name == child.collection_name)
-        } else if child.field.name == "GROUP" {
-            // The grouped documents are the host collection's own.
-            Some(collection)
-        } else {
-            collection
-                .field_by_name(&child.field.name)
-                .filter(|field| field.kind.is_relation())
-                .and_then(|field| schema::related_collection(collection, &field.kind, collections))
-        };
-        if let Some(target) = target {
+        if let Some(target) = read_from(child, collection, collections) {
             blob_checks_in(child, target, collections)?;
         }
     }

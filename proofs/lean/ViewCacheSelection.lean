@@ -5,7 +5,8 @@ needs a field list. The view declares its fields; its source query names
 fields too, but a lens on the view can add fields the source never names.
 So the list is built from the view's fields: every plain field the view
 declares, and every relation field the source query gives an inner selection
-for, with that inner selection. A `Blob` field is always given an inner
+for, with that inner selection. A field inside it that has fields of its own
+is asked for by the name the view answers it under. A `Blob` field is always given an inner
 selection, because a bare `Blob` select is refused: the source's own inner
 selection when it has one, and `{ hash size }` when it does not, which is the
 identity a value can answer without reading its bytes. Fields whose names
