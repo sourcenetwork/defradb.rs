@@ -177,6 +177,10 @@ impl DocFetcher for PreparationFetcher<'_> {
         ))
     }
 
+    async fn view_runs_live(&self, collection_id: u32) -> Result<bool> {
+        self.base.view_runs_live(collection_id).await
+    }
+
     async fn open_view_cache_stream(
         &self,
         collection_id: u32,

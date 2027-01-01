@@ -116,6 +116,10 @@ pub struct PincP2PAdapter {
     tracked_documents: Arc<HopscotchMap<String, (), RandomState>>,
     nac_checker: Option<Arc<dyn db::NodeAccessChecker>>,
     network: p2p::network::Network,
+    view_puller: Option<Arc<crate::view_pull::ViewPuller>>,
+    view_pusher: Option<Arc<crate::view_push::ViewPusher>>,
+    /// The switch pull loops' driver, which the database holds only weakly.
+    switch_pull: Option<Arc<dyn db::ViewSwitchDriver>>,
     replicator_change_gate: Option<Arc<dyn crate::ReplicatorChangeGate>>,
 }
 
@@ -266,6 +270,9 @@ impl PincP2PAdapter {
             tracked_documents,
             nac_checker: Some(nac_checker),
             network,
+            view_puller: None,
+            view_pusher: None,
+            switch_pull: None,
             replicator_change_gate: None,
         }
     }
@@ -284,6 +291,25 @@ impl PincP2PAdapter {
         if let Some(gate) = &self.replicator_change_gate {
             gate.between_disk_and_live(change).await;
         }
+    }
+
+    /// Subscribes to the topics of views added to the P2P collections, and
+    /// lists its pushes' refusals in the sync status, with `pusher`.
+    pub fn with_view_pusher(mut self, pusher: Arc<crate::view_push::ViewPusher>) -> Self {
+        self.view_pusher = Some(pusher);
+        self
+    }
+
+    /// Keeps the driver of this node's switch pull loops alive with the adapter.
+    pub fn with_switch_pull(mut self, driver: Arc<dyn db::ViewSwitchDriver>) -> Self {
+        self.switch_pull = Some(driver);
+        self
+    }
+
+    /// Pulls views named by `SyncDocuments` with `puller`.
+    pub fn with_view_puller(mut self, puller: Arc<crate::view_pull::ViewPuller>) -> Self {
+        self.view_puller = Some(puller);
+        self
     }
 
     pub fn with_replicator_push_options(mut self, options: ReplicatorPushOptions) -> Self {
@@ -412,6 +438,9 @@ impl PincP2PAdapter {
             tracked_documents: Arc::clone(&self.tracked_documents),
             nac_checker: self.nac_checker.clone(),
             network: self.network.clone(),
+            view_puller: self.view_puller.clone(),
+            view_pusher: self.view_pusher.clone(),
+            switch_pull: self.switch_pull.clone(),
             replicator_change_gate: self.replicator_change_gate.clone(),
         }
     }
@@ -536,6 +565,9 @@ impl P2POperations for PincP2PAdapter {
                 .as_ref()
                 .map(|checker| db::bound_node_access_checker(Arc::clone(checker), context.clone())),
             network: self.network.clone(),
+            view_puller: self.view_puller.clone(),
+            view_pusher: self.view_pusher.clone(),
+            switch_pull: self.switch_pull.clone(),
             replicator_change_gate: self.replicator_change_gate.clone(),
         }))
     }
@@ -589,6 +621,17 @@ impl P2POperations for PincP2PAdapter {
                 "push_retry_markers".to_string(),
                 serde_json::to_value(pusher.push_retry_marker_stats().await?)
                     .map_err(|error| P2PError::transport(error.to_string()))?,
+            );
+        }
+        if let (Some(pusher), Some(object)) = (self.view_pusher.as_ref(), status.as_object_mut()) {
+            object.insert(
+                "view_push_refused".to_string(),
+                serde_json::to_value(pusher.refusals())
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+            );
+            object.insert(
+                "view_push_pending_bytes".to_string(),
+                serde_json::Value::from(pusher.pending_bytes()),
             );
         }
         Ok(status)
@@ -833,16 +876,20 @@ impl P2POperations for PincP2PAdapter {
         let addr_str = addr.ok_or_else(|| P2PError::invalid_input("address is required"))?;
         let (peer_id, direct_addrs) = parse_public_peer_addr(addr_str)
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
-
         let effective_collections = if collections.is_empty() {
             if let Some(ref pusher) = self.doc_pusher {
-                pusher.list_collections()?
+                let every = pusher.list_collections()?;
+                pusher.warn_unsyncable_views(&every).await?;
+                every
             } else {
                 return Err(P2PError::unsupported(
                     "no database context to list collections",
                 ));
             }
         } else {
+            if let Some(ref pusher) = self.doc_pusher {
+                pusher.refuse_unsyncable_views(&collections).await?;
+            }
             collections
         };
         let effective_collections =
@@ -1180,11 +1227,17 @@ impl P2POperations for PincP2PAdapter {
                     }
                 })
                 .collect::<P2PResult<Vec<_>>>()?;
+            if let Some(ref pusher) = self.doc_pusher {
+                pusher.refuse_unsyncable_views(&topic_ids).await?;
+            }
 
             coordinator
                 .subscribe_collections(&topic_ids)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
+            if let Some(pusher) = self.view_pusher.as_ref() {
+                pusher.subscribe_views(&topic_ids).await?;
+            }
 
             Ok(())
         } else {
@@ -1219,6 +1272,9 @@ impl P2POperations for PincP2PAdapter {
                 .unsubscribe_collections(&topic_ids)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
+            if let Some(pusher) = self.view_pusher.as_ref() {
+                pusher.unsubscribe_views(&topic_ids).await?;
+            }
 
             Ok(())
         } else {
@@ -1305,12 +1361,40 @@ impl P2POperations for PincP2PAdapter {
     ) -> P2PResult<()> {
         self.check_nac(acp::nac::NodePermission::P2pSyncDocuments)
             .await?;
+        if let Some(puller) = self.view_puller.as_ref() {
+            if let Some(view) = puller.view(collection_name).await? {
+                crate::view_pull::refuse_doc_ids(collection_name, &doc_ids)?;
+                if let Some(pusher) = self.doc_pusher.as_ref() {
+                    pusher.refuse_unsyncable_view_pull(collection_name).await?;
+                }
+                if view.maintained_here {
+                    return Err(P2PError::invalid_input(format!(
+                        "view {collection_name} is maintained on this node, which takes no \
+                         other node's versions of it yet"
+                    )));
+                }
+                let peers = p2p::P2PTransport::connected_peers(&self.transport)
+                    .await
+                    .map_err(|error| {
+                        P2PError::transport(format!("failed to get connected peers: {error}"))
+                    })?;
+                return puller
+                    .sync(
+                        &view,
+                        collection_name,
+                        peers,
+                        timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT),
+                    )
+                    .await;
+            }
+        }
         let pusher = self
             .doc_pusher
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("no database context for sync"))?;
         pusher.validate_collection_exists(collection_name)?;
         pusher.require_history(collection_name, "a document sync")?;
+        pusher.refuse_unsyncable_view_pull(collection_name).await?;
 
         let event_bus = self
             .event_bus

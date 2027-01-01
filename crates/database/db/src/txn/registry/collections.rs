@@ -171,7 +171,12 @@ impl DbTransactionRegistry {
                                 if let Some(commit) = &commit {
                                     commit.landed();
                                 }
-                                db.settle_owed_reindexes_with_commit(commit.as_ref()).await
+                                db.settle_owed_reindexes_with_commit(commit.as_ref()).await;
+                                let owed = db.clone();
+                                db.beside_commit(commit, "db::view_build_start", async move {
+                                    owed.build_owed_views().await;
+                                })
+                                .await;
                             })
                         })))?;
                         Ok(target)
@@ -269,13 +274,15 @@ impl DbTransactionRegistry {
                 drop(systemstore);
 
                 if was_active {
-                    let collection_id = target.collection_id.clone();
+                    let deactivated = target.clone();
                     txn.on_commit(OnCommit::Ordered(Box::new(move || {
                         db.collections.rcu(|old| {
                             let mut cache = old.clone();
-                            cache.remove_id(&collection_id);
+                            cache.remove_id(&deactivated.collection_id);
                             cache
                         });
+                        db.view_switches
+                            .end_latest(&deactivated, ::views::AbandonReason::Deactivated);
                     })))?;
                     caches.invalidate();
                 }

@@ -91,6 +91,16 @@ impl NodeProcess {
         }
     }
 
+    /// What the node reports of where its worker pool runs.
+    pub fn workers(&self) -> crate::Result<String> {
+        self.send("workers")?;
+        let line = self.line()?;
+        match line.strip_prefix("workers ") {
+            Some(report) => Ok(report.to_owned()),
+            None => Err(Error::CrashWorkers(line)),
+        }
+    }
+
     /// Stop the node in order and wait for its process to exit.
     pub fn stop(&self) -> crate::Result<()> {
         self.send("stop")?;

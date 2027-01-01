@@ -54,8 +54,14 @@
 //!   waiter waits for moves the generation after it, so a wake is never
 //!   lost.
 //!
+//! Post-commit work that runs long, a view's build, is a task of its own
+//! which begins ordinary transactions. The commit waits for it only while its
+//! caller does ([`CommitToken::caller_left`]): once the caller has left, the
+//! task's next transaction waits for the fence, so the commit must end first.
+//!
 //! The protocol is `proofs/tla/CommitFence.tla`, with post-commit work in
-//! `proofs/tla/PostCommitFence.tla`; the swap and durable-entry laws are
+//! `proofs/tla/PostCommitFence.tla` and long work beside a commit in
+//! `proofs/tla/PostCommitBuild.tla`; the swap and durable-entry laws are
 //! `proofs/lean/CommitFence/Swap.lean`.
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -180,6 +186,22 @@ impl CommitToken {
         let before = self.0.state.fetch_or(DURABLE, Ordering::AcqRel);
         if before & (ABANDONED | DURABLE | FINISHED) == ABANDONED {
             self.0.fences.enter_durable();
+        }
+    }
+
+    /// Completes once the commit's caller has stopped waiting for it. The
+    /// commit is marked durable first ([`landed`](Self::landed)), so a caller
+    /// that leaves later enters the durable half, which wakes this
+    /// (`proofs/tla/PostCommitBuild.tla`).
+    pub(crate) async fn caller_left(&self) {
+        self.landed();
+        loop {
+            // Armed before the look, so a leave after it wakes us.
+            let changed = self.0.fences.cleared.notified();
+            if self.0.abandoned() {
+                return;
+            }
+            changed.await;
         }
     }
 }

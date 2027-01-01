@@ -17,8 +17,8 @@ list (its value would be lost from every cached item), a `Blob` field is
 asked for bare (the query would be refused), or a field the view does not
 declare is asked for.
 
-Rust owner: crates/database/db/src/view/selection.rs `cache_selection`, used by
-crates/database/db/src/view/ops.rs `DB::build_view_cache`.
+Rust owner: crates/database/views/src/selection.rs `cache_selection`, used by
+crates/database/db/src/view/paged.rs `DB::view_output`.
 -/
 namespace ViewCacheSelection
 
