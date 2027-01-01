@@ -40,6 +40,23 @@ pub const PUBLISHED: &[u8] = &[];
 /// that links it): the delta is applied, and the head is not published.
 pub const APPLIED: &[u8] = b"a";
 
+/// The name in a document's set that marks it as having held an encrypted
+/// block. Every head's name has a `/`, so this is no head's.
+const ENCRYPTED: &[u8] = b"!encrypted";
+
+/// Mark the document as having held an encrypted block, for good: the mark is
+/// only ever superseded ahead, and with no head of its name to add, nothing
+/// takes it out of the set (`proofs/lean/ViewEncryptedSkip.lean`).
+pub fn mark_encrypted(write: &mut Write) {
+    write.supersede_ahead(ENCRYPTED);
+}
+
+/// Whether the document ever held an encrypted block. Nothing else says so to
+/// a view that syncs, so whatever stores an encrypted block must set the mark.
+pub fn is_marked_encrypted(set: &Set) -> bool {
+    set.is_ahead(ENCRYPTED)
+}
+
 /// The name of a head in its document's set.
 pub fn name(field: &str, cid: &Cid) -> Vec<u8> {
     let cid = CidText::new(cid);

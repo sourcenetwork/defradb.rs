@@ -23,14 +23,13 @@ pub mod migration;
 mod scan;
 pub mod stream;
 
-use bytes::Bytes;
 use rapidhash::{RapidHashMap, RapidHashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use document::Document;
 use lens::{TargetedHistoryLink, TransformStore};
-use query::runner::{DocFetcher, FetchByIdsResult};
+use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
 
 use crate::collection::provider::TxnCollectionProvider;
 use crate::database::DB;
@@ -208,6 +207,15 @@ impl LensedDocFetcher {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for LensedDocFetcher {
+    async fn blob_bytes(
+        &self,
+        source: BlobSource,
+        offset: u64,
+        len: u64,
+    ) -> query::error::Result<Vec<u8>> {
+        query::fetcher::read_blob_bytes(self.db.piece_store(), source, offset, len).await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn change_node_admin_relationship(
         &self,
@@ -928,8 +936,8 @@ impl DocFetcher for LensedDocFetcher {
             })
     }
 
-    async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
-        self.get_view_cache_items_impl(collection_id).await
+    async fn view_runs_live(&self, collection_id: u32) -> query::error::Result<bool> {
+        crate::read::view_cache::runs_live(&*self.shared_txn()?, collection_id).await
     }
 
     async fn open_view_cache_stream(

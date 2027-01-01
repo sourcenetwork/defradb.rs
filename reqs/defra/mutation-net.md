@@ -17,7 +17,7 @@ A created document (single or a JSON array of several) is returned by a later `U
 - **Parents:** ["go.mutation.add"]
 - **Scenarios:** ["mutation.add.with-default-jsonbool-value-should-be-set", "mutation.add.with-default-jsondeep-object-value-should-be-set", "mutation.add.with-default-jsonfloat-value-should-be-set", "mutation.add.with-default-jsonint-value-should-be-set", "mutation.add.with-default-jsonnull-value-return-error", "mutation.add.with-default-jsonobject-values-should-be-set", "mutation.add.with-default-value-no-value-provided-added-twice-unique-index-returns-error", "mutation.add.with-default-values-nil-values-provided-sets-nil-value", "mutation.add.with-default-values-no-values-provided-sets-default-value", "mutation.add.with-default-values-values-provided-sets-value"]
 
-Omitted fields take their `@default(value: ...)` for Boolean, DateTime, String, Int, Float, Float32, Float64, JSON and Blob; explicit nulls store null and provided values win. JSON defaults may be int, float, bool, an object or a nested object (returned as canonical sorted-key JSON text); `@default(value: null)` on a JSON field fails schema creation with `default value is invalid`. A defaulted value still counts for a unique index: a second doc defaulting to the same `name` fails with `can not index a doc's field(s) that violates unique index`.
+Omitted fields take their `@default(value: ...)` for Boolean, DateTime, String, Int, Float, Float32, Float64, JSON and Blob; explicit nulls store null and provided values win. A Blob default is the base64 of its bytes (`defra.blob.write`), and it is applied to every document that omits the field; a Blob default that names bytes the node does not hold fails collection creation with `default field value is invalid. Collection: <name>, Inner: Field '<field>' default holds no bytes`. JSON defaults may be int, float, bool, an object or a nested object (returned as canonical sorted-key JSON text); `@default(value: null)` on a JSON field fails schema creation with `default value is invalid`. A defaulted value still counts for a unique index: a second doc defaulting to the same `name` fails with `can not index a doc's field(s) that violates unique index`.
 
 # `go.mutation.duplicate`: Identical content yields the same docID and is rejected
 
@@ -369,7 +369,7 @@ After two disconnected writers set the same `DateTime` to `2024-01-15T10:30:00.5
 - **Parents:** ["defra.crdt.lww_projection"]
 - **Scenarios:** ["mutation::update::field_kinds::register_values::blob_array_ties_match_local_bytes"]
 
-At equal priority, Blob `02` wins over Blob `01` whichever writer receives the other value as an array of bytes.
+At equal priority two writers keep the same Blob, whichever of them receives the other's value as an array of bytes: of Blob `01` and Blob `02` both keep `02`. The order is that of the hashes and says nothing about the bytes.
 
 # `defra.crdt.lww_projection.index`: Unique indexes compare stored Float32 values
 
@@ -505,12 +505,12 @@ An upsert on a `@crdt(type: text)` field that finds no document adds it with the
 
 When `SyncCollectionVersions` fetches a view version whose query source names a lens, the receiving node commits that lens's config as if it had added the lens itself, then registers it. A view on the receiving node can then name the lens with `AddView(transform_cid)`, before and after the node restarts; it never fails with `lens CID not found`.
 
-# `defra.net.sync.view_is_non_materialized`: A synced view arrives non-materialized
+# `defra.net.sync.view_storage`: A synced view is stored as the receiving node stores it
 
 - **Parents:** ["go.net.sync.collection_version_view"]
-- **Scenarios:** ["net::sync::collection_version::view_materialization::a_synced_materialized_view_is_non_materialized", "net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized"]
+- **Scenarios:** ["net::sync::collection_version::view_materialization::a_views_first_synced_version_is_on_demand", "net::sync::collection_version::view_materialization::a_synced_patched_view_keeps_the_active_versions_storage"]
 
-A collection definition block carries a view's query, not whether the view was materialized on its origin node. As in Go, every view version received over P2P, a patch included, is inactive and non-materialized even when the source node materialized it. Once activated, the view reads its source live, so a source document committed afterwards appears without `RefreshViews`; refreshing the view is a successful no-op until a local patch materializes it.
+A collection definition block carries a view's query, not how its origin node stores the view. Every view version received over P2P, a patch included, arrives inactive, with this node's own settings (`defra.view.settings.local`): those of the version active here, or, for a view's first version, `ViewStorage` `OnDemand`, so activating it runs its queries live and stores nothing. Patching it to `Dagless` or `Materialized` stores it. Activating a stored version builds its output from the sources this node holds, and a node that lacks any of their collections takes the output of a `Materialized` one from its peers (`defra.view.sync.view_only`). As in Go, a view's first received version is not materialized, and refreshing it is a no-op until a local patch stores it.
 
 # `defra.net.migrated_counter_merge`: An old-version counter update merges through a lens once
 

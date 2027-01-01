@@ -39,6 +39,8 @@ mod peer_details;
 #[cfg(feature = "pinc")]
 mod peer_read_gate;
 #[cfg(feature = "pinc")]
+mod pieces;
+#[cfg(feature = "pinc")]
 mod pinc;
 
 #[cfg(feature = "pinc")]
@@ -73,6 +75,10 @@ mod schema_history;
 mod transport_doc_pusher;
 #[cfg(feature = "pinc")]
 mod transport_version_syncer;
+#[cfg(feature = "pinc")]
+pub mod view_pull;
+#[cfg(feature = "pinc")]
+pub mod view_push;
 
 #[cfg(feature = "pinc")]
 mod compiled_query_sharing;
@@ -82,6 +88,8 @@ pub use bootstrap::{bootstrap_dials, BootstrapDials};
 pub use compiled_query_sharing::spawn_compiled_query_sharing;
 #[cfg(feature = "pinc")]
 pub use peer_details::PeerPushRetries;
+#[cfg(feature = "pinc")]
+pub use pieces::{PieceReply, PieceRequest, Want, PROTOCOL as PIECES_PROTOCOL};
 #[cfg(feature = "pinc")]
 pub use pinc::PincP2PAdapter;
 #[cfg(all(feature = "pinc", feature = "kms"))]

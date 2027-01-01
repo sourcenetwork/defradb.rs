@@ -770,25 +770,25 @@ fn query_simple_with_blob_order_ascending() {
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "Name": "John", "Raw": "21" })),
+                doc_map: Some(json!({ "Name": "John", "Raw": "IQ==" })),
                 ..Default::default()
             }
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "Name": "Bob", "Raw": "32" })),
+                doc_map: Some(json!({ "Name": "Bob", "Raw": "Mg==" })),
                 ..Default::default()
             }
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "Name": "Carlo", "Raw": "55" })),
+                doc_map: Some(json!({ "Name": "Carlo", "Raw": "VQ==" })),
                 ..Default::default()
             }
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "Name": "Alice", "Raw": "19" })),
+                doc_map: Some(json!({ "Name": "Alice", "Raw": "MQ==" })),
                 ..Default::default()
             }
             .into(),
@@ -797,23 +797,14 @@ fn query_simple_with_blob_order_ascending() {
                     query {
                                         Users(order: {Raw: ASC}) {
                                             Name
-                                            Raw
+                                            Raw { hash }
                                         }
                                     }
                 "#
                 .into(),
-                expected_data: json!({
-                    "Users": [
-                        { "Name": "Alice", "Raw": "19" },
-                        { "Name": "John", "Raw": "21" },
-                        { "Name": "Bob", "Raw": "32" },
-                        { "Name": "Carlo", "Raw": "55" },
-                    ],
-                }),
-                common: Common {
-                    compare: Some(true),
-                    ..Default::default()
-                },
+                expected_error: Some(
+                    "ordering is not supported on a Blob field. Field: Users.Raw".into(),
+                ),
                 ..Default::default()
             }
             .into(),
@@ -842,25 +833,25 @@ fn query_simple_with_blob_order_descending() {
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "Name": "John", "Raw": "21" })),
+                doc_map: Some(json!({ "Name": "John", "Raw": "IQ==" })),
                 ..Default::default()
             }
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "Name": "Bob", "Raw": "32" })),
+                doc_map: Some(json!({ "Name": "Bob", "Raw": "Mg==" })),
                 ..Default::default()
             }
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "Name": "Carlo", "Raw": "55" })),
+                doc_map: Some(json!({ "Name": "Carlo", "Raw": "VQ==" })),
                 ..Default::default()
             }
             .into(),
             AddDoc {
                 collection: "Users".into(),
-                doc_map: Some(json!({ "Name": "Alice", "Raw": "19" })),
+                doc_map: Some(json!({ "Name": "Alice", "Raw": "MQ==" })),
                 ..Default::default()
             }
             .into(),
@@ -869,23 +860,14 @@ fn query_simple_with_blob_order_descending() {
                     query {
                                         Users(order: {Raw: DESC}) {
                                             Name
-                                            Raw
+                                            Raw { hash }
                                         }
                                     }
                 "#
                 .into(),
-                expected_data: json!({
-                    "Users": [
-                        { "Name": "Carlo", "Raw": "55" },
-                        { "Name": "Bob", "Raw": "32" },
-                        { "Name": "John", "Raw": "21" },
-                        { "Name": "Alice", "Raw": "19" },
-                    ],
-                }),
-                common: Common {
-                    compare: Some(true),
-                    ..Default::default()
-                },
+                expected_error: Some(
+                    "ordering is not supported on a Blob field. Field: Users.Raw".into(),
+                ),
                 ..Default::default()
             }
             .into(),

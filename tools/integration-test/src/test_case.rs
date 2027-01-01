@@ -41,6 +41,8 @@ pub struct State {
     pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
     /// Root-only pushers kept connected for the rest of the test.
     pub pushers: crate::actions::KeptPushers,
+    /// Peers a test keeps while they take part in a view's sync.
+    pub view_peers: crate::actions::KeptViewPeers,
     /// The block backup files the test wrote, by name.
     pub backups: crate::actions::BackupFiles,
     /// How many nodes the test has started, Go's next node index.
@@ -724,7 +726,7 @@ impl TestCase {
             eprintln!("skipped: {reason}");
             return;
         }
-        trace_from_env();
+        trace_from_env(self.actions().iter().any(expects_log));
         let actions = testo::multiplier::apply(&self.actions, &multipliers);
         let actions = with_stub_embedder(&actions);
         let action_gate_nodes: rapidhash::RapidHashSet<_> = actions
@@ -765,6 +767,14 @@ fn starts_process(action: &Actions) -> bool {
     match action {
         Actions::NewNode(node) => node.process.is_some(),
         Actions::Parallel(group) => group.actions.iter().any(starts_process),
+        _ => false,
+    }
+}
+
+fn expects_log(action: &Actions) -> bool {
+    match action {
+        Actions::ExpectLog(_) => true,
+        Actions::Parallel(group) => group.actions.iter().any(expects_log),
         _ => false,
     }
 }
@@ -838,15 +848,28 @@ impl TestCase {
 }
 
 /// With `DEFRA_TEST_TRACE` set (a tracing filter, such as `p2p=debug`), the in-process nodes' traces
-/// go to the test's own output, which the test runner shows only when the test fails.
-fn trace_from_env() {
-    let Ok(filter) = std::env::var("DEFRA_TEST_TRACE") else {
+/// go to the test's own output, which the test runner shows only when the test fails. With
+/// `capture`, their warnings and errors are kept for `ExpectLog` too.
+fn trace_from_env(capture: bool) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::Layer;
+
+    let output = std::env::var("DEFRA_TEST_TRACE").ok().map(|filter| {
+        tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_test_writer()
+            .with_filter(tracing_subscriber::EnvFilter::new(filter))
+    });
+    if output.is_none() && !capture {
         return;
-    };
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
-        .with_ansi(false)
-        .with_test_writer()
+    }
+    let capture = capture.then_some(
+        crate::log_capture::Capture.with_filter(tracing_subscriber::filter::LevelFilter::WARN),
+    );
+    let _ = tracing_subscriber::registry()
+        .with(output)
+        .with(capture)
         .try_init();
 }
 

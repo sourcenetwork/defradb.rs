@@ -145,7 +145,7 @@ impl GroupedSimilarityNode {
             }
             let mut rendered = Vec::with_capacity(passages.len());
             for passage in passages {
-                rendered.push(self.members.render_doc_to_json(&passage.row));
+                rendered.push(self.members.render_doc_to_json_raw(&passage.row));
                 budget.spend(1).await;
             }
             let mut row = Doc::new(self.output.field_count());

@@ -6,10 +6,9 @@
 //! transactional semantics.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use document::Document;
 use query::doc_stream::DocStream;
-use query::runner::{DocFetcher, FetchByIdsResult};
+use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
 use std::sync::Arc;
 use storage::corekv::IterOptions;
 use tracing::warn;
@@ -38,6 +37,15 @@ impl AutoCommitFetcher {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for AutoCommitFetcher {
+    async fn blob_bytes(
+        &self,
+        source: BlobSource,
+        offset: u64,
+        len: u64,
+    ) -> query::error::Result<Vec<u8>> {
+        query::fetcher::read_blob_bytes(self.db.piece_store(), source, offset, len).await
+    }
+
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,
@@ -505,42 +513,13 @@ impl DocFetcher for AutoCommitFetcher {
             })
     }
 
-    async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
-        use storage::corekv::IterOptions;
-        use storage::keys::datastore::ViewCacheKey;
-
-        let txn = self.db.new_txn(true).await.map_err(|e| {
-            query::error::QueryError::execution(format!("failed to create txn: {}", e))
+    async fn view_runs_live(&self, collection_id: u32) -> query::error::Result<bool> {
+        let txn = self.db.new_txn(true).await.map_err(|error| {
+            query::error::QueryError::execution(format!("failed to create txn: {error}"))
         })?;
-
-        let datastore = txn.datastore().map_err(|e| {
-            query::error::QueryError::execution(format!("failed to get datastore: {}", e))
-        })?;
-
-        let prefix = ViewCacheKey::collection_prefix(collection_id);
-        let opts = IterOptions::new().with_prefix(prefix);
-        let mut iter = datastore.iterator(opts).await.map_err(|e| {
-            query::error::QueryError::execution(format!("failed to iterate view cache: {}", e))
-        })?;
-
-        let mut items = Vec::new();
-        while let Some(pair) = iter.next().await.map_err(|e| {
-            query::error::QueryError::execution(format!("view cache iteration error: {}", e))
-        })? {
-            items.push(pair.value);
-        }
-
-        iter.close().await.map_err(|e| {
-            query::error::QueryError::execution(format!(
-                "failed to close view cache iterator: {}",
-                e
-            ))
-        })?;
-
-        // Clean up transaction
+        let live = crate::read::view_cache::runs_live(&txn, collection_id).await;
         let _ = txn.discard();
-
-        Ok(items)
+        live
     }
 
     async fn open_view_cache_stream(

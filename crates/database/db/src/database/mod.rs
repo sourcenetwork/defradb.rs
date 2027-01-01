@@ -427,6 +427,8 @@ impl DbOptions {
 pub struct DB {
     /// The underlying store.
     store: Arc<DynStore>,
+    /// Pieces and lists, over the same store.
+    piece_store: storage::stores::piece_store::PieceStore,
     /// Options for this database instance.
     options: DbOptions,
     /// Counter for generating unique transaction IDs.
@@ -459,6 +461,8 @@ pub struct DB {
     /// from without reading a definition key
     /// (`crate::collection::views::SchemaViews`).
     pub(crate) schema_views: Arc<crate::collection::views::SchemaViews>,
+    /// The collection versions the last view sync checks read.
+    pub(crate) view_catalogue: Arc<crate::view::KeptCatalogue>,
     /// PQ codes of resident-codes DiskANN indexes, shared by every search.
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
     /// Work commits owe, and how it stands (`crate::owed`).
@@ -566,6 +570,20 @@ pub struct DB {
     pub active_actions: Arc<crate::database::action::ActionRegistry>,
     /// The live AddView ACP cleanups, by the collection object they own.
     pub(crate) view_acp_cleanup_events: HopscotchMap<String, Arc<ViewAcpCleanupClaim>, RandomState>,
+    /// The view builds that run or wait in this process.
+    pub(crate) view_builds: Arc<views::queue::BuildQueue>,
+    /// The refreshes waiting on view-only peers' switches in this process.
+    pub(crate) view_switches: Arc<views::switch_wait::SwitchWaits>,
+    /// What runs switches' pulls, once the network edge has set it. Held
+    /// weakly: the driver holds the database, and its owner, the peer, ends it.
+    pub(crate) view_switch_driver:
+        regolith::sync::Atom<Option<std::sync::Weak<dyn crate::view::ViewSwitchDriver>>>,
+    /// Each view's last seen cause not to sync, so becoming ineligible logs once.
+    pub(crate) view_sync_watch: views::eligibility::SyncWatch,
+    /// What sends the view versions this node writes, once the network edge
+    /// has set it.
+    pub(crate) view_version_sender:
+        regolith::sync::Atom<Option<Arc<dyn crate::view::ViewVersionSender>>>,
     /// Names one live ACP cleanup so stale durable claims cannot be mistaken
     /// for it.
     replication_runtime: Arc<replication::ReplicationRuntime>,
@@ -702,10 +720,15 @@ impl DB {
     fn from_dyn_with_options(store: Arc<DynStore>, options: DbOptions) -> Result<Self> {
         let committed_lenses = Self::create_lens_store(options.pool.as_ref())?;
         let lens_store: Arc<dyn TransformStore> = committed_lenses.clone();
+        let piece_store = storage::stores::piece_store::PieceStore::from_dyn(
+            (*store).clone(),
+            options.retry_options(),
+        )?;
         Ok(Self {
             collection_roots_initialized: regolith::sync::OnceCell::new(),
             doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
             store,
+            piece_store,
             vector_codes: vector_codes(&options),
             options,
             txn_id_counter: AtomicU64::new(0),
@@ -722,6 +745,7 @@ impl DB {
                 crate::collection::CollectionMap::default(),
             )),
             schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
+            view_catalogue: Arc::new(regolith::sync::Atom::new(None)),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
             genesis_receiver: regolith::sync::Atom::new(None),
@@ -749,6 +773,11 @@ impl DB {
             peer_id: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
+            view_builds: views::queue::BuildQueue::new(),
+            view_switches: views::switch_wait::SwitchWaits::new(),
+            view_switch_driver: regolith::sync::Atom::new(None),
+            view_sync_watch: views::eligibility::SyncWatch::default(),
+            view_version_sender: regolith::sync::Atom::new(None),
             replication_runtime: Arc::default(),
         })
     }
@@ -829,6 +858,8 @@ impl DB {
         // would wait on a build held at a gate only its caller can open.
         // Reindexes owed by schema changes a crash or a failure left unsettled.
         self.settle_owed_reindexes_after_commit().await;
+        // The first look logs nothing, so it is taken before any definition can change.
+        self.observe_view_sync().await;
         Ok(())
     }
 
@@ -1556,6 +1587,11 @@ impl DB {
     /// Get a reference to the underlying store.
     pub fn store(&self) -> &Arc<DynStore> {
         &self.store
+    }
+
+    /// Get a reference to the store pieces and piece lists are written to.
+    pub fn piece_store(&self) -> &storage::stores::piece_store::PieceStore {
+        &self.piece_store
     }
 
     /// Runtime identity and notifications shared by this database's transports.

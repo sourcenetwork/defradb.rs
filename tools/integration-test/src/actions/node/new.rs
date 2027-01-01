@@ -118,6 +118,11 @@ pub struct NewNode {
     /// many times, in place of its default retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_txn_retries: Option<u32>,
+    /// A Rust node hosted by the test harness that runs its database work on
+    /// this many worker threads. By default they share out the machine's
+    /// cores, which leaves a test's node with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<usize>,
     /// The sweep interval of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
@@ -424,6 +429,7 @@ impl Op for NewNode {
         probe.commit_timeout_ms = None;
         probe.max_backup_size = None;
         probe.max_txn_retries = None;
+        probe.workers = None;
         probe.deferred_index_sweep_ms = None;
         probe.vector_index_sweep_ms = None;
         probe.orphan_sweep = None;
@@ -480,6 +486,12 @@ impl Op for NewNode {
         }
         let embedding_url = self.embedding_url(client)?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
+        if self.workers.is_some() && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "workers requires a Rust node hosted by the test harness",
+            ));
+        }
         if self.deferred_index_sweep_ms.is_some()
             && (self.own_process || state.client_type() == ClientType::GoHttp)
         {
@@ -642,6 +654,7 @@ impl Op for NewNode {
                 .map(Arc::new),
             max_backup_size: self.max_backup_size,
             max_txn_retries,
+            workers: self.workers,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vector_index_sweep: self.vector_index_sweep_ms.map(Duration::from_millis),
             orphan_sweep: self

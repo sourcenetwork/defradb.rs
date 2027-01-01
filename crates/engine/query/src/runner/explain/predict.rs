@@ -82,7 +82,10 @@ impl QueryRunner {
         let collections = self.prediction_collections().await?;
         let mut operation_children = Vec::with_capacity(selects.len());
         let mut prediction = Prediction::default();
-        for select in selects {
+        for mut select in selects {
+            if let Some(settled) = self.settled_select(&select).await? {
+                select = settled;
+            }
             let select_explain = self.explain_select(&select, ExplainType::Predict).await?;
             prediction.merge(
                 self.predict_select(&select, &collections, caller_identity.clone())
@@ -116,6 +119,7 @@ impl QueryRunner {
         caller_identity: Option<Did>,
     ) -> Result<JsonValue> {
         let mutations = parse_mutations_with_limits(mutation_str, None, self.query_limits)?;
+        let mutations = self.settled_mutations(mutations).await?;
         let collections = self.prediction_collections().await?;
         let mut operation_children = Vec::with_capacity(mutations.len());
         let mut prediction = Prediction::default();
@@ -141,7 +145,7 @@ impl QueryRunner {
 
     /// Every collection, for resolving relation targets and for the
     /// planner's index selection.
-    async fn prediction_collections(&self) -> Result<Vec<CollectionVersion>> {
+    pub(super) async fn prediction_collections(&self) -> Result<Vec<CollectionVersion>> {
         let provider = self.effective_provider();
         let mut collections = Vec::new();
         for name in provider.list_collections().await? {
@@ -227,7 +231,7 @@ impl QueryRunner {
             .ok_or_else(|| {
                 crate::error::QueryError::collection_not_found(&select.collection_name)
             })?;
-        crate::runner::plan::validate_root_select(select, &collection)?;
+        crate::runner::plan::validate_root_select_in(select, &collection, collections)?;
 
         let mut prediction = self
             .predict_scan(select, &collection, collections, caller_identity.clone())

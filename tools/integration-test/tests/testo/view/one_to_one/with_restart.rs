@@ -42,7 +42,7 @@ fn view_one_to_one_embedded_schema_is_not_lost_o_restart() {
                 "#
                 .into(),
                 sdl: r#"
-                    type AuthorView @materialized(if: false) {
+                    type AuthorView @storage(mode: OnDemand) {
                         name: String
                         books: [BookView]
                     }
