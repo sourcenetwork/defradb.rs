@@ -29,6 +29,15 @@ fn served_document() -> Value {
                 "openapi": "3.0.3",
                 "components": m::object(json!({
                     "schemas": m::object(json!({
+                        "collection": m::object(json!({
+                            "properties": m::object(json!({
+                                "ViewStorage": m::object(json!({
+                                    "type": "string",
+                                    "enum": ["Dagless", "OnDemand", "Materialized"],
+                                    "default": "Materialized",
+                                })),
+                            })),
+                        })),
                         "rust_error": m::object(json!({
                             "type": "object",
                             "required": ["error"],
@@ -92,6 +101,17 @@ fn served_document() -> Value {
                     "/graphql/ws": m::object(json!({
                         "get": m::object(json!({
                             "operationId": m::nonempty_string(),
+                        })),
+                    })),
+                })),
+            }))),
+            m::not(m::object(json!({
+                "components": m::object(json!({
+                    "schemas": m::object(json!({
+                        "collection": m::object(json!({
+                            "properties": m::object(json!({
+                                "IsMaterialized": m::nonempty(),
+                            })),
                         })),
                     })),
                 })),

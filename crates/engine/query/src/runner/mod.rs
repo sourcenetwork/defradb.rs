@@ -44,6 +44,7 @@ pub(crate) mod introspection;
 mod json_conflicts;
 #[cfg(test)]
 mod json_conflicts_tests;
+mod live_views;
 mod mutation;
 mod mutation_inputs;
 mod nac_scope;
@@ -61,6 +62,8 @@ mod prepare_fetcher;
 #[cfg(test)]
 mod prepare_parse_tests;
 mod query;
+pub(crate) use plan::doc_to_json_with_refusals;
+pub(crate) use query::RelationRowFinish;
 mod remembered;
 mod remote_authority;
 mod scoped_fetcher;
@@ -77,6 +80,7 @@ mod txn_schema_reuse_tests;
 #[cfg(test)]
 mod variable_check_provider_tests;
 mod version;
+mod view_order;
 
 pub use executor::within_deadline;
 pub use se_transport::SeQueryTransport;
@@ -197,6 +201,12 @@ pub struct QueryRunner {
     pub(crate) acp_registration_projection: Option<Arc<AcpRegistrationProjection>>,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
+    /// Whether a view's outputs carry the source document each came from as
+    /// their `_docID` ([`QueryRunner::with_view_sources`]).
+    pub(crate) view_sources: bool,
+    /// Whether the queried view keeps its query's order whatever its scope
+    /// ([`QueryRunner::with_ordered_view`]).
+    pub(crate) ordered_view: bool,
     /// Query execution timeout in seconds (0 = no timeout). Default: 30.
     pub(crate) query_timeout: u64,
     /// Pool that owns this runner's off-worker deadline timers.
@@ -281,6 +291,8 @@ impl QueryRunner {
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
             lens_store: None,
+            view_sources: false,
+            ordered_view: false,
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -626,6 +638,24 @@ impl QueryRunner {
     /// Set the lens transform store for view queries with transforms.
     pub fn with_lens_store(mut self, store: Arc<dyn lens::TransformStore>) -> Self {
         self.lens_store = Some(store);
+        self
+    }
+
+    /// Makes each output of a view's query carry, as its `_docID`, the source
+    /// document it came from, a lens's output included: the document the lens
+    /// was last fed when it wrote that output. A view build uses it to group
+    /// a Single view's outputs by source document; every other query leaves
+    /// it off, so a view's `_docID` reads as it always has.
+    pub fn with_view_sources(mut self) -> Self {
+        self.view_sources = true;
+        self
+    }
+
+    /// Reads the queried view's documents in its query's order, docID last,
+    /// whatever its scope: for a build that stores the rows in the order they
+    /// come, and so serves them in it.
+    pub fn with_ordered_view(mut self) -> Self {
+        self.ordered_view = true;
         self
     }
 

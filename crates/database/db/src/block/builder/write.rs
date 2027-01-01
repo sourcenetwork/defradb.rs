@@ -837,6 +837,9 @@ pub(crate) async fn build_document_blocks(
                 head_write.supersede(&doc_heads::name(field_name, old_head));
             }
             head_write.add(&doc_heads::name(field_name, &field_cid), field_priority);
+            if field_block.is_encrypted() {
+                doc_heads::mark_encrypted(&mut head_write);
+            }
 
             headstore_entries.push((
                 priority_index_key(identity.doc_short_id, field_priority, field_cid),
