@@ -886,7 +886,8 @@ impl Key for PieceOwnerKey {
 /// BlobUploadKey: Records that an identity uploaded the bytes of a Blob value.
 /// Only that identity may name the value in a write.
 ///
-/// Structure: `/blob/upload/[ValueHashCID]/[Uploader]`  →  the list root's CID bytes
+/// Structure: `/blob/upload/[ValueHashCID]/[Uploader]`  →  the list root's CID bytes,
+/// or `[ListRoot].[KeyID]` as text for an encrypted value
 /// Example: /blob/upload/bafkrea4.../did:key:z6Mk
 pub struct BlobUploadKey;
 
