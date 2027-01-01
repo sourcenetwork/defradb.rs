@@ -302,9 +302,9 @@ fn two_selections_of_one_blob_are_merged() {
     actions.extend([
         answers(
             "query { Rec { audio { size } ...F owner { pic { size } pic { bytes } } } } \
-             fragment F on Rec { audio { bytes } }",
+             fragment F on Rec { audio { bytes local } }",
             json!({ "Rec": [{
-                "audio": { "size": 5, "bytes": "aGVsbG8=" },
+                "audio": { "size": 5, "bytes": "aGVsbG8=", "local": true },
                 "owner": { "pic": pic },
             }] }),
         ),
