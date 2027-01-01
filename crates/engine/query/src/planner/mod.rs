@@ -9,6 +9,7 @@
 //! - `joins`: Join planning utilities
 //! - `cached_view_builder`: Materialized-view planning
 //! - `view_builder`: Non-materialized-view planning
+//! - `view_request`: What a client may ask of a view
 
 mod aggregates;
 mod builder;
@@ -24,6 +25,7 @@ mod traits;
 pub mod vector_routing;
 mod view_blobs;
 mod view_builder;
+mod view_request;
 mod view_source;
 
 pub use crate::doc::{Doc, DocFields, DocStatus};
