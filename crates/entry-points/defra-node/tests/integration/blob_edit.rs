@@ -3,10 +3,11 @@
 use crate::blob_reader::POLICY;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use db::write::blob_writer::WrittenBlob;
-use defra_core::ValueId;
+use defra_core::{RequestContext, ValueId};
 use defra_node::Node;
 use identity::{Identity as _, RawIdentity};
 use storage::corekv::{IterOptions, Iterator as _, Store as _};
+use storage::stores::piece_keys::list_key;
 
 fn caller() -> identity::Did {
     RawIdentity::from_ed25519(crypto::generate_ed25519().unwrap())
@@ -335,6 +336,62 @@ fn the_value_of_an_encrypted_edit_may_be_named_anywhere() {
         }
 
         node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+async fn upload_records(node: &Node) -> usize {
+    let txn = node.database().store().new_txn(true).await.unwrap();
+    let prefix = storage::namespace::Namespace::Systemstore.prefix_key(b"/blob/upload/");
+    let mut records = txn
+        .iterator(IterOptions::new().with_prefix(prefix))
+        .await
+        .unwrap();
+    let mut count = 0;
+    while records.next().await.unwrap().is_some() {
+        count += 1;
+    }
+    records.close().await.unwrap();
+    count
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn the_value_of_an_encrypted_edit_may_be_named_again_after_a_sweep() {
+    workers::block_on(async {
+        for stopped_half_way in [false, true] {
+            let node = Node::builder().build().await.unwrap();
+            node.add_collection("type Recording { title: String audio: Blob }")
+                .await
+                .unwrap();
+            let who = caller();
+            let value = xorshift(31, 200000);
+            let doc_id = create_encrypted(&node, &who, &value).await;
+            let written = edited(&node, &who, &doc_id, 0, 1000, &[]).await;
+            let named = updated_value(&node, &who, &doc_id, &written.id).await;
+            assert!(named == value[1000..]);
+
+            if stopped_half_way {
+                // The list goes before the record that names it.
+                let list = list_key(&written.root.to_cid().to_bytes());
+                let txn = node.database().store().new_txn(false).await.unwrap();
+                txn.delete_shared(&list).await.unwrap();
+                txn.commit().await.unwrap();
+                assert_eq!(upload_records(&node).await, 1);
+            } else {
+                node.database()
+                    .sweep_pieces_as(&RequestContext::ambient())
+                    .await
+                    .unwrap();
+                assert_eq!(upload_records(&node).await, 0);
+            }
+
+            let other = create(&node, &who, "other", b"old").await;
+            let named = updated_value(&node, &who, &other, &written.id).await;
+            assert!(named == value[1000..], "half way: {stopped_half_way}");
+
+            node.shutdown().await.unwrap();
+        }
     })
     .unwrap();
 }
