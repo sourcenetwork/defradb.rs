@@ -18,10 +18,11 @@ use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::fetcher::DocFetcher;
 use crate::mapper::{Filter, InputOp};
-use crate::mutator::{DocMutator, UpdateResult};
+use crate::mutator::DocMutator;
 use crate::planner::{Doc, PlanNode};
 
-use super::create_conversions::{json_to_normal_value_for_field, normal_value_to_json};
+use super::answer::answer_doc;
+use super::create_conversions::json_to_normal_value_for_field;
 use super::update_ops;
 use chrono::{DateTime, FixedOffset};
 
@@ -292,27 +293,6 @@ impl UpdateNode {
         &self.not_found_ids
     }
 
-    /// Convert an UpdateResult to a plan Doc using our document mapping.
-    fn update_result_to_doc(&self, result: &UpdateResult) -> Result<Doc> {
-        let num_fields = self.document_mapping.next_index();
-        let mut doc = Doc::new(num_fields);
-
-        // Set document ID at index 0
-        if let Some(doc_id) = result.document.id() {
-            doc.set_doc_id(doc_id.to_string());
-        }
-
-        // Map each field from the updated document
-        for (field_name, field_value) in result.document.values() {
-            if let Some(index) = self.document_mapping.first_index_of_name(field_name) {
-                let json_value = normal_value_to_json(field_value.value())?;
-                doc.set(index, json_value);
-            }
-        }
-
-        Ok(doc)
-    }
-
     /// The parts this update decides on, or `None` when it reads its
     /// documents whole (see [`crate::update_parts`]).
     fn projected_update_fields(&self) -> Option<RapidHashSet<String>> {
@@ -566,7 +546,11 @@ impl PlanNode for UpdateNode {
                     };
 
                     // Convert to plan Doc
-                    let plan_doc = self.update_result_to_doc(&result)?;
+                    let plan_doc = answer_doc(
+                        &result.document,
+                        result.document.id().map(|id| id.to_string()),
+                        &self.document_mapping,
+                    )?;
 
                     // Go does NOT re-filter after update: the filter is only used to
                     // find documents to update, and all updated documents are returned
@@ -680,7 +664,7 @@ impl PlanNode for UpdateNode {
 mod prepared_target_tests {
     use super::*;
     use crate::{
-        mutator::{CreateResult, DeleteResult},
+        mutator::{CreateResult, DeleteResult, UpdateResult},
         planner::PlanNode,
         test_utils::MockFetcher,
     };
