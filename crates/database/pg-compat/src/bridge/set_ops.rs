@@ -1,13 +1,43 @@
-use sqlparser::ast::SetExpr;
+use sqlparser::ast::{Expr, SelectItem, SetExpr};
 
 use crate::error::PgCompatError;
 
 use super::{SetOp, SqlStatement};
 
+// Set operands currently retain only GraphQL text, not typed result slots.
+// Neither Describe nor Execute may promise an unconverted column instead.
+pub(super) fn check_operand_casts(body: &SetExpr) -> crate::Result<()> {
+    let SetExpr::SetOperation { left, right, .. } = body else {
+        return Ok(());
+    };
+    for arm in [left, right] {
+        let mut inner = arm.as_ref();
+        while let SetExpr::Query(query) = inner {
+            inner = &query.body;
+        }
+        if let SetExpr::Select(select) = inner {
+            if !select.from.is_empty()
+                && select.projection.iter().any(|item| match item {
+                    SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                        matches!(super::expr::peel_nested(expr), Expr::Cast { .. })
+                    }
+                    _ => false,
+                })
+            {
+                return Err(PgCompatError::UnsupportedSql(
+                    "projected cast in set operation".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn translate_set_operation(
     body: &SetExpr,
     query: &sqlparser::ast::Query,
 ) -> Result<SqlStatement, PgCompatError> {
+    check_operand_casts(body)?;
     match body {
         SetExpr::SetOperation {
             op,

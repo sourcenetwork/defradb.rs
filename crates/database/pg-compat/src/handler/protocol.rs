@@ -237,7 +237,7 @@ impl DefraQueryHandler {
                 let Ok(Some(collection)) = self.collections.get_collection(&name).await else {
                     return Ok(vec![]);
                 };
-                return Ok(encode::projection_schema(&collection, &columns, None));
+                return encode::projection_schema(&collection, &columns, None);
             }
             DescribeTarget::Join(plan) => {
                 let txn_id = client.metadata().get(super::TXN_ID_KEY).map(String::as_str);

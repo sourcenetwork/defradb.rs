@@ -97,6 +97,19 @@ When both sides of a supported set operation select the same unaliased columns, 
 
 An unqualified `ORDER BY` name refers to the output first, following the same alias spelling rules. A qualified column still refers to the input. `SELECT city AS location, city AS location FROM Places ORDER BY location DESC` sorts by city and returns both copies. If the label refers to different sources, including an alias and an unaliased column, ordering by it fails with SQLSTATE `42702` and `column reference "<name>" is ambiguous`. For example, `SELECT city AS location, country AS location FROM Places ORDER BY location` reports `column reference "location" is ambiguous`. On the prepared path, Describe reports both `location` columns. Execute refuses the ambiguous sort before returning any row.
 
+# `defra.pg_compat.projected_casts`: A projected column cast determines the value and its type
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::projected_casts::projected_casts_keep_their_type_and_checked_value"]
+
+In an ordinary single-table `SELECT`, `CAST(score AS INTEGER)` and `score::int4` return `INT4` (OID 23), not the source `FLOAT8` (OID 701). The source and its cast can appear in the same result. A cast to the existing wire type keeps the value. `NULL` stays null. Statement and portal descriptions report the executed types even for an empty result.
+
+Floating-point values round to the nearest integer, with ties going to even: 1.9 becomes 2, 2.5 becomes 2, and −3.5 becomes −4. Integer sources keep their exact bits. Casts to `SMALLINT`, `INTEGER` and `BIGINT` check the corresponding signed range after rounding, including each intermediate cast. Overflow fails with `22003` and `smallint out of range`, `integer out of range` or `bigint out of range`. `DISTINCT` compares the converted results.
+
+If two outputs have the same name but ask for different casts of the same column, an unqualified `ORDER BY` on that name is ambiguous. Two copies of the same conversion can share the name. Ordering by a qualified input column still works.
+
+A projection cast without a supported conversion fails before reading rows, including when no rows would match, with `42601` and `unsupported SQL: unsupported projected column cast`. A cast in a set-operation operand cannot be dropped: it fails with `42601` and `unsupported SQL: projected cast in set operation`.
+
 # `defra.pg_compat.aggregate_parentheses`: Parenthesized aggregate arguments resolve columns
 
 - **Parents:** ["defra"]
