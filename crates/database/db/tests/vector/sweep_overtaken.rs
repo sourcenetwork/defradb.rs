@@ -16,6 +16,8 @@ use crate::index::vector::engine::diskann::codec::{
 use crate::index::vector::index::{VectorIndex, LIVE_EPOCH};
 use crate::index::vector::store::{KvNodeStore, NodeId, VectorNodeStore};
 
+use super::FailedMerge;
+
 /// A database with one DiskANN index, and its collection.
 async fn database() -> (Arc<DB>, Collection) {
     let db = Arc::new(DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
@@ -107,6 +109,28 @@ fn a_merge_that_meets_an_owed_reindex_is_a_conflict() {
         owe(&db, &collection).await;
 
         assert_eq!(merge(&db, &collection).await, Some("conflict"));
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann_merge_failure_visible")]
+fn a_reindex_that_finishes_before_a_merge_reports_is_still_seen_as_owed() {
+    workers::block_on(async {
+        let (db, collection) = database().await;
+        owe(&db, &collection).await;
+        let merging = db.new_txn(false).await.unwrap();
+        assert_eq!(db.settle_owed_reindexes().await.unwrap().settled, 1);
+
+        let failed = FailedMerge::on(
+            merging,
+            collection.collection_id(),
+            collection.get_indexes()[0].id,
+            crate::Error::Other("vector index: codebook 0 is missing".into()),
+        )
+        .await;
+
+        assert!(failed.reindex_owed);
     })
     .unwrap()
 }

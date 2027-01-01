@@ -163,7 +163,7 @@ VARIABLES
 vars == <<version, holds, claim, dropped, gen, pinned, miss,
           old, other, phase, seen, put, touched,
           tookActive, lostClaim, undropped, wrongTable,
-                   released, unreleased>>
+          released, unreleased>>
 
 \* The most table versions one run makes, to keep the run finite.
 MaxVersion == 5

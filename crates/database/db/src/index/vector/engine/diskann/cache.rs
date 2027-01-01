@@ -302,8 +302,9 @@ impl CodeCache {
     /// still loads.
     ///
     /// Left alone: a reload under way, with its claim and its room; codes of
-    /// `merged`, of a later version or of another training; and a cache that
-    /// names no version, as a dropped index's does
+    /// `merged`, of a later version or of another training in the same epoch
+    /// (codes of an earlier epoch go, whatever their training); and a cache
+    /// that names no version, as a dropped index's does
     /// (`proofs/tla/VectorMemoryBudget.tla` `Release`).
     ///
     /// The table is replaced even when it holds nothing, so a
