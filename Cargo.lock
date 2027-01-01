@@ -5359,6 +5359,7 @@ dependencies = [
  "p2p",
  "paste",
  "pinc-crypto",
+ "proc-macro2",
  "query",
  "rapidhash",
  "rcgen",
