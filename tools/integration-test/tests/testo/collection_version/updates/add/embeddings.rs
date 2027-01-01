@@ -301,7 +301,7 @@ fn col_version_update_add_vector_embedding_should_succeed() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -726,7 +726,7 @@ fn col_version_update_add_vector_embedding_with_missing_url_should_succeed() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,

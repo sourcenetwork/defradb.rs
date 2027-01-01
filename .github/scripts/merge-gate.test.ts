@@ -380,6 +380,16 @@ test("ci:peak-mem prints peak memory without the rustc flags, and starts nothing
   for (const name of ["full", "testo", "go", "binaries"]) expect(baseline[name]).toBe("false");
 });
 
+test("every run builds with the next solver, the merge queue's and a middle stack member's included", async () => {
+  const runs = [
+    await scope("pull_request", []),
+    await scope("pull_request", [], { labels: ["ci:full"] }),
+    await scope("pull_request", [], { labels: ["ci:full"], prStack: { number: 9, position: 2, size: 3 }, base: "release/1.0" }),
+    ...(await Promise.all(["merge_group", "schedule", "workflow_dispatch"].map((eventName) => scope(eventName as "merge_group")))),
+  ];
+  for (const outputs of runs) expect(outputs.next_solver).toBe("true");
+});
+
 test("ci:code-shape runs Code shape alone on a single pull request, and Merge gate accepts it", async () => {
   const outputs = await scope("pull_request", [], { labels: ["ci:code-shape"] });
   expect(outputs.single).toBe("true");

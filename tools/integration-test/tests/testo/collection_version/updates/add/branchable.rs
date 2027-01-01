@@ -40,7 +40,7 @@ fn branchable_collection_add_new_field_should_update_collection_definition() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": true,
                             "Name": "User",
                             "PreviousVersion": {

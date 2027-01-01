@@ -35,6 +35,9 @@ fn embedded_recovery_reaches_a_batch_behind_four_active_leases() {
                 .await
                 .unwrap(),
         );
+        // The first turn after an open settles every batch an earlier process
+        // left, however many. These batches come after it, so they are paged.
+        db.resume_view_actions().await.unwrap();
         let mut leases = Vec::new();
         let txn = db.new_txn(false).await.unwrap();
         for id in 1..=5 {

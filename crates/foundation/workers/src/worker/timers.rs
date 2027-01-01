@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use super::slab::{Key, Slab};
-use super::{micros, Local};
+use super::Local;
 use crate::Error;
 
 /// Rebuild the heap only past this many stale entries.
@@ -116,12 +116,14 @@ impl Timers {
 /// thread: the timer lives in that worker's deadline queue.
 pub fn sleep(duration: Duration) -> crate::Result<Sleep> {
     let local = super::current().ok_or(Error::NotOnWorker)?;
-    let due = local.now().saturating_add(micros(duration));
-    Ok(Sleep {
-        local,
-        due,
-        key: None,
-    })
+    let due = local.now().saturating_add(super::deadline_ticks(duration));
+    Ok(Sleep::new(local, due))
+}
+
+/// Wait on a due tick already calculated on this worker's pool clock.
+pub(crate) fn sleep_until(due: u64) -> crate::Result<Sleep> {
+    let local = super::current().ok_or(Error::NotOnWorker)?;
+    Ok(Sleep::new(local, due))
 }
 
 /// The future [`sleep`] returns.
@@ -130,6 +132,16 @@ pub struct Sleep {
     local: Rc<Local>,
     due: u64,
     key: Option<Key>,
+}
+
+impl Sleep {
+    fn new(local: Rc<Local>, due: u64) -> Self {
+        Self {
+            local,
+            due,
+            key: None,
+        }
+    }
 }
 
 impl Future for Sleep {
