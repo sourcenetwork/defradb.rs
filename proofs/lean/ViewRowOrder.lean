@@ -58,7 +58,7 @@ row's `group` and `index`, `RowKeys::group_of` is `groupOf`, and
 `RowKeys::next_key` numbers a group's outputs as `tag` does.
 `crates/engine/query/src/plan/orderby.rs` (`OrderByNode::compare_docs_static`)
 is `rowLe`: the user's keys, then the row key.
-`crates/engine/query/src/planner/view_source.rs` (`Planner::view_source_select`)
+`crates/engine/query/src/planner/view_source.rs` (`Planner::order_view_source`)
 makes an outer view sort its rows, unless each of its groups reads one.
 
 Four places where the Rust does less work than the model for the same order:
