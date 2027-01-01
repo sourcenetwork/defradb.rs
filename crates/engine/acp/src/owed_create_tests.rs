@@ -440,8 +440,15 @@ fn a_record_that_is_not_waiting_for_its_first_answer_admits_nobody() {
             reason: "no".into(),
         };
         type Change = fn(&mut PendingRegistration, OwedState);
-        let broken: [(&str, Change); 6] = [
+        let broken: [(&str, Change); 7] = [
             ("refused", |record, refused| record.state = refused),
+            ("reauthorized ungated parent", |record, refused| {
+                record.gated = false;
+                record.state = refused;
+                record.restage();
+                record.attempts = 0;
+                assert!(!record.hidden());
+            }),
             ("refused as a create", |record, _| {
                 record.refuse_create("no".into());
             }),
