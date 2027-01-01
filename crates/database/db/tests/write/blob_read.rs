@@ -337,7 +337,9 @@ fn stored_query(source: &str) -> serde_json::Value {
 
 /// Stores `sdl` over `stored` as a view, without the check adding one makes.
 async fn store_view(database: &DB, sdl: &str, stored: serde_json::Value) {
-    let mut view = query::parse_sdl(sdl).unwrap().remove(0);
+    let mut view = query::parse_sdl_with_known_collections(sdl, Default::default())
+        .unwrap()
+        .remove(0);
     view.query = Some(schema::QuerySource::new(stored));
     database
         .create_view_collections_as(&RequestContext::ambient(), vec![view], None, None)
