@@ -44,6 +44,13 @@
 \*   * a merge that found the index left cleared by a stopped reindex is
 \*     reported as a conflict (INV_StoppedIsAFailure).
 \*
+\* Known limit, left out of the model: a reindex that keeps failing for a
+\* reason other than a unique index leaves no mark (reindex/failure.rs
+\* `record_failure` returns early), so its record stays owed as "this" and
+\* every failed merge of the index is counted as `conflict`, real damage
+\* included. `Damage` is therefore not enabled while owed is "this", and
+\* INV_DamageIsAFailure leaves that case out.
+\*
 \* The guards the Rust code keeps:
 \*   * OwedRead = "snapshot": the owed record is read in the merge's own
 \*     transaction, not after the failure (rebuild_task.rs `FailedMerge::on`);
