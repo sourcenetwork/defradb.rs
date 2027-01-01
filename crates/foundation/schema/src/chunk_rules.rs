@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use defra_core::{DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION};
+use defra_core::{DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION, DEFAULT_STORE};
 use rapidhash::{HashSetExt, RapidHashSet};
 use thiserror::Error;
 
@@ -83,6 +83,8 @@ pub enum ChunkSettingsChange {
     SplitterVersion,
     /// The cutter a `@chunk` field's rules belong to.
     Cutter,
+    /// Where a `@chunk` field keeps its chunks.
+    Store,
     /// The parent field a chunk collection is made from.
     ChunkOf,
     /// The name of a parent or a chunk collection.
@@ -95,6 +97,7 @@ impl fmt::Display for ChunkSettingsChange {
             Self::ChunkedFields => "the @chunk fields",
             Self::SplitterVersion => "the @chunk splitter version",
             Self::Cutter => "the @chunk cutter",
+            Self::Store => "the @chunk store",
             Self::ChunkOf => "the chunk parent",
             Self::Name => "the collection name",
         })
@@ -131,6 +134,8 @@ pub fn chunk_settings_change(
         Some(ChunkSettingsChange::SplitterVersion)
     } else if !same_by(&before, &after, |field| field.cutter.clone()) {
         Some(ChunkSettingsChange::Cutter)
+    } else if !same_by(&before, &after, |field| field.store) {
+        Some(ChunkSettingsChange::Store)
     } else if previous.chunk_of != next.chunk_of {
         Some(ChunkSettingsChange::ChunkOf)
     } else if previous.name != next.name && has_chunk_settings(previous) {
@@ -149,6 +154,7 @@ fn same_ignoring_rules(left: &[&ChunkedField], right: &[&ChunkedField]) -> bool 
     let unruled = |field: &&ChunkedField| ChunkedField {
         splitter_version: DEFAULT_SPLITTER_VERSION,
         cutter: DEFAULT_CUTTER.to_string(),
+        store: DEFAULT_STORE,
         ..(*field).clone()
     };
     left.iter().map(unruled).eq(right.iter().map(unruled))

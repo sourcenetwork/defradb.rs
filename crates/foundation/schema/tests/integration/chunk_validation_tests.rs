@@ -25,6 +25,7 @@ fn article() -> CollectionVersion {
         overlap: 0,
         splitter_version: DEFAULT_SPLITTER_VERSION,
         cutter: DEFAULT_CUTTER.into(),
+        store: defra_core::DEFAULT_STORE,
     });
     article
 }
@@ -205,6 +206,7 @@ fn reordered_chunk_fields_pass() {
         overlap: 1,
         splitter_version: DEFAULT_SPLITTER_VERSION,
         cutter: DEFAULT_CUTTER.into(),
+        store: defra_core::DEFAULT_STORE,
     };
     let with_summary = || {
         let mut article = article();
@@ -350,6 +352,40 @@ fn the_cutter_is_part_of_the_identity() {
     assert_ne!(identity(&article()), identity(&on_cutter(OTHER_CUTTER)));
 }
 
+fn on_store(store: defra_core::ChunkStore) -> CollectionVersion {
+    let mut article = article();
+    article.chunked_fields[0].store = store;
+    article
+}
+
+#[test]
+fn changing_the_store_is_refused() {
+    assert_eq!(
+        schema::chunk_settings_change(&article(), &on_store(defra_core::ChunkStore::Index)),
+        Some(ChunkSettingsChange::Store)
+    );
+    let err =
+        schema::ensure_chunk_settings_kept(&article(), &on_store(defra_core::ChunkStore::Index))
+            .unwrap_err();
+    assert!(
+        err.to_string().ends_with("Changed: the @chunk store"),
+        "{err}"
+    );
+}
+
+/// A version naming no other store keeps the identity it had before stores existed.
+#[test]
+fn the_store_is_part_of_the_identity() {
+    assert_eq!(
+        identity(&article()),
+        identity(&on_store(defra_core::DEFAULT_STORE))
+    );
+    assert_ne!(
+        identity(&article()),
+        identity(&on_store(defra_core::ChunkStore::Index))
+    );
+}
+
 /// The stored record omits the default, so records stored before cutters read the same.
 #[test]
 fn the_stored_record_omits_the_default_cutter() {
@@ -360,6 +396,12 @@ fn the_stored_record_omits_the_default_cutter() {
     );
     let read: ChunkedField = serde_json::from_value(stored).unwrap();
     assert_eq!(read.cutter, DEFAULT_CUTTER);
+    assert_eq!(read.store, defra_core::DEFAULT_STORE);
+    let named =
+        serde_json::to_value(&on_store(defra_core::ChunkStore::Index).chunked_fields[0]).unwrap();
+    assert_eq!(named["Store"], "INDEX");
+    let read: ChunkedField = serde_json::from_value(named).unwrap();
+    assert_eq!(read.store, defra_core::ChunkStore::Index);
     let named = serde_json::to_value(&on_cutter(OTHER_CUTTER).chunked_fields[0]).unwrap();
     assert_eq!(named["Cutter"], OTHER_CUTTER);
     let read: ChunkedField = serde_json::from_value(named).unwrap();

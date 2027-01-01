@@ -1,8 +1,8 @@
 //! `@chunk` settings, on the parent collection and on its chunk collection.
 
 use defra_core::{
-    is_default_cutter, is_default_splitter_version, ChunkOfDelta, ChunkedFieldDelta,
-    DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
+    is_default_cutter, is_default_splitter_version, is_default_store, ChunkOfDelta, ChunkStore,
+    ChunkedFieldDelta, DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
 };
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +49,9 @@ pub struct ChunkedField {
         skip_serializing_if = "is_default_cutter"
     )]
     pub cutter: String,
+    /// Where its chunks are kept.
+    #[serde(rename = "Store", default, skip_serializing_if = "is_default_store")]
+    pub store: ChunkStore,
 }
 
 fn default_splitter_version() -> u32 {
@@ -85,6 +88,7 @@ impl From<&ChunkedField> for ChunkedFieldDelta {
             overlap: chunked.overlap,
             splitter_version: chunked.splitter_version,
             cutter: chunked.cutter.clone(),
+            store: chunked.store,
         }
     }
 }
@@ -97,6 +101,7 @@ impl From<&ChunkedFieldDelta> for ChunkedField {
             overlap: delta.overlap,
             splitter_version: delta.splitter_version,
             cutter: delta.cutter.clone(),
+            store: delta.store,
         }
     }
 }

@@ -6,7 +6,7 @@
 //! relations are resolved, so it is built like any other type.
 
 use chunk_split::split::{ChunkConfig, Cutters, SplitterVersion};
-use defra_core::DEFAULT_CUTTER;
+use defra_core::{ChunkStore, DEFAULT_CUTTER, DEFAULT_STORE};
 use graphql_parser::schema::{Directive, Value};
 use schema::{
     chunk_collection_name, template_reads, CType, ChunkSource, ChunkedField, CHUNK_HASH_FIELD,
@@ -85,6 +85,20 @@ pub(super) fn parse_chunk_directive(
             )))
         }
     };
+    let store = match get_directive_arg(directive, "store") {
+        None => DEFAULT_STORE,
+        Some(Value::String(name)) | Some(Value::Enum(name)) => ChunkStore::from_sdl_name(name)
+            .ok_or_else(|| {
+                QueryError::parse(format!(
+                    "@chunk store must be COLLECTION or INDEX. Field: {owner}"
+                ))
+            })?,
+        Some(_) => {
+            return Err(QueryError::parse(format!(
+                "@chunk store must be COLLECTION or INDEX. Field: {owner}"
+            )))
+        }
+    };
     let config = ChunkConfig::new(
         SplitterVersion::CURRENT.number(),
         max_chars as usize,
@@ -98,6 +112,7 @@ pub(super) fn parse_chunk_directive(
         max_chars,
         overlap,
         cutter: provided.name().to_string(),
+        store,
     })
 }
 
@@ -244,6 +259,7 @@ impl SdlParser<'_> {
                 overlap: spec.config.overlap,
                 splitter_version: chunk_split::split::SplitterVersion::CURRENT.number(),
                 cutter: spec.config.cutter.clone(),
+                store: spec.config.store,
             });
 
             // One index on `_sourceID`, `hash` and `sourceCID` lists a parent's

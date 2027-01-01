@@ -84,6 +84,8 @@ mod replicate_saturated;
 mod replicate_signed;
 mod replicate_subscription;
 mod replicate_turns;
+mod store_immutable;
+mod store_invalid;
 mod support;
 mod write_cleanup;
 mod write_concurrent;
