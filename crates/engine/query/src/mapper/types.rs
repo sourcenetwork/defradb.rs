@@ -350,14 +350,28 @@ impl BlobSelection {
         self
     }
 
+    /// One name in the answer can hold only one reading of the bytes.
+    pub fn add_bytes(&mut self, slice: Option<BlobSlice>) -> Result<()> {
+        let asked = self.bytes || self.slice.is_some();
+        if asked && (self.bytes != slice.is_none() || self.slice != slice) {
+            return Err(QueryError::parse(format!(
+                "bytes of one Blob are selected twice with different arguments. Field: {}",
+                self.field.output_name()
+            )));
+        }
+        self.bytes = slice.is_none();
+        self.slice = slice;
+        Ok(())
+    }
+
     /// Adds what `other`, a second selection of the same Blob, asks for.
-    pub fn merge(&mut self, other: &Self) {
+    pub fn merge(&mut self, other: &Self) -> Result<()> {
         self.hash |= other.hash;
         self.size |= other.size;
         if other.bytes || other.slice.is_some() {
-            self.bytes = other.bytes;
-            self.slice = other.slice;
+            self.add_bytes(other.slice)?;
         }
+        Ok(())
     }
 
     pub fn read(&self, collection: &str) -> BlobRead {
