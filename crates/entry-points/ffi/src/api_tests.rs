@@ -211,6 +211,21 @@ fn actions_list_as_json() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.view.status.listing")]
+fn views_list_as_json_and_refuse_a_name_with_no_view() {
+    let node = node();
+    let views = ok_json(unsafe { crate::view::defra_view_list(node, ptr::null(), 0) });
+    assert_eq!(views, json!([]));
+    let name = cstr("NoSuchView");
+    let refusal = err(unsafe { crate::view::defra_view_list(node, name.as_ptr(), 0) });
+    assert!(
+        refusal.contains("view 'NoSuchView' does not exist"),
+        "{refusal}"
+    );
+    close(node);
+}
+
+#[test]
 fn a_signed_block_verifies_against_its_signer_only() {
     let identity = unsafe { crate::identities::defra_identity_new(ptr::null()) }.identity_ptr;
     let node = crate::test_support::node_with(crate::types::NodeInitOptions {

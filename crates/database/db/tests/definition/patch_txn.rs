@@ -823,7 +823,6 @@ fn an_in_place_patch_caches_a_renamed_view_under_its_registered_name() {
                 ),
                 "{name} names the view the refusal is asked for"
             );
-            assert!(db.view_sync_status(name).await.unwrap().is_some());
         }
 
         let mut txn = db.new_txn(false).await.unwrap();

@@ -14,7 +14,7 @@ pub use watch::{SyncCauses, SyncWatch};
 
 use lens::TransformStore;
 use schema::{CollectionVersion, ViewStorage};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::generation::Generation;
@@ -170,7 +170,7 @@ fn first_source_under_policy(
 
 /// The view listing's `Sync` (`defra.view.status.listing.fields`): whether
 /// the view syncs, and the refusal's text when it does not.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncStatus {
     /// Whether the view syncs on this node.
     #[serde(rename = "Eligible")]

@@ -45,6 +45,10 @@ pub enum ViewError {
     /// The materialized views could not be built or refreshed.
     #[error("refresh materialized views error: {0}")]
     Refresh(#[source] crate::Error),
+    /// The view listing names a view with no active version here
+    /// (`defra.view.status.listing`).
+    #[error("view '{0}' does not exist")]
+    NotFound(String),
     /// The downsample collections could not be bootstrapped.
     #[error("bootstrap downsample collections error: {0}")]
     DownsampleBootstrap(#[source] crate::Error),

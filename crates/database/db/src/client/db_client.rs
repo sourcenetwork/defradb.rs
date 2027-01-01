@@ -108,6 +108,14 @@ impl Client for DbClient {
         self.registry.refresh_views_as(context, selector).await
     }
 
+    async fn list_views(
+        &self,
+        context: &RequestContext,
+        name: Option<&str>,
+    ) -> crate::Result<Vec<crate::ViewListing>> {
+        self.registry.db().list_views_as(context, name).await
+    }
+
     async fn gc_downsample_histories(
         &self,
         context: &RequestContext,

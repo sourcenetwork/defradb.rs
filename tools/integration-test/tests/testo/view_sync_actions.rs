@@ -12,6 +12,7 @@ use integration_test::export::{check_typed, describe};
 use integration_test::m;
 use integration_test::scenario::{captures, Bindings, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::{json, Value};
 
 const VIEW_CID: &str = "bafyreihqzhiz3iwro4jozp6kphq4sosg6ccoqcbiaf7rg5dmvea7aux55a";
@@ -76,9 +77,9 @@ fn listing_entry() -> Value {
         "Execution": {"CollectionID": "c1", "Action": 2, "Subject": VIEW_CID, "Status": 3, "Reason": ""},
         "Status": {
             "ServingDefinition": VIEW_CID,
+            "Root": "00ff",
             "Truncated": false,
             "Sync": {"Eligible": true, "Reason": ""},
-            "MaintenanceOwed": 0,
             "SplitGroups": 0,
             "Staged": 0,
             "Generation": 3,
@@ -366,12 +367,31 @@ fn a_view_only_peer_receives_the_view_and_the_view_is_added_to_sync() {
     run(actions);
 }
 
-/// The view listing is not built yet (#4700): the step says so. This test
-/// changes to a real wait when it is.
+/// A status wait reads the view listing: db0's `UserView`, which `AddView`
+/// built, serves a definition and has nothing staged.
 #[test]
-#[should_panic(expected = "not supported by this node yet")]
-fn the_view_listing_is_not_supported_yet() {
+#[mantra_macros::req_test("defra.view.status.listing")]
+fn a_status_wait_reads_the_view_listing() {
     let mut actions = producer_and_peer();
-    actions.push(status_step(&[(field::STAGED, json!(0))], Value::Null).into());
-    run(actions);
+    actions.push(
+        ExpectViewStatus {
+            common: on("db0"),
+            ..status_step(
+                &[
+                    (field::SERVING_DEFINITION, m::cid()),
+                    (field::STAGED, json!(0)),
+                ],
+                m::object(json!({"Status": 3})),
+            )
+        }
+        .into(),
+    );
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        actions: actions.into_iter().map(Into::into).collect(),
+        without_db: true,
+        ..Default::default()
+    }
+    .execute();
 }

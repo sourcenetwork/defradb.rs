@@ -53,6 +53,32 @@ pub async fn add_view(
     Ok(Json(result))
 }
 
+/// The view listing's selector: `?name=<name>` lists one view.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ViewListQuery {
+    pub name: Option<String>,
+}
+
+/// List every view with an active version, with its build action and status
+/// (`defra.view.status.listing`).
+///
+/// GET /api/v0/view
+///
+/// A `name` with no active view fails with 404. Requires `list-view`
+/// permission when NAC is enabled.
+pub async fn list_views(
+    State(state): State<AppState>,
+    identity: ExtractIdentity,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<ViewListQuery>,
+) -> crate::Result<Json<Vec<db::ViewListing>>> {
+    let client = state.require_view()?;
+    let context = call_context(&identity, &headers)?;
+    Ok(Json(
+        client.list_views(&context, query.name.as_deref()).await?,
+    ))
+}
+
 /// Parse a required JSON body.
 ///
 /// Not `Json`, which answers 422 where Go answers 400 for the same body

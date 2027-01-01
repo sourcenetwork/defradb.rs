@@ -10,6 +10,7 @@ use cid::Cid;
 use db::{TakenVersion, DB};
 use defra_core::block::generate_cid_from_bytes;
 use defra_core::view_block::GroupHeader;
+use defra_core::RequestContext;
 use schema::CollectionVersion;
 use storage::corekv::Key;
 use storage::keys::view::ViewStagingKey;
@@ -143,6 +144,15 @@ fn items_of(version: &ReceivedVersion) -> Vec<StagedItem> {
         .collect()
 }
 
+/// How many versions the view listing says wait on `peer`.
+async fn listed_staged(peer: &DB) -> u64 {
+    let views = peer
+        .list_views_as(&RequestContext::ambient(), None)
+        .await
+        .unwrap();
+    views.iter().map(|view| view.status.staged).sum()
+}
+
 /// A header may name every output there is an index for: dropping its version
 /// costs what was fetched of it, not what it names.
 #[test]
@@ -161,6 +171,22 @@ fn a_version_naming_every_output_is_dropped() {
         assert!(peer.drop_view_staged(staged, false).await.unwrap());
         assert_eq!(version.stored(&peer).await, (vec![], vec![]));
         assert!(peer.view_staged_markers().await.unwrap().is_empty());
+    })
+    .unwrap();
+}
+
+/// A version admitted or given up keeps its marker until its last item key
+/// is gone, and the listing counts it no more.
+#[test]
+#[mantra_macros::req_test("defra.view.status.listing.fields")]
+fn a_version_being_dropped_is_not_listed_as_staged() {
+    workers::block_on(async {
+        let (peer, view) = view_only_peer().await;
+        let version = Version::new(&view, 10, 7).await;
+        version.stage(&peer, version.items.clone()).await;
+        assert_eq!(listed_staged(&peer).await, 1);
+        assert!(!version.drop_pages(&peer, 1, 2).await);
+        assert_eq!(listed_staged(&peer).await, 0);
     })
     .unwrap();
 }

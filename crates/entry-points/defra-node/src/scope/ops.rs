@@ -357,6 +357,12 @@ macro_rules! standalone_ops {
             /// Every action the node runs or has run, such as index builds.
             fn list_actions() -> crate::Result<Vec<defra_core::ActionExecution>>;
 
+            /// Every view with an active version, in name order, with its
+            /// build action and status, or only the view `name` names, which
+            /// fails with `view '<name>' does not exist` when it has no
+            /// active version (`defra.view.status.listing`).
+            fn list_views(name: Option<&str>) -> crate::Result<Vec<db::ViewListing>>;
+
             /// A block backup of `options.collections` (every collection
             /// when empty), read a chunk at a time as it is written
             /// (`defra.backup.car.export`). Every refusal comes here,

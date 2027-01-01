@@ -332,6 +332,7 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/api/v0/batch/start", "POST", "dynamic"),
     ("/api/v0/batch/sign", "POST", "dynamic"),
     ("/api/v0/view", "POST", "dynamic"),
+    ("/api/v0/view", "GET", "dynamic"),
     ("/api/v0/view/refresh", "POST", "dynamic"),
     ("/api/v0/views/gc", "POST", "dynamic"),
     ("/api/v0/encrypted-indexes", "GET", "dynamic"),
