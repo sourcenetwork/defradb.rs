@@ -21,8 +21,6 @@ impl Planner {
         select: &Select,
         collection: &schema::CollectionVersion,
     ) -> Result<PlanResult> {
-        self.validate_nested_select_fields(select, collection)?;
-
         // Build the target (view) mapping
         let mapping = self.build_mapping(select, collection)?;
 

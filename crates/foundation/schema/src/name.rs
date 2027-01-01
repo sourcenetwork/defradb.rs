@@ -17,6 +17,12 @@ pub fn name_refusal(name: &str) -> String {
     format!(r#"Names must match /^[_a-zA-Z][_a-zA-Z0-9]*$/ but "{name}" does not."#)
 }
 
+/// The name a field of a view's stored source query is returned under.
+pub fn returned_name(field: &serde_json::Value) -> &str {
+    let name = |key| field.get(key).and_then(serde_json::Value::as_str);
+    name("Alias").or_else(|| name("Name")).unwrap_or_default()
+}
+
 /// The first name in a view's source query (Go's `request.Select` JSON) that
 /// is not a GraphQL `Name`, as its [`name_refusal`]; `None` when every
 /// collection, field, alias and argument field the query names is one, at

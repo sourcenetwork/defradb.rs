@@ -21,44 +21,6 @@ use crate::plan::{
 use crate::planner::{PlanNode, PlanResult, Planner};
 
 impl Planner {
-    /// Validate that all nested select fields exist in the target collection's schema.
-    ///
-    /// This catches invalid field references in view queries, e.g. querying
-    /// `books { author { name } }` when `BookView` only defines `name`.
-    /// In Go, this is caught by the GraphQL schema validator. In Rust, we
-    /// do it here during plan building.
-    pub(crate) fn validate_nested_select_fields(
-        &self,
-        select: &Select,
-        collection: &schema::CollectionVersion,
-    ) -> Result<()> {
-        for requestable in &select.fields {
-            if let Requestable::Select(nested) = requestable {
-                let field_name = &nested.field.name;
-                if field_name == "GROUP" || field_name == "_version" {
-                    continue;
-                }
-                let field = collection.field_by_name(field_name).ok_or_else(|| {
-                    QueryError::unknown_field(format!(
-                        "Cannot query field \"{}\" on type \"{}\". ",
-                        field_name, collection.name
-                    ))
-                })?;
-                let related = match field.kind.relation_collection_id() {
-                    // A relation to the type itself.
-                    Some("") => Some(std::sync::Arc::new(collection.clone())),
-                    Some(id) => self.get_collection(id),
-                    None => None,
-                };
-                if let Some(related) = related {
-                    crate::plain_fields::validate_plain_fields(nested, &related, &related.name)?;
-                    self.validate_nested_select_fields(nested, &related)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Build a plan for a non-materialized view.
     ///
     /// Instead of scanning storage (which is empty for views), this parses the
@@ -70,11 +32,6 @@ impl Planner {
         collection: &schema::CollectionVersion,
         query_source: &schema::QuerySource,
     ) -> Result<PlanResult> {
-        // Validate user's query fields against the view's schema types.
-        // This catches references to fields that don't exist in the view's SDL,
-        // e.g. circular view references where an embedded type omits a relation.
-        self.validate_nested_select_fields(select, collection)?;
-
         let source_fields_json = query_source
             .query
             .get("Fields")

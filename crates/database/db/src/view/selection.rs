@@ -3,7 +3,8 @@
 //! A view's items are what its query returns after its transform, so the
 //! cache selects every field the view declares, Go's maximal select, not only
 //! the fields of the source query: a field a lens adds is one the source never
-//! names. The same holds for the related types, as deep as the source query goes.
+//! names. The same holds for the related types, as deep as the source query goes. They
+//! also keep the names only the source gives, which a view answers too.
 
 use schema::CollectionVersion;
 use serde_json::Value;
@@ -29,10 +30,10 @@ pub(crate) fn cache_selection(
     // A cached row has an ID of its own, so the source document's is left out.
     let source_fields: Vec<Value> = source_fields
         .iter()
-        .filter(|field| !returned_as(field).starts_with('_'))
+        .filter(|field| !schema::returned_name(field).starts_with('_'))
         .cloned()
         .collect();
-    declared_fields(view, &source_fields, collections)
+    Ok(declared_fields(view, &source_fields, collections)?.join(" "))
 }
 
 /// The fields the type `declared` has, as the view answers them. A relation is left
@@ -41,7 +42,7 @@ fn declared_fields(
     declared: &CollectionVersion,
     source_fields: &[Value],
     collections: &[CollectionVersion],
-) -> Result<String> {
+) -> Result<Vec<String>> {
     let names = std::iter::once(&declared.name).chain(declared.fields.iter().map(|f| &f.name));
     if let Some(name) = names.into_iter().find(|name| !schema::is_name(name)) {
         return Err(Error::Other(schema::name_refusal(name)));
@@ -50,7 +51,7 @@ fn declared_fields(
     for field in &declared.fields {
         let source = source_fields
             .iter()
-            .find(|source| returned_as(source) == field.name);
+            .find(|source| schema::returned_name(source) == field.name);
         if !field.kind.is_relation() {
             if !field.name.starts_with('_') || source.is_some() {
                 selected.push(field.name.clone());
@@ -64,20 +65,45 @@ fn declared_fields(
             continue;
         };
         let inner = match schema::related_collection(declared, &field.kind, collections) {
-            Some(related) => declared_fields(related, inner, collections)?,
-            None => inner.iter().map(returned_as).collect::<Vec<_>>().join(" "),
+            Some(related) => related_fields(related, inner, collections)?,
+            None => inner.iter().map(as_given).collect::<Vec<_>>().join(" "),
         };
         if !inner.is_empty() {
             selected.push(format!("{} {{ {inner} }}", field.name));
         }
     }
+    Ok(selected)
+}
+
+/// The fields kept of a related document.
+fn related_fields(
+    related: &CollectionVersion,
+    source_fields: &[Value],
+    collections: &[CollectionVersion],
+) -> Result<String> {
+    let mut selected = declared_fields(related, source_fields, collections)?;
+    for source in source_fields {
+        let name = schema::returned_name(source);
+        let every_type_has_it = matches!(name, "_docID" | "_deleted" | "__typename" | "_version");
+        // A type made for the view answers nothing it does not declare.
+        if related.field_by_name(name).is_none() && (every_type_has_it || !related.is_embedded_only)
+        {
+            selected.push(as_given(source));
+        }
+    }
     Ok(selected.join(" "))
 }
 
-/// The name a field of the source query is returned under.
-fn returned_as(field: &Value) -> &str {
-    let name = |key| field.get(key).and_then(Value::as_str);
-    name("Alias").or_else(|| name("Name")).unwrap_or_default()
+/// A field of the source query as the view's own documents hold it.
+fn as_given(source: &Value) -> String {
+    let name = schema::returned_name(source);
+    match source.get("Fields").and_then(Value::as_array) {
+        Some(inner) => {
+            let inner: Vec<String> = inner.iter().map(as_given).collect();
+            format!("{name} {{ {} }}", inner.join(" "))
+        }
+        None => name.to_owned(),
+    }
 }
 
 #[cfg(test)]

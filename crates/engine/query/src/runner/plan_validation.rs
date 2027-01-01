@@ -4,7 +4,7 @@ use schema::CollectionVersion;
 
 use crate::error::{QueryError, Result};
 use crate::mapper::{Filter, Requestable, Select};
-use crate::plain_fields::{field_exists_in, validate_plain_fields};
+use crate::plain_fields::field_exists_in;
 
 use super::plan_formatting::format_graphql_conditions;
 
@@ -27,7 +27,22 @@ pub(crate) fn validate_select(select: &Select, collection: &CollectionVersion) -
     // Note: Nested selections (relations) are now supported via the Planner
 
     let field_exists = |name: &str| -> bool { field_exists_in(collection, name) };
-    validate_plain_fields(select, collection, &select.collection_name)?;
+
+    // Validate that all requested simple fields exist in schema.
+    // Skip _<relation>ID fields here; they are validated separately below
+    // with a more specific error message for array relations.
+    for requestable in &select.fields {
+        if let Requestable::Field(field) = requestable {
+            let is_relation_id =
+                field.name.starts_with('_') && field.name.ends_with("ID") && field.name.len() > 3;
+            if !is_relation_id && !field_exists(&field.name) {
+                return Err(QueryError::undefined_field(
+                    &field.name,
+                    &select.collection_name,
+                ));
+            }
+        }
+    }
 
     // graphql-go's ScalarLeafs rule (proofs/lean/JsonSubPathCut.lean, leaf rule).
     for requestable in &select.fields {

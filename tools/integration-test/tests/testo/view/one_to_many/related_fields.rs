@@ -8,7 +8,7 @@ use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
 
-const VIEWS: [&str; 2] = ["Live", "Kept"];
+pub(super) const VIEWS: [&str; 2] = ["Live", "Kept"];
 
 fn add(collection: &str, doc: Value, name: &str) -> Actions {
     AddDoc {
@@ -23,9 +23,37 @@ fn add(collection: &str, doc: Value, name: &str) -> Actions {
     .into()
 }
 
+/// A view with its source query and its types.
+pub(super) fn view(query: &str, sdl: String) -> Actions {
+    AddView {
+        query: query.into(),
+        sdl: sdl.into(),
+        ..Default::default()
+    }
+    .into()
+}
+
 /// Runs `requests` over a live and a materialized view of authors, their books and
 /// the publisher of each book.
 fn run(requests: impl IntoIterator<Item = Actions>) {
+    let views = VIEWS.into_iter().zip([false, true]).map(|(name, kept)| {
+        view(
+            "Author { name books { called: name publisher { name city } } }",
+            format!(
+                "type {name} @materialized(if: {kept}) {{ name: String books: [{name}Book] }}\n\
+                 interface {name}Book {{ called: String publisher: {name}Publisher }}\n\
+                 interface {name}Publisher {{ name: String city: String }}"
+            ),
+        )
+    });
+    run_over(views, requests);
+}
+
+/// Runs `requests` over `views` of one author with a published book.
+pub(super) fn run_over(
+    views: impl IntoIterator<Item = Actions>,
+    requests: impl IntoIterator<Item = Actions>,
+) {
     let mut actions = vec![
         AddCollection {
             sdl: "type Author { name: String books: [Book] } \
@@ -52,21 +80,7 @@ fn run(requests: impl IntoIterator<Item = Actions>) {
             "book",
         ),
     ];
-    for (view, materialized) in VIEWS.into_iter().zip([false, true]) {
-        actions.push(
-            AddView {
-                query: "Author { name books { called: name publisher { name city } } }".into(),
-                sdl: format!(
-                    "type {view} @materialized(if: {materialized}) {{ name: String books: [{view}Book] }}\n\
-                     interface {view}Book {{ called: String publisher: {view}Publisher }}\n\
-                     interface {view}Publisher {{ name: String city: String }}"
-                )
-                .into(),
-                ..Default::default()
-            }
-            .into(),
-        );
-    }
+    actions.extend(views);
     actions.push(RefreshViews::default().into());
     actions.extend(requests);
     TestCase {
@@ -76,7 +90,7 @@ fn run(requests: impl IntoIterator<Item = Actions>) {
     .execute();
 }
 
-fn answers(view: &str, selection: &str, expected: Value) -> Actions {
+pub(super) fn answers(view: &str, selection: &str, expected: Value) -> Actions {
     Request {
         request: format!("query {{ {view} {{ {selection} }} }}").into(),
         expected_data: json!({ view: [expected] }),
@@ -85,7 +99,7 @@ fn answers(view: &str, selection: &str, expected: Value) -> Actions {
     .into()
 }
 
-fn refused(view: &str, selection: &str, error: String) -> Actions {
+pub(super) fn refused(view: &str, selection: &str, error: String) -> Actions {
     Request {
         request: format!("query {{ {view} {{ {selection} }} }}").into(),
         expected_error: Some(error),
