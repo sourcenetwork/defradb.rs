@@ -82,16 +82,21 @@ fn duplicate_fragments_are_rejected_before_depth_analysis() {
     let task = std::thread::spawn(move || {
         workers::block_on(async {
             let runner = runner();
-            for query in [
-                "{ __typename ...A } fragment A on Query { __typename } fragment A on Query { ...A }",
-                "{ User { ...A } } fragment A on User { _docID } fragment A on User { ...A }",
-                "query($x: Int) { User(limit: $x) { ...A } } fragment A on User { _docID } fragment A on User { ...A }",
+            let parsed = "introspection error: fragment A is defined twice";
+            let introspected = if cfg!(feature = "introspection") {
+                r#"introspection error: There can be only one fragment named "A"."#
+            } else {
+                parsed
+            };
+            for (query, expected) in [
+                ("{ __typename ...A } fragment A on Query { __typename } fragment A on Query { ...A }", introspected),
+                ("{ User { ...A } } fragment A on User { _docID } fragment A on User { ...A }", parsed),
+                ("query($x: Int) { User(limit: $x) { ...A } } fragment A on User { _docID } fragment A on User { ...A }", parsed),
             ] {
                 let result = runner.execute(QueryRequest::new(query)).await;
                 assert_eq!(result.errors.len(), 1, "{query}: {result:?}");
                 assert_eq!(
-                    result.errors[0].message,
-                    "introspection error: fragment A is defined twice"
+                    result.errors[0].message, expected, "{query}"
                 );
             }
             send.try_send(()).unwrap();

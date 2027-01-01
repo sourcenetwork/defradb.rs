@@ -1047,6 +1047,7 @@ impl QueryRunner {
         };
 
         let mut warnings: Vec<GqlWarning> = Vec::new();
+        let mut refusals: Vec<crate::error::QueryError> = Vec::new();
 
         // Route to appropriate handler based on operation type
         // Pass identity and variables through for ACP permission checks and variable substitution
@@ -1070,6 +1071,7 @@ impl QueryRunner {
                             runner.read_fetcher(),
                             identity,
                             &mut warnings,
+                            &mut refusals,
                         )
                         .await
                 }
@@ -1100,6 +1102,7 @@ impl QueryRunner {
                                 runner.read_fetcher().as_ref(),
                                 identity,
                                 &mut warnings,
+                                &mut refusals,
                             )
                             .await?;
                         // `run_prepared` serves one request outside any explicit
@@ -1204,7 +1207,10 @@ impl QueryRunner {
         match result {
             Ok(data) => QueryResponse {
                 data: Some(data),
-                errors: vec![],
+                errors: refusals
+                    .into_iter()
+                    .map(QueryResponseError::from_query_error)
+                    .collect(),
                 extensions: None,
             }
             .with_warnings(warnings),

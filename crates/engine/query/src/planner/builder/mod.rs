@@ -381,6 +381,8 @@ impl Planner {
             .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?
             .clone();
 
+        let settled = crate::blob_select::settled(select, &collection, self);
+        let select = settled.as_ref().unwrap_or(select);
         if let Some(ref query_source) = collection.query {
             return self.plan_view(select, &collection, query_source, false);
         }

@@ -53,11 +53,16 @@ pub(crate) fn name_of(json: &Value) -> &str {
     json.get("Name").and_then(Value::as_str).unwrap_or_default()
 }
 
+/// Whether a stored field is read back at all.
+pub(crate) fn is_read(json: &Value) -> bool {
+    json.is_object() && json.get("Vector").is_none()
+}
+
 /// One stored field: a nested selection holds `Fields`, an aggregate
 /// `Targets`, and a field neither. A similarity or a full-text search, which
 /// a view query cannot hold, is skipped.
 fn requestable_from_json(json: &Value) -> Result<Option<Requestable>> {
-    if !json.is_object() || json.get("Vector").is_some() {
+    if !is_read(json) {
         return Ok(None);
     }
     if json.get("Fields").is_some() {

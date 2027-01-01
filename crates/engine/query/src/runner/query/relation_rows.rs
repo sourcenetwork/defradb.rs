@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use rapidhash::RapidHashMap;
+use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
@@ -13,13 +13,14 @@ use crate::error::Result;
 use crate::mapper::{Requestable, Select};
 
 use super::super::QueryRunner;
-use super::relation_aggregate::{float32_relation_targets, Float32Sum};
+use super::relation_aggregate::{blob_relation_targets, float32_relation_targets, Float32Sum};
 
 /// What a select needs to finish its rows, computed once per query.
 pub(crate) struct RelationRowFinish {
     select: Select,
     aggregate_internal_keys: RapidHashMap<String, (String, String)>,
     float32_targets: RapidHashMap<String, Float32Sum>,
+    blob_targets: RapidHashMap<String, RapidHashSet<String>>,
 }
 
 impl RelationRowFinish {
@@ -32,10 +33,12 @@ impl RelationRowFinish {
         collections: &RapidHashMap<String, Arc<CollectionVersion>>,
     ) -> Self {
         let float32_targets = float32_relation_targets(&select, collection, collections);
+        let blob_targets = blob_relation_targets(&select, collection, collections);
         Self {
             select,
             aggregate_internal_keys,
             float32_targets,
+            blob_targets,
         }
     }
 
@@ -54,6 +57,7 @@ impl RelationRowFinish {
             &self.select,
             &self.aggregate_internal_keys,
             &self.float32_targets,
+            &self.blob_targets,
         )?;
         let rows = QueryRunner::clean_filter_only_relation_fields(rows, &self.select);
         Ok(limit_relations(rows, &self.select))

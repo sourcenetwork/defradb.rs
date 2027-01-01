@@ -37,13 +37,23 @@ impl QueryRunner {
             return self.explain_commits_select(select, explain_type);
         }
 
+        let settled = self.settled_select(select).await?;
+        let select = settled.as_ref().unwrap_or(select);
+
         // Get collection schema
         let collection = self
             .effective_provider()
             .get_collection(&select.collection_name)
             .await?
             .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?;
-        plan::validate_root_select(select, &collection)?;
+        // A nested select's filter and order read their own collection, so the
+        // loaded collections are needed to check them here as a run would.
+        if plan::validation_needs_collections(select) {
+            let collections = self.prediction_collections().await?;
+            plan::validate_root_select_in(select, &collection, &collections)?;
+        } else {
+            plan::validate_root_select(select, &collection)?;
+        }
 
         // Check if this query has nested selections (relations)
         let has_nested = select
@@ -182,7 +192,7 @@ impl QueryRunner {
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
         }
-        let plan_result = planner.plan_with_index_info(select)?;
+        let plan_result = planner.plan_request(select)?;
         let plan = plan_result.plan;
 
         // Get the plan explanation based on type

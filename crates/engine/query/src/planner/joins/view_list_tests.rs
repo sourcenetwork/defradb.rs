@@ -37,7 +37,8 @@ async fn view_rows(books: CollectionVersion, read_once: bool) -> (Vec<serde_json
             },
         ],
     });
-    let mut select = planner.view_source_select("AuthorView", &query).unwrap();
+    let mut select =
+        planner.order_view_source("AuthorView", planner.stored_select(&query).unwrap());
     for field in &mut select.fields {
         if let crate::mapper::Requestable::Select(list) = field {
             assert!(list.read_once);

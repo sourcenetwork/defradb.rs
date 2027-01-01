@@ -10,20 +10,21 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use serde_json::Value as JsonValue;
 use tracing::instrument;
 
-use crate::document::DocumentMapping;
+use crate::document::{BlobRead, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
 use crate::mapper::{
-    AggregateType, Field as SelectField, GeneralJoin, Limit, Mutation, Requestable, Select,
+    AggregateType, BlobSelection, BlobSlice, Field as SelectField, GeneralJoin, Limit, Mutation,
+    Requestable, Select,
 };
 
-use super::aggregates::{parse_group_by_value, parse_top_level_aggregate};
+use super::aggregates::{parse_aggregate_field, parse_group_by_value, parse_top_level_aggregate};
 use super::explain::{
     check_field_explain_directive, parse_exhaustive_directive, parse_explain_directive,
 };
 use super::filters::parse_filter_value;
 use super::limits::{validate_requestable_limits_with, validate_select_limits_with, FragmentPath};
-use super::mutations::parse_field_to_mutation;
+use super::mutations::{parse_bm25_field, parse_field_to_mutation, parse_similarity_field};
 use super::ordering::parse_order_value;
 use super::values::{
     parse_cid_value, parse_doc_ids_value, parse_optional_int_value, resolve_bool_value,
@@ -366,7 +367,9 @@ pub fn parse_query(query: &str) -> Result<Vec<Select>> {
         ParsedOperation::Mutation { .. } => Err(QueryError::parse(
             "Expected query but got mutation. Use parse_request() for mutations.",
         )),
-        ParsedOperation::Export(_) => Err(QueryError::parse("@export requires operation execution")),
+        ParsedOperation::Export(_) => {
+            Err(QueryError::parse("@export requires operation execution"))
+        }
         ParsedOperation::Subscription { .. } => Err(QueryError::parse(
             "Expected query but got subscription. Use parse_request() for subscriptions.",
         )),
@@ -1013,6 +1016,7 @@ fn apply_limits_to_requestable(requestable: &mut Requestable, limits: QueryLimit
             }
         }
         Requestable::Field(_) | Requestable::Similarity(_) | Requestable::FullTextSearch(_) => {}
+        Requestable::Blob(blob) => blob.cap = limits.max_blob_response_bytes,
     }
 
     Ok(())
@@ -1238,13 +1242,8 @@ pub(super) fn parse_field_to_select<'source>(
     }
 
     // Parse selection set (child fields)
-    let (fields, mapping) = parse_selection_set(
-        &field.selection_set,
-        &collection_name,
-        variables,
-        fragments,
-        visiting,
-    )?;
+    let (fields, mapping) =
+        parse_selection_set(&field.selection_set, variables, fragments, visiting)?;
     select.fields = fields;
     select.document_mapping = mapping;
 
@@ -1333,9 +1332,14 @@ fn push_unique(
     fields: &mut Vec<Requestable>,
     mapping: &mut DocumentMapping,
     requestable: Requestable,
-) {
+) -> Result<()> {
     if fields.contains(&requestable) {
-        return;
+        return Ok(());
+    }
+    if let Requestable::Blob(blob) = &requestable {
+        if merge_blob(fields, mapping, blob)? {
+            return Ok(());
+        }
     }
 
     let index = mapping.next_index();
@@ -1356,17 +1360,200 @@ fn push_unique(
             mapping.add(index, "SIMILARITY");
             mapping.add_render_key(index, sim.output_name());
         }
+        Requestable::Blob(b) => {
+            mapping.add(index, &b.field.name);
+            mapping.add_blob_render_key(index, b.field.output_name(), BlobRead::of_field_only(b));
+        }
         Requestable::FullTextSearch(fts) => {
             mapping.add(index, "BM25");
             mapping.add_render_key(index, fts.output_name());
         }
     }
     fields.push(requestable);
+    Ok(())
+}
+
+/// Merges `blob` into an earlier selection of the same Blob. Answers whether there was one.
+fn merge_blob(
+    fields: &mut [Requestable],
+    mapping: &mut DocumentMapping,
+    blob: &BlobSelection,
+) -> Result<bool> {
+    let name = blob.field.output_name();
+    let earlier = fields.iter_mut().find_map(|field| match field {
+        Requestable::Blob(earlier)
+            if earlier.field.name == blob.field.name && earlier.field.output_name() == name =>
+        {
+            Some(earlier)
+        }
+        _ => None,
+    });
+    let Some(earlier) = earlier else {
+        return Ok(false);
+    };
+    earlier.merge(blob)?;
+    for key in mapping.render_keys.iter_mut().filter(|key| key.key == name) {
+        key.blob = Some(BlobRead::of_field_only(earlier));
+    }
+    Ok(true)
+}
+
+/// `None` when the selection cannot be a Blob's. Only the collection tells whether it
+/// is one: a related document may have fields of the same names.
+fn parse_blob_field<'source>(
+    field: &graphql_parser::query::Field<'source, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    fragments: &FragmentMap<'_, 'source>,
+    visiting: &mut FragmentPath,
+) -> Result<Option<BlobSelection>> {
+    // A Blob takes no arguments, and a related document must not lose its own.
+    if !field.arguments.is_empty() {
+        return Ok(None);
+    }
+    let mut blob = BlobSelection::new(blob_member_field(field));
+    let mut members = Vec::new();
+    super::cursor::collect_fields(
+        &field.selection_set.items,
+        fragments,
+        &mut members,
+        visiting,
+    )?;
+    for member in members {
+        if member
+            .alias
+            .as_ref()
+            .is_some_and(|alias| *alias != member.name)
+        {
+            return Ok(None);
+        }
+        match member.name.as_str() {
+            "hash" if member.selection_set.items.is_empty() => blob = blob.with_hash(),
+            "size" if member.selection_set.items.is_empty() => blob = blob.with_size(),
+            "bytes" if member.selection_set.items.is_empty() => {
+                blob.add_bytes(parse_blob_slice(member, variables)?)?;
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok((blob.hash || blob.size || blob.bytes || blob.slice.is_some()).then_some(blob))
+}
+
+fn blob_member_field(field: &graphql_parser::query::Field<'_, String>) -> SelectField {
+    match &field.alias {
+        Some(alias) => SelectField::with_alias(&field.name, alias),
+        None => SelectField::new(&field.name),
+    }
+}
+
+fn parse_blob_slice(
+    field: &graphql_parser::query::Field<'_, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+) -> Result<Option<BlobSlice>> {
+    let Some((_, offset)) = field.arguments.iter().find(|(name, _)| name == "offset") else {
+        return Ok(None);
+    };
+    let offset = blob_count(offset, variables, "offset")?;
+    let length = field
+        .arguments
+        .iter()
+        .find(|(name, _)| name == "length")
+        .map(|(_, length)| blob_count(length, variables, "length"))
+        .transpose()?;
+    Ok(Some(BlobSlice::new(offset, length)))
+}
+
+fn blob_count(
+    value: &graphql_parser::query::Value<'_, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    argument: &str,
+) -> Result<i64> {
+    let count = match value {
+        graphql_parser::query::Value::Int(int) => int.as_i64(),
+        graphql_parser::query::Value::Variable(name) => variables
+            .and_then(|variables| variables.get(name))
+            .and_then(JsonValue::as_i64),
+        _ => None,
+    };
+    count.ok_or_else(|| {
+        QueryError::parse(format!(
+            "Invalid value for argument \"{argument}\", expected type \"Int\""
+        ))
+    })
 }
 
 #[path = "selection_collection.rs"]
 mod selection_collection;
 pub(super) use selection_collection::parse_selection_set;
+
+/// Parse one field of a selection set into `fields` and `mapping`. Its frame stays
+/// out of [`parse_selection_set`], which recurses once per nested fragment.
+#[inline(never)]
+fn parse_field_into<'source>(
+    fields: &mut Vec<Requestable>,
+    mapping: &mut DocumentMapping,
+    field: &graphql_parser::query::Field<'source, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    fragments: &FragmentMap<'_, 'source>,
+    visiting: &mut FragmentPath,
+) -> Result<()> {
+    let field_name = field.name.clone();
+    let alias = field.alias.clone();
+
+    // Check if this is a BM25 full-text score field
+    if field_name == "BM25" {
+        let fts = parse_bm25_field(field, variables)?;
+        let fts = if let Some(ref a) = alias {
+            fts.with_alias(a.clone())
+        } else {
+            fts
+        };
+
+        push_unique(fields, mapping, Requestable::FullTextSearch(fts))?;
+        return Ok(());
+    }
+
+    // Check if this is a _similarity field
+    if field_name == "SIMILARITY" {
+        let similarity = parse_similarity_field(field, variables)?;
+        let sim = if let Some(ref a) = alias {
+            similarity.with_alias(a.clone())
+        } else {
+            similarity
+        };
+
+        push_unique(fields, mapping, Requestable::Similarity(sim))?;
+        return Ok(());
+    }
+
+    // Check if this is an aggregate field (_count, _sum, _avg, _min, _max)
+    if let Some(agg_type) = AggregateType::parse(&field_name) {
+        let mut aggregate = parse_aggregate_field(field, agg_type, variables)?;
+
+        // Set alias if provided
+        if let Some(ref a) = alias {
+            aggregate = aggregate.with_alias(a.clone());
+        }
+
+        push_unique(fields, mapping, Requestable::Aggregate(aggregate))?;
+    } else if let Some(blob) = parse_blob_field(field, variables, fragments, visiting)? {
+        push_unique(fields, mapping, Requestable::Blob(Box::new(blob)))?;
+    } else if !field.selection_set.items.is_empty() {
+        // This is a nested select (relation)
+        let nested = parse_field_to_select(field, variables, fragments, visiting)?;
+
+        push_unique(fields, mapping, Requestable::Select(Box::new(nested)))?;
+    } else {
+        // Simple field
+        let select_field = if let Some(a) = alias {
+            SelectField::with_alias(&field_name, a)
+        } else {
+            SelectField::new(&field_name)
+        };
+
+        push_unique(fields, mapping, Requestable::Field(select_field))?;
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 #[path = "mutation_tests.rs"]
