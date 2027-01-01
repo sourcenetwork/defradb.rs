@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use defra_node::{BlobSeekReader, BlobStream};
+use db::write::blob_writer::WrittenBlob;
+use defra_node::{BlobEdit, BlobSeekReader, BlobStream};
 use kovan_map::HopscotchMap;
 use kovan_queue::seg_queue::SegQueue;
 use rapidhash::fast::RandomState;
@@ -92,8 +93,30 @@ where
 }
 
 /// The open blob writers.
-pub static BLOB_WRITERS: Lazy<BlobStreamRegistry<BlobStream>> = Lazy::new(BlobStreamRegistry::new);
+pub static BLOB_WRITERS: Lazy<BlobStreamRegistry<OpenBlob>> = Lazy::new(BlobStreamRegistry::new);
 
 /// The open blob readers.
 pub static BLOB_READERS: Lazy<BlobStreamRegistry<BlobSeekReader>> =
     Lazy::new(BlobStreamRegistry::new);
+
+/// An open writer: of a new value, or of one made from a stored value.
+pub enum OpenBlob {
+    New(Box<BlobStream>),
+    Edit(Box<BlobEdit>),
+}
+
+impl OpenBlob {
+    pub(crate) async fn write(&mut self, chunk: Vec<u8>) -> db::Result<()> {
+        match self {
+            Self::New(stream) => stream.write(chunk).await,
+            Self::Edit(edit) => edit.write(chunk).await,
+        }
+    }
+
+    pub(crate) async fn finish(self) -> db::Result<WrittenBlob> {
+        match self {
+            Self::New(stream) => stream.finish().await,
+            Self::Edit(edit) => edit.finish().await,
+        }
+    }
+}

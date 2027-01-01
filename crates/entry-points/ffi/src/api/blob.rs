@@ -37,6 +37,46 @@ pub unsafe extern "C" fn defra_blob_writer_open_sized(
     blob_writer::defra_blob_writer_open(target, collection, field, opts.identity)
 }
 
+/// Options of `defra_blob_writer_edit`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DefraBlobEditOptions {
+    /// The commit of the document whose value is changed; null for the current one.
+    pub version: *const c_char,
+    /// The caller's identity (0 for none). Only a write of the same identity
+    /// may name the value.
+    pub identity: usize,
+}
+
+zero_default!(DefraBlobEditOptions);
+
+/// Opens a writer that changes a part of a stored value, and answers with its
+/// ID: the new value is the old one's bytes before `at`, the written bytes,
+/// and the old one's bytes from `resume` on. `at` and `resume` of 0 and the
+/// value's size replace it all; both equal inserts. The ID is for
+/// `defra_blob_writer_write`, `defra_blob_writer_finish` and
+/// `defra_blob_writer_close`.
+///
+/// # Safety
+///
+/// `collection`, `doc_id`, `field` and the options' `version` must be null or
+/// valid null-terminated strings; `opts` must be null or point to `opts_size`
+/// readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn defra_blob_writer_edit_sized(
+    target: usize,
+    collection: *const c_char,
+    doc_id: *const c_char,
+    field: *const c_char,
+    at: u64,
+    resume: u64,
+    opts: *const DefraBlobEditOptions,
+    opts_size: u32,
+) -> DefraResult {
+    let opts = options!(opts, opts_size);
+    blob_writer::defra_blob_writer_edit(target, collection, doc_id, field, at, resume, &opts)
+}
+
 /// Options of `defra_blob_reader_open`.
 #[repr(C)]
 #[derive(Clone, Copy)]

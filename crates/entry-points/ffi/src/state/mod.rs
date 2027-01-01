@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 use blockstore::DefraBlockstore;
 
 pub use blob_stream::{
-    BlobStreamHandle, BlobStreamRegistry, BlobStreamState, BLOB_READERS, BLOB_WRITERS,
+    BlobStreamHandle, BlobStreamRegistry, BlobStreamState, OpenBlob, BLOB_READERS, BLOB_WRITERS,
 };
 pub use identity::{
     IdentityHandle, IdentityReceiver, IdentityRegistry, IdentityState, NodeIdentity, IDENTITIES,

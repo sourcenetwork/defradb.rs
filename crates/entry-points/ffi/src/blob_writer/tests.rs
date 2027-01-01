@@ -37,6 +37,32 @@ fn close_writer(id: &CString) {
     ok(unsafe { defra_blob_writer_close(id.as_ptr()) });
 }
 
+fn edit(node: usize, doc_id: &str, at: u64, resume: u64) -> DefraResult {
+    edit_at(node, doc_id, None, at, resume)
+}
+
+fn edit_at(node: usize, doc_id: &str, version: Option<&str>, at: u64, resume: u64) -> DefraResult {
+    let (collection, doc_id, field) = (cstr("Recording"), cstr(doc_id), cstr("audio"));
+    let version = version.map(cstr);
+    let opts = DefraBlobEditOptions {
+        version: version
+            .as_ref()
+            .map_or(std::ptr::null(), |version| version.as_ptr()),
+        identity: 0,
+    };
+    unsafe {
+        defra_blob_writer_edit(
+            node,
+            collection.as_ptr(),
+            doc_id.as_ptr(),
+            field.as_ptr(),
+            at,
+            resume,
+            &opts,
+        )
+    }
+}
+
 fn hash_of(bytes: &[u8]) -> String {
     BlobValue::inline(bytes.to_vec()).id().to_cid().to_string()
 }
@@ -82,6 +108,108 @@ fn a_written_value_is_named_by_a_create() {
     assert!(
         created.to_string().contains(&STANDARD.encode(&value)),
         "the create reads the written bytes back"
+    );
+    close(node);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn an_edit_changes_a_part_of_a_stored_value() {
+    let node = recordings();
+    let value: Vec<u8> = (0..300 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let id = open(node);
+    for chunk in value.chunks(64 * 1024) {
+        ok(write(&id, chunk));
+    }
+    let written = ok_json(finish(&id));
+
+    let created = query(
+        node,
+        &format!(
+            r#"mutation {{ add_Recording(input: {{title: "t", audio: {{hash: {}, size: {}}}}}) {{ _docID }} }}"#,
+            written["hash"], written["size"]
+        ),
+    );
+    let doc_id = created["data"]["add_Recording"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let id = cstr(&ok(edit(node, &doc_id, 1000, 1010)));
+    ok(write(&id, b"new"));
+    let expected = [&value[..1000], &b"new"[..], &value[1010..]].concat();
+    let edited = ok_json(finish(&id));
+    assert_eq!(
+        edited,
+        json!({ "hash": hash_of(&expected), "size": expected.len() })
+    );
+
+    let updated = query(
+        node,
+        &format!(
+            r#"mutation {{ update_Recording(docID: "{doc_id}", input: {{audio: {{hash: {}, size: {}}}}}) {{ audio {{ bytes }} }} }}"#,
+            edited["hash"], edited["size"]
+        ),
+    );
+    assert!(
+        updated.to_string().contains(&STANDARD.encode(&expected)),
+        "the update names the edited value"
+    );
+    close(node);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn an_edit_starts_from_the_version_it_names() {
+    let node = recordings();
+    let created = query(
+        node,
+        &format!(
+            r#"mutation {{ add_Recording(input: {{title: "t", audio: "{}"}}) {{ _docID _version {{ cid }} }} }}"#,
+            STANDARD.encode(b"0123456789")
+        ),
+    );
+    let created = &created["data"]["add_Recording"][0];
+    let doc_id = created["_docID"].as_str().unwrap();
+    let first = created["_version"][0]["cid"].as_str().unwrap();
+    query(
+        node,
+        &format!(
+            r#"mutation {{ update_Recording(docID: "{doc_id}", input: {{audio: "{}"}}) {{ _docID }} }}"#,
+            STANDARD.encode(b"abcdefghij")
+        ),
+    );
+
+    let edited = |version: Option<&str>| {
+        let id = cstr(&ok(edit_at(node, doc_id, version, 2, 4)));
+        ok(write(&id, b"new"));
+        ok_json(finish(&id))["hash"].clone()
+    };
+    assert_eq!(edited(Some(first)), hash_of(b"01new456789"));
+    assert_eq!(edited(None), hash_of(b"abnewefghij"));
+    assert_eq!(edited(Some("")), hash_of(b"abnewefghij"));
+    close(node);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn an_edit_outside_the_value_is_refused() {
+    let node = recordings();
+    let created = query(
+        node,
+        &format!(
+            r#"mutation {{ add_Recording(input: {{title: "t", audio: "{}"}}) {{ _docID }} }}"#,
+            STANDARD.encode(b"0123456789")
+        ),
+    );
+    let doc_id = created["data"]["add_Recording"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let error = err(edit(node, &doc_id, 5, 4));
+    assert!(
+        error.contains("blob edit out of bounds: bytes 5 to 4 of a value of 10"),
+        "{error}"
     );
     close(node);
 }
