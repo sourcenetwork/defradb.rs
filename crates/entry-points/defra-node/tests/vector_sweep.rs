@@ -162,13 +162,12 @@ async fn last_insert_is_found(node: &Node) {
     );
 }
 
-/// The sweep's merge reads the codes from the node's shared in-memory copy
-/// rather than one point read each: with no search ever run on the index, the
-/// codes the node keeps for it are there once the sweep has merged, charged to
-/// the node's vector memory budget, and the merged index answers.
+/// The codes a sweep's merge ranks by are of the graph it replaces. With no
+/// search ever run on the index, the node holds none of them once the sweep has
+/// merged, and the first search of the merged index loads its own.
 #[test]
 #[mantra_macros::req_test("defra.index.vector.diskann_merge_shared_codes")]
-fn a_sweep_merge_keeps_the_nodes_shared_codes() {
+fn a_sweep_merge_keeps_no_codes_of_the_graph_it_replaced() {
     workers::block_on(async {
         let dir = tempfile::tempdir().unwrap();
         let node = backlogged(dir.path(), None).await;
@@ -178,11 +177,9 @@ fn a_sweep_merge_keeps_the_nodes_shared_codes() {
         node.database().rebuild_due_vector_indexes().await.unwrap();
 
         assert_eq!(pending(&node).await, 0, "the sweep merged the backlog");
-        assert!(
-            budget.used() > 0,
-            "the merge left no codes in the node's shared cache"
-        );
+        assert_eq!(budget.used(), 0, "no search can use what the merge read");
         last_insert_is_found(&node).await;
+        assert!(budget.used() > 0, "the search loaded no codes");
         node.shutdown().await.unwrap();
     })
     .unwrap()
@@ -204,11 +201,10 @@ fn a_sweep_merge_stays_inside_the_vector_memory_budget() {
         node.database().rebuild_due_vector_indexes().await.unwrap();
 
         assert_eq!(pending(&node).await, 0, "the sweep merged the backlog");
-        // Nothing has searched the index, so what is held and what was
-        // refused is the merge's load.
-        assert!(budget.used() > 0, "the merge loaded no codes");
+        // Nothing has searched the index, so what was refused is the merge's
+        // load, and what it did load went when the merge committed.
         assert!(budget.refusals() > 0, "the budget refused none of them");
-        assert!(budget.used() <= limit, "{} held", budget.used());
+        assert_eq!(budget.used(), 0);
         last_insert_is_found(&node).await;
         assert!(budget.used() <= limit, "{} held", budget.used());
         node.shutdown().await.unwrap();

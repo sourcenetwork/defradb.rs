@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 
 use rapidhash::{HashSetExt, RapidHashSet};
 
-use super::codec::{self, GraphState, Record};
+use super::codec::{self, GraphState, Record, Version};
 use super::graph::decode;
 use super::params::{
     CONSOLIDATE_MIN_DELETED, LOG_DELETE_BYTES, MAX_PLAN_DELETED, MAX_PLAN_ENTRIES,
@@ -36,6 +36,8 @@ struct Round {
 /// abort it. Whatever they add waits for the next plan.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergePlan {
+    /// The durable build this plan read, independent of graph training state.
+    pub epoch: u32,
     /// Pending inserts to link in, in log order, at most [`MAX_PLAN_PENDING`].
     pub pending: Vec<NodeId>,
     /// For each of `pending`, the position of the last log entry before that
@@ -90,6 +92,10 @@ pub struct MergeOutcome {
     /// Whether it dealt with everything its plan named. Otherwise it stopped
     /// at its byte budget and the next plan carries on.
     pub complete: bool,
+    /// The version of the graph once this merge commits, or `None` for a
+    /// merge that changed nothing. The codes of the versions it makes old are
+    /// released then.
+    pub version: Option<Version>,
 }
 
 /// The engine while a merge runs. What the merge keeps of the codes it writes,
@@ -199,6 +205,7 @@ where
         let threshold = Self::consolidation_threshold(&self.graph_state().await?);
         if !self.aux_at_least(codec::DELETED, threshold).await? {
             return Ok(MergePlan {
+                epoch: self.store().epoch(),
                 pending,
                 before,
                 through,
@@ -228,6 +235,7 @@ where
         // affected node, a deleted entry's replacement, what it was.
         affected.sort();
         Ok(MergePlan {
+            epoch: self.store().epoch(),
             pending,
             before,
             through,
@@ -265,8 +273,8 @@ where
         {
             return Ok(());
         }
-        self.refresh_codes(trained.m as usize, trained.version(&graph))
-            .await
+        let version = trained.version(self.store().epoch(), &graph);
+        self.refresh_codes(trained.m as usize, version).await
     }
 
     /// Applies `plan`: consolidates its tombstones, then links its pending
@@ -301,6 +309,9 @@ where
             complete: true,
             ..MergeOutcome::default()
         };
+        if plan.epoch != self.store().epoch() {
+            return Ok(nothing);
+        }
         let Some(trained) = self.trained().await? else {
             return Ok(nothing);
         };
@@ -310,7 +321,9 @@ where
         // A clear or a drop removes a build a page at a time, in key order,
         // codebook 0 first. A shared quantizer and shared codes would leave
         // the merge no other read of what goes first, so it reads it: a
-        // merge of a build being cleared fails or conflicts.
+        // merge of a build being cleared fails or conflicts. A truncate moves
+        // the index to another epoch first and clears the old one afterwards;
+        // the read of the live epoch that opened this store conflicts then.
         let first = self
             .store()
             .get_aux(codec::CODEBOOK, &0u32.to_be_bytes())
@@ -324,7 +337,8 @@ where
         // Only an engine with shared resident codes has any use for the
         // version.
         if let Some(codes) = self.codes.as_ref().filter(|_| self.params.resident_codes) {
-            self.merging = MergeCodes::at(trained.version(&graph), codes.budget());
+            let version = trained.version(self.store().epoch(), &graph);
+            self.merging = MergeCodes::at(version, codes.budget());
         }
         let round = Round {
             start: self.staged,
@@ -365,6 +379,7 @@ where
             consumed,
             staged_bytes: self.staged - start,
             complete: consolidated && consumed == plan.pending.len(),
+            version: Some(trained.version(self.store().epoch(), &graph)),
         })
     }
 

@@ -319,6 +319,7 @@ fn a_merge_ignores_a_cache_loaded_at_another_generation() {
         let state = engine(store.clone()).state().await.unwrap().unwrap();
         let generation = state.generation;
         let at = |generation| Version {
+            epoch: state.epoch,
             training: state.training,
             generation,
         };
@@ -326,7 +327,11 @@ fn a_merge_ignores_a_cache_loaded_at_another_generation() {
 
         let other_training = Version {
             training: state.training.map(|id| !id),
-            generation,
+            ..at(generation)
+        };
+        let other_epoch = Version {
+            epoch: state.epoch + 1,
+            ..at(generation)
         };
         for (stale, plans) in [
             (at(generation - 1), Plans::AsIs),
@@ -334,6 +339,9 @@ fn a_merge_ignores_a_cache_loaded_at_another_generation() {
             // A cache newer than the plan's snapshot is not reloaded either.
             (at(generation + 1), Plans::Loading),
             (other_training, Plans::AsIs),
+            (other_epoch, Plans::AsIs),
+            // A later epoch's codes stay for the readers of that epoch.
+            (other_epoch, Plans::Loading),
         ] {
             let cache = Arc::new(CodeCache::default());
             let mut codes = Codes::default();
@@ -351,11 +359,11 @@ fn a_merge_ignores_a_cache_loaded_at_another_generation() {
             assert_eq!(
                 cache.get(NodeId(7)),
                 Some((vec![0xAB; m], None)),
-                "the merge left the other generation's code alone"
+                "the merge left the other version's code alone"
             );
             assert!(
                 cache.get(NodeId(CORPUS as u64 + 1)).is_none(),
-                "the merge filled a cache of another generation"
+                "the merge filled a cache of another version"
             );
         }
     })
@@ -907,6 +915,7 @@ fn a_merge_takes_no_room_for_its_codes_while_a_reload_runs() {
         let state = index.state().await.unwrap().unwrap();
         let reload = cache
             .begin_reload(Version {
+                epoch: state.epoch,
                 training: state.training,
                 generation: state.generation + 1,
             })

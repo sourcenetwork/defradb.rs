@@ -102,6 +102,18 @@ impl FailedMerge {
     }
 }
 
+/// Commits a merge's transaction, then gives back the shared codes the merge
+/// made old. A merge that does not commit releases nothing.
+async fn commit_merge(
+    txn: DbTxn,
+    index: &VectorIndex,
+    merged: MergeOutcome,
+) -> crate::error::Result<MergeOutcome> {
+    txn.commit().await?;
+    index.release_merged_codes(&merged);
+    Ok(merged)
+}
+
 /// How much one sweep does for one DiskANN index before it moves on, so one
 /// index's backlog does not hold up the others.
 ///
@@ -374,7 +386,8 @@ impl DB {
 
     /// Plans on a read-only snapshot and applies the plan on a write
     /// transaction, so writers appending to the pending set meanwhile neither
-    /// abort the merge nor are aborted by it. `None` when nothing was due.
+    /// abort the merge nor are aborted by it. `None` when nothing was due. The
+    /// codes a committed merge made old leave the node's memory with it.
     async fn merge_diskann_once(
         &self,
         collection_id: &str,
@@ -406,8 +419,7 @@ impl DB {
             Ok(merged) => merged,
             Err(error) => return Err(FailedMerge::on(txn, collection_id, index_id, error).await),
         };
-        txn.commit().await?;
-        Ok(Some(merged))
+        Ok(Some(commit_merge(txn, index, merged).await?))
     }
 }
 
@@ -459,3 +471,7 @@ mod sweep_drop_tests;
 #[cfg(test)]
 #[path = "../../../tests/vector/sweep_overtaken.rs"]
 mod sweep_overtaken_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/vector/sweep_release.rs"]
+mod sweep_release_tests;

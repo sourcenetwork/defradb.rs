@@ -16,7 +16,9 @@
 //! (`proofs/tla/VectorMemoryBudget.tla`), and only one search reloads each
 //! version: the others read codes from storage until it is done. A running
 //! merge charges the codes it keeps of its own writes the same way, taking
-//! none while a reload runs (`MergeCodes` in `record.rs`).
+//! none while a reload runs (`MergeCodes` in `record.rs`). Once the sweep's
+//! merge commits, the codes it made old are given back
+//! ([`release_superseded`](CodeCache::release_superseded)).
 //!
 //! Room is first-come, with one exception: a search that keeps being refused
 //! room can take the codes of an index that has gone idle
@@ -293,6 +295,41 @@ impl CodeCache {
         self.loaded.compare_and_swap(&published, retired).is_err()
     }
 
+    /// Gives back the codes and misses held of a version that `merged`, the
+    /// graph a committed merge wrote, made old: no reader of that graph or a
+    /// later one can use them. The old version stays named, holding nothing,
+    /// so a reader of it still finds nothing to load and a reader of `merged`
+    /// still loads.
+    ///
+    /// Left alone: a reload under way, with its claim and its room; codes of
+    /// `merged`, of a later version or of another training; and a cache that
+    /// names no version, as a dropped index's does
+    /// (`proofs/tla/VectorMemoryBudget.tla` `Release`).
+    ///
+    /// The table is replaced even when it holds nothing, so a
+    /// [`take`](Self::take) under way cannot put the old codes back
+    /// (`proofs/tla/VectorCacheReclamation.tla` `MergeRelease`).
+    pub fn release_superseded(&self, merged: Version) {
+        let mut replaced = None;
+        self.loaded.rcu(|current| {
+            replaced = None;
+            let superseded = current
+                .version
+                .is_some_and(|held| held != merged && merged.covers(held));
+            if !superseded || current.loading.is_some() {
+                return current.clone();
+            }
+            replaced = Some(current.clone());
+            Arc::new(Loaded::empty(&self.budget, current.version, None))
+        });
+        if let Some(replaced) = replaced {
+            replaced.release();
+            // As in a reload: the replaced table goes now rather than when
+            // this thread retires more.
+            kovan::flush();
+        }
+    }
+
     /// Empties the cache of a dropped index for good.
     pub(super) fn detach(&self) {
         let mut empty = Loaded::empty(&self.budget, None, None);
@@ -354,7 +391,7 @@ impl CodeCache {
 
     /// [`get`](Self::get) for a search reading at `version`: only codes
     /// loaded at that version, so it never ranks by another's.
-    pub(super) fn get_at(&self, id: NodeId, version: Option<Version>) -> Option<Coded> {
+    pub fn get_at(&self, id: NodeId, version: Option<Version>) -> Option<Coded> {
         let loaded = self.loaded.load();
         if version.is_some() && version != loaded.version {
             return None;
@@ -492,3 +529,7 @@ impl CodeCache {
         kovan::flush();
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/vector/code_release_table.rs"]
+mod tests;

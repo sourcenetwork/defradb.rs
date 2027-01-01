@@ -382,6 +382,10 @@ impl Counting {
 
 #[async_trait::async_trait]
 impl VectorNodeStore for Counting {
+    fn epoch(&self) -> u32 {
+        self.inner.epoch()
+    }
+
     async fn get_node(
         &self,
         id: NodeId,

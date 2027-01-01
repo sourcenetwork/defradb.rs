@@ -30,6 +30,13 @@
 \*     reload must take to begin. Else it reads the code back from its
 \*     transaction. It ends (commits, fails or
 \*     is cancelled) and gives all that room back.
+\*   * the release after a committed merge. The codes of the generations
+\*     before the one the merge made are of no use to any reader from then on,
+\*     so the sweep drops them and gives their room back, once the merge's
+\*     commit returned, at any later moment. The cache goes on naming the
+\*     generation it held, now with no codes: a search of that generation
+\*     finds nothing to reload, a search of a newer one does. A reload under
+\*     way is left alone.
 \*
 \* This model follows one live index. VectorCacheVictim.tla follows which
 \* idle index a refused search may take codes from, and
@@ -50,7 +57,14 @@
 \*      generation, which throws its work away for nothing -
 \*      INV_ClaimLostOnlyToNewer;
 \*   5. a merge reads a node it has written from the shared cache, which holds
-\*      the code from before the write - INV_OwnWritesNotFromCache.
+\*      the code from before the write - INV_OwnWritesNotFromCache;
+\*   6. a release drops codes a reader of the newest committed generation
+\*      could use - INV_ReleaseOnlyOld;
+\*   7. a release takes a running reload's claim - INV_ClaimOnlyTakenByReload;
+\*   8. after a release, a search loads again codes as old as those released -
+\*      INV_OldReaderLoadsNothing;
+\*   9. after a release, a search of a newer generation finds the cache
+\*      claiming to be current and loads nothing - INV_NewReaderReloads.
 \*
 \* Each guard has a RED configuration that removes it and fails:
 \*   MC_VectorMemoryBudget_Red_SplitCheck: the room check and the take are
@@ -87,7 +101,24 @@
 \*   MC_VectorMemoryBudget_Red_StagedDelete: a delete drops the kept code and
 \*     not its room (INV_Accounted);
 \*   MC_VectorMemoryBudget_Red_ForgetRefused: a merge refused room does not
-\*     note the node it wrote (INV_OwnWritesNotFromCache).
+\*     note the node it wrote (INV_OwnWritesNotFromCache);
+\*   MC_VectorMemoryBudget_Red_ReleaseCurrent: a release drops codes of the
+\*     merge's own generation, which a search loaded after the commit
+\*     (INV_ReleaseOnlyOld);
+\*   MC_VectorMemoryBudget_Red_ReleaseUncommitted: the release runs for a
+\*     merge that has not committed, and drops the codes of the graph that is
+\*     still the newest (INV_ReleaseOnlyOld);
+\*   MC_VectorMemoryBudget_Red_ReleaseTakesReload: a release wipes the claim
+\*     of a running reload, throwing its work away
+\*     (INV_ClaimOnlyTakenByReload);
+\*   MC_VectorMemoryBudget_Red_ReleaseKeepsRoom: a release drops the codes
+\*     and not their room (INV_Accounted);
+\*   MC_VectorMemoryBudget_Red_ReleaseForgets: a released cache names no
+\*     generation, so a search of the old one loads all the old codes again
+\*     (INV_OldReaderLoadsNothing);
+\*   MC_VectorMemoryBudget_Red_ReleaseNamesMerged: a released cache names the
+\*     merge's generation while holding none of its codes, so no search of it
+\*     loads them (INV_NewReaderReloads).
 \*
 \* Correspondence with the Rust code (crates/database/db/src/index/vector/):
 \*   used, Limit     budget.rs MemoryBudget (`used`, `limit`), MemoryBudget::take
@@ -111,9 +142,14 @@
 \*   MergeDelete     note_code_written and MergeCodes::note;
 \*                   engine/diskann/cache.rs CodeCache::hold_room, which holds
 \*                   the update Reload::begin takes across the check and the
-\*                   charge
+\*                   charge; MergeCodes::note asks for it only when a code
+\*                   needs room
 \*   MergeEnd        engine/diskann/merge.rs Drop for Merging, budget.rs Drop
 \*                   for Charge
+\*   Release         rebuild_task.rs commit_merge, after the commit returned;
+\*                   index.rs VectorIndex::release_merged_codes with the
+\*                   version in engine/diskann/merge.rs MergeOutcome;
+\*                   engine/diskann/cache.rs CodeCache::release_superseded
 \*   the cache read  engine/diskann/record.rs DiskAnn::written_code, cache_for
 \* The pending-list copy (engine/diskann/pending_cache.rs PendingCache::publish_if,
 \* called by engine/diskann/cache.rs CodeCache::publish_pending) is the
@@ -122,9 +158,13 @@
 \* take the room codes need.
 \*
 \* Abstractions: one index, one unit per code. A generation here is a version
-\* of one training: a rebuild starts a new training, and neither training's
-\* reload takes over the other's while it runs (reload.rs Reload::begin),
-\* which is one more refusal of Begin. A miss filled at the very moment
+\* of one epoch and training, or of a later epoch: a truncate moves the index
+\* to a new epoch, whose codes are newer than any of the one before, so its
+\* reload takes over as a later generation's does. A rebuild starts a new
+\* training, and within one epoch neither training's reload takes over the
+\* other's while it runs (reload.rs Reload::begin), which is one more refusal
+\* of Begin, and neither covers the other, so a release takes neither's codes
+\* for the other's merge. A miss filled at the very moment
 \* a reload swaps the codes out is charged to the old copy and held until that
 \* copy is reclaimed; that is at most one code per concurrent search, and it is
 \* left out here. A reload that begins while a merge holds written codes does
@@ -175,7 +215,18 @@ CONSTANTS
     \* Guard: deleting a node's code gives its room back.
     DeleteReleases,
     \* Guard: a node whose code was refused room is still noted as written.
-    RememberRefused
+    RememberRefused,
+    \* Guard: a release drops only codes older than the merge's generation.
+    ReleaseOldOnly,
+    \* Guard: a release runs only for a merge that has committed.
+    ReleaseCommitted,
+    \* Guard: a release leaves a running reload alone.
+    ReleaseKeepsReload,
+    \* Guard: a release gives the room of what it drops back.
+    ReleaseGivesRoom,
+    \* The generation a released cache names: "held", the one it named before
+    \* (the guard); "none"; or "merged", the merge's.
+    ReleasedName
 
 VARIABLES
     \* The bytes (codes) the budget counter says are held.
@@ -203,11 +254,14 @@ VARIABLES
     wrote,
     \* The nodes the running merge saw room for and has not yet taken it for
     \* (the split RED only; with the guard the two are one step).
-    deciding
+    deciding,
+    \* A release dropped codes a reader of the newest committed generation
+    \* could have used.
+    droppedCurrent
 
 \* Every variable, for stuttering steps.
 vars == <<used, pending, gen, cache, load, published, staleAbandon,
-          staged, noted, wrote, deciding>>
+          staged, noted, wrote, deciding, droppedCurrent>>
 
 \* What the running merge holds, for the steps that leave it alone.
 merging == <<staged, noted, wrote, deciding>>
@@ -283,6 +337,8 @@ Init ==
     /\ noted = {}
     /\ wrote = {}
     /\ deciding = {}
+    \* No release has dropped anything.
+    /\ droppedCurrent = FALSE
 
 \* A merge makes a newer generation, so the codes in memory are out of date.
 Merge ==
@@ -291,7 +347,8 @@ Merge ==
     \* the graph moves on to it.
     /\ gen' = gen + 1
     \* Nothing else changes.
-    /\ UNCHANGED <<used, pending, cache, load, published, staleAbandon, merging>>
+    /\ UNCHANGED <<used, pending, cache, load, published, staleAbandon, merging,
+                   droppedCurrent>>
 
 \* Search s, reading generation g, finds the codes out of date and reloads.
 Begin(s, g) ==
@@ -317,7 +374,7 @@ Begin(s, g) ==
                    ![s] = [Idle EXCEPT !.phase = "loading", !.g = g,
                                        !.beside = Cardinality(staged)]]
     \* The generation, the last publish and the merge are unchanged.
-    /\ UNCHANGED <<gen, published, staleAbandon, merging>>
+    /\ UNCHANGED <<gen, published, staleAbandon, merging, droppedCurrent>>
 
 \* The reload gives up its room (when it releases on drop) and becomes idle.
 StopReload(s) ==
@@ -366,7 +423,7 @@ Step(s) ==
                                     ![s].excused = @ \/ StaleHolds(s)]
             /\ UNCHANGED <<used, cache>>
     \* The generation and the last publish are unchanged.
-    /\ UNCHANGED <<gen, pending, published, staleAbandon, merging>>
+    /\ UNCHANGED <<gen, pending, published, staleAbandon, merging, droppedCurrent>>
 
 \* The split RED's second half: take the room the earlier check saw.
 Add(s) ==
@@ -378,7 +435,8 @@ Add(s) ==
     /\ load' = [load EXCEPT ![s].phase = "loading", ![s].have = @ + 1,
                             ![s].scanned = @ + 1]
     \* Nothing else changes.
-    /\ UNCHANGED <<gen, pending, cache, published, staleAbandon, merging>>
+    /\ UNCHANGED <<gen, pending, cache, published, staleAbandon, merging,
+                   droppedCurrent>>
 
 \* Search s has scanned every code and publishes what it loaded.
 Finish(s) ==
@@ -411,7 +469,7 @@ Finish(s) ==
           ELSE /\ StopReload(s)
                /\ UNCHANGED <<cache, published>>
     \* The generation is unchanged.
-    /\ UNCHANGED <<pending, gen, staleAbandon, merging>>
+    /\ UNCHANGED <<pending, gen, staleAbandon, merging, droppedCurrent>>
 
 \* Search s's reload stops half way: an error, or the search was cancelled.
 Abandon(s) ==
@@ -429,7 +487,7 @@ Abandon(s) ==
          (~OwnedAbandon /\ ~Owns(s) /\
           cache.by \in Searches /\ Loading(cache.by)))
     \* The generation and the last publish are unchanged.
-    /\ UNCHANGED <<pending, gen, published, merging>>
+    /\ UNCHANGED <<pending, gen, published, merging, droppedCurrent>>
 
 \* A search publishes one pending-list copy, if the budget has room and no
 \* reload is running. It is a holder just like a missed code.
@@ -446,7 +504,7 @@ Publish(s) ==
     \* The cache keeps the pending copy.
     /\ pending' = 1
     \* Nothing else changes.
-    /\ UNCHANGED <<gen, cache, load, published, staleAbandon, merging>>
+    /\ UNCHANGED <<gen, cache, load, published, staleAbandon, merging, droppedCurrent>>
 
 \* An idle search keeps a code it read on a miss, if the budget has room.
 Fill(s) ==
@@ -462,7 +520,7 @@ Fill(s) ==
     \* The cache keeps one more missed code.
     /\ cache' = [cache EXCEPT !.misses = @ + 1]
     \* Nothing else changes.
-    /\ UNCHANGED <<pending, gen, load, published, staleAbandon, merging>>
+    /\ UNCHANGED <<pending, gen, load, published, staleAbandon, merging, droppedCurrent>>
 
 \* The running merge writes node n's code into its transaction: n's first
 \* write, or one more.
@@ -496,7 +554,8 @@ MergePut(n) ==
           ELSE /\ noted' = IF RememberRefused THEN noted \cup {n} ELSE noted
                /\ UNCHANGED <<used, staged, deciding>>
     \* Nothing else changes.
-    /\ UNCHANGED <<pending, gen, cache, load, published, staleAbandon>>
+    /\ UNCHANGED <<pending, gen, cache, load, published, staleAbandon,
+                   droppedCurrent>>
 
 \* The split RED's second half: the merge takes the room its earlier look saw,
 \* if the counter still has it, whatever reload began meanwhile.
@@ -508,7 +567,7 @@ MergeTake(n) ==
        ELSE UNCHANGED <<used, staged>>
     /\ deciding' = {}
     /\ UNCHANGED <<pending, gen, cache, load, published, staleAbandon,
-                   noted, wrote>>
+                   noted, wrote, droppedCurrent>>
 
 \* The running merge deletes node n's code in its transaction.
 MergeDelete(n) ==
@@ -523,7 +582,8 @@ MergeDelete(n) ==
     \* and gives its room back (unless the guard is off).
     /\ used' = IF n \in staged /\ DeleteReleases THEN used - 1 ELSE used
     \* Nothing else changes.
-    /\ UNCHANGED <<pending, gen, cache, load, published, staleAbandon>>
+    /\ UNCHANGED <<pending, gen, cache, load, published, staleAbandon,
+                   droppedCurrent>>
 
 \* The running merge ends: it committed, failed or was cancelled.
 MergeEnd ==
@@ -538,12 +598,40 @@ MergeEnd ==
     /\ noted' = {}
     /\ wrote' = {}
     \* Nothing else changes.
-    /\ UNCHANGED <<pending, gen, cache, load, published, staleAbandon>>
+    /\ UNCHANGED <<pending, gen, cache, load, published, staleAbandon,
+                   droppedCurrent>>
 
-\* One thing happens: a merge commits, the running merge writes or ends, or a
-\* search acts.
+\* The sweep releases the codes the merge that made generation g made old. It
+\* runs after that merge committed, however long after.
+Release(g) ==
+    \* The merge committed (without the guard, it may be the next one, which
+    \* has not).
+    /\ g \in 2..(IF ReleaseCommitted THEN gen ELSE gen + 1)
+    \* The cache names a generation,
+    /\ cache.generation > 0
+    \* with the guard, one older than the merge's,
+    /\ ReleaseOldOnly => cache.generation < g
+    \* and, with the guard, no reload is under way.
+    /\ ReleaseKeepsReload => cache.loading = 0
+    \* The room of the codes and misses goes back (unless the guard is off).
+    /\ used' = IF ReleaseGivesRoom THEN used - cache.codes - cache.misses
+               ELSE used
+    \* Nothing is held any more, and the cache names what it named before.
+    /\ cache' = [generation |-> CASE ReleasedName = "held" -> cache.generation
+                                  [] ReleasedName = "none" -> 0
+                                  [] ReleasedName = "merged" -> g,
+                 loading |-> 0, by |-> NoOne, codes |-> 0, misses |-> 0]
+    \* Remember a drop of codes the newest committed graph's readers use.
+    /\ droppedCurrent' = (droppedCurrent \/
+         (cache.generation >= gen /\ cache.codes + cache.misses > 0))
+    \* Nothing else changes.
+    /\ UNCHANGED <<pending, gen, load, published, staleAbandon, merging>>
+
+\* One thing happens: a merge commits, its release runs, the running merge
+\* writes or ends, or a search acts.
 Next ==
     \/ Merge
+    \/ \E g \in 2..(MaxGen + 1) : Release(g)
     \/ MergeEnd
     \/ \E n \in Nodes : MergePut(n) \/ MergeTake(n) \/ MergeDelete(n)
     \/ \E s \in Searches :
@@ -590,6 +678,25 @@ INV_NoTakeAfterLoss == \A s \in Searches :
 
 \* Promise: abandoning a search that no longer owns the claim leaves it alone.
 INV_NoClaimClearedByStaleAbandon == staleAbandon = FALSE
+
+\* Promise: a release never drops codes a reader of the newest committed
+\* generation could use.
+INV_ReleaseOnlyOld == droppedCurrent = FALSE
+
+\* Promise: a running reload that nothing took over still holds its claim.
+INV_ClaimOnlyTakenByReload == \A s \in Searches :
+    \* It runs and no reload or publish took its claim, so the claim is its own.
+    (Loading(s) /\ load[s].lost = 0) => Owns(s)
+
+\* Promise: no reload loads codes of a generation that codes were already
+\* published for, whether they were released since or not.
+INV_OldReaderLoadsNothing == \A s \in Searches :
+    \* The claim's holder loads something newer than the last publish.
+    (Loading(s) /\ Owns(s)) => load[s].g > published.g
+
+\* Promise: the cache never names a generation newer than the last codes
+\* published into it, so every newer reader finds something to load.
+INV_NewReaderReloads == cache.generation <= published.g
 
 \* Searches are interchangeable, and so are the nodes a merge writes.
 Symmetry == Permutations(Searches) \cup Permutations(Nodes)

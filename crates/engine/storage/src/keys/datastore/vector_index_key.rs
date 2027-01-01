@@ -87,13 +87,19 @@ pub fn vector_epoch_prefix(collection_short_id: u32, index_id: u32, epoch: u32) 
     epoch_prefix(collection_short_id, index_id, epoch)
 }
 
-/// `/<collShortID>/<indexID>/<epoch>/`, shared by every key in this space.
-fn epoch_prefix(collection_short_id: u32, index_id: u32, epoch: u32) -> Vec<u8> {
+/// Every graph epoch of one index; pending logs have a separate namespace.
+pub fn vector_index_prefix(collection_short_id: u32, index_id: u32) -> Vec<u8> {
     let mut buf = vec![SEPARATOR];
     buf = encode_uvarint_ascending(buf, collection_short_id as u64);
     buf.push(SEPARATOR);
     buf = encode_uvarint_ascending(buf, index_id as u64);
     buf.push(SEPARATOR);
+    buf
+}
+
+/// `/<collShortID>/<indexID>/<epoch>/`, shared by every key in this space.
+fn epoch_prefix(collection_short_id: u32, index_id: u32, epoch: u32) -> Vec<u8> {
+    let mut buf = vector_index_prefix(collection_short_id, index_id);
     buf = encode_uvarint_ascending(buf, epoch as u64);
     buf.push(SEPARATOR);
     buf
@@ -196,4 +202,24 @@ pub fn vector_pending_log(collection_short_id: u32, index_id: u32, epoch: u32) -
         format!("{base}head").into_bytes(),
         format!("{base}row/").into_bytes(),
     )
+}
+
+/// The durable pointer naming the build this index reads and writes.
+pub fn vector_live_epoch_key(collection_short_id: u32, index_id: u32) -> Vec<u8> {
+    let mut buf = b"/vmeta/".to_vec();
+    buf = encode_uvarint_ascending(buf, collection_short_id as u64);
+    buf.push(SEPARATOR);
+    buf = encode_uvarint_ascending(buf, index_id as u64);
+    buf.extend_from_slice(b"/epoch");
+    buf
+}
+
+/// The durable cleanup marker for an epoch that is no longer live.
+pub fn vector_epoch_cleanup_key(collection_short_id: u32, index_id: u32) -> Vec<u8> {
+    let mut buf = b"/vmeta/".to_vec();
+    buf = encode_uvarint_ascending(buf, collection_short_id as u64);
+    buf.push(SEPARATOR);
+    buf = encode_uvarint_ascending(buf, index_id as u64);
+    buf.extend_from_slice(b"/cleanup");
+    buf
 }

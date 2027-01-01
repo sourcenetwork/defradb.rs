@@ -4,15 +4,16 @@
 //! starts, so the new ones get the room the old ones held
 //! (`proofs/tla/VectorMemoryBudget.tla`). Until it finishes, searches find no
 //! codes and read each from storage, and keep none of them. A reload of a
-//! newer generation of the same training takes the claim over, and the older
-//! reload lets go at its next step. Neither of two trainings is newer, so a
-//! reload of one leaves the other's running. A reload that never finishes (an
-//! error, a cancelled search) hands its claim back on drop, so the next search
-//! reloads.
+//! later epoch, or of a newer generation of the same training, takes the claim
+//! over, and the older reload lets go at its next step. Neither of two
+//! trainings of one epoch is newer, so a reload of one leaves the other's
+//! running. A reload that never finishes (an error, a cancelled search) hands
+//! its claim back on drop, so the next search reloads.
 //!
-//! So a transaction opened before a rebuild that keeps searching beside newer
+//! So a transaction opened before a reindex that keeps searching beside newer
 //! requests takes turns with them: each side's search reloads its own
-//! training's codes over the other's.
+//! training's codes over the other's. One opened before a truncate does not:
+//! the codes of the later epoch stay, and it reads its own from storage.
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -49,8 +50,12 @@ impl<'a> Reload<'a> {
         cache.loaded.rcu(|current| {
             dropped = None;
             let current_enough = current.version.is_some_and(|held| held.covers(version));
+            // Left running: a reload that covers this version, or one of
+            // another training of its epoch, of which neither is newer.
             let taken = current.loading.is_some_and(|running| {
-                running.version.training != version.training || running.version.covers(version)
+                running.version.covers(version)
+                    || (running.version.epoch == version.epoch
+                        && running.version.training != version.training)
             });
             if current.detached || current_enough || taken {
                 return current.clone();

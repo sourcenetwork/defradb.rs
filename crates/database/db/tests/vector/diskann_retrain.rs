@@ -1,8 +1,8 @@
-//! What a node keeps in memory of a DiskANN index belongs to the training that
-//! wrote it. A clear and rebuild (a truncate, a reindex) trains again and
-//! starts the graph generations over, so a generation alone names nothing:
-//! searches take no code, of the graph or of the pending list, from the
-//! training before.
+//! What a node keeps in memory of a DiskANN index belongs to the build that
+//! wrote it. A reindex clears and trains again, a truncate moves the index to a
+//! new epoch, and either starts the graph generations over, so a generation
+//! alone names nothing: searches take no code, of the graph or of the pending
+//! list, from the build before.
 
 use std::sync::Arc;
 
@@ -16,6 +16,7 @@ use storage::RegolithStore;
 
 use crate::diskann_engine::{corpus, params, DIMENSIONS};
 use crate::diskann_streaming::{merge_due, value};
+use db::index::vector::budget::MemoryBudget;
 use db::index::vector::engine::diskann::{CodeCaches, Coded, TRAIN_THRESHOLD};
 use db::index::vector::index::VectorIndex;
 use db::index::vector::store::NodeId;
@@ -220,10 +221,54 @@ fn a_copy_of_the_training_before_published_late_is_replaced_not_used() {
             assert!(shared == expected, "{merges} merges: pending codes");
             let after = cache.pending.load().tag().expect("a copy is kept");
             assert_ne!(
-                after.training, before.training,
+                after.version.training, before.version.training,
                 "{merges} merges: the first build's copy is still there"
             );
         }
+    })
+    .unwrap()
+}
+
+/// A truncate moves the index to a new epoch. The codes and pending copy of
+/// the retired build are held until the new build's first search loads its
+/// own, which gives their room back: the node then holds what one that never
+/// saw the retired build holds.
+#[test]
+#[mantra_macros::req_test("defra.collection.truncate.vector-epoch")]
+fn a_search_of_a_new_epoch_gives_the_retired_builds_room_back() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let budget = MemoryBudget::new(64 << 20);
+        let caches = Arc::new(CodeCaches::new(budget.clone()));
+        let index = VectorIndex::try_new(COLLECTION, description())
+            .unwrap()
+            .with_code_caches(&caches);
+        let (vectors, _) = corpus();
+        save_all(&store, &index, &vectors).await;
+        held(&store, &index, &caches).await;
+        let retired = budget.used();
+
+        let mut write = store.new_txn(false).await.unwrap();
+        assert!(index.begin_epoch_cleanup(&mut write).await.unwrap());
+        write.commit().await.unwrap();
+        let rebuilt: Vec<_> = vectors
+            .iter()
+            .rev()
+            .take(TRAIN_THRESHOLD as usize + 50)
+            .cloned()
+            .collect();
+        save_all(&store, &index, &rebuilt).await;
+        held(&store, &index, &caches).await;
+        kovan::flush();
+
+        let alone_budget = MemoryBudget::new(64 << 20);
+        let alone = Arc::new(CodeCaches::new(alone_budget.clone()));
+        let unshared = VectorIndex::try_new(COLLECTION, description())
+            .unwrap()
+            .with_code_caches(&alone);
+        held(&store, &unshared, &alone).await;
+        assert!(alone_budget.used() < retired, "the new build is smaller");
+        assert_eq!(budget.used(), alone_budget.used());
     })
     .unwrap()
 }

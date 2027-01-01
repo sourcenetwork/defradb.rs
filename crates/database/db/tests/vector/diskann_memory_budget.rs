@@ -18,6 +18,7 @@ use defra_core::vector::Metric;
 /// `generation` of the one training these caches stand for.
 fn version(generation: u64) -> Version {
     Version {
+        epoch: 0,
         training: None,
         generation,
     }
@@ -332,8 +333,7 @@ fn a_code_reload_clears_the_pending_copy() {
     let cache = CodeCache::with_budget(budget.clone());
     cache.pending.publish(Arc::new(Copy::loaded(
         Tag {
-            training: None,
-            generation: 1,
+            version: version(1),
             position: 10,
         },
         segment(1, 10),
@@ -451,8 +451,7 @@ fn segment(base: u64, count: u64) -> Segment {
 #[test]
 fn a_pending_copy_is_kept_only_where_the_budget_has_room() {
     let tag = |position| Tag {
-        training: None,
-        generation: 1,
+        version: version(1),
         position,
     };
     let refused = PendingCache::with_budget(MemoryBudget::new(0));
@@ -481,8 +480,7 @@ fn a_pending_copy_is_kept_only_where_the_budget_has_room() {
 #[test]
 fn a_folded_pending_copy_replaces_the_room_it_held() {
     let tag = |position| Tag {
-        training: None,
-        generation: 1,
+        version: version(1),
         position,
     };
     let current = Arc::new(Copy::loaded(tag(33), segment(1, 33)));
@@ -507,8 +505,7 @@ fn a_pending_copy_refused_by_the_budget_does_not_poison_the_generation() {
     let cache = PendingCache::with_budget(MemoryBudget::new(0));
     cache.publish(Arc::new(Copy::loaded(
         Tag {
-            training: None,
-            generation: 1,
+            version: version(1),
             position: 10,
         },
         segment(1, 10),
@@ -524,6 +521,7 @@ fn a_pending_copy_refused_by_the_budget_does_not_poison_the_generation() {
 #[test]
 fn a_reload_of_another_training_is_neither_newer_nor_current() {
     let of = |training, generation| Version {
+        epoch: 0,
         training: Some(training),
         generation,
     };
@@ -543,6 +541,35 @@ fn a_reload_of_another_training_is_neither_newer_nor_current() {
         "a later merge of its own training takes it over"
     );
     drop((running, newer));
+}
+
+/// A truncate moves an index to a later epoch, whose codes are newer than any
+/// of the one before whatever their training and generation: a reload of the
+/// later epoch takes over an earlier one's, and a search still on the old
+/// epoch neither takes it over nor reloads over its codes.
+#[mantra_macros::req_test("defra.index.vector.diskann_merge_shared_codes")]
+#[test]
+fn a_reload_of_a_later_epoch_takes_over_and_an_earlier_one_waits() {
+    let of = |epoch, training, generation| Version {
+        epoch,
+        training: Some(training),
+        generation,
+    };
+    let cache = CodeCache::default();
+    let earlier = cache.begin_reload(of(0, 1, 9)).expect("nothing is loaded");
+
+    let later = cache
+        .begin_reload(of(1, 2, 0))
+        .expect("a later epoch takes over, whatever the training");
+    assert!(
+        cache.begin_reload(of(0, 3, 10)).is_none(),
+        "an earlier epoch does not take a later reload over"
+    );
+    later.finish();
+    drop(earlier);
+
+    assert!(cache.is_current(of(0, 3, 10)), "nothing to load over");
+    assert!(cache.begin_reload(of(0, 3, 10)).is_none());
 }
 
 /// Evicting an index, or every index of a collection, gives its budget back.

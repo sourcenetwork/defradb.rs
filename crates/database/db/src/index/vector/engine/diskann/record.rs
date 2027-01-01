@@ -11,6 +11,7 @@ use super::cache::{CodeCache, Coded, MISS_OVERHEAD};
 use super::codec::{self, Record, Version};
 use super::graph::Visit;
 use super::params::CLUSTER_CANDIDATES;
+use super::pending_cache::PendingUpdate;
 use super::DiskAnn;
 use crate::index::error::Result;
 use crate::index::vector::budget::{Charge, MemoryBudget};
@@ -44,8 +45,9 @@ pub(super) struct CodeReads {
 /// (see [`refresh_codes`](DiskAnn::refresh_codes)). Whatever changes a code
 /// under a running merge makes it fail rather than commit against codes it
 /// did not see: another merge rewrites the graph state, which the merge reads
-/// and writes, and a clear or a drop removes codebook 0 before any code,
-/// which the merge reads.
+/// and writes; a clear or a drop removes codebook 0 before any code, which
+/// the merge reads; and a truncate moves the index to another epoch by writing
+/// the live epoch, which the merge's transaction read to open this one.
 ///
 /// What the merge has itself staged is the one thing its transaction holds
 /// that the version's codes do not: a code it put, whether a node's first
@@ -109,9 +111,13 @@ impl MergeCodes {
 
     /// Notes the code staged for `id`, or its delete (`None`). The code is
     /// kept where it needs no more room than `id` already holds, or where
-    /// `may_take` and the budget has room for the rest. Outside a merge over
-    /// the cache nothing is noted: reads go to the transaction.
-    fn note(&mut self, id: NodeId, coded: Option<(&[u8], Option<u32>)>, may_take: bool) {
+    /// `hold` lets room be taken and the budget has the rest. `hold` is asked
+    /// only then, and what it gives is held until the room is taken. Outside a
+    /// merge over the cache nothing is noted: reads go to the transaction.
+    fn note<'codes, H>(&mut self, id: NodeId, coded: Option<(&[u8], Option<u32>)>, hold: H)
+    where
+        H: HoldRoom<'codes>,
+    {
         let Some(charge) = &self.charge else {
             return;
         };
@@ -128,7 +134,7 @@ impl MergeCodes {
             }
             Some((code, cluster)) => {
                 let bytes = cost(code);
-                if bytes <= held || (may_take && charge.grow(bytes - held)) {
+                if bytes <= held || hold().is_some_and(|_room| charge.grow(bytes - held)) {
                     charge.shrink(held.saturating_sub(bytes));
                     Written::Held((code.to_vec(), cluster))
                 } else {
@@ -138,6 +144,14 @@ impl MergeCodes {
             }
         };
     }
+}
+
+/// Holds off a reload while a merge takes room; `None` while one runs.
+pub(super) trait HoldRoom<'codes>: FnOnce() -> Option<PendingUpdate<'codes>> {}
+
+impl<'codes, CallbackImplementation> HoldRoom<'codes> for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> Option<PendingUpdate<'codes>> + ?Sized
+{
 }
 
 #[cfg(test)]
@@ -346,8 +360,9 @@ where
     fn note_code_written(&mut self, id: NodeId, coded: Option<(&[u8], Option<u32>)>) {
         // Held from the check until the room is taken: a reload beginning
         // between the two would find the room it freed already gone.
-        let room = self.codes.as_ref().and_then(|codes| codes.hold_room());
-        self.merging.note(id, coded, room.is_some());
+        let codes = self.codes.as_deref();
+        self.merging
+            .note(id, coded, || codes.and_then(CodeCache::hold_room));
     }
 
     /// [`code`](Self::code) under a search's `reads`.

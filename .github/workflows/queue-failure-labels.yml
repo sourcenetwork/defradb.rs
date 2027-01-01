@@ -53,6 +53,7 @@ jobs:
               [/^Testo \(cli\)$/, 'ci:testo-cli'],
               [/^Legacy integration binaries$/, 'ci:testo-legacy'],
               [/^Go converter$/, 'ci:go-convert'],
+              [/^Code shape \//, 'ci:code-shape'],
             ];
             const removedOnly = [
               [/^CAR format check$/, 'ci:car-format'],

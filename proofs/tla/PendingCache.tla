@@ -44,6 +44,13 @@
 \* and trains anew: the codes mean something under the new training only, and
 \* its generations start over at zero.
 \*
+\* Rust's version names the epoch as well, which a truncate changes
+\* (codec.rs `Version`). A rebuild here is a new training, which already tells
+\* the two builds apart; the copy across two epochs, whose log positions
+\* start again, is followed by VectorEpochIdentity.tla. A publish also leaves
+\* a later epoch's copy in place of an earlier one's, a publish less than
+\* this model may make.
+\*
 \* The cache is tagged with the training and generation it belongs to and the
 \* head it has caught up to (pos). A search reads the training, the
 \* generation and the head in its snapshot, then:

@@ -214,9 +214,10 @@ impl DiskAnnParams {
     /// Whether a merge that links `inserts` vectors and patches `affected`
     /// records reads enough codes to pay for first loading all `live` of
     /// them. An insert's walk expands about `lBuild` records and each affected
-    /// record is rewritten, reading up to `R` codes for each. At the defaults
-    /// an insert reads more than that says (10,600 against 6,400 in the run
-    /// behind [`SCANNED_CODES_PER_READ`]), which leans the same way.
+    /// record is rewritten, reading up to `R` codes for each. An insert reads
+    /// more than that says (10,600 against 6,400 at `lBuild` 100 and `R` 64,
+    /// in the run behind [`SCANNED_CODES_PER_READ`]), which leans the same
+    /// way.
     pub(super) fn pays_for_code_load(&self, inserts: usize, affected: usize, live: u64) -> bool {
         let records = (inserts as u64)
             .saturating_mul(u64::from(self.l_build))

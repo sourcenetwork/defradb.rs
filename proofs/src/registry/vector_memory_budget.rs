@@ -42,6 +42,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Vector memory budget",
+        name: "INV_ReleaseOnlyOld / INV_ClaimOnlyTakenByReload / INV_OldReaderLoadsNothing / INV_NewReaderReloads / INV_Accounted — once a merge has committed, the codes and misses of the generations before it give their room back; codes a reader of the newest graph uses and a running reload are left alone, and the cache still names the generation it held, so an older reader loads nothing again and a newer one loads its own",
+        axis: Tla,
+        anchor: "crates/database/db/src/index/vector/rebuild_task.rs commit_merge; crates/database/db/src/index/vector/index.rs release_merged_codes; crates/database/db/src/index/vector/engine/diskann/cache.rs CodeCache::release_superseded; crates/database/db/src/index/vector/engine/diskann/merge.rs apply",
+        model_ref: "MC_VectorMemoryBudget_Green.cfg / MC_VectorMemoryBudget_Green_Merge.cfg (GREEN) / MC_VectorMemoryBudget_Red_ReleaseCurrent.cfg / MC_VectorMemoryBudget_Red_ReleaseUncommitted.cfg / MC_VectorMemoryBudget_Red_ReleaseTakesReload.cfg / MC_VectorMemoryBudget_Red_ReleaseKeepsRoom.cfg / MC_VectorMemoryBudget_Red_ReleaseForgets.cfg / MC_VectorMemoryBudget_Red_ReleaseNamesMerged.cfg (RED)",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/vector/diskann_code_release.rs a_release_gives_back_the_codes_and_misses_of_older_versions, a_release_keeps_the_codes_the_merge_did_not_make_old, a_release_leaves_a_running_reload_alone, a_released_version_is_not_loaded_again_and_the_next_one_is, a_released_cache_keeps_an_old_readers_misses_only; crates/database/db/tests/vector/sweep_release.rs a_sweep_releases_the_codes_its_merge_made_old, a_merge_that_conflicts_releases_nothing; crates/entry-points/defra-node/tests/vector_sweep.rs a_sweep_merge_keeps_no_codes_of_the_graph_it_replaced",
+    },
+    Property {
+        family: "Vector memory budget",
         name: "take_within_limit / take_conserves / give_all_restores / replace_within_limit / replace_conserves / cover_reaches / settle_exact — a take or a charge replacement never passes the limit, the counter always adds up to the charges, and a cover or settle holds what it promises",
         axis: Lean,
         anchor: "crates/database/db/src/index/vector/budget.rs MemoryBudget::take, MemoryBudget::give, Charge::cover, Charge::settle, Charge::release",

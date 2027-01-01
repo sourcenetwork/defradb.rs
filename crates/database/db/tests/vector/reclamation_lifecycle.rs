@@ -12,6 +12,7 @@ const ID: NodeId = NodeId(1);
 /// `generation` of the one training these caches stand for.
 fn version(generation: u64) -> Version {
     Version {
+        epoch: 0,
         training: None,
         generation,
     }
@@ -148,8 +149,7 @@ fn pending_copy(position: u64) -> Arc<Copy> {
     let mut segment = Segment::default();
     segment.push(position, ID, &[1, 2]);
     let tag = Tag {
-        training: None,
-        generation: 1,
+        version: version(1),
         position,
     };
     Arc::new(Copy::loaded(tag, segment))

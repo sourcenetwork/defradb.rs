@@ -24,6 +24,15 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Vector cache reclamation",
+        name: "INV_ReleaseStands — codes released after a merge stay released: a take that had emptied the table never puts the old one back over the release",
+        axis: Tla,
+        anchor: "crates/database/db/src/index/vector/engine/diskann/cache.rs CodeCache::release_superseded, CodeCache::take",
+        model_ref: "MC_VectorCacheReclamation_Green.cfg (GREEN) / MC_VectorCacheReclamation_Red_ReleaseReplaces.cfg (RED)",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/vector/code_release_table.rs a_release_replaces_a_table_that_holds_nothing",
+    },
+    Property {
+        family: "Vector cache reclamation",
         name: "INV_Budget / INV_PinnedCharge — reclamation stays within the node's budget: a table taken away keeps its charge while a search still reads it, its bytes go back once the readers are gone, and the reclaimed index takes room again only where it fits",
         axis: Tla,
         anchor: "crates/database/db/src/index/vector/engine/diskann/cache.rs CodeCache::take, CodeCache::insert_at; crates/database/db/src/index/vector/budget.rs Charge::grow, Charge::release; crates/database/db/src/index/vector/engine/diskann/reload.rs Reload::insert",

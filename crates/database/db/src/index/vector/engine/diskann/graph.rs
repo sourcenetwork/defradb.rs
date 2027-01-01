@@ -313,11 +313,11 @@ where
         let cache = &codes.pending;
         let head = self.store().pending_log_head().await?;
         let copy = cache.load();
-        if copy.is_oversized() && copy.tag().is_some_and(|tag| tag.version().covers(version)) {
+        if copy.is_oversized() && copy.tag().is_some_and(|tag| tag.version.covers(version)) {
             return self.scan_pending(m, None, every).await;
         }
         let reload = match copy.tag() {
-            Some(tag) if tag.version() == version => {
+            Some(tag) if tag.version == version => {
                 if tag.position >= head {
                     copy.for_each_latest_through(head, m, latest);
                     return Ok(());
@@ -332,8 +332,8 @@ where
                 }
                 true
             }
-            // Another training's copy, or an older generation's.
-            Some(tag) => !tag.version().covers(version),
+            // Another training's copy, or an older generation's or epoch's.
+            Some(tag) => !tag.version.covers(version),
             None => true,
         };
         if !reload {
@@ -342,8 +342,7 @@ where
         let mut segment = Segment::default();
         self.scan_pending(m, Some(&mut segment), every).await?;
         let tag = Tag {
-            training: version.training,
-            generation: version.generation,
+            version,
             position: head,
         };
         codes.publish_pending(Arc::new(Copy::loaded(tag, segment)));
@@ -431,7 +430,7 @@ where
             .as_ref()
             .filter(|_| self.params.resident_codes)
             .and_then(|cache| cache.search());
-        let version = trained.version(&graph);
+        let version = trained.version(self.store().epoch(), &graph);
         self.refresh_codes(pq.code_len(), version).await?;
         let mut reads = CodeReads {
             version: Some(version),

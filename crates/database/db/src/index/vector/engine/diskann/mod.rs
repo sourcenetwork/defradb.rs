@@ -232,7 +232,10 @@ where
     /// The trained state and the graph's, or `None` while the index is exact.
     pub async fn state(&self) -> Result<Option<State>> {
         match self.trained().await? {
-            Some(trained) => Ok(Some(State::new(trained, self.graph_state().await?))),
+            Some(trained) => {
+                let graph = self.graph_state().await?;
+                Ok(Some(State::new(self.store().epoch(), trained, graph)))
+            }
             None => Ok(None),
         }
     }

@@ -335,3 +335,30 @@ fn a_view_takes_no_query() {
     })
     .unwrap();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.sync_query.register")]
+#[mantra_macros::req_test("defra.dagless.refused")]
+fn a_dagless_collection_takes_no_query() {
+    workers::block_on(async {
+        let node = Node::open().await;
+        node.db
+            .add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type Notes @dagless { body: String }",
+            )
+            .await
+            .unwrap();
+        let error = node
+            .db
+            .add_sync_query("Notes", filter("{}"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "collection Notes is @dagless: it keeps no commit history, which a sync query needs"
+        );
+        assert!(node.db.list_sync_queries().await.unwrap().is_empty());
+    })
+    .unwrap();
+}

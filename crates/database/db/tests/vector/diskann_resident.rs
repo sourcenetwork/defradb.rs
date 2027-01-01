@@ -37,6 +37,7 @@ pub async fn stored_code(index: &DiskAnn<MemoryNodeStore>, id: u64) -> Coded {
 /// `generation` of the one training these caches stand for.
 fn version(generation: u64) -> Version {
     Version {
+        epoch: 0,
         training: None,
         generation,
     }

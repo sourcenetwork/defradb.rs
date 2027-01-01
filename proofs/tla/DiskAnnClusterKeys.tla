@@ -14,7 +14,9 @@
 \*     consolidate deleted ones out of it, each bumping the generation;
 \*   * a rebuild (a reindex, a truncate and retrain), which replaces the
 \*     whole graph and its codes under a new training, whose generations
-\*     start over at zero;
+\*     start over at zero. A truncate also moves the index to a new epoch,
+\*     which is part of the version Rust compares; the new training already
+\*     tells the two builds apart, so the model keeps no epoch;
 \*   * searches, each reading one snapshot, that is one version: a training
 \*     and a generation of it;
 \*   * the code cache, shared by every search and merge, loaded by one of
@@ -76,7 +78,8 @@
 \*     transaction into the cache (record.rs `DiskAnn::cache_for` skips
 \*     every node in the merge's written set, merge.rs `DiskAnn::merge`);
 \*   * ByTraining: the cache serves a snapshot only of its own training and
-\*     generation (cache.rs `CodeCache::get_at`, codec.rs `Version`).
+\*     generation (cache.rs `CodeCache::get_at`, codec.rs `Version`, which
+\*     holds the epoch too).
 \*
 \* Rust anchors: `crates/database/db/src/index/vector/engine/diskann/graph.rs`
 \* `link`; `record.rs` `locate`, `record`, `choose_cluster`, `cache_for`;

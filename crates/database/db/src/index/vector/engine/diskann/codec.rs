@@ -80,28 +80,37 @@ pub struct GraphState {
 }
 
 /// Which committed build an in-memory copy holds or a reader reads: the
-/// training that wrote its codebooks, and the merges applied since. A clear
-/// and rebuild starts the generations over, so a generation alone names
-/// nothing. `training` is `None` only for an index trained before it was
-/// recorded, and every training since records one.
+/// epoch the build lives in, the training that wrote its codebooks, and the
+/// merges applied since. A truncate moves the index to the next epoch, and a
+/// reindex clears and trains again within one: both start the generations
+/// over, so a generation alone names nothing. `training` is `None` only for
+/// an index trained before it was recorded, and every training since records
+/// one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Version {
+    pub epoch: u32,
     pub training: Option<u128>,
     pub generation: u64,
 }
 
 impl Version {
     /// Whether a copy of this version leaves a reader of `wanted` nothing to
-    /// load: the same training, at least as new.
+    /// load: it is of a later epoch, which only a reader of an old snapshot
+    /// lags behind, or of the same epoch and training and at least as new.
     pub fn covers(self, wanted: Version) -> bool {
-        self.training == wanted.training && self.generation >= wanted.generation
+        self.epoch > wanted.epoch
+            || (self.epoch == wanted.epoch
+                && self.training == wanted.training
+                && self.generation >= wanted.generation)
     }
 }
 
 impl Trained {
-    /// The version of `graph`, a graph state this training's merges wrote.
-    pub fn version(&self, graph: &GraphState) -> Version {
+    /// The version of `graph`, a graph state this training's merges wrote in
+    /// `epoch`.
+    pub fn version(&self, epoch: u32, graph: &GraphState) -> Version {
         Version {
+            epoch,
             training: self.training,
             generation: graph.generation,
         }
@@ -111,6 +120,8 @@ impl Trained {
 /// Both halves together, as [`DiskAnn::state`](super::DiskAnn::state) returns them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct State {
+    /// The epoch the build was read from.
+    pub epoch: u32,
     pub dimensions: u32,
     pub m: u32,
     /// [`Trained::training`].
@@ -121,8 +132,9 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(trained: Trained, graph: GraphState) -> Self {
+    pub fn new(epoch: u32, trained: Trained, graph: GraphState) -> Self {
         Self {
+            epoch,
             dimensions: trained.dimensions,
             m: trained.m,
             training: trained.training,
@@ -134,6 +146,7 @@ impl State {
 
     pub fn version(&self) -> Version {
         Version {
+            epoch: self.epoch,
             training: self.training,
             generation: self.generation,
         }

@@ -15,10 +15,12 @@ side by side, since the full id still follows the tag in every key.
 The in-memory code index keeps a cluster number beside each code slot
 number. The cluster number `2^32 - 1` means "no cluster" (an old-layout node).
 
-The in-memory codes are marked with a version: the training they belong to and
-the generation of its graph. A rebuild trains anew and starts the generations
-over, so codes serve a reader only when their version covers the one it reads:
-the same training, at that generation or a later one.
+The in-memory codes are marked with a version: the epoch of the index they
+belong to, the training within it and the generation of its graph. A truncate
+moves the index to the next epoch and a rebuild trains anew, and both start the
+generations over. A version covers another, and so is not loaded over by a
+reader of it, when it is of a later epoch, or of the same epoch and training at
+that generation or a later one. Codes are read only at exactly their version.
 
 What must never happen:
 * a key does not decode back to the id it was built from, so a scan of the
@@ -32,9 +34,10 @@ What must never happen:
   it (`decode_rejects_impossible_tag`);
 * a real tag collides with the "no cluster" marker, turning a clustered node
   into an old-layout one in memory (`tag_ne_none`, `slot_round_trip`);
-* codes of one training count as current for another, however their
-  generations compare (`covers_other_training`), or two different versions
-  each cover the other (`covers_antisymm`).
+* codes of one training count as current for another of the same epoch,
+  however their generations compare (`covers_other_training`), codes of an
+  earlier epoch count for a later one (`not_covers_earlier_epoch`), or two
+  different versions each cover the other (`covers_antisymm`).
 
 Byte orders are modeled abstractly: `Word w` is any fixed-width encoding of
 numbers below `2^(8w)` that decodes what it encodes, which Rust's
@@ -236,46 +239,81 @@ theorem slot_round_trip (c : Option Nat) (hc : ∀ t, c = some t → ∃ f, t = 
     obtain ⟨f, rfl⟩ := hc _ rfl
     simp [toSlot, fromSlot, tag_ne_none f]
 
--- The version codes belong to (Rust: `codec.rs` `Version`): which training,
--- and which generation of its graph.
+-- The version codes belong to (Rust: `codec.rs` `Version`): which epoch, which
+-- training, and which generation of its graph.
 structure Version where
+  -- The epoch the build lives in; a truncate moves the index to the next one.
+  epoch : Nat
   -- The training's id; `none` for an index trained before ids were kept.
   training : Option Nat
   -- The generation of that training's graph.
   generation : Nat
 
--- Codes of version `v` are at least as new as version `w`: of the same
--- training, at `w`'s generation or later (Rust: `Version::covers`).
+-- Codes of version `v` leave a reader of `w` nothing to load: they are of a
+-- later epoch, or of the same epoch and training at `w`'s generation or later
+-- (Rust: `Version::covers`).
 def covers (v w : Version) : Prop :=
-  v.training = w.training ∧ w.generation ≤ v.generation
+  -- a later epoch is newer whatever else it says
+  w.epoch < v.epoch ∨
+    -- within one epoch: one training, and no earlier a generation
+    (v.epoch = w.epoch ∧ v.training = w.training ∧ w.generation ≤ v.generation)
 
 -- Promise: every version covers itself, so codes serve the reader that loaded them.
 theorem covers_refl (v : Version) : covers v v :=
-  -- same training, and a generation is no later than itself
-  ⟨rfl, Nat.le_refl _⟩
+  -- same epoch, same training, and a generation is no later than itself
+  Or.inr ⟨rfl, rfl, Nat.le_refl _⟩
 
 -- Promise: covering carries over, so codes newer than newer codes are newer.
 theorem covers_trans (u v w : Version) (huv : covers u v) (hvw : covers v w) :
-    covers u w :=
-  -- the trainings chain, and so do the generations
-  ⟨huv.1.trans hvw.1, Nat.le_trans hvw.2 huv.2⟩
+    covers u w := by
+  -- each step is either a later epoch or the same build
+  rcases huv with huv | ⟨he, ht, hg⟩ <;> rcases hvw with hvw | ⟨he', ht', hg'⟩
+  -- two later epochs make a later epoch
+  · exact Or.inl (by omega)
+  -- a later epoch than a build of `w`'s epoch
+  · exact Or.inl (by omega)
+  -- a build of an epoch later than `w`'s
+  · exact Or.inl (by omega)
+  -- the same epoch throughout: trainings and generations chain
+  · exact Or.inr ⟨he.trans he', ht.trans ht', Nat.le_trans hg' hg⟩
 
 -- Promise: two versions that cover each other are one version.
 theorem covers_antisymm (v w : Version) (hvw : covers v w) (hwv : covers w v) :
     v = w := by
-  -- take both apart into their training and generation
-  cases v
-  cases w
-  -- the trainings are equal, and each generation is at most the other
-  simp only [covers] at hvw hwv
-  simp only [Version.mk.injEq]
-  exact ⟨hvw.1, Nat.le_antisymm hwv.2 hvw.2⟩
+  -- neither can be of a later epoch than the other
+  rcases hvw with hvw | ⟨he, ht, hg⟩ <;> rcases hwv with hwv | ⟨he', _, hg'⟩
+  -- both later than each other: impossible
+  · omega
+  -- later, and the same epoch: impossible
+  · omega
+  -- the same epoch, and later: impossible
+  · omega
+  -- the same epoch and training, and each generation at most the other
+  · cases v
+    cases w
+    simp only [Version.mk.injEq]
+    exact ⟨he, ht, Nat.le_antisymm hg' hg⟩
 
--- Promise: codes of one training never count for another, whatever the
--- generations.
-theorem covers_other_training (v w : Version) (h : v.training ≠ w.training) :
-    ¬ covers v w :=
-  -- covering would need the trainings to be equal
-  fun c => h c.1
+-- Promise: within one epoch, codes of one training never count for another,
+-- whatever the generations.
+theorem covers_other_training (v w : Version) (he : v.epoch = w.epoch)
+    (h : v.training ≠ w.training) : ¬ covers v w := by
+  -- covering would take a later epoch or equal trainings
+  rintro (later | ⟨_, same, _⟩)
+  · omega
+  · exact h same
+
+-- Promise: a later epoch's version covers any of an earlier one, so a reader
+-- still on the old epoch never loads over the new epoch's codes.
+theorem covers_later_epoch (v w : Version) (h : w.epoch < v.epoch) : covers v w :=
+  -- the first way to cover
+  Or.inl h
+
+-- Promise: an earlier epoch's version never covers a later one, so codes of
+-- before a truncate are never taken for the new build's.
+theorem not_covers_earlier_epoch (v w : Version) (h : v.epoch < w.epoch) :
+    ¬ covers v w := by
+  -- neither way holds
+  rintro (later | ⟨same, _, _⟩) <;> omega
 
 end DiskAnnClusterKeys

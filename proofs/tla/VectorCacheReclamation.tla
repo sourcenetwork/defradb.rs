@@ -9,7 +9,8 @@
 \* This model follows the code table of one index, the victim, while
 \* everything else on the node goes on around it: searches read the table and
 \* keep misses in it, a merge makes a reload replace it, the index is
-\* dropped, and another index (the requester) asks the budget for room. A
+\* dropped, a merge commits and releases the codes it made old, and another
+\* index (the requester) asks the budget for room. A
 \* merge reads and fills the table through the same calls as a search
 \* (cache.rs `get_at`, `insert_at`), each holding the table only while it
 \* copies one code, so the searches of this model stand for merges too. A
@@ -37,9 +38,12 @@
 \*   * a reload in progress loses its claim to reclamation
 \*     (INV_ReloadKeepsClaim);
 \*   * a dropped index gets a usable table back (INV_DroppedStaysDropped);
+\*   * codes released after a merge come back, because a take that had
+\*     emptied the table put the old one back over the release
+\*     (INV_ReleaseStands);
 \*   * a search or a merge keeps a code of another generation than the
 \*     table's (INV_SearchMissGeneration). A generation here is the version
-\*     the codes belong to: a training and a graph generation of it.
+\*     the codes belong to: an epoch, a training and a graph generation of it.
 \*
 \* One thing is allowed on purpose and is not a bug here: a reload gives the
 \* old table's room back at once, even while a search still reads it. That
@@ -57,6 +61,7 @@
 \*                table it loaded while it copies a code)
 \*   ReloadBegin  reload.rs Reload::begin
 \*   ReloadFinish reload.rs Reload::finish, cache.rs CodeCache::replace_charged
+\*   MergeRelease cache.rs CodeCache::release_superseded
 \*   Drop         reclamation.rs CodeCaches::evict, cache.rs CodeCache::detach
 \*   SearchFill   record.rs code_under and back_edges.rs presence, for a
 \*                search or a merge with its version, and cache.rs
@@ -78,6 +83,8 @@
 \*   RoomCheck      MC_VectorCacheReclamation_Red_RoomCheck.cfg
 \*   SameGeneration MC_VectorCacheReclamation_Red_SameGeneration.cfg
 \*   RestoreGuard   MC_VectorCacheReclamation_Red_RestoreGuard.cfg
+\*   ReleaseReplaces
+\*                  MC_VectorCacheReclamation_Red_ReleaseReplaces.cfg
 
 \* Natural numbers count table versions, generations and units of room.
 EXTENDS Naturals
@@ -97,7 +104,9 @@ CONSTANTS
     \* A search or a merge keeps a code only in a table of its own generation.
     SameGeneration,
     \* A restore only replaces the empty table the taker put in.
-    RestoreGuard
+    RestoreGuard,
+    \* A release after a merge replaces the table even when it holds nothing.
+    ReleaseReplaces
 
 \* The victim's published table.
 VARIABLES
@@ -144,12 +153,17 @@ VARIABLES
     \* A dropped index's dead table was replaced by a usable one.
     undropped,
     \* A table other than the checked one was swapped away.
-    wrongTable
+    wrongTable,
+    \* A release ran after the taker's swap and before its second look.
+    released,
+    \* The second look put an old table back after such a release.
+    unreleased
 
 \* Every variable, for the steps that leave most of them alone.
 vars == <<version, holds, claim, dropped, gen, pinned, miss,
           old, other, phase, seen, put, touched,
-          tookActive, lostClaim, undropped, wrongTable>>
+          tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* The most table versions one run makes, to keep the run finite.
 MaxVersion == 5
@@ -179,6 +193,7 @@ Init ==
     \* Nothing has gone wrong.
     /\ tookActive = FALSE /\ lostClaim = FALSE
     /\ undropped = FALSE /\ wrongTable = FALSE
+    /\ released = FALSE /\ unreleased = FALSE
 
 \* A search of the victim begins. Only a take in progress cares.
 Touch ==
@@ -189,7 +204,8 @@ Touch ==
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
                    old, other, phase, seen, put,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* A search starts reading the published table.
 Pin ==
@@ -200,7 +216,8 @@ Pin ==
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, miss,
                    old, other, phase, seen, put, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* The search reading the published table lets go.
 Unpin ==
@@ -211,7 +228,8 @@ Unpin ==
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, miss,
                    old, other, phase, seen, put, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* A merge ran: one search claims the reload and drops the old codes first.
 ReloadBegin ==
@@ -224,7 +242,8 @@ ReloadBegin ==
     /\ pinned' = FALSE /\ miss' = 0
     \* Nothing else changes.
     /\ UNCHANGED <<dropped, gen, old, other, phase, seen, put, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* The reload publishes the new generation's codes, as many as fit.
 ReloadFinish ==
@@ -240,7 +259,27 @@ ReloadFinish ==
     /\ pinned' = FALSE /\ miss' = 0
     \* Nothing else changes.
     /\ UNCHANGED <<dropped, old, other, phase, seen, put, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
+
+\* A merge committed, so the codes of the generation before it are released:
+\* an empty table naming the same generation is published.
+MergeRelease ==
+    \* The index is alive, no reload claims the table, and a merge could have
+    \* made a newer generation.
+    /\ ~dropped /\ ~claim /\ gen < MaxGen /\ version < MaxVersion
+    \* With the guard the table is replaced even when it holds nothing;
+    \* without it, an empty table is left as it is.
+    /\ IF ReleaseReplaces \/ holds
+       \* A new, empty table: the old one's room, reader and miss go with it.
+       THEN /\ version' = version + 1 /\ holds' = FALSE
+            /\ pinned' = FALSE /\ miss' = 0
+       ELSE UNCHANGED <<version, holds, pinned, miss>>
+    \* Remember a release that ran while a take still had its second look due.
+    /\ released' = (released \/ phase = "swapped")
+    \* Nothing else changes.
+    /\ UNCHANGED <<claim, dropped, gen, old, other, phase, seen, put, touched,
+                   tookActive, lostClaim, undropped, wrongTable, unreleased>>
 
 \* The index is dropped: its table is replaced by a dead one for good.
 Drop ==
@@ -260,7 +299,8 @@ Drop ==
     /\ pinned' = FALSE /\ miss' = 0
     \* Nothing else changes.
     /\ UNCHANGED <<gen, other, phase, seen, put, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* A search that read a code from storage keeps it in the table.
 SearchFill ==
@@ -277,7 +317,8 @@ SearchFill ==
     \* Nothing else changes.
     /\ UNCHANGED <<version, claim, dropped, gen, pinned, old, other, phase,
                    seen, put, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* The requester keeps a code: one unit, if it fits.
 OtherTake ==
@@ -288,7 +329,8 @@ OtherTake ==
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
                    old, phase, seen, put, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* The requester gives its unit back.
 OtherGive ==
@@ -299,7 +341,8 @@ OtherGive ==
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
                    old, phase, seen, put, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* Step 1 of a take: the taker looks at the victim's table.
 Check ==
@@ -314,7 +357,8 @@ Check ==
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
                    old, other, put,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* Step 2 fails: the table was replaced since the check, so nothing is taken.
 SwapFail ==
@@ -325,7 +369,8 @@ SwapFail ==
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
                    old, other, put, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* Step 2 succeeds: an empty table of the same generation is swapped in.
 Swap ==
@@ -352,8 +397,10 @@ Swap ==
     /\ wrongTable' = (wrongTable \/ version # seen)
     \* The taker moves on to its second look.
     /\ phase' = "swapped"
+    \* No release has run over this take's empty table yet.
+    /\ released' = FALSE
     \* Nothing else changes.
-    /\ UNCHANGED <<gen, other, seen, touched, tookActive>>
+    /\ UNCHANGED <<gen, other, seen, touched, tookActive, unreleased>>
 
 \* Step 3, the index was searched since the check: the old table goes back.
 Restore ==
@@ -367,11 +414,13 @@ Restore ==
     /\ version' = version + 1 /\ holds' = old.bytes /\ pinned' = old.pinned
     \* Whatever the empty table kept meanwhile is dropped with it.
     /\ miss' = 0
+    \* Remember codes put back after a release had given them up.
+    /\ unreleased' = (unreleased \/ released)
     \* No table is retired any more, and the take is over.
     /\ old' = NoOld /\ phase' = "idle" /\ seen' = 0 /\ put' = 0
     \* Nothing else changes.
     /\ UNCHANGED <<claim, dropped, gen, other, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable, released>>
 
 \* Step 3, the eviction stands.
 Commit ==
@@ -388,7 +437,8 @@ Commit ==
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
                    other, touched,
-                   lostClaim, undropped, wrongTable>>
+                   lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* The search reading a retired table lets go.
 Drain ==
@@ -400,14 +450,15 @@ Drain ==
     \* Nothing else changes.
     /\ UNCHANGED <<version, holds, claim, dropped, gen, pinned, miss,
                    other, phase, seen, put, touched,
-                   tookActive, lostClaim, undropped, wrongTable>>
+                   tookActive, lostClaim, undropped, wrongTable,
+                   released, unreleased>>
 
 \* Everything that can happen next.
 Next ==
     \* Searches of the victim.
     \/ Touch \/ Pin \/ Unpin \/ SearchFill
     \* Reloads and a drop.
-    \/ ReloadBegin \/ ReloadFinish \/ Drop
+    \/ ReloadBegin \/ ReloadFinish \/ MergeRelease \/ Drop
     \* The requester and the budget.
     \/ OtherTake \/ OtherGive
     \* The take and the readers of what it retired.
@@ -440,6 +491,9 @@ INV_ReloadKeepsClaim == ~lostClaim
 
 \* A dropped index never gets a usable table back.
 INV_DroppedStaysDropped == ~undropped
+
+\* Codes a release gave up stay given up: no take puts them back.
+INV_ReleaseStands == ~unreleased
 
 \* A miss a search or a merge kept belongs to the generation of the table
 \* that holds it.

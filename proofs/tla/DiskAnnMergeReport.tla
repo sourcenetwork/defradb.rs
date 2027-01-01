@@ -31,6 +31,11 @@
 \*     touches nothing of this index, and later removes the record;
 \*   * damage: the codebook is lost with nobody clearing anything.
 \*
+\* A truncate does not take this path: it moves the index to a new epoch and
+\* clears the old one afterwards, so a merge under way conflicts at its commit,
+\* on the live epoch it read (index.rs `VectorIndex::merge`), and is counted
+\* as a `conflict` like any other.
+\*
 \* What must never happen:
 \*   * a merge a clear overtook is reported as a failure
 \*     (INV_ClearIsAConflict);

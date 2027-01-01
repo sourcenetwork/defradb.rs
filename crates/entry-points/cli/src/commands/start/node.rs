@@ -15,7 +15,7 @@ pub(super) struct P2PTasks {
 
 /// Servers and background tasks produced by store/server initialization.
 pub(super) struct ServerSetup {
-    /// Closed last: it stops the worker pool, then closes the store.
+    /// Closed last but for the compiled queries: it stops the worker pool, then closes the store.
     pub database: Arc<db::DB>,
     pub p2p_tasks: Option<P2PTasks>,
     /// Stopped once in-flight requests have drained.
@@ -24,6 +24,7 @@ pub(super) struct ServerSetup {
     pub compiled_query_sharing: Option<edge::Service>,
     pub downsample_task: Option<db::Background>,
     pub vector_rebuild_task: Option<db::Background>,
+    pub compaction_task: Option<db::Background>,
     pub deferred_index_task: Option<db::Background>,
     #[cfg(feature = "vera")]
     pub refused_create_cleanup: Option<db::Background>,
@@ -53,6 +54,7 @@ pub struct Node {
     pub(super) compiled_query_sharing: Option<edge::Service>,
     pub(super) downsample_task: Option<db::Background>,
     pub(super) vector_rebuild_task: Option<db::Background>,
+    pub(super) compaction_task: Option<db::Background>,
     pub(super) deferred_index_task: Option<db::Background>,
     #[cfg(feature = "vera")]
     pub(super) refused_create_cleanup: Option<db::Background>,
@@ -406,6 +408,7 @@ impl Node {
             compiled_query_sharing: servers.compiled_query_sharing,
             downsample_task: servers.downsample_task,
             vector_rebuild_task: servers.vector_rebuild_task,
+            compaction_task: servers.compaction_task,
             deferred_index_task: servers.deferred_index_task,
             #[cfg(feature = "vera")]
             refused_create_cleanup: servers.refused_create_cleanup,
