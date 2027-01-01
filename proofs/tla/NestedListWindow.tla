@@ -25,6 +25,14 @@ Combine(a,b) ==                                     \* match the two arguments w
         /\ i=1 \/ Mode#"Position"                    \* a name may be in either position
         /\ Same(a[1],b[i]) /\ Same(a[2],b[j])        \* both targets must match
     THEN a ELSE <<>>                                \* keep the first order or reject the repeat
+KeepBare(first,second) ==                            \* each flag says whether a scalar was requested without an alias
+    CASE Mode="FirstOnly" -> first                   \* forget a later unaliased selection
+      [] Mode="Invent" -> TRUE                       \* mistake two self-aliases for an unaliased field
+      [] OTHER -> IF second THEN TRUE ELSE first     \* a later alias cannot erase an earlier bare field
+\* A merged scalar is unaliased exactly when at least one original selection was.
+INV_Bare == phase="parse" =>                         \* check the selection while merging response keys
+    \A first,second \in BOOLEAN :                    \* test both orders and both equal pairs
+        KeepBare(first,second) = (first \/ second)   \* do not invent or lose the bare selection
 \* A repeated aggregate keeps its original targets once each, with the same filter inputs.
 INV_Targets == phase="parse" =>                      \* check the parser before any rows are read
     LET both == <<Book,Article>> IN                  \* the user's first request

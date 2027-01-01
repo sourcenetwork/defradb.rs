@@ -29,6 +29,9 @@ pub struct AddDocClientSigned {
     /// Names the signer's Ed25519 key: the same seed is the same key.
     #[serde(default)]
     pub signer_seed: u64,
+    /// Fields requested in the mutation response, normally just `_docID`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,11 +114,12 @@ impl AddDocClientSigned {
         .map_err(|e| Failure::operation(e.to_string()))
     }
 
-    /// The create the graph signs, selecting the unaliased `_docID`.
+    /// The create the graph signs, with the caller's response selection.
     fn request(&self) -> QueryRequest {
         let name = &self.collection;
+        let selection = self.selection.as_deref().unwrap_or("_docID");
         QueryRequest::new(format!(
-            "mutation($input: {name}MutationInputArg!) {{ create_{name}(input: $input) {{ _docID }} }}"
+            "mutation($input: {name}MutationInputArg!) {{ create_{name}(input: $input) {{ {selection} }} }}"
         ))
         .with_variables(json!({ "input": self.doc_map }))
     }

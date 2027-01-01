@@ -49,6 +49,14 @@ theorem pastEnd (skip size : Nat) (xs : List Nat) (past : xs.length ≤ skip) : 
     window skip size xs = [] := by -- even an unlimited page has no rows left
   simp [window, List.drop_eq_nil_of_le past] -- no child remains at or after the end
 
+-- Two scalar selections share a name and response key. Either can be unaliased.
+def keepsBare (first second : Bool) : Bool := -- true means the field was requested without an alias
+  if second then true else first -- a repeated alias cannot erase an earlier bare field
+
+-- Merging preserves a bare selection in either order and cannot invent one.
+theorem bare (first second : Bool) : keepsBare first second = (first || second) := by -- compare with the original pair
+  cases second <;> cases first <;> rfl -- check both mixed orders and both equal pairs
+
 -- Two selections have the same output key. Their page arguments must agree.
 -- A projected field is visible if either selection asked for it.
 def sharedPage (a b : Nat × Nat) (xs : List Nat) (left right : Nat → Prop) := -- two requests for one list

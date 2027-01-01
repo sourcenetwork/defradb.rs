@@ -2,6 +2,27 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn repeated_scalars_preserve_unaliased_mutation_fields() {
+    for (fields, bare) in [
+        ("_docID: _docID _docID", true),
+        ("_docID _docID: _docID", true),
+        ("_docID _docID", true),
+        ("_docID: _docID _docID: _docID", false),
+        ("id: _docID id: _docID", false),
+    ] {
+        let request = format!("mutation {{ create_Users(input: {{}}) {{ {fields} }} }}");
+        let mutations = parse_mutations(&request).unwrap();
+        let projection = &mutations[0].fields;
+        assert_eq!(projection.len(), 1, "{fields}");
+        assert_eq!(
+            crate::mapper::valid_unaliased_doc_id_selection(projection),
+            bare,
+            "{fields}"
+        );
+    }
+}
+
+#[test]
 fn repeated_aggregate_keeps_the_first_target_order_and_filters() {
     let variables = RapidHashMap::from_iter([("f".to_string(), json!({}))]);
     let selects = parse_query_with_variables(

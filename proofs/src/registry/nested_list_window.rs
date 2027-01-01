@@ -33,4 +33,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Tier::Behavioral],
         bound_by: CASE,
     },
+    Property {
+        family: "Deferred windows on ordinary relation lists",
+        name: "NestedListWindow.bare",
+        axis: Axis::Lean,
+        anchor: "crates/engine/query/src/query_parse/parser.rs push_unique",
+        model_ref: "NestedListWindow.bare",
+        tiers: &[Tier::Contract],
+        bound_by: "crates/engine/query/src/query_parse/projection_tests.rs repeated_scalars_preserve_unaliased_mutation_fields",
+    },
+    Property {
+        family: "Deferred windows on ordinary relation lists",
+        name: "INV_Bare",
+        axis: Axis::Tla,
+        anchor: "crates/engine/query/src/query_parse/parser.rs push_unique",
+        model_ref: "MC_NestedListWindow_{Green,Red_FirstOnly,Red_Invent}.cfg",
+        tiers: &[Tier::Behavioral],
+        bound_by: "tools/integration-test/tests/testo/signature/client_signed.rs a_repeated_doc_id_keeps_the_unaliased_selection",
+    },
 ];

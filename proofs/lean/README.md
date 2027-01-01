@@ -144,7 +144,7 @@ those cases.
 
 Deferred child pages (`NestedListWindow`):
 
-- `perRow`, `once`, `unbounded`: *(no axioms)*
+- `perRow`, `once`, `unbounded`, `bare`: *(no axioms)*
 - `pastEnd`, `shared`, `conflict`: `[propext]`
 
 Relation aggregate predicates (`AggregatePredicate`):

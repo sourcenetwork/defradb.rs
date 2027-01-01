@@ -16,9 +16,13 @@ On a node started with signing on, a create made inside an explicit transaction 
 # `defra.document.id.client_signed`: A client-signed create commits the precomputed ID or is refused
 
 - **Parents:** ["defra.document.id"]
-- **Scenarios:** ["signature::client_signed::a_client_signed_create_commits_the_precomputed_id", "signature::client_signed::a_client_signed_create_is_queryable_under_the_precomputed_id"]
+- **Scenarios:** ["signature::client_signed::a_client_signed_create_commits_the_precomputed_id", "signature::client_signed::a_client_signed_create_is_queryable_under_the_precomputed_id", "signature::client_signed::a_repeated_doc_id_keeps_the_unaliased_selection"]
 
 A client that signs a create itself, over the graph it built from its own trusted schema and document (`ClientCreateSignatures`), knows the document's ID before it sends anything: `graph.doc_id()`. Embedded (`VerifiedClientCreate` staged with `execute_verified_create_in_txn`) and over rust-http (`client_signed::execute`), the create either commits a document whose `_docID` is `graph.doc_id()` or is refused; it never commits another ID. Over rust-http, the guarantee is the client's: it refuses a signing wave outside its approved graph (`server requested a block outside the approved graph`) and a success that names a different ID (`server returned a different document ID`). The server's websocket signer verifies each signature against the session key and compares no ID. go-http and cli have no client-signed create.
+
+A client-signed create selecting both `_docID: _docID` and `_docID` returns
+the precomputed ID under `_docID` in either order. A self-alias alone does
+not supply the required unaliased field, even if repeated.
 
 # `defra.document.id.client_signed_batch`: A client-signed array create returns the precomputed IDs in input order
 

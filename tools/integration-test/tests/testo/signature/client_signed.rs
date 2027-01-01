@@ -51,6 +51,40 @@ fn a_client_signed_create_commits_the_precomputed_id() {
 
 #[test]
 #[mantra_macros::req_test("defra.document.id.client_signed")]
+fn a_repeated_doc_id_keeps_the_unaliased_selection() {
+    let create = |name: &str, selection: &str| AddDocClientSigned {
+        collection: "Users".into(),
+        doc_map: json!({"name": name}),
+        signer_seed: 3,
+        selection: Some(selection.into()),
+        expected_data: json!({"docID": m::same(name), "precomputedDocID": m::same(name)}),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            NewNode::default().into(),
+            AddCollection {
+                sdl: USERS.into(),
+                ..Default::default()
+            }
+            .into(),
+            create("Ada", "_docID: _docID _docID").into(),
+            create("Ben", "_docID _docID: _docID").into(),
+            Request {
+                request: "query { Users(order: {name: ASC}) { name } }".into(),
+                expected_data: json!({"Users": [{"name": "Ada"}, {"name": "Ben"}]}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.id.client_signed")]
 fn a_client_signed_create_is_queryable_under_the_precomputed_id() {
     TestCase {
         id: integration_test::scenario_id!(),

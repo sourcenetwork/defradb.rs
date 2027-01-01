@@ -1312,7 +1312,13 @@ fn push_unique(
                     slot.key
                 )));
             }
-            (Requestable::Field(_), Requestable::Field(_)) => {}
+            (Requestable::Field(left), Requestable::Field(right)) => {
+                // Both names and response keys match. A self-alias must not
+                // hide a bare selection that a mutation caller checks for.
+                if right.alias.is_none() {
+                    left.alias = None;
+                }
+            }
             (left, right) if *left == right => {}
             _ => return Err(conflict()),
         }
