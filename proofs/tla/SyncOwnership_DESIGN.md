@@ -531,15 +531,19 @@ the shared peer's after the others: the worst case for a key-order sweep.
   that sorts first takes it again. `"KeyOrder"` yields but sweeps from the
   first key, re-admitting the root that just gave its entry up. `"Retained"`,
   the rule before rotation, never gives an acknowledged entry up.
-- Entries record their origin (`PendingOrigin`): `Push`, `Restored` or
-  `LocalContinuation`. A pull-sync merge that yields its work budget leaves a
-  local continuation (`PullYield`, `continue_merge`); it is never an
+- Entries record their origin (`PendingOrigin`): `Push`, `Restored`,
+  `LocalContinuation` or `Parked`. A pull-sync merge that yields its work
+  budget leaves a local continuation (`PullYield`, `continue_merge`); it is never an
   acknowledged obligation (`INV_ContinuationsNeverAcked`), and a push for the
   same root takes its entry over. `ContinuationMode = "EndOnStop"`: the first
   turn that does not yield again (merged, a non-terminal skip, an error)
   removes the entry (`ContinuationStop`; `MergeTurn` dropping at the end of
   the turn). `"Retained"`, the rule before, keeps the entry, which the clock
   re-drives for ever while it counts against `max_pending_dags`.
+  A root no push has registered, whose CAR meets a block another root is
+  storing, gets a `Parked` entry, in memory only: no sender is covered by it,
+  a later push for the root still has to register it durably, and a restart
+  forgets it.
 
 `LIVE_AckedRootMerged` does not extend to local continuations, and is not
 meant to: no sender waits on one, and a non-terminal skip waits on an input
