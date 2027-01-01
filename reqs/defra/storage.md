@@ -25,7 +25,7 @@ A sizing the store cannot hold is refused before the store opens. It is checked 
 # `defra.storage.counter_upgrade`: Counters survive a document ID upgrade
 
 - **Parents:** ["defra.storage"]
-- **Scenarios:** ["db::definition::counter_migration::a_legacy_counter_follows_its_document_through_both_upgrades", "db::definition::counter_migration::accumulators_move_into_their_documents_once"]
+- **Scenarios:** ["db::definition::counter_migration::a_legacy_counter_follows_its_document_through_both_upgrades", "db::definition::counter_migration::accumulators_move_into_their_documents_once", "db::definition::counter_migration::a_local_counter_must_match_both_collection_and_version"]
 
 Opening an older store settles each counter on the document that owns it, even when the same open also replaces public document IDs with local numbers. A positive-negative counter with a stored total of 5 and a pending total of −3 reads −3 after upgrade and after another open. An increment-only counter keeps the larger total. Only the matching collection and document version may receive the value. Settled counters leave no separate accumulator, and unrelated field metadata remains intact.
 

@@ -46,3 +46,7 @@ theorem reopened (stored pending : Int) :                 -- the mirror may be s
   exact ⟨rfl, rfl⟩                                        -- both equalities reduce directly
 
 end CounterUpgrade
+
+#print axioms CounterUpgrade.framing
+#print axioms CounterUpgrade.roundtrip
+#print axioms CounterUpgrade.reopened

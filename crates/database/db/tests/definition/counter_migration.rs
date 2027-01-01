@@ -313,6 +313,78 @@ fn a_legacy_counter_follows_its_document_through_both_upgrades() {
     .unwrap()
 }
 
+#[test]
+#[mantra_macros::req_test("defra.storage.counter_upgrade")]
+fn a_local_counter_must_match_both_collection_and_version() {
+    use db::docid::map;
+    use storage::keys::doc_id_index::encode_doc_short_id;
+
+    workers::block_on(async {
+        let ctx = defra_core::RequestContext::ambient();
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(&ctx, TALLY_SDL).await.unwrap();
+        let old = db.get_collection("Tally").unwrap().unwrap();
+        let patch =
+            r#"[{"op":"add","path":"/Tally/Fields/-","value":{"Name":"note","Kind":"String"}}]"#;
+        db.patch_collection(&ctx, patch, None).await.unwrap();
+        let current = db.get_collection("Tally").unwrap().unwrap();
+        db.add_collection(&ctx, "type Other { name: String }")
+            .await
+            .unwrap();
+        let other = db.get_collection("Other").unwrap().unwrap();
+        assert_eq!(old.resolved_root_id(), current.resolved_root_id());
+        assert_ne!(old.version_id(), current.version_id());
+        assert_ne!(other.resolved_root_id(), current.resolved_root_id());
+
+        // Keep a real document and version at each local number. In the first
+        // case only the mapped collection differs; in the second only the
+        // accumulator version differs, and its old schema is still loadable.
+        let mut untouched = Vec::new();
+        for (name, version, owner) in [
+            ("wrong collection", current.version_id(), &other),
+            ("stale version", old.version_id(), &current),
+        ] {
+            let json = format!(r#"{{"net":5,"name":"{name}"}}"#);
+            let doc = Document::from_json_str(&json, current.schema_arc()).unwrap();
+            let id = AutoCommitMutator::new(db.clone())
+                .create("Tally", doc)
+                .await
+                .unwrap()
+                .doc_id
+                .to_string();
+            let txn = db.new_txn(false).await.unwrap();
+            {
+                let system = txn.systemstore().unwrap();
+                let data = txn.datastore().unwrap();
+                let local = map::get_doc_ref(&system, &id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .doc_short_id;
+                map::set_doc_id_mapping(&system, owner.resolved_root_id(), local, &id)
+                    .await
+                    .unwrap();
+                let key = current.doc_key(local);
+                let before = data.get(&key).await.unwrap().unwrap();
+                let pending = CRDTValueKey::new(version, encode_doc_short_id(local), "net").bytes();
+                data.set(&pending, &(-3_i64).to_be_bytes()).await.unwrap();
+                untouched.push((name, key, before, pending));
+            }
+            txn.commit().await.unwrap();
+        }
+
+        let reopened = DB::open_from_arc(store).await.unwrap();
+        let txn = reopened.new_txn(true).await.unwrap();
+        let data = txn.datastore().unwrap();
+        for (name, key, before, pending) in untouched {
+            assert!(!data.has(&pending).await.unwrap(), "{name}");
+            assert_eq!(data.get(&key).await.unwrap().unwrap(), before, "{name}");
+        }
+    })
+    .unwrap()
+}
+
 /// A store with no accumulators records completion and moves nothing.
 #[test]
 fn a_store_without_accumulators_only_records_completion() {
