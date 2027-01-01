@@ -39,7 +39,7 @@ use zeroize::Zeroizing;
 
 use super::endpoint::EventReceiver;
 use super::{
-    spawn_endpoint, spawn_hub, HubConfig, PincAllowlistConfig, PincEndpointConfig,
+    spawn_endpoint, spawn_hub, HubConfig, PeerSeeds, PincAllowlistConfig, PincEndpointConfig,
     PincResponseToken, PincTransport,
 };
 use p2p::message::PushLogRequest;
@@ -66,7 +66,7 @@ pub(super) fn loopback() -> SocketAddr {
 /// An open hub on loopback, with pinc's relay role when `relay`, and its
 /// ticket.
 pub(super) async fn hub_with(relay: bool) -> String {
-    let mut config = HubConfig::new(seed(), loopback());
+    let mut config = HubConfig::new(seeds(), loopback());
     config.relay = relay;
     config.members = crate::PincAllowlistConfig::AcceptAll;
     let (ticket, _, task) = spawn_hub(config, edge::testing::edge()).await.unwrap();
@@ -88,6 +88,11 @@ pub(super) fn seed() -> Zeroizing<[u8; 32]> {
     Zeroizing::new(digest.into())
 }
 
+/// Fresh independent seeds for one test node or hub.
+pub(super) fn seeds() -> PeerSeeds {
+    PeerSeeds::generate().expect("fresh peer seeds")
+}
+
 pub(super) struct TestNode {
     pub(super) id: PeerId,
     pub(super) transport: PincTransport,
@@ -101,7 +106,7 @@ impl TestNode {
     }
 
     pub(super) async fn with_allowlist(allowlist: PincAllowlistConfig) -> Self {
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
         config.allowlist = allowlist;
         config.max_connections = 8;
         Self::with_config(config).await

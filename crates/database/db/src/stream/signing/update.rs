@@ -2,12 +2,15 @@
 
 use bytes::Bytes;
 use query::executor::{QueryRequest, QueryResponse};
+use schema::CollectionVersion;
 use serde_json::Value;
 
 use super::client::single_mutation;
 use super::create::valid_doc_id_selection;
 use super::{ClientSigningError, SignedGraph};
-use crate::block::builder::{ClientUpdateError, ClientUpdateSignatures, ClientUpdateSnapshot};
+use crate::block::builder::{
+    ClientUpdateError, ClientUpdateSignatures, ClientUpdateSnapshot, CLIENT_SIGNING,
+};
 
 /// Query the complete ACP-filtered history needed for a client-verified snapshot.
 pub fn history_request(doc_id: &str) -> QueryRequest {
@@ -15,19 +18,23 @@ pub fn history_request(doc_id: &str) -> QueryRequest {
         .with_variables(serde_json::json!({"docID": [doc_id]}))
 }
 
-/// Validate the complete history in a GraphQL response.
+/// Validate the complete history in a GraphQL response of a document of
+/// `schema`, the client's locally trusted definition.
 pub fn snapshot_from_response(
+    schema: &CollectionVersion,
     doc_id: &str,
     response: &QueryResponse,
 ) -> crate::Result<ClientUpdateSnapshot> {
-    Ok(history_snapshot(doc_id, response)?)
+    Ok(history_snapshot(schema, doc_id, response)?)
 }
 
 /// [`snapshot_from_response`], failing with the history's reason.
 fn history_snapshot(
+    schema: &CollectionVersion,
     doc_id: &str,
     response: &QueryResponse,
 ) -> Result<ClientUpdateSnapshot, ClientUpdateError> {
+    schema.require_history(CLIENT_SIGNING)?;
     if !response.errors.is_empty() {
         return Err(ClientUpdateError::HistoryRead);
     }

@@ -242,4 +242,16 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        // An import merges a document in one write and marks its blocks
+        // merged in a later one: when it stopped between the two, the node
+        // holds that document.
+        family: "CAR block backup",
+        name: "INV_HeldKeepsAccess / INV_OwnFinishes: when an import stopped after it merged a document and before it marked the document's blocks merged, the node holds that document, so another backup's relationships are never stored on it, and the import that merged it knows it for its own by the mark under its genesis, so run again it writes the mark under its DocID and ends with its own relationships",
+        axis: Tla,
+        anchor: "crates/database/db/src/backup/car_import/restore.rs Restore::created, Restore::settle, Restore::flush_relationships; crates/database/db/src/backup/car_import/restore/batch.rs Restore::publish_created; crates/database/db/src/backup/car_import/record.rs owned, genesis_mark, has_genesis_mark, doc_mark; crates/database/db/src/backup/car_import/state.rs created",
+        model_ref: "MC_BackupHeldDocument_{Green,Red_ByMergedMark,Red_NoClaim}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs a_document_an_import_merged_and_never_marked_is_one_the_node_holds, a_nodes_own_document_not_marked_merged_is_one_the_node_holds, an_import_cut_off_before_it_marked_a_document_finishes_when_run_again",
+    },
 ];

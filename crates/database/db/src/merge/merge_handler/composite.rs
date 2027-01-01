@@ -325,6 +325,13 @@ impl DbMergeHandler {
                 ));
             }
 
+            if let Err(error) = collection.schema().require_history("a merge") {
+                tracing::warn!(%cid, %doc_id, %error, "Refusing a peer's commit");
+                return Ok(CompositeMergePreparation::Complete(MergeOutcome::rejected(
+                    error.to_string(),
+                )));
+            }
+
             if let Some(hook) = self.composite_merge_hook() {
                 // A restore gives back a backup's unsigned documents; an
                 // unsigned change to a document with an owner is refused below.
