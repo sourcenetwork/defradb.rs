@@ -21,6 +21,7 @@ mod orderby;
 mod orphan;
 mod permission_filter;
 mod read_gate;
+pub(crate) mod row_key;
 mod scan;
 mod se_filter;
 mod select;
@@ -28,7 +29,9 @@ mod sequence;
 mod similarity;
 mod type_join;
 pub mod view;
+mod view_blobs;
 pub mod view_cache;
+mod view_rows;
 
 use crate::mapper::Filter;
 pub use aggregate::{
@@ -69,6 +72,8 @@ pub use type_join::{
     TypeJoinMany, TypeJoinOne,
 };
 pub use view::ViewNode;
+pub(crate) use view_blobs::ViewBlobsNode;
+pub(crate) use view_rows::ViewRowsNode;
 
 /// Strip `_docID` conditions from filter for explain output.
 /// Go handles docIDs as prefix scans and strips them from filter display.

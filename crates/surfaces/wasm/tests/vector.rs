@@ -851,8 +851,9 @@ async fn the_page_sweep_rebuilds_a_wasted_graph() {
             None,
             None,
         )
-        .await
-        .unwrap();
+        .await;
+    assert!(!nearest.has_errors(), "{:?}", nearest.errors);
+    let nearest = nearest.data.unwrap();
     let titles: Vec<&str> = nearest["Track"]
         .as_array()
         .expect("a nearest-neighbour result set")

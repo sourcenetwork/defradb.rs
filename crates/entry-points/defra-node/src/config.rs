@@ -453,13 +453,16 @@ impl SyncTuning {
 #[non_exhaustive]
 pub enum PeerKeySource {
     /// In the file at [`PincConfig::secret_key_path`], created there when
-    /// absent. With no path the key is new on every start.
+    /// absent: 64 bytes holding the Ed25519 and ML-DSA-65 seeds, or a legacy
+    /// 32-byte Ed25519 seed upgraded once with an independent ML-DSA-65 seed.
+    /// With no path both seeds are new on every start.
     #[default]
     File,
     /// In the node's store, or in the application keyring
-    /// ([`NodeConfig::peer_keyring`]). Here `secret_key_path` only names a
-    /// key file from before the node kept its key in the store: it is
-    /// imported when the store has none and never written.
+    /// ([`NodeConfig::peer_keyring`]), both seed halves together. Here
+    /// `secret_key_path` only names an Ed25519 key file from before the node
+    /// kept its key in the store: it is imported when the store has none and
+    /// never written.
     Store,
 }
 
@@ -496,6 +499,12 @@ pub struct NodeConfig {
     pub max_txn_retries: Option<u32>,
     /// Interval for the deferred index and owed reindex maintenance sweep.
     pub deferred_index_sweep: Option<Duration>,
+    /// How long the node commits no write before it compacts its store;
+    /// `None` keeps the database default, zero turns it off.
+    pub compact_idle_after: Option<Duration>,
+    /// The soft deadline a clean close checks before each compaction slice; `None` keeps
+    /// the database default, zero turns it off.
+    pub compact_on_close_budget: Option<Duration>,
     /// Interval for the vector index rebuild and merge sweep; zero disables it.
     pub vector_index_sweep: Option<Duration>,
     /// Bytes per block chunk; `None` keeps the database default.

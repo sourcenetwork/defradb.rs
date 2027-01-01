@@ -43,7 +43,10 @@ impl QueryRunner {
         let mut execution_success = true;
         let mut execution_errors: Vec<String> = Vec::new();
 
-        for select in selects {
+        for mut select in selects {
+            if let Some(settled) = self.settled_select(&select).await? {
+                select = settled;
+            }
             let is_top_level_aggregate = Self::is_top_level_aggregate(&select);
 
             // A request that fails validation never runs, so its error is the
@@ -172,7 +175,14 @@ impl QueryRunner {
             .get_collection(&select.collection_name)
             .await?
             .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?;
-        plan::validate_root_select(select, &collection)?;
+        // A nested select's filter and order read their own collection, so the
+        // loaded collections are needed to check them here as a run would.
+        if plan::validation_needs_collections(select) {
+            let collections = self.prediction_collections().await?;
+            plan::validate_root_select_in(select, &collection, &collections)?;
+        } else {
+            plan::validate_root_select(select, &collection)?;
+        }
         Ok(Some(collection))
     }
 
@@ -306,6 +316,15 @@ impl QueryRunner {
                 Some(collection) => estimate_select(fetcher, collection, select).await?,
                 None => None,
             };
+            let view_orders = self
+                .view_orders(&select.collection_name, &collections_map)
+                .await;
+            let live_views = super::super::live_views::live_views(
+                fetcher,
+                &select.collection_name,
+                &collections_map,
+            )
+            .await?;
             let fetcher_arc = FetcherWrapper::new(fetcher);
             let collections: Vec<CollectionVersion> =
                 collections_map.values().map(|c| (**c).clone()).collect();
@@ -332,14 +351,16 @@ impl QueryRunner {
                 .with_retry_inputs(self.retry_inputs.clone())
                 .with_chunk_cut_cache(self.chunk_cuts.clone())
                 .with_cutters(self.cutters.clone())
-                .with_index_estimates(index_estimates);
+                .with_index_estimates(index_estimates)
+                .with_live_views(live_views)
+                .with_view_orders(view_orders);
             if !fts_scores.is_empty() {
                 planner = planner.with_fts_scores(fts_scores);
             }
             if let Some(ref lens_store) = self.lens_store {
                 planner = planner.with_lens_store(lens_store.clone());
             }
-            let plan_result = planner.plan_with_index_info(select)?;
+            let plan_result = planner.plan_request(select)?;
             warnings.extend(plan_result.warnings);
             let mut plan = plan_result.plan;
 

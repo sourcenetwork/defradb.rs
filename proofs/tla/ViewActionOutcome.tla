@@ -7,9 +7,9 @@
 \* The active action lease excludes a new execution of this action while
 \* either decision is being made. A persistent storage outage is not an
 \* outcome: the model covers a transient failed observation, not availability.
-\* Rust: database/action/view_outcome.rs DB::reconcile_view_actions;
-\* crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections;
-\* crates/database/db/src/view/ops.rs DB::refresh_views_as. A failed initial
+\* Rust: database/action/view_outcome.rs DB::reconcile_view_actions, called by
+\* crates/database/db/src/view/builds.rs DB::run_view_builds, the build AddView
+\* and RefreshViews start once they have committed. A failed initial
 \* checkpoint or registration-plan cancellation also enters Observe: the
 \* materialization has not landed, but the action record already exists.
 \* Failing the action and undoing its ACP registration are separate steps:

@@ -510,6 +510,24 @@ impl<'a> ScopeCollector<'a> {
                         }
                     }
                     Requestable::Similarity(_) => {}
+                    Requestable::Blob(blob) => {
+                        // Only the schema tells a Blob from a related document
+                        // whose fields carry the same names.
+                        if let Some(schema_field) = parent
+                            .field_by_name(&blob.field.name)
+                            .filter(|f| f.kind.is_relation())
+                        {
+                            match self
+                                .resolve_field_relation_target(parent, schema_field)
+                                .await?
+                            {
+                                Some(related) => {
+                                    self.push_collection(&related, NodePermission::CollectionGet)
+                                }
+                                None => self.push_node(NodePermission::CollectionGet),
+                            }
+                        }
+                    }
                 }
             }
             Ok(())
@@ -889,6 +907,7 @@ mod tests {
             vec![
                 FieldDescription::new("1", "_docID", FieldKind::doc_id(), CType::None),
                 FieldDescription::new("2", "body", FieldKind::string(), CType::LwwRegister),
+                FieldDescription::new("3", "audio", FieldKind::blob(), CType::LwwRegister),
             ],
         );
         review.collection_id = "cid-review".to_owned();
@@ -1175,6 +1194,47 @@ mod tests {
                     NodePermission::CollectionGet
                 )]
             );
+        })
+        .unwrap();
+    }
+
+    /// A relation whose selection names only a Blob's members is decided as
+    /// the relation it is, and a real Blob field asks for nothing more.
+    #[test]
+    fn a_relation_read_by_the_names_of_a_blobs_members_is_decided() {
+        workers::block_on(async {
+            assert_eq!(
+                resolve("{ Author { books { size } } }").await,
+                vec![
+                    ScopedCheck::collection("cid-author".into(), NodePermission::CollectionGet),
+                    ScopedCheck::collection("cid-book".into(), NodePermission::CollectionGet),
+                ]
+            );
+            assert_eq!(
+                resolve("{ Author { books { author { hash bytes } } } }").await,
+                vec![
+                    ScopedCheck::collection("cid-author".into(), NodePermission::CollectionGet),
+                    ScopedCheck::collection("cid-book".into(), NodePermission::CollectionGet),
+                ]
+            );
+            assert_eq!(
+                resolve(r#"mutation { create_Book(input: {title: "x"}) { author { size } } }"#)
+                    .await,
+                vec![
+                    ScopedCheck::collection("cid-book".into(), NodePermission::DocumentUpdate),
+                    ScopedCheck::collection("cid-author".into(), NodePermission::CollectionGet),
+                ]
+            );
+            assert_eq!(
+                resolve("{ Review { audio { hash size bytes } } }").await,
+                vec![ScopedCheck::collection(
+                    "cid-review".into(),
+                    NodePermission::CollectionGet
+                )]
+            );
+            let walked = resolve_walked("{ Author { books { size } } }").await;
+            let backstop = walked.backstop().expect("both collections were decided");
+            assert!(backstop.allows("Book"));
         })
         .unwrap();
     }

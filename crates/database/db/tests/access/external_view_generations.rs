@@ -13,7 +13,7 @@ use storage::RegolithStore;
 use super::external_registration::{alice, gate, node, RemoteAcp};
 use super::external_view_cleanup::{add_view, view_ids, LIVE_VIEW};
 
-const REFUSED_VIEW: &str = r#"type RefusedView @materialized(if: false) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
+const REFUSED_VIEW: &str = r#"type RefusedView @storage(mode: OnDemand) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 const ENTER_WAIT: Duration = Duration::from_secs(5);
 const RELEASE_WAIT: Duration = Duration::from_secs(15);
 const TEST_WAIT: Duration = Duration::from_secs(30);
