@@ -61,7 +61,7 @@ fn replacing_the_last_versions_keeps_the_collection_and_view_usable() {
             .into(),
             AddView {
                 query: "Users { name }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
                 ..Default::default()
             }
             .into(),

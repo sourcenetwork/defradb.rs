@@ -24,7 +24,7 @@ impl DbMergeHandler {
         cid: &Cid,
         block: &Block,
         payload: &CollectionDefinitionDeltaPayload,
-        _metadata: &BlockMetadata<'_>,
+        metadata: &BlockMetadata<'_>,
     ) -> Result<MergeOutcome, MergeError> {
         // The version_id is the CID of this collection definition block
         let version_id = cid.to_string();
@@ -220,6 +220,9 @@ impl DbMergeHandler {
         schema.is_active = false;
         // This block is a definition, whatever stood in for it before.
         schema.is_placeholder = false;
+        // A type a view's output embeds is held as the node that added the
+        // view holds it: reachable only through the view's fields.
+        schema.is_embedded_only |= metadata.is_embedded_type;
         // All three are in the delta and in the identity, so a record rebuilt from
         // one that dropped them would describe a different collection from the
         // one the block names. Being in the identity is also why a patch writes
@@ -312,9 +315,9 @@ impl DbMergeHandler {
             schema.previous_version = Some(CollectionSource::new(head_cid));
         }
 
-        // A view (a collection with a query) arrives non-materialized, whether
-        // this block carries the query or a patch inherits it: materialization
-        // is local state no block carries. Regular collections are materialized.
+        // Views (collections with a query_select) carry query metadata. Their
+        // local settings are taken from the version active here, in the
+        // transaction that stores this one (`defra.view.settings.local`).
         if let Some(ref query_bytes) = payload.query_select {
             if let Ok(query_value) = serde_json::from_slice::<serde_json::Value>(query_bytes) {
                 let mut source = QuerySource::new(query_value);
@@ -329,7 +332,6 @@ impl DbMergeHandler {
                 );
             }
         }
-        schema.is_materialized = schema.query.is_none();
         if let Some(refusal) = schema
             .query
             .as_ref()
@@ -429,6 +431,16 @@ impl DbMergeHandler {
             if let Some(error) = self.chunk_parent_error(&systemstore, &schema).await? {
                 return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
             }
+            let settings = if schema.query.is_some() {
+                active_view_settings(&systemstore, &collection_id)
+                    .await
+                    .map_err(MergeError::Database)?
+            } else {
+                schema::ViewSettings::default()
+            };
+            schema.view_storage = settings.storage;
+            schema.view_head_merge = settings.head_merge;
+            schema.view_source_retention = settings.source_retention;
             schema.root_id = self
                 .db
                 .ensure_persisted_collection_short_id(&systemstore, &collection_id)
@@ -558,7 +570,7 @@ impl DbMergeHandler {
             collection_name = %collection_name,
             version_id = %version_id,
             is_active = schema.is_active,
-            is_materialized = schema.is_materialized,
+            view_storage = ?schema.view_storage,
             "Stored synced collection schema"
         );
 
@@ -616,20 +628,23 @@ impl DbMergeHandler {
             .or_else(|| replaced.map(|field| field.name.clone()))
             .unwrap_or_else(|| format!("field_{}", field_id));
 
-        // Determine the FieldKind from the payload
+        // A block states a list relation with `isArray`. A block written
+        // before that key existed states none, and a relation's list-ness
+        // never changes in a patch, so the replaced field's still counts.
         let existing_is_array = replaced.is_some_and(|field| match &field.kind {
             FieldKind::Relation { is_array, .. } | FieldKind::SelfRef { is_array, .. } => *is_array,
             _ => false,
         });
+        let is_array = payload.is_array || existing_is_array;
         let kind = if let Some(collection_id) = &payload.collection_id {
             FieldKind::Relation {
                 collection_id: collection_id.clone(),
-                is_array: existing_is_array,
+                is_array,
             }
         } else if let Some(relative_id) = payload.relative_id {
             FieldKind::SelfRef {
                 relative_id: relative_id.to_string(),
-                is_array: existing_is_array,
+                is_array,
             }
         } else if let Some(scalar_kind_u8) = payload.scalar_kind {
             FieldKind::from_numeric_kind(scalar_kind_u8)
@@ -667,6 +682,31 @@ impl DbMergeHandler {
         }
         Ok(field)
     }
+}
+
+/// The local settings of the version of `collection_id` active on this node,
+/// read with validated gets, so a patch of them that commits first aborts the
+/// merge and its re-run copies the patched values. With no version active here,
+/// as for a view's first version received, `ViewSettings.received`.
+async fn active_view_settings(
+    systemstore: &datastore::NamespaceView,
+    collection_id: &str,
+) -> crate::Result<schema::ViewSettings> {
+    let versions =
+        crate::definition::loader::get_collections_by_collection_id(systemstore, collection_id)
+            .await?;
+    Ok(versions
+        .iter()
+        .find(|version| version.is_active && !version.is_placeholder)
+        .map(|version| schema::ViewSettings {
+            storage: version.view_storage,
+            head_merge: version.view_head_merge,
+            source_retention: version.view_source_retention,
+        })
+        .unwrap_or(schema::ViewSettings {
+            storage: schema::ViewStorage::RECEIVED,
+            ..Default::default()
+        }))
 }
 
 /// The collection ID a definition block's initial version carries.
