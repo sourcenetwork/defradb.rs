@@ -94,7 +94,7 @@ pub use txn::{
     txn_job, NoOpTransactionRegistry, SharedTurn, TransactionContext, TransactionGuard,
     TransactionHandle, TransactionRegistry, TxnJob, TxnOutput, TxnTurn,
 };
-pub use view_source::{select_blob_members, SourceCollections};
+pub use view_source::{select_blob_members, shared_blob_member, SourceCollections};
 
 pub mod prepared;
 

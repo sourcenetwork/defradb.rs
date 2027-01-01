@@ -5,7 +5,7 @@ use schema::CollectionVersion;
 use serde_json::Value;
 
 use crate::mapper::{BlobMember, BlobSelection, Requestable, Select};
-use crate::view_source::{selected_from, SourceCollections};
+use crate::view_source::{returned_name, selected_from, SourceCollections};
 
 pub(crate) fn is_blob_field(collection: &CollectionVersion, name: &str) -> bool {
     collection
@@ -57,10 +57,9 @@ fn is_mistaken(
 /// The field of `source` that is answered as `name`.
 fn given<'q>(source: Option<&'q Value>, name: &str) -> Option<&'q Value> {
     let fields = source?.get("Fields")?.as_array()?;
-    fields.iter().find(|field| {
-        let named = |key| field.get(key).and_then(Value::as_str);
-        named("Alias").or_else(|| named("Name")) == Some(name)
-    })
+    fields
+        .iter()
+        .find(|field| returned_name(field) == Some(name))
 }
 
 /// What gives the documents that `nested`, a selection from `collection`, reads.

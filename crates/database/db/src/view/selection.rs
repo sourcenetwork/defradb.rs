@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 
-/// A view stored from now on names a Blob's members, as a query has to.
+/// A view stored from now on names a Blob's members, each once, as a query has to.
 pub(crate) fn check_blob_members_named(
     views: &[&CollectionVersion],
     collections: &[CollectionVersion],
@@ -20,6 +20,9 @@ pub(crate) fn check_blob_members_named(
         let mut selected = source.query.clone();
         if let Some(field) = query::select_blob_members(&mut selected, collections) {
             return Err(query::QueryError::blob_needs_subfields(&field).into());
+        }
+        if let Some((field, name)) = query::shared_blob_member(&source.query, collections) {
+            return Err(query::QueryError::blob_members_share_a_name(&field, &name).into());
         }
     }
     Ok(())

@@ -406,6 +406,8 @@ fn two_members_of_a_blob_under_one_name_are_refused() {
         ),
         refused("bytes(offset: 0, length: 2) bytes", "bytes"),
         refused("size: hash size", "size"),
+        refused("a: hash } audio { a: size", "a"),
+        refused("size: hash size } _version { cid", "size"),
         // The same member twice is one member.
         hello_answers(
             "query { Recording { audio { s: size s: size hash hash } } }",
@@ -439,6 +441,31 @@ fn slices_past_the_width_limit_are_refused() {
         .into(),
     ])
     .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn a_view_whose_source_gives_two_members_one_name_is_refused() {
+    let mut actions = vec![add(recording(None))];
+    for members in [
+        "bytes(offset: 0, length: 2) bytes(offset: 2, length: 2)",
+        "bytes bytes(offset: 0, length: 2)",
+    ] {
+        actions.extend([false, true].map(|materialized| {
+            AddView {
+                query: format!("Recording {{ audio {{ {members} }} }}").into(),
+                sdl: format!("type Cut @materialized(if: {materialized}) {{ audio: Blob }}").into(),
+                expected_error: Some(
+                    "two members of a Blob are answered under one name. \
+                     Field: Recording.audio, Name: bytes"
+                        .into(),
+                ),
+                ..Default::default()
+            }
+            .into()
+        }));
+    }
+    case(actions).execute();
 }
 
 #[test]
