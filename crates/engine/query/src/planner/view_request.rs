@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use schema::{CollectionVersion, FieldDescription};
+use schema::CollectionVersion;
 use serde_json::Value;
 
 use crate::error::{QueryError, Result};
@@ -48,7 +48,7 @@ impl Planner {
             let given: Vec<&Value> = given_fields(source)
                 .filter(|given| schema::returned_name(given) == name)
                 .collect();
-            let Some(field) = relation_named(host, &given, name) else {
+            let Some(field) = schema::answered_field(host, given.first().copied(), name) else {
                 continue;
             };
             let collections = self.collections.values().map(Arc::as_ref);
@@ -69,25 +69,6 @@ impl Planner {
         }
         Ok(())
     }
-}
-
-/// The field of `host` that `name` answers. `given` is what the source gives under it.
-fn relation_named<'a>(
-    host: &'a CollectionVersion,
-    given: &[&Value],
-    name: &str,
-) -> Option<&'a FieldDescription> {
-    // A view and a type made for one have the answered names. A collection has its own,
-    // and the source may have renamed them.
-    let has_answered_names = host.is_embedded_only || host.query.is_some();
-    let source_name = given
-        .first()
-        .filter(|_| !has_answered_names)
-        .and_then(|given| given.get("Name"))
-        .and_then(Value::as_str);
-    source_name
-        .and_then(|name| host.field_by_name(name))
-        .or_else(|| host.field_by_name(name))
 }
 
 fn answers(related: &CollectionVersion, given: &[&Value], name: &str) -> bool {

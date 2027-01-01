@@ -64,7 +64,9 @@ fn declared_fields(
         else {
             continue;
         };
-        let inner = match schema::related_collection(declared, &field.kind, collections) {
+        // The source may give one relation the name of another.
+        let read = schema::answered_field(declared, source, &field.name).unwrap_or(field);
+        let inner = match schema::related_collection(declared, &read.kind, collections) {
             Some(related) => related_fields(related, inner, collections)?,
             None => inner.iter().map(as_given).collect::<Vec<_>>().join(" "),
         };

@@ -5,7 +5,9 @@ needs a field list. The view declares its fields; its source query names
 fields too, but a lens on the view can add fields the source never names.
 So the list is built from the view's fields: every plain field the view
 declares, and every relation field the source query selects something of.
-A relation field carries a list of its own, for the type it points to.
+A relation field carries a list of its own, for the type its documents have. That
+is the type of the relation the source reads, which may give it another
+relation's name, such as `publisher: author { name }`.
 
 That inner list follows the same rule, one level down, and keeps three more
 kinds of names. The first are the names every type has, such
@@ -56,7 +58,7 @@ def everyType : List String :=
   ["_docID", "_deleted", "__typename", "_version"]
 
 -- The entry for one declared field. `given` holds the names the source gives at
--- this level, and `innerOf` the list of the type a relation points to, which is
+-- this level, and `innerOf` the list of the type the source reads there, which is
 -- empty when the source selects nothing of it.
 def entry (given : List String) (innerOf : String → List Entry) (f : Field) : Option Entry :=
   -- A relation is asked for only with something inside.

@@ -107,6 +107,31 @@ fn a_value_given_under_the_name_of_a_relation_is_answered() {
 
 #[test]
 #[mantra_macros::req_test("defra.view.related_fields")]
+fn a_relation_given_the_name_of_another_keeps_its_type() {
+    run_over(
+        views(
+            "Author { name books { publisher: author { name } } }",
+            |name, kept| format!("type {name} {kept} {{ name: String books: [Book] }}"),
+        ),
+        VIEWS.into_iter().flat_map(|name| {
+            [
+                answers(
+                    name,
+                    "books { publisher { name } }",
+                    json!({ "books": [{ "publisher": { "name": "Harper Lee" } }] }),
+                ),
+                refused(
+                    name,
+                    "books { publisher { city } }",
+                    "Cannot query field \"city\" on type \"Author\".".into(),
+                ),
+            ]
+        }),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.related_fields")]
 fn a_relation_the_source_renames_refuses_a_field_it_does_not_have() {
     run_over(
         views(
