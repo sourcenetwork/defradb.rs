@@ -94,6 +94,7 @@ fn a_kept_text_is_checked_again_when_the_schema_changes() {
 
 /// Requests that see different builds of the schema share one text, and each
 /// build is checked once however they alternate.
+#[cfg(feature = "introspection")]
 #[test]
 fn a_text_remembers_every_build_a_node_serves_at_once() {
     let provider = Provider::new();

@@ -110,6 +110,10 @@ pub enum ParsedOperation {
     Introspection {
         /// The original query string to be executed against the schema
         query: String,
+        /// The variables supplied with the request.
+        variables: Option<RapidHashMap<String, JsonValue>>,
+        /// The operation the request selected, when it named one.
+        operation_name: Option<String>,
     },
 }
 
@@ -134,6 +138,7 @@ fn parse_selection_to_selects<'source>(
     fragments: &FragmentMap<'_, 'source>,
     selects: &mut Vec<Select>,
     visiting: &mut FragmentPath,
+    expanded: &mut RapidHashSet<String>,
 ) -> Result<()> {
     match selection {
         Selection::Field(field) => {
@@ -175,6 +180,10 @@ fn parse_selection_to_selects<'source>(
                 )));
             }
 
+            if !expanded.insert(spread.fragment_name.clone()) {
+                return Ok(());
+            }
+
             // Look up the fragment by name
             let frag = fragments.get(&spread.fragment_name).ok_or_else(|| {
                 QueryError::parse(format!("Unknown fragment \"{}\".", spread.fragment_name))
@@ -192,6 +201,7 @@ fn parse_selection_to_selects<'source>(
                     fragments,
                     selects,
                     visiting,
+                    expanded,
                 )?;
             }
 
@@ -209,6 +219,7 @@ fn parse_selection_to_selects<'source>(
                     fragments,
                     selects,
                     visiting,
+                    expanded,
                 )?;
             }
         }
@@ -356,7 +367,9 @@ pub fn parse_query(query: &str) -> Result<Vec<Select>> {
         ParsedOperation::Mutation { .. } => Err(QueryError::parse(
             "Expected query but got mutation. Use parse_request() for mutations.",
         )),
-        ParsedOperation::Export(_) => Err(QueryError::parse("@export requires operation execution")),
+        ParsedOperation::Export(_) => {
+            Err(QueryError::parse("@export requires operation execution"))
+        }
         ParsedOperation::Subscription { .. } => Err(QueryError::parse(
             "Expected query but got subscription. Use parse_request() for subscriptions.",
         )),
@@ -506,22 +519,90 @@ pub fn parse_request(query: &str) -> Result<ParsedOperation> {
 /// probe) has no collection, so without this it would be treated as a document
 /// query and fail with `collection not found: __typename`. Routing it to the
 /// introspection engine returns the query root type name per the GraphQL spec.
-fn is_introspection_query(doc: &Document<'_, String>) -> bool {
-    for def in &doc.definitions {
-        if let Definition::Operation(op) = def {
-            let selections = match op {
-                OperationDefinition::Query(q) => &q.selection_set.items,
-                OperationDefinition::SelectionSet(ss) => &ss.items,
-                _ => continue,
-            };
+fn is_introspection_query(doc: &Document<'_, String>, operation_name: Option<&str>) -> bool {
+    // An unknown name still goes to the introspection engine's selection
+    // error if this document would otherwise use that engine.
+    let operation_name = operation_name.filter(|target| {
+        doc.definitions.iter().any(|definition| match definition {
+            Definition::Operation(operation) => operation_name_of(operation) == Some(*target),
+            Definition::Fragment(_) => false,
+        })
+    });
+    let roots = doc
+        .definitions
+        .iter()
+        .filter_map(|definition| match definition {
+            Definition::Operation(OperationDefinition::Query(query))
+                if operation_name.is_none() || query.name.as_deref() == operation_name =>
+            {
+                Some(&query.selection_set)
+            }
+            Definition::Operation(OperationDefinition::SelectionSet(selections))
+                if operation_name.is_none() =>
+            {
+                Some(selections)
+            }
+            _ => None,
+        });
+    let is_meta = |name: &str| matches!(name, "__schema" | "__type" | "__typename");
+    let mut has_root_fragment = false;
+    for selection in roots.clone().flat_map(|root| &root.items) {
+        match selection {
+            Selection::Field(field) if is_meta(&field.name) => return true,
+            Selection::Field(_) => {}
+            _ => has_root_fragment = true,
+        }
+    }
+    if !has_root_fragment {
+        return false;
+    }
+    let fragments: RapidHashMap<_, _> = doc
+        .definitions
+        .iter()
+        .filter_map(|definition| match definition {
+            Definition::Fragment(fragment) => Some((fragment.name.as_str(), fragment)),
+            _ => None,
+        })
+        .collect();
+    root_fields_match(roots, |name| fragments.get(name).copied(), is_meta)
+}
 
-            for selection in selections {
-                if let Selection::Field(field) = selection {
-                    if field.name == "__schema"
-                        || field.name == "__type"
-                        || field.name == "__typename"
-                    {
-                        return true;
+pub(super) fn operation_name_of<'operation>(
+    operation: &'operation OperationDefinition<'_, String>,
+) -> Option<&'operation str> {
+    match operation {
+        OperationDefinition::Query(query) => query.name.as_deref(),
+        OperationDefinition::Mutation(mutation) => mutation.name.as_deref(),
+        OperationDefinition::Subscription(subscription) => subscription.name.as_deref(),
+        OperationDefinition::SelectionSet(_) => None,
+    }
+}
+
+/// Match root fields without descending into a field's own selection set.
+pub(crate) fn root_fields_match<'document, 'source, Roots, Fragment, Predicate>(
+    roots: Roots,
+    fragment: Fragment,
+    predicate: Predicate,
+) -> bool
+where
+    Roots: IntoIterator<Item = &'document SelectionSet<'source, String>>,
+    Fragment: Fn(&str) -> Option<&'document FragmentDefinition<'source, String>>,
+    Predicate: Fn(&str) -> bool,
+    'source: 'document,
+{
+    let mut pending: Vec<_> = roots.into_iter().collect();
+    let mut seen = RapidHashSet::new();
+    while let Some(root) = pending.pop() {
+        for selection in &root.items {
+            match selection {
+                Selection::Field(field) if predicate(&field.name) => return true,
+                Selection::Field(_) => {}
+                Selection::InlineFragment(inline) => pending.push(&inline.selection_set),
+                Selection::FragmentSpread(spread) => {
+                    if seen.insert(spread.fragment_name.as_str()) {
+                        if let Some(fragment) = fragment(&spread.fragment_name) {
+                            pending.push(&fragment.selection_set);
+                        }
                     }
                 }
             }
@@ -573,6 +654,7 @@ pub(crate) fn parse_request_document(
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> Result<ParsedOperation> {
+    check_operation_names(doc)?;
     super::fragment_cycles::check_fragment_cycles(&doc.definitions)?;
     check_subscription_roots(doc, limits)?;
     if query.contains("export") {
@@ -581,6 +663,22 @@ pub(crate) fn parse_request_document(
         }
     }
     parse_operation_document(doc, query, variables, operation_name, limits, false)
+}
+
+fn check_operation_names(doc: &Document<'_, String>) -> Result<()> {
+    let mut operation_names = RapidHashSet::new();
+    for definition in &doc.definitions {
+        if let Definition::Operation(operation) = definition {
+            if let Some(name) = operation_name_of(operation) {
+                if !operation_names.insert(name) {
+                    return Err(QueryError::introspection(format!(
+                        "operation {name} is defined twice"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Like Go, check every subscription's roots before an operation is
@@ -615,15 +713,24 @@ pub(super) fn parse_operation_document(
     limits: QueryLimits,
     projection_fragments: bool,
 ) -> Result<ParsedOperation> {
+    check_operation_names(doc)?;
     let doc = &*super::variables::omit_unset_variables(doc, variables, operation_name);
 
     // Check for introspection queries (__schema, __type, __typename) before
     // normal parsing. These are handled separately by executing against the
     // GraphQL schema.
-    if is_introspection_query(doc) {
+    if is_introspection_query(doc, operation_name) {
         return Ok(ParsedOperation::Introspection {
             query: query.to_string(),
+            variables: variables.cloned(),
+            operation_name: operation_name
+                .filter(|name| !name.is_empty())
+                .map(str::to_string),
         });
+    }
+
+    if operation_name == Some("") {
+        return Err(QueryError::parse("Unknown operation named \"\"."));
     }
 
     // First pass: collect all fragment definitions
@@ -646,6 +753,13 @@ pub(super) fn parse_operation_document(
         ));
     }
 
+    // Validate every path before deduplication can hide a deeper shared path.
+    super::fragment_depth::check_selected(
+        &doc.definitions,
+        operation_name,
+        limits.max_fragment_nesting,
+    )?;
+
     let mut selects = Vec::new();
     let mut mutations = MutationFields {
         projection_fragments,
@@ -664,13 +778,7 @@ pub(super) fn parse_operation_document(
             Definition::Operation(op) => {
                 // If operation_name is specified, skip operations that don't match
                 if let Some(target_name) = operation_name {
-                    let op_name = match op {
-                        OperationDefinition::Query(q) => q.name.as_deref(),
-                        OperationDefinition::Mutation(m) => m.name.as_deref(),
-                        OperationDefinition::Subscription(s) => s.name.as_deref(),
-                        OperationDefinition::SelectionSet(_) => None,
-                    };
-                    if op_name != Some(target_name) {
+                    if operation_name_of(op) != Some(target_name) {
                         continue;
                     }
                 }
@@ -700,6 +808,7 @@ pub(super) fn parse_operation_document(
                         };
 
                         let mut visiting = FragmentPath::new(limits);
+                        let mut expanded = RapidHashSet::new();
                         for selection in &q.selection_set.items {
                             parse_selection_to_selects(
                                 selection,
@@ -707,6 +816,7 @@ pub(super) fn parse_operation_document(
                                 &fragments,
                                 &mut selects,
                                 &mut visiting,
+                                &mut expanded,
                             )?;
                         }
                     }
@@ -714,6 +824,7 @@ pub(super) fn parse_operation_document(
                         // Bare selection set is treated as query
                         has_query = true;
                         let mut visiting = FragmentPath::new(limits);
+                        let mut expanded = RapidHashSet::new();
                         for selection in &ss.items {
                             parse_selection_to_selects(
                                 selection,
@@ -721,6 +832,7 @@ pub(super) fn parse_operation_document(
                                 &fragments,
                                 &mut selects,
                                 &mut visiting,
+                                &mut expanded,
                             )?;
                         }
                     }
@@ -772,6 +884,7 @@ pub(super) fn parse_operation_document(
 
                         // Parse selections (same as Query)
                         let mut visiting = FragmentPath::new(limits);
+                        let mut expanded = RapidHashSet::new();
                         for selection in &s.selection_set.items {
                             parse_selection_to_selects(
                                 selection,
@@ -779,6 +892,7 @@ pub(super) fn parse_operation_document(
                                 &fragments,
                                 &mut subscription_selects,
                                 &mut visiting,
+                                &mut expanded,
                             )?;
                         }
 
@@ -1367,73 +1481,9 @@ fn blob_count(
     })
 }
 
-/// Parse a selection set into fields and document mapping.
-pub(super) fn parse_selection_set<'source>(
-    selection_set: &SelectionSet<'source, String>,
-    variables: Option<&RapidHashMap<String, JsonValue>>,
-    fragments: &FragmentMap<'_, 'source>,
-    visiting: &mut FragmentPath,
-) -> Result<(Vec<Requestable>, DocumentMapping)> {
-    let mut fields = Vec::new();
-    let mut mapping = DocumentMapping::new();
-
-    for selection in &selection_set.items {
-        match selection {
-            Selection::Field(field) => parse_field_into(
-                &mut fields,
-                &mut mapping,
-                field,
-                variables,
-                fragments,
-                visiting,
-            )?,
-            Selection::FragmentSpread(spread) => {
-                // Check for circular fragment reference
-                if visiting.contains(&spread.fragment_name) {
-                    return Err(QueryError::parse(format!(
-                        "circular fragment reference detected: '{}'",
-                        spread.fragment_name
-                    )));
-                }
-
-                // Look up the fragment by name
-                let frag = fragments.get(&spread.fragment_name).ok_or_else(|| {
-                    QueryError::parse(format!("Unknown fragment \"{}\".", spread.fragment_name))
-                })?;
-
-                visiting.check_nesting()?;
-                // Mark this fragment as being visited
-                visiting.insert(spread.fragment_name.clone());
-
-                // Recursively parse the fragment's selection set
-                let (frag_fields, _frag_mapping) =
-                    parse_selection_set(&frag.selection_set, variables, fragments, visiting)?;
-
-                // Unmark after processing
-                visiting.remove(&spread.fragment_name);
-
-                // Merge fragment fields and mapping into our current sets
-                for frag_field in frag_fields {
-                    push_unique(&mut fields, &mut mapping, frag_field)?;
-                }
-            }
-            Selection::InlineFragment(inline) => {
-                // Inline fragments: ... on Type { fields }
-                // For now, we ignore the type condition and just expand the fields
-                // (DefraDB doesn't have interface/union types yet)
-                let (inline_fields, _inline_mapping) =
-                    parse_selection_set(&inline.selection_set, variables, fragments, visiting)?;
-
-                // Merge inline fragment fields into our current sets
-                for inline_field in inline_fields {
-                    push_unique(&mut fields, &mut mapping, inline_field)?;
-                }
-            }
-        }
-    }
-
-    Ok((fields, mapping))
-}
+#[path = "selection_collection.rs"]
+mod selection_collection;
+pub(super) use selection_collection::parse_selection_set;
 
 /// Parse one field of a selection set into `fields` and `mapping`. Its frame stays
 /// out of [`parse_selection_set`], which recurses once per nested fragment.
@@ -1508,6 +1558,10 @@ fn parse_field_into<'source>(
 #[cfg(test)]
 #[path = "mutation_tests.rs"]
 mod mutation_tests;
+
+#[cfg(test)]
+#[path = "operation_routing_tests.rs"]
+mod operation_routing_tests;
 
 #[cfg(test)]
 #[path = "variable_tests.rs"]

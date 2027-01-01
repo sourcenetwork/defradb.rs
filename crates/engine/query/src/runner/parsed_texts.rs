@@ -10,20 +10,25 @@
 
 use std::collections::BTreeMap;
 use std::mem::size_of;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
+#[cfg(feature = "introspection")]
+use std::sync::Weak;
 
 use graphql_parser::query::{
     Definition, Directive, Document, OperationDefinition, Selection, SelectionSet, Type,
     TypeCondition, Value, VariableDefinition,
 };
+#[cfg(feature = "introspection")]
 use regolith::sync::Atom;
 
+#[cfg(feature = "introspection")]
 use super::introspection::IntrospectionSchema;
 
 /// The most bytes the parsed texts of one node are charged: some hundreds of
 /// ordinary requests. Texts past it push the oldest out.
 const BUDGET: usize = 2 << 20;
 
+#[cfg(feature = "introspection")]
 /// The schema builds a text remembers passing the check against. A node
 /// serves up to three at once with no change between them: one per way a
 /// request proves the schema it sees (`introspection::cache`).
@@ -35,6 +40,7 @@ pub(crate) struct ParsedText {
     /// Whether an operation declares variables, so the text has a check that
     /// depends on the schema.
     pub(crate) declares_variables: bool,
+    #[cfg(feature = "introspection")]
     /// The schema builds the variables last passed the check against, newest
     /// first. Weak, so a text keeps no replaced schema alive; its allocation
     /// stays reserved, so another build never has its address.
@@ -49,10 +55,12 @@ impl ParsedText {
         Self {
             document,
             declares_variables,
+            #[cfg(feature = "introspection")]
             checked: Atom::new(Default::default()),
         }
     }
 
+    #[cfg(feature = "introspection")]
     /// Whether the variables passed the check against `schema`.
     pub(crate) fn checked_against(&self, schema: &Arc<IntrospectionSchema>) -> bool {
         self.checked.peek(|builds| {
@@ -62,6 +70,7 @@ impl ParsedText {
         })
     }
 
+    #[cfg(feature = "introspection")]
     /// Remembers that the variables passed the check against `schema`.
     pub(crate) fn passed(&self, schema: &Arc<IntrospectionSchema>) {
         self.checked

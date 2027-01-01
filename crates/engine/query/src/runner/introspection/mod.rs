@@ -12,18 +12,21 @@ mod commits;
 mod descriptions;
 mod eval;
 mod executor;
+pub(super) use executor::execute_introspection_query;
 mod input_types;
 mod mutations;
 mod operators;
 pub(crate) mod schema_builder;
 pub(crate) mod schema_model;
 
-use rapidhash::{RapidHashMap, RapidHashSet};
+use rapidhash::RapidHashSet;
 use schema::{CollectionVersion, FieldDescription, FieldKind};
+#[cfg(test)]
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
 use crate::error::Result;
+use crate::schema_targets::{similarity_targets, RelationNames};
 
 use descriptions as d;
 pub(crate) use schema_builder::IntrospectionSchema;
@@ -59,37 +62,19 @@ use operators::{
     build_string_list_operator_block, build_string_operator_block,
 };
 
-/// The fields a `SIMILARITY` on `collection` may target: its own, and the
-/// embeddings over its `@chunk` fields, which live on its chunk collections.
-fn similarity_targets<'a>(
-    collection: &'a CollectionVersion,
-    collections: &'a [Arc<CollectionVersion>],
-) -> Vec<&'a FieldDescription> {
-    let mut targets: Vec<&FieldDescription> = collection.fields.iter().collect();
-    for chunks in collections.iter().map(Arc::as_ref) {
-        for embedding in &chunks.vector_embeddings {
-            let name = &embedding.field_name;
-            if collection.chunk_embedding(name, [chunks]).is_some() {
-                targets.extend(chunks.field_by_name(name));
-            }
-        }
-    }
-    targets
-}
-
 /// `collection` as the schema shows it: without each relation field whose
 /// target is not one of `names`, the types the schema has. One field naming a
 /// type the schema lacks would fail it for every collection
 /// (`defra.view.sync.view_only.embedded_types.unlisted`).
 fn listed_fields(
     collection: &Arc<CollectionVersion>,
-    id_to_name: &RapidHashMap<String, String>,
+    relation_names: &RelationNames<'_>,
     names: &RapidHashSet<&str>,
 ) -> Arc<CollectionVersion> {
     let is_listed = |field: &FieldDescription| match &field.kind {
         FieldKind::Named { name, .. } => names.contains(name.as_str()),
-        kind => collection::relation_target(kind, id_to_name, &collection.name)
-            .is_none_or(|(target, _)| names.contains(target.as_str())),
+        kind => collection::relation_target(kind, relation_names, collection)
+            .is_none_or(|(target, _)| names.contains(target)),
     };
     if collection.fields.iter().all(is_listed) {
         return Arc::clone(collection);
@@ -113,30 +98,7 @@ fn listed_fields(
 pub fn build_introspection_schema(
     collections: &[Arc<CollectionVersion>],
 ) -> Result<Arc<IntrospectionSchema>> {
-    // Build a mapping from collection ID to collection name for relation resolution
-    let mut id_to_name: RapidHashMap<String, String> = collections
-        .iter()
-        .map(|c| (c.collection_id.clone(), c.name.clone()))
-        .collect();
-
-    // Add version_id → name entries so that CID-based relation references
-    // (common in views with embedded schemas) can resolve to collection names.
-    for c in collections {
-        if !c.version_id.is_empty() {
-            id_to_name
-                .entry(c.version_id.clone())
-                .or_insert_with(|| c.name.clone());
-        }
-    }
-
-    // Add relative_id → name entries for collections in collection sets.
-    // This allows SelfRef fields (which use relative_id as their identifier)
-    // to resolve to the correct collection name during introspection.
-    for c in collections {
-        if let Some(ref set) = c.collection_set {
-            id_to_name.insert(set.relative_id.to_string(), c.name.clone());
-        }
-    }
+    let relation_names = RelationNames::new(collections);
 
     // Start with basic scalar types
     // Register Mutation root when collections exist so MutationInputArg types are reachable
@@ -157,18 +119,18 @@ pub fn build_introspection_schema(
 
     // Create object types for each collection and add query fields
     for collection in collections {
-        let listed = listed_fields(collection, &id_to_name, &names);
+        let listed = listed_fields(collection, &relation_names, &names);
         // Create object type for this collection (always register for type system)
-        let targets = similarity_targets(collection, collections);
-        let obj_type = build_collection_type(&listed, &id_to_name, &targets);
+        let targets: Vec<_> = similarity_targets(collection, collections).collect();
+        let obj_type = build_collection_type(&listed, &relation_names, &targets);
         schema_builder = schema_builder.register(obj_type);
 
         // Create filter input type
-        let filter_type = build_filter_input_type(&listed, &id_to_name);
+        let filter_type = build_filter_input_type(&listed, &relation_names);
         schema_builder = schema_builder.register(filter_type);
 
         // Create order input type
-        let order_type = build_order_input_type(&listed, &id_to_name);
+        let order_type = build_order_input_type(&listed, &relation_names);
         schema_builder = schema_builder.register(order_type);
 
         // Create Field enum for this collection (e.g., UserField)
@@ -410,8 +372,9 @@ pub(crate) async fn execute_introspection(
 }
 
 /// Execute an introspection query against an already-built schema.
+#[cfg(test)]
 pub(crate) fn execute_against(schema: &IntrospectionSchema, query: &str) -> Result<JsonValue> {
-    executor::execute_introspection_query(schema, query)
+    executor::execute_introspection_query(schema, query, None, None)
 }
 
 /// The arguments of a collection select, on the query and subscription roots.

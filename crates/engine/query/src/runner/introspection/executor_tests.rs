@@ -510,10 +510,20 @@ fn execute_via_production_path(
     let doc = crate::query_parse::parse_document(query)?;
     crate::query_parse::variable_positions::check(&doc, schema)?;
     let parsed = crate::query_parse::parse_request_with_variables(query, None, None)?;
-    let crate::query_parse::ParsedOperation::Introspection { query } = parsed else {
+    let crate::query_parse::ParsedOperation::Introspection {
+        query,
+        variables,
+        operation_name,
+    } = parsed
+    else {
         panic!("expected introspection route for: {query}");
     };
-    execute_against(schema, &query)
+    super::executor::execute_introspection_query(
+        schema,
+        &query,
+        variables.as_ref(),
+        operation_name.as_deref(),
+    )
 }
 
 #[test]

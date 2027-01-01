@@ -34,12 +34,20 @@ next starts at the same `d`, not at the depth its sibling reached.
 
 Rust anchors: `FragmentPath::check_nesting` and its callers in
 `parse_selection_to_selects`, `parse_selection_to_mutations` and
-`parse_selection_set` (`crates/engine/query/src/query_parse/limits.rs`,
-`crates/engine/query/src/query_parse/parser.rs`), and `collect_root_fields`
+`SelectionCollector::collect` (`crates/engine/query/src/query_parse/limits.rs`,
+`crates/engine/query/src/query_parse/parser.rs`,
+`crates/engine/query/src/query_parse/selection_collection.rs`), and `collect_root_fields`
 (`crates/engine/query/src/subscription/root_fields.rs`) keep the same bound.
+Inline wrappers in check_selected are transparent, like fields in this model.
+The browser check separately counts inline wrappers using BrowserIntrospection.depth.
 In `crates/engine/query/src/query_parse/cursor.rs`, `parse_cursor_wrapper`
 and `parse_page_info_selection` forward the same path to `collect_fields`,
 which checks before entering a spread and removes it on return.
+The preflight in query_parse/fragment_depth.rs check_selected obeys the same bound.
+The native preflight memoizes ordinary, wrapper and inner heights per fragment.
+A spread at enclosing depth d contributes max (d + 1 + wrapper) (d + inner).
+The spread enters the wrapper walk only. Collection and page-info walks
+restart at d, so the same bound applies separately to each walk.
 -/
 
 namespace FragmentNesting
@@ -224,6 +232,21 @@ def offByOneWalk (limit : Nat) (d : Nat) : Sel → Option Nat
 theorem off_by_one_accepts_too_deep :
     offByOneWalk 1 0 (spread (spread field)) = some 2 ∧
       walk 1 0 (spread (spread field)) = none := by
+  decide
+
+-- A spread in a cursor wrapper enters one more fragment. The collection
+-- and page-info walks have already left that fragment when they begin.
+def cursorSpreadDepth (d wrapper inner : Nat) : Nat :=
+  max (d + 1 + wrapper) (d + inner)
+
+theorem cursor_spread_within_limit (d wrapper inner limit : Nat) :
+    cursorSpreadDepth d wrapper inner ≤ limit ↔
+      d + 1 + wrapper ≤ limit ∧ d + inner ≤ limit := by
+  unfold cursorSpreadDepth
+  omega
+
+theorem separate_cursor_paths_fit :
+    cursorSpreadDepth 0 0 1 = 1 ∧ cursorSpreadDepth 0 1 0 = 2 := by
   decide
 
 end FragmentNesting
