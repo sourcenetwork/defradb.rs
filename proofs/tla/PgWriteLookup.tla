@@ -4,6 +4,10 @@
 \* Distinguish lookup failure from absence before dispatch, and keep table-free queries independent.
 \* Rust: crates/database/pg-compat/src/handler/execute.rs
 \* `translate_sql`, `field_types_for`
+\* Rust: crates/database/pg-compat/src/handler/mod.rs
+\* `require_collection`, `session_collections`
+\* Rust: crates/database/pg-compat/src/handler/query_set_ops.rs
+\* `translate_set_arm`, `handle_set_operation`
 EXTENDS Naturals                                               \* Count calls and distinguish request shapes.
 CONSTANT Fault                                                 \* Each red run changes one decision.
 VARIABLES phase, request, lookup, result                          \* Track one request and the observable outcome.

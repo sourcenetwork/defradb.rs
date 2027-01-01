@@ -1,8 +1,7 @@
 use super::{Axis, Property, Tier};
 
 pub(super) const CRATES: &str = "pg-compat";
-const ANCHOR: &str =
-    "crates/database/pg-compat/src/handler/execute.rs translate_sql, field_types_for";
+const ANCHOR: &str = "crates/database/pg-compat/src/handler/execute.rs translate_sql, field_types_for; crates/database/pg-compat/src/handler/mod.rs require_collection, session_collections; crates/database/pg-compat/src/handler/query_set_ops.rs translate_set_arm, handle_set_operation";
 const CASES: &str = "crates/database/pg-compat/tests/wire.rs failed_write_schema_lookup_cannot_dispatch_an_untyped_mutation / translation_and_results_use_the_transaction_schema";
 
 pub(super) const PROPERTIES: &[Property] = &[
