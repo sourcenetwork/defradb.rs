@@ -3,6 +3,7 @@
 pub mod autocommit;
 pub mod blob;
 pub mod blob_reader;
+pub mod blob_seek;
 pub mod blob_version;
 pub mod commits;
 mod deleted_cursor;

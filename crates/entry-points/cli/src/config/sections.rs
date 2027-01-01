@@ -317,6 +317,13 @@ pub struct BlobConfig {
     /// Seconds an unused upload of a Blob value is kept; 0 keeps it until it is aborted.
     #[serde(default = "default_blob_upload_idle_age")]
     pub upload_idle_age: u64,
+    /// Pieces an open reader of a Blob value fetches ahead; 0 fetches none.
+    #[serde(default = "default_blob_read_ahead")]
+    pub read_ahead: usize,
+}
+
+fn default_blob_read_ahead() -> usize {
+    db::read::blob_seek::READ_AHEAD
 }
 
 fn default_blob_upload_idle_age() -> u64 {
@@ -327,6 +334,7 @@ impl Default for BlobConfig {
     fn default() -> Self {
         Self {
             upload_idle_age: default_blob_upload_idle_age(),
+            read_ahead: default_blob_read_ahead(),
         }
     }
 }

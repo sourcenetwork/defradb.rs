@@ -1,4 +1,5 @@
 mod backup;
+mod blob;
 mod block;
 mod encrypted_index;
 mod handle;

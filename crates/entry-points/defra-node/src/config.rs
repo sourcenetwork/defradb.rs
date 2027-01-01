@@ -512,6 +512,9 @@ pub struct NodeConfig {
     /// How long an upload of a Blob value lives unused; `None` keeps the
     /// database default.
     pub blob_upload_idle_age: Option<Duration>,
+    /// Pieces an open reader of a Blob value fetches ahead; `None` keeps the
+    /// database default.
+    pub blob_read_ahead: Option<usize>,
     /// Bytes vector indexes may keep in memory between searches, across
     /// every index on the node; `None` keeps the database default.
     pub vector_memory_budget: Option<u64>,

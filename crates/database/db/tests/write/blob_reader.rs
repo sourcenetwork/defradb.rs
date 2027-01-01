@@ -19,8 +19,12 @@ use crate::common::fixture::make_test_db_with_bus;
 use crate::common::schema::parsed;
 
 async fn node() -> (Arc<DB>, RestOperationsImpl) {
+    node_of(SDL).await
+}
+
+pub(crate) async fn node_of(sdl: &str) -> (Arc<DB>, RestOperationsImpl) {
     let (db, _) = make_test_db_with_bus().await;
-    db.add_collection(&RequestContext::ambient(), SDL)
+    db.add_collection(&RequestContext::ambient(), sdl)
         .await
         .unwrap();
     let runner = QueryRunner::with_arc_registry_and_provider(
@@ -32,7 +36,7 @@ async fn node() -> (Arc<DB>, RestOperationsImpl) {
 }
 
 /// Stores a recording and answers its ID.
-async fn stored(db: &Arc<DB>, audio: &[u8], context: &RequestContext) -> String {
+pub(crate) async fn stored(db: &Arc<DB>, audio: &[u8], context: &RequestContext) -> String {
     let mut doc = Document::new(parsed(SDL));
     doc.set("title", NormalValue::String("talk".to_owned()))
         .unwrap();
@@ -49,7 +53,7 @@ async fn stored(db: &Arc<DB>, audio: &[u8], context: &RequestContext) -> String 
         .to_string()
 }
 
-async fn reader(db: &Arc<DB>, rest: &RestOperationsImpl, id: &str) -> BlobReader {
+pub(crate) async fn reader(db: &Arc<DB>, rest: &RestOperationsImpl, id: &str) -> BlobReader {
     let handle = rest
         .get_blob("Recording", id, "audio", None, None)
         .await

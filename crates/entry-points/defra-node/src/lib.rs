@@ -168,6 +168,8 @@ pub use db::compiled_queries::{CompiledQueryGate, CompiledQueryGateWait, QueryGa
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
 /// The hook [`NodeBuilder::with_action_start_gate`] takes.
+pub use db::write::blob_stream::BlobStream;
+pub use db::BlobSeekReader;
 pub use db::{ActionStartGate, ActionStartWait};
 pub use db::{CommitGate, CommitWait, TxnOwnership};
 #[cfg(feature = "p2p")]
@@ -289,7 +291,6 @@ pub(crate) struct NodeState {
     vera_acp: Option<Arc<vera::VeraDocumentACP>>,
     query_limits: QueryLimits,
     runner: Arc<dyn QueryExecutor>,
-    #[cfg(feature = "http")]
     rest: Arc<dyn query::rest::RestOperations>,
     event_bus: Arc<dyn events::Bus>,
     schema_ops: db_impls::DbSchemaOps,

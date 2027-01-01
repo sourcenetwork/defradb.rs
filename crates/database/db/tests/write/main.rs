@@ -16,6 +16,7 @@ mod blob_reader;
 mod blob_round_trip;
 mod blob_sealed;
 mod blob_sealed_read;
+mod blob_seek;
 mod blob_stream;
 mod blob_upload;
 mod blob_writer;

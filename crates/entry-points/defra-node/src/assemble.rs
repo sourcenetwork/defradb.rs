@@ -118,6 +118,7 @@ where
         vector_index_sweep,
         chunk_size,
         blob_upload_idle_age,
+        blob_read_ahead,
         vector_memory_budget,
         node_acp_enabled,
         node_acp_owner,
@@ -230,6 +231,9 @@ where
     }
     if let Some(age) = blob_upload_idle_age {
         db_options = db_options.with_blob_upload_idle_age(age);
+    }
+    if let Some(pieces) = blob_read_ahead {
+        db_options = db_options.with_blob_read_ahead(pieces);
     }
     if let Some(bytes) = vector_memory_budget {
         db_options = db_options.with_vector_memory_budget(bytes);
@@ -626,8 +630,7 @@ where
     // GraphQL requests run on the database's worker pool, routed there once
     // at the boundary.
     let query_runner = Arc::new(query_runner);
-    // The HTTP server's document routes, as `defradb start` serves them.
-    #[cfg(feature = "http")]
+    // The document reads of the HTTP server and of an open Blob reader.
     let rest: Arc<dyn query::rest::RestOperations> =
         Arc::new(query::rest::RestOperationsImpl::new(query_runner.clone()));
     let runner = query::pooled::PooledExecutor::wrap(query_runner, pool.as_ref());
@@ -789,7 +792,6 @@ where
         vera_acp,
         query_limits,
         runner,
-        #[cfg(feature = "http")]
         rest,
         event_bus,
         schema_ops,

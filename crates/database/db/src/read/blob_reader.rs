@@ -14,8 +14,8 @@ use crate::DB;
 const FETCHES: usize = 3;
 
 pub struct BlobReader {
-    db: Arc<DB>,
-    handle: BlobHandle,
+    pub(crate) db: Arc<DB>,
+    pub(crate) handle: BlobHandle,
 }
 
 impl BlobReader {

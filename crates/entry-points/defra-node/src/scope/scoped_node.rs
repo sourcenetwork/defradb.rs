@@ -1,6 +1,7 @@
 //! A node acting as a caller, outside any transaction.
 
 use db::write::blob_stream::BlobStream;
+use db::BlobSeekReader;
 use defra_core::signing::SigningConfig;
 use defra_core::{RequestContext, TxnId};
 use identity::Did;
@@ -132,6 +133,23 @@ impl<'n> ScopedNode<'n> {
             .database()
             .write_blob(&context, collection, field)
             .await?)
+    }
+
+    /// Open a reader on the value the Blob `field` of `doc_id` holds, at
+    /// `version` (a commit of the document) or now. What this caller may query
+    /// is checked here once. Pieces this node lacks are fetched from peers as
+    /// they are read, outside any transaction.
+    pub async fn read_blob(
+        &self,
+        collection: &str,
+        doc_id: &str,
+        field: &str,
+        version: Option<&str>,
+    ) -> Result<BlobSeekReader> {
+        let (_, context) = self.in_scope();
+        self.node
+            .read_blob_in(&context, collection, doc_id, field, version)
+            .await
     }
 
     transactional_ops!(forward);

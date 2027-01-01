@@ -89,6 +89,14 @@ fn test_api_config_reads_query_max_blob_response_bytes_from_yaml() {
 fn test_blob_config_defaults() {
     let config = BlobConfig::default();
     assert_eq!(config.upload_idle_age, 60);
+    assert_eq!(config.read_ahead, 4);
+}
+
+#[test]
+fn test_blob_config_reads_read_ahead_from_yaml() {
+    let config: BlobConfig = serde_saphyr::from_str("read_ahead: 1\n").expect("blob config loads");
+    assert_eq!(config.read_ahead, 1);
+    assert_eq!(config.upload_idle_age, 60);
 }
 
 #[test]
