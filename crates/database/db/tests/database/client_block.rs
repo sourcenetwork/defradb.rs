@@ -68,6 +68,10 @@ fn a_block_written_in_the_callers_transaction_is_read_before_it_commits() {
                         .doc_fetcher()
                         .get_commits(&CommitsQueryOptions {
                             doc_id: Some(created.doc_id.to_string()),
+                            shape: query::fetcher::CommitShape {
+                                signature: true,
+                                ..Default::default()
+                            },
                             ..Default::default()
                         })
                         .await

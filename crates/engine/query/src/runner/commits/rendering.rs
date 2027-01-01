@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::mapper::{OrderBy, OrderDirection, Requestable, Select};
 
 use super::super::{DocFetcher, QueryRunner};
+use super::filter::commit_matches;
 
 impl QueryRunner {
     /// Render a Document's fields as a JSON object using only the fields requested by a Select.
@@ -72,6 +73,7 @@ impl QueryRunner {
             height_start: None,
             height_end: None,
             field_name: None,
+            shape: crate::fetcher::CommitShape::of(version_select),
         };
 
         let commits = fetcher.get_commits(&options).await?;
@@ -130,15 +132,10 @@ impl QueryRunner {
                     }
                 }
                 Requestable::Select(nested) => {
-                    let field_name = &nested.field.name;
-                    let output_name = nested.field.output_name();
-
-                    let rendered = match commit.get(field_name) {
-                        Some(value) => crate::json_convert::normal_value_to_json(value)
-                            .map_or(JsonValue::Null, |json| self.render_nested(&json, nested)),
-                        None => missing_nested(field_name),
-                    };
-                    obj.insert(output_name.to_string(), rendered);
+                    obj.insert(
+                        nested.field.output_name().to_string(),
+                        self.render_commit_nested(commit, nested),
+                    );
                 }
                 Requestable::Aggregate(agg) => {
                     let output_name = agg.output_name();
@@ -159,6 +156,16 @@ impl QueryRunner {
         Ok(JsonValue::Object(obj))
     }
 
+    /// Render a commit's nested selection (`links`, `heads`, `signature`),
+    /// for `_commits` and `_version` alike.
+    pub(super) fn render_commit_nested(&self, commit: &CommitRow, nested: &Select) -> JsonValue {
+        match commit.get(&nested.field.name) {
+            Some(value) => crate::json_convert::normal_value_to_json(value)
+                .map_or(JsonValue::Null, |json| self.render_nested(&json, nested)),
+            None => missing_nested(&nested.field.name),
+        }
+    }
+
     /// Render a nested selection (`links`, `heads`, `signature`) of a commit
     /// at any depth: a list keeps the items its filter matches, in its own
     /// order, each item rendered with the selection's own fields and nested
@@ -169,10 +176,9 @@ impl QueryRunner {
                 let mut kept: Vec<&JsonValue> = items
                     .iter()
                     .filter(|item| {
-                        select
-                            .filter
-                            .as_ref()
-                            .is_none_or(|filter| self.json_item_matches_filter(item, filter))
+                        select.filter.as_ref().is_none_or(|filter| {
+                            commit_matches(filter, |name| item.get(name).cloned())
+                        })
                     })
                     .collect();
                 if let Some(order_by) = &select.order_by {
@@ -241,7 +247,7 @@ fn nested_kind(field: &str) -> NestedKind {
 
 /// The value a commit renders for a nested field it holds no data for: an
 /// empty list for a list field, and `null` for a nullable object field.
-pub(super) fn missing_nested(field: &str) -> JsonValue {
+fn missing_nested(field: &str) -> JsonValue {
     match nested_kind(field) {
         NestedKind::List => JsonValue::Array(Vec::new()),
         NestedKind::Object => JsonValue::Null,

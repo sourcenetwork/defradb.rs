@@ -1050,7 +1050,12 @@ pub struct CommitsQueryOptions {
     pub height_end: Option<u64>,
     /// Filter by field name
     pub field_name: Option<String>,
+    /// What each listed commit carries below itself
+    pub shape: CommitShape,
 }
+
+mod commit_shape;
+pub use commit_shape::CommitShape;
 
 /// Provides collection schemas on-demand.
 ///
