@@ -1,5 +1,6 @@
 //! Reclaim: a sweep marks what the live roots reach from one snapshot, then
-//! deletes each page's unmarked node keys in a short transaction
+//! deletes each page's unmarked node keys in one transaction, skipped when
+//! the page has none
 //! (`proofs/tla/ProllyNodeReclaim.tla`; `pageKeepsLive` and
 //! `extendedMarksClosed` in `proofs/lean/ProllyTree.lean`).
 
@@ -85,8 +86,11 @@ pub struct ReclaimPage {
     /// roots published since the sweep's mark or its previous page.
     pub caught_up: usize,
     /// Nodes the page's transaction marked for roots published after that
-    /// snapshot: the node reads a publication can make it repeat.
+    /// snapshot: the node reads a publication can make them repeat.
     pub remarked: usize,
+    /// Delete transactions the page committed: one, or none when the page has
+    /// no key or every key is marked.
+    pub transactions: usize,
     /// Unmarked node keys deleted.
     pub deleted: usize,
     /// Where the next call resumes; `None` once the scan reached the end of
@@ -127,11 +131,11 @@ impl ProllyNodes {
 
     /// Deletes the unmarked nodes on one page of the node keyspace. It first
     /// marks, from a snapshot, what roots published since `marks` was taken
-    /// add; then one short transaction reads the live roots, validated,
-    /// marks only what a root published since that snapshot adds, and
-    /// deletes. The marks keep every node they gained for the rest of the
-    /// sweep; once they outgrow their bound, the page replaces them with a
-    /// fresh [`Self::mark`] first.
+    /// add; then, when the page holds an unmarked key, one transaction reads
+    /// the live roots, validated, marks only what a root published since that
+    /// snapshot adds, and deletes. The marks keep every node they gained for
+    /// the rest of the sweep; once they outgrow their bound, the page
+    /// replaces them with a fresh [`Self::mark`] first.
     pub async fn reclaim(
         store: &dyn Store,
         marks: &mut Marks,
@@ -162,6 +166,7 @@ impl ProllyNodes {
                 marked_again: false,
                 caught_up: 0,
                 remarked: 0,
+                transactions: 0,
                 deleted: 0,
                 next_start,
             });
@@ -173,28 +178,38 @@ impl ProllyNodes {
         let before = marks.len();
         marks.catch_up(store).await?;
         let caught_up = marks.len() - before;
-        let attempt = Box::new(ReclaimNodes {
-            keys,
-            roots,
-            marks: Arc::clone(&marks.nodes),
-        });
-        let (found, deleted) = transact::<_, (RapidHashSet<Hash>, u64)>(
-            store,
-            engine_retry_options(DEFAULT_MAX_TXN_RETRIES),
-            None,
-            attempt,
-        )
-        .await
-        .map_err(|error| reclaim_error(error.into_storage()))?;
-        let remarked = found.len();
-        Arc::make_mut(&mut marks.nodes).extend(found);
+        let unmarked: Vec<Vec<u8>> = keys
+            .into_iter()
+            .filter(|key| node_hash(key).is_some_and(|hash| !marks.nodes.contains(&hash)))
+            .collect();
+        let (mut transactions, mut remarked, mut deleted) = (0, 0, 0);
+        if !unmarked.is_empty() {
+            let attempt = Box::new(ReclaimNodes {
+                keys: unmarked,
+                roots: Arc::clone(&roots),
+                marks: Arc::clone(&marks.nodes),
+            });
+            let (found, gone) = transact::<_, (RapidHashSet<Hash>, u64)>(
+                store,
+                engine_retry_options(DEFAULT_MAX_TXN_RETRIES),
+                None,
+                attempt,
+            )
+            .await
+            .map_err(|error| reclaim_error(error.into_storage()))?;
+            transactions = 1;
+            remarked = found.len();
+            deleted = gone as usize;
+            Arc::make_mut(&mut marks.nodes).extend(found);
+        }
         Ok(ReclaimPage {
             scanned,
             marked: marks.len(),
             marked_again,
             caught_up,
             remarked,
-            deleted: deleted as usize,
+            transactions,
+            deleted,
             next_start,
         })
     }
@@ -224,9 +239,9 @@ where
     Ok(found)
 }
 
-/// One attempt at one page. It scans every tree's live roots in its own
-/// transaction, validated, so a run that lost to any tree's publication marks
-/// what that root adds.
+/// One attempt at one delete transaction of a page. It scans every tree's
+/// live roots in its own transaction, validated, so a run that lost to any
+/// tree's publication marks what that root adds.
 struct ReclaimNodes<R> {
     keys: Vec<Vec<u8>>,
     roots: Arc<R>,

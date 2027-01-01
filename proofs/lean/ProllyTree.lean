@@ -2157,8 +2157,9 @@ refreshes them: marks that outgrow their bound are replaced by a fresh
 snapshot mark (`Marks::is_full`, `MarkAgain`), so a node reached by an
 earlier root can be deleted in the same sweep. Roots published later can
 name nodes the marks lack. Before each page the sweep, and then the page's
-delete transaction, walks down from the roots it reads, stopping at marked
-nodes (`Marks::catch_up`, `mark_from` in
+delete transaction (opened only when the page has an unmarked key; a page
+whose keys are all marked deletes nothing and opens none), walks down from the
+roots it reads, stopping at marked nodes (`Marks::catch_up`, `mark_from` in
 `crates/engine/storage/src/stores/prolly_nodes/reclaim.rs`).
 A marked node's children are marked too, so nothing the walk skips below a
 marked node is unmarked. Every node the newest roots reach is then marked or
