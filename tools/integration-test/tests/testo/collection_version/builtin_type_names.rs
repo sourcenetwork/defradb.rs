@@ -126,7 +126,7 @@ fn ordinary_collection_name_is_accepted() {
 #[mantra_macros::req_test("defra.collection_version.define.builtin_type_names")]
 fn view_under_a_built_in_name_is_refused() {
     refused_view(
-        "type Commit @materialized(if: false) { name: String  books: [BookView] } \
+        "type Commit @storage(mode: OnDemand) { name: String  books: [BookView] } \
          interface BookView { name: String }",
     );
 }
@@ -135,7 +135,7 @@ fn view_under_a_built_in_name_is_refused() {
 #[mantra_macros::req_test("defra.collection_version.define.builtin_type_names")]
 fn view_embedding_a_built_in_name_is_refused() {
     refused_view(
-        "type AuthorView @materialized(if: false) { name: String  books: [Commit] } \
+        "type AuthorView @storage(mode: OnDemand) { name: String  books: [Commit] } \
          interface Commit { name: String }",
     );
 }
