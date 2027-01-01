@@ -40,6 +40,7 @@ pub mod thread_bounds;
 pub mod txn_id;
 pub mod types;
 pub mod vector;
+pub mod view_block;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "ambient")))]
 pub mod wasm_task_local;
 

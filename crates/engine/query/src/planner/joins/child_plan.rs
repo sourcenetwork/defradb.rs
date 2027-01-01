@@ -43,7 +43,7 @@ impl Planner {
     ///
     /// Handles self-referential relations and CID mismatch from circular schema
     /// set-based versioning via relation_name fallback.
-    pub(super) fn resolve_relation_target_collection(
+    pub(in crate::planner) fn resolve_relation_target_collection(
         &self,
         parent_collection: &CollectionVersion,
         relation_field: &FieldDescription,
