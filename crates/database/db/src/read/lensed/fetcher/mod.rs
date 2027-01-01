@@ -624,6 +624,14 @@ impl DocFetcher for LensedDocFetcher {
             .await
     }
 
+    async fn stream_by_doc_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> query::error::Result<Option<Box<dyn query::doc_stream::DocStream>>> {
+        self.stream_by_doc_ids_impl(collection_name, doc_ids).await
+    }
+
     async fn get_by_ids(
         &self,
         collection_name: &str,

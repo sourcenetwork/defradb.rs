@@ -59,6 +59,14 @@ struct FailingFetcher {
 
 #[async_trait]
 impl DocFetcher for FailingFetcher {
+    async fn stream_by_doc_ids(
+        &self,
+        _collection_name: &str,
+        _doc_ids: &[String],
+    ) -> query::error::Result<Option<Box<dyn DocStream>>> {
+        Ok(None)
+    }
+
     /// Fails like every other read here, so a seeking caller sees the same
     /// failure a scanning one would.
     async fn stream_by_doc_short_ids(

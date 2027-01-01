@@ -188,6 +188,74 @@ impl LensedAutoCommitFetcher {
         let txn = self.db.new_txn(true).await.map_err(|e| {
             query::error::QueryError::execution(format!("failed to create txn: {}", e))
         })?;
+        self.short_id_stream(
+            collection_name,
+            collection,
+            txn,
+            doc_short_ids.to_vec(),
+            show_deleted,
+            has_migrations,
+            preloaded_history,
+        )
+    }
+
+    /// The documents `doc_ids` name, resolved and streamed on one read
+    /// transaction.
+    pub(super) async fn stream_by_doc_ids_impl(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> query::error::Result<Option<Box<dyn DocStream>>> {
+        let collection = self
+            .db
+            .get_collection(collection_name)
+            .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
+            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+
+        let (_, has_migrations, preloaded_history) =
+            self.load_migration_context(&collection).await?;
+
+        let txn = self.db.new_txn(true).await.map_err(|e| {
+            query::error::QueryError::execution(format!("failed to create txn: {}", e))
+        })?;
+        let short_ids = match self.resolve_short_ids(&collection, &txn, doc_ids).await {
+            Ok(short_ids) => short_ids,
+            Err(e) => {
+                if let Err(discard) = txn.discard() {
+                    tracing::warn!(
+                        collection = %collection_name,
+                        error = %discard,
+                        "Failed to discard lensed read transaction after stream_by_doc_ids"
+                    );
+                }
+                return Err(e);
+            }
+        };
+        self.short_id_stream(
+            collection_name,
+            collection,
+            txn,
+            short_ids,
+            false,
+            has_migrations,
+            preloaded_history,
+        )
+        .map(Some)
+    }
+
+    /// Open the short-id stream on `txn` and hand the transaction over: the
+    /// read transaction must outlive the stream.
+    #[allow(clippy::too_many_arguments)]
+    fn short_id_stream(
+        &self,
+        collection_name: &str,
+        collection: Collection,
+        txn: DbTxn,
+        doc_short_ids: Vec<u64>,
+        show_deleted: bool,
+        has_migrations: bool,
+        preloaded_history: Option<RapidHashMap<String, TargetedHistoryLink>>,
+    ) -> query::error::Result<Box<dyn DocStream>> {
         let datastore = txn.datastore().map_err(|e| {
             query::error::QueryError::execution(format!(
                 "failed to get datastore for collection '{}': {}",
@@ -203,7 +271,7 @@ impl LensedAutoCommitFetcher {
                 collection.clone(),
                 datastore,
                 systemstore,
-                doc_short_ids.to_vec(),
+                doc_short_ids,
                 show_deleted,
             )),
             Some(txn),

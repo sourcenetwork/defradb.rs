@@ -1499,6 +1499,14 @@ mod tests {
     #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
     #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
     impl DocFetcher for ChangingFetcher {
+        async fn stream_by_doc_ids(
+            &self,
+            _collection_name: &str,
+            _doc_ids: &[String],
+        ) -> Result<Option<Box<dyn crate::doc_stream::DocStream>>> {
+            Ok(None)
+        }
+
         /// A mock has no storage, so a document's short id is its 1-based position
         /// in the collection, mirroring how the real allocator hands them out.
         async fn stream_by_doc_short_ids(

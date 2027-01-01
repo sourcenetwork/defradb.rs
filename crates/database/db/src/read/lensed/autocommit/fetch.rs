@@ -13,6 +13,21 @@ use crate::read::versioned::VersionedFetcher;
 use super::LensedAutoCommitFetcher;
 
 impl LensedAutoCommitFetcher {
+    /// The short ids naming documents of the collection among `doc_ids`,
+    /// resolved on the supplied read transaction so the stream reads the same
+    /// snapshot: ascending, without duplicates.
+    pub(super) async fn resolve_short_ids(
+        &self,
+        collection: &crate::collection::Collection,
+        txn: &crate::txn::DbTxn,
+        doc_ids: &[String],
+    ) -> query::error::Result<Vec<u64>> {
+        let systemstore = txn.systemstore().map_err(|e| {
+            query::error::QueryError::execution(format!("failed to get systemstore: {}", e))
+        })?;
+        crate::read::doc::DbDocFetcher::resolve_short_ids(collection, &systemstore, doc_ids).await
+    }
+
     pub(super) async fn get_all_impl(
         &self,
         collection_name: &str,

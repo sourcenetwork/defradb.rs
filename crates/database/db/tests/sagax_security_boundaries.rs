@@ -977,6 +977,14 @@ impl DocFetcher for FaultInjectingFetcher {
             .await
     }
 
+    async fn stream_by_doc_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> QueryResult<Option<Box<dyn DocStream>>> {
+        self.inner.stream_by_doc_ids(collection_name, doc_ids).await
+    }
+
     async fn stream_by_doc_short_ids(
         &self,
         collection_name: &str,

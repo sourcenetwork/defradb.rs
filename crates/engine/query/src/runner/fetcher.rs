@@ -161,6 +161,25 @@ impl DocFetcher for FetcherWrapper {
             })
     }
 
+    async fn stream_by_doc_ids(
+        &self,
+        collection_name: &str,
+        doc_ids: &[String],
+    ) -> Result<Option<Box<dyn DocStream>>> {
+        self.get_fetcher()
+            .stream_by_doc_ids(collection_name, doc_ids)
+            .await
+            .map_err(|e| {
+                planner_read_error(
+                    format!(
+                        "fetcher error during planner execution for collection '{collection_name}' \
+                         (stream_by_doc_ids)"
+                    ),
+                    e,
+                )
+            })
+    }
+
     async fn get_all_with_deleted(
         &self,
         collection_name: &str,

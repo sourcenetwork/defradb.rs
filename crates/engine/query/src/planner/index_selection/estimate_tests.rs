@@ -40,6 +40,14 @@ impl DocFetcher for Counts {
     async fn get_by_field_value(&self, _: &str, _: &str, _: &str) -> Result<Vec<Document>> {
         unreachable!()
     }
+    async fn stream_by_doc_ids(
+        &self,
+        _collection_name: &str,
+        _doc_ids: &[String],
+    ) -> Result<Option<Box<dyn DocStream>>> {
+        Ok(None)
+    }
+
     async fn stream_by_doc_short_ids(
         &self,
         _: &str,

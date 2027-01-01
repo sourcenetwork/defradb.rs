@@ -75,6 +75,14 @@ impl DocFetcher for Recording {
         Ok(None)
     }
 
+    async fn stream_by_doc_ids(
+        &self,
+        _collection_name: &str,
+        _doc_ids: &[String],
+    ) -> Result<Option<Box<dyn DocStream>>> {
+        Ok(None)
+    }
+
     async fn stream_by_doc_short_ids(
         &self,
         _collection_name: &str,

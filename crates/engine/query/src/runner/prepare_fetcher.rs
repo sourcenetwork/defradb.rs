@@ -168,6 +168,18 @@ impl DocFetcher for PreparationFetcher<'_> {
         ))
     }
 
+    /// A document staged here has no short id in storage yet.
+    async fn stream_by_doc_ids(
+        &self,
+        collection: &str,
+        doc_ids: &[String],
+    ) -> Result<Option<Box<dyn crate::doc_stream::DocStream>>> {
+        if !self.shadows(collection) {
+            return self.base.stream_by_doc_ids(collection, doc_ids).await;
+        }
+        Ok(None)
+    }
+
     async fn open_view_cache_stream(
         &self,
         collection_id: u32,

@@ -79,7 +79,8 @@ impl QueryRunner {
                 );
             }
             ScanSource::Docs(documents_to_plan_docs(&result.into_docs(), &mapping)?)
-        } else if crate::plan::ScanNode::point_id_for(None, select.filter.as_ref()).is_some() {
+        } else if crate::plan::ScanNode::reads_only_named(collection, None, select.filter.as_ref())
+        {
             ScanSource::Fetcher(Arc::new(FetcherWrapper::new(fetcher)))
         } else if let Some(ref filter) = select.filter {
             // Try to use an index if available
@@ -202,6 +203,14 @@ mod tests {
         async fn stream_all_with_deleted(&self, _: &str, _: bool) -> Result<Box<dyn DocStream>> {
             panic!("unexpected stream")
         }
+        async fn stream_by_doc_ids(
+            &self,
+            _collection_name: &str,
+            _doc_ids: &[String],
+        ) -> Result<Option<Box<dyn DocStream>>> {
+            Ok(None)
+        }
+
         async fn stream_by_doc_short_ids(
             &self,
             _: &str,

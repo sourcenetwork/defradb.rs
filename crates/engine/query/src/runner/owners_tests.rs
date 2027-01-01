@@ -156,6 +156,14 @@ impl crate::fetcher::DocFetcher for BoundOnlyFetcher {
     async fn get_all(&self, collection: &str) -> crate::Result<Vec<document::Document>> {
         self.inner.get_all(collection).await
     }
+    async fn stream_by_doc_ids(
+        &self,
+        _collection_name: &str,
+        _doc_ids: &[String],
+    ) -> crate::Result<Option<Box<dyn crate::doc_stream::DocStream>>> {
+        Ok(None)
+    }
+
     async fn stream_by_doc_short_ids(
         &self,
         collection: &str,

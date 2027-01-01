@@ -335,8 +335,8 @@ theorem point_doc_id_filter_never_lowers_to_scan (inp : LoweringInput) (f : Filt
 -- Top-level aggregate routing in `execute_select_attempt`
 -- (`crates/engine/query/src/runner/query/select.rs`) once sagax lowering defers.
 inductive TopLevelAggregateRoute where
-  -- Routed to `execute_top_level_aggregate_with_planner`, where `ScanNode::point_id_for`
-  -- issues a validated `get_by_ids` point read for exact `_docID: {_eq}` filters.
+  -- Routed to `execute_top_level_aggregate_with_planner`, where `ScanNode::doc_ids_named_by`
+  -- issues a validated `get_by_ids` point read for filters that name their documents.
   | planner
   -- Routed to `execute_top_level_aggregate` (unvalidated `fetcher.get_all` scan).
   | fullScan
