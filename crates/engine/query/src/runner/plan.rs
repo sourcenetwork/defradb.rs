@@ -20,7 +20,8 @@ use crate::planner::{Doc, PlanNode};
 
 pub(crate) use super::plan_aggregates::add_aggregate_nodes;
 pub(crate) use super::plan_validation::{
-    validate_root_select, validate_root_select_in, validate_select_in, validation_needs_collections,
+    blob_checks_in, validate_root_select, validate_root_select_in, validate_select_in,
+    validation_needs_collections,
 };
 
 /// ACP filter configuration for inserting PermissionFilterNode into plan trees.
