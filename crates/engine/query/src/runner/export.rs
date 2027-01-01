@@ -201,6 +201,7 @@ impl QueryRunner {
                     "@export requires a query or mutation field in a data operation",
                 ));
             };
+            let mutations = step_runner.settled_mutations(mutations).await?;
             let mut data = Map::new();
             for mutation in &mutations {
                 let value = Box::pin(step_runner.execute_single_mutation(

@@ -1,8 +1,11 @@
 //! Settles the Blob selections of a request, and refuses the wrong ones, before it runs.
 
+use std::sync::Arc;
+
+use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
 
-use crate::blob_select::{names_blob_members, settled};
+use crate::blob_select::{is_blob_field, names_blob_members, settled};
 use crate::error::Result;
 use crate::mapper::{Mutation, MutationType, Requestable, Select};
 
@@ -17,8 +20,8 @@ impl QueryRunner {
             return Ok(None);
         }
         let collection = self.get_collection(&select.collection_name).await?;
-        let collections = self.collections_under(&select.fields).await?;
-        let settled = settled(select, &collection, &collections[..]);
+        let collections = self.collections_under(&select.fields, &collection).await?;
+        let settled = settled(select, &collection, &collections);
         if at_commit {
             let select = settled.as_ref().unwrap_or(select);
             plan::blob_checks_in(select, &collection, &collections)?;
@@ -45,26 +48,28 @@ impl QueryRunner {
             };
             let mut answer = Select::new(mutation.collection_name.clone());
             answer.fields = std::mem::take(&mut mutation.fields);
-            let collections = self.collections_under(&answer.fields).await?;
-            let answer = settled(&answer, &collection, &collections[..]).unwrap_or(answer);
+            let collections = self.collections_under(&answer.fields, &collection).await?;
+            let answer = settled(&answer, &collection, &collections).unwrap_or(answer);
             plan::blob_checks_in(&answer, &collection, &collections)?;
             mutation.fields = answer.fields;
         }
         Ok(mutations)
     }
 
-    /// The collections that related documents in `fields` may come from.
-    async fn collections_under(&self, fields: &[Requestable]) -> Result<Vec<CollectionVersion>> {
-        let has_related = fields.iter().any(
-            |field| matches!(field, Requestable::Select(nested) if nested.field.name != "_version"),
-        );
+    /// The collections that related documents in `fields` of `collection` may come from.
+    async fn collections_under(
+        &self,
+        fields: &[Requestable],
+        collection: &CollectionVersion,
+    ) -> Result<RapidHashMap<String, Arc<CollectionVersion>>> {
+        let has_related = fields.iter().any(|field| match field {
+            Requestable::Select(nested) => nested.field.name != "_version",
+            Requestable::Blob(blob) => !is_blob_field(collection, &blob.field.name),
+            _ => false,
+        });
         if !has_related {
-            return Ok(Vec::new());
+            return Ok(RapidHashMap::default());
         }
-        let collections = self.collections_map().await?;
-        Ok(collections
-            .values()
-            .map(|collection| (**collection).clone())
-            .collect())
+        self.collections_map().await
     }
 }
