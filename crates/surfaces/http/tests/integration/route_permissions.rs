@@ -263,6 +263,11 @@ const REVIEWED: &[(&str, &str, &str)] = &[
         "GET",
         "dynamic",
     ),
+    (
+        "/api/v0/collections/{name}/document/{docID}/blob/{field}/edit",
+        "POST",
+        "dynamic",
+    ),
     ("/api/v0/collections/{name}/indexes", "GET", "dynamic"),
     ("/api/v0/collections/{name}/indexes", "POST", "dynamic"),
     (

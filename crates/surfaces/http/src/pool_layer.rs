@@ -56,10 +56,11 @@ pub const ON_POOL: [&str; 11] = [
 /// stream, and the task stops at its next piece; on a worker, the handler
 /// would hold the worker while it waits on the socket. A blob read streams
 /// its bytes to the socket the same way.
-pub const ON_EDGE: [&str; 3] = [
+pub const ON_EDGE: [&str; 4] = [
     "/backup/import",
     "/backup/export",
     "/collections/{name}/document/{docID}/blob/{field}",
+    "/collections/{name}/document/{docID}/blob/{field}/edit",
 ];
 
 /// Whether the route `path` (as matched) runs on the pool. `/blobs/{upload}`
@@ -244,6 +245,8 @@ mod tests {
             "/api/v1/blobs/{upload}",
             "/api/v0/collections/{name}/document/{docID}/blob/{field}",
             "/api/v1/collections/{name}/document/{docID}/blob/{field}",
+            "/api/v0/collections/{name}/document/{docID}/blob/{field}/edit",
+            "/api/v1/collections/{name}/document/{docID}/blob/{field}/edit",
             "/api/v0/collectionsx",
             "/health-check",
         ] {

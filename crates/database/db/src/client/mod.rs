@@ -137,6 +137,15 @@ pub trait Client: MaybeSendSync {
         context: &RequestContext,
     ) -> crate::Result<crate::write::piece_sweep::SweptPieces>;
 
+    /// Opens a writer of a value for `field` of `collection`.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn write_blob(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        field: &str,
+    ) -> crate::Result<crate::write::blob_stream::BlobStream>;
+
     /// A reader of the value `handle` names.
     #[cfg(not(target_arch = "wasm32"))]
     fn blob_reader(&self, handle: query::blob_handle::BlobHandle) -> crate::Result<BlobReader>;

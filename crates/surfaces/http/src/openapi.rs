@@ -385,6 +385,8 @@ fn description(path: &str) -> &'static str {
         "Remove the Blob pieces and lists no stored version names and no running write uses, and answer how many went and how many bytes they took ({\"removed\", \"freed\"}). Needs truncate-collection. Not bound by the request timeout."
     } else if path == "/collections/{name}/document/{docID}/blob/{field}" {
         "Stream a Blob field's bytes whole (200) or a byte range of them (206, with Content-Range and Accept-Ranges: bytes). A Range header takes `bytes=<first>-<last>`, `bytes=<first>-` or the suffix `bytes=-<length>`; a range at or past the value's end answers 416, an unreadable one 400, and a unit other than bytes is ignored. The `version` query parameter names the commit whose value is read; without it the document's current value is read. Answers 404 for an unknown collection, field or document, 400 for a field that is not a Blob, and 503 when no reachable holder has the value's first piece."
+    } else if path == "/collections/{name}/document/{docID}/blob/{field}/edit" {
+        "Make a new Blob value from the one a document holds: its bytes before `at`, the body, then its bytes from `resume` on. Answers the new value's {\"hash\", \"size\"}, which a write then names; the document does not change before that. The `version` query parameter names the commit whose value the edit starts from. Needs read access to the document and update-document. Answers 400 when at or resume is missing or outside the value."
     } else {
         "Served by this node. No description or request body is derived yet (#3263)."
     }

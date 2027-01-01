@@ -118,6 +118,11 @@ pub const ROUTES: &[Route] = &[
         GET,
         Dynamic,
     ),
+    row(
+        "/api/v0/collections/{name}/document/{docID}/blob/{field}/edit",
+        POST,
+        Dynamic,
+    ),
     row("/api/v0/collections/{name}/indexes", GET, Dynamic),
     row("/api/v0/collections/{name}/indexes", POST, Dynamic),
     row("/api/v0/collections/{name}/indexes/{index}", DELETE, Dynamic),

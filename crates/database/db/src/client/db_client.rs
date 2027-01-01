@@ -214,6 +214,19 @@ impl Client for DbClient {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    async fn write_blob(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        field: &str,
+    ) -> crate::Result<crate::write::blob_stream::BlobStream> {
+        self.registry
+            .db()
+            .write_blob(context, collection, field)
+            .await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn blob_reader(
         &self,
         handle: query::blob_handle::BlobHandle,

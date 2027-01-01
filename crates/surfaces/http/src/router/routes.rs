@@ -142,6 +142,10 @@ pub(crate) fn create_router_with_state_and_body_limits(
             "/{name}/document/{docID}/blob/{field}",
             get(handlers::blob_read::get_blob),
         )
+        .route(
+            "/{name}/document/{docID}/blob/{field}/edit",
+            post(handlers::blob_edit::edit_blob).layer(Extension(limits.blob_part_idle)),
+        )
         .route("/{name}/document/{docID}", get(handlers::get_document))
         .route("/{name}/document/{docID}", patch(handlers::update_document))
         .route(

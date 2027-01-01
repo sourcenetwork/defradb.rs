@@ -302,6 +302,16 @@ impl db::Client for MockClient {
         Ok(db::write::piece_sweep::SweptPieces::default())
     }
 
+    async fn write_blob(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        field: &str,
+    ) -> Result<db::write::blob_stream::BlobStream> {
+        self.record("write_blob", context, &[Some(collection), Some(field)]);
+        Err(not_found(collection))
+    }
+
     fn blob_reader(&self, handle: query::blob_handle::BlobHandle) -> Result<db::BlobReader> {
         self.record(
             "blob_reader",

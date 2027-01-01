@@ -124,19 +124,23 @@ fn streams_a_backup(path: &str) -> bool {
     })
 }
 
-/// Whether `path` is the PATCH of a blob upload's part, under any API prefix,
-/// with or without a trailing slash: it takes as long as its bytes do.
-fn streams_a_blob_part(request: &axum::extract::Request) -> bool {
-    if request.method() != Method::PATCH {
-        return false;
-    }
-    let path = request.uri().path();
+/// Whether `request` sends the bytes of a blob upload's part or of a blob edit,
+/// under any API prefix: it takes as long as its bytes do.
+fn streams_blob_bytes(request: &axum::extract::Request) -> bool {
+    let path = request.uri().path().trim_end_matches('/');
     crate::go_paths::API_PREFIXES.iter().any(|prefix| {
-        path.strip_prefix(prefix).is_some_and(|rest| {
-            let rest = rest.trim_end_matches('/');
-            rest.strip_prefix("/blobs/")
-                .is_some_and(|upload| !upload.is_empty() && !upload.contains('/'))
-        })
+        let Some(rest) = path.strip_prefix(prefix) else {
+            return false;
+        };
+        let parts: Vec<&str> = rest.split('/').collect();
+        match *request.method() {
+            Method::PATCH => matches!(parts[..], ["", "blobs", upload] if !upload.is_empty()),
+            Method::POST => matches!(
+                parts[..],
+                ["", "collections", _, "document", _, "blob", _, "edit"]
+            ),
+            _ => false,
+        }
     })
 }
 
@@ -630,7 +634,7 @@ impl Server {
                 // mutation (`defra.http.graphql_get_read_only`).
                 let commits = !request.method().is_safe();
                 let abort_if_left =
-                    streams_a_backup(request.uri().path()) || streams_a_blob_part(&request);
+                    streams_a_backup(request.uri().path()) || streams_blob_bytes(&request);
                 // A refusal that leaves the body unread must not reset the
                 // connection under the client still sending it.
                 let request = if abort_if_left {
@@ -769,7 +773,7 @@ impl Server {
                     Some(limit)
                         if run.is_none()
                             && !streams_a_backup(request.uri().path())
-                            && !streams_a_blob_part(&request)
+                            && !streams_blob_bytes(&request)
                             && !sweeps_pieces(&request) =>
                     {
                         nuclei::time::timeout(limit, next.run(request))

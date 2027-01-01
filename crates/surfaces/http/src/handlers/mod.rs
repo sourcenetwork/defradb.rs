@@ -13,6 +13,7 @@ pub mod acp;
 pub mod actions;
 pub mod backup;
 pub mod batch;
+pub(crate) mod blob_edit;
 pub mod blob_read;
 pub(crate) mod blob_uploads;
 pub mod block;

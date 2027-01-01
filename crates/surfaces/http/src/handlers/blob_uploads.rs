@@ -9,6 +9,7 @@ use axum::{
     Extension, Json,
 };
 use db::write::blob_upload::UploadProgress;
+use db::write::blob_writer::WrittenBlob;
 use db::BlobPart;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,7 @@ use crate::identity_extractor::ExtractIdentity;
 use crate::router::AppState;
 
 /// How many bytes of a part are gathered before a crossing to the pool.
-const CHUNK: usize = 256 * 1024;
+pub(crate) const CHUNK: usize = 256 * 1024;
 
 /// The body of `POST /api/v0/blobs`.
 #[derive(Deserialize)]
@@ -57,6 +58,15 @@ pub(crate) struct Progress {
 pub(crate) struct Committed {
     hash: String,
     size: u64,
+}
+
+impl From<WrittenBlob> for Committed {
+    fn from(written: WrittenBlob) -> Self {
+        Self {
+            hash: written.id.to_cid().to_string(),
+            size: written.id.size(),
+        }
+    }
 }
 
 /// POST /api/v0/blobs: begins an upload of `size` bytes for a `Blob` field.
@@ -189,10 +199,7 @@ pub(crate) async fn commit(
     let client = state.require_blob_uploads()?;
     let context = identity.context();
     let written = client.commit_blob_upload(&context, &upload).await?;
-    Ok(Json(Committed {
-        hash: written.id.to_cid().to_string(),
-        size: written.id.size(),
-    }))
+    Ok(Json(written.into()))
 }
 
 /// DELETE /api/v0/blobs/{upload}: forgets `upload`.
@@ -245,7 +252,10 @@ fn content_range(headers: &HeaderMap) -> crate::Result<(u64, u64)> {
 }
 
 /// The next frame of `frames`, refused once `idle` passes without one.
-async fn next_frame<S>(idle: Option<Duration>, frames: &mut S) -> crate::Result<Option<S::Item>>
+pub(crate) async fn next_frame<S>(
+    idle: Option<Duration>,
+    frames: &mut S,
+) -> crate::Result<Option<S::Item>>
 where
     S: futures::Stream + Unpin,
 {

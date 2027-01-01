@@ -2549,6 +2549,56 @@
         "x-defra-permission": "dynamic"
       }
     },
+    "/collections/{name}/document/{docID}/blob/{field}/edit": {
+      "post": {
+        "description": "Make a new Blob value from the one a document holds: its bytes before `at`, the body, then its bytes from `resume` on. Answers the new value's {\"hash\", \"size\"}, which a write then names; the document does not change before that. The `version` query parameter names the commit whose value the edit starts from. Needs read access to the document and update-document. Answers 400 when at or resume is missing or outside the value.",
+        "operationId": "post_collections_name_document_docid_blob_field_edit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "docID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "collection"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/collections/{name}/documents/purge": {
       "delete": {
         "description": "Served by this node. No description or request body is derived yet (#3263).",
