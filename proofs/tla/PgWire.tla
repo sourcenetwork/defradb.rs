@@ -118,6 +118,9 @@
 \*   | CloseBeforeReady   | report closes after ErrorResponse on a fatal error in   |
 \*   |                    | AwaitingStartup, before changing state or sending Ready  |
 \*   |                    | (process.rs:457-464). RED: fall through to Ready.        |
+\*   | ReadyOnAuthFailure | Only AwaitingStartup takes that early return. A wrong   |
+\*   |                    | password still gets Ready before close (process.rs:460- |
+\*   |                    | 478). RED: close early during authentication too.        |
 \*   | WaitForSync        | report's `if wait_for_sync` (process.rs:466-475) (RED:   |
 \*   |                    | always ReadyForQuery)                                    |
 \*   | SyncOnly           | AwaitingSync handles only Sync (process.rs:346-352)      |
@@ -180,6 +183,7 @@ EXTENDS Naturals, Sequences
 
 CONSTANTS Limit, MaxTime, MaxMsgs, PreMsgs, PostMsgs,
           SimpleCopy, ExtendedCopy, StartupErrorsFatal, CloseBeforeReady,
+          ReadyOnAuthFailure, \* Keep the ordinary error path after startup has advanced to authentication.
           DeadlineAtAccept, SslArmed, StartupArmed, OneDeadline, StartupOnly,
           WaitForSync, SyncOnly, SyncResumes, CopyFlagFromState,
           CopyDoneLeaves, CloseOnEnd, StopOnClose, TlsMode, RequireTls
@@ -209,7 +213,7 @@ ASSUME /\ Limit \in 1..3
        /\ \A s \in {SimpleCopy, ExtendedCopy, StartupErrorsFatal, DeadlineAtAccept,
                     SslArmed, StartupArmed, OneDeadline, StartupOnly, WaitForSync,
                     SyncOnly, SyncResumes, CopyFlagFromState, CopyDoneLeaves,
-                    CloseBeforeReady, CloseOnEnd, StopOnClose, RequireTls} : s \in BOOLEAN
+                    CloseBeforeReady, ReadyOnAuthFailure, CloseOnEnd, StopOnClose, RequireTls} : s \in BOOLEAN
        \* and every switch is on or off.
 
 VARIABLES now, dl, pc, st, inbox, sent, cph, eof, closed, fin, started,
@@ -519,6 +523,8 @@ Dispatch(m, o) ==
       \* an Execute that starts one;
                 [] o = "fatal" /\ st = "startup" /\ CloseBeforeReady -> st
       \* report closes without setting a query state or sending ReadyForQuery;
+                [] o = "fatal" /\ st = "auth" /\ ~ReadyOnAuthFailure -> st
+      \* RED: wrongly extend the startup-only return to an authentication failure, skipping ReadyForQuery;
                 [] err /\ CodeExt(m) /\ WaitForSync -> "sync"
       \* report after an extended error: AwaitingSync;
                 [] err -> "ready"
