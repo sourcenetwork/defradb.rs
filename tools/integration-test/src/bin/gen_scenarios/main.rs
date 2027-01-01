@@ -26,6 +26,7 @@ mod not_applying;
 mod parallel;
 mod text;
 mod tree;
+mod view_settings;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
