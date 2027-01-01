@@ -2,10 +2,9 @@
 //! takes any selection of `hash`, `size` and `bytes` for a Blob's members.
 
 use schema::CollectionVersion;
-use serde_json::Value;
 
-use crate::mapper::{BlobSelection, Requestable, Select};
-use crate::view_source::{selected_from, SourceCollections};
+use crate::mapper::{Requestable, Select};
+use crate::view_source::{Documents, SourceCollections};
 
 pub(crate) fn is_blob_field(collection: &CollectionVersion, name: &str) -> bool {
     collection
@@ -32,108 +31,49 @@ pub(crate) fn settled<C>(
 where
     C: SourceCollections + ?Sized,
 {
-    if !has_mistaken(&select.fields, collection, collections, None) {
+    let documents = Documents::of(collection);
+    if !has_mistaken(&select.fields, &documents, collections) {
         return None;
     }
     let mut settled = select.clone();
-    settle(&mut settled.fields, collection, collections, None);
+    settle(&mut settled.fields, &documents, collections);
     Some(settled)
 }
 
-/// `source` is the part of a view's source query that gives the documents of `collection`.
-fn is_mistaken(
-    blob: &BlobSelection,
-    collection: &CollectionVersion,
-    source: Option<&Value>,
-) -> bool {
-    let name = &blob.field.name;
-    match collection.field_by_name(name) {
-        Some(field) => !field.kind.is_blob(),
-        // The source may give a Blob a name its type does not have.
-        None => given(source, name).is_none(),
-    }
-}
-
-/// The field of `source` that is answered as `name`.
-fn given<'q>(source: Option<&'q Value>, name: &str) -> Option<&'q Value> {
-    let fields = source?.get("Fields")?.as_array()?;
-    fields.iter().find(|field| {
-        let named = |key| field.get(key).and_then(Value::as_str);
-        named("Alias").or_else(|| named("Name")) == Some(name)
-    })
-}
-
-/// What gives the documents that `nested`, a selection from `collection`, reads.
-fn given_to<'q>(
-    nested: &Select,
-    collection: &'q CollectionVersion,
-    source: Option<&'q Value>,
-) -> Option<&'q Value> {
-    let source = source.or_else(|| collection.query.as_ref().map(|source| &source.query));
-    match nested.field.name.as_str() {
-        "GROUP" => source,
-        name => given(source, name),
-    }
-}
-
-fn has_mistaken<C>(
+fn has_mistaken<'c, C>(
     fields: &[Requestable],
-    collection: &CollectionVersion,
-    collections: &C,
-    source: Option<&Value>,
+    documents: &Documents<'c>,
+    collections: &'c C,
 ) -> bool
 where
     C: SourceCollections + ?Sized,
 {
     fields.iter().any(|field| match field {
-        Requestable::Blob(blob) => is_mistaken(blob, collection, source),
-        Requestable::Select(nested) => {
-            read_from(nested, collection, collections).is_some_and(|target| {
-                let below = given_to(nested, collection, source);
-                has_mistaken(&nested.fields, target, collections, below)
-            })
-        }
+        Requestable::Blob(blob) => !documents.is_blob(&blob.field.name),
+        Requestable::Select(nested) => documents
+            .read_by(nested, collections)
+            .is_some_and(|related| has_mistaken(&nested.fields, &related, collections)),
         _ => false,
     })
 }
 
-fn settle<C>(
-    fields: &mut [Requestable],
-    collection: &CollectionVersion,
-    collections: &C,
-    source: Option<&Value>,
-) where
+fn settle<'c, C>(fields: &mut [Requestable], documents: &Documents<'c>, collections: &'c C)
+where
     C: SourceCollections + ?Sized,
 {
     for field in fields {
         match field {
-            Requestable::Blob(blob) if is_mistaken(blob, collection, source) => {
+            Requestable::Blob(blob) if !documents.is_blob(&blob.field.name) => {
                 *field = Requestable::Select(Box::new((**blob).clone().into_nested_select()));
             }
             Requestable::Select(nested) => {
-                if let Some(target) = read_from(nested, collection, collections) {
-                    let below = given_to(nested, collection, source);
-                    settle(&mut nested.fields, target, collections, below);
+                if let Some(related) = documents.read_by(nested, collections) {
+                    settle(&mut nested.fields, &related, collections);
                 }
             }
             _ => {}
         }
     }
-}
-
-/// The collection that `nested`, a field of `collection`, reads.
-pub(crate) fn read_from<'c, C>(
-    nested: &Select,
-    collection: &'c CollectionVersion,
-    collections: &'c C,
-) -> Option<&'c CollectionVersion>
-where
-    C: SourceCollections + ?Sized,
-{
-    if nested.general_join.is_some() {
-        return collections.source_collection(&nested.collection_name);
-    }
-    selected_from(collection, &nested.field.name, collections)
 }
 
 /// Drops from a view's `source` the bytes of related documents and groups that
