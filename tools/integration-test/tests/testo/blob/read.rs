@@ -175,19 +175,19 @@ fn a_view_that_names_a_blob_without_its_members_is_refused() {
             .into(),
             refused(
                 "Author { name avatar }",
-                "type AuthorView @materialized(if: false) { name: String avatar: Blob }",
+                "type AuthorView @storage(mode: OnDemand) { name: String avatar: Blob }",
                 "avatar",
             ),
             refused(
                 "Book { title author { avatar } }",
-                "type BookView @materialized(if: true) { title: String author: BookAuthor }\n\
+                "type BookView @storage(mode: Dagless) { title: String author: BookAuthor }\n\
                  interface BookAuthor { avatar: Blob }",
                 "avatar",
             ),
             // Neither refusal left a view behind.
             AddView {
                 query: "Author { name avatar { hash size bytes } }".into(),
-                sdl: "type AuthorView @materialized(if: false) { name: String avatar: Blob }"
+                sdl: "type AuthorView @storage(mode: OnDemand) { name: String avatar: Blob }"
                     .into(),
                 ..Default::default()
             }
@@ -215,7 +215,7 @@ fn a_view_refresh_over_the_cap_fails_and_keeps_its_rows() {
             add(recording(None)),
             AddView {
                 query: "Recording { audio { hash size bytes } }".into(),
-                sdl: "type RecordingView @materialized(if: true) { audio: Blob }".into(),
+                sdl: "type RecordingView @storage(mode: Dagless) { audio: Blob }".into(),
                 ..Default::default()
             }
             .into(),
@@ -269,13 +269,13 @@ fn a_views_slice_is_read_once_and_past_the_end_is_refused() {
             add(recording(None)),
             AddView {
                 query: "Recording { audio { bytes(offset: 1, length: 2) } }".into(),
-                sdl: "type PartView @materialized(if: true) { audio: Blob }".into(),
+                sdl: "type PartView @storage(mode: Dagless) { audio: Blob }".into(),
                 ..Default::default()
             }
             .into(),
             AddView {
                 query: "Recording { audio { bytes(offset: 1, length: 2) } }".into(),
-                sdl: "type LivePartView @materialized(if: false) { audio: Blob }".into(),
+                sdl: "type LivePartView @storage(mode: OnDemand) { audio: Blob }".into(),
                 ..Default::default()
             }
             .into(),
@@ -349,9 +349,9 @@ fn a_views_slice_is_read_once_and_past_the_end_is_refused() {
 #[mantra_macros::req_test("defra.blob.read")]
 fn a_view_reads_the_blob_of_a_related_document() {
     const SLICE: &str = "bytes(offset: 1, length: 2)";
-    let sdl = |name: &str, materialized: bool| {
+    let sdl = |name: &str, mode: &str| {
         format!(
-            "type {name} @materialized(if: {materialized}) {{ title: String author: {name}Author }}\n\
+            "type {name} @storage(mode: {mode}) {{ title: String author: {name}Author }}\n\
              interface {name}Author {{ name: String avatar: Blob }}"
         )
     };
@@ -396,13 +396,19 @@ fn a_view_reads_the_blob_of_a_related_document() {
         .into(),
         AddView {
             query: source.into(),
-            sdl: sdl("BookView", true).into(),
+            sdl: sdl("BookView", "Dagless").into(),
             ..Default::default()
         }
         .into(),
         AddView {
             query: source.into(),
-            sdl: sdl("LiveBookView", false).into(),
+            sdl: sdl("LiveBookView", "OnDemand").into(),
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            query: source.into(),
+            sdl: sdl("StoredBookView", "Materialized").into(),
             ..Default::default()
         }
         .into(),
@@ -425,8 +431,10 @@ fn a_view_reads_the_blob_of_a_related_document() {
         RefreshViews::default().into(),
         read("BookView"),
         read("LiveBookView"),
+        read("StoredBookView"),
         read_slice("BookView"),
         read_slice("LiveBookView"),
+        read_slice("StoredBookView"),
     ])
     .execute();
 }
