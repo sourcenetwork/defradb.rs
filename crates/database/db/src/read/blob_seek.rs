@@ -25,6 +25,8 @@ pub struct BlobSeekReader {
     reader: BlobReader,
     position: u64,
     ahead: usize,
+    /// Nothing from here on is fetched ahead.
+    until: u64,
     /// Known after the first read of a value that had to be fetched.
     list: Option<Arc<PieceList>>,
     window: Window,
@@ -47,6 +49,7 @@ impl BlobSeekReader {
     pub fn new(reader: BlobReader) -> Self {
         Self {
             ahead: reader.db.blob_read_ahead(),
+            until: reader.size(),
             reader,
             position: 0,
             list: None,
@@ -59,6 +62,13 @@ impl BlobSeekReader {
     #[must_use]
     pub fn with_read_ahead(mut self, pieces: usize) -> Self {
         self.ahead = pieces;
+        self
+    }
+
+    /// Fetches nothing ahead from byte `end` on, for a caller that stops there.
+    #[must_use]
+    pub fn with_read_ahead_until(mut self, end: u64) -> Self {
+        self.until = end.min(self.size());
         self
     }
 
@@ -130,7 +140,12 @@ impl BlobSeekReader {
         let Some(current) = place_of(&source, &list, last) else {
             return Ok(());
         };
-        let end = (current + 1).saturating_add(self.ahead).min(list.len());
+        let Some(last_wanted) = place_of(&source, &list, self.until.saturating_sub(1)) else {
+            return Ok(());
+        };
+        let end = (current + 1)
+            .saturating_add(self.ahead)
+            .min(last_wanted + 1);
         let fresh = self.window.advance(current, end);
         if fresh.is_empty() {
             return Ok(());

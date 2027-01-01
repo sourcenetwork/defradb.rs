@@ -62,6 +62,30 @@ fn a_read_leaves_the_pieces_ahead_of_it_local() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.blob.partial.read_ahead")]
+fn a_reader_of_a_range_fetches_nothing_past_it() {
+    workers::block_on(async {
+        for (end, local) in [
+            (1, 1),
+            (PIECE, 1),
+            (PIECE + 1, 2),
+            (3 * PIECE, 3),
+            (u64::MAX, 5),
+        ] {
+            let (db, reader, plain) = without_pieces(4).await;
+            let mut reader = reader.with_read_ahead_until(end);
+            let peer = FakePeer::bound_to(&db, true);
+
+            let read = reader.read(PIECE.min(end)).await.unwrap();
+
+            assert!(read == plain[..PIECE.min(end) as usize]);
+            settles_at(local, || peer.brought().1);
+        }
+    })
+    .unwrap()
+}
+
+#[test]
 #[mantra_macros::req_test("defra.blob.range.reader")]
 fn a_value_read_to_its_end_comes_whole_and_each_piece_once() {
     workers::block_on(async {
