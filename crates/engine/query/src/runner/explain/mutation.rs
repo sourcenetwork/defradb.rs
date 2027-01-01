@@ -110,6 +110,7 @@ impl QueryRunner {
                 "mutations require a mutator; call with_mutator() first",
             ));
         };
+        let mutations = &self.settled_mutations(mutations.to_vec()).await?[..];
         if self.context().txn().is_some()
             || !prepared.is_some_and(|prepared| prepared.engine_managed_retry)
         {
