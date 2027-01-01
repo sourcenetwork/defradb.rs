@@ -10,7 +10,7 @@ use crate::background_tasks::BackgroundTasks;
 use crate::config::{NodeConfig, TransportConfig};
 use crate::network::NodeEdge;
 use crate::{acp_ops, db_impls, node_acp, node_identity, timeout_secs};
-use crate::{Error, Node, Result};
+use crate::{Error, Node, NodeState, Result};
 
 #[cfg(feature = "p2p")]
 use crate::access_hooks::AccessHooks;
@@ -665,7 +665,7 @@ where
     let prolly_reclaim = Arc::new(crate::background_tasks::ReclaimLifecycle::default());
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP};
+        use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP, RECLAIM_PERIOD};
         let store = Arc::clone(database.store());
         #[cfg(test)]
         let lifecycle = Arc::clone(&prolly_reclaim);
@@ -675,8 +675,7 @@ where
             move || async move {
                 #[cfg(test)]
                 let _lifetime = lifecycle.start();
-                let _ =
-                    reclaim_every(store, std::time::Duration::from_secs(60), NODES_PER_SWEEP).await;
+                let _ = reclaim_every(store, RECLAIM_PERIOD, NODES_PER_SWEEP).await;
             },
         ));
     }
@@ -721,6 +720,7 @@ where
     // Started once nothing else can fail, as the background tasks are: a
     // resumed build holds the database until it stops.
     database.start_resumed_index_backfills();
+    database.start_owed_view_builds();
 
     #[cfg(feature = "p2p")]
     let mut application_topics = None;
@@ -768,7 +768,7 @@ where
         local_peer_id.unwrap_or_else(|| defra_pinc::PeerId::new(String::new())),
     ));
 
-    Ok(Node {
+    Ok(Node::from_state(NodeState {
         database,
         txn_registry: registry,
         nac_manager,
@@ -827,7 +827,7 @@ where
         shutdown_notify: Notify::new(),
         #[cfg(feature = "otel")]
         telemetry: crate::single_slot(extras.telemetry),
-    })
+    }))
 }
 
 /// The identity that owns node access control when it is enabled at startup:

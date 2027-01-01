@@ -111,6 +111,14 @@ A node in development mode lists its store's keys on `dump` (`GET /api/v0/debug/
 
 This is an intentional divergence from Go, whose `PrintDump` is served on any node: Go only writes the store to its own log, while this dump hands the store's keys to the caller. testo cannot show it under go-http, because a Go node's dump returns no lines to the caller (`debug.dump` is an unsupported op on a Go node), so it is recorded here rather than in `.github/testo/divergences.txt`.
 
+# `defra.node_options.timer_dispatch`: Dispatch time counts toward a worker delay
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::tests::time_queued_before_timer_dispatch_counts_against_the_limit"]
+- **Scope:** "Native tests in crates/foundation/workers/src/pool/tests.rs: Testo cannot advance a pool's manual clock while holding its timer queue."
+
+A delay counts from submission on the selected pool clock, including time spent in the queue. For a ten-microsecond timeout first polled at tick 100, servicing the timer at 104 leaves six ticks. Servicing it at 112 times out pending work without another clock advance. This applies on a worker and when an external caller uses that pool.
+
 # `defra.node_options.development.purge`: Only a development node purges its database
 
 - **Parents:** ["defra.node_options.development"]
@@ -146,6 +154,13 @@ An admin's node access control purge (`defra_acp_nac_purge`, Go's `PurgeNACState
 
 The owner is recorded only when node ACP is first set up on the store. A later start naming another owner still starts, keeps the first owner and logs the warning `node ACP keeps the owner it was first set up with; the owner given at startup is ignored`: the first owner still adds a node ACP relationship, and the newly named one adding one fails with `not authorized to perform operation. Permission: add-nac-relation`.
 
+# `defra.node_options.key_fallback`: One fallback selection uses one set of eligible peers
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::routing::tests::one_key_selection_reads_each_available_peer_once"]
+- **Scope:** "Native test in crates/foundation/workers/src/pool/routing.rs: Testo cannot change worker health between the observations made by one routing decision."
+
+While the keyed owner is stuck, a routing decision selects a same-node peer from the workers it observed healthy. It does not return the stuck owner because an ordinal vanished between counting and selection. An unchanged candidate list gives the same key the same fallback; no eligible peer leaves it on the owner.
 # `defra.node_options.genesis_readers`: A C host names, per collection, the genesis field that grants a reader
 
 - **Parents:** ["defra.node_options"]
@@ -169,6 +184,14 @@ A node compiles the queries it runs and keeps the compiled form, so a query of a
 - **Scenarios:** ["node::compiled_queries::a_node_on_disk_keeps_its_compiled_queries_across_a_restart", "node::compiled_queries::the_compiled_query_directory_stays_within_its_limit", "node::compiled_queries::a_node_in_memory_writes_no_compiled_query_file", "node::compiled_queries::a_compiled_query_limit_under_the_minimum_fails_startup", "node::compiled_queries::a_purge_removes_the_compiled_query_files"]
 
 A node whose store is on disk keeps the compiled queries it writes in the directory `compiled-queries` inside the store's directory, in files ending in `.sgax`, and reads them back at its next start, before it answers its first query, so a query it compiled before the restart is not compiled again. Adding or changing a collection ends every compiled query written before the change, on disk and in memory: each is compiled again when it next earns it. A query is written only once it is compiled to machine code. The files in that directory never add up to more than the limit, 512 MiB unless the node is started with another: `NodeBuilder::with_compiled_query_cache_bytes(<bytes>)`, `api.compiled_query_cache_bytes` in the config file, or `defradb start --compiled-query-cache-bytes <bytes>`; when the limit is reached the node removes the files it used least recently. A limit under 16 MiB fails the startup of a node whose store is on disk with `compiled query cache size must be at least 16777216 bytes; turn compiled queries off instead`. A node whose store is in memory keeps its compiled queries in memory only and writes no file. The directory holds nothing the node cannot make again: removing it while the node is stopped loses no data, and the node compiles its queries again. A node whose store is encrypted at rest encrypts the query shapes it keeps and signs its files with keys derived from the at-rest key; files written under another key are ignored and replaced. Wiping a node removes the directory with its store. A node on the embedded storage profile keeps smaller limits unless it is given one: 16 MiB on disk and 4 MiB in memory.
+
+# `defra.node_options.sleep_ticks`: A worker sleep never rounds a positive interval down
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["worker::tests::fractional_sleeps_wait_for_the_first_whole_clock_tick"]
+- **Scope:** "Native test in crates/foundation/workers/src/worker/tests.rs: Testo cannot advance a worker clock one microsecond at a time."
+
+A worker sleep waits until the first whole microsecond covering the requested duration. Zero is immediately ready, 999 and 1000 nanoseconds take one tick, and 1500 nanoseconds take two. Deadlines beyond the clock range stop at its last tick instead of wrapping. Local and off-worker delays use that same rounding when submitted, before deducting time spent in the queue.
 
 # `defra.node_options.compiled_queries.cache.reopen`: A node closed and opened again on its store finds its compiled queries free
 

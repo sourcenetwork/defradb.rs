@@ -19,7 +19,7 @@ fn on(node: &str) -> Common {
 
 fn view_on_db1(name: &str) -> AddView {
     AddView {
-        sdl: format!("type {name} @materialized(if: false) {{ fullName: String }}").into(),
+        sdl: format!("type {name} @storage(mode: OnDemand) {{ fullName: String }}").into(),
         query: "Users { name }".into(),
         transform_cid: Some(Text::reference("lens0")),
         common: on("db1"),
@@ -72,7 +72,7 @@ fn a_view_names_a_lens_p2p_sync_fetched_before_and_after_a_restart() {
             }
             .into(),
             AddView {
-                sdl: "type UserView @materialized(if: false) { fullName: String }".into(),
+                sdl: "type UserView @storage(mode: OnDemand) { fullName: String }".into(),
                 query: "Users { name }".into(),
                 transform_cid: Some(Text::reference("lens0")),
                 common: on("db0"),

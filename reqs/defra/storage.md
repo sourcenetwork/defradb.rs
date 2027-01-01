@@ -8,6 +8,14 @@ Requirements that start in defradb.rs rather than in a Go integration test.
 
 How operators size the persistent store without selecting engine-specific names.
 
+# `defra.storage.rewrite.recovery`: Recover an interrupted store rewrite on node startup
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["node::rewrite_recovery::a_missing_root_restores_the_original_store_before_cleanup", "node::rewrite_recovery::a_lone_rewrite_is_refused_and_preserved"]
+- **Scope:** "On-disk node startup with a missing store directory."
+
+If a rewrite stops after moving `P` to `P.legacy`, starting a node at `P` restores the original store before removing any `P.rewrite`. If only `P.rewrite` exists, startup fails with `found an unfinished rewrite` and `restore the store and open it again`, leaving the copy intact and `P` absent. With no store or rewrite files, a fresh nested data path still opens normally.
+
 # `defra.storage.tuning`: Store tuning surface
 
 - **Parents:** ["defra.storage"]
@@ -214,6 +222,13 @@ The guarantee does not cover creates, deletes, peer merges, or updates that crea
 - **Scenarios:** ["mutation::save_many::save_many_updates_a_stored_document_and_adds_a_new_one"]
 
 With `User { name: String, age: Int }` holding Alice (`age: 40`), saving `[{_docID: <alice>, age: 41}, {name: "Bob", age: 50}]` leaves Alice at `age: 41` with her name unchanged and adds Bob. The call returns the saved documents' DocIDs in the order given.
+
+# `defra.save_many.migration`: Update the migrated document when saving by ID
+
+- **Parents:** ["defra.save_many.create_or_update"]
+- **Scenarios:** ["mutation::save_migrated::a_named_save_keeps_an_omitted_lens_value", "mutation::save_migrated::a_committed_named_save_keeps_an_omitted_lens_value", "mutation::save_migrated::a_supplied_false_wins_over_the_lens", "mutation::save_migrated::a_committed_false_wins_over_the_lens", "mutation::save_migrated::discarding_a_named_save_keeps_the_original_document"]
+
+If a migration gives John `verified: true`, saving only his ID and a new name keeps `verified: true`. Supplying `verified: false` overrides the migration. The returned ID and the ID read after commit are unchanged. Discarding the transaction leaves John and his migrated value intact.
 
 # `defra.save_many.atomic`: One document that fails saves none
 

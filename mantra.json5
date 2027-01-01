@@ -77,6 +77,7 @@
             // the NAC walk directly (preparation, a batch, a turn, an export
             // step, the direct mutation API), which only a testo client's
             // GraphQL request reaches end to end.
+            { path: "crates/engine/query/src/planner/index_selection/", source: "content", pattern: "*/tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
             // Testo can resume a page but cannot inspect its storage seek bytes.

@@ -48,7 +48,6 @@ impl QueryRunner {
     /// 2. Computes the aggregate (count, sum, avg, etc.)
     /// 3. Stores the result under the aggregate's output name
     pub(crate) fn compute_relation_aggregates(
-        &self,
         mut results: Vec<JsonValue>,
         select: &Select,
         aggregate_internal_keys: &RapidHashMap<String, (String, String)>,

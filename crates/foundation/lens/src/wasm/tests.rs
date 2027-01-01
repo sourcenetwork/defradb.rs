@@ -61,6 +61,32 @@ fn a_store_refuses_limits_it_cannot_run_when_it_is_made() {
 }
 
 #[test]
+fn list_keeps_each_registered_pipeline_in_order() {
+    let store = WasmTransformStore::new().unwrap();
+    let mut pipeline = identity_config();
+    pipeline.lenses[0].arguments = Some(json!({"field": "first"}));
+    let mut next = pipeline.lenses[0].clone();
+    next.arguments = Some(json!({"field": "second"}));
+    next.inverse = true;
+    pipeline.lenses.push(next);
+    let derived = block_on(store.add(pipeline.clone())).unwrap();
+    let explicit = TransformId::new("separate");
+    let other = identity_config();
+    block_on(store.add_with_id(explicit.clone(), other.clone())).unwrap();
+
+    let listed = block_on(store.list()).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[&derived.0], pipeline.lenses);
+    assert_eq!(listed[&explicit.0], other.lenses);
+
+    block_on(store.remove(&derived)).unwrap();
+    let remaining = block_on(store.list()).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[&explicit.0], other.lenses);
+    block_on(store.remove(&explicit)).unwrap();
+    assert!(block_on(store.list()).unwrap().is_empty());
+}
+#[test]
 fn an_isolated_store_shares_the_engine_and_its_clock() {
     let base = WasmTransformStore::with_sandbox(Some(WasmSandboxConfig::restrictive())).unwrap();
     let local = base.empty_with_shared_engine();
