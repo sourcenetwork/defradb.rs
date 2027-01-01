@@ -451,10 +451,10 @@ fn a_view_whose_source_gives_two_members_one_name_is_refused() {
         "bytes(offset: 0, length: 2) bytes(offset: 2, length: 2)",
         "bytes bytes(offset: 0, length: 2)",
     ] {
-        actions.extend([false, true].map(|materialized| {
+        actions.extend(["OnDemand", "Dagless", "Materialized"].map(|mode| {
             AddView {
                 query: format!("Recording {{ audio {{ {members} }} }}").into(),
-                sdl: format!("type Cut @materialized(if: {materialized}) {{ audio: Blob }}").into(),
+                sdl: format!("type Cut @storage(mode: {mode}) {{ audio: Blob }}").into(),
                 expected_error: Some(
                     "two members of a Blob are answered under one name. \
                      Field: Recording.audio, Name: bytes"
@@ -476,7 +476,7 @@ fn a_view_whose_source_renames_a_member_of_a_blob_is_refused() {
         hello_recording(),
         AddView {
             query: "Recording { audio { s: size } }".into(),
-            sdl: "type SizeView @materialized(if: false) { audio: Blob }".into(),
+            sdl: "type SizeView @storage(mode: OnDemand) { audio: Blob }".into(),
             ..Default::default()
         }
         .into(),
