@@ -1,0 +1,275 @@
+//! A build's steps, each in the transaction the caller gives it: start in a
+//! new generation, write a page, switch the view to it, or end it failed.
+//! Each reads `h/vg/` with a validated get, so a change another transaction
+//! commits first aborts the step and its re-run decides again.
+
+use datastore::NamespaceView;
+use storage::corekv::Key;
+use storage::keys::datastore::ViewCacheKey;
+
+use super::record::{read_record, write_record, Generation, GenerationRecord};
+use crate::error::{AbandonReason, Error, Result};
+
+/// The most rows one build page writes. Each page is a commit that waits for
+/// the disk, so a larger page makes a build faster; this keeps a page of
+/// small rows within the 256 KiB write buffer of an embedded store.
+pub const PAGE_MAX_ROWS: usize = 1024;
+/// The most bytes of rows one build page writes, past its first row.
+pub const PAGE_MAX_BYTES: usize = 1024 * 1024;
+
+/// The pages `rows` are written in: bounded by rows and by bytes, each
+/// holding at least one row.
+pub fn pages(rows: &[Vec<u8>]) -> Vec<std::ops::Range<usize>> {
+    let mut pages = Vec::new();
+    let mut start = 0;
+    let mut bytes = 0;
+    for (index, row) in rows.iter().enumerate() {
+        if index > start && (index - start == PAGE_MAX_ROWS || bytes + row.len() > PAGE_MAX_BYTES) {
+            pages.push(start..index);
+            start = index;
+            bytes = 0;
+        }
+        bytes += row.len();
+    }
+    if start < rows.len() {
+        pages.push(start..rows.len());
+    }
+    pages
+}
+
+/// Starts a build of the view `view` in `generation`, abandoning any build
+/// that runs: the latest activation wins (`defra.view.generation.latest_wins`).
+/// The rows of a build it replaces are left to the sweep, which the caller
+/// asks for on commit: a replaced switch has no task of its own to end it.
+pub async fn start_build(
+    headstore: &NamespaceView,
+    view: u32,
+    generation: Generation,
+) -> Result<()> {
+    let mut record = read_record(headstore, view).await?;
+    record.building = Some(generation);
+    write_record(headstore, view, &record).await
+}
+
+/// Writes `rows`, the outputs at `first` onward, into `generation`, the
+/// build of view `name` (`view`) that must still be running.
+pub async fn write_page(
+    headstore: &NamespaceView,
+    datastore: &NamespaceView,
+    view: u32,
+    name: &str,
+    generation: u64,
+    first: u64,
+    rows: &[Vec<u8>],
+) -> Result<()> {
+    building_record(headstore, view, name, generation).await?;
+    for (offset, row) in rows.iter().enumerate() {
+        let key = ViewCacheKey::new(view, generation, first + offset as u64);
+        datastore.set(&key.bytes(), row).await?;
+    }
+    Ok(())
+}
+
+/// The record of the view `name` (`view`), read with a validated get, when
+/// `generation` is still its running build; why the build was abandoned
+/// otherwise.
+pub async fn building_record(
+    headstore: &NamespaceView,
+    view: u32,
+    name: &str,
+    generation: u64,
+) -> Result<GenerationRecord> {
+    let record = read_record(headstore, view).await?;
+    still_building(&record, name, generation)?;
+    Ok(record)
+}
+
+/// Switches the view to serve `generation`, whose build has written every
+/// page, in one write of `h/vg/`. The truncated mark clears with it. The
+/// generation it served is left to the sweep, so the switch stays one small
+/// write however large the view.
+pub async fn complete_build(
+    headstore: &NamespaceView,
+    view: u32,
+    name: &str,
+    generation: u64,
+) -> Result<()> {
+    let mut record = read_record(headstore, view).await?;
+    still_building(&record, name, generation)?;
+    record.serving = record.building.take();
+    record.truncated = false;
+    record.build_owed = false;
+    record.live_until_built = false;
+    write_record(headstore, view, &record).await
+}
+
+/// Ends the build in `generation` as failed: the view keeps serving what it
+/// served (`defra.view.generation.failed_build`). A build another one has
+/// replaced already is left as it is. Its rows are left to the sweep.
+pub async fn fail_build(headstore: &NamespaceView, view: u32, generation: u64) -> Result<()> {
+    let mut record = read_record(headstore, view).await?;
+    if record
+        .building
+        .as_ref()
+        .is_some_and(|building| building.id == generation)
+    {
+        record.building = None;
+        write_record(headstore, view, &record).await?;
+    }
+    Ok(())
+}
+
+/// Abandons the running build of the view, if any, with nothing started in
+/// its place: an activation of the definition already served, or a change
+/// of the view's storage to `OnDemand`. A change to `OnDemand` also clears the
+/// truncated mark and stops serving the stored output, whose rows are left to
+/// the sweep, so a later change back to a stored mode builds the view again.
+pub async fn abandon_build(headstore: &NamespaceView, view: u32, on_demand: bool) -> Result<()> {
+    let mut record = read_record(headstore, view).await?;
+    let before = record.clone();
+    record.building = None;
+    if on_demand {
+        record = GenerationRecord::default();
+    }
+    if record == before {
+        return Ok(());
+    }
+    write_record(headstore, view, &record).await
+}
+
+/// The active version of the view changes from `OnDemand` to a stored mode:
+/// its queries go on running live until a build completes, unless it is
+/// truncated (`defra.view.settings.storage.change`).
+pub async fn run_live_until_built(headstore: &NamespaceView, view: u32) -> Result<()> {
+    let mut record = read_record(headstore, view).await?;
+    if record.truncated || record.live_until_built {
+        return Ok(());
+    }
+    record.live_until_built = true;
+    write_record(headstore, view, &record).await
+}
+
+/// An activation of the view's definition `version_id`, stored as `storage`:
+/// a running build of another definition is abandoned, and the latest
+/// activation wins (`defra.view.generation.latest_wins`). So is one of this
+/// definition when the version was not active until now (`was_active` false):
+/// whatever deactivated it ended that build, and only its record is left
+/// (`defra.view.generation.reactivated`). A version stored
+/// `OnDemand` also clears the truncated mark and stops serving the stored
+/// output, whose rows are left to the sweep, as its queries run live
+/// (`defra.view.generation.activation_storage`). A stored version that
+/// replaces an `OnDemand` one (`was_on_demand`) goes on running live until its
+/// build completes. A truncated view owes a build whichever version is
+/// activated (`defra.view.truncate.view`). The build the activation owes,
+/// [`owes_build`], starts after its commit.
+pub async fn activate(
+    headstore: &NamespaceView,
+    view: u32,
+    version_id: &str,
+    storage: schema::ViewStorage,
+    was_active: bool,
+    was_on_demand: bool,
+) -> Result<()> {
+    if !storage.is_stored() {
+        return abandon_build(headstore, view, true).await;
+    }
+    let mut record = read_record(headstore, view).await?;
+    let before = record.clone();
+    record
+        .building
+        .take_if(|building| !was_active || building.version_id != version_id);
+    record.live_until_built |= was_on_demand && !record.truncated;
+    record.build_owed |= record.truncated;
+    if record == before {
+        return Ok(());
+    }
+    write_record(headstore, view, &record).await
+}
+
+/// The active version of the view changes between `Dagless` and
+/// `Materialized` (`ViewBuildStorage`'s `PatchCommit`): a running build fills
+/// its generation in the old form, so it is abandoned. What is served stays
+/// served, and the build in the new form starts after the commit
+/// ([`owes_build`]).
+pub async fn change_form(headstore: &NamespaceView, view: u32) -> Result<()> {
+    abandon_build(headstore, view, false).await
+}
+
+/// Whether a stored view whose active definition is `version_id` owes a
+/// build: none of that definition runs, and it serves no output of it, or
+/// serves it in another form than its storage asks for (`formed`,
+/// [`serves_form`](crate::tree::serves_form)), or its
+/// record marks a build as owed (`defra.view.generation.activation`,
+/// `defra.view.settings.storage.change`). A running build of another
+/// definition is one the latest activation abandoned, so it builds nothing
+/// this view waits for (`defra.view.generation.latest_wins`). After a restart,
+/// a build the record names as running is owed too, as nothing runs it any
+/// more.
+pub fn owes_build(
+    record: &GenerationRecord,
+    version_id: &str,
+    formed: bool,
+    after_restart: bool,
+) -> bool {
+    if record
+        .building
+        .as_ref()
+        .is_some_and(|building| building.version_id == version_id)
+    {
+        return after_restart;
+    }
+    record.build_owed
+        || !formed
+        || record
+            .serving
+            .as_ref()
+            .is_none_or(|serving| serving.version_id != version_id)
+}
+
+/// Truncates the view: it serves `generation`, new and empty, at once, is
+/// marked truncated until a build completes, and a running build is
+/// abandoned (`defra.view.truncate.view`). The caller removes the rows of
+/// every older generation.
+pub async fn truncate(
+    headstore: &NamespaceView,
+    view: u32,
+    generation: Generation,
+    on_demand: bool,
+) -> Result<()> {
+    let record = GenerationRecord {
+        serving: Some(generation),
+        building: None,
+        truncated: true,
+        build_owed: on_demand,
+        live_until_built: false,
+    };
+    write_record(headstore, view, &record).await
+}
+
+pub(super) fn still_building(record: &GenerationRecord, name: &str, generation: u64) -> Result<()> {
+    match &record.building {
+        Some(building) if building.id == generation => Ok(()),
+        Some(building) => Err(abandoned(
+            name,
+            AbandonReason::Activated(building.version_id.clone()),
+        )),
+        None if record.truncated => Err(abandoned(name, AbandonReason::Truncated)),
+        None => Err(abandoned(
+            name,
+            AbandonReason::Activated(
+                record
+                    .serving
+                    .as_ref()
+                    .map(|serving| serving.version_id.clone())
+                    .unwrap_or_default(),
+            ),
+        )),
+    }
+}
+
+fn abandoned(name: &str, reason: AbandonReason) -> Error {
+    Error::Abandoned {
+        view: name.to_string(),
+        reason,
+    }
+}

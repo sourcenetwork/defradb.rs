@@ -1218,13 +1218,13 @@ fn push_unique(
     fields: &mut Vec<Requestable>,
     mapping: &mut DocumentMapping,
     requestable: Requestable,
-) {
+) -> Result<()> {
     if fields.contains(&requestable) {
-        return;
+        return Ok(());
     }
     if let Requestable::Blob(blob) = &requestable {
-        if merge_blob(fields, mapping, blob) {
-            return;
+        if merge_blob(fields, mapping, blob)? {
+            return Ok(());
         }
     }
 
@@ -1256,6 +1256,7 @@ fn push_unique(
         }
     }
     fields.push(requestable);
+    Ok(())
 }
 
 /// Merges `blob` into an earlier selection of the same Blob. Answers whether there was one.
@@ -1263,7 +1264,7 @@ fn merge_blob(
     fields: &mut [Requestable],
     mapping: &mut DocumentMapping,
     blob: &BlobSelection,
-) -> bool {
+) -> Result<bool> {
     let name = blob.field.output_name();
     let earlier = fields.iter_mut().find_map(|field| match field {
         Requestable::Blob(earlier)
@@ -1274,13 +1275,13 @@ fn merge_blob(
         _ => None,
     });
     let Some(earlier) = earlier else {
-        return false;
+        return Ok(false);
     };
-    earlier.merge(blob);
+    earlier.merge(blob)?;
     for key in mapping.render_keys.iter_mut().filter(|key| key.key == name) {
         key.blob = Some(BlobRead::of_field_only(earlier));
     }
-    true
+    Ok(true)
 }
 
 /// `None` when the selection cannot be a Blob's. Only the collection tells whether it
@@ -1315,7 +1316,7 @@ fn parse_blob_field<'source>(
             "hash" if member.selection_set.items.is_empty() => blob = blob.with_hash(),
             "size" if member.selection_set.items.is_empty() => blob = blob.with_size(),
             "bytes" if member.selection_set.items.is_empty() => {
-                blob = blob.with_bytes(parse_blob_slice(member, variables)?)
+                blob.add_bytes(parse_blob_slice(member, variables)?)?;
             }
             _ => return Ok(None),
         }
@@ -1413,7 +1414,7 @@ pub(super) fn parse_selection_set<'source>(
 
                 // Merge fragment fields and mapping into our current sets
                 for frag_field in frag_fields {
-                    push_unique(&mut fields, &mut mapping, frag_field);
+                    push_unique(&mut fields, &mut mapping, frag_field)?;
                 }
             }
             Selection::InlineFragment(inline) => {
@@ -1425,7 +1426,7 @@ pub(super) fn parse_selection_set<'source>(
 
                 // Merge inline fragment fields into our current sets
                 for inline_field in inline_fields {
-                    push_unique(&mut fields, &mut mapping, inline_field);
+                    push_unique(&mut fields, &mut mapping, inline_field)?;
                 }
             }
         }
@@ -1457,7 +1458,7 @@ fn parse_field_into<'source>(
             fts
         };
 
-        push_unique(fields, mapping, Requestable::FullTextSearch(fts));
+        push_unique(fields, mapping, Requestable::FullTextSearch(fts))?;
         return Ok(());
     }
 
@@ -1470,7 +1471,7 @@ fn parse_field_into<'source>(
             similarity
         };
 
-        push_unique(fields, mapping, Requestable::Similarity(sim));
+        push_unique(fields, mapping, Requestable::Similarity(sim))?;
         return Ok(());
     }
 
@@ -1483,14 +1484,14 @@ fn parse_field_into<'source>(
             aggregate = aggregate.with_alias(a.clone());
         }
 
-        push_unique(fields, mapping, Requestable::Aggregate(aggregate));
+        push_unique(fields, mapping, Requestable::Aggregate(aggregate))?;
     } else if let Some(blob) = parse_blob_field(field, variables, fragments, visiting)? {
-        push_unique(fields, mapping, Requestable::Blob(Box::new(blob)));
+        push_unique(fields, mapping, Requestable::Blob(Box::new(blob)))?;
     } else if !field.selection_set.items.is_empty() {
         // This is a nested select (relation)
         let nested = parse_field_to_select(field, variables, fragments, visiting)?;
 
-        push_unique(fields, mapping, Requestable::Select(Box::new(nested)));
+        push_unique(fields, mapping, Requestable::Select(Box::new(nested)))?;
     } else {
         // Simple field
         let select_field = if let Some(a) = alias {
@@ -1499,7 +1500,7 @@ fn parse_field_into<'source>(
             SelectField::new(&field_name)
         };
 
-        push_unique(fields, mapping, Requestable::Field(select_field));
+        push_unique(fields, mapping, Requestable::Field(select_field))?;
     }
     Ok(())
 }

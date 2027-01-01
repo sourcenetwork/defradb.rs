@@ -1,7 +1,9 @@
 //! Queries over what is left, the current state: indexes, relations, views and
 //! subscriptions answer as over any collection.
 
-use integration_test::actions::{Actions, AddDoc, AddView, Request, SubscriptionRequest};
+use integration_test::actions::{
+    Actions, AddDoc, AddView, RefreshViews, Request, SubscriptionRequest,
+};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use serde_json::{json, Value};
@@ -87,13 +89,52 @@ fn relations_and_views_read_it() {
         ),
         AddView {
             query: "Book { title }".into(),
-            sdl: "type Titles @materialized(if: false) { title: String }".into(),
+            sdl: "type Titles @storage(mode: OnDemand) { title: String }".into(),
             ..Default::default()
         }
         .into(),
         delete("Book", "first"),
         request("query { Titles { title } }", json!({ "Titles": [{ "title": "Second" }] })),
     ]);
+}
+
+/// A stored view over a dagless collection follows creates, updates and
+/// deletes at each refresh, whichever mode stores it.
+#[test]
+#[mantra_macros::req_test("defra.dagless.query")]
+fn a_stored_view_shows_updates_after_a_refresh() {
+    for mode in ["Dagless", "Materialized"] {
+        run(vec![
+            collection("type User @dagless { name: String }"),
+            add("User", "john", json!({ "name": "John" })),
+            add("User", "ada", json!({ "name": "Ada" })),
+            AddView {
+                query: "User { name }".into(),
+                sdl: format!("type Names @storage(mode: {mode}) {{ name: String }}").into(),
+                ..Default::default()
+            }
+            .into(),
+            names(&["Ada", "John"]),
+            update("User", "john", json!({ "name": "Johnny" })),
+            RefreshViews::default().into(),
+            names(&["Ada", "Johnny"]),
+            delete("User", "ada"),
+            add("User", "fred", json!({ "name": "Fred" })),
+            RefreshViews::default().into(),
+            names(&["Fred", "Johnny"]),
+        ]);
+    }
+}
+
+fn names(expected: &[&str]) -> Actions {
+    let rows: Vec<Value> = expected
+        .iter()
+        .map(|name| json!({ "name": name }))
+        .collect();
+    request(
+        "query { Names(order: {name: ASC}) { name } }",
+        json!({ "Names": rows }),
+    )
 }
 
 /// A normal document read at a commit, by a query or by a subscription, shows

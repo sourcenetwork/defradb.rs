@@ -14,6 +14,10 @@ use super::{plan, QueryRunner};
 impl QueryRunner {
     /// `select` with its Blob selections settled, or `None` when it stands as it is.
     pub(super) async fn settled_select(&self, select: &Select) -> Result<Option<Select>> {
+        // Neither answers a collection's documents.
+        if select.collection_name == "_commits" || select.is_encrypted {
+            return Ok(None);
+        }
         // Nothing else checks the selections of a read at a commit or with `_version`.
         let is_unchecked = select.cid.is_some()
             || select.fields.iter().any(
