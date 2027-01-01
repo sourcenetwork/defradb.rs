@@ -6,6 +6,12 @@ schema and keep absence separate from a failed lookup or an empty result.
 
 Rust: crates/database/pg-compat/src/handler/execute.rs
 `translate_sql`, `execute_sql`
+Rust: crates/database/pg-compat/src/bridge/dml.rs
+`describe_target`
+Rust: crates/database/pg-compat/src/handler/protocol.rs
+`build_field_infos_for_describe`
+Rust: crates/database/pg-compat/src/handler/mod.rs
+`session_collections`, `require_collection`
 -/
 namespace PgProjectionLookup -- A client asks for rows or result columns from a named table.
 
@@ -14,6 +20,8 @@ inductive Lookup where -- The provider can answer or fail independently of a tab
   | failed (reason : String) -- The snapshot could not be read.
   | found (schema : Nat) -- Preserve the schema selected for this request.
 
+-- This covers only requests that need lookup. Describing a write without
+-- RETURNING stops at NoData before the provider is consulted.
 def resolve (request : Nat → String) : Lookup → String -- A request can run only with a known schema.
   | .missing => "42P01" -- No relation exists to query.
   | .failed reason => "XX000: " ++ reason -- Report the original failure.
