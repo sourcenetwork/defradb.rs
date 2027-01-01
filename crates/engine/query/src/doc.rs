@@ -129,6 +129,10 @@ impl Doc {
         self.refusals.extend(errors);
     }
 
+    pub(crate) fn take_refusals(&mut self) -> Vec<BlobRefusal> {
+        std::mem::take(&mut self.refusals)
+    }
+
     /// The refusals met while rendering this document.
     pub fn refusals(&self) -> &[BlobRefusal] {
         &self.refusals
