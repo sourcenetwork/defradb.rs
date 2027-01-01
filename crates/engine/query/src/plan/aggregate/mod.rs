@@ -22,7 +22,7 @@ pub use sum::{
     field_index_stores_floats, stores_floats, target_stores_floats, target_stores_floats_in, SumOp,
     SumSourceMeta, SumTotal,
 };
-pub(crate) use target_items::{distinct_group_count, select_target_items};
+pub(crate) use target_items::{distinct_group_count, page_target_items, select_target_items};
 
 use crate::document::DocumentMapping;
 use crate::planner::PlanNode;

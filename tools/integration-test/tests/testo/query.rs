@@ -131,6 +131,7 @@ mod one_to_many {
     mod simple;
     mod with_aggregate_relation_match;
     mod with_average;
+    mod with_child_filter_paths;
     mod with_cid_doc_id;
     mod with_cid_historical_relation;
     mod with_count;

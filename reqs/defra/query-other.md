@@ -432,6 +432,15 @@ A relation query returns the same matching documents when the child foreign key 
 
 A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8}}})`, also via an alias `{_alias: {books: {...}}}`) keeps authors with at least one matching book but still renders all their books; a filter on the child selection (`published(filter: ...)`) narrows only the rendered list, and two aliased children with different filters are independent. Relation conditions nest in `_and`, `_or` and `_not` (e.g. `_and: [{_not: {published: {rating: {_gt: 4.8}}}}, {_not: {published: {rating: {_lt: 4.8}}}}]` returns only the author whose only book is rated 4.8) and accept `_like` / `_ilike`.
 
+# `defra.query.one_to_many.child-filter-paths`: Filtering children through unselected relations
+
+- **Parents:** ["go.query.one_to_many.filter.parent-child"]
+- **Scenarios:** ["query::one_to_many::with_child_filter_paths::sibling_match", "query::one_to_many::with_child_filter_paths::projected_author", "query::one_to_many::with_child_filter_paths::two_author_aliases_do_not_replace_predicate_evidence", "query::one_to_many::with_child_filter_paths::noncyclic_path", "query::one_to_many::with_child_filter_paths::json_property", "query::one_to_many::with_child_filter_paths::shared_filter_counts_before_projecting_the_author", "query::one_to_many::with_child_filter_paths::inherited_author_filter_keeps_its_private_input"]
+
+`posts(filter: {author: {posts: {title: {_eq: "x"}}}})` returns both `x` and `y` for their shared author and an empty list for the author of `z`. Selecting `author { name }` once or under two different aliases does not change the match or expose the author's posts. The same rule applies to paths through distinct collections. A JSON property is read from its containing value, not followed as a relation. Only requested fields appear in the response.
+
+A parent filter can still match the author when the child returns only a title. When `posts` and `COUNT` share a filter, hiding or renaming the author's name does not discard matching posts. For two matches the count is two, or one with offset one and limit one.
+
 # `go.query.one_to_many.child-docid`: Selecting children by docID
 
 - **Parents:** ["go.query.one_to_many"]

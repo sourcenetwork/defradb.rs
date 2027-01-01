@@ -11,7 +11,7 @@ pub(crate) fn select_target_items<'a>(
     items: impl IntoIterator<Item = &'a JsonValue>,
     target: &AggregateTarget,
 ) -> Result<Vec<&'a JsonValue>> {
-    let mut selected = if let Some(filter) = &target.filter {
+    let selected = if let Some(filter) = &target.filter {
         let mut selected = Vec::new();
         for item in items {
             // The target field is projected only after matching the whole child.
@@ -29,6 +29,15 @@ pub(crate) fn select_target_items<'a>(
         items.into_iter().collect()
     };
 
+    Ok(page_target_items(selected, target))
+}
+
+/// A shared selection has already tested its predicate on the joined rows.
+/// Its aggregate still has its own order, offset and limit.
+pub(crate) fn page_target_items<'a>(
+    mut selected: Vec<&'a JsonValue>,
+    target: &AggregateTarget,
+) -> Vec<&'a JsonValue> {
     if let Some(ref order) = target.order {
         if !order.conditions.is_empty() {
             selected.sort_by(|left, right| {
@@ -58,21 +67,21 @@ pub(crate) fn select_target_items<'a>(
         }
     }
 
-    Ok(if let Some(limit) = &target.limit {
+    if let Some(limit) = &target.limit {
         let offset = usize::try_from(limit.offset)
             .unwrap_or(usize::MAX)
             .min(selected.len());
         let limit = limit
             .limit
             .map(|value| usize::try_from(value).unwrap_or(usize::MAX));
-        let available = &selected[offset..];
-        match limit {
-            Some(limit) => available.iter().take(limit).copied().collect(),
-            None => available.to_vec(),
+        if offset != 0 {
+            selected.drain(..offset);
         }
-    } else {
-        selected
-    })
+        if let Some(limit) = limit {
+            selected.truncate(limit);
+        }
+    }
+    selected
 }
 
 /// Number of distinct `group_by` keys across relation items.

@@ -39,7 +39,7 @@ impl Planner {
         let relation_field_name = child.relation_field_name.clone();
         let output_name = child.output_name.clone();
         let relation_field_index = child.relation_field_index;
-        let multi_level_paths_for_relation = child.multi_level_paths_for_relation.clone();
+        let multi_level_paths_for_relation = &child.multi_level_paths_for_relation;
         let combined_filter = child.combined_filter.take();
         let mut child_plan = child
             .child_plan
@@ -47,9 +47,37 @@ impl Planner {
             .expect("child_plan present before sub-joins");
         let mut child_scan_mapping = child.child_scan_mapping.clone();
 
-        // Recursively apply joins for any nested selections within this nested select.
-        // This handles multi-level nesting like Users -> Posts -> Comments.
-        // Note: We pass None for parent_filter since relation filters only apply at the top level.
+        // SelectNode reads the first slot by schema name. A projection of the same
+        // relation can omit or filter out the very evidence the predicate needs.
+        // Give that projection its own slot, just like a second alias, before
+        // recursive joins pick their destinations. Keep the first slot private.
+        let filter_paths = nested_select
+            .filter
+            .as_ref()
+            .map(|filter| self.relation_filter_paths(filter, &target_collection))
+            .unwrap_or_default();
+        for path in &filter_paths {
+            let name = &path[0];
+            let Some(index) = child_scan_mapping.first_index_of_name(name) else {
+                continue;
+            };
+            // Aggregates, ordering and inherited filters can also add a key
+            // here. Only a projected relation has a join to fill a new slot.
+            let projected = child_scan_mapping.render_keys.iter().position(|key| {
+                key.index == index
+                    && nested_select.fields.iter().any(|field| {
+                        matches!(field, Requestable::Select(s)
+                            if s.field.name == *name && s.field.output_name() == key.key)
+                    })
+            });
+            if let Some(position) = projected {
+                let output_index = child_scan_mapping.next_index();
+                child_scan_mapping.render_keys[position].index = output_index;
+                child_scan_mapping.add(output_index, name);
+            }
+        }
+
+        // Recursively apply joins for selections, not for the child predicate.
         //
         // IMPORTANT: We do NOT reassign child_scan_mapping from the recursive result.
         // The recursive call may modify the mapping's nested child mappings (for deeper relations),
@@ -288,6 +316,9 @@ impl Planner {
                 path.first()
                     .is_some_and(|name| !nested_joined_relations.contains(&name.as_str()))
             })
+            // Unlike inherited paths, these start at this child and must be
+            // complete even when the first relation also has a projection.
+            .chain(filter_paths.iter().map(Vec::as_slice))
             .collect();
         (child_plan, child_scan_mapping) = self.apply_multi_level_filter_joins(
             child_plan,
