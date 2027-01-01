@@ -94,15 +94,20 @@ impl Planner {
 
         // Copy _deleted virtual field from render_mapping if present.
         // _deleted is not in the schema, so it must be explicitly added to the scan mapping.
-        if let Some(deleted_render_idx) = render_mapping.first_index_of_name("_deleted") {
+        // Each alias of _deleted gets an index of its own.
+        let mut deleted_added = false;
+        for rk in &render_mapping.render_keys {
+            if render_mapping.try_find_name_from_index(rk.index) == Some("_deleted") {
+                let new_index = mapping.next_index();
+                mapping.add(new_index, "_deleted");
+                mapping.add_render_key(new_index, &rk.key);
+                deleted_added = true;
+            }
+        }
+        // A filter reads _deleted without rendering it, so it needs one index.
+        if !deleted_added && render_mapping.first_index_of_name("_deleted").is_some() {
             let new_index = mapping.next_index();
             mapping.add(new_index, "_deleted");
-            for rk in &render_mapping.render_keys {
-                if rk.index == deleted_render_idx && rk.key == "_deleted" {
-                    mapping.add_render_key(new_index, &rk.key);
-                    break;
-                }
-            }
         }
 
         // Copy type_info from render_mapping if set (for __typename support)
@@ -112,15 +117,12 @@ impl Planner {
         // actual collection name (e.g., "Author")
         if render_mapping.type_name().is_some() {
             mapping.set_type_name(&collection.name);
-            // Find the __typename render_key in render_mapping and copy it
+            // Every alias of __typename renders from the one typename index.
             if let Some(typename_index) = mapping.first_index_of_name("__typename") {
                 for rk in &render_mapping.render_keys {
                     // Find the render_key for __typename (key might be __typename or an alias)
-                    if let Some(field_name) = render_mapping.try_find_name_from_index(rk.index) {
-                        if field_name == "__typename" {
-                            mapping.add_render_key(typename_index, &rk.key);
-                            break;
-                        }
+                    if render_mapping.try_find_name_from_index(rk.index) == Some("__typename") {
+                        mapping.add_render_key(typename_index, &rk.key);
                     }
                 }
             }

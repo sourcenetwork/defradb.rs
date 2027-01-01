@@ -47,8 +47,15 @@ pub(crate) fn build_mapping(
     for requestable in &select.fields {
         if let Requestable::Field(field) = requestable {
             if field.name == "_docID" {
-                mapping.add_render_key(0, field.output_name());
-                break;
+                // Later aliases get an index of their own, as other fields do.
+                let index = if mapping.render_keys.is_empty() {
+                    0
+                } else {
+                    let index = mapping.next_index();
+                    mapping.add(index, "_docID");
+                    index
+                };
+                mapping.add_render_key(index, field.output_name());
             }
         }
     }
