@@ -528,3 +528,74 @@ fn a_view_renames_the_blob_of_a_related_document() {
     ]);
     run(actions);
 }
+
+/// Runs `requests` over a view of each storage mode, whose related documents are a
+/// collection's own and come from `source`.
+fn run_over_own(source: &str, requests: impl Fn(&str) -> Vec<Actions>) {
+    let views = [
+        ("Live", "OnDemand"),
+        ("Kept", "Dagless"),
+        ("Stored", "Materialized"),
+    ];
+    let mut actions = records(b"hello", b"ann");
+    actions.extend(views.map(|(name, mode)| {
+        AddView {
+            query: format!("Rec {{ n owner {{ {source} }} }}").into(),
+            sdl: format!("type {name} @storage(mode: {mode}) {{ n: Int owner: Own }}").into(),
+            ..Default::default()
+        }
+        .into()
+    }));
+    actions.push(RefreshViews::default().into());
+    actions.extend(views.into_iter().flat_map(|(name, _)| requests(name)));
+    run(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.view")]
+fn a_view_renames_the_blob_of_a_collections_own_document() {
+    run_over_own("face: pic { hash size bytes }", |name| {
+        vec![
+            answers(
+                &format!(
+                    "query {{ {name} {{ owner {{ f: face {{ size bytes(offset: 1, length: 1) }} }} }} }}"
+                ),
+                json!({ name: [{ "owner": { "f": { "size": 3, "bytes": "bg==" } } }] }),
+            ),
+            refused(format!("query {{ {name} {{ owner {{ face }} }} }}"), NO_MEMBERS),
+        ]
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.view")]
+fn a_view_gives_a_plain_value_the_name_of_a_blob() {
+    run_over_own("pic: name", |name| {
+        vec![answers(
+            &format!("query {{ {name} {{ owner {{ pic }} }} }}"),
+            json!({ name: [{ "owner": { "pic": "ann" } }] }),
+        )]
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.view")]
+fn a_related_document_of_a_view_selected_twice_answers_all_members_of_its_blob() {
+    run_over_own("pic { hash size bytes }", |name| {
+        vec![
+            answers(
+                &format!(
+                    "query {{ {name} {{ owner {{ pic {{ size }} }} owner {{ pic {{ bytes }} }} }} }}"
+                ),
+                json!({ name: [{ "owner": { "pic": { "size": 3, "bytes": "YW5u" } } }] }),
+            ),
+            refused(
+                format!(
+                    "query {{ {name} {{ owner {{ pic {{ bytes }} }} \
+                     owner {{ pic {{ bytes(offset: 1) }} }} }} }}"
+                ),
+                "bytes of one Blob are selected twice with different arguments. Field: pic",
+            ),
+        ]
+    });
+}
