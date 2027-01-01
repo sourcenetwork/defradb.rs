@@ -29,6 +29,7 @@ mod sequence;
 mod similarity;
 mod type_join;
 pub mod view;
+mod view_blobs;
 pub mod view_cache;
 mod view_rows;
 
@@ -71,6 +72,7 @@ pub use type_join::{
     TypeJoinMany, TypeJoinOne,
 };
 pub use view::ViewNode;
+pub(crate) use view_blobs::ViewBlobsNode;
 pub(crate) use view_rows::ViewRowsNode;
 
 /// Strip `_docID` conditions from filter for explain output.

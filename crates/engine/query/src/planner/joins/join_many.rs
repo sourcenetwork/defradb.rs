@@ -231,13 +231,23 @@ impl Planner {
                         // Build mapping for _group contents using child_scan_mapping indices
                         let mut group_mapping = DocumentMapping::new();
                         for group_field in &group_select.fields {
-                            if let Requestable::Field(f) = group_field {
-                                // Use the index from child_scan_mapping
-                                if let Some(idx) = child_scan_mapping.first_index_of_name(&f.name) {
-                                    let output_name = f.output_name().to_string();
-                                    group_mapping.add(idx, &output_name);
-                                    group_mapping.add_render_key(idx, output_name);
-                                }
+                            let field = match group_field {
+                                Requestable::Field(field) => field,
+                                Requestable::Blob(blob) => &blob.field,
+                                _ => continue,
+                            };
+                            // Use the index from child_scan_mapping
+                            let Some(idx) = child_scan_mapping.first_index_of_name(&field.name)
+                            else {
+                                continue;
+                            };
+                            let output_name = field.output_name().to_string();
+                            group_mapping.add(idx, &output_name);
+                            if let Requestable::Blob(blob) = group_field {
+                                let read = blob.read(&target_collection.name);
+                                group_mapping.add_blob_render_key(idx, output_name, read);
+                            } else {
+                                group_mapping.add_render_key(idx, output_name);
                             }
                         }
                         join_many = join_many.with_group_mapping(group_mapping);

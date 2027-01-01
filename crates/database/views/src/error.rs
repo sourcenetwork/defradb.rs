@@ -11,7 +11,7 @@ pub enum Error {
     Storage(#[from] storage::Error),
     /// The view's query failed.
     #[error("failed to execute view query: {0}")]
-    Query(#[source] query::QueryError),
+    Query(String),
     /// Reading the view's stored rows failed.
     #[error(transparent)]
     Read(#[from] query::QueryError),

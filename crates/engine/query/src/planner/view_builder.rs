@@ -9,10 +9,11 @@ use serde_json::Value;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::mapper::Select;
+use crate::mapper::{Requestable, Select};
 use crate::plan::row_key::RowKeys;
-use crate::plan::{lens_node::LensNode, view::ViewNode, SelectNode};
+use crate::plan::{lens_node::LensNode, view::ViewNode, SelectNode, ViewBlobsNode};
 use crate::planner::cached_view_builder::order_and_limit;
+use crate::planner::view_blobs::is_blob_member_json;
 use crate::planner::{PlanNode, PlanResult, Planner};
 
 impl Planner {
@@ -46,8 +47,14 @@ impl Planner {
         query_source: &schema::QuerySource,
         keyed: bool,
     ) -> Result<PlanResult> {
-        let source_select =
-            self.view_source_select(&select.collection_name, &query_source.query)?;
+        let mut source_select = self.stored_select(&query_source.query)?;
+        let source_collection = self.get_collection(&source_select.collection_name);
+        // A lens may read bytes the query does not ask for.
+        if query_source.transform.is_none() {
+            let asked: Vec<&Requestable> = select.fields.iter().collect();
+            crate::blob_select::leave_out_unasked_bytes(&mut source_select.fields, &asked);
+        }
+        let source_select = self.order_view_source(&select.collection_name, source_select);
         let source_fields_json = crate::select_decode::fields_of(&query_source.query);
 
         // Build the source plan
@@ -70,6 +77,9 @@ impl Planner {
             )?)),
             false => None,
         };
+        let has_lens = query_source.transform.is_some() && self.lens_store.is_some();
+        source_plan_result.plan =
+            ViewBlobsNode::wrap(source_plan_result.plan, &source_mapping, has_lens);
         let keys = std::mem::take(&mut source_plan_result.aggregate_internal_keys);
         source_plan_result.plan =
             self.finish_view_rows(source_plan_result.plan, source_select, keys);
@@ -83,6 +93,9 @@ impl Planner {
         // are needed for correct field renaming during JSON filtering. The
         // view's own field has the selection's alias, if it has one.
         for field_json in source_fields_json {
+            if is_blob_member_json(source_collection.as_deref(), field_json) {
+                continue;
+            }
             if let Some(inner_fields) = field_json.get("Fields").and_then(|v| v.as_array()) {
                 let field_name = field_json
                     .get("Alias")
@@ -103,9 +116,6 @@ impl Planner {
         // converts source docs to JSON, applies the transform, and converts back
         // using target_mapping. The ViewNode then does field filtering (identity
         // mapping for scalars, nested JSON filtering for relations).
-        let has_lens = query_source.transform.is_some() && self.lens_store.is_some();
-        let _ = has_lens; // suppress unused warning
-
         let (effective_source, view_source_mapping): (Box<dyn PlanNode>, DocumentMapping) =
             if let Some(ref transform_cid) = query_source.transform {
                 if let Some(ref lens_store) = self.lens_store {

@@ -7,7 +7,7 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use schema::CollectionVersion;
 use serde_json::{Map, Value as JsonValue};
 
-use crate::document::DocumentMapping;
+use crate::document::{project_blob_partial, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::fetcher::DocFetcher;
 use crate::limits::QueryLimits;
@@ -19,7 +19,10 @@ use crate::plan::{
 use crate::planner::{Doc, PlanNode};
 
 pub(crate) use super::plan_aggregates::add_aggregate_nodes;
-pub(crate) use super::plan_validation::{validate_root_select, validate_select};
+pub(crate) use super::plan_validation::{
+    blob_checks_in, validate_root_select, validate_root_select_in, validate_select_in,
+    validation_needs_collections,
+};
 
 /// ACP filter configuration for inserting PermissionFilterNode into plan trees.
 pub(crate) struct AcpFilter {
@@ -76,7 +79,7 @@ pub(crate) fn build_mapping(
                     continue;
                 }
                 let index = mapping.next_index();
-                mapping.add(index, &field.name);
+                mapping.add_schema_field_named(collection, index, &field.name);
                 mapping.add_render_key(index, field.output_name());
             }
             Requestable::Aggregate(agg) => {
@@ -106,6 +109,15 @@ pub(crate) fn build_mapping(
                 mapping.add(index, "BM25");
                 mapping.add_render_key(index, fts.output_name());
             }
+            Requestable::Blob(blob) => {
+                let index = mapping.next_index();
+                mapping.add_schema_field_named(collection, index, &blob.field.name);
+                mapping.add_blob_render_key(
+                    index,
+                    blob.field.output_name(),
+                    blob.read(&collection.name),
+                );
+            }
         }
     }
 
@@ -115,7 +127,7 @@ pub(crate) fn build_mapping(
         for field_name in filter.referenced_fields() {
             if mapping.first_index_of_name(&field_name).is_none() {
                 let index = mapping.next_index();
-                mapping.add(index, &field_name);
+                mapping.add_schema_field_named(collection, index, &field_name);
                 // Don't add render_key - we don't want to output these fields
             }
         }
@@ -126,7 +138,7 @@ pub(crate) fn build_mapping(
         for field_name in &group_by.fields {
             if mapping.first_index_of_name(field_name).is_none() {
                 let index = mapping.next_index();
-                mapping.add(index, field_name);
+                mapping.add_schema_field_named(collection, index, field_name);
                 // Don't add render_key - they may or may not be selected
             }
         }
@@ -139,7 +151,7 @@ pub(crate) fn build_mapping(
                 if let Some(ref field_name) = target.field_name {
                     if mapping.first_index_of_name(field_name).is_none() {
                         let index = mapping.next_index();
-                        mapping.add(index, field_name);
+                        mapping.add_schema_field_named(collection, index, field_name);
                         // Don't add render_key - we don't want to output these fields
                     }
                 }
@@ -149,7 +161,7 @@ pub(crate) fn build_mapping(
                     for field_name in filter.referenced_fields() {
                         if mapping.first_index_of_name(&field_name).is_none() {
                             let index = mapping.next_index();
-                            mapping.add(index, &field_name);
+                            mapping.add_schema_field_named(collection, index, &field_name);
                             // Don't add render_key - we don't want to output these fields
                         }
                     }
@@ -162,7 +174,7 @@ pub(crate) fn build_mapping(
                         for field_name in group_by.resolved_fields(collection)? {
                             if mapping.first_index_of_name(&field_name).is_none() {
                                 let index = mapping.next_index();
-                                mapping.add(index, field_name);
+                                mapping.add_schema_field_named(collection, index, &field_name);
                                 // Don't add render_key - we don't want to output these fields
                             }
                         }
@@ -188,9 +200,9 @@ pub(crate) fn build_mapping(
                 // Only add if it's a valid schema field (not an alias name)
                 // This prevents adding non-existent alias names like "UserAge"
                 // when the query uses _alias directive with a non-existent alias
-                if collection.fields.iter().any(|f| f.name == *field_name) {
+                if collection.field_by_name(field_name).is_some() {
                     let index = mapping.next_index();
-                    mapping.add(index, field_name);
+                    mapping.add_schema_field_named(collection, index, field_name);
                     // Don't add render_key - we don't want to output these fields
                 }
             }
@@ -203,7 +215,7 @@ pub(crate) fn build_mapping(
     if mapping.next_index() == 1 && mapping.render_keys.is_empty() {
         for field in &collection.fields {
             let index = mapping.next_index();
-            mapping.add(index, &field.name);
+            mapping.add_schema_field(index, field);
             mapping.add_render_key(index, &field.name);
         }
     }
@@ -537,10 +549,26 @@ pub(crate) fn build_plan(
 ///
 /// Special handling for `__typename`: if the mapping has type_info set and the
 /// render_key index matches the __typename field index, the stored type name is used.
-pub(crate) fn doc_to_json(mut doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
+pub(crate) fn doc_to_json(doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
+    let mut refusals = Vec::new();
+    let rendered = doc_to_json_with_refusals(doc, mapping, &mut refusals)?;
+    match refusals.into_iter().next() {
+        Some(error) => Err(error),
+        None => Ok(rendered),
+    }
+}
+
+/// Convert a plan Doc to JSON for output, keeping what a Blob refusal leaves
+/// answerable beside it.
+pub(crate) fn doc_to_json_with_refusals(
+    mut doc: Doc,
+    mapping: &DocumentMapping,
+    refusals: &mut Vec<QueryError>,
+) -> Result<JsonValue> {
     if doc.unrenderable_json {
         return Err(document::Error::StoredJsonTooDeep.into());
     }
+    refusals.extend(doc.refusals().cloned().map(QueryError::from));
     let mut obj = Map::new();
 
     // Get the __typename index and name if set
@@ -584,6 +612,14 @@ pub(crate) fn doc_to_json(mut doc: Doc, mapping: &DocumentMapping) -> Result<Jso
             doc.take_field(render_key.index).unwrap_or(JsonValue::Null)
         } else {
             field(&doc)
+        };
+        let value = match &render_key.blob {
+            Some(read) => {
+                let (projected, refusal) = project_blob_partial(&value, read);
+                refusals.extend(refusal.into_iter().map(QueryError::from));
+                projected
+            }
+            None => value,
         };
         obj.insert(render_key.key.clone(), value);
     }

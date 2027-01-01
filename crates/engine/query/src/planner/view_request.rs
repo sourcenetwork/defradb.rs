@@ -59,6 +59,7 @@ impl Planner {
                 let name = match asked {
                     Requestable::Field(field) => &field.name,
                     Requestable::Select(inner) => &inner.field.name,
+                    Requestable::Blob(blob) => &blob.field.name,
                     _ => continue,
                 };
                 if !answers(related, &given, name) {

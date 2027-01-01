@@ -45,7 +45,7 @@ fn blob_array_ties_match_local_bytes() {
         lww.merge(&mut state, incoming).unwrap();
         assert_eq!(
             lww.materialize(state.part()),
-            Some(NormalValue::Bytes(vec![2]))
+            Some(NormalValue::Blob(defra_core::BlobValue::inline(vec![2])))
         );
     }
 }

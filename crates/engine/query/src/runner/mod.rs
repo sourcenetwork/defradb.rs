@@ -22,6 +22,7 @@
 
 mod arrivals;
 pub(crate) mod atomic;
+mod blob_selections;
 mod chunk_access;
 mod commits;
 mod commits_height;
@@ -60,7 +61,7 @@ mod prepare_fetcher;
 #[cfg(test)]
 mod prepare_parse_tests;
 mod query;
-pub(crate) use plan::doc_to_json;
+pub(crate) use plan::doc_to_json_with_refusals;
 pub(crate) use query::RelationRowFinish;
 mod remembered;
 mod remote_authority;
@@ -824,6 +825,16 @@ impl QueryRunner {
     /// Convert a plan Doc to JSON for output.
     pub(crate) fn doc_to_json(&self, doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
         plan::doc_to_json(doc, mapping)
+    }
+
+    /// Convert a plan Doc to JSON, keeping what a Blob refusal leaves answerable.
+    pub(crate) fn doc_to_json_with_refusals(
+        &self,
+        doc: Doc,
+        mapping: &DocumentMapping,
+        refusals: &mut Vec<crate::error::QueryError>,
+    ) -> Result<JsonValue> {
+        plan::doc_to_json_with_refusals(doc, mapping, refusals)
     }
 
     /// Execute an introspection query (__schema, __type).

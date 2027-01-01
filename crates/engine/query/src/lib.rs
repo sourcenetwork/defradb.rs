@@ -46,6 +46,7 @@ pub mod subscription;
 #[cfg(test)]
 pub mod test_utils;
 
+mod blob_select;
 pub mod doc_stream;
 pub mod fetcher;
 pub mod mutator;
@@ -57,6 +58,7 @@ pub mod pooled;
 pub mod txn;
 pub mod update_parts;
 pub mod view_shape;
+mod view_source;
 
 // Re-exports for convenience
 pub use document::{DocumentMapping, RenderKey};
@@ -65,8 +67,8 @@ pub use executor::{FilterOrigin, QueryExecutor, QueryRequest, QueryResponse, Que
 pub use fetcher::{CollectionProvider, SchemaEpoch, StaticCollectionProvider, ViewStamp};
 pub use limits::{
     max_fragment_nesting_for_stack, query_thread_stack_bytes, FragmentNestingError, QueryLimits,
-    DEFAULT_MAX_FILTER_DEPTH, DEFAULT_MAX_FRAGMENT_NESTING, DEFAULT_MAX_JOIN_ROWS,
-    DEFAULT_MAX_QUERY_DEPTH, DEFAULT_MAX_QUERY_WIDTH,
+    DEFAULT_MAX_BLOB_RESPONSE_BYTES, DEFAULT_MAX_FILTER_DEPTH, DEFAULT_MAX_FRAGMENT_NESTING,
+    DEFAULT_MAX_JOIN_ROWS, DEFAULT_MAX_QUERY_DEPTH, DEFAULT_MAX_QUERY_WIDTH,
 };
 pub use mapper::{Filter, Mutation, MutationType, Select};
 pub use mutator::{
@@ -94,6 +96,7 @@ pub use txn::{
     txn_job, NoOpTransactionRegistry, SharedTurn, TransactionContext, TransactionGuard,
     TransactionHandle, TransactionRegistry, TxnJob, TxnOutput, TxnTurn,
 };
+pub use view_source::{select_blob_members, SourceCollections};
 
 pub mod prepared;
 

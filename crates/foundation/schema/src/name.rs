@@ -107,6 +107,14 @@ pub fn query_select_refusal(select: &serde_json::Value) -> Option<String> {
             if let Some(refusal) = grouped.find_map(refused) {
                 return Some(refusal);
             }
+            let mut arguments = object
+                .get("Arguments")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|arguments| arguments.keys());
+            if let Some(refusal) = arguments.find_map(|name| refused(name)) {
+                return Some(refusal);
+            }
             ["Fields", "Targets"]
                 .into_iter()
                 .filter_map(|key| object.get(key).and_then(Value::as_array))
@@ -185,6 +193,10 @@ mod tests {
             (
                 json!({"Name": "items", "GroupBy": {"Fields": ["a-b"]}}),
                 "a-b",
+            ),
+            (
+                json!({"Name": "bytes", "Arguments": {"offset": 1, "length: 2) } x": 1}}),
+                "length: 2) } x",
             ),
         ] {
             assert_eq!(

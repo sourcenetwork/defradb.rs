@@ -30,6 +30,7 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         collection: &Arc<CollectionVersion>,
         identity: Option<Did>,
+        refusals: &mut Vec<crate::error::QueryError>,
     ) -> Result<JsonValue> {
         // Build document mapping first (needed for both paths)
         let mut mapping = plan::build_mapping(select, collection)?;
@@ -162,7 +163,7 @@ impl QueryRunner {
             let mut results = crate::limits::ResultRows::new(self.context().result_memory_bytes());
 
             while plan.next().await? {
-                let json = self.doc_to_json(plan.take_value(), &mapping)?;
+                let json = self.doc_to_json_with_refusals(plan.take_value(), &mapping, refusals)?;
                 results.push(json)?;
             }
 
@@ -320,8 +321,6 @@ mod tests {
 
     #[test]
     fn stored_json_depth_error_survives_projection_and_nested_alias_filters() {
-        use std::error::Error;
-
         workers::block_on(async {
             let collection = note_collection();
             let mut doc = Document::from_json_str(
@@ -342,25 +341,21 @@ mod tests {
                 "{ Note(filter: {_or: [{_alias: {j: {_neq: null}}}]}) { j: meta } }",
                 "{ Note(filter: {_and: [{_alias: {j: {_neq: null}}}]}) { j: meta } }",
             ] {
-                let error = runner.execute_query(query).await.unwrap_err();
+                let response = runner.execute_query(query).await;
+                assert!(response.has_errors());
                 assert_eq!(
-                    error.to_string(),
+                    response.errors[0].message,
                     document::Error::StoredJsonTooDeep.to_string()
                 );
-                assert!(matches!(
-                    error
-                        .source()
-                        .and_then(|cause| cause.downcast_ref::<document::Error>()),
-                    Some(document::Error::StoredJsonTooDeep)
-                ));
             }
 
             let data = runner
                 .execute_query(
                     r#"{ Note(filter: {_or: [{status: {_eq: "closed"}}]}) { j: meta } }"#,
                 )
-                .await
-                .unwrap();
+                .await;
+            assert!(!data.has_errors(), "{:?}", data.errors);
+            let data = data.data.unwrap();
             assert_eq!(data["Note"], serde_json::json!([]));
         })
         .unwrap()
@@ -375,7 +370,9 @@ mod tests {
             matching: Note(filter: {{_docID: {{_eq: "{id}"}}, owner: {{_eq: "shared"}}}}) {{ _docID owner }}
             rejected: Note(filter: {{_docID: {{_eq: "{id}"}}, owner: {{_eq: "other"}}}}) {{ _docID }}
             missing: Note(filter: {{_docID: {{_eq: "missing"}}, owner: {{_eq: "shared"}}}}) {{ _docID }}
-        }}"#)).await.unwrap();
+        }}"#)).await;
+        assert!(!data.has_errors(), "{:?}", data.errors);
+        let data = data.data.unwrap();
         assert_eq!(data["matching"][0]["_docID"], id);
         assert_eq!(data["rejected"], serde_json::json!([]));
         assert_eq!(data["missing"], serde_json::json!([]));
@@ -394,7 +391,9 @@ mod tests {
         let data = runner.execute_query(&format!(r#"{{
             matching: Note(filter: {{_docID: {{_eq: "{id}"}}, owner: {{_eq: "shared"}}, status: {{_eq: "open"}}}}, order: {{owner: ASC}}) {{ _docID }}
             rejected: Note(filter: {{_docID: {{_eq: "{id}"}}, owner: {{_eq: "shared"}}, status: {{_eq: "closed"}}}}, order: {{owner: ASC}}) {{ _docID }}
-        }}"#)).await.unwrap();
+        }}"#)).await;
+        assert!(!data.has_errors(), "{:?}", data.errors);
+        let data = data.data.unwrap();
         assert_eq!(data["matching"][0]["_docID"], id);
         assert_eq!(data["rejected"], serde_json::json!([]));
         assert_eq!(reads.load(Ordering::Relaxed), 2);
@@ -418,8 +417,9 @@ mod tests {
                         eq_count: COUNT(Note: {{filter: {{_docID: {{_eq: "{id}"}}}}}})
                     }}"#
                 ))
-                .await
-                .unwrap();
+                .await;
+            assert!(!data.has_errors(), "{:?}", data.errors);
+            let data = data.data.unwrap();
             assert_eq!(data["eq_plain"][0]["_docID"], id);
             assert_eq!(data["eq_limit"][0]["_docID"], id);
             assert_eq!(data["eq_scoped"][0]["_docID"], id);
@@ -447,8 +447,9 @@ mod tests {
                         count_miss: COUNT(Note: {{filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{meta: {{k: {{_eq: "other"}}}}}}]}}}})
                     }}"#
                 ))
-                .await
-                .unwrap();
+                .await;
+            assert!(!data.has_errors(), "{:?}", data.errors);
+            let data = data.data.unwrap();
             assert_eq!(data["matching"][0]["_docID"], id);
             assert_eq!(data["rejected"], serde_json::json!([]));
             assert_eq!(data["nested_and"][0]["_docID"], id);

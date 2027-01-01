@@ -104,7 +104,7 @@ fn scalar_fields_reindex_to_native_values() {
 }
 
 #[test]
-fn blob_field_remains_hex_text_after_lens_materialization() {
+fn blob_field_reads_base64_after_lens_materialization() {
     let collection = Collection::new(
         CollectionVersion::new(
             "Files",
@@ -120,24 +120,54 @@ fn blob_field_remains_hex_text_after_lens_materialization() {
         crdt::Crdts::default(),
     );
     let mut lens_doc = LensDoc::new();
-    lens_doc.insert("data".to_string(), serde_json::json!("00ff"));
+    lens_doc.insert("data".to_string(), serde_json::json!("AP8="));
 
     let migrated = lens_doc_to_document(
         lens_doc,
         &Document::new(collection.schema_arc()),
         &collection,
     );
-    assert_eq!(
-        migrated.get("data"),
-        Some(&document::NormalValue::String("00ff".to_string()))
-    );
+    let blob = document::NormalValue::Blob(defra_core::BlobValue::inline(vec![0x00, 0xff]));
+    assert_eq!(migrated.get("data"), Some(&blob));
 
     let persisted =
         Document::from_cbor(&migrated.to_cbor().unwrap(), collection.schema_arc()).unwrap();
-    assert_eq!(
-        persisted.get("data"),
-        Some(&document::NormalValue::String("00ff".to_string()))
+    assert_eq!(persisted.get("data"), Some(&blob));
+}
+
+#[test]
+fn a_blob_survives_the_lens_round_trip_as_a_blob() {
+    let collection = Collection::new(
+        CollectionVersion::new(
+            "Files",
+            "v2",
+            "files",
+            vec![FieldDescription::new(
+                "1",
+                "data",
+                FieldKind::blob(),
+                schema::CType::LwwRegister,
+            )],
+        ),
+        crdt::Crdts::default(),
     );
+    let blob = defra_core::BlobValue::inline(vec![0x00, 0xff]);
+    let mut original = Document::new(collection.schema_arc());
+    original
+        .set("data", document::NormalValue::Blob(blob.clone()))
+        .unwrap();
+
+    let lens_doc = db::LensedDocFetcher::doc_to_lens_doc(&original).unwrap();
+    let migrated = lens_doc_to_document(lens_doc, &original, &collection);
+
+    match migrated.get("data") {
+        Some(document::NormalValue::Blob(round_tripped)) => {
+            assert_eq!(round_tripped.id(), blob.id());
+            assert_eq!(round_tripped.body(), blob.body());
+            assert_eq!(round_tripped.inline_bytes(), Some(&[0x00, 0xff][..]));
+        }
+        other => panic!("a Blob the lens did not change must come back as a Blob (got {other:?})"),
+    }
 }
 
 #[test]
