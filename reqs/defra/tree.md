@@ -1,6 +1,6 @@
 # `defra.tree`: A file tree kept in a collection
 
-- **Status:** "proposed"
+- **Parents:** ["defra"]
 
 An app that embeds the node keeps files and folders in the database and works on them by path: it lists a folder, reads and writes a file, changes a part of one, and renames, moves, copies and removes. The tree is an ordinary collection with one document per file or folder, so its files have the access control, the history and the sync every document has, and any query reads it. The library over it is the `file-tree` crate. It stores nothing a query could not have stored.
 
@@ -42,9 +42,9 @@ Renaming a file and moving it to another folder change the `name` and the `paren
 # `defra.tree.remove`: Removing a folder takes what is in it
 
 - **Parents:** ["defra.tree"]
-- **Scenarios:** ["moves::a_full_folder_goes_only_when_asked"]
+- **Scenarios:** ["moves::a_full_folder_goes_only_when_asked", "moves::a_removal_leaves_the_folder_the_removed_one_is_shown_in"]
 
-Removing a file deletes its document. Removing a folder that has entries is refused as `folder is not empty: /music`, unless the caller asks for everything in it; then the folder and all that is below it go in one transaction, or nothing does. What the caller may not read does not keep a folder: it is left a stray (`defra.tree.apart`).
+Removing a file deletes its document. Removing a folder that has entries is refused as `folder is not empty: /music`, unless the caller asks for everything in it; then the folder and all that is below it go in one transaction, or nothing does. What is below is what the tree shows there: of two folders that lead to each other, removing the inner one leaves the one it is shown in. What the caller may not read does not keep a folder: it is left a stray (`defra.tree.apart`).
 
 # `defra.tree.apart`: What people do apart never loses a file
 
