@@ -90,7 +90,9 @@ impl<'n> FileTree<'n> {
         if entry.folder {
             let below = rows::below(&txn, &self.collection, std::slice::from_ref(&entry.id)).await;
             let (kept, below) = keep(txn, below).await?;
-            if !below.is_empty() {
+            let above = self.stray_above(&kept, &entry).await;
+            let (kept, above) = keep(kept, above).await?;
+            if below.iter().any(|child| Some(&child.id) != above.as_ref()) {
                 return refuse(kept, Error::NotEmpty(path.to_string())).await;
             }
             txn = kept;
@@ -115,8 +117,12 @@ impl<'n> FileTree<'n> {
         let Some(entry) = found else {
             return refuse(txn, Error::TheTop(path.to_string())).await;
         };
+        let above = self.stray_above(&txn, &entry).await;
+        let (kept, above) = keep(txn, above).await?;
+        txn = kept;
         let mut seen: RapidHashSet<String> = RapidHashSet::new();
         seen.insert(entry.id.clone());
+        seen.extend(above);
         let mut ordered = vec![entry.id.clone()];
         let mut level = ordered.clone();
         while !level.is_empty() {
@@ -196,30 +202,34 @@ impl<'n> FileTree<'n> {
 
     /// Writes the shown folder of a ring the entry is in to the top.
     async fn untangle<'x>(&self, txn: TxnNode<'x>, entry: &Entry) -> Result<TxnNode<'x>> {
-        if !entry.folder {
-            return Ok(txn);
-        }
-        let up = self.walk(&txn, &entry.id).await;
-        let (txn, (way, closed)) = keep(txn, up).await?;
-        let Some(closed) = closed else {
+        let above = self.stray_above(&txn, entry).await;
+        let (txn, above) = keep(txn, above).await?;
+        let Some(stray) = above else {
             return Ok(txn);
         };
-        let ring = way.ring(&closed);
-        if !ring.iter().any(|seen| seen == &entry.id) {
-            return Ok(txn);
-        }
-        let Some(stray) = stray_of(ring) else {
-            return Ok(txn);
-        };
-        if stray == &entry.id {
-            return Ok(txn);
-        }
         let input = json!({ "parent": "" });
-        let updated = rows::update(&txn, &self.collection, stray, input)
+        let updated = rows::update(&txn, &self.collection, &stray, input)
             .await
             .and_then(|entry| entry.ok_or_else(|| Error::NoEntry(stray.to_string())));
         let (txn, _shown) = keep(txn, updated).await?;
         Ok(txn)
+    }
+
+    /// The stray of the ring `entry` is in. It is shown above `entry`, though its parents
+    /// lead to `entry` too.
+    async fn stray_above(&self, txn: &TxnNode<'_>, entry: &Entry) -> Result<Option<String>> {
+        if !entry.folder {
+            return Ok(None);
+        }
+        let (way, closed) = self.walk(txn, &entry.id).await?;
+        let Some(closed) = closed else {
+            return Ok(None);
+        };
+        let ring = way.ring(&closed);
+        if !ring.iter().any(|seen| seen == &entry.id) {
+            return Ok(None);
+        }
+        Ok(stray_of(ring).filter(|stray| **stray != entry.id).cloned())
     }
 
     /// The way up from `start` by parents, and the folder a ring closed on.

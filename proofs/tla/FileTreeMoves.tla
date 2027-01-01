@@ -7,11 +7,14 @@
 \* WHAT CAN GO WRONG. Ann moves folder 1 into folder 2. At the same time Bob
 \* moves folder 2 into folder 1. Each move is fine alone. After the exchange 1
 \* is inside 2 and 2 is inside 1: a loop, and neither is in the tree any more.
-\* Or Ann deletes an empty folder while Bob moves something into it.
+\* Or Ann deletes an empty folder while Bob moves something into it. Or Ann deletes
+\* 2 with all that is in it. She is shown 2 inside 1, but the document of 1 says it
+\* is in 2, and 1 must not go with it.
 \*
 \* WHAT MUST NEVER HAPPEN. A folder that is not deleted must never vanish from
 \* the tree, two machines with the same documents must never show two trees, and
-\* a move must change the place of the moved folder and of nothing else.
+\* a move must change the place of the moved folder and of nothing else. A removal
+\* must take the folder and what is shown below it, and nothing else.
 \*
 \* THE RULE. Nothing is repaired behind anyone's back. The tree is READ from the
 \* documents: a folder whose parent is gone is shown at the top, and of the
@@ -19,7 +22,8 @@
 \* who then moves a folder of that loop also writes down where the shown one is.
 \*
 \* Code it models:
-\*   crates/entry-points/file-tree/src/moves.rs `rename`, `refuse_into_itself`, `untangle`, `walk`
+\*   crates/entry-points/file-tree/src/moves.rs `rename`, `refuse_into_itself`, `untangle`, `walk`,
+\*     `remove`, `remove_all`, `stray_above`
 \*   crates/entry-points/file-tree/src/strays.rs `strays`
 EXTENDS Naturals, FiniteSets
 \* How many folders there are; their IDs are 1 to this number.
@@ -40,6 +44,8 @@ CONSTANT PickById
 CONSTANT LiftOrphans
 \* GUARD: a move of a folder in a loop writes down the shown place of the other.
 CONSTANT PinShown
+\* GUARD: a removal takes what is shown below the folder, not what its documents say.
+CONSTANT RemoveShown
 
 \* The folders.
 Folders == 1..Count
@@ -63,10 +69,13 @@ VARIABLES
   moves,
   \* placed is FALSE once a move did not put its folder where the person asked.
   placed,
-  \* still is FALSE once a move changed the shown place of another folder.
-  still
+  \* still is FALSE once a move or a removal changed the shown place of another folder.
+  still,
+  \* spared is FALSE once a removal took a folder that was not shown below the
+  \* removed one.
+  spared
 \* All state variables together.
-vars == <<reg, dead, last, moves, placed, still>>
+vars == <<reg, dead, last, moves, placed, still, spared>>
 
 \* The parent of x as the document at machine n says it, but a deleted parent
 \* counts as the top when orphans are lifted.
@@ -116,6 +125,7 @@ Init ==
   /\ moves = 0
   /\ placed = TRUE
   /\ still = TRUE
+  /\ spared = TRUE
 
 \* What arrived last, kept only for the broken rule that looks at it.
 Arrived(n, x) == last' = IF PickById THEN last ELSE [last EXCEPT ![n] = x]
@@ -149,15 +159,26 @@ Move(n, x, to) ==
      /\ LET after == Shown(reg'[n], dead[n], last'[n])
         IN /\ placed' = (placed /\ after[x] = to)
            /\ still' = (still /\ \A y \in Live(n) \ {x} : after[y] = tree[y])
-     /\ UNCHANGED dead
+     /\ UNCHANGED <<dead, spared>>
 
-\* A person at machine n deletes folder x, which is shown empty there.
-Delete(n, x) ==
-  /\ MayDelete
-  /\ x \in Live(n)
-  /\ \A y \in Live(n) : Tree(n)[y] # x
-  /\ dead' = [dead EXCEPT ![n] = @ \cup {x}]
-  /\ UNCHANGED <<reg, last, moves, placed, still>>
+\* A person at machine n removes folder x with all that is below it. An empty
+\* folder has nothing below it, so this is the plain removal too.
+Remove(n, x) ==
+  LET tree == Tree(n)
+      \* The live folders below x in the tree the person is shown.
+      shown == {y \in Live(n) \ {x} : x \in Up(tree, y)}
+      \* The live folders below x when every document is believed.
+      stored == {y \in Live(n) \ {x} : x \in Up(Raw(reg[n], dead[n]), y)}
+      \* What goes besides x.
+      below == IF RemoveShown THEN shown ELSE stored
+  IN /\ MayDelete
+     /\ x \in Live(n)
+     /\ dead' = [dead EXCEPT ![n] = @ \cup {x} \cup below]
+     /\ spared' = (spared /\ below \subseteq shown)
+     \* Every folder that stays is shown where it was.
+     /\ LET after == Shown(reg[n], dead'[n], last[n])
+        IN still' = (still /\ \A y \in Live(n) \ ({x} \cup below) : after[y] = tree[y])
+     /\ UNCHANGED <<reg, last, moves, placed>>
 
 \* Machine m receives the document of folder x from machine n: the newer parent
 \* wins, and a deletion stays.
@@ -168,12 +189,12 @@ Receive(n, m, x) ==
             THEN [reg EXCEPT ![m][x] = reg[n][x]] ELSE reg
   /\ dead' = IF x \in dead[n] THEN [dead EXCEPT ![m] = @ \cup {x}] ELSE dead
   /\ Arrived(m, x)
-  /\ UNCHANGED <<moves, placed, still>>
+  /\ UNCHANGED <<moves, placed, still, spared>>
 
-\* One step: somebody moves, somebody deletes, or one document arrives.
+\* One step: somebody moves, somebody removes, or one document arrives.
 Next ==
   \/ \E n \in Nodes, x \in Folders, to \in Places : Move(n, x, to)
-  \/ \E n \in Nodes, x \in Folders : Delete(n, x)
+  \/ \E n \in Nodes, x \in Folders : Remove(n, x)
   \/ \E n, m \in Nodes, x \in Folders : Receive(n, m, x)
 \* Start as Init says, then take any steps.
 Spec == Init /\ [][Next]_vars
@@ -192,6 +213,9 @@ INV_SameDocumentsSameTree ==
 \* Right after a move the folder is shown where the person put it.
 INV_MovedWhereAsked == placed
 
-\* A move changes the place of no other folder.
+\* A move or a removal changes the place of no other folder.
 INV_NothingElseMoves == still
+
+\* A removal takes the folder and what is shown below it, and nothing else.
+INV_NothingElseGoes == spared
 =============================================================================
