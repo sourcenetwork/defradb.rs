@@ -673,6 +673,11 @@ impl Planner {
             0,
             select.exhaustive,
             filter_for_joins,
+            filter_for_relation_paths
+                .as_ref()
+                .filter(|_| is_complex_filter)
+                .map(|filter| filter.conditions())
+                .as_slice(),
             &[select.field.output_name().to_string()],
         )?;
         plan = joins_result.0;

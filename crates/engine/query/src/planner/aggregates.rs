@@ -49,14 +49,7 @@ impl Planner {
                             ))
                         })?;
 
-                let similarity_index = mapping
-                    .try_find_index_from_render_key(sim.output_name())
-                    .ok_or_else(|| {
-                        QueryError::internal(format!(
-                            "similarity output '{}' not found in mapping render keys",
-                            sim.output_name()
-                        ))
-                    })?;
+                let similarity_index = super::chunk_similarity::similarity_slot(mapping, sim)?;
 
                 plan = Box::new(SimilarityNode::new(
                     plan,
@@ -102,14 +95,15 @@ impl Planner {
     ) -> Result<Box<dyn PlanNode>> {
         for field in &select.fields {
             if let Requestable::FullTextSearch(fts) = field {
-                let score_index = mapping
-                    .try_find_index_from_render_key(fts.output_name())
-                    .ok_or_else(|| {
-                        QueryError::internal(format!(
-                            "BM25 score output '{}' not found in mapping render keys",
-                            fts.output_name()
-                        ))
-                    })?;
+                let score_index =
+                    mapping
+                        .score_output_index(fts.output_name())
+                        .ok_or_else(|| {
+                            QueryError::internal(format!(
+                                "BM25 score output '{}' not found in mapping render keys",
+                                fts.output_name()
+                            ))
+                        })?;
 
                 let score_key = Planner::fts_score_key(scope_path, fts.output_name());
                 let precomputed = self.fts_scores.get(&score_key).cloned().unwrap_or_default();

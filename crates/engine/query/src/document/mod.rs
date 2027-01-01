@@ -10,3 +10,7 @@ pub use convert::{
 pub use mapping::{DocumentMapping, RenderKey, DOC_ID_FIELD_INDEX};
 
 pub(crate) use convert::{filter_mapping, matches_document_filter};
+
+/// A colon cannot occur in a requested GraphQL name. A predicate temporarily
+/// owns the schema name when an output alias would otherwise replace its value.
+pub(crate) const ROOT_FILTER_ALIAS: &str = "__root_filter_alias:";

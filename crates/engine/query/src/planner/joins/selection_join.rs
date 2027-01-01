@@ -7,7 +7,7 @@ use rapidhash::RapidHashMap;
 
 use schema::CollectionVersion;
 
-use crate::document::DocumentMapping;
+use crate::document::{DocumentMapping, ROOT_FILTER_ALIAS};
 use crate::error::{QueryError, Result};
 use crate::mapper::{Filter, Select};
 use crate::planner::PlanNode;
@@ -35,6 +35,7 @@ impl Planner {
         depth: usize,
         ancestor_exhaustive: bool,
         parent_filter: Option<&Filter>,
+        root_conditions: &[&super::RootConditions],
         scope_path: &[String],
     ) -> Result<Box<dyn PlanNode>> {
         if let Some(join) = &nested_select.general_join {
@@ -113,13 +114,29 @@ impl Planner {
             &multi_level_paths_for_relation,
         );
 
+        let child_conditions = if depth == 0 && multi_level_paths_for_relation.is_empty() {
+            Vec::new()
+        } else {
+            child_mapping::retain_root_filter_inputs(
+                &mut child_scan_mapping,
+                root_conditions,
+                relation_field_name,
+            )
+        };
+
         // Get the relation field index in the parent mapping.
         // First try by render_key (for aliased fields), then fall back to name lookup.
         // The fallback handles relation fields inside _group which are added without render_keys.
         // A _group relation the group level also renders gets a slot of its own: each join
         // stores the relation rendered with its own selection, so a shared slot would
         // render the group-level relation with the _group selection.
-        let group_level_index = mapping.try_find_index_from_render_key(output_name);
+        // A relation alias can itself shadow a root filter input. Its original
+        // slot still owns the join, not the schema key added for the predicate.
+        let group_level_index = mapping
+            .render_keys
+            .iter()
+            .find(|rk| rk.key.strip_prefix(ROOT_FILTER_ALIAS).unwrap_or(&rk.key) == output_name)
+            .map(|rk| rk.index);
         let relation_field_index = if group_index.is_some() && group_level_index.is_some() {
             let index = mapping.next_index();
             mapping.add(index, relation_field_name);
@@ -183,6 +200,7 @@ impl Planner {
             aggregate_internal_keys,
             depth,
             ancestor_exhaustive,
+            &child_conditions,
             scope_path,
         )?;
 

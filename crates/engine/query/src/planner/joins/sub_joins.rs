@@ -33,6 +33,7 @@ impl Planner {
         aggregate_internal_keys: &mut RapidHashMap<String, (String, String)>,
         depth: usize,
         ancestor_exhaustive: bool,
+        root_conditions: &[&super::RootConditions],
         scope_path: &[String],
     ) -> Result<bool> {
         let target_collection = child.target_collection.clone();
@@ -74,7 +75,8 @@ impl Planner {
                 child_scan_mapping.clone(),
                 depth + 1,
                 ancestor_exhaustive || select.exhaustive,
-                None, // Nested relation filters handled differently
+                None, // Never use inherited root conditions to filter the children.
+                root_conditions,
                 &{
                     let mut child_scope_path = scope_path.to_vec();
                     child_scope_path.push(output_name.clone());

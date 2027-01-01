@@ -43,6 +43,10 @@ use crate::error::QueryError;
 use crate::mapper::Select;
 use crate::planner::PlanNode;
 
+/// Conditions the root SelectNode will read from the joined JSON. Unlike a
+/// parent filter, these describe fields to materialize, never rows to discard.
+type RootConditions = serde_json::Map<String, serde_json::Value>;
+
 impl Planner {
     /// Apply join nodes for nested selects (relation fields)
     ///
@@ -61,6 +65,7 @@ impl Planner {
         depth: usize,
         ancestor_exhaustive: bool,
         parent_filter: Option<&crate::mapper::Filter>,
+        root_conditions: &[&RootConditions],
         scope_path: &[String],
     ) -> JoinResult {
         // Internal keys for aggregate relation data when there's a collision with a relation selection.
@@ -129,6 +134,7 @@ impl Planner {
                 depth,
                 ancestor_exhaustive,
                 parent_filter,
+                root_conditions,
                 scope_path,
             )?;
         }

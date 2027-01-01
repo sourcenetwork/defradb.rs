@@ -12,6 +12,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 use web_time::Instant;
 
+use crate::document::ROOT_FILTER_ALIAS;
 use crate::error::{QueryError, Result};
 use crate::mapper::{FullTextSearch, Requestable, Select};
 use crate::plan::{compare_json_values, resolve_nested_field, ReadGate};
@@ -932,7 +933,14 @@ impl QueryRunner {
         let json_score = serde_json::Number::from_f64(score)
             .map(JsonValue::Number)
             .unwrap_or(JsonValue::Null);
-        obj.insert(output_name.to_string(), json_score);
+        // Scoped scoring runs after the root test. The score now owns the
+        // public key for sorting; don't let projection restore an older score.
+        obj.retain(|key, _| key.strip_prefix(ROOT_FILTER_ALIAS) != Some(output_name));
+        if let Some(value) = obj.get_mut(output_name) {
+            *value = json_score;
+        } else {
+            obj.insert(output_name.to_string(), json_score);
+        }
     }
 
     pub(crate) fn sort_relation_items(items: &mut [JsonValue], order_by: &crate::mapper::OrderBy) {

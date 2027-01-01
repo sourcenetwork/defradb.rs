@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tracing::{debug, instrument};
 use web_time::Instant;
 
+use crate::document::ROOT_FILTER_ALIAS;
 use crate::error::Result;
 use crate::executor::GqlWarning;
 use crate::mapper::{Requestable, Select};
@@ -18,6 +19,73 @@ use super::super::fetcher::FetcherWrapper;
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 use super::nested_profile::{NestedQueryProfile, ScopedFulltextProfile};
+
+/// Compile the public relation shape once, before visiting the joined rows.
+struct RelationProjection<'a> {
+    name: &'a str,
+    allowed: RapidHashSet<&'a str>,
+    children: Vec<Self>,
+}
+
+impl<'a> RelationProjection<'a> {
+    fn collect(select: &'a Select) -> Vec<Self> {
+        let mut projections = Vec::new();
+        for field in &select.fields {
+            let Requestable::Select(nested) = field else {
+                continue;
+            };
+            if nested.field.name == "GROUP" {
+                continue;
+            }
+            let mut allowed = RapidHashSet::new();
+            for field in &nested.fields {
+                allowed.insert(match field {
+                    Requestable::Field(f) => f.output_name(),
+                    Requestable::Select(s) => s.field.output_name(),
+                    Requestable::Aggregate(a) => a.output_name(),
+                    Requestable::Similarity(s) => s.output_name(),
+                    Requestable::FullTextSearch(fts) => fts.output_name(),
+                });
+            }
+            projections.push(Self {
+                name: nested.field.output_name(),
+                allowed,
+                children: Self::collect(nested),
+            });
+        }
+        projections
+    }
+
+    fn project(&self, parent: &mut serde_json::Map<String, JsonValue>) {
+        let Some(value) = parent.get_mut(self.name) else {
+            return;
+        };
+        let items = match value {
+            JsonValue::Array(items) => items.as_mut_slice(),
+            item => std::slice::from_mut(item),
+        };
+        for item in items {
+            if let Some(obj) = item.as_object_mut() {
+                let mut aliases = Vec::new();
+                obj.retain(|key, value| {
+                    if let Some(name) = key.strip_prefix(ROOT_FILTER_ALIAS) {
+                        if self.allowed.contains(name) {
+                            aliases.push((name.to_owned(), value.take()));
+                        }
+                        return false;
+                    }
+                    self.allowed.contains(key.as_str())
+                });
+                // The root predicate has consumed the schema value. Restore
+                // its public namesake before projecting any nested aliases.
+                obj.extend(aliases);
+                for child in &self.children {
+                    child.project(obj);
+                }
+            }
+        }
+    }
+}
 
 impl QueryRunner {
     /// Execute a query with nested selections using the Planner.
@@ -293,67 +361,16 @@ impl QueryRunner {
         mut results: Vec<JsonValue>,
         select: &Select,
     ) -> Vec<JsonValue> {
-        // Build map of relation output_name -> allowed sub-field names
-        let mut relation_allowed_fields: Vec<(String, RapidHashSet<String>)> = Vec::new();
-
-        for requestable in &select.fields {
-            if let Requestable::Select(nested_select) = requestable {
-                if nested_select.field.name == "GROUP" {
-                    continue;
-                }
-                let mut allowed = RapidHashSet::new();
-                // _docID is always implicit
-                allowed.insert("_docID".to_string());
-                for sub_field in &nested_select.fields {
-                    match sub_field {
-                        Requestable::Field(f) => {
-                            allowed.insert(f.output_name().to_string());
-                        }
-                        Requestable::Select(s) => {
-                            allowed.insert(s.field.output_name().to_string());
-                        }
-                        Requestable::Aggregate(a) => {
-                            allowed.insert(a.output_name().to_string());
-                        }
-                        Requestable::Similarity(s) => {
-                            allowed.insert(s.output_name().to_string());
-                        }
-                        Requestable::FullTextSearch(fts) => {
-                            allowed.insert(fts.output_name().to_string());
-                        }
-                    }
-                }
-                relation_allowed_fields
-                    .push((nested_select.field.output_name().to_string(), allowed));
-            }
-        }
-
-        if relation_allowed_fields.is_empty() {
+        if results.is_empty() {
             return results;
         }
-
-        for result in &mut results {
-            if let JsonValue::Object(ref mut obj) = result {
-                for (relation_name, allowed_fields) in &relation_allowed_fields {
-                    if let Some(relation_data) = obj.get_mut(relation_name.as_str()) {
-                        match relation_data {
-                            JsonValue::Array(items) => {
-                                for item in items.iter_mut() {
-                                    if let JsonValue::Object(item_obj) = item {
-                                        item_obj.retain(|k, _| allowed_fields.contains(k));
-                                    }
-                                }
-                            }
-                            JsonValue::Object(item_obj) => {
-                                item_obj.retain(|k, _| allowed_fields.contains(k));
-                            }
-                            _ => {}
-                        }
-                    }
+        for projection in RelationProjection::collect(select) {
+            for result in &mut results {
+                if let Some(obj) = result.as_object_mut() {
+                    projection.project(obj);
                 }
             }
         }
-
         results
     }
 
