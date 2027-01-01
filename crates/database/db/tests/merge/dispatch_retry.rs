@@ -16,6 +16,7 @@ fn a_single_retry_discards_uncommitted_wakes() {
             authorization: block.explicit_replay_authorization,
             is_recovery: false,
             is_schema_block: false,
+            is_embedded_type: false,
             is_restore: false,
             history_rejection: None,
         })

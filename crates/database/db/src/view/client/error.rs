@@ -26,6 +26,10 @@ pub enum ViewError {
     /// The lens transform CID names no lens the node holds.
     #[error("lens CID not found: {0}")]
     TransformMissing(String),
+    /// A module of the view's lens declares an unknown scope, or `Fn`
+    /// without a `group` export.
+    #[error(transparent)]
+    LensScope(lens::Error),
     /// A `@policy` names a resource its policy cannot guard a collection with.
     #[error("schema policy validation error: {0}")]
     Policy(#[source] acp::Error),
@@ -51,6 +55,7 @@ impl ViewError {
     pub(super) fn create(error: crate::Error) -> Self {
         match error {
             crate::Error::ViewTransformMissing(cid) => Self::TransformMissing(cid),
+            crate::Error::ViewLensScope(error) => Self::LensScope(error),
             crate::Error::ViewBuild(error) => Self::Refresh(*error),
             crate::Error::ViewBootstrap(error) => Self::DownsampleBootstrap(*error),
             crate::Error::InvalidViewDownsample(error) => Self::InvalidDownsample(*error),

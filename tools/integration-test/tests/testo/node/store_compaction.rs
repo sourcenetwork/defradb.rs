@@ -64,7 +64,7 @@ fn node_at(dir: &Path, idle: Duration, close: Duration) -> impl std::future::Fut
         .l0_compaction_trigger(64)
         .level0_slowdown_writes_trigger(128)
         .level0_stop_writes_trigger(256);
-    let builder = Node::builder()
+    let builder = integration_test::node_builder()
         .data_path(dir)
         .with_signing_key(SigningKey::Secp256k1(SIGNING_KEY.to_vec()))
         .with_regolith_options(options)
@@ -485,7 +485,7 @@ impl Action for InMemoryNode {
         state.block_on(async {
             // No data path: the node's store lives in memory, with nothing on
             // disk to compact, however much is written and whatever the periods.
-            let node = Node::builder()
+            let node = integration_test::node_builder()
                 .with_compact_idle_after(IDLE)
                 .with_compact_on_close_budget(PATIENCE)
                 .build()

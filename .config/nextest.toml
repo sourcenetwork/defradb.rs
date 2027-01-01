@@ -18,6 +18,9 @@ command = { command-line = ".config/build-test-binaries.sh vera", relative-to = 
 [scripts.setup.conformance-binary]
 command = { command-line = ".config/build-test-binaries.sh conformance", relative-to = "workspace-root" }
 
+[scripts.setup.convert-binaries]
+command = { command-line = ".config/build-test-binaries.sh convert", relative-to = "workspace-root" }
+
 [profile.default]
 slow-timeout = { period = "60s" }
 
@@ -48,6 +51,11 @@ setup = "vera-binary"
 [[profile.default.scripts]]
 filter = "package(conformance) & kind(test) & !binary(lean_conformance)"
 setup = "conformance-binary"
+
+# The tests that convert a Go store need the Go converter.
+[[profile.default.scripts]]
+filter = "package(integration-test) & binary(testo) & test(/^backup::convert_store::/)"
+setup = "convert-binaries"
 
 [profile.ci]
 fail-fast = false
