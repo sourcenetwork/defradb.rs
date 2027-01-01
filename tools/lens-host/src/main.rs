@@ -1,7 +1,7 @@
 use std::io::{Error as IoError, ErrorKind, Read};
 use std::path::PathBuf;
 
-use lens::{LensConfig, LensModule, TransformStore, WasmTransformStore};
+use lens::{LensConfig, LensModule, TransformStore, WasmSandboxConfig, WasmTransformStore};
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -59,7 +59,7 @@ async fn run() -> Result<()> {
         return Ok(());
     }
 
-    let store = WasmTransformStore::new()?;
+    let store = WasmTransformStore::with_sandbox(Some(WasmSandboxConfig::restrictive()))?;
     let transform_id = store.add(config).await?;
     let output = store.transform_json(&transform_id, input).await?;
 
