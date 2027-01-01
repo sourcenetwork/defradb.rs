@@ -57,18 +57,18 @@ pub fn document_to_plan_doc_with_status(
     let num_fields = mapping.next_index();
     let mut fields: Vec<Option<JsonValue>> = vec![None; num_fields];
 
-    // Set _docID if present in mapping
+    // Set _docID at every index of the mapping, and at index 0 when the
+    // mapping names no _docID there.
     if let Some(doc_id) = doc.id() {
+        let doc_id = JsonValue::String(doc_id.to_string());
         for &index in mapping.indexes_of_name("_docID").unwrap_or_default() {
-            fields[index] = Some(JsonValue::String(doc_id.to_string()));
+            fields[index] = Some(doc_id.clone());
         }
-    }
-    if let Some(doc_id) = doc.id() {
         let missing_at_zero = mapping
             .first_index_of_name("_docID")
             .is_none_or(|index| index != 0);
         if missing_at_zero && num_fields > 0 {
-            fields[0] = Some(JsonValue::String(doc_id.to_string()));
+            fields[0] = Some(doc_id);
         }
     }
 
