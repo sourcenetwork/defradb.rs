@@ -81,6 +81,40 @@ async fn assert_owed_until_used(db: &DB, store: &RefusingStore, id: &TransformId
     assert!(db.has_migration(id));
 }
 
+#[cfg(feature = "wasmtime-runtime")]
+#[test]
+#[mantra_macros::req_test("defra.lens.forward_exports")]
+fn a_refused_migration_does_not_create_or_clear_an_owed_lens() {
+    workers::block_on(async {
+        let db = DB::open(RegolithStore::in_memory().unwrap()).await.unwrap();
+        let context = defra_core::RequestContext::ambient();
+        let invalid = config("users-v1", "users-v2");
+        let (cid, _) = defra_core::build_lens_ipld_blocks(&[defra_core::LensModuleParts {
+            wasm_bytes: invalid.lenses[0].module.as_deref().unwrap(),
+            inverse: false,
+            arguments: &[],
+        }])
+        .unwrap();
+        let id = TransformId::new(cid.to_string());
+        let expected = "lens error: failed to load WASM module: expected a non-shared memory export named `memory`";
+
+        let error = db.set_migration(invalid.clone(), None).await.unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert!(!db.has_migration(&id));
+        assert!(db.list_lenses_as(&context).await.unwrap().is_empty());
+
+        // The same bytes can already be durable, e.g. from a previous release.
+        // Refusing a new attempt must not erase that existing obligation.
+        db.commit_synced_lens(id.clone(), invalid.clone()).await.unwrap();
+        assert!(db.has_migration(&id));
+        let error = db.set_migration(invalid, None).await.unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert!(db.has_migration(&id));
+        assert!(db.list_lenses_as(&context).await.unwrap().contains_key(&id.to_string()));
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_transaction_migration_commits_when_its_registration_fails() {
     workers::block_on(async {

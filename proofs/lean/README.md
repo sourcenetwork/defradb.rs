@@ -228,9 +228,9 @@ Convergence:
 - `unreconciled_merge_can_clobber`: *(no axioms)*
 
 Forward lens exports (`LensForwardExports`): Check memory and the selected entry point for every module before publishing the pipeline.
-See `crates/foundation/lens/src/wasm.rs`.
+See `crates/foundation/lens/src/wasm.rs` and `crates/database/db/src/definition/migration/committed_lenses.rs`.
 
-- `forward`, `inverted`, `pipeline`: `[propext]`
+- `forward`, `inverted`, `pipeline`, `rejected`: `[propext]`
 
 Generic `CrdtField` core:
 

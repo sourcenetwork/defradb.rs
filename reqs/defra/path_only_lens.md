@@ -16,10 +16,16 @@ relaxed SIMD, or canonicalize NaN constants that undergo no arithmetic.
 # `defra.lens.forward_exports`: Registration checks the selected forward exports
 
 - **Parents:** ["defra.lens"]
-- **Scenarios:** ["wasm::tests::registration_checks_the_selected_forward_exports"]
-- **Scope:** "The native case in `crates/foundation/lens/src/wasm/tests.rs` exercises both store registration methods and inspects unpublished IDs. Testo cannot register a chosen runtime ID or inspect the native store after a refusal."
+- **Scenarios:** ["wasm::tests::registration_checks_the_selected_forward_exports", "committed_lenses::a_refused_migration_does_not_create_or_clear_an_owed_lens"]
+- **Scope:** "Native lens and database tests choose runtime IDs and check both the listing and pending registrations after a refusal. Testo cannot inspect the runtime store."
 
-Before a generated or explicit ID becomes available, each Wasm module must export `memory` as a non-shared memory and the selected forward function with no arguments and exactly one `i32` result. The function is `transform` normally and `inverse` for an inverted module. A missing or invalid export returns a Wasm load error naming that export. A failure anywhere in the pipeline leaves no new callable ID or listing.
+Before a generated or explicit ID becomes available, each Wasm module must export `memory` as a non-shared memory and the selected forward function with no arguments and exactly one `i32` result. The function is `transform` normally and `inverse` for an inverted module. The store reports the corresponding error:
+
+- ``failed to load WASM module: expected a non-shared memory export named `memory` ``
+- ``failed to load WASM module: expected function export `transform` with signature () -> i32``
+- ``failed to load WASM module: expected function export `inverse` with signature () -> i32``
+
+A refused migration adds no callable ID or listing. A configuration already committed to the database stays listed for retry even if registering it fails. A subsequent refusal cannot erase that obligation.
 
 Registration does not run guest code or require the opposite direction, `alloc`, or `set_param` unconditionally. Their use depends on the call and its inputs.
 

@@ -2,9 +2,13 @@
 A caller registers a pipeline under a generated or supplied ID.
 Every stage needs memory and the function chosen for a forward call.
 Never publish a broken stage or require an unused reverse function.
+An invalid pipeline cannot create a new listing. A durable config is still
+known when registration fails so that a future use can retry.
 
 Rust: crates/foundation/lens/src/wasm.rs
 `compile_modules`, `validate_forward_exports`, `add`, `add_with_id`
+Rust: crates/database/db/src/definition/migration/committed_lenses.rs
+`CommittedLensStore::add_with_id`, `register_committed_lens`, `owe`
 -/
 namespace LensForwardExports -- A caller registers a pipeline under a generated or supplied ID.
 
@@ -27,5 +31,15 @@ theorem pipeline (stages : List Bool) (bad : false ∈ stages) : stages.all id =
     cases head with -- Look at its registration decision.
     | false => rfl -- A bad first stage already stops the registration.
     | true => exact ih (by simpa using bad) -- Otherwise the bad stage must be further along.
+
+-- A successful pipeline is registered; otherwise only the committed store owes a retry.
+def known (committed : Bool) (stages : List Bool) : Bool := -- What lookup and listing see.
+  let registered := stages.all id -- No stage may have failed validation.
+  registered || (committed && !registered) -- Keep a failed registration only for a durable config.
+
+-- A rejected pipeline cannot create a new listing or erase a committed one.
+theorem rejected (committed : Bool) (stages : List Bool) (bad : false ∈ stages) : -- Failure anywhere.
+    known committed stages = committed := by -- The durable record alone decides visibility.
+  simp [known, pipeline stages bad] -- Remove the unsuccessful registration.
 
 end LensForwardExports -- Both ways of registering check the complete selected pipeline.

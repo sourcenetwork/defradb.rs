@@ -144,7 +144,7 @@ async fn register_owed(
     id: &TransformId,
     config: &LensConfig,
 ) -> lens::Result<()> {
-    register(base, owed, id, config)
+    register(base, owed, id, config.clone())
         .await
         .inspect_err(|error| {
             tracing::debug!(
@@ -162,9 +162,9 @@ async fn register(
     base: &dyn TransformStore,
     owed: &Owed,
     id: &TransformId,
-    config: &LensConfig,
+    config: LensConfig,
 ) -> lens::Result<()> {
-    base.add_with_id(id.clone(), config.clone()).await?;
+    base.add_with_id(id.clone(), config).await?;
     owed.remove(id);
     Ok(())
 }
@@ -179,15 +179,10 @@ impl TransformStore for CommittedLensStore {
         self.base.add(config).await
     }
 
-    /// Registers a committed lens. One that cannot be registered now is owed,
-    /// and the error is returned for the caller to report.
+    /// Migration staging also uses this entry point. A refusal cannot create
+    /// a retry obligation or cancel one left by an earlier commit.
     async fn add_with_id(&self, id: TransformId, config: LensConfig) -> lens::Result<()> {
-        let config = Arc::new(config);
-        register(self.base.as_ref(), &self.owed, &id, &config)
-            .await
-            .inspect_err(|_| {
-                self.owed.insert(id.clone(), Arc::clone(&config));
-            })
+        register(self.base.as_ref(), &self.owed, &id, config).await
     }
 
     async fn list(&self) -> lens::Result<RapidHashMap<String, Vec<lens::LensModule>>> {
@@ -530,12 +525,17 @@ impl DB {
     /// commit stands whatever happens here: a registration that fails is
     /// reported and owed, and runs again when the lens is next used.
     pub(crate) async fn register_committed_lens(&self, id: TransformId, config: LensConfig) {
-        if let Err(error) = self.lens_store().add_with_id(id.clone(), config).await {
+        if let Err(error) = self
+            .lens_store()
+            .add_with_id(id.clone(), config.clone())
+            .await
+        {
             tracing::warn!(
                 transform_id = %id,
                 %error,
                 "A committed lens could not be registered yet; it is registered when next used"
             );
+            self.committed_lenses().owe(id, Arc::new(config));
         }
     }
 }
