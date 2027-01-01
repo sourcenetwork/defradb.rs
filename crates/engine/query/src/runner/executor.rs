@@ -958,6 +958,7 @@ impl QueryRunner {
             && request.operation_name.is_none()
             && request.variables.is_none()
             && request.parsed.is_none()
+            && self.context().collection_version().is_none()
             && request.context.collection_version().is_none())
         .then(|| {
             self.sagax

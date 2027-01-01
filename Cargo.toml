@@ -23,6 +23,7 @@ members = [
     "crates/database/db",
     "crates/foundation/keyring",
     "crates/database/kms",
+    "crates/building-blocks/acp-contract",
     "crates/building-blocks/identity",
     "crates/building-blocks/zanzibar",
     "crates/engine/acp",
@@ -220,9 +221,9 @@ proptest = "1.11.0"
 criterion = { version = "0.8", features = ["async"] }
 
 # Query acceleration engine
-# sagax master, version 0.2.0; switch to the published 0.2.0 once it is on crates.io.
-sagax = { git = "https://github.com/sourcenetwork/sagax", rev = "0152d186225f3c57b5361940ecb0f1423269d68e", default-features = false }
-sagax-jit = { git = "https://github.com/sourcenetwork/sagax", rev = "0152d186225f3c57b5361940ecb0f1423269d68e", default-features = false }
+# Pinned to sourcenetwork/sagax master (04081869, includes sourcenetwork/sagax#20 bitmask AccessGate).
+sagax = { git = "https://github.com/sourcenetwork/sagax", rev = "04081869e8238ace7c5adba61b8207c422d7bd32", default-features = false }
+sagax-jit = { git = "https://github.com/sourcenetwork/sagax", rev = "04081869e8238ace7c5adba61b8207c422d7bd32", default-features = false }
 
 # Synchronization (non-poisoning locks)
 

@@ -3,6 +3,7 @@
 mod administrative_relationship;
 mod create_gate;
 mod document_acp;
+mod session;
 mod transfer;
 
 use crate::policy_cache::PolicyCache;
@@ -203,11 +204,7 @@ impl ZanzibarDocumentACP {
     }
 
     fn permission_to_relation(permission: DocumentPermission) -> &'static str {
-        match permission {
-            DocumentPermission::Read => "read",
-            DocumentPermission::Update => "update",
-            DocumentPermission::Delete => "delete",
-        }
+        permission.as_str()
     }
 
     pub async fn invalidate_policy_cache(&self, policy_id: &str) {

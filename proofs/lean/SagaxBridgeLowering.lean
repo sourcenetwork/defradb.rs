@@ -474,14 +474,16 @@ structure RawStreamCheck where
 
 -- Whether the collection schema itself is eligible for raw sagax execution and P2P catalog registration.
 def isCollectionEligible (c : RawStreamCheck) : Bool :=
-  -- No inline policy, no bound policy CID, not a view, not a chunk collection, and not embedded-only.
-  !c.hasPolicy && !c.hasPolicyCid && !c.isView && !c.isChunk && !c.isEmbeddedOnly
+  -- Inline-policied collections (`hasPolicy = true`) are eligible and gated via `AccessGate`;
+  -- collections with an unresolved `policy_cid` (`!hasPolicy && hasPolicyCid`), views,
+  -- chunk collections, and embedded-only collections stay on the ordinary path.
+  (c.hasPolicy || !c.hasPolicyCid) && !c.isView && !c.isChunk && !c.isEmbeddedOnly
 
 -- Whether a raw stream may be opened in the read snapshot: the version matches, the schema is
 -- eligible, and no lens migration applies in that snapshot.
 def admitRawStream (c : RawStreamCheck) : Bool :=
   -- Version match closes TOCTOU schema/policy swaps and pinned-version bypasses; eligibility and
-  -- migration checks ensure ACP, views, chunks, and lenses are never skipped.
+  -- migration checks ensure unresolved policies, views, chunks, and lenses are never skipped.
   (c.expectedVersion == c.snapshotVersion) && isCollectionEligible c && !c.hasMigrations
 
 -- Promise: a raw stream is never opened when the snapshot's collection version differs from the
@@ -509,15 +511,62 @@ theorem raw_stream_rejects_dropped_index (c : RawStreamCheck)
   -- The trailing conjunct is false.
   simp [admitRawIndexStream, hDropped]
 
--- Promise: a raw stream is never opened for a collection with a policy, policy CID, view query,
--- chunk parent, embedded-only flag, or lens migration.
-theorem raw_stream_rejects_protected_or_migrated (c : RawStreamCheck)
-    (hBlocked : c.hasPolicy = true ∨ c.hasPolicyCid = true ∨ c.isView = true ∨
+-- Promise: a raw stream is never opened for a collection with an unresolved policy CID
+-- (`hasPolicy = false` and `hasPolicyCid = true`), view query, chunk parent, embedded-only flag,
+-- or lens migration.
+theorem raw_stream_rejects_ineligible_or_migrated (c : RawStreamCheck)
+    (hBlocked : (c.hasPolicy = false ∧ c.hasPolicyCid = true) ∨ c.isView = true ∨
       c.isChunk = true ∨ c.isEmbeddedOnly = true ∨ c.hasMigrations = true) :
     admitRawStream c = false := by
-  -- Inspect whichever blocking condition holds; each forces a negated conjunct to false.
-  rcases hBlocked with h | h | h | h | h | h <;>
-    simp [admitRawStream, isCollectionEligible, h]
+  -- Inspect whichever blocking condition holds; each forces a conjunct to false.
+  rcases hBlocked with ⟨hNoPol, hCid⟩ | h | h | h | h <;>
+    simp [admitRawStream, isCollectionEligible, *]
+
+-- Execution-time gating facts checked across lowering, peer-plan validation, and execution.
+-- Models crates/engine/query/src/sagax_bridge/lower.rs build_lowered,
+-- crates/engine/query/src/sagax_bridge/sharing.rs peer_plan_respects_policies,
+-- crates/engine/query/src/sagax_bridge/exec.rs execute_lowered, and
+-- crates/building-blocks/acp-contract/src/session.rs ReadAccessSession.
+structure GatedExecutionCheck where
+  stream : RawStreamCheck
+  -- Whether every scan of the collection in the plan sits directly beneath a valid `AccessGate`.
+  hasValidAccessGate : Bool
+  -- Whether `QueryAccessContext::bind` + `open_session` bound an active `ReadAccessSession`.
+  hasAccessSession : Bool
+
+-- Models `peer_plan_respects_policies` for a single collection scan: an inline-policied
+-- collection requires a valid `AccessGate`, while an unresolved `policy_cid` is rejected even
+-- behind an `AccessGate`.
+def scanRespectsPolicy (c : RawStreamCheck) (hasValidAccessGate : Bool) : Bool :=
+  if c.hasPolicy then
+    hasValidAccessGate
+  else
+    !c.hasPolicyCid
+
+-- Models full fused execution admission: raw stream admitted, plan respects policy,
+-- symmetric gate/session check (`has_access_gate == access.is_some()`), and active session.
+def admitGatedExecution (g : GatedExecutionCheck) : Bool :=
+  admitRawStream g.stream
+    && scanRespectsPolicy g.stream g.hasValidAccessGate
+    && (g.hasValidAccessGate == g.hasAccessSession)
+
+-- Promise: fused execution of an inline-policied collection succeeds only when the plan
+-- carries a valid `AccessGate` and an active `ReadAccessSession` is bound.
+theorem policied_execution_requires_access_gate_and_session (g : GatedExecutionCheck)
+    (hPol : g.stream.hasPolicy = true)
+    (hAdmit : admitGatedExecution g = true) :
+    g.hasValidAccessGate = true ∧ g.hasAccessSession = true := by
+  cases hGate : g.hasValidAccessGate <;> cases hSess : g.hasAccessSession <;>
+    simp [admitGatedExecution, scanRespectsPolicy, hPol, hGate, hSess] at hAdmit ⊢
+
+-- Promise: `scanRespectsPolicy` rejects both an inline-policied scan missing a valid
+-- `AccessGate` and any scan of a collection with an unresolved `policy_cid`.
+theorem scan_policy_rejects_ungated_or_unresolved (c : RawStreamCheck) (hasGate : Bool)
+    (hBad : (c.hasPolicy = true ∧ hasGate = false) ∨
+      (c.hasPolicy = false ∧ c.hasPolicyCid = true)) :
+    scanRespectsPolicy c hasGate = false := by
+  rcases hBad with ⟨hPol, hNoGate⟩ | ⟨hNoPol, hCid⟩ <;>
+    simp [scanRespectsPolicy, *]
 
 -- Transaction context checked before a select may touch global sagax bindings or remembered queries.
 -- Models crates/engine/query/src/runner/query/select.rs and
@@ -550,8 +599,8 @@ structure SelectGate where
 
 -- Whether a select may answer on the fused path at all.
 def mayUseFusedPath (g : SelectGate) : Bool :=
-  -- A selected version may predate the policy its collection's active version binds, so the
-  -- fused path, which makes no access decision, never serves one.
+  -- A selected version may predate the policy its collection's active version binds, so lowering
+  -- against it could omit the active version's `AccessGate`; fused execution never serves one.
   !g.selectsVersion && g.collectionEligible
 
 -- Promise: a request that selects a collection version never answers on the fused path.
@@ -614,5 +663,374 @@ theorem remembered_error_never_falls_back :
     handleRemembered RememberedOutcome.failed ≠ RememberedAction.fallbackToVolcano := by
   -- Both conjuncts hold directly by definition unfolding and constructor distinctness.
   exact ⟨rfl, by decide⟩
+
+-- Policy state of a registered collection binding in `SagaxRuntime`.
+inductive BindingPolicy where
+  | unpolicied
+  | inlinePolicy
+  | unresolvedCid
+  deriving DecidableEq
+
+-- Structural AST model of `sagax::PlanNode` verified by `peer_plan_respects_policies`
+-- (`crates/engine/query/src/sagax_bridge/sharing.rs`).
+inductive PlanNode where
+  | scan (collection : Nat) (projLen : Nat) (includeMeta : Bool)
+  | indexScan (collection : Nat)
+  | keyLookup (collection : Nat)
+  | accessGate (input : PlanNode) (idCol : Nat)
+  | filter (input : PlanNode)
+  -- Blocking, projecting, or cardinality-changing operators:
+  -- `Limit`, `TopK`, `Aggregate`, `Project`, `Sort`, `Unnest`, `Distinct`, `HostStep`, `Sink`.
+  | barrier (input : PlanNode)
+  | lookupJoin (left : PlanNode) (rightCollection : Nat)
+  -- Binary joins / set ops: `HashJoin`, `SetOp`, `RankFusion`, `NestJoin`.
+  | binaryJoin (left right : PlanNode)
+  | hostSource
+  -- Future `#[non_exhaustive]` `PlanNode` variants (handled fail-closed).
+  | unknown
+
+-- Total number of `AccessGate` nodes anywhere in a plan tree.
+def PlanNode.gateCount : PlanNode → Nat
+  | PlanNode.scan _ _ _ => 0
+  | PlanNode.indexScan _ => 0
+  | PlanNode.keyLookup _ => 0
+  | PlanNode.accessGate input _ => 1 + input.gateCount
+  | PlanNode.filter input => input.gateCount
+  | PlanNode.barrier input => input.gateCount
+  | PlanNode.lookupJoin left _ => left.gateCount
+  | PlanNode.binaryJoin left right => left.gateCount + right.gateCount
+  | PlanNode.hostSource => 0
+  | PlanNode.unknown => 0
+
+-- Whether any `AccessGate` sits beneath another `AccessGate`.
+def PlanNode.hasNestedGate (underGate : Bool) : PlanNode → Bool
+  | PlanNode.scan _ _ _ => false
+  | PlanNode.indexScan _ => false
+  | PlanNode.keyLookup _ => false
+  | PlanNode.accessGate input _ => underGate || input.hasNestedGate true
+  | PlanNode.filter input => input.hasNestedGate underGate
+  | PlanNode.barrier input => input.hasNestedGate underGate
+  | PlanNode.lookupJoin left _ => left.hasNestedGate underGate
+  | PlanNode.binaryJoin left right => left.hasNestedGate underGate || right.hasNestedGate underGate
+  | PlanNode.hostSource => false
+  | PlanNode.unknown => false
+
+-- Whether any `barrier` (`Limit`, `TopK`, `Aggregate`, `Project`, `Sort`, etc.) or join sits
+-- beneath an `AccessGate`.
+def PlanNode.hasBarrierBelowGate (underGate : Bool) : PlanNode → Bool
+  | PlanNode.scan _ _ _ => false
+  | PlanNode.indexScan _ => underGate
+  | PlanNode.keyLookup _ => underGate
+  | PlanNode.accessGate input _ => input.hasBarrierBelowGate true
+  | PlanNode.filter input => input.hasBarrierBelowGate underGate
+  | PlanNode.barrier input => underGate || input.hasBarrierBelowGate underGate
+  | PlanNode.lookupJoin left _ => underGate || left.hasBarrierBelowGate underGate
+  | PlanNode.binaryJoin left right =>
+      underGate || left.hasBarrierBelowGate underGate || right.hasBarrierBelowGate underGate
+  | PlanNode.hostSource => underGate
+  | PlanNode.unknown => underGate
+
+-- Structural specification: every inline-policied `Scan` sits directly beneath an `AccessGate`
+-- (with only `Filter`s in between), carries `includeMeta = true` and `idCol = projLen + 2`,
+-- and no scan/lookup touches an unresolved `policy_cid` or unknown binding.
+def PlanNode.allPoliciedScansDirectlyGated
+    (policyOf : Nat → Option BindingPolicy) (gateIdCol : Option Nat) : PlanNode → Bool
+  | PlanNode.scan col projLen includeMeta =>
+      match policyOf col with
+      | none => false
+      | some BindingPolicy.unpolicied => gateIdCol.isNone
+      | some BindingPolicy.unresolvedCid => false
+      | some BindingPolicy.inlinePolicy =>
+          includeMeta && (gateIdCol == some (projLen + 2))
+  | PlanNode.indexScan col | PlanNode.keyLookup col =>
+      gateIdCol.isNone && (policyOf col == some BindingPolicy.unpolicied)
+  | PlanNode.accessGate input idCol =>
+      gateIdCol.isNone && input.allPoliciedScansDirectlyGated policyOf (some idCol)
+  | PlanNode.filter input =>
+      input.allPoliciedScansDirectlyGated policyOf gateIdCol
+  | PlanNode.barrier input =>
+      gateIdCol.isNone && input.allPoliciedScansDirectlyGated policyOf none
+  | PlanNode.lookupJoin left rightCol =>
+      gateIdCol.isNone
+        && (policyOf rightCol == some BindingPolicy.unpolicied)
+        && left.allPoliciedScansDirectlyGated policyOf none
+  | PlanNode.binaryJoin left right =>
+      gateIdCol.isNone
+        && left.allPoliciedScansDirectlyGated policyOf none
+        && right.allPoliciedScansDirectlyGated policyOf none
+  | PlanNode.hostSource => gateIdCol.isNone
+  | PlanNode.unknown => false
+
+-- Exact structural mirror of `check_plan_policies` in
+-- `crates/engine/query/src/sagax_bridge/sharing.rs`: returns the updated
+-- `(gateCount, policiedCollection)` on acceptance, or `none` on rejection.
+def checkPlanPolicies
+    (policyOf : Nat → Option BindingPolicy)
+    (gateIdCol : Option Nat)
+    (gatesSeen : Nat)
+    (policiedCol : Option Nat) :
+    PlanNode → Option (Nat × Option Nat)
+  | PlanNode.scan col projLen includeMeta =>
+      match policyOf col with
+      | none => none
+      | some BindingPolicy.unpolicied =>
+          if gateIdCol.isNone then some (gatesSeen, policiedCol) else none
+      | some BindingPolicy.unresolvedCid => none
+      | some BindingPolicy.inlinePolicy =>
+          let colOk := match policiedCol with
+            | none => true
+            | some prev => prev == col
+          if colOk && includeMeta && (gateIdCol == some (projLen + 2)) then
+            some (gatesSeen, some col)
+          else
+            none
+  | PlanNode.indexScan col | PlanNode.keyLookup col =>
+      if gateIdCol.isNone && (policyOf col == some BindingPolicy.unpolicied) then
+        some (gatesSeen, policiedCol)
+      else
+        none
+  | PlanNode.accessGate input idCol =>
+      if gateIdCol.isSome || gatesSeen ≥ 1 then
+        none
+      else
+        checkPlanPolicies policyOf (some idCol) (gatesSeen + 1) policiedCol input
+  | PlanNode.filter input =>
+      checkPlanPolicies policyOf gateIdCol gatesSeen policiedCol input
+  | PlanNode.barrier input =>
+      if gateIdCol.isSome then
+        none
+      else
+        checkPlanPolicies policyOf none gatesSeen policiedCol input
+  | PlanNode.lookupJoin left rightCol =>
+      if gateIdCol.isSome || (policyOf rightCol != some BindingPolicy.unpolicied) then
+        none
+      else
+        checkPlanPolicies policyOf none gatesSeen policiedCol left
+  | PlanNode.binaryJoin left right =>
+      if gateIdCol.isSome then
+        none
+      else
+        match checkPlanPolicies policyOf none gatesSeen policiedCol left with
+        | none => none
+        | some (g1, p1) => checkPlanPolicies policyOf none g1 p1 right
+  | PlanNode.hostSource =>
+      if gateIdCol.isNone then some (gatesSeen, policiedCol) else none
+  | PlanNode.unknown => none
+
+-- Top-level policy validator matching `peer_plan_respects_policies(root, None, bindings)`.
+def peerPlanRespectsPolicies (policyOf : Nat → Option BindingPolicy) (root : PlanNode) : Bool :=
+  (checkPlanPolicies policyOf none 0 none root).isSome
+
+-- Helper lemma: `checkPlanPolicies` accumulates the exact gate count, never exceeds 1 gate,
+-- forbids nested gates and barriers beneath gates, and guarantees every policied scan is gated.
+theorem check_plan_policies_sound
+    (policyOf : Nat → Option BindingPolicy) :
+    ∀ (node : PlanNode) (gateIdCol : Option Nat) (gatesSeen : Nat)
+      (policiedCol : Option Nat) (gatesOut : Nat) (polOut : Option Nat),
+      checkPlanPolicies policyOf gateIdCol gatesSeen policiedCol node = some (gatesOut, polOut) →
+      gatesOut = gatesSeen + node.gateCount ∧
+      (gatesSeen ≤ 1 → gatesOut ≤ 1) ∧
+      node.hasNestedGate gateIdCol.isSome = false ∧
+      node.hasBarrierBelowGate gateIdCol.isSome = false ∧
+      node.allPoliciedScansDirectlyGated policyOf gateIdCol = true := by
+  intro node
+  induction node with
+  | scan col projLen includeMeta =>
+      intro gateIdCol gatesSeen policiedCol gatesOut polOut hOk
+      simp only [checkPlanPolicies] at hOk
+      cases hPol : policyOf col with
+      | none => simp [hPol] at hOk
+      | some pk =>
+        cases pk with
+        | unpolicied =>
+          simp only [hPol] at hOk
+          cases hGate : gateIdCol with
+          | some _ => simp [hGate] at hOk
+          | none =>
+            simp only [hGate, Option.isNone_none, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hOk
+            rcases hOk with ⟨rfl, _⟩
+            refine ⟨by simp [PlanNode.gateCount], fun h => h, rfl, rfl, ?_⟩
+            simp [PlanNode.allPoliciedScansDirectlyGated, hPol, hGate]
+        | unresolvedCid => simp [hPol] at hOk
+        | inlinePolicy =>
+          simp only [hPol] at hOk
+          generalize hColOk : (match policiedCol with | none => true | some prev => prev == col) = colOk at hOk
+          split at hOk
+          · rename_i hCond
+            simp only [Option.some.injEq, Prod.mk.injEq] at hOk
+            rcases hOk with ⟨rfl, _⟩
+            simp only [Bool.and_eq_true] at hCond
+            rcases hCond with ⟨⟨_, hMeta⟩, hEq⟩
+            refine ⟨by simp [PlanNode.gateCount], fun h => h, rfl, rfl, ?_⟩
+            simp [PlanNode.allPoliciedScansDirectlyGated, hPol, hMeta, hEq]
+          · contradiction
+  | indexScan col =>
+      intro gateIdCol gatesSeen policiedCol gatesOut polOut hOk
+      simp only [checkPlanPolicies] at hOk
+      split at hOk
+      · rename_i hCond
+        simp only [Option.some.injEq, Prod.mk.injEq] at hOk
+        rcases hOk with ⟨rfl, _⟩
+        simp only [Bool.and_eq_true] at hCond
+        rcases hCond with ⟨hNone, hUnpol⟩
+        cases hGate : gateIdCol with
+        | some _ => simp [hGate] at hNone
+        | none =>
+          refine ⟨by simp [PlanNode.gateCount], fun h => h, rfl, by simp [PlanNode.hasBarrierBelowGate, hGate], ?_⟩
+          simp [PlanNode.allPoliciedScansDirectlyGated, hGate, hUnpol]
+      · contradiction
+  | keyLookup col =>
+      intro gateIdCol gatesSeen policiedCol gatesOut polOut hOk
+      simp only [checkPlanPolicies] at hOk
+      split at hOk
+      · rename_i hCond
+        simp only [Option.some.injEq, Prod.mk.injEq] at hOk
+        rcases hOk with ⟨rfl, _⟩
+        simp only [Bool.and_eq_true] at hCond
+        rcases hCond with ⟨hNone, hUnpol⟩
+        cases hGate : gateIdCol with
+        | some _ => simp [hGate] at hNone
+        | none =>
+          refine ⟨by simp [PlanNode.gateCount], fun h => h, rfl, by simp [PlanNode.hasBarrierBelowGate, hGate], ?_⟩
+          simp [PlanNode.allPoliciedScansDirectlyGated, hGate, hUnpol]
+      · contradiction
+  | accessGate input idCol ih =>
+      intro gateIdCol gatesSeen policiedCol gatesOut polOut hOk
+      simp only [checkPlanPolicies] at hOk
+      cases hGate : gateIdCol with
+      | some _ => simp [hGate] at hOk
+      | none =>
+        simp only [hGate, Option.isSome_none, Bool.false_or] at hOk
+        split at hOk
+        · contradiction
+        · rename_i hLt
+          simp only [decide_eq_true_eq, ge_iff_le, Nat.not_le] at hLt
+          have hZero : gatesSeen = 0 := by omega
+          have ⟨hCount, hLe1, hNested, hBarrier, hGated⟩ :=
+            ih (some idCol) (gatesSeen + 1) policiedCol gatesOut polOut hOk
+          simp only [Option.isSome_some] at hNested hBarrier
+          have hGatesOutLe1 : gatesOut ≤ 1 := hLe1 (by omega)
+          refine ⟨?_, fun _ => hGatesOutLe1, ?_, ?_, ?_⟩
+          · simp only [PlanNode.gateCount]; omega
+          · simp [PlanNode.hasNestedGate, hGate, hNested]
+          · simp [PlanNode.hasBarrierBelowGate, hBarrier]
+          · simp [PlanNode.allPoliciedScansDirectlyGated, hGate, hGated]
+  | filter input ih =>
+      intro gateIdCol gatesSeen policiedCol gatesOut polOut hOk
+      simp only [checkPlanPolicies] at hOk
+      have ⟨hCount, hLe1, hNested, hBarrier, hGated⟩ :=
+        ih gateIdCol gatesSeen policiedCol gatesOut polOut hOk
+      exact ⟨by simpa [PlanNode.gateCount] using hCount, hLe1,
+        by simpa [PlanNode.hasNestedGate] using hNested,
+        by simpa [PlanNode.hasBarrierBelowGate] using hBarrier,
+        by simpa [PlanNode.allPoliciedScansDirectlyGated] using hGated⟩
+  | barrier input ih =>
+      intro gateIdCol gatesSeen policiedCol gatesOut polOut hOk
+      simp only [checkPlanPolicies] at hOk
+      cases hGate : gateIdCol with
+      | some _ => simp [hGate] at hOk
+      | none =>
+        simp only [hGate, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hOk
+        have ⟨hCount, hLe1, hNested, hBarrier, hGated⟩ :=
+          ih none gatesSeen policiedCol gatesOut polOut hOk
+        simp only [Option.isSome_none] at hNested hBarrier
+        exact ⟨by simpa [PlanNode.gateCount] using hCount, hLe1,
+          by simp [PlanNode.hasNestedGate, hGate, hNested],
+          by simp [PlanNode.hasBarrierBelowGate, hGate, hBarrier],
+          by simp [PlanNode.allPoliciedScansDirectlyGated, hGate, hGated]⟩
+  | lookupJoin left rightCol ih =>
+      intro gateIdCol gatesSeen policiedCol gatesOut polOut hOk
+      simp only [checkPlanPolicies] at hOk
+      cases hGate : gateIdCol with
+      | some _ => simp [hGate] at hOk
+      | none =>
+        simp only [hGate, Option.isSome_none, Bool.false_or] at hOk
+        split at hOk
+        · contradiction
+        · rename_i hRight
+          have hRightEq : (policyOf rightCol == some BindingPolicy.unpolicied) = true := by
+            cases hEq : (policyOf rightCol == some BindingPolicy.unpolicied) <;> simp_all [bne]
+          have ⟨hCount, hLe1, hNested, hBarrier, hGated⟩ :=
+            ih none gatesSeen policiedCol gatesOut polOut hOk
+          simp only [Option.isSome_none] at hNested hBarrier
+          exact ⟨by simpa [PlanNode.gateCount] using hCount, hLe1,
+            by simp [PlanNode.hasNestedGate, hGate, hNested],
+            by simp [PlanNode.hasBarrierBelowGate, hGate, hBarrier],
+            by simp [PlanNode.allPoliciedScansDirectlyGated, hGate, hRightEq, hGated]⟩
+  | binaryJoin left right ihL ihR =>
+      intro gateIdCol gatesSeen policiedCol gatesOut polOut hOk
+      simp only [checkPlanPolicies] at hOk
+      cases hGate : gateIdCol with
+      | some _ => simp [hGate] at hOk
+      | none =>
+        simp only [hGate, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hOk
+        cases hLeft : checkPlanPolicies policyOf none gatesSeen policiedCol left with
+        | none => simp [hLeft] at hOk
+        | some mid =>
+          rcases mid with ⟨g1, p1⟩
+          simp only [hLeft] at hOk
+          have ⟨hCountL, hLe1L, hNestedL, hBarrierL, hGatedL⟩ :=
+            ihL none gatesSeen policiedCol g1 p1 hLeft
+          have ⟨hCountR, hLe1R, hNestedR, hBarrierR, hGatedR⟩ :=
+            ihR none g1 p1 gatesOut polOut hOk
+          simp only [Option.isSome_none] at hNestedL hBarrierL hNestedR hBarrierR
+          refine ⟨?_, fun h => hLe1R (hLe1L h), ?_, ?_, ?_⟩
+          · simp only [PlanNode.gateCount]; omega
+          · simp [PlanNode.hasNestedGate, hGate, hNestedL, hNestedR]
+          · simp [PlanNode.hasBarrierBelowGate, hGate, hBarrierL, hBarrierR]
+          · simp [PlanNode.allPoliciedScansDirectlyGated, hGate, hGatedL, hGatedR]
+  | hostSource =>
+      intro gateIdCol gatesSeen policiedCol gatesOut polOut hOk
+      simp only [checkPlanPolicies] at hOk
+      cases hGate : gateIdCol with
+      | some _ => simp [hGate] at hOk
+      | none =>
+        simp only [hGate, Option.isNone_none, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hOk
+        rcases hOk with ⟨rfl, _⟩
+        exact ⟨by simp [PlanNode.gateCount], fun h => h, rfl,
+          by simp [PlanNode.hasBarrierBelowGate, hGate],
+          by simp [PlanNode.allPoliciedScansDirectlyGated, hGate]⟩
+  | unknown =>
+      intro gateIdCol gatesSeen policiedCol gatesOut polOut hOk
+      simp [checkPlanPolicies] at hOk
+
+-- Promise: any plan accepted by `peerPlanRespectsPolicies` has every inline-policied `Scan`
+-- directly beneath an `AccessGate` (only `Filter`s in between), `includeMeta = true`, and
+-- `idCol = projLen + 2`, with no unresolved `policy_cid` anywhere.
+theorem peer_plan_every_policied_scan_gated
+    (policyOf : Nat → Option BindingPolicy) (root : PlanNode)
+    (hOk : peerPlanRespectsPolicies policyOf root = true) :
+    root.allPoliciedScansDirectlyGated policyOf none = true := by
+  simp only [peerPlanRespectsPolicies, Option.isSome_iff_exists] at hOk
+  rcases hOk with ⟨⟨gOut, pOut⟩, hCheck⟩
+  exact (check_plan_policies_sound policyOf root none 0 none gOut pOut hCheck).2.2.2.2
+
+-- Promise: any plan accepted by `peerPlanRespectsPolicies` contains at most one `AccessGate`
+-- and no nested `AccessGate`.
+theorem peer_plan_at_most_one_gate
+    (policyOf : Nat → Option BindingPolicy) (root : PlanNode)
+    (hOk : peerPlanRespectsPolicies policyOf root = true) :
+    root.gateCount ≤ 1 ∧ root.hasNestedGate false = false := by
+  simp only [peerPlanRespectsPolicies, Option.isSome_iff_exists] at hOk
+  rcases hOk with ⟨⟨gOut, pOut⟩, hCheck⟩
+  have ⟨hCount, hLe1, hNested, _, _⟩ :=
+    check_plan_policies_sound policyOf root none 0 none gOut pOut hCheck
+  have hBound : gOut ≤ 1 := hLe1 (Nat.zero_le 1)
+  exact ⟨by omega, hNested⟩
+
+-- Promise: any plan accepted by `peerPlanRespectsPolicies` has no `Limit`, `TopK`,
+-- `Aggregate`, `Project`, `Sort`, or join sitting beneath an `AccessGate`.
+theorem peer_plan_no_barrier_below_gate
+    (policyOf : Nat → Option BindingPolicy) (root : PlanNode)
+    (hOk : peerPlanRespectsPolicies policyOf root = true) :
+    root.hasBarrierBelowGate false = false := by
+  simp only [peerPlanRespectsPolicies, Option.isSome_iff_exists] at hOk
+  rcases hOk with ⟨⟨gOut, pOut⟩, hCheck⟩
+  exact (check_plan_policies_sound policyOf root none 0 none gOut pOut hCheck).2.2.2.1
+
+-- Promise: unknown `#[non_exhaustive]` `PlanNode` variants are always refused fail-closed.
+theorem peer_plan_rejects_unknown_node (policyOf : Nat → Option BindingPolicy) :
+    peerPlanRespectsPolicies policyOf PlanNode.unknown = false := by
+  rfl
 
 end SagaxBridgeLowering

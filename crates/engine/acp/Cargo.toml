@@ -16,6 +16,7 @@ native = []
 bench = false
 
 [dependencies]
+acp-contract = { path = "../../building-blocks/acp-contract" }
 defra-core = { path = "../../foundation/defra-core" }
 identity = { path = "../../building-blocks/identity" }
 storage = { path = "../../engine/storage" }

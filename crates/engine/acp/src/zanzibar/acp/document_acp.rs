@@ -70,6 +70,22 @@ impl DocumentACP for ZanzibarDocumentACP {
         ))))
     }
 
+    fn open_read_session(
+        &self,
+        scope: &crate::ReadAccessScope,
+        acpstore: Option<datastore::NamespaceView>,
+    ) -> Option<Box<dyn crate::ReadAccessSession>> {
+        // Fail closed when a transactional ACP has no snapshot `acpstore` to bind to.
+        if self.supports_transactions() && acpstore.is_none() {
+            return None;
+        }
+        Some(Box::new(super::session::ZanzibarReadSession::new(
+            self,
+            scope.clone(),
+            acpstore,
+        )))
+    }
+
     async fn register_doc_object(
         &self,
         identity: &Did,
@@ -213,10 +229,7 @@ impl DocumentACP for ZanzibarDocumentACP {
             return Ok(true);
         }
 
-        let subject = match identity {
-            Identity::Authenticated(did) => did.clone(),
-            Identity::Anonymous => Did::wildcard(),
-        };
+        let subject = identity.did().cloned().unwrap_or_else(Did::wildcard);
 
         let engine = self.ensure_policy(policy_id, resource_name).await?;
 

@@ -430,9 +430,29 @@ impl QueryRunner {
     }
 
     /// This runner serving `request`, in its context; a request built
-    /// without one runs in [`RequestContext::ambient`].
+    /// without one runs in [`RequestContext::ambient`]. Any restrictive flags
+    /// already bound on `self.context` (`dac_bypass_denied`, `strict_access_reads`,
+    /// `transactional_authority_required`, or a pinned `collection_version`) are
+    /// preserved and cannot be weakened by `request.context`.
     pub(crate) fn for_query(&self, request: &crate::executor::QueryRequest) -> Self {
-        self.for_request(request.context.clone().or_ambient())
+        let mut ctx = request.context.clone().or_ambient();
+        if let Some(bound) = &self.context {
+            if bound.dac_bypass_denied() {
+                ctx = ctx.with_dac_bypass_denied();
+            }
+            if bound.strict_access_reads() {
+                ctx = ctx.with_strict_access_reads();
+            }
+            if bound.transactional_authority_required() {
+                ctx = ctx.with_transactional_authority_required();
+            }
+            if ctx.collection_version().is_none() {
+                if let Some(ver) = bound.collection_version() {
+                    ctx = ctx.with_collection_version(Some(ver.to_owned()));
+                }
+            }
+        }
+        self.for_request(ctx)
     }
 
     /// The context of the request this runner serves.

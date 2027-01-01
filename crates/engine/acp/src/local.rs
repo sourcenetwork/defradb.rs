@@ -195,9 +195,9 @@ impl DocumentACP for LocalDocumentACP {
 
         // Document is registered, need authenticated identity to access
         // (unless a wildcard "*" grant exists for the requested permission)
-        let did = match identity {
-            Identity::Authenticated(did) => did,
-            Identity::Anonymous => {
+        let did = match identity.did() {
+            Some(did) => did,
+            None => {
                 // Check if wildcard grants exist for the requested permission.
                 let wildcard = Did::wildcard();
                 let granted = self

@@ -12,6 +12,7 @@ or its engine.
 | [telemetry](telemetry) | OpenTelemetry exporter setup |
 | [zanzibar](zanzibar) | Google Zanzibar permission engine |
 | [document](document) | Document handling |
+| [acp-contract](acp-contract) | Minimal, storage-independent ACP read contract and bitmask session traits |
 | [identity](identity) | Identity and JWT management |
 | [net](net) | HTTP, TLS and gRPC on nuclei sockets |
 | [chunk-split](chunk-split) | `@chunk` splitter |

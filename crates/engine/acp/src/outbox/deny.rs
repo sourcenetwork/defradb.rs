@@ -87,13 +87,13 @@ where
         return Ok(OwedDenial::Archived);
     }
     let wide = on_object.first;
-    let named = match identity {
-        Identity::Authenticated(actor) => {
+    let named = match identity.did() {
+        Some(actor) => {
             let actor = provider.canonical_actor(actor);
             let key = keys::subject_key(policy_id, resource, object, &actor);
             ops::owed_at(reader, &key, &ops::staged_parts(&[FIRST, SECOND])).await?
         }
-        Identity::Anonymous => Owed::default(),
+        None => Owed::default(),
     };
     Ok(denial(wide, named))
 }
