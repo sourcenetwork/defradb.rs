@@ -114,7 +114,7 @@ where
 
     let mut source = query_source.query.clone();
     query::select_blob_members(&mut source, live_collections.as_slice());
-    let mut selection = crate::selection::cache_selection(view, &source)?;
+    let mut selection = crate::selection::cache_selection(view, &source, &live_collections)?;
     if sources {
         selection.push(' ');
         selection.push_str(SOURCE);
