@@ -791,6 +791,7 @@ mod tests {
                     window_start: DateTime
                     window_end: DateTime
                     count: Int
+                    avg: Float32
                 }",
             )
             .await
@@ -848,6 +849,16 @@ mod tests {
             db.persist_window_update(&plan, &source, "series", Some(&id), &window(2))
                 .await
                 .unwrap();
+            // A later window that fails after setting count must leave the prior revision intact.
+            let mut with_average = plan;
+            with_average.aggregate_fields.push(AggregateField::Avg);
+            let mut overflow = window(11);
+            overflow.avg = Some(1e39);
+            let error = db
+                .persist_window_update(&with_average, &source, "series", Some(&id), &overflow)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("Float32"), "{error}");
             let actual = crate::AutoCommitMutator::new(db)
                 .get_for_update("Window", &id)
                 .await
