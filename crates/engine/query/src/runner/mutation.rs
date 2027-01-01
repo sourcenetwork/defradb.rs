@@ -1497,15 +1497,25 @@ impl QueryRunner {
     }
 }
 
+/// Write a selection entry: `alias: name` when the two differ, so the query
+/// answers under the alias the client asked for.
+fn push_output_name(out: &mut String, name: &str, alias: &str) {
+    if alias != name {
+        out.push_str(alias);
+        out.push_str(": ");
+    }
+    out.push_str(name);
+}
+
 /// Render a Select sub-select back to GQL selection syntax.
 fn render_select_to_gql(select: &crate::mapper::Select, out: &mut String) {
-    out.push_str(select.field.output_name());
+    push_output_name(out, &select.field.name, select.field.output_name());
     if !select.fields.is_empty() {
         out.push_str(" { ");
         for child in &select.fields {
             match child {
                 Requestable::Field(f) => {
-                    out.push_str(f.output_name());
+                    push_output_name(out, &f.name, f.output_name());
                     out.push(' ');
                 }
                 Requestable::Select(s) => {

@@ -24,21 +24,23 @@ impl Planner {
         let mut mapping = DocumentMapping::new();
 
         let mut doc_id_requested = false;
-        let mut doc_id_alias: Option<String> = None;
 
+        mapping.add(0, "_docID");
         for requestable in &select.fields {
             if let Requestable::Field(field) = requestable {
                 if field.name == "_docID" {
+                    // Later aliases get an index of their own, as other fields do.
+                    let index = if doc_id_requested {
+                        let index = mapping.next_index();
+                        mapping.add(index, "_docID");
+                        index
+                    } else {
+                        0
+                    };
+                    mapping.add_render_key(index, field.output_name());
                     doc_id_requested = true;
-                    doc_id_alias = Some(field.output_name().to_string());
-                    break;
                 }
             }
-        }
-
-        mapping.add(0, "_docID");
-        if doc_id_requested {
-            mapping.add_render_key(0, doc_id_alias.as_deref().unwrap_or("_docID"));
         }
 
         for requestable in &select.fields {
