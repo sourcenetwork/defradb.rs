@@ -11,7 +11,8 @@ pub const PROTOCOL: StreamProtocol = StreamProtocol::new(
     Priority::Bulk,
     4 * 1024,
     std::time::Duration::from_secs(30),
-);
+)
+.with_end_on_newer_connection();
 
 /// Which part of a field value's stored pieces a peer wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

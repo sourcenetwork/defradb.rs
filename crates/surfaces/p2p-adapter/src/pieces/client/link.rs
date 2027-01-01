@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use defra_pinc::ProtocolRecvStream;
-use p2p::rt::time::timeout;
+use p2p::rt::time::{timeout, Instant};
 use p2p::transport::PeerId;
 
 use crate::pieces::message::{Error, PieceReply, PieceRequest, PROTOCOL};
@@ -42,6 +42,27 @@ impl PeerLink for PincLink {
     }
 
     async fn ask(
+        &self,
+        peer: &PeerId,
+        request: &PieceRequest,
+        limit: usize,
+        patience: Duration,
+    ) -> Result<PieceReply, Error> {
+        let started = Instant::now();
+        loop {
+            // The peer may be back after a kill, so the request moves to its newer
+            // connection. One that keeps coming back is not followed for ever.
+            match self.ask_once(peer, request, limit, patience).await {
+                Err(Error::Stream(defra_pinc::Error::NewerConnection))
+                    if started.elapsed() < patience => {}
+                answer => return answer,
+            }
+        }
+    }
+}
+
+impl PincLink {
+    async fn ask_once(
         &self,
         peer: &PeerId,
         request: &PieceRequest,

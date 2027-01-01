@@ -429,11 +429,10 @@ impl State {
     /// point, and this only waits for that.
     pub fn kill_node(&mut self, name: &str, crashed: bool) -> crate::Result<()> {
         let node = self.node(name)?;
-        match (node.process(), crashed) {
-            (Some(process), true) => process.killed(),
-            (Some(process), false) => process.kill(),
-            // Dropping a `defradb start` process kills it with SIGKILL.
-            (None, false) if node.started().is_some() => Ok(()),
+        match (node.process(), node.started(), crashed) {
+            (Some(process), _, true) => process.killed(),
+            (Some(process), _, false) => process.kill(),
+            (None, Some(started), false) => started.kill(),
             _ => {
                 return Err(Failure::unsupported(format!(
                     "killing node {name}: it does not run in a process of its own (NewNode \
@@ -445,6 +444,17 @@ impl State {
             slot.node = None;
         }
         Ok(())
+    }
+
+    /// Stop node `name`'s process where it is, without ending it.
+    pub fn freeze_node(&self, name: &str) -> crate::Result<()> {
+        let node = self.node(name)?;
+        let Some(started) = node.started() else {
+            return Err(Failure::unsupported(format!(
+                "freezing node {name}: it is no `defradb start` process (NewNode process)"
+            )));
+        };
+        started.freeze()
     }
 
     /// The merge hold node `name` was started with, running or stopped.
