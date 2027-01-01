@@ -187,12 +187,16 @@ impl crate::database::DB {
         collection: &Collection,
         doc_short_ids: &[u64],
     ) -> Result<()> {
+        let db = Arc::clone(self);
         let collection = collection.clone();
         let doc_short_ids = doc_short_ids.to_vec();
         self.transact_db(move |txn| {
+            let db = Arc::clone(&db);
             let collection = collection.clone();
             let doc_short_ids = doc_short_ids.clone();
-            Box::pin(async move { Self::truncate_chunk_in(txn, &collection, &doc_short_ids).await })
+            Box::pin(
+                async move { Self::truncate_chunk_in(&db, txn, &collection, &doc_short_ids).await },
+            )
         })
         .await
     }
@@ -216,16 +220,20 @@ impl crate::database::DB {
     }
 
     async fn truncate_chunk_in(
+        db: &crate::database::DB,
         txn: &DbTxn,
         collection: &Collection,
         doc_short_ids: &[u64],
     ) -> Result<()> {
         use storage::keys::HeadstorePriorityKey;
 
+        db.invalidate_merged_composites_on_commit(txn)?;
+
         let datastore = txn.datastore()?;
         let headstore = txn.headstore()?;
         let blockstore = txn.blockstore()?;
         let systemstore = txn.systemstore()?;
+        let versions = register_versions(&systemstore, collection.collection_id()).await?;
         for &doc_short_id in doc_short_ids {
             let canonical = crate::docid::map::get_doc_id(&systemstore, doc_short_id).await?;
             if collection.schema().downsample_source.is_some() {
@@ -266,6 +274,12 @@ impl crate::database::DB {
                     )))
                 }
             };
+            let mut aliases =
+                crate::docid::map::get_doc_id_aliases(&systemstore, doc_short_id).await?;
+            if !aliases.contains(&doc_id) {
+                aliases.push(doc_id.clone());
+            }
+            delete_registers(&datastore, &versions, aliases).await?;
             crate::document_projection::project_document(&(datastore), collection.name(), &doc_id)
                 .await?;
             crate::block::cleanup::delete_owned_dag(
@@ -318,7 +332,7 @@ impl crate::database::DB {
                     )
                     .await?;
                 }
-                Self::truncate_metadata_in(txn, &collection, view_generation).await
+                Self::truncate_metadata_in(&db, txn, &collection, view_generation).await
             })
         })
         .await
@@ -367,6 +381,7 @@ impl crate::database::DB {
     }
 
     async fn truncate_metadata_in(
+        db: &crate::database::DB,
         txn: &DbTxn,
         collection: &Collection,
         view_generation: Option<u64>,
@@ -380,6 +395,8 @@ impl crate::database::DB {
 
         let collection_id = collection.collection_id();
         let short_id = collection.resolved_root_id();
+        db.invalidate_merged_composites_on_commit(txn)?;
+        db.invalidate_merged_collections_on_commit(txn)?;
 
         let datastore = txn.datastore()?;
         let headstore = txn.headstore()?;
@@ -492,6 +509,15 @@ impl crate::database::DB {
         .await?;
 
         crate::block::cleanup::delete_owned_dag(&blockstore, &systemstore, &block_cids, "").await?;
+
+        // The registers of documents a merge added since the chunks ran.
+        for version in &versions {
+            delete_prefix(
+                &datastore,
+                CRDTValueKey::version_prefix(&version.version_id),
+            )
+            .await?;
+        }
 
         Self::note_created_during_truncate(txn, collection).await?;
         for prefix in ["/d/", "/del/", "/v/"] {

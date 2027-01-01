@@ -40,7 +40,10 @@ What is promised:
   assumption, not a theorem here).
 
 What is *not* modelled: the signature schemes themselves (Ed25519, secp256k1,
-secp256r1 and ML-DSA-65 are the `crypto` crate's), and age's STREAM (its AEAD
+secp256r1, ML-DSA-65 and Ed25519 + ML-DSA-65 are the `crypto` crate's).
+For a hybrid seal the message below is the payload of `HybridSignature.signingInput`;
+both local and remote seals use `HybridSignature.accepts` with both checks enabled.
+Also outside this model is age's STREAM (its AEAD
 and chunking are the `age` crate's; the round-trip is a Rust test). This file
 proves the message and the record, not the primitives.
 

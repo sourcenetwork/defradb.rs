@@ -141,6 +141,8 @@ impl BatchMergeRetryAttempt {
         // this attempt object after failing its callbacks: its wake keys
         // describe merges that never committed.
         self.handler.clear_wakes();
+        let merged_composite_generation = self.handler.db.merged_composite_generation();
+        let merged_collection_generation = self.handler.db.merged_collection_generation();
 
         let io = retry
             .begin_attempt_io()
@@ -179,6 +181,7 @@ impl BatchMergeRetryAttempt {
             SegQueue::new();
         let mut outcomes = Vec::with_capacity(self.blocks.len());
         let mut batch_error = None;
+        let mut grant_requests = Vec::new();
 
         {
             let datastore = txn.datastore()?;
@@ -194,6 +197,23 @@ impl BatchMergeRetryAttempt {
                 } else {
                     batch_block_metadata(block)
                 };
+                if !grant_requests.is_empty() {
+                    match block_handler
+                        .probe_batch_grant(
+                            &systemstore,
+                            &headstore,
+                            block,
+                            &metadata,
+                            &batch_merged,
+                        )
+                        .await
+                    {
+                        Err(MergeError::NeedsGrantInput(request)) => grant_requests.push(*request),
+                        Err(_) => break,
+                        Ok(()) => {}
+                    }
+                    continue;
+                }
                 let result = block_handler
                     .process_block_in_txn(
                         &datastore,
@@ -210,6 +230,9 @@ impl BatchMergeRetryAttempt {
                     )
                     .await;
                 match result {
+                    Err(MergeError::NeedsGrantInput(request)) => {
+                        grant_requests.push(*request);
+                    }
                     Ok(MergeOutcome::Rejected { reason }) => {
                         batch_error = Some(MergeError::UniqueConstraintViolation(reason));
                         break;
@@ -230,6 +253,9 @@ impl BatchMergeRetryAttempt {
             }
         }
 
+        if !grant_requests.is_empty() {
+            batch_error = Some(MergeError::NeedsBatchGrantInput(grant_requests));
+        }
         if let Some(error) = batch_error {
             let _ = txn.discard();
             return Err(error);
@@ -250,12 +276,14 @@ impl BatchMergeRetryAttempt {
         field_cids.sort_unstable();
         field_cids.dedup();
         let after_commit = async move {
-            handler
-                .merged_composites
-                .extend(merged_composites.iter().map(|cid| (*cid, ())));
-            handler
-                .merged_collections
-                .extend(merged_collections.iter().map(|cid| (*cid, ())));
+            handler.record_merged_composites(
+                merged_composite_generation,
+                merged_composites.iter().copied(),
+            );
+            handler.record_merged_collections(
+                merged_collection_generation,
+                merged_collections.iter().copied(),
+            );
             for cid in &merged_composites {
                 handler.release_committed_composite(cid).await;
             }
@@ -457,11 +485,13 @@ impl DbMergeHandler {
             .await;
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
+        let grant_inputs = super::grant_input::inputs();
 
         let result = loop {
             let attempt = BatchMergeRetryAttempt {
                 handler: self
                     .with_retry_inputs(Arc::clone(&retry_inputs))
+                    .with_grant_inputs(Arc::clone(&grant_inputs))
                     .with_fresh_wakes(),
                 blocks: blocks.to_vec(),
                 retry_deks: retry_deks.clone(),
@@ -514,6 +544,12 @@ impl DbMergeHandler {
                                 Err(error) => break Err(MergeError::Kms(error)),
                             },
                             Err(error) => break Err(MergeError::Kms(error)),
+                        }
+                    }
+                    Ok(MergeError::NeedsBatchGrantInput(requests)) => {
+                        if let Err(error) = self.answer_grant_inputs(&grant_inputs, requests).await
+                        {
+                            break Err(error);
                         }
                     }
                     Ok(MergeError::NeedsInput(request)) => {
@@ -596,6 +632,86 @@ impl DbMergeHandler {
         }
     }
 
+    async fn verified_batch_block<'a>(
+        &self,
+        cid: &Cid,
+        block_data: &[u8],
+        metadata: &BlockMetadata<'a>,
+    ) -> Result<(Block, BlockMetadata<'a>), MergeError> {
+        // Decode the block from DAG-CBOR
+        let block =
+            Block::from_dag_cbor(block_data).map_err(|e| MergeError::BlockDecode(e.to_string()))?;
+
+        // Verify block signature (batch path). Clone metadata so we can
+        // set verified_creator from the cryptographic verification result.
+        let mut metadata = metadata.clone();
+        if !metadata.is_recovery {
+            let verified = self
+                .verify_block_signature_merge(cid, &block, block_data)
+                .await?;
+            metadata.verified_creator = verified;
+        }
+
+        Ok((block, metadata))
+    }
+
+    /// Once a fallback is missing the transaction will be discarded. Only
+    /// prepare later roots to collect their missing inputs, never apply them.
+    async fn probe_batch_grant(
+        &self,
+        systemstore: &NamespaceView,
+        headstore: &NamespaceView,
+        item: &MergeBlock,
+        metadata: &BlockMetadata<'_>,
+        merged: &CidSet,
+    ) -> Result<(), MergeError> {
+        let cid = &item.cid;
+        let (block, mut metadata) = self
+            .verified_batch_block(cid, &item.block_data, metadata)
+            .await?;
+        let CrdtDelta::Composite(payload) = &block.delta else {
+            return Ok(());
+        };
+        if block.encryption.is_some() || self.has_merged_composite(cid) || merged.contains_key(cid)
+        {
+            return Ok(());
+        }
+        let doc = self
+            .resolve_composite_doc_id_in_txn(systemstore, cid, &block, 0)
+            .await?;
+        if !Self::composite_was_applied(systemstore, headstore, cid, payload, &doc).await? {
+            let collection = self
+                .block_collection(&payload.collection_version_id, metadata.collection_id)
+                .await?;
+            if self
+                .check_replicator_grant(
+                    systemstore,
+                    super::replicator_grant::ReplicatorDecision::new(
+                        collection.as_ref(),
+                        &mut metadata,
+                        &doc,
+                        block.states_no_owner(),
+                        &crate::merge::replica::ReplicaStep::Gate,
+                    ),
+                )
+                .await?
+                .is_some()
+            {
+                return Ok(());
+            }
+            self.prepare_composite_merge(
+                cid,
+                &block,
+                payload,
+                &metadata,
+                &doc,
+                super::composite::CompositeMergeMode::Batch,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Decode and apply a block within the caller-owned attempt.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn process_block_in_txn(
@@ -612,19 +728,7 @@ impl DbMergeHandler {
         pending_post_commit_actions: &SegQueue<PendingPostCommitAction>,
         pending_field_block_finalizations: &SegQueue<PendingFieldBlockFinalization>,
     ) -> Result<MergeOutcome, MergeError> {
-        // Decode the block from DAG-CBOR
-        let block =
-            Block::from_dag_cbor(block_data).map_err(|e| MergeError::BlockDecode(e.to_string()))?;
-
-        // Verify block signature (batch path). Clone metadata so we can
-        // set verified_creator from the cryptographic verification result.
-        let mut metadata = metadata.clone();
-        if !metadata.is_recovery {
-            let verified = self
-                .verify_block_signature_merge(cid, &block, block_data)
-                .await?;
-            metadata.verified_creator = verified;
-        }
+        let (block, metadata) = self.verified_batch_block(cid, block_data, metadata).await?;
 
         // A causal or tagged field's heads move only with its composite, so
         // its block merges there, against those heads.

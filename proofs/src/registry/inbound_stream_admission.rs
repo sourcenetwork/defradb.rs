@@ -61,12 +61,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
-        name: "INV_BusyDeliversNothing",
+        name: "INV_BusyDeliversNothing / INV_OpenerBounded / INV_PeerResetWins / INV_WholeReplyReads / INV_WritesReportDeadline / LIVE_OpenerEnds / LIVE_TimeoutResetsWire: an attempt refused busy delivers nothing, and an opened stream ends on its own or at its protocol deadline, reports a peer reset it already holds ahead of the deadline, reads a reply that arrived whole as whole while its writes report the deadline, and then resets the serving handler",
         axis: Tla,
-        anchor: "crates/database/pinc/src/stream_open.rs open_protocol_stream; crates/database/pinc/src/protocol_stream.rs bridge, pump_send",
-        model_ref: "MC_EmbedderStreamOpen_{Green,Red_WriteFirst}.cfg",
+        anchor: "crates/database/pinc/src/stream_open.rs open_protocol_stream, OPEN_DEADLINE_MARGIN; crates/database/pinc/src/protocol_stream.rs bridge_opener, OpenerEnd, pump_recv, take_held, pump_send, ProtocolSendStream::pump_ended, ProtocolRecvStream::next_chunk, ProtocolRecvStream::ended; crates/entry-points/defra-node/src/lib.rs Node::open_p2p_stream",
+        model_ref: "MC_EmbedderStreamOpen_{Green,Green_Deadline,Red_WriteFirst,Red_NoDeadline,Red_NoReset,Red_DeadlineFirst,Red_ForgottenReply,Red_ReplyHidesDeadline,Red_LateRecord,Red_DroppedTail}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "crates/database/pinc/src/tests/protocol_streams.rs an_opener_read_and_write_fail_at_the_protocol_deadline, a_reply_that_ended_before_the_deadline_reads_whole_after_it, a_reply_longer_than_the_queue_reads_whole_after_the_deadline, a_reset_queued_before_the_deadline_is_what_writes_and_reads_report_after_it",
     },
     Property {
         family: "Inbound stream admission",

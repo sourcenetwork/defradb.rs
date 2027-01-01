@@ -10,7 +10,7 @@ description = "Lens schema migration support for DefraDB"
 
 [features]
 default = ["wasmtime-runtime"]
-wasmtime-runtime = ["dep:wasmtime"]
+wasmtime-runtime = ["dep:wasmtime", "dep:wasmparser"]
 
 [lib]
 bench = false
@@ -49,14 +49,17 @@ hex.workspace = true
 # Wasmtime runtime (optional for wasm32). `async` runs a lens call on a fiber
 # its caller polls. `parallel-compilation` stays out, so wasmtime starts no
 # thread of its own.
+wasmparser = { version = "0.263", optional = true, default-features = false, features = ["std", "features"] }
 wasmtime = { version = "51.0.0", optional = true, default-features = false, features = [
     "async",
     "runtime",
     "cranelift",
+    "pooling-allocator",
     "std",
 ] }
 
 [dev-dependencies]
+wat = "=1.263.0"
 
 [lints]
 workspace = true

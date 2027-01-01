@@ -4,8 +4,10 @@
 //! node cannot tell it from another defra node: it holds its own endpoint key
 //! and signs its PushLog envelopes with it.
 
+use regolith::sync::Event;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use defra_pinc::{
@@ -41,7 +43,7 @@ impl HostilePeer {
     /// with the blocks of `fragment`.
     pub async fn dial_giving(p2p_addrs: &[String], fragment: &Fragment) -> Self {
         let seeds = PeerSeeds::generate().expect("seeds");
-        Self::connect(p2p_addrs, seeds, Vec::new(), fragment.blocks.clone()).await
+        Self::connect(p2p_addrs, seeds, Vec::new(), fragment.blocks.clone(), None).await
     }
 
     /// [`dial`](Self::dial) as the peer `seeds` name, serving `protocols` to
@@ -51,7 +53,21 @@ impl HostilePeer {
         seeds: PeerSeeds,
         protocols: Vec<StreamRegistration>,
     ) -> Self {
-        Self::connect(p2p_addrs, seeds, protocols, Vec::new()).await
+        Self::connect(p2p_addrs, seeds, protocols, Vec::new(), None).await
+    }
+
+    pub async fn dial_with_car(
+        p2p_addrs: &[String],
+        serving: Option<(Arc<Fragment>, Arc<Event>)>,
+    ) -> Self {
+        Self::connect(
+            p2p_addrs,
+            PeerSeeds::generate().expect("seeds"),
+            Vec::new(),
+            Vec::new(),
+            serving,
+        )
+        .await
     }
 
     async fn connect(
@@ -59,6 +75,7 @@ impl HostilePeer {
         seeds: PeerSeeds,
         protocols: Vec<StreamRegistration>,
         given: Vec<(cid::Cid, Vec<u8>)>,
+        serving: Option<(Arc<Fragment>, Arc<Event>)>,
     ) -> Self {
         // On loopback, where the harness binds its nodes.
         let mut config =
@@ -71,21 +88,49 @@ impl HostilePeer {
 
         // A held request keeps its reply stream open until the drain stops,
         // and the queue must keep moving or the endpoint stalls.
-        let answers = transport.clone();
+        let responder = transport.clone();
         let drain = edge.spawn_service(async move {
             let mut held = Vec::new();
             while let Some(event) = events.recv().await {
-                let event = match event {
-                    TransportEvent::CarFetchRequest {
-                        request,
-                        token: Some(token),
-                        ..
-                    } if !given.is_empty() => {
-                        let car = car_of(request.root_cid, &given);
-                        let _ = answers.send_car_response_token(token, car).await;
+                let event = match (&serving, event) {
+                    (
+                        Some((fragment, release)),
+                        p2p::transport::TransportEvent::CarFetchRequest {
+                            request,
+                            token: Some(token),
+                            ..
+                        },
+                    ) => {
+                        release.wait().await;
+                        let roots = request.response_roots();
+                        let blocks: Vec<_> = fragment
+                            .blocks
+                            .iter()
+                            .filter(|(cid, _)| {
+                                roots.contains(&fragment.root) || roots.contains(cid)
+                            })
+                            .map(|(cid, bytes)| (cid, bytes.as_slice()))
+                            .collect();
+                        let car = p2p::sync::car::encode_car(&roots, &blocks).expect("fixture CAR");
+                        responder
+                            .send_car_response_token(token, car)
+                            .await
+                            .expect("serve fixture CAR");
                         continue;
                     }
-                    event => event,
+                    (
+                        _,
+                        TransportEvent::CarFetchRequest {
+                            request,
+                            token: Some(token),
+                            ..
+                        },
+                    ) if !given.is_empty() => {
+                        let car = car_of(request.root_cid, &given);
+                        let _ = responder.send_car_response_token(token, car).await;
+                        continue;
+                    }
+                    (_, event) => event,
                 };
                 if held.len() < HELD_REQUESTS {
                     held.push(event);

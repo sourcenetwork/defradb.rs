@@ -20,9 +20,9 @@ const SDL: &str = r#"
     }
 "#;
 
-async fn runner() -> (Runner, impl Sized) {
+async fn runner_for_sdl(sdl: &str) -> (Runner, impl Sized) {
     let (db, bus) = make_test_db_with_bus().await;
-    db.add_collection(&defra_core::RequestContext::ambient(), SDL)
+    db.add_collection(&defra_core::RequestContext::ambient(), sdl)
         .await
         .unwrap();
     let runner = QueryRunner::with_arc_registry_and_provider(
@@ -32,6 +32,10 @@ async fn runner() -> (Runner, impl Sized) {
     )
     .with_mutator(Arc::new(AutoCommitMutator::new(Arc::clone(&db))));
     (runner, (db, bus))
+}
+
+async fn runner() -> (Runner, impl Sized) {
+    runner_for_sdl(SDL).await
 }
 
 async fn run(runner: &Runner, query: &str) -> Value {
@@ -52,6 +56,20 @@ async fn create(runner: &Runner, body: &str) -> String {
         runner,
         &format!(
             r#"mutation {{ add_Article(input: {{title: "t", body: "{body}"}}) {{ _docID }} }}"#
+        ),
+    )
+    .await;
+    data["add_Article"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn create_with_kind(runner: &Runner, kind: &str, body: &str) -> String {
+    let data = run(
+        runner,
+        &format!(
+            r#"mutation {{ add_Article(input: {{kind: "{kind}", body: "{body}"}}) {{ _docID }} }}"#
         ),
     )
     .await;
@@ -222,6 +240,41 @@ fn request_runners_share_the_parent_cut() {
 
         assert_eq!(second.misses, first.misses, "{first:?} then {second:?}");
         assert!(second.hits > first.hits, "{first:?} then {second:?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn source_filters_use_the_chunk_source_index() {
+    workers::block_on(async {
+        let (runner, _keep) = runner_for_sdl(
+            r#"type Article {
+                kind: String @index
+                body: String @chunk(maxChars: 64)
+            }"#,
+        )
+        .await;
+        let public = create_with_kind(&runner, "public", &paragraphs(3, "rivers")).await;
+        create_with_kind(&runner, "secret", &paragraphs(2, "lakes")).await;
+
+        for predicate in [format!(r#"_eq: "{public}""#), format!(r#"_in: ["{public}"]"#)] {
+            let selection = format!(
+                "{{ Article__body_chunk(filter: {{source: {{_docID: {{{predicate}}}}}}}) {{ _docID }} }}"
+            );
+            let data = run(&runner, &format!("query {selection}")).await;
+            assert_eq!(data["Article__body_chunk"].as_array().unwrap().len(), 3);
+            let plan = run(&runner, &format!("query @explain(type: execute) {selection}")).await;
+            let plan_text = plan.to_string();
+            assert!(plan_text.contains("Article__body_chunk__sourceID_ASC"), "{plan}");
+            assert!(!plan_text.contains("typeJoinOne"), "{plan}");
+        }
+
+        let by_kind = run(
+            &runner,
+            r#"query { Article__body_chunk(filter: {source: {kind: {_eq: "public"}}}) { _docID } }"#,
+        )
+        .await;
+        assert_eq!(by_kind["Article__body_chunk"].as_array().unwrap().len(), 3);
     })
     .unwrap();
 }

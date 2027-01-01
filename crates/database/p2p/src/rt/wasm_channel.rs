@@ -136,6 +136,22 @@ pub mod mpsc {
             })
         }
 
+        /// Waits for a slot, to send into later. Dropping the future gives
+        /// nothing up. One task at a time may wait here on one sender.
+        #[cfg_attr(
+            all(dylint_lib = "defra_code_shape", not(test)),
+            expect(
+                crate_result,
+                reason = "mirrors nuclei Sender::reserve and its typed closed status"
+            )
+        )]
+        pub async fn reserve(&self) -> Result<Permit<'_, T>, SendError<()>> {
+            std::future::poll_fn(|cx| self.0.borrow_mut().poll_ready(cx))
+                .await
+                .map(|()| Permit(self))
+                .map_err(|_| SendError(()))
+        }
+
         /// Takes a slot now if there is room, to send into later.
         #[cfg_attr(
             all(dylint_lib = "defra_code_shape", not(test)),
@@ -178,7 +194,7 @@ pub mod mpsc {
         }
     }
 
-    /// A slot taken by [`Sender::try_reserve`]; dropping it without sending
+    /// A slot taken by [`Sender::reserve`] or [`Sender::try_reserve`]; dropping it without sending
     /// gives nothing up.
     #[derive(Debug)]
     pub struct Permit<'a, T>(&'a Sender<T>);

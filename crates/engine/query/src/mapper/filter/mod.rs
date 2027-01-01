@@ -33,6 +33,7 @@ mod split_tests;
 pub use op::FilterOp;
 
 // Re-export everything from filter_impl for backwards compatibility
+pub(crate) use eval::eval_op;
 pub use eval::like_pattern_match;
 pub use filter_impl::*;
 pub use source::{EnclosingArgument, FilterSource, PathStep, VariablePosition};

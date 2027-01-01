@@ -111,3 +111,41 @@ fn bls_block_signatures_require_the_declared_suite() {
         .to_vec();
     assert!(verified_signature_signer_did(&block, &signature).is_err());
 }
+
+#[test]
+fn hybrid_block_signatures_require_both_halves() {
+    let mut seeds = [0u8; 64];
+    seeds[..32].fill(19);
+    seeds[32..].fill(71);
+    let private_key = crypto::keys::hybrid::Ed25519MlDsa65PrivateKey::from_bytes(&seeds).unwrap();
+    let public_key = private_key.public_key();
+    let expected_did = public_key.did().unwrap();
+    let block = test_block();
+    let bytes = block.to_dag_cbor().unwrap();
+    let mut signature = Signature::new(
+        SignatureHeader::new(
+            SignatureType::Ed25519MlDsa65,
+            hex::encode(public_key.raw()).into_bytes(),
+        ),
+        private_key.sign(&bytes).unwrap(),
+    );
+
+    assert_eq!(
+        verified_signature_signer_did(&block, &signature).unwrap(),
+        expected_did
+    );
+    let encoded = signature.to_dag_cbor().unwrap();
+    assert_eq!(Signature::from_dag_cbor(&encoded).unwrap(), signature);
+
+    for at in [0, 64] {
+        let mut tampered = signature.clone();
+        tampered.value[at] ^= 0xff;
+        assert!(
+            verified_signature_signer_did(&block, &tampered).is_err(),
+            "signature byte {at} was accepted"
+        );
+    }
+
+    signature.value.pop();
+    assert!(verified_signature_signer_did(&block, &signature).is_err());
+}

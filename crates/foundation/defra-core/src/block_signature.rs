@@ -193,6 +193,10 @@ pub enum SignatureType {
     /// FIPS 204 ML-DSA-65.
     #[serde(rename = "ML-DSA-65")]
     MlDsa65,
+
+    /// Composite Ed25519 + FIPS 204 ML-DSA-65.
+    #[serde(rename = "EdDSA-MLDSA65")]
+    Ed25519MlDsa65,
 }
 
 impl SignatureType {
@@ -210,7 +214,7 @@ impl SignatureType {
             Self::ES256K | Self::EdDSA => true,
             // Rust-only. `BLSAugV1` is the Orbis ring extension; `ES256` covers
             // Secure Enclave and other secp256r1 keys.
-            Self::BLSAugV1 | Self::ES256 | Self::MlDsa65 => false,
+            Self::BLSAugV1 | Self::ES256 | Self::MlDsa65 | Self::Ed25519MlDsa65 => false,
         }
     }
 }

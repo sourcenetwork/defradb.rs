@@ -67,6 +67,13 @@ A handler still running at its protocol's deadline is dropped, and the opener's 
 
 A handler runs until its protocol's deadline, however short the edge runtime's own task deadline: a protocol may allow a handler up to a day, and nothing cuts it sooner. testo cannot configure the edge runtime's task deadline, so a pinc test covers it.
 
+# `defra.stream_protocols.deadline.opener`: The protocol deadline bounds the opener too
+
+- **Parents:** ["defra.stream_protocols.deadline"]
+- **Scenarios:** ["net::stream_protocols::an_opener_read_from_a_silent_peer_fails_at_the_protocol_deadline", "tests::protocol_streams::an_opener_read_and_write_fail_at_the_protocol_deadline", "tests::protocol_streams::a_reply_that_ended_before_the_deadline_reads_whole_after_it", "tests::protocol_streams::a_reply_longer_than_the_queue_reads_whole_after_the_deadline", "tests::protocol_streams::a_reset_queued_before_the_deadline_is_what_writes_and_reads_report_after_it", "tests::protocol_streams::a_send_half_finished_before_the_deadline_is_not_reset_by_it", "protocol_stream::tests::an_opener_reads_what_arrived_before_how_its_deadline_ended_it"]
+
+The opener applies the protocol's deadline from `open_p2p_stream`, plus a scheduling margin of 100 ms. When both have passed, the opener's pumps stop the receive half and reset an unfinished send half with `RESET_CANCELLED` (code 7), and the serving handler observes the reset. A send half the opener had already finished is not reset: the handler may have read its clean end, and a later write fails with `connection closed`, as after any finish. A read first returns what had already arrived; after it, reads and an unfinished half's writes fail with the peer's reset when one had already reached the opener (a handler cut at the same deadline reads as `stream reset by the peer with code 7`), and with `stream deadline exceeded` otherwise. A reply that arrived whole before the deadline, its end included, still reads as a whole reply after it, even when the opener never finished its own half or had read none of a reply longer than its receive queue; only an unfinished half's writes then fail with `stream deadline exceeded`. A testo scenario has nothing to wait on for the opener's deadline before it reads, so pinc tests cover those cases. The deadline counts from the stream's opening, after any dial. A peer that never answers no longer holds the opener past the protocol's deadline and that margin.
+
 # `defra.stream_protocols.deadline.blocked`: A handler stuck in synchronous code is cut at its deadline too
 
 - **Parents:** ["defra.stream_protocols.deadline"]

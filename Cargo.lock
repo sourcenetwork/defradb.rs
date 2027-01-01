@@ -2400,6 +2400,7 @@ dependencies = [
 name = "conformance"
 version = "0.1.0"
 dependencies = [
+ "crypto",
  "defra-harness",
  "edge",
  "integration-test",
@@ -5973,7 +5974,9 @@ dependencies = [
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "tracing",
+ "wasmparser",
  "wasmtime",
+ "wat",
  "workers",
 ]
 

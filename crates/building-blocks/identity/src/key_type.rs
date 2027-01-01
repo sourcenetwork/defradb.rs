@@ -31,6 +31,9 @@ pub enum IdentityKeyType {
     Bls12381,
     /// FIPS 204 ML-DSA-65.
     MlDsa65,
+    /// Composite Ed25519 + FIPS 204 ML-DSA-65.
+    #[serde(rename = "ed25519-mldsa65")]
+    Ed25519MlDsa65,
 }
 
 impl IdentityKeyType {
@@ -42,6 +45,7 @@ impl IdentityKeyType {
             IdentityKeyType::Secp256r1 => KeyType::Secp256r1,
             IdentityKeyType::Bls12381 => KeyType::Bls12381,
             IdentityKeyType::MlDsa65 => KeyType::MlDsa65,
+            IdentityKeyType::Ed25519MlDsa65 => KeyType::Ed25519MlDsa65,
         }
     }
 }
@@ -56,6 +60,7 @@ impl TryFrom<KeyType> for IdentityKeyType {
             KeyType::Secp256r1 => Ok(IdentityKeyType::Secp256r1),
             KeyType::Bls12381 => Ok(IdentityKeyType::Bls12381),
             KeyType::MlDsa65 => Ok(IdentityKeyType::MlDsa65),
+            KeyType::Ed25519MlDsa65 => Ok(IdentityKeyType::Ed25519MlDsa65),
             _ => Err(Error::UnsupportedKeyType(key_type)),
         }
     }
@@ -75,6 +80,7 @@ impl fmt::Display for IdentityKeyType {
             IdentityKeyType::Secp256r1 => write!(f, "secp256r1"),
             IdentityKeyType::Bls12381 => write!(f, "bls12381"),
             IdentityKeyType::MlDsa65 => f.write_str("mldsa65"),
+            IdentityKeyType::Ed25519MlDsa65 => f.write_str("ed25519-mldsa65"),
         }
     }
 }
@@ -89,6 +95,7 @@ impl std::str::FromStr for IdentityKeyType {
             "secp256r1" => Ok(IdentityKeyType::Secp256r1),
             "bls12381" => Ok(IdentityKeyType::Bls12381),
             "mldsa65" => Ok(IdentityKeyType::MlDsa65),
+            "ed25519-mldsa65" => Ok(IdentityKeyType::Ed25519MlDsa65),
             other => Err(Error::UnknownKeyType(other.to_string())),
         }
     }

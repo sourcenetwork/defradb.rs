@@ -360,6 +360,10 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
         self.document_acp().is_some()
     }
 
+    fn uses_replicator_bypass(&self) -> bool {
+        self.strict() && self.document_acp().is_some()
+    }
+
     async fn on_protected_update(
         &self,
         doc_id: &str,

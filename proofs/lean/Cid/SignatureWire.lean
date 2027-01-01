@@ -1,8 +1,9 @@
 /-!
 A signer names its algorithm in a block or bearer header and names its
 public key type in the DID prefix. A reader chooses the appropriate
-decoder from that name. ML-DSA-65 has its own identifiers so the reader
-recovers that algorithm, and existing identifiers keep their meaning.
+decoder from that name. ML-DSA-65 and its Ed25519 composite have their
+own identifiers so the reader recovers those algorithms, and existing
+identifiers keep their meaning.
 
 Rust owners:
 * crates/foundation/crypto/src/did/mod.rs create_did_key and parse_did_key.
@@ -10,6 +11,8 @@ Rust owners:
   and decode the signature header's type.
 * crates/building-blocks/identity/src/token/mod.rs from_token dispatches
   JWT verification by the same algorithm strings.
+* crates/foundation/crypto/src/keys/hybrid.rs defines the composite key and
+  signature encodings.
 
 The model checks the identifiers after the surrounding varint, multibase,
 DAG-CBOR or JSON parser has read them.
@@ -29,6 +32,8 @@ inductive Algorithm where
   | bls
   -- FIPS 204 ML-DSA-65.
   | mlDsa65
+  -- Composite Ed25519 + FIPS 204 ML-DSA-65.
+  | ed25519MlDsa65
   deriving DecidableEq
 
 -- The identifier written before the public key in a DID.
@@ -38,6 +43,7 @@ def didCodec : Algorithm → Nat
   | .p256 => 0x1200     -- P-256 public key.
   | .bls => 0xea        -- BLS12-381 G1 public key.
   | .mlDsa65 => 0x1211  -- ML-DSA-65 public key.
+  | .ed25519MlDsa65 => 0x300001 -- Private-use composite public key codec.
 
 -- The identifier written in a block or JWT signature header.
 def header : Algorithm → String
@@ -46,11 +52,12 @@ def header : Algorithm → String
   | .p256 => "ES256"        -- P-256 signature.
   | .bls => "BLS_AUG_V1"    -- Augmented BLS signature.
   | .mlDsa65 => "ML-DSA-65" -- ML-DSA-65 signature.
+  | .ed25519MlDsa65 => "EdDSA-MLDSA65" -- Composite signature header.
 
 -- All public key algorithms that DefraDB can read.
 def algorithms : List Algorithm :=
   -- One occurrence of each algorithm.
-  [.ed25519, .secp256k1, .p256, .bls, .mlDsa65]
+  [.ed25519, .secp256k1, .p256, .bls, .mlDsa65, .ed25519MlDsa65]
 
 -- Recover the algorithm whose wire identifier equals the one read.
 def readIdentifier {Value : Type} [BEq Value] (encode : Algorithm → Value)

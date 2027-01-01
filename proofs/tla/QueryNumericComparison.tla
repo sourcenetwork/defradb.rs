@@ -6,7 +6,7 @@
 \* decision to a later ORDER BY clause.
 \* Rust (under crates/engine/query/src/): mapper/filter/eval/operators.rs
 \* compare and eval_op; plan/orderby.rs compare_non_null and compare_docs_static;
-\* runner/query/relation_aggregate.rs order, same_value, matches_alias_condition
+\* runner/query/relation_aggregate.rs order, evaluate_alias_condition
 \* and the post-aggregate comparator in compute_relation_aggregates.
 \* Other numeric comparator callers share the exact branch checked in Lean.
 \* This model knows only comparison ranks, not float arithmetic, query planning,

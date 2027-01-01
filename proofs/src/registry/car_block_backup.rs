@@ -204,7 +204,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/building-blocks/car/src/trailer.rs SEAL_DOMAIN, Seal, seal_message",
         model_ref: "BackupSeal (lake build)",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/backup/car_crypt.rs a_hybrid_backup_verifies_under_the_node_identity; crates/database/db/tests/database/backup_crypt.rs local_and_remote_hybrid_seals_require_both_halves",
     },
     Property {
         family: "CAR block backup",

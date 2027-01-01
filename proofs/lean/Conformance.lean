@@ -2,6 +2,8 @@
 import Arbitration.Constants
 -- The unique race refusals, `UniqueRefusal.contract`.
 import UniqueRefusal
+-- Hybrid signing bytes and verification decisions.
+import HybridSignature
 
 /-!
 # Conformance contract generator
@@ -75,7 +77,8 @@ def vocabularies : List Vocabulary :=
   [ { domain := "MergeResult",          values := mergeOutcomes.map MergeOutcome.toDefraDB }
   , { domain := "RelationExpression",   values := relExprs.map RelExpr.toDefraDB }
   , { domain := "ArbitrationConstants", values := Arbitration.contract }
-  , { domain := "UniqueRefusal",        values := UniqueRefusal.contract } ]
+  , { domain := "UniqueRefusal",        values := UniqueRefusal.contract }
+  , { domain := "HybridSignature",      values := HybridSignature.contract } ]
 
 /-! ## Minimal JSON encoding (no mathlib) -/
 

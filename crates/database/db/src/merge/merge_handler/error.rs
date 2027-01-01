@@ -35,6 +35,15 @@ pub enum MergeError {
     #[error("invalid explicit replay authorization: {0}")]
     InvalidReplayAuthorization(String),
 
+    /// The durable replicator configuration could not be decoded.
+    #[cfg(feature = "p2p")]
+    #[error("replicator grant: {0}")]
+    ReplicatorGrant(#[source] p2p::Error),
+
+    /// The complete ACP hook input could not be encoded for memoization.
+    #[error("ACP fallback input: {0}")]
+    GrantInputEncode(#[source] serde_json::Error),
+
     /// CRDT merge failed.
     #[error("merge failed: {0}")]
     MergeFailed(String),
@@ -109,6 +118,15 @@ pub enum MergeError {
     /// driver resolves it outside the engine attempt and starts a fresh attempt.
     #[error("merge requires prepared input")]
     NeedsInput(query::prepared::PreparedInputRequest),
+
+    /// The current transaction ends before remote ACP fallback is fetched.
+    #[error("merge requires prepared ACP fallback")]
+    NeedsGrantInput(Box<super::grant_input::GrantInput>),
+
+    /// Every ACP fallback one pass over a batch found missing, at most one
+    /// per block. The batch retry driver answers them together.
+    #[error("batch merge requires {} prepared ACP fallbacks", .0.len())]
+    NeedsBatchGrantInput(Vec<super::grant_input::GrantInput>),
 
     /// Block signature verification failed — block MUST be rejected.
     #[error("block signature verification failed for cid={cid}: {reason}")]
@@ -280,10 +298,13 @@ impl MergeError {
             // attempt of the same import must still be refused, and the
             // caller must see the refusal itself.
             Self::ImportRefused(_) | Self::ImportCheckFailed(_) => MergeErrorDisposition::Retryable,
+            #[cfg(feature = "p2p")]
+            Self::ReplicatorGrant(_) => MergeErrorDisposition::Retryable,
             Self::MissingMetadata(_)
             | Self::DroppedChunk(_)
             | Self::MergeFailed(_)
             | Self::SignedGenesisRegistration(_)
+            | Self::GrantInputEncode(_)
             | Self::Database(_)
             | Self::Storage(_)
             | Self::EncryptionBlockNotFound(_)
@@ -291,6 +312,8 @@ impl MergeError {
             | Self::NeedsDecryptionKey(_)
             | Self::NeedsBatchDecryptionKey { .. }
             | Self::NeedsInput(_)
+            | Self::NeedsGrantInput(_)
+            | Self::NeedsBatchGrantInput(_)
             | Self::HistoryRequired
             | Self::HistoryAborted(_)
             | Self::AdmissionTimedOut => MergeErrorDisposition::Retryable,

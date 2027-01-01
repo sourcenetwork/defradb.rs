@@ -26,6 +26,8 @@ mod call;
 #[cfg(feature = "wasmtime-runtime")]
 mod clock;
 #[cfg(feature = "wasmtime-runtime")]
+mod pool;
+#[cfg(feature = "wasmtime-runtime")]
 mod sandbox;
 #[cfg(feature = "wasmtime-runtime")]
 mod shared;

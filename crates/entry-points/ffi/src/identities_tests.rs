@@ -12,7 +12,14 @@ fn handle(result: DefraNewIdentityResult) -> usize {
 
 #[test]
 fn every_key_type_makes_an_identity() {
-    for key_type in ["", "secp256k1", "secp256r1", "ed25519"] {
+    for key_type in [
+        "",
+        "secp256k1",
+        "secp256r1",
+        "ed25519",
+        "mldsa65",
+        "ed25519-mldsa65",
+    ] {
         let key_type = cstr(key_type);
         let identity = handle(unsafe { defra_identity_new(key_type.as_ptr()) });
         assert!(ok(defra_identity_did(identity)).starts_with("did:key:"));
@@ -43,7 +50,13 @@ fn an_exported_private_key_imports_the_same_identity() {
 
 #[test]
 fn every_key_type_exports_and_imports_back() {
-    for name in ["secp256k1", "secp256r1", "ed25519"] {
+    for name in [
+        "secp256k1",
+        "secp256r1",
+        "ed25519",
+        "mldsa65",
+        "ed25519-mldsa65",
+    ] {
         let key_type = cstr(name);
         let identity = handle(unsafe { defra_identity_new(key_type.as_ptr()) });
         let key = cstr(&ok(defra_identity_export_private_key(identity)));

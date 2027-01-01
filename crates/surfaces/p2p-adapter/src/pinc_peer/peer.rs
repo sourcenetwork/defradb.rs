@@ -265,6 +265,15 @@ impl PincPeer {
         let doc_pusher: Arc<dyn TransportDocPusher> =
             crate::pooled(doc_pusher_acp, database.pool());
 
+        let restored_documents = crate::restore::restore_replicators(
+            storage::DynStore::into_dyn_arc(Arc::clone(&store)),
+            database.pool(),
+            &coordinator,
+            Some(&doc_pusher),
+        )
+        .await;
+        p2p::model_trace!(RestoreReplicators);
+
         if load_persisted_collections {
             match db::merge::load_persisted_collections(&coordinator).await {
                 Ok(0) => {}
@@ -403,15 +412,6 @@ impl PincPeer {
             Arc::clone(&database),
             dyn_transport.clone(),
         );
-        let restored_doc_ids = crate::restore_p2p_state(
-            Arc::clone(&store),
-            database.pool(),
-            &dyn_transport,
-            &coordinator,
-            Some(&doc_pusher),
-        )
-        .await;
-        p2p::model_trace!(RestoreReplicators);
         let view_puller = Arc::new(crate::view_pull::ViewPuller::new(
             Arc::clone(&database),
             transport.clone(),
@@ -454,6 +454,12 @@ impl PincPeer {
         if let Some(gate) = replicator_change_gate {
             adapter = adapter.with_replicator_change_gate(gate);
         }
+        let restored_doc_ids = crate::restore::restore_document_subscriptions(
+            &dyn_transport,
+            &coordinator,
+            restored_documents,
+        )
+        .await;
         adapter.set_initial_tracked_documents(restored_doc_ids);
 
         let manage = PincManageChannel {

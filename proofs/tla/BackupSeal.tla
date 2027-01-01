@@ -50,6 +50,8 @@
 \*   crates/building-blocks/car/src/record/trailer.rs TrailerRecord::seal;
 \*   crates/building-blocks/car/src/trailer.rs TrailerDigest::verify, Seal;
 \*   crates/building-blocks/car/src/reader.rs ArchiveReader (digest before seal);
+\*   For EdDSA-MLDSA65, a valid seal means both halves verified, as in
+\*   HybridSignature.lean's accepts productionChecks, local or remote.
 \*   crates/database/db/src/backup/seal.rs verify (an unsealed trailer answers
 \*     `None` and a reader without an expected signer accepts it);
 \*   crates/database/db/src/backup/crypt.rs (keys before the first byte, chunks

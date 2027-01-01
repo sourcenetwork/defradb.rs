@@ -50,6 +50,7 @@ impl Op for VerifyBlockSignature {
             KeyType::Secp256k1 => crypto::KeyType::Secp256k1,
             KeyType::Ed25519 => crypto::KeyType::Ed25519,
             KeyType::MlDsa65 => crypto::KeyType::MlDsa65,
+            KeyType::Ed25519MlDsa65 => crypto::KeyType::Ed25519MlDsa65,
         };
         state
             .block_on(
@@ -102,6 +103,7 @@ fn key_type_name(key_type: KeyType) -> &'static str {
         KeyType::Secp256k1 => "secp256k1",
         KeyType::Ed25519 => "ed25519",
         KeyType::MlDsa65 => "mldsa65",
+        KeyType::Ed25519MlDsa65 => "ed25519-mldsa65",
     }
 }
 

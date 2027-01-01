@@ -25,6 +25,7 @@ mod pinc_tcp_carrier;
 mod pinc_ws_carrier;
 mod receive_gate;
 mod replay_overlap;
+mod replicator_revocation_pending;
 mod sticky_disconnect;
 mod stream_protocols;
 mod vector_pending_limit;

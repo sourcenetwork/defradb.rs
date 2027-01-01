@@ -2,6 +2,13 @@
 
 Requirements that start in defradb.rs rather than in a Go integration test.
 
+# `defra.p2p.replicator_revocation_pending`: Revoking a replicator applies to queued roots
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["p2p::sync::replication::tests::a_queued_explicit_replicator_push_loses_the_bypass_after_revocation", "net::replicator_revocation_pending::a_pending_protected_root_loses_the_bypass_when_its_peer_is_removed", "net::replicator_revocation_pending::a_pending_protected_root_keeps_the_bypass_while_its_peer_is_registered"]
+
+A root queued from a peer that is no longer a replicator of its collection is authorized without the explicit-replicator bypass. This applies when removal completes during worker admission or before a deferred root is replayed. A removal that commits before the merge invalidates its grant decision; a merge that commits first remains durable. Ordinary ACP permission still permits a root after its sender loses replicator status.
+
 # `defra.storage`: Store sizing
 
 - **Parents:** ["defra"]

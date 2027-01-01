@@ -19,7 +19,7 @@ Rust owners (under `crates/engine/query/src/`):
 * `plan/type_join/type_join_many/compare.rs`: `compare_json_values`;
 * `runner/commits/grouping.rs`: `compare_json_values`;
 * `runner/commits/nested_filter.rs`: `numeric_order`, `check_filter_op` (inequalities only);
-* `runner/query/relation_aggregate.rs`: `order`, `same_value`, `matches_alias_condition`,
+* `runner/query/relation_aggregate.rs`: `order`, `evaluate_alias_condition`,
   `compute_relation_aggregates` (rendering an empty MAX, then comparing its alias).
 -/
 namespace QueryNumericComparison

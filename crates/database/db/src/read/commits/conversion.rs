@@ -241,6 +241,7 @@ impl CommitsFetcher {
                         defra_core::block::SignatureType::EdDSA => "EdDSA",
                         defra_core::block::SignatureType::BLSAugV1 => "BLS_AUG_V1",
                         defra_core::block::SignatureType::MlDsa65 => "ML-DSA-65",
+                        defra_core::block::SignatureType::Ed25519MlDsa65 => "EdDSA-MLDSA65",
                     };
                     let sig_json = json!({
                         "type": sig_type,

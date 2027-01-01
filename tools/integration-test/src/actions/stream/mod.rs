@@ -87,6 +87,8 @@ pub enum Handler {
     /// Releases its request, writes `started`, finishes and returns without
     /// reading past its request.
     Returns,
+    /// Releases its request and waits forever without answering.
+    Silent,
     /// Releases its request and resets the stream with an application code.
     Reject,
     /// Releases its request, writes more than one receive-gather chunk and
@@ -303,6 +305,10 @@ impl StreamHandler for TestHandler {
                 if stream.send.write_all(STARTED).await.is_ok() {
                     let _ = stream.send.finish().await;
                 }
+            }
+            Handler::Silent => {
+                stream.request.release();
+                std::future::pending::<()>().await;
             }
             Handler::Reject => {
                 stream.request.release();

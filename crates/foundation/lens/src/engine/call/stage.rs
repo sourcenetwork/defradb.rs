@@ -18,6 +18,7 @@ pub(super) struct Stage {
     pub(super) inverse: bool,
     /// No module reads this one's output, so the caller parses it.
     pub(super) last: bool,
+    pub(super) pooled: bool,
 }
 
 /// Runs module `stage.index` over `input` until it ends its stream, sending
@@ -29,9 +30,17 @@ pub(super) async fn run(
     output: ByteSender,
 ) -> Result<()> {
     let module = &stage.pipeline[stage.index];
-    let mut store = store(&engine, input)?;
-    let instance = module
-        .pre
+    let (runtime, pre) = if stage.pooled {
+        let pool = module
+            .pooled
+            .as_ref()
+            .expect("pooled stage holds its module lease");
+        (pool.engine(), pool.pre())
+    } else {
+        (engine.engine(), &module.pre)
+    };
+    let mut store = store(&engine, runtime, input)?;
+    let instance = pre
         .instantiate_async(&mut store)
         .await
         .map_err(|e| failure("failed to instantiate", e))?;

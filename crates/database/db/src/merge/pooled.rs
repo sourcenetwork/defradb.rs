@@ -27,6 +27,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::merge::owned_metadata::OwnedMetadata;
 use async_trait::async_trait;
 use bytes::Bytes;
 use cid::Cid;

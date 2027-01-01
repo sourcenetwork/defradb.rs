@@ -530,9 +530,12 @@ fn an_unsealed_file_verifies_and_a_sealed_one_holds_its_seal() {
 /// A remote signer that signs with a key it holds, as a node whose identity is
 /// registered to a service rather than held here does
 /// (`defra.backup.car.seal`).
-struct ServiceSigner(crypto::Ed25519PrivateKey);
+struct ServiceSigner<K>(K);
 
-impl defra_core::signing::RemoteSigner for ServiceSigner {
+impl<K> defra_core::signing::RemoteSigner for ServiceSigner<K>
+where
+    K: crypto::PrivateKey + Send + Sync,
+{
     fn sign_sync(
         &self,
         data: &[u8],
@@ -541,6 +544,43 @@ impl defra_core::signing::RemoteSigner for ServiceSigner {
         self.0
             .sign(data)
             .map_err(|error| defra_core::Error::RemoteSigning(error.to_string()))
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.seal")]
+fn local_and_remote_hybrid_seals_require_both_halves() {
+    use crypto::keys::hybrid::Ed25519MlDsa65PrivateKey;
+    use defra_core::signing::SigningKeyType;
+
+    let mut seeds = [7; 64];
+    seeds[32..].fill(9);
+    let identity = RawIdentity::from_bytes(crypto::KeyType::Ed25519MlDsa65, &seeds).unwrap();
+    let did = identity.did().unwrap().to_string();
+    let key = Ed25519MlDsa65PrivateKey::from_bytes(&seeds).unwrap();
+    let remote = db::backup::NodeSigner::remote(
+        SigningKeyType::Ed25519MlDsa65,
+        hex::encode(key.public_key().raw()),
+        Arc::new(ServiceSigner(key)),
+    )
+    .unwrap();
+    let trailer = car::TrailerRecord::new(1, 2, [3; 32]);
+    let local = sealed(&trailer, identity);
+    let seal = workers::block_on(remote.seal(&trailer))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(seal.sig_type, "EdDSA-MLDSA65");
+    assert_eq!(local.seal.as_ref(), Some(&seal));
+    assert_eq!(db::backup::verify_seal(&local).unwrap(), Some(did.clone()));
+    for index in [0, 64] {
+        let mut invalid = seal.clone();
+        invalid.value[index] ^= 1;
+        let error = db::backup::verify_seal(&trailer.clone().sealed(invalid)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("backup trailer seal does not verify: signed by {did}")
+        );
     }
 }
 

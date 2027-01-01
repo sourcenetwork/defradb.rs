@@ -219,11 +219,13 @@ fn verify_ml_dsa_signature(
     data: &[u8],
     signature: &[u8],
 ) -> crypto::Result<()> {
-    if signer.key_type != defra_core::signing::SigningKeyType::MlDsa65 {
-        return Ok(());
-    }
-    let public_key =
-        crypto::public_key_from_string(crypto::KeyType::MlDsa65, &signer.public_key_hex)?;
+    use defra_core::signing::SigningKeyType;
+    let kind = match signer.key_type {
+        SigningKeyType::MlDsa65 => crypto::KeyType::MlDsa65,
+        SigningKeyType::Ed25519MlDsa65 => crypto::KeyType::Ed25519MlDsa65,
+        _ => return Ok(()),
+    };
+    let public_key = crypto::public_key_from_string(kind, &signer.public_key_hex)?;
     if public_key.verify(data, signature)? {
         Ok(())
     } else {
@@ -305,6 +307,15 @@ pub fn compute_signature(
                 let private_key =
                     crypto::keys::ml_dsa::MlDsa65PrivateKey::from_bytes(&signer.private_key_bytes)
                         .map_err(|e| format!("Failed to load ML-DSA-65 private key: {e}"))?;
+                private_key
+                    .sign(&block_bytes)
+                    .map_err(|e| format!("Failed to sign block: {e}"))?
+            }
+            defra_core::signing::SigningKeyType::Ed25519MlDsa65 => {
+                let private_key = crypto::keys::hybrid::Ed25519MlDsa65PrivateKey::from_bytes(
+                    &signer.private_key_bytes,
+                )
+                .map_err(|e| format!("Failed to load Ed25519 + ML-DSA-65 private key: {e}"))?;
                 private_key
                     .sign(&block_bytes)
                     .map_err(|e| format!("Failed to sign block: {e}"))?

@@ -103,7 +103,7 @@ pub const SEAL_DOMAIN: &[u8] = b"defradb.backup.seal.v1";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seal {
     /// The signature's algorithm, as a block signature's header names it
-    /// (`"EdDSA"`, `"ES256K"`, `"ES256"`, `"ML-DSA-65"`).
+    /// (`"EdDSA"`, `"ES256K"`, `"ES256"`, `"ML-DSA-65"`, `"EdDSA-MLDSA65"`).
     #[serde(rename = "type")]
     pub sig_type: String,
     /// The signer's public key, hex, as a block signature's identity holds it.

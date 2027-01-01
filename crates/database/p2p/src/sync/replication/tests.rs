@@ -23,7 +23,7 @@ use blockstore::{Blockstore, DefraBlockstore};
 use cid::Cid;
 use regolith::sync::OnceCell;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use storage::RegolithStore;
@@ -48,6 +48,7 @@ fn make_cid(data: &[u8]) -> Cid {
 /// Test merge handler that tracks calls
 struct TestMergeHandler {
     call_count: AtomicUsize,
+    last_explicit_replicator: AtomicBool,
     should_succeed: bool,
     should_skip: bool,
 }
@@ -56,6 +57,7 @@ impl TestMergeHandler {
     fn new(should_succeed: bool, should_skip: bool) -> Self {
         Self {
             call_count: AtomicUsize::new(0),
+            last_explicit_replicator: AtomicBool::new(false),
             should_succeed,
             should_skip,
         }
@@ -63,6 +65,10 @@ impl TestMergeHandler {
 
     fn calls(&self) -> usize {
         self.call_count.load(Ordering::SeqCst)
+    }
+
+    fn last_explicit_replicator(&self) -> bool {
+        self.last_explicit_replicator.load(Ordering::SeqCst)
     }
 }
 
@@ -909,9 +915,11 @@ impl MergeHandler for TestMergeHandler {
         &self,
         _cid: &Cid,
         _block_data: &[u8],
-        _metadata: BlockMetadata<'_>,
+        metadata: BlockMetadata<'_>,
     ) -> Result<MergeOutcome, Self::Error> {
         self.call_count.fetch_add(1, Ordering::SeqCst);
+        self.last_explicit_replicator
+            .store(metadata.is_explicit_replicator, Ordering::SeqCst);
 
         if !self.should_succeed {
             return Err(TestError("merge failed".to_string()));
@@ -1200,6 +1208,96 @@ async fn test_process_block_received_success() {
     assert!(result.is_ok());
     assert!(result.unwrap().is_merged());
     assert_eq!(handler.calls(), 1);
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.p2p.replicator_revocation_pending")]
+async fn a_queued_explicit_replicator_push_loses_the_bypass_after_revocation() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let cid = test_cid();
+    blockstore.put(&cid, b"test data").await.unwrap();
+    let registered_single_cid = make_cid(b"registered single");
+    let registered_batch_cid = make_cid(b"registered batch");
+    let revoked_batch_cid = make_cid(b"revoked batch");
+    for root in [
+        registered_single_cid,
+        registered_batch_cid,
+        revoked_batch_cid,
+    ] {
+        blockstore.put(&root, b"test data").await.unwrap();
+    }
+
+    let replicators = Arc::new(crate::ReplicatorRegistry::new());
+    replicators.add_replicator("col1", "sender1");
+    let (coordinator, _events) = crate::sync::coordinator::SyncCoordinator::with_access_control(
+        NoopTransport::new(),
+        blockstore,
+        crate::network::test_network(),
+        crate::sync::SyncConfig::default(),
+        AccessMode::Open,
+        replicators.clone(),
+        Arc::new(crate::sync::collection_store::MemoryCollectionStorage::default()),
+        Arc::new(EqOnlyFilterMatcher),
+    )
+    .await
+    .unwrap();
+
+    let registered_handler = TestMergeHandler::new(true, false);
+    let registered_single = process_event(
+        &coordinator,
+        dag_ready_event(registered_single_cid),
+        &registered_handler,
+        &ReplicationConfig::default(),
+    )
+    .await;
+    assert!(matches!(
+        registered_single,
+        ReplicationResult::Merged { .. }
+    ));
+    assert!(registered_handler.last_explicit_replicator());
+    let registered = process_merge_batch(
+        &coordinator,
+        vec![dag_ready_event(registered_batch_cid)],
+        &registered_handler,
+        &ReplicationConfig::default(),
+    )
+    .await;
+    assert!(matches!(
+        registered.as_slice(),
+        [ReplicationResult::Merged { .. }]
+    ));
+    assert!(registered_handler.last_explicit_replicator());
+
+    replicators.remove_replicator("col1", "sender1");
+    let revoked_handler = TestMergeHandler::new(true, false);
+    let revoked = process_merge_batch(
+        &coordinator,
+        vec![dag_ready_event(revoked_batch_cid)],
+        &revoked_handler,
+        &ReplicationConfig::default(),
+    )
+    .await;
+    assert!(matches!(
+        revoked.as_slice(),
+        [ReplicationResult::Merged { .. }]
+    ));
+    assert!(!revoked_handler.last_explicit_replicator());
+
+    let handler = TestMergeHandler::new(true, false);
+    let result = process_event(
+        &coordinator,
+        dag_ready_event(cid),
+        &handler,
+        &ReplicationConfig::default(),
+    )
+    .await;
+
+    assert!(matches!(result, ReplicationResult::Merged { .. }));
+    assert!(
+        !handler.last_explicit_replicator(),
+        "merge must recheck the replicator registry"
+    );
 }
 
 #[nuclei::test(threads = 0)]
@@ -1753,9 +1851,9 @@ async fn test_batch_rejected_block_not_marked_merged_while_sibling_merges() {
     ));
 
     assert!(
-            !blockstore.is_merged(&rejected_cid).await.unwrap(),
-            "a Rejected block in a batch must not be marked merged, even though a sibling merged in the same call"
-        );
+        !blockstore.is_merged(&rejected_cid).await.unwrap(),
+        "a Rejected block in a batch must not be marked merged, even though a sibling merged in the same call"
+    );
     assert!(
         blockstore.is_merged(&merged_cid).await.unwrap(),
         "the sibling block must still merge normally"

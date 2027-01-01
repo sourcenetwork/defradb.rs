@@ -11,6 +11,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::{json, Value};
 use testo::action::ActionInstance;
 
@@ -20,6 +21,10 @@ const USERS: &str = r#"
         age: Int
     }
 "#;
+
+/// Go nodes cannot sign with a hybrid key.
+const HYBRID_CLIENTS: Option<&[ClientType]> =
+    Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
 
 fn on(node: &str) -> Common {
     Common {
@@ -96,10 +101,36 @@ fn the_same_key_and_content_give_the_same_doc_id_secp256k1() {
 
 #[test]
 #[mantra_macros::req_test("defra.document.id.signature_determinism")]
+fn the_same_key_and_content_give_the_same_doc_id_hybrid() {
+    defra_core::block::go_verifiable_policy::allow_non_go_verifiable_signing(true);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: two_nodes_create_john([7, 7], KeyType::Ed25519MlDsa65, m::same("doc")),
+        client_types: HYBRID_CLIENTS,
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.id.signature_determinism")]
 fn a_different_key_gives_a_different_doc_id() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions: two_nodes_create_john([7, 8], KeyType::Ed25519, m::unique("doc")),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.id.signature_determinism")]
+fn a_different_hybrid_key_gives_a_different_doc_id() {
+    defra_core::block::go_verifiable_policy::allow_non_go_verifiable_signing(true);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: two_nodes_create_john([7, 8], KeyType::Ed25519MlDsa65, m::unique("doc")),
+        client_types: HYBRID_CLIENTS,
         ..Default::default()
     }
     .execute();

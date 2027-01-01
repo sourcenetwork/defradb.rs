@@ -25,13 +25,14 @@ const ERR_NO_PRIVATE_KEY: &str = "identity does not contain a private key";
 /// key, 64 bytes, as Go keeps it.
 fn private_key_len(key_type: crypto::KeyType) -> usize {
     match key_type {
-        crypto::KeyType::Ed25519 => 64,
+        crypto::KeyType::Ed25519 | crypto::KeyType::Ed25519MlDsa65 => 64,
         _ => 32,
     }
 }
 
 /// Creates an identity with a new key of type `key_type`: "secp256k1" (the
-/// default, for null or empty), "secp256r1", "ed25519" or "mldsa65".
+/// default, for null or empty), "secp256r1", "ed25519", "mldsa65" or
+/// "ed25519-mldsa65".
 ///
 /// # Safety
 ///
@@ -53,7 +54,7 @@ pub unsafe fn defra_identity_new(key_type: *const c_char) -> DefraNewIdentityRes
 }
 
 /// The key type a C caller names: "secp256k1" (the default, for null or
-/// empty), "secp256r1", "ed25519" or "mldsa65".
+/// empty), "secp256r1", "ed25519", "mldsa65" or "ed25519-mldsa65".
 ///
 /// # Safety
 ///
@@ -63,6 +64,7 @@ unsafe fn parse_key_type(key_type: *const c_char) -> Result<crypto::KeyType, Str
         "" | "secp256k1" => Ok(crypto::KeyType::Secp256k1),
         "secp256r1" => Ok(crypto::KeyType::Secp256r1),
         "mldsa65" => Ok(crypto::KeyType::MlDsa65),
+        "ed25519-mldsa65" => Ok(crypto::KeyType::Ed25519MlDsa65),
         "ed25519" => Ok(crypto::KeyType::Ed25519),
         other => Err(format!("unsupported key type: {}", other)),
     }

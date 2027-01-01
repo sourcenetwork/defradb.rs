@@ -10,6 +10,7 @@ mod chunk_parent;
 mod chunk_read;
 pub(crate) mod chunk_similarity;
 mod cursor;
+pub(crate) mod fk_lookup;
 mod general_join;
 pub mod groupby;
 pub(crate) mod grouped_similarity;

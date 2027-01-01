@@ -122,6 +122,7 @@ fn signature_type_from_signing(key_type: SigningKeyType) -> Option<SignatureType
         SigningKeyType::Secp256k1 => Some(SignatureType::ES256K),
         SigningKeyType::Secp256r1 => Some(SignatureType::ES256),
         SigningKeyType::MlDsa65 => Some(SignatureType::MlDsa65),
+        SigningKeyType::Ed25519MlDsa65 => Some(SignatureType::Ed25519MlDsa65),
         // BLS is the Orbis ring's, whose signatures a seal's verifier names no
         // algorithm for.
         _ => None,
@@ -239,6 +240,7 @@ fn signature_type(key_type: crypto::KeyType) -> Option<SignatureType> {
         crypto::KeyType::Secp256k1 => Some(SignatureType::ES256K),
         crypto::KeyType::Secp256r1 => Some(SignatureType::ES256),
         crypto::KeyType::MlDsa65 => Some(SignatureType::MlDsa65),
+        crypto::KeyType::Ed25519MlDsa65 => Some(SignatureType::Ed25519MlDsa65),
         _ => None,
     }
 }
@@ -258,6 +260,7 @@ fn signature_type_name(sig_type: SignatureType) -> &'static str {
         SignatureType::EdDSA => "EdDSA",
         SignatureType::BLSAugV1 => "BLS_AUG_V1",
         SignatureType::MlDsa65 => "ML-DSA-65",
+        SignatureType::Ed25519MlDsa65 => "EdDSA-MLDSA65",
     }
 }
 
@@ -268,6 +271,7 @@ fn key_type_named(name: &str) -> Option<crypto::KeyType> {
         "ES256K" => Some(crypto::KeyType::Secp256k1),
         "ES256" => Some(crypto::KeyType::Secp256r1),
         "ML-DSA-65" => Some(crypto::KeyType::MlDsa65),
+        "EdDSA-MLDSA65" => Some(crypto::KeyType::Ed25519MlDsa65),
         _ => None,
     }
 }

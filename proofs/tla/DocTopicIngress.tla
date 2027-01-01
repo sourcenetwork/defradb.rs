@@ -3,7 +3,7 @@
 \*
 \* A node follows one document: it subscribed to the document's gossip topic
 \* (PincP2PAdapter::add_documents in crates/surfaces/p2p-adapter/src/pinc.rs,
-\* or the restore at startup, restore_p2p_state in crates/surfaces/p2p-adapter/src/restore.rs),
+\* or the restore at startup, restore_document_subscriptions in crates/surfaces/p2p-adapter/src/restore.rs),
 \* putting the document in the shared set first. The document's publisher sends an update now and then. The
 \* node's transport hands each update on the topic to the sync coordinator
 \* through a queue, and the coordinator takes them one at a time

@@ -31,6 +31,19 @@ impl CRDTValueKey {
         }
     }
 
+    /// Every register of one schema version.
+    pub fn version_prefix(collection_version_id: &str) -> Vec<u8> {
+        [DATA_PREFIX, collection_version_id.as_bytes(), b"/"].concat()
+    }
+
+    /// Every register of one document under one schema version.
+    pub fn document_prefix(collection_version_id: &str, doc_id: &[u8]) -> Vec<u8> {
+        let mut prefix = Self::version_prefix(collection_version_id);
+        prefix.extend_from_slice(doc_id);
+        prefix.push(b'/');
+        prefix
+    }
+
     /// Create the corresponding priority key.
     pub fn priority_key(&self) -> CRDTPriorityKey {
         CRDTPriorityKey::new(

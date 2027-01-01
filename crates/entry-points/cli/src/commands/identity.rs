@@ -33,7 +33,7 @@ pub enum IdentityCommand {
 /// Arguments for identity new command
 #[derive(Args, Debug)]
 pub struct IdentityNewArgs {
-    /// Key type to generate (secp256k1, ed25519, mldsa65, or secp256r1).
+    /// Key type to generate (secp256k1, ed25519, secp256r1, mldsa65, or ed25519-mldsa65).
     /// File, system, and systemd-creds default to secp256k1; YubiKey accepts only secp256r1.
     #[arg(long = "type")]
     pub key_type: Option<String>,
@@ -170,9 +170,13 @@ impl IdentityNewArgs {
                 let key = crypto::generate_key(crypto::KeyType::MlDsa65)?;
                 RawIdentity::from_bytes(crypto::KeyType::MlDsa65, key.raw())?
             }
+            "ed25519-mldsa65" => {
+                let key = crypto::generate_key(crypto::KeyType::Ed25519MlDsa65)?;
+                RawIdentity::from_bytes(crypto::KeyType::Ed25519MlDsa65, key.raw())?
+            }
             _ => {
                 return Err(Error::InvalidIdentity(format!(
-                    "unknown key type: '{}'. Valid types: secp256k1, ed25519, secp256r1, mldsa65",
+                    "unknown key type: '{}'. Valid types: secp256k1, ed25519, secp256r1, mldsa65, ed25519-mldsa65",
                     key_type
                 )));
             }
@@ -206,8 +210,12 @@ impl IdentityNewArgs {
             }
         } else {
             let mut private_key = hex::encode(&raw_bytes);
-            if identity.key_type() == crypto::KeyType::MlDsa65 {
-                private_key.insert_str(0, keyring::ML_DSA_SEED_PREFIX);
+            match identity.key_type() {
+                crypto::KeyType::MlDsa65 => private_key.insert_str(0, keyring::ML_DSA_SEED_PREFIX),
+                crypto::KeyType::Ed25519MlDsa65 => {
+                    private_key.insert_str(0, keyring::ED25519_ML_DSA_65_SEED_PREFIX);
+                }
+                _ => {}
             }
             let public_key_hex = hex::encode(identity.public_key_bytes());
             let key_type_str = identity.identity_key_type().to_string();
@@ -436,6 +444,13 @@ fn build_jwk(key_type: identity::IdentityKeyType, raw_bytes: &[u8]) -> Result<se
             "priv": URL_SAFE_NO_PAD.encode(raw_bytes),
             "did": did.to_string(),
         })),
+        identity::IdentityKeyType::Ed25519MlDsa65 => Ok(serde_json::json!({
+            "kty": "AKP",
+            "alg": "EdDSA-MLDSA65",
+            "pub": URL_SAFE_NO_PAD.encode(identity.public_key_bytes()),
+            "priv": URL_SAFE_NO_PAD.encode(raw_bytes),
+            "did": did.to_string(),
+        })),
         identity::IdentityKeyType::Secp256k1 => {
             let (x, y) = crypto::secp256k1_private_key_to_xy(raw_bytes).map_err(|e| {
                 Error::Keyring(format!("failed to extract secp256k1 coordinates: {}", e))
@@ -501,7 +516,12 @@ fn parse_jwk(text: &str) -> Result<(identity::IdentityKeyType, Vec<u8>)> {
         .and_then(|v| v.as_str())
         .ok_or_else(|| Error::InvalidIdentity("JWK missing 'kty' field".to_string()))?;
 
-    if kty == "AKP" && jwk["alg"] == "ML-DSA-65" {
+    if kty == "AKP" && matches!(jwk["alg"].as_str(), Some("ML-DSA-65" | "EdDSA-MLDSA65")) {
+        let key_type = match jwk["alg"].as_str() {
+            Some("ML-DSA-65") => identity::IdentityKeyType::MlDsa65,
+            Some("EdDSA-MLDSA65") => identity::IdentityKeyType::Ed25519MlDsa65,
+            _ => unreachable!("the AKP algorithm was matched above"),
+        };
         let decode = |field: &str| {
             let value = jwk[field]
                 .as_str()
@@ -510,14 +530,14 @@ fn parse_jwk(text: &str) -> Result<(identity::IdentityKeyType, Vec<u8>)> {
                 Error::InvalidIdentity(format!("invalid base64url in '{field}': {error}"))
             })
         };
-        let seed = zeroize::Zeroizing::new(decode("priv")?);
-        let key = identity::RawIdentity::from_bytes(crypto::KeyType::MlDsa65, &seed)?;
+        let private = zeroize::Zeroizing::new(decode("priv")?);
+        let key = identity::RawIdentity::from_identity_key_type(key_type, &private)?;
         if decode("pub")? != key.public_key_bytes() {
             return Err(Error::InvalidIdentity(
-                "ML-DSA-65 JWK public key does not match its seed".into(),
+                "AKP JWK public key does not match its private key".into(),
             ));
         }
-        return Ok((identity::IdentityKeyType::MlDsa65, seed.to_vec()));
+        return Ok((key_type, private.to_vec()));
     }
 
     let crv = jwk

@@ -38,13 +38,28 @@ pub trait TickSource: Send + Sync {
 }
 
 /// The handle a [`TickSource`] advances one engine's epoch through.
-pub struct EpochTick(pub(super) Engine);
+#[derive(Clone)]
+pub struct EpochTick {
+    engine: Engine,
+    pools: super::pool::PoolClocks,
+}
 
 impl EpochTick {
+    pub(super) fn new(engine: Engine, pools: super::pool::PoolClocks) -> Self {
+        Self { engine, pools }
+    }
     /// Advances the epoch by one tick: every call running on the engine then
     /// yields, and a call out of ticks traps.
     pub fn tick(&self) {
-        self.0.increment_epoch();
+        self.engine.increment_epoch();
+        for pool in self
+            .pools
+            .load()
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+        {
+            pool.tick();
+        }
     }
 }
 
@@ -112,7 +127,7 @@ impl Ticking for TickThread {
         if self.started.load(Ordering::Acquire) || self.started.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        let tick = EpochTick(self.tick.0.clone());
+        let tick = self.tick.clone();
         let (stop, period) = (Arc::clone(&self.stop), self.period);
         let worker = thread::Builder::new()
             .name("defradb-lens-epoch".into())
@@ -149,7 +164,8 @@ mod tests {
     #[test]
     fn the_tick_thread_starts_with_the_first_call_and_only_once() {
         let engine = Engine::new(&super::super::shared::base_config()).unwrap();
-        let ticks = TickThread::new(EpochTick(engine), Duration::from_millis(1));
+        let clocks = Arc::new(regolith::sync::Atom::new(Vec::new()));
+        let ticks = TickThread::new(EpochTick::new(engine, clocks), Duration::from_millis(1));
         assert!(ticks.worker.get().is_none(), "no call, no thread");
         ticks.calling().unwrap();
         let first = ticks.worker.get().map(|worker| worker.thread().id());
