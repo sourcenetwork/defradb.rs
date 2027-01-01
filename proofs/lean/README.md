@@ -190,9 +190,10 @@ Explain prediction (`ExplainPrediction`):
 
 Mixed index bounds (`MixedBound`):
 
-- `exactOrder`: `propext`, `Classical.choice`, `Quot.sound`
-- `reverseOrder`: `propext`, `Quot.sound`
+- `exactOrder`: `[propext, Classical.choice, Quot.sound]`
+- `reverseOrder`: `[propext, Quot.sound]`
 - `unordered`: *(no axioms)*
+
 Piece list (`PieceList`):
 
 - `Cbor.decodeBytes_canonical`, `Cbor.entryWire_sizes`, `neg_decode_reads_empty_entry`: `[propext]`

@@ -1,6 +1,9 @@
 ------------------------------ MODULE MixedBound ------------------------------
-\* Rust: storage/src/index/matcher/mod.rs compare_integer_float, GtMatcher, LtMatcher.
-\* The scaled float grid collapses adjacent integers on either side of zero.
+\* A reader asks for rows on one side of a limit. Two neighboring integers
+\* can look equal after rounding, so the index could return the wrong rows.
+\* It must decide from the true order, even when the row and limit trade places.
+\* Rust: crates/engine/storage/src/index/matcher/mod.rs
+\* `compare_integer_float`, `GtMatcher`, `LtMatcher`
 EXTENDS Integers                                         \* Signed rows, strict and inclusive cuts.
 CONSTANT Fault                                           \* Disturb one comparison rule at a time.
 VARIABLES row, cut, flip, direction, inclusive, matched, phase \* One matcher invocation.
@@ -16,10 +19,11 @@ Sign == IF flip THEN -direction ELSE direction           \* Reverse for float ro
 Chosen == IF Rounded = cut /\ Fault # "round" THEN row ELSE Rounded \* Refine ties only.
 Next == /\ phase = "compare"                             \* Compare before deciding membership.
         /\ matched' = IF cut = 99 THEN Fault = "nan" \* Unordered never satisfies a range.
-                      ELSE Accept((IF Fault = "flip" THEN direction ELSE Sign) * (Chosen - cut))
+                      ELSE Accept((IF Fault = "flip" THEN direction ELSE Sign) * (Chosen - cut)) \* Forgetting to reverse the sign checks the wrong side.
         /\ phase' = "done"                               \* One answer for this call.
         /\ UNCHANGED <<row, cut, flip, direction, inclusive>> \* No mutation of either operand.
-INV_Match == phase = "done" =>                           \* Compare to unrounded arithmetic.
-    matched = (IF cut = 99 THEN FALSE ELSE Accept(Sign * (row - cut)))
+\* Promise: Each range decision must match the exact comparison, and NaN must never match.
+INV_Match == phase = "done" =>                           \* Compare only after the matcher answers.
+    matched = (IF cut = 99 THEN FALSE ELSE Accept(Sign * (row - cut))) \* Use the original row, not its rounded value.
 Spec == Init /\ [][Next]_vars                             \* Stuttering does not change an answer.
 =============================================================================
