@@ -170,6 +170,12 @@ fn blob_members_in(select: &Select, collection: &CollectionVersion) -> Result<()
                 let unknown = unknown.or_else(|| names().next()).unwrap_or_default();
                 return Err(QueryError::undefined_field(unknown, "Blob"));
             }
+            Requestable::Blob(blob) => {
+                if let Some(name) = blob.shared_name() {
+                    let field = format!("{}.{}", collection.name, field.name);
+                    return Err(QueryError::blob_members_share_a_name(&field, name));
+                }
+            }
             _ => {}
         }
     }

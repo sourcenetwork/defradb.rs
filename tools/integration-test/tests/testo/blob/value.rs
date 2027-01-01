@@ -385,6 +385,64 @@ fn a_blobs_members_answer_under_the_names_they_are_given() {
 
 #[test]
 #[mantra_macros::req_test("defra.blob.read")]
+fn two_members_of_a_blob_under_one_name_are_refused() {
+    let refused = |members: &str, name: &str| -> Actions {
+        Request {
+            request: format!("query {{ Recording {{ audio {{ {members} }} }} }}").into(),
+            expected_error: Some(format!(
+                "two members of a Blob are answered under one name. \
+                 Field: Recording.audio, Name: {name}"
+            )),
+            ..Default::default()
+        }
+        .into()
+    };
+    case(vec![
+        add(recording(None)),
+        hello_recording(),
+        refused(
+            "a: bytes(offset: 0, length: 2) a: bytes(offset: 2, length: 2)",
+            "a",
+        ),
+        refused("bytes(offset: 0, length: 2) bytes", "bytes"),
+        refused("size: hash size", "size"),
+        // The same member twice is one member.
+        hello_answers(
+            "query { Recording { audio { s: size s: size hash hash } } }",
+            json!({ "s": 5, "hash": HELLO }),
+        ),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn slices_past_the_width_limit_are_refused() {
+    let slices = |count: usize| -> String {
+        let slices: String = (0..count)
+            .map(|slice| format!("a{slice}: bytes(offset: 0, length: 2) "))
+            .collect();
+        format!("query {{ Recording {{ audio {{ {slices} }} }} }}")
+    };
+    let answers: serde_json::Map<String, serde_json::Value> = (0..100)
+        .map(|slice| (format!("a{slice}"), json!("aGU=")))
+        .collect();
+    case(vec![
+        add(recording(None)),
+        hello_recording(),
+        hello_answers(&slices(100), answers.into()),
+        Request {
+            request: slices(101).into(),
+            expected_error: Some("query exceeds maximum field width of 100 at depth 2".into()),
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
 fn a_view_whose_source_renames_a_member_of_a_blob_is_refused() {
     case(vec![
         add(recording(None)),

@@ -750,6 +750,13 @@ impl QueryError {
         ))
     }
 
+    /// `field` is named with its collection, as `Recording.audio`.
+    pub fn blob_members_share_a_name(field: &str, name: &str) -> Self {
+        Self::parse(format!(
+            "two members of a Blob are answered under one name. Field: {field}, Name: {name}"
+        ))
+    }
+
     pub fn blob_needs_subfields(field: &str) -> Self {
         Self::BlobNeedsSubfields {
             field: field.to_string(),

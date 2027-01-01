@@ -397,8 +397,44 @@ impl BlobSelection {
         self
     }
 
+    /// Every member asked for, with the name it is answered under.
+    pub fn members(&self) -> impl Iterator<Item = (&str, BlobMember)> {
+        let slice = self.slice.map(BlobBytes::Slice);
+        [
+            self.hash.then_some(BlobMember::Hash),
+            self.size.then_some(BlobMember::Size),
+            self.local.then_some(BlobMember::Local),
+            self.bytes.then_some(BlobMember::Bytes(BlobBytes::Whole)),
+            slice.map(BlobMember::Bytes),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|member| (member.field_name(), member))
+        .chain(
+            self.named
+                .iter()
+                .map(|named| (named.name.as_str(), named.member)),
+        )
+    }
+
+    /// A name two different members are answered under.
+    pub fn shared_name(&self) -> Option<&str> {
+        self.members()
+            .enumerate()
+            .find(|(position, (name, member))| {
+                self.members()
+                    .take(*position)
+                    .any(|(other, earlier)| other == *name && earlier != *member)
+            })
+            .map(|(_, (name, _))| name)
+    }
+
     pub fn with_member(mut self, name: &str, member: BlobMember) -> Self {
-        if name == member.field_name() {
+        if self.members().any(|asked| asked == (name, member)) {
+            return self;
+        }
+        let taken = self.members().any(|(other, _)| other == name);
+        if name == member.field_name() && !taken {
             match member {
                 BlobMember::Hash => return self.with_hash(),
                 BlobMember::Size => return self.with_size(),
