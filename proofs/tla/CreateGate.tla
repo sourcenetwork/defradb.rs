@@ -98,15 +98,20 @@ CONSTANTS Bug, Remote, MaxReplicaSends
 VARIABLES rights, certified, holder, admitted, reg, hidden, voided, rejected, resent,
           replica, replicaSends, origin, foreign
 
-\* Every variable, for stuttering steps.
-vars == <<rights, certified, holder, admitted, reg, hidden, voided, rejected, resent,
+\* A credential check has read the record and can overlap settlement.
+VARIABLE checking
+
+recordVars == <<rights, certified, holder, admitted, reg, hidden, voided, rejected, resent,
           replica, replicaSends, origin, foreign>>
+
+vars == <<recordVars, checking>>
 
 \* The two people who may try to create the same document.
 People == {"a", "b"}
 
 \* Any rights to start with; the node has read them; nothing exists yet.
-Init == /\ rights \in SUBSET People
+Init == /\ checking = FALSE
+        /\ rights \in SUBSET People
         /\ certified = rights
         /\ holder = "none"
         /\ admitted = TRUE
@@ -274,7 +279,7 @@ ClearParked == /\ replica = "parked"
                               voided, rejected, resent, replicaSends, origin, foreign>>
 
 \* Every step the system can take.
-Next == \/ ChangeRights
+Step == \/ ChangeRights
         \/ Certify
         \/ \E p \in People : Create(p)
         \/ \E p \in People : Link(p)
@@ -288,6 +293,26 @@ Next == \/ ChangeRights
         \/ OriginSettles
         \/ SettleReplica
         \/ ClearParked
+
+BeginReauthorization ==
+    /\ Remote /\ reg = "owed" /\ ~checking
+    /\ checking' = TRUE
+    /\ UNCHANGED recordVars
+
+\* Only the write transaction can tell whether a final refusal intervened.
+FinishReauthorization ==
+    /\ checking
+    /\ checking' = FALSE
+    /\ IF reg = "refused" /\ Bug = "StaleReauthorization"
+          THEN /\ reg' = "owed"
+               /\ resent' = TRUE
+               /\ UNCHANGED <<rights, certified, holder, admitted, hidden, voided,
+                              rejected, replica, replicaSends, origin, foreign>>
+          ELSE UNCHANGED recordVars
+
+Next == \/ Step /\ UNCHANGED checking
+        \/ BeginReauthorization
+        \/ FinishReauthorization
 
 \* The whole behaviour: start, then any steps.
 Spec == Init /\ [][Next]_vars

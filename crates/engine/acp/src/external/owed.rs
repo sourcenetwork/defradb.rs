@@ -729,6 +729,10 @@ impl ExternalDocumentAcp {
                 };
                 let owed = self
                     .rewrite(&owed, |record| {
+                        // Settlement can finish while the credential is checked.
+                        if record.create_refused() {
+                            return;
+                        }
                         record.authority = Some(authority);
                         record.request_bound = request_bound;
                         record.restage();
@@ -737,6 +741,9 @@ impl ExternalDocumentAcp {
                     })
                     .await?;
                 let owed = match owed {
+                    Some(owed) if owed.create_refused() => {
+                        return Ok(OwedOutcome::Owed(Box::new(registration_entry(owed, false))));
+                    }
                     Some(owed) => owed,
                     // The record is gone, or a transaction that committed
                     // meanwhile wrote it first.
