@@ -23,6 +23,13 @@ fn materialize(directory: &Path) -> PathBuf {
     path
 }
 
+/// A stored view answers its rows in an order of its own.
+fn by(key: &str, rows: &Value) -> Vec<Value> {
+    let mut rows = rows.as_array().unwrap().clone();
+    rows.sort_by_key(|row| row[key].to_string());
+    rows
+}
+
 async fn answer(node: &Node, request: &str) -> Value {
     let response = node.execute(request).await;
     assert!(
@@ -170,13 +177,13 @@ fn a_view_main_stored_over_a_blob_answers_its_members() {
             )
             .await;
             assert_eq!(
-                read[view],
-                json!([
+                by("title", &read[view]),
+                by("title", &json!([
                     { "title": "hello", "audio": { "size": 5, "bytes": "SGVsbG8=" } },
                     { "title": "world", "audio": { "size": 5, "bytes": "d29ybGQ=" } },
                     { "title": "not hex", "audio": { "size": 8, "bytes": "bm90IGhleCE=" } },
                     { "title": "none", "audio": null },
-                ]),
+                ])),
                 "{view}"
             );
 
@@ -218,11 +225,11 @@ fn a_view_main_stored_over_a_blob_answers_its_members() {
             .await;
             let photo = json!({ "size": 3, "bytes": "YW5u" });
             assert_eq!(
-                read[view],
-                json!([
+                by("name", &read[view]),
+                by("name", &json!([
                     { "name": "ann", "boss": null },
                     { "name": "bob", "boss": { "name": "ann", "photo": photo } },
-                ]),
+                ])),
                 "{view}"
             );
         }
@@ -233,13 +240,13 @@ fn a_view_main_stored_over_a_blob_answers_its_members() {
             )
             .await;
             assert_eq!(
-                read[view],
-                json!([
+                by("title", &read[view]),
+                by("title", &json!([
                     { "title": "hello", "recs": [{ "audio": { "size": 5, "bytes": "SGVsbG8=" } }] },
                     { "title": "world", "recs": [{ "audio": { "size": 5, "bytes": "d29ybGQ=" } }] },
                     { "title": "not hex", "recs": [{ "audio": { "size": 8, "bytes": "bm90IGhleCE=" } }] },
                     { "title": "none", "recs": [{ "audio": null }] },
-                ]),
+                ])),
                 "{view}"
             );
         }
