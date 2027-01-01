@@ -73,6 +73,7 @@ resources:
 #[derive(Default)]
 struct Chain {
     sent: SegQueue<String>,
+    authority_pause: SegQueue<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     owners: HopscotchMap<String, Did>,
     writers: HopscotchMap<String, Did>,
     refuses_authors: AtomicBool,
@@ -217,6 +218,12 @@ impl DocumentACP for Chain {
 
     /// The node may send for everybody but carol, whose key comes later.
     fn owed_authority(&self, actor: &Did) -> Result<OwedAuthority> {
+        if let Some((started, resume)) = self.authority_pause.pop() {
+            started.send(()).unwrap();
+            resume
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
         if *actor == did("carol") && !self.carols_key.load(Ordering::Relaxed) {
             return Err(Error::OwedAuthorityUnavailable {
                 actor: actor.to_string(),
@@ -1160,4 +1167,41 @@ fn a_parked_registration_settled_with_others_wakes_the_drainer() {
         }
     })
     .unwrap();
+}
+
+#[test]
+fn reauthorization_preserves_a_final_refusal_during_the_authority_check() {
+    let library = Library::new();
+    library.chain.refuses_authors.store(true, Ordering::Relaxed);
+    workers::block_on(library.record(&[library.author("a", "other").gated(true)])).unwrap();
+    let (started, paused) = std::sync::mpsc::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    library.chain.authority_pause.push((started, waiting));
+    std::thread::scope(|scope| {
+        let retry = scope.spawn(|| {
+            let entry = crate::OwedRef::Registration {
+                policy_id: library.policy.id.clone(),
+                resource: "author".into(),
+                object: "a".into(),
+            };
+            workers::block_on(library.gate.reauthorize(&did("alice"), &entry))
+                .unwrap()
+                .unwrap()
+        });
+        paused
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        workers::block_on(library.drain()).unwrap();
+        let refused = workers::block_on(library.owed("author", "a"))
+            .unwrap()
+            .unwrap();
+        assert!(refused.create_refused());
+        resume.send(()).unwrap();
+        assert!(matches!(retry.join().unwrap(), crate::OwedOutcome::Owed(_)));
+        assert_eq!(library.chain.sent(), ["a"]);
+        assert_eq!(
+            workers::block_on(library.owed("author", "a")).unwrap(),
+            Some(refused)
+        );
+    });
 }
