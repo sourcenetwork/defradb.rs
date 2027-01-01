@@ -1,11 +1,33 @@
 //! The source query a view stores, as an older version may have written it.
 
-use schema::CollectionVersion;
+use std::sync::Arc;
+
+use rapidhash::RapidHashMap;
+use schema::{CollectionVersion, FieldKind};
 use serde_json::{json, Value};
 
 /// Finds the collections a source query reads.
 pub trait SourceCollections {
     fn source_collection(&self, name_or_id: &str) -> Option<&CollectionVersion>;
+
+    /// The type `relative_id` names among the types `host` was added with.
+    fn added_with(&self, host: &CollectionVersion, relative_id: &str)
+        -> Option<&CollectionVersion>;
+}
+
+/// Whether `version` is the type `relative_id` names among those added with `host`.
+pub(crate) fn is_added_with(
+    version: &CollectionVersion,
+    host: &CollectionVersion,
+    relative_id: &str,
+) -> bool {
+    match (&host.collection_set, &version.collection_set) {
+        (Some(host), Some(set)) => {
+            host.collection_set_id == set.collection_set_id
+                && set.relative_id.to_string() == relative_id
+        }
+        _ => false,
+    }
 }
 
 impl SourceCollections for [CollectionVersion] {
@@ -19,6 +41,37 @@ impl SourceCollections for [CollectionVersion] {
             .filter(|version| version.is_active)
             .find(named)
             .or_else(|| self.iter().find(named))
+    }
+
+    fn added_with(
+        &self,
+        host: &CollectionVersion,
+        relative_id: &str,
+    ) -> Option<&CollectionVersion> {
+        self.iter()
+            .find(|version| is_added_with(version, host, relative_id))
+    }
+}
+
+impl SourceCollections for RapidHashMap<String, Arc<CollectionVersion>> {
+    fn source_collection(&self, name_or_id: &str) -> Option<&CollectionVersion> {
+        self.get(name_or_id)
+            .or_else(|| {
+                self.values().find(|version| {
+                    version.collection_id == name_or_id || version.version_id == name_or_id
+                })
+            })
+            .map(Arc::as_ref)
+    }
+
+    fn added_with(
+        &self,
+        host: &CollectionVersion,
+        relative_id: &str,
+    ) -> Option<&CollectionVersion> {
+        self.values()
+            .map(Arc::as_ref)
+            .find(|version| is_added_with(version, host, relative_id))
     }
 }
 
@@ -35,11 +88,19 @@ where
     if field == "GROUP" {
         return Some(source);
     }
-    match source.field_by_name(field)?.kind.relation_collection_id()? {
+    let kind = &source.field_by_name(field)?.kind;
+    let id = kind.relation_collection_id()?;
+    if id.is_empty() {
         // A relation to the type itself.
-        "" => Some(source),
-        id => collections.source_collection(id),
+        return Some(source);
     }
+    if !matches!(kind, FieldKind::SelfRef { .. }) {
+        return collections.source_collection(id);
+    }
+    let version = collections.added_with(source, id)?;
+    collections
+        .source_collection(&version.collection_id)
+        .or(Some(version))
 }
 
 /// Selects the members of every Blob `query` names alone, which was how a view
