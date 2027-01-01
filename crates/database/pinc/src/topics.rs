@@ -523,6 +523,12 @@ where
             .collect()
     }
 
+    /// Whether a publish now is sent to anyone: always to a hub, which knows
+    /// the topic's members, and to connected peers without one.
+    pub(super) fn publish_reaches(&self) -> bool {
+        self.has_hubs || !self.peers.borrow().is_empty()
+    }
+
     /// Hubless delivery has no remote subscription state: every connected
     /// peer is a candidate and the receiver applies its own topic filter.
     fn direct_peers(&self) -> Vec<PeerId> {

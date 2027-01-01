@@ -24,6 +24,8 @@ mod status;
 mod target;
 mod task;
 mod timer;
+#[cfg(not(target_arch = "wasm32"))]
+mod tree_reclaim;
 mod turn;
 
 pub use error::{Error, Result};
