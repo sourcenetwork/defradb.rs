@@ -1,6 +1,7 @@
 //! The same quarter-unit fixture exercises a scan and an indexed range.
 
 use integration_test::actions::{AddCollection, AddDoc, Request};
+use integration_test::m;
 use integration_test::scenario::Common;
 use integration_test::test_case::TestCase;
 use serde_json::json;
@@ -57,6 +58,19 @@ fn negative_fraction_ranges() {
                 }
                 .into(),
             );
+            if collection == "Indexed" {
+                actions.push(
+                    Request {
+                        request: format!(
+                        "query @explain(type: execute) {{ Indexed(filter: {filter}) {{ Name }} }}"
+                    )
+                        .into(),
+                        expected_data: m::explain_scan(json!({"indexFetches": m::at_least(1)})),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
         }
     }
     TestCase {

@@ -239,6 +239,7 @@ mod simple {
     mod with_filter_unknown;
     mod with_unknown_object_field;
     mod with_filter {
+        mod negative_fraction;
         mod with_alias;
         mod with_and;
         mod with_eq_blob;
@@ -261,7 +262,6 @@ mod simple {
         mod with_like_blob;
         mod with_like_string;
         mod with_lt_datetime;
-        mod negative_fraction;
         mod with_lt_float;
         mod with_lt_int;
         mod with_neq_bool;

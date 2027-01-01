@@ -71,28 +71,28 @@ Selecting `__typename` (also under an alias such as `t1: __typename`) returns `"
 # `go.query.simple.filter.range.gt`: `_gt` on a non-null value
 
 - **Parents:** ["go.query.simple.filter.range"]
-- **Scenarios:** ["query.simple.with_filter.filter-float-gt-all", "query.simple.with_filter.filter-float-gt-integer-bound", "query.simple.with_filter.filter-float-gt-none", "query.simple.with_filter.filter-float-gt-one", "query.simple.with_filter.filter-int-gt-all", "query.simple.with_filter.filter-int-gt-none", "query.simple.with_filter.filter-int-gt-one", "query.simple.with_filter.with-date-time-gtfilter-block-with-equal-value", "query.simple.with_filter.with-date-time-gtfilter-block-with-greater-value", "query.simple.with_filter.with-date-time-gtfilter-block-with-lesser-value", "query.simple.with_filter.with-nil-date-time-gtand-non-nil-filter-block-should-succeed"]
+- **Scenarios:** ["query.simple.with_filter.filter-float-gt-all", "query.simple.with_filter.filter-float-gt-integer-bound", "query.simple.with_filter.filter-float-gt-none", "query.simple.with_filter.filter-float-gt-one", "query.simple.with_filter.filter-int-gt-all", "query.simple.with_filter.filter-int-gt-none", "query.simple.with_filter.filter-int-gt-one", "query.simple.with_filter.with-date-time-gtfilter-block-with-equal-value", "query.simple.with_filter.with-date-time-gtfilter-block-with-greater-value", "query.simple.with_filter.with-date-time-gtfilter-block-with-lesser-value", "query.simple.with_filter.with-nil-date-time-gtand-non-nil-filter-block-should-succeed", "query::simple::with_filter::negative_fraction::negative_fraction_ranges"]
 
 `filter: {Age: {_gt: 20}}` returns documents whose value is strictly greater (zero, one or all may match); a Float field accepts an Int operand (`HeightM: {_gt: 2}`), DateTime compares RFC 3339 instants across offsets, and documents with the field unset never match a non-null operand.
 
 # `go.query.simple.filter.range.geq`: `_geq` on a non-null value
 
 - **Parents:** ["go.query.simple.filter.range"]
-- **Scenarios:** ["query.simple.with_filter.filter-float-geq-equal", "query.simple.with_filter.filter-float-geq-greater", "query.simple.with_filter.filter-float-geq-integer-bound", "query.simple.with_filter.filter-int-geq-equal", "query.simple.with_filter.filter-int-geq-greater", "query.simple.with_filter.with-date-time-gefilter-block-with-equal-value", "query.simple.with_filter.with-date-time-gefilter-block-with-greater-value", "query.simple.with_filter.with-date-time-gefilter-block-with-lesser-value", "query.simple.with_filter.with-nil-date-time-geand-non-nil-filter-block-should-succeed"]
+- **Scenarios:** ["query.simple.with_filter.filter-float-geq-equal", "query.simple.with_filter.filter-float-geq-greater", "query.simple.with_filter.filter-float-geq-integer-bound", "query.simple.with_filter.filter-int-geq-equal", "query.simple.with_filter.filter-int-geq-greater", "query.simple.with_filter.with-date-time-gefilter-block-with-equal-value", "query.simple.with_filter.with-date-time-gefilter-block-with-greater-value", "query.simple.with_filter.with-date-time-gefilter-block-with-lesser-value", "query.simple.with_filter.with-nil-date-time-geand-non-nil-filter-block-should-succeed", "query::simple::with_filter::negative_fraction::negative_fraction_ranges"]
 
 `filter: {Age: {_geq: 32}}` returns documents whose value is greater than or equal to the operand, an equal value included; Float accepts Int operands and fine-grained values like `2.0999999999999`; documents with the field unset do not match.
 
 # `go.query.simple.filter.range.lt`: `_lt` on a non-null value
 
 - **Parents:** ["go.query.simple.filter.range"]
-- **Scenarios:** ["query.simple.with_filter.filter-float-lt-integer-bound", "query.simple.with_filter.filter-float-lt-one", "query.simple.with_filter.filter-int-lt-one", "query.simple.with_filter.with-date-time-ltfilter-block-with-greater-value", "query.simple.with_filter.with-nil-date-time-ltand-non-nil-filter-block-should-succeed"]
+- **Scenarios:** ["query.simple.with_filter.filter-float-lt-integer-bound", "query.simple.with_filter.filter-float-lt-one", "query.simple.with_filter.filter-int-lt-one", "query.simple.with_filter.with-date-time-ltfilter-block-with-greater-value", "query.simple.with_filter.with-nil-date-time-ltand-non-nil-filter-block-should-succeed", "query::simple::with_filter::negative_fraction::negative_fraction_ranges"]
 
 `filter: {Age: {_lt: 22}}` returns documents whose value is strictly less than the operand (Int operand accepted on Float); documents with the field unset do not match a non-null operand.
 
 # `go.query.simple.filter.range.leq`: `_leq` on a non-null value
 
 - **Parents:** ["go.query.simple.filter.range"]
-- **Scenarios:** ["query.simple.with_filter.filter-float-leq-equal", "query.simple.with_filter.filter-float-leq-integer-bound", "query.simple.with_filter.filter-float-leq-less", "query.simple.with_filter.filter-int-leq-equal", "query.simple.with_filter.filter-int-leq-less", "query.simple.with_filter.with-date-time-lefilter-block-with-equal-value", "query.simple.with_filter.with-date-time-lefilter-block-with-greater-value", "query.simple.with_filter.with-nil-date-time-leand-non-nil-filter-block-should-succeed"]
+- **Scenarios:** ["query.simple.with_filter.filter-float-leq-equal", "query.simple.with_filter.filter-float-leq-integer-bound", "query.simple.with_filter.filter-float-leq-less", "query.simple.with_filter.filter-int-leq-equal", "query.simple.with_filter.filter-int-leq-less", "query.simple.with_filter.with-date-time-lefilter-block-with-equal-value", "query.simple.with_filter.with-date-time-lefilter-block-with-greater-value", "query.simple.with_filter.with-nil-date-time-leand-non-nil-filter-block-should-succeed", "query::simple::with_filter::negative_fraction::negative_fraction_ranges"]
 
 `filter: {Age: {_leq: 21}}` returns documents whose value is less than or equal to the operand, an equal value included (Int operand accepted on Float); documents with the field unset do not match a non-null operand.
 
