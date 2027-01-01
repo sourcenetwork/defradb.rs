@@ -151,8 +151,6 @@ impl PlanNode for GroupByNode {
                 let group = &mut self.groups[idx].1;
                 if group.docs.is_empty() {
                     group.representative = doc.deep_clone();
-                    // The group answers what its documents refused.
-                    group.representative.take_refusals();
                 }
                 group.docs.push(doc);
             }
@@ -175,6 +173,8 @@ impl PlanNode for GroupByNode {
 
         // Return the representative document for the current group
         self.current_doc = std::mem::take(&mut self.groups[self.position].1.representative);
+        // The group answers what its documents refused.
+        self.current_doc.take_refusals();
 
         // Populate _group field(s) — one per alias
         let group_docs = &self.groups[self.position].1.docs;
