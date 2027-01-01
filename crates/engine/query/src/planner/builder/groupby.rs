@@ -40,12 +40,8 @@ impl super::Planner {
             // 4b. Apply GroupBy
             // Use scan_mapping because the upstream plan produces docs with schema indices
             if let Some(ref group_by) = select.group_by {
-                let answers_related = select.fields.iter().any(|field| {
-                    matches!(field, Requestable::Select(nested) if nested.field.name != "GROUP")
-                });
                 let mut group_node = GroupByNode::new(plan, group_by.clone(), scan_mapping.clone())
-                    .with_collection_name(select.collection_name.clone())
-                    .with_answers_related(answers_related);
+                    .with_collection_name(select.collection_name.clone());
 
                 // Extract _group alias definitions and inner groupBy/aggregate info.
                 // Each _group reference (including aliases like G1: _group(limit: 1))

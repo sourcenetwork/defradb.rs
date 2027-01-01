@@ -14,15 +14,18 @@ use super::{plan, QueryRunner};
 impl QueryRunner {
     /// `select` with its Blob selections settled, or `None` when it stands as it is.
     pub(super) async fn settled_select(&self, select: &Select) -> Result<Option<Select>> {
-        // A read at a commit has no plan, so nothing else checks its selections.
-        let at_commit = select.cid.is_some();
-        if !at_commit && !names_blob_members(&select.fields) {
+        // Nothing else checks the selections of a read at a commit or with `_version`.
+        let is_unchecked = select.cid.is_some()
+            || select.fields.iter().any(
+                |field| matches!(field, Requestable::Select(nested) if nested.field.name == "_version"),
+            );
+        if !is_unchecked && !names_blob_members(&select.fields) {
             return Ok(None);
         }
         let collection = self.get_collection(&select.collection_name).await?;
         let collections = self.collections_under(&select.fields, &collection).await?;
         let settled = settled(select, &collection, &collections);
-        if at_commit {
+        if is_unchecked {
             let select = settled.as_ref().unwrap_or(select);
             plan::blob_checks_in(select, &collection, &collections)?;
         }
