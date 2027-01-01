@@ -537,12 +537,12 @@ fn a_live_view_refuses_only_the_bytes_a_query_asks_for() {
         for (query, sdl) in [
             (
                 "Rec(groupBy: [title]) { title g: GROUP { audio { hash size bytes } } }",
-                "type Grouped @materialized(if: false) { title: String g: [GroupedRec] }
+                "type Grouped @storage(mode: OnDemand) { title: String g: [GroupedRec] }
                  interface GroupedRec { audio: Blob }",
             ),
             (
                 "Rec { n owner { pic { hash size bytes } } }",
-                "type Owned @materialized(if: false) { n: Int owner: OwnedOwn }
+                "type Owned @storage(mode: OnDemand) { n: Int owner: OwnedOwn }
                  interface OwnedOwn { pic: Blob }",
             ),
         ] {
