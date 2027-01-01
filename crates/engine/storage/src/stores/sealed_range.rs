@@ -63,6 +63,12 @@ pub fn sealed_range(offset: u64, len: u64, stored: u64) -> Option<Range<u64>> {
     Some(start..stop.min(stored))
 }
 
+/// The end of the block that plain byte `end - 1` is in. A reader that goes on takes
+/// a block to its end, or it would open it again.
+pub fn block_end(end: u64) -> u64 {
+    end.div_ceil(PLAIN).saturating_mul(PLAIN)
+}
+
 /// `len` plain bytes of the sealed value `seal` names, from plain `offset`.
 pub async fn read_sealed(
     store: &PieceStore,
