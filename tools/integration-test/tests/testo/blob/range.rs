@@ -1,12 +1,14 @@
 //! A `Blob` value read whole and by range over HTTP (`defra.blob.range`,
-//! `defra.blob.partial.read`, `defra.blob.partial.offline`).
+//! `defra.blob.partial.read`, `defra.blob.partial.offline`,
+//! `defra.piece.fetch.resume`).
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddDoc, BlobGet, Request, Restart, UpdateDoc,
+    Actions, AddCollection, AddDACPolicy, AddDoc, BlobGet, ConnectPeers, Request, Restart,
+    UpdateDoc,
 };
 use integration_test::m;
-use integration_test::scenario::{captures, Common, Text};
+use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
@@ -368,6 +370,63 @@ fn a_range_nobody_reachable_holds_answers_503() {
                 m::substring("not available offline. Field: Recording.audio, Version: "),
             ),
         ),
+    ]);
+    over_http(actions);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.fetch.resume")]
+fn a_restarted_node_keeps_what_it_fetched_and_brings_the_rest() {
+    let value = bytes_of(LARGE);
+    let mut actions = subscribed_peers(Some((4, 4, 4)), false);
+    // A node with no directory keeps nothing across a restart.
+    for action in &mut actions {
+        if let Actions::NewNode(node) = action {
+            node.database_dir = Some(String::new());
+        }
+    }
+    let restart = |node: &str, stop: bool| -> Actions {
+        Restart {
+            stop,
+            common: on(node),
+            ..Default::default()
+        }
+        .into()
+    };
+    actions.extend([
+        added_by_writer(&value),
+        reader_sees_hash(&value),
+        reader_gets("bytes=0-8191", partial(&value, 0, 8191)),
+        // With nobody left to ask, only what the restart kept can answer.
+        restart(WRITER, true),
+        restart(READER, false),
+        reader_gets("bytes=0-8191", partial(&value, 0, 8191)),
+        reader_gets(
+            "bytes=8192-12287",
+            refused(
+                503,
+                m::substring("not available offline. Field: Recording.audio, Version: "),
+            ),
+        ),
+        restart(WRITER, false),
+        ConnectPeers {
+            target: WRITER.into(),
+            common: on(READER),
+            ..Default::default()
+        }
+        .into(),
+        BlobGet {
+            doc_id: Text::reference("doc0_0"),
+            common: Common {
+                eventually: Some(Eventually {
+                    timeout_millis: Some(30_000),
+                    ..Default::default()
+                }),
+                ..on(READER)
+            },
+            ..get(None, whole(&value))
+        }
+        .into(),
     ]);
     over_http(actions);
 }
