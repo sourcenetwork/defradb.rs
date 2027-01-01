@@ -62,7 +62,7 @@ The Rust this models. Existing: `crates/engine/query/src/plan/orderby.rs`
 `crates/engine/query/src/plan/type_join/type_join_many/children.rs`
 (`order_children`, and `scan_children_of`, which today can stop at the limit
 before `order_children` runs). For a view's query,
-`crates/engine/query/src/planner/view_source.rs` (`Planner::view_source_select`,
+`crates/engine/query/src/planner/view_source.rs` (`Planner::order_view_source`,
 `break_ties`) appends the docID key to the top-level order, to each related
 list's order and to each relation aggregate target's order, or orders by docID
 alone where there is no order, so both sorts compare the full order. A list's
@@ -90,7 +90,7 @@ applied to the sorted list (`page`) by
 query runner's `apply_relation_limits` and `compute_relation_aggregates`.
 Because no scan of one parent's children could stop early, a view reads a
 related list's children once for all its parents (`Select::read_once`, set by
-`view_source_select` and read by
+`order_view_source` and read by
 `crates/engine/query/src/planner/joins/join_many.rs`); `page` then cuts the
 same sorted list as a scan for each parent would give.
 `crates/engine/query/src/plan/lens_node.rs`
