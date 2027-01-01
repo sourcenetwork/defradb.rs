@@ -99,7 +99,7 @@ fn arithmetic_nan_bits_are_canonical_through_a_registered_lens() {
             .into(),
             AddView {
                 query: "Inputs { value }".into(),
-                sdl: "type Results @materialized(if: false) { bits: String }".into(),
+                sdl: "type Results @storage(mode: OnDemand) { bits: String }".into(),
                 transform_cid: Some(Text::reference("lens")),
                 ..Default::default()
             }

@@ -17,7 +17,7 @@ fn order(total: i64) -> AddDoc {
 fn view(name: &str) -> AddView {
     AddView {
         query: "Orders { total }".into(),
-        sdl: format!("type {name} @materialized(if: true) {{ total: Int }}").into(),
+        sdl: format!("type {name} @storage(mode: Materialized) {{ total: Int }}").into(),
         ..Default::default()
     }
 }
@@ -72,7 +72,7 @@ fn refresh_by_collection_and_version_id_updates_only_the_patched_view() {
                 expected_data: json!({"collections": [m::object(json!({
                     "Name": "FirstView",
                     "IsActive": true,
-                    "IsMaterialized": true,
+                    "ViewStorage": "Materialized",
                     "CollectionID": m::unique("viewIDs"),
                     "VersionID": m::unique("viewIDs"),
                 }))]}),
