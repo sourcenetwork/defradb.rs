@@ -144,7 +144,7 @@ impl GeneralJoinNode {
             })
             .collect();
         parent.set(self.fields.output_index, JsonValue::Array(children));
-        parent.refuse(refusals);
+        parent.refuse(self.fields.output_index, refusals);
     }
 }
 
