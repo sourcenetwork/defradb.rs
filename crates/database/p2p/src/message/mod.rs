@@ -26,6 +26,7 @@
 //! Use for fields like pubkey where Go sends CBOR null for unset values.
 //! WARNING: On round-trip, empty bytes become CBOR null which becomes empty bytes.
 
+mod bounded;
 mod branchable;
 mod car;
 mod cbor;
@@ -33,10 +34,15 @@ mod docsync;
 mod identity;
 mod manage;
 mod metadata;
+mod prolly;
 pub mod pubsub;
 mod pushlog;
 mod se;
+mod signed;
 mod traits;
+mod view;
+mod view_group;
+mod view_push;
 
 // Re-export all public types
 pub use branchable::{BranchableSyncReply, BranchableSyncRequest};
@@ -48,12 +54,19 @@ pub use manage::{
     ManageQueryResult, ManageReply, ManageRequest,
 };
 pub use metadata::MetaData;
+pub use prolly::{
+    ProllyNodeReply, ProllyNodeRequest, ProllyRootAnswer, ProllyRootRequest, MAX_PULL_ENTRIES,
+};
 pub use pushlog::{PushLogBroadcast, PushLogGossipPayloadEncoding, PushLogReply, PushLogRequest};
 pub use se::{
     PushSEArtifactsReply, PushSEArtifactsRequest, QuerySEArtifactsReply, QuerySEArtifactsRequest,
     SEArtifact, SEFieldQuery,
 };
+pub use signed::{decode_signed, encode_signed, signing_bytes, SignedMessage};
 pub use traits::Message;
+pub use view::{ViewPullAnswer, ViewPullRequest, ViewRef, ViewServed};
+pub use view_group::{ViewGroupPage, ViewGroupReply, ViewGroupRequest};
+pub use view_push::{view_topic, ViewPush, ViewPushReply, MAX_VIEW_ITEMS, VIEW_PUSH_INLINE_BUDGET};
 
 // Re-export CBOR helpers for use by other modules that need wire compatibility
 pub use cbor::{nullable_bytes, optional_bytes, vec_of_bytes};

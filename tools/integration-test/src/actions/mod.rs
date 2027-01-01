@@ -9,6 +9,7 @@ mod document;
 mod embedding;
 mod encrypted_index;
 mod expect;
+mod expect_log;
 mod graphql_get;
 mod http_auth;
 mod hub;
@@ -31,6 +32,7 @@ pub mod topic;
 mod txn;
 mod vector_codes_only;
 mod view;
+mod view_sync;
 mod wait;
 
 pub use backup::*;
@@ -43,6 +45,7 @@ pub use dac::*;
 pub use document::*;
 pub use embedding::*;
 pub use encrypted_index::*;
+pub use expect_log::ExpectLog;
 pub use graphql_get::GraphqlGet;
 pub use http_auth::HttpAuth;
 pub use hub::{
@@ -72,6 +75,7 @@ pub use topic::{PublishP2pTopic, ReceiveP2pTopic, SubscribeP2pTopic};
 pub use txn::*;
 pub use vector_codes_only::{NodeLayout, VectorNodeLayout};
 pub use view::*;
+pub use view_sync::*;
 pub use wait::Wait;
 
 use serde::{Deserialize, Serialize};
@@ -220,6 +224,7 @@ client_actions! {
         VerifyBlockSignature,
     ],
     shared: [
+        ExpectLog,
         StageDocSync,
         ParkedChunkReplay,
         ReceiveCollectionVersion,
@@ -262,6 +267,7 @@ client_actions! {
         NewStreamNode,
         OpenStream,
         PushCommit,
+        PushLosingUpdate,
         ReadKeptStream,
         UnblockStreamHandlers,
         Await,
@@ -273,6 +279,7 @@ client_actions! {
         ClientSigningSession,
         Close,
         DamageBackup,
+        ConvertGoStore,
         CrashCommit,
         EmbeddingModel,
         ListAllEncryptedIndexes,
@@ -303,6 +310,26 @@ client_actions! {
         WaitForPeersEvents,
         WaitForSESync,
         WaitForSync,
+        AddViewToSync,
+        ExpectViewPushRefused,
+        ExpectViewStatus,
+        ReceiveView,
+        SyncView,
+        ExpectCrowdedTreeWalked,
+        ExpectForgedHistoryTaken,
+        ExpectJunkItemsTaken,
+        ExpectHeldViewPushes,
+        ExpectPushUnanswered,
+        HoldViewPushes,
+        OpenViewPull,
+        ReadForeignBlock,
+        ReadViewPull,
+        ServeCrowdedTree,
+        ServeForgedHistory,
+        ServeJunkItems,
+        StallVersions,
+        WaitForGroupHeads,
+        WaitForViewBuild,
     ],
 }
 

@@ -684,7 +684,7 @@ where
     let prolly_reclaim = Arc::new(crate::background_tasks::ReclaimLifecycle::default());
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP};
+        use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP, RECLAIM_PERIOD};
         let store = Arc::clone(database.store());
         #[cfg(test)]
         let lifecycle = Arc::clone(&prolly_reclaim);
@@ -694,8 +694,7 @@ where
             move || async move {
                 #[cfg(test)]
                 let _lifetime = lifecycle.start();
-                let _ =
-                    reclaim_every(store, std::time::Duration::from_secs(60), NODES_PER_SWEEP).await;
+                let _ = reclaim_every(store, RECLAIM_PERIOD, NODES_PER_SWEEP).await;
             },
         ));
     }
@@ -744,6 +743,7 @@ where
     // Started once nothing else can fail, as the background tasks are: a
     // resumed build holds the database until it stops.
     database.start_resumed_index_backfills();
+    database.start_owed_view_builds();
 
     #[cfg(feature = "p2p")]
     let mut application_topics = None;

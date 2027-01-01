@@ -72,7 +72,11 @@ impl SdlGenerateArgs {
         }
 
         // Parse input SDL into collection versions
-        let collections = query::parse_sdl(&combined_sdl)
+        // The input may define views, whose types alone carry `@storage`,
+        // `@headMerge` and `@sourceRetention`.
+        let collections = query::sdl_parse::SdlParser::new(&combined_sdl)
+            .for_views()
+            .parse()
             .map_err(|e| Error::Server(format!("SDL parse error: {}", e)))?;
 
         if collections.is_empty() {

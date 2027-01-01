@@ -53,7 +53,7 @@ fn a_collection_beside_a_longer_namesake_gets_one_id() {
                         "IsActive": true,
                         "IsBranchable": false,
                         "IsEmbeddedOnly": false,
-                        "IsMaterialized": true,
+                        "ViewStorage": "Materialized",
                         "IsPlaceholder": false,
                         "Name": "Foo",
                         "PreviousVersion": null,

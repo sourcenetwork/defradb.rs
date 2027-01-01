@@ -916,6 +916,9 @@ where
                 let peers = self.peers.borrow().keys().map(node_to_peer_id).collect();
                 let _ = reply.send(Ok(peers));
             }
+            Command::PublishReaches { reply } => {
+                let _ = reply.send(Ok(self.publish_reaches()));
+            }
             #[cfg(test)]
             Command::Record { peer_id, reply } => {
                 let record = match node_id(&peer_id) {

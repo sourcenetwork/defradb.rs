@@ -457,6 +457,56 @@ async fn shutdown_releases_every_store_reference() {
     );
 }
 
+/// The pull loop of a view's switch, which waits minutes between attempts,
+/// ends with the peer rather than with the edge the peer runs on.
+#[nuclei::test]
+async fn shutdown_ends_a_running_switchs_pull() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let context = defra_core::RequestContext::ambient();
+    let database = Arc::new(db::DB::open_from_arc(Arc::clone(&store)).await.unwrap());
+    database
+        .add_collection(&context, "type Users { name: String }")
+        .await
+        .unwrap();
+    let view = db::DbTransactionRegistry::new(Arc::clone(&database))
+        .add_view(
+            &context,
+            "Users { name }",
+            "type UserView @storage(mode: Materialized) { name: String }",
+            None,
+            query::QueryLimits::default(),
+        )
+        .await
+        .unwrap()
+        .remove(0);
+    database.delete_collection("Users").await.unwrap();
+    let refresh = p2p::rt::time::timeout(
+        Duration::from_secs(2),
+        database.refresh_views(db::CollectionSelector::default()),
+    )
+    .await;
+    assert!(refresh.is_err(), "no peer serves the view");
+    let running = database.running_view_switch(view.root_id).await.unwrap();
+    assert!(running.is_some(), "the switch still runs");
+    drop(database);
+
+    let peer = start_peer(Arc::clone(&store), false).await;
+    peer.shutdown.shutdown().await;
+    drop(peer);
+
+    let released = p2p::rt::time::timeout(Duration::from_secs(5), async {
+        while Arc::strong_count(&store) > 1 {
+            p2p::rt::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        released.is_ok(),
+        "{} store references outlived the peer",
+        Arc::strong_count(&store) - 1
+    );
+}
+
 async fn next_peer_connection(
     subscription: &mut events::Subscription,
 ) -> events::PeerConnectionData {
