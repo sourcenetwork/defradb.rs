@@ -643,6 +643,14 @@ the corresponding ID updates only that view to the source rows at refresh
 time. Another view of the same source keeps its previous rows, and neither
 view reflects later source writes until refreshed.
 
+# `defra.view.related_fields`: A view's related documents answer what was asked
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::one_to_many::related_fields::renamed_fields_of_related_documents_answer_under_their_new_names", "view::one_to_many::related_fields::related_documents_answer_only_what_was_asked", "view::one_to_many::related_fields::a_related_document_selected_twice_answers_both_selections", "view::one_to_many::related_fields::a_field_a_related_type_does_not_have_is_refused", "view::one_to_many::related_types::types_that_point_at_each_other_refuse_a_field_they_do_not_have", "view::one_to_many::related_types::a_collection_as_related_type_answers_the_names_the_source_gives", "view::one_to_many::related_types::a_value_given_under_the_name_of_a_relation_is_answered", "view::one_to_many::related_types::a_relation_given_the_name_of_another_keeps_its_type", "view::one_to_many::related_types::a_relation_the_source_renames_refuses_a_field_it_does_not_have", "view::one_to_many::related_types::a_view_whose_source_names_a_missing_field_still_answers", "view::one_to_many::related_types::a_related_document_answers_the_typename_its_source_selects"]
+- **Scope:** "all Rust clients"
+
+At any depth, the related documents of a live or materialized view answer the fields a query selects and no others, each under the name the query gives it: `{ AuthorView { books { title: name } } }` answers `title`. Selecting a field the related type does not have fails with `Cannot query field "pages" on type "BookView".`, as on a collection. When the related type is itself a collection, `books: [Book]`, the names the view's source gives its fields are answered too: `heading` for a source `books { heading: title }`. Below `house` for a source `books { house: publisher { name } }` the fields of `Publisher` may be asked for, and any other is refused. That holds too when the new name is the name of another relation: `publisher: author { name }` has the fields of `Author`. Only the query a client sends is checked: a view whose stored source names a missing field keeps answering its other fields.
+
 # `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
 
 - **Parents:** ["defra.view.refresh"]

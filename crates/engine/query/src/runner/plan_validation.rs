@@ -2,10 +2,10 @@
 
 use schema::CollectionVersion;
 
-use crate::blob_select::read_from;
 use crate::error::{QueryError, Result};
 use crate::mapper::{Filter, FilterOp, Requestable, Select};
-use crate::view_source::{selected_from, SourceCollections};
+use crate::plain_fields::field_exists_in;
+use crate::view_source::{selected_from, Documents, SourceCollections};
 
 use super::plan_formatting::format_graphql_conditions;
 
@@ -157,17 +157,15 @@ fn blob_pattern_named(
 }
 
 /// A Blob is selected by its members, each under its own name.
-fn blob_members_in(select: &Select, collection: &CollectionVersion) -> Result<()> {
+fn blob_members_in(select: &Select, documents: &Documents<'_>) -> Result<()> {
     for requestable in &select.fields {
-        let Some(field) = collection
-            .field_by_name(requestable.field_name())
-            .filter(|field| field.kind.is_blob())
-        else {
+        let name = requestable.field_name();
+        if !documents.is_blob(name) {
             continue;
-        };
+        }
         match requestable {
             // A leaf select would answer the value whole and uncapped.
-            Requestable::Field(_) => return Err(QueryError::blob_needs_subfields(&field.name)),
+            Requestable::Field(_) => return Err(QueryError::blob_needs_subfields(name)),
             Requestable::Select(nested) if nested.general_join.is_none() => {
                 let names = || nested.fields.iter().map(Requestable::field_name);
                 let unknown = names().find(|name| !BLOB_MEMBERS.contains(name));
@@ -176,7 +174,7 @@ fn blob_members_in(select: &Select, collection: &CollectionVersion) -> Result<()
                     _ => None,
                 });
                 if let (None, Some(alias)) = (unknown, alias) {
-                    let field = format!("{}.{}", collection.name, field.name);
+                    let field = format!("{}.{name}", documents.collection.name);
                     return Err(QueryError::blob_member_alias(&field, alias));
                 }
                 let unknown = unknown.or_else(|| names().next()).unwrap_or_default();
@@ -191,15 +189,16 @@ fn blob_members_in(select: &Select, collection: &CollectionVersion) -> Result<()
 /// The Blob refusals a select owes: no pattern operator in its filter, no
 /// order by a Blob, and the same for every aggregate target filter and child
 /// select, which read other collections of their own.
-pub(crate) fn blob_checks_in<C>(
+pub(crate) fn blob_checks_in<'c, C>(
     select: &Select,
-    collection: &CollectionVersion,
-    collections: &C,
+    documents: &Documents<'c>,
+    collections: &'c C,
 ) -> Result<()>
 where
     C: SourceCollections + ?Sized,
 {
-    blob_members_in(select, collection)?;
+    let collection = documents.collection;
+    blob_members_in(select, documents)?;
     if let Some(filter) = select.filter.as_ref() {
         if let Some(error) = blob_pattern_in(filter.conditions(), collection, Some(select)) {
             return Err(error);
@@ -249,8 +248,8 @@ where
         let Requestable::Select(child) = requestable else {
             continue;
         };
-        if let Some(target) = read_from(child, collection, collections) {
-            blob_checks_in(child, target, collections)?;
+        if let Some(related) = documents.read_by(child, collections) {
+            blob_checks_in(child, &related, collections)?;
         }
     }
 
@@ -281,40 +280,27 @@ pub(crate) fn validate_select_in(
 
     // Note: Nested selections (relations) are now supported via the Planner
 
-    // Helper to check if a field exists in the collection schema
-    // Special fields: _docID (document ID), _group (groupBy results), __typename (GraphQL introspection),
-    // _version (CRDT version metadata), _deleted (document deletion status)
-    let field_exists = |name: &str| -> bool {
-        name == "_docID"
-            || name == "_deleted"
-            || name == "GROUP"
-            || name == "__typename"
-            || name == "_version"
-            || collection.fields.iter().any(|f| f.name == name)
-    };
+    let field_exists = |name: &str| -> bool { field_exists_in(collection, name) };
 
     // Validate that all requested simple fields exist in schema.
     // Skip _<relation>ID fields here; they are validated separately below
     // with a more specific error message for array relations.
     for requestable in &select.fields {
         if let Requestable::Field(field) = requestable {
-            if !field_exists(&field.name) {
-                let is_relation_id = field.name.starts_with('_')
-                    && field.name.ends_with("ID")
-                    && field.name.len() > 3;
-                if !is_relation_id {
-                    return Err(QueryError::unknown_field(format!(
-                        "Cannot query field \"{}\" on type \"{}\".",
-                        field.name, select.collection_name
-                    )));
-                }
+            let is_relation_id =
+                field.name.starts_with('_') && field.name.ends_with("ID") && field.name.len() > 3;
+            if !is_relation_id && !field_exists(&field.name) {
+                return Err(QueryError::undefined_field(
+                    &field.name,
+                    &select.collection_name,
+                ));
             }
         }
     }
 
     // A Blob has no text for the pattern operators to match, and no order but
     // that of its storage, so both are refused rather than approximated.
-    blob_checks_in(select, collection, collections)?;
+    blob_checks_in(select, &Documents::of(collection), collections)?;
 
     // graphql-go's ScalarLeafs rule (proofs/lean/JsonSubPathCut.lean, leaf rule).
     for requestable in &select.fields {
