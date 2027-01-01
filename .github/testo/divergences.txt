@@ -407,8 +407,6 @@ testo blob::claim::a_revoked_reader_no_longer_names_the_value
 testo blob::claim::a_signed_create_names_the_value_its_writer_may_read
 # Go has no Blob value named by its hash, so it refuses the write with another error.
 testo blob::claim::an_update_and_an_explicit_transaction_name_the_value
-# Go has no Blob value named by its hash, so it refuses the write with another error.
-testo blob::claim::a_value_stored_another_way_and_held_in_part_is_refused
 # Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
 testo blob::write::a_create_answers_the_blob_object_the_query_reads_back
 # Go reads a Blob back as a hex scalar; Rust reads it as { hash size bytes }.
@@ -466,7 +464,6 @@ testo blob::pieces::a_value_at_the_inline_limit_is_in_its_block_and_one_byte_mor
 testo blob::pieces::a_large_value_reads_through_a_related_record_a_group_and_a_view
 testo blob::pieces::an_update_from_a_large_value_to_another_reads_the_new_one
 testo blob::pieces::a_write_answers_the_bytes_of_a_large_value
-testo blob::pieces::equal_large_values_in_fields_cut_differently_report_one_identity
 testo blob::pieces::a_large_value_survives_a_restart
 testo blob::encrypted::an_encrypted_large_value_reads_back_whole_and_by_range
 testo blob::encrypted::an_encrypted_field_and_a_clear_one_report_one_identity
@@ -474,7 +471,6 @@ testo blob::encrypted::a_large_value_in_an_encrypted_field_is_sealed_under_its_o
 testo blob::encrypted::an_update_of_an_encrypted_large_value_survives_a_restart
 testo blob::peers::a_synced_value_shows_its_hash_before_its_pieces
 testo blob::peers::a_read_fetches_the_pieces_it_lacks
-testo blob::peers::a_range_read_fetches_only_its_pieces
 testo blob::peers::a_value_nobody_reachable_holds_is_an_offline_error
 testo blob::peers::an_uploaded_value_and_a_short_one_are_local
 testo blob::peers::a_synced_short_value_is_local
