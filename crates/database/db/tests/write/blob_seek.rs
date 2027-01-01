@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use db::read::blob::BlobSupply;
+use db::write::blob_edit::BlobEdit;
 use db::{BlobSeekReader, DB};
 use defra_core::RequestContext;
 use query::fetcher::{BlobFetch, BlobFetched, BlobMissing};
@@ -209,6 +210,33 @@ fn a_dropped_reader_ends_its_fetches() {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(under_way.load(Ordering::SeqCst), 0);
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.writer.edit")]
+fn an_edit_fetches_only_the_pieces_it_keeps() {
+    workers::block_on(async {
+        for (at, resume, kept) in [(0, 32, 0), (3, 32, 3), (0, 30, 2), (3, 30, 5)] {
+            let (db, reader, plain) = without_pieces(4).await;
+            let peer = FakePeer::bound_to(&db, true);
+            let context = RequestContext::default();
+            let stream = db.write_blob(&context, "Recording", "audio").await.unwrap();
+
+            let edit = BlobEdit::open(reader, stream, at * PIECE, resume * PIECE)
+                .await
+                .unwrap();
+            let written = edit.finish().await.unwrap();
+
+            let kept_bytes = [
+                &plain[..(at * PIECE) as usize],
+                &plain[(resume * PIECE) as usize..],
+            ]
+            .concat();
+            assert_eq!(written.id, defra_core::ValueId::of(&kept_bytes));
+            settles_at(kept, || peer.brought().1);
+        }
     })
     .unwrap()
 }

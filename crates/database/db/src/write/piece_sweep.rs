@@ -21,6 +21,7 @@ use crate::database::DB;
 use crate::docid::map::get_doc_ref;
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
+use crate::write::blob_claim::upload_source;
 
 /// How many keys one listing snapshot names.
 const PAGE: usize = 256;
@@ -52,7 +53,7 @@ enum Record {
     InList,
     /// `/blob/hold/<target>/<writer>`: its writer stopped.
     Hold,
-    /// `/blob/upload/<hash>/<uploader>`, valued by a list's CID that is gone.
+    /// `/blob/upload/<hash>/<uploader>`: the list it names is gone.
     Upload,
     /// `/blob/value/<hash>/<root>`: its list is gone.
     Value,
@@ -370,7 +371,7 @@ impl DB {
                 Record::Fetched => Cid::try_from(first).ok(),
                 Record::InList | Record::Value => Cid::try_from(last).ok(),
                 Record::Upload => match systemstore.get(key).await? {
-                    Some(root) => cid_of(&root),
+                    Some(record) => upload_source(&record).map(|upload| upload.root().to_cid()),
                     None => continue,
                 },
             };

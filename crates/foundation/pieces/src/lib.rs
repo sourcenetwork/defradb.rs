@@ -21,5 +21,5 @@ pub use inline::{is_inline, INLINE_LIMIT};
 pub use list::{Entry, PieceList, PieceListBuilder, Region, VERSION};
 pub use offset::Offsets;
 pub use piece::Piece;
-pub use value_id::ValueId;
+pub use value_id::{ValueHasher, ValueId};
 pub use writer::{PieceSink, PieceWriter};

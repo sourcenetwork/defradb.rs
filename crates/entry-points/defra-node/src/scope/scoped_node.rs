@@ -1,5 +1,6 @@
 //! A node acting as a caller, outside any transaction.
 
+use db::write::blob_edit::BlobEdit;
 use db::write::blob_stream::BlobStream;
 use db::BlobSeekReader;
 use defra_core::signing::SigningConfig;
@@ -150,6 +151,30 @@ impl<'n> ScopedNode<'n> {
         self.node
             .read_blob_in(&context, collection, doc_id, field, version)
             .await
+    }
+
+    /// Open a writer that keeps `at` bytes of the Blob `field` of `doc_id`, takes
+    /// new bytes, and ends with the old value from `resume` on. The old value is
+    /// the current one, or that of the commit `version`.
+    pub async fn edit_blob(
+        &self,
+        collection: &str,
+        doc_id: &str,
+        field: &str,
+        version: Option<&str>,
+        at: u64,
+        resume: u64,
+    ) -> Result<BlobEdit> {
+        let (_, context) = self.in_scope();
+        let base = self
+            .node
+            .read_blob_in(&context, collection, doc_id, field, version)
+            .await?;
+        Ok(self
+            .node
+            .database()
+            .edit_blob(&context, collection, field, base, at, resume)
+            .await?)
     }
 
     transactional_ops!(forward);

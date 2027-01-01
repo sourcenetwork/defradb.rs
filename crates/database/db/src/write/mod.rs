@@ -2,6 +2,7 @@
 pub mod autocommit;
 pub(crate) mod blob_claim;
 pub(crate) mod blob_cut;
+pub mod blob_edit;
 pub(crate) mod blob_kept;
 pub(crate) mod blob_source;
 pub mod blob_stream;

@@ -167,6 +167,7 @@ pub use db::compiled_queries::{CompiledQueryGate, CompiledQueryGateWait, QueryGa
 /// The hook [`NodeBuilder::with_index_build_gate`] takes.
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
+pub use db::write::blob_edit::BlobEdit;
 /// The hook [`NodeBuilder::with_action_start_gate`] takes.
 pub use db::write::blob_stream::BlobStream;
 pub use db::BlobSeekReader;
