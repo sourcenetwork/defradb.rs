@@ -1,10 +1,11 @@
 //! Tests for the start command
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use clap::{Args, Parser};
 use cli::cli::{Cli, Command};
-use cli::commands::StartArgs;
+use cli::commands::{StartArgs, StartCommand};
 use cli::config::{Config, DatastoreType};
 use cli::error::Error;
 #[cfg(feature = "orbis")]
@@ -30,6 +31,8 @@ fn default_start_args() -> StartArgs {
         store_block_cache_size: None,
         store_write_buffer_size: None,
         vector_memory_budget: None,
+        compact_idle_secs: None,
+        compact_on_close_secs: None,
         no_p2p: None,
         allowed_origins: None,
         pubkeypath: None,
@@ -83,6 +86,7 @@ fn default_start_args() -> StartArgs {
         query_max_filter_depth: None,
         query_max_fragment_nesting: None,
         query_max_join_rows: None,
+        query_max_blob_response_bytes: None,
         #[cfg(feature = "postgres")]
         pg_address: None,
         #[cfg(feature = "postgres")]
@@ -262,6 +266,8 @@ fn test_apply_to_config_all_flags() {
         store_block_cache_size: Some(8 * 1024 * 1024),
         store_write_buffer_size: Some(2 * 1024 * 1024),
         vector_memory_budget: Some(1 << 20),
+        compact_idle_secs: Some(30),
+        compact_on_close_secs: Some(5),
         no_p2p: Some(true),
         allowed_origins: Some(vec!["http://localhost:3000".to_string()]),
         pubkeypath: Some("/path/to/pub.key".to_string()),
@@ -317,6 +323,7 @@ fn test_apply_to_config_all_flags() {
         query_max_filter_depth: Some(24),
         query_max_fragment_nesting: Some(48),
         query_max_join_rows: Some(5000),
+        query_max_blob_response_bytes: Some(4096),
         #[cfg(feature = "postgres")]
         pg_address: Some("127.0.0.1:5433".to_string()),
         #[cfg(feature = "postgres")]
@@ -365,6 +372,8 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.datastore.block_cache_size, Some(8 * 1024 * 1024));
     assert_eq!(config.datastore.write_buffer_size, Some(2 * 1024 * 1024));
     assert_eq!(config.datastore.vector_memory_budget, 1 << 20);
+    assert_eq!(config.datastore.compact_idle_secs, 30);
+    assert_eq!(config.datastore.compact_on_close_secs, 5);
     assert_eq!(config.datastore.durability, DurabilityMode::Eventual);
     assert_eq!(
         config.net.pinc_bind_addr,
@@ -403,6 +412,7 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.query_max_filter_depth, 24);
     assert_eq!(config.api.query_max_fragment_nesting, 48);
     assert_eq!(config.api.query_max_join_rows, 5000);
+    assert_eq!(config.api.query_max_blob_response_bytes, 4096);
     #[cfg(feature = "postgres")]
     assert_eq!(config.api.pg_address, "127.0.0.1:5433");
     #[cfg(feature = "postgres")]
@@ -417,6 +427,50 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.embedding.url, "http://localhost:11434/v1");
     assert_eq!(config.embedding.model, "nomic-embed-text");
     assert_eq!(config.embedding.api_key_env, "CUSTOM_EMBEDDING_KEY");
+
+    let Command::Start(start) = Cli::try_parse_from([
+        "defra",
+        "start",
+        "--workers=3",
+        "--worker-placement=pack",
+        "--worker-smt=all",
+        "--worker-memory-policy=off",
+        "--worker-memory-lock=current",
+        "--worker-priority=nice:5",
+        "--worker-inbox-items=128",
+        "--worker-inbox-bytes=1048576",
+        "--worker-idle-spin-us=15",
+        "--worker-stuck-after-ms=25",
+        "--worker-shutdown-deadline-secs=40",
+        "--worker-blocking-threads=4",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!("expected start command");
+    };
+    let mut config = Config::default();
+    start.apply_to_config(&mut config).unwrap();
+    let pool = config.workers.pool_config().unwrap();
+    assert_eq!(pool.workers, workers::Workers::Count(3));
+    assert_eq!(pool.placement, workers::Placement::Pack);
+    assert_eq!(pool.smt, workers::Smt::All);
+    assert_eq!(pool.memory_policy, workers::MemoryPolicy::Off);
+    assert_eq!(
+        pool.memory_lock,
+        workers::MemoryLock::Lock {
+            future: false,
+            on_fault: false,
+            footprint: None,
+        }
+    );
+    assert_eq!(pool.priorities.workers, workers::Priority::Nice(5));
+    assert_eq!(pool.inbox_items, 128);
+    assert_eq!(pool.inbox_bytes, 1 << 20);
+    assert_eq!(pool.idle_spin, Duration::from_micros(15));
+    assert_eq!(pool.stuck_after, Duration::from_millis(25));
+    assert_eq!(pool.shutdown_deadline, Duration::from_secs(40));
+    assert_eq!(pool.blocking_threads, 4);
 }
 
 /// An explicit `false` (flag `=false` or the environment variable) overrides
@@ -504,6 +558,8 @@ const STORAGE_START_FLAGS: &[&str] = &[
     "store-block-cache-size",
     "store-write-buffer-size",
     "vector-memory-budget",
+    "compact-idle-secs",
+    "compact-on-close-secs",
     "no-encryption",
     "default-key-type",
     "no-searchable-encryption",
@@ -572,6 +628,7 @@ const QUERY_START_FLAGS: &[&str] = &[
     "no-compiled-queries",
     "no-compiled-query-sharing",
     "compiled-query-cache-bytes",
+    "query-max-blob-response-bytes",
 ];
 
 // Consumed by start/server_acp.rs provider construction.
@@ -589,6 +646,22 @@ const EMBEDDING_START_FLAGS: &[&str] = &[
     "embedding-api-key-env",
 ];
 
+// Consumed by start/node.rs when starting the storage worker pool.
+const WORKER_START_FLAGS: &[&str] = &[
+    "workers",
+    "worker-placement",
+    "worker-smt",
+    "worker-memory-policy",
+    "worker-memory-lock",
+    "worker-priority",
+    "worker-inbox-items",
+    "worker-inbox-bytes",
+    "worker-idle-spin-us",
+    "worker-stuck-after-ms",
+    "worker-shutdown-deadline-secs",
+    "worker-blocking-threads",
+];
+
 const CONFIG_BACKED_START_FLAG_GROUPS: &[&[&str]] = &[
     STORAGE_START_FLAGS,
     P2P_START_FLAGS,
@@ -596,6 +669,7 @@ const CONFIG_BACKED_START_FLAG_GROUPS: &[&[&str]] = &[
     QUERY_START_FLAGS,
     ACP_START_FLAGS,
     EMBEDDING_START_FLAGS,
+    WORKER_START_FLAGS,
 ];
 
 const DIRECT_START_FLAGS: &[(&str, LocalCallback)] = &[
@@ -662,13 +736,16 @@ fn pg_require_tls_flag_accepts_bare_and_optional_value() {
 
 #[test]
 fn every_start_flag_has_a_check_or_explicit_runtime_exemption() {
-    let mut command = StartArgs::augment_args(clap::Command::new("start"));
+    // Include all flattened start arguments without inheriting global CLI options.
+    let mut command = StartCommand::augment_args(clap::Command::new("start"));
     command.build();
     let actual: BTreeSet<_> = command
         .get_arguments()
         .filter_map(|arg| arg.get_long())
         .filter(|name| *name != "help")
         .collect();
+    assert!(actual.contains("workers"));
+    assert!(actual.contains("worker-blocking-threads"));
 
     let classified: BTreeSet<_> = CONFIG_BACKED_START_FLAG_GROUPS
         .iter()

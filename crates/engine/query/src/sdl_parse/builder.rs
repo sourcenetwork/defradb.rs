@@ -532,11 +532,23 @@ impl<'a> SdlParser<'a> {
             // - Secondary (non-primary) relation object fields
             // - Self-referencing relation object fields with empty RelativeID
             //   (Go's Delta() skips them because strconv.Atoi("") fails)
-            let field_id = if is_self_ref_relation || (kind.is_relation() && !is_primary) {
-                String::new()
-            } else {
-                generate_field_id(&parsed_field.name, &kind, crdt_type, pieces.as_ref())
-            };
+            //
+            // A list of an embedded type (an `interface`) is the exception: no
+            // field on the other side can carry it, so it has a field ID and a
+            // block of its own, which says it holds a list
+            // (`defra.view.sync.view_only.list_fields`).
+            let embeds_a_list = kind.is_relation()
+                && kind.is_array()
+                && self
+                    .type_defs
+                    .get(&parsed_field.field_type.base_type)
+                    .is_some_and(|target| target.is_interface);
+            let field_id =
+                if is_self_ref_relation || (kind.is_relation() && !is_primary && !embeds_a_list) {
+                    String::new()
+                } else {
+                    generate_field_id(&parsed_field.name, &kind, crdt_type, pieces.as_ref())
+                };
 
             let mut field =
                 FieldDescription::new(&field_id, &parsed_field.name, kind.clone(), crdt_type);
@@ -860,6 +872,7 @@ impl<'a> SdlParser<'a> {
         let commitments = schema::Commitments {
             governance_root: type_def.directives.governance_root.as_deref(),
             is_branchable: type_def.directives.is_branchable,
+            is_dagless: type_def.directives.is_dagless,
             // The collection ID never carries the policy: see below.
             policy_cid: None,
             chunked_fields: &type_def.directives.chunked_fields,
@@ -1141,11 +1154,14 @@ impl<'a> SdlParser<'a> {
         collection.fulltext_indexes = fulltext_indexes;
         collection.vector_embeddings = vector_embeddings;
         collection.vector_embedding_defaults = declared_embedding_defaults;
-        collection.is_materialized = type_def.directives.is_materialized;
+        collection.view_storage = type_def.directives.view_settings.storage;
+        collection.view_head_merge = type_def.directives.view_settings.head_merge;
+        collection.view_source_retention = type_def.directives.view_settings.source_retention;
         collection.downsample_interval = type_def.directives.downsample_interval.clone();
         collection.downsample_time_field = type_def.directives.downsample_time_field.clone();
         collection.downsample_retention = type_def.directives.downsample_retention.clone();
         collection.retention_max_depth = type_def.directives.retention_max_depth;
+        collection.is_dagless = type_def.directives.is_dagless;
         collection.is_branchable = type_def.directives.is_branchable;
         collection
             .governance_root

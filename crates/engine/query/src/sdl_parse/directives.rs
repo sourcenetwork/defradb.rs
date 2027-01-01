@@ -28,12 +28,15 @@ pub const KNOWN_FIELD_DIRECTIVES: &[&str] = &[
 pub const KNOWN_TYPE_DIRECTIVES: &[&str] = &[
     "index",
     "embedding",
-    "materialized",
+    "storage",
+    "headMerge",
+    "sourceRetention",
     "downsample",
     "branchable",
     "policy",
     "governed",
     "retention",
+    "dagless",
 ];
 
 /// Known arguments for each directive
@@ -54,7 +57,7 @@ pub fn known_directive_arguments(directive_name: &str) -> &'static [&'static str
         "relation" => &["name"],
         "default" => &["value"],
         "constraints" => &["size"],
-        "materialized" => &["if"],
+        "storage" | "headMerge" | "sourceRetention" => &["mode"],
         "downsample" => &["interval", "timeField", "retention"],
         "branchable" => &["if"],
         "policy" => &["id", "resource", "relation"],

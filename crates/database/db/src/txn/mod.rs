@@ -6,6 +6,7 @@
 /// - Reference to the database for collection operations
 use crate::collection::{populate_collection_root_id, Collection};
 use crate::error::{Error, Result};
+use crate::read::lensed::generation_cache::GenerationCache;
 use catalog::Catalog;
 use cid::Cid;
 use datastore::{BasicTxn, NamespaceView, RootView};
@@ -589,8 +590,8 @@ pub struct DbTxn {
     /// The CRDT types of the node whose store the transaction runs on, kept
     /// past the commit for the collections it hands out.
     crdts: crdt::Crdts,
-    /// The store `DB::new_txn` began this transaction on, for a later
-    /// snapshot of it. `None` for a transaction begun any other way.
+    /// The store this transaction runs on, for reading Blob pieces and for a
+    /// later snapshot of it. `None` for a transaction begun without one.
     store: Option<Arc<storage::DynStore>>,
     /// The fence of this transaction's explicit commit, once its owner hands
     /// it over. Post-commit work uses it to wait for every other landing
@@ -689,6 +690,26 @@ impl DbTxn {
         Ok(Some(Self::of_database(txn, self.vector_codes.clone())))
     }
 
+    /// `len` bytes of the Blob value `source` names, from `offset`.
+    pub(crate) async fn blob_bytes(
+        &self,
+        source: query::fetcher::BlobSource,
+        offset: u64,
+        len: u64,
+    ) -> query::error::Result<Vec<u8>> {
+        let Some(store) = self.store.as_ref() else {
+            return Err(storage::Error::Other(
+                "this transaction cannot read Blob pieces".to_string(),
+            )
+            .into());
+        };
+        let pieces = storage::stores::piece_store::PieceStore::from_dyn(
+            (**store).clone(),
+            storage::corekv::RetryOptions::new(1),
+        )?;
+        query::fetcher::read_blob_bytes(&pieces, source, offset, len).await
+    }
+
     /// The CRDT types of the node whose store the transaction runs on.
     pub fn crdts(&self) -> &crdt::Crdts {
         &self.crdts
@@ -720,6 +741,25 @@ impl DbTxn {
         self.shared_collections
             .as_ref()?
             .peek(|map| map.get(name).cloned())
+    }
+
+    /// The collections kept for the committed schema version this
+    /// transaction's snapshot sees, and that version. `None` for a transaction
+    /// that writes: its commit validates its loads, and it may have staged a
+    /// definition of its own.
+    pub(crate) async fn committed_collections(
+        &self,
+    ) -> Result<Option<(u64, &GenerationCache<Collection>)>> {
+        let Some(collections) = self.shared_collections.as_ref() else {
+            return Ok(None);
+        };
+        if !self.is_readonly()? {
+            return Ok(None);
+        }
+        Ok(self
+            .schema_version()
+            .await?
+            .map(|version| (version, &collections.committed)))
     }
 
     /// The database's committed handle for the collection `collection_id`, if

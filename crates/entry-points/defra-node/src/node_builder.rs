@@ -56,7 +56,7 @@ pub struct NodeBuilder {
     #[cfg(feature = "p2p")]
     access_hooks: Option<AccessHooks>,
     #[cfg(feature = "p2p")]
-    stream_protocols: Vec<defra_pinc::StreamRegistration>,
+    stream_protocols: Vec<crate::stream_protocols::BuilderStreamProtocol>,
     #[cfg(feature = "p2p")]
     local_links: Option<defra_pinc::LinkConfig>,
     #[cfg(feature = "otel")]
@@ -344,6 +344,20 @@ impl NodeBuilder {
     /// Set the maintenance sweep interval independently of commit-triggered work.
     pub fn with_deferred_index_sweep(mut self, every: Duration) -> Self {
         self.config.deferred_index_sweep = Some(every);
+        self
+    }
+
+    /// Set how long the node commits no write before it compacts its store;
+    /// zero turns idle compaction off.
+    pub fn with_compact_idle_after(mut self, idle: Duration) -> Self {
+        self.config.compact_idle_after = Some(idle);
+        self
+    }
+
+    /// Set the soft deadline a clean close checks before each compaction slice; zero turns
+    /// it off.
+    pub fn with_compact_on_close_budget(mut self, budget: Duration) -> Self {
+        self.config.compact_on_close_budget = Some(budget);
         self
     }
 
@@ -802,19 +816,59 @@ impl NodeBuilder {
     /// with its tag is admitted as Defra's own are, then handed to `handler`,
     /// which runs on the edge runtime's pool, off the endpoint's thread. The
     /// handler reaches the database through the node's request path
-    /// ([`Node::execute_request`]);
-    /// see [`defra_pinc::StreamHandler`]. A handler made before the node holds
-    /// a `Weak<Node>` set once `build` returns, and resets streams that arrive
-    /// before then by dropping them. `build` fails without a P2P transport,
-    /// for a protocol [`defra_pinc::StreamProtocol::validate`] refuses, and
-    /// for a tag given twice.
+    /// ([`Node::execute_request`]); see [`defra_pinc::StreamHandler`]. The
+    /// endpoint owns the handler. A handler must not hold an `Arc<Node>`: the
+    /// node owns the endpoint, so a strong handle makes a cycle. Use
+    /// [`with_stream_protocol_with`](Self::with_stream_protocol_with) when the
+    /// handler needs the node and take its weakly held context from there.
+    /// `build` fails without a P2P transport, for a protocol
+    /// [`defra_pinc::StreamProtocol::validate`] refuses, and for a tag given
+    /// twice.
     #[cfg(feature = "p2p")]
     pub fn with_stream_protocol(
         mut self,
         protocol: defra_pinc::StreamProtocol,
         handler: Arc<dyn defra_pinc::StreamHandler>,
     ) -> Self {
-        self.stream_protocols.push((protocol, handler));
+        self.stream_protocols
+            .push(crate::stream_protocols::BuilderStreamProtocol::ready(
+                protocol, handler,
+            ));
+        self
+    }
+
+    /// Serve `protocol` with a handler built from [`StreamContext`], once the
+    /// node is assembled. The context holds the node weakly and names the
+    /// serving node's peer ID; [`crate::StreamContext::node`] returns a handle to the
+    /// node's request path while it is live, and `None` after shutdown or
+    /// drop. The handler is freed when the node is shut down or dropped, on
+    /// a runtime the node owns and on one given with
+    /// [`with_edge`](Self::with_edge). The handler must not retain an
+    /// `Arc<Node>`: the node owns the endpoint that owns the handler, so a
+    /// strong handle leaks both. A stream is reset if its handler task runs
+    /// before installation, and served if it runs afterwards, even if the
+    /// stream arrived earlier.
+    ///
+    /// `make` runs once, synchronously inside `build` on the caller's thread,
+    /// after the P2P endpoint has started and before `build` returns; it may
+    /// call [`crate::StreamContext::node`]. Keep it quick, and do not panic in it: a
+    /// panic unwinds out of `build` and drops the assembled node without
+    /// [`Node::shutdown`].
+    ///
+    /// [`StreamContext`]: crate::StreamContext
+    #[cfg(feature = "p2p")]
+    pub fn with_stream_protocol_with<F>(
+        mut self,
+        protocol: defra_pinc::StreamProtocol,
+        make: F,
+    ) -> Self
+    where
+        F: crate::MakeHandler,
+    {
+        self.stream_protocols
+            .push(crate::stream_protocols::BuilderStreamProtocol::with(
+                protocol, make,
+            ));
         self
     }
 
@@ -863,6 +917,9 @@ impl NodeBuilder {
         {
             return Err(Error::StreamProtocolsNeedP2P);
         }
+        #[cfg(feature = "p2p")]
+        let (stream_protocols, deferred_stream_protocols) =
+            crate::stream_protocols::split(std::mem::take(&mut self.stream_protocols));
         #[cfg(feature = "p2p")]
         if let Some(links) = &self.local_links {
             if matches!(self.config.transport, TransportConfig::None) {
@@ -948,7 +1005,7 @@ impl NodeBuilder {
             #[cfg(feature = "p2p")]
             access_hooks: self.access_hooks.take(),
             #[cfg(feature = "p2p")]
-            stream_protocols: std::mem::take(&mut self.stream_protocols),
+            stream_protocols,
             #[cfg(feature = "p2p")]
             local_links: self.local_links.take(),
             #[cfg(feature = "otel")]
@@ -968,20 +1025,39 @@ impl NodeBuilder {
         let node_acp_enabled = config.node_acp_enabled;
         query_limits.check_fragment_nesting()?;
         let workers = self.workers.take();
-        // Keep the full set of startup futures out of the caller's stack,
-        // particularly when opening several embedded Vera nodes.
+        #[cfg(feature = "http")]
+        let http_config = self.http_config.take();
+        // Borrowing the builder across assembly would require the one-shot
+        // stream factories to be Sync for the build future to be Send.
         let node = Box::pin(assemble(
-            |pool| self.open_store(pool, crdts),
+            move |pool| self.open_store(pool, crdts),
             config,
             workers,
             extras,
         ))
         .await?;
+        #[cfg(feature = "p2p")]
+        let node = if deferred_stream_protocols.is_empty() {
+            node
+        } else {
+            let context = crate::StreamContext::new(
+                Arc::downgrade(&node.state().stream_node),
+                node.state().stream_node.local_peer_id().clone(),
+            );
+            for deferred in deferred_stream_protocols {
+                deferred.build(context.clone()).install();
+            }
+            node
+        };
 
         // Spawn the HTTP server if configured.
         #[cfg(feature = "http")]
-        if let Some(http_cfg) = self.http_config.take() {
-            let network = node.network.as_ref().ok_or(Error::HttpNeedsNetwork)?;
+        if let Some(http_cfg) = http_config {
+            let network = node
+                .state()
+                .network
+                .as_ref()
+                .ok_or(Error::HttpNeedsNetwork)?;
             let server_config = defra_http::ServerConfig {
                 address: http_cfg.address,
                 request_timeout: crate::timeout_secs(http_cfg.request_timeout),
@@ -992,17 +1068,17 @@ impl NodeBuilder {
                 ..Default::default()
             };
             let server = defra_http::Server::from_arc_with_config(
-                node.runner.clone(),
+                node.state().runner.clone(),
                 server_config,
                 network.requests().clone(),
             )
-            .with_event_bus_arc(node.event_bus.clone())
-            .with_rest_arc(node.rest.clone())
+            .with_event_bus_arc(node.state().event_bus.clone())
+            .with_rest_arc(node.state().rest.clone())
             .with_storage_stats(Arc::clone(node.database()))
-            .with_pool(node.pool.clone())
+            .with_pool(node.state().pool.clone())
             .with_client_arc(Arc::new(db::DbClient::new(
-                Arc::clone(&node.txn_registry),
-                Arc::clone(&node.document_acp),
+                Arc::clone(&node.state().txn_registry),
+                Arc::clone(&node.state().document_acp),
                 query_limits,
             )));
 
@@ -1021,11 +1097,11 @@ impl NodeBuilder {
                 // The gate is always wired: the route asks the node's own
                 // development option before collection management, which
                 // without the management routes answers 503.
-                let server = server.with_purge_arc(node.purge.clone());
+                let server = server.with_purge_arc(node.state().purge.clone());
                 match http_cfg.collection_management {
                     true => server
                         .with_collection_mgmt_arc(collections)
-                        .with_purge_arc(node.purge.clone()),
+                        .with_purge_arc(node.state().purge.clone()),
                     false => server,
                 }
             };
@@ -1044,14 +1120,14 @@ impl NodeBuilder {
             let server = match nac_configured {
                 true => server.with_nac_arc(Arc::new(
                     defra_http::nac_adapter::NacAdapter::new(Arc::clone(node.nac_manager()))
-                        .placed_on(node.pool.as_ref()),
+                        .placed_on(node.state().pool.as_ref()),
                 )),
                 false => server,
             };
 
             // A local document ACP is the node's own store: its routes run on
             // the pool, as the node's own calls do.
-            let server = match node.remote_acp {
+            let server = match node.state().remote_acp {
                 true => server,
                 false => server.with_local_acp(),
             };
@@ -1125,7 +1201,8 @@ impl NodeBuilder {
             self.store_tuning,
         )?;
         let store = if let Some(path) = self.data_path.as_ref() {
-            std::fs::create_dir_all(path)?;
+            // A missing store is meaningful to rewrite recovery. Regolith creates
+            // the parent directories and decides when to create the store itself.
             tracing::info!(
                 storage_backend = "regolith",
                 data_path = %path.display(),

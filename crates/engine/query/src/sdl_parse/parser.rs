@@ -38,6 +38,8 @@ pub struct SdlParser<'a> {
     /// The `@chunk` cutters this node has, for a declaration naming one to be
     /// refused here, where it is written, rather than at its first cut.
     pub(super) cutters: chunk_split::split::Cutters,
+    /// Whether the SDL defines views, so view setting directives are allowed.
+    pub(super) views: bool,
 }
 
 /// A parsed type definition (either type or interface) with its fields and type-level directives.
@@ -50,15 +52,17 @@ pub(super) struct ParsedTypeDef {
 }
 
 /// Type-level directives
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct ParsedTypeDirectives {
     pub(super) indexes: Vec<CompositeIndex>,
-    /// Default true for collections (Go compatibility)
-    pub(super) is_materialized: bool,
+    /// `@storage` (or a view's `@dagless`), `@headMerge` and
+    /// `@sourceRetention`, the defaults where absent.
+    pub(super) view_settings: schema::ViewSettings,
     pub(super) downsample_interval: Option<String>,
     pub(super) downsample_time_field: Option<String>,
     pub(super) downsample_retention: Option<String>,
     pub(super) retention_max_depth: Option<u64>,
+    pub(super) is_dagless: bool,
     pub(super) is_branchable: bool,
     pub(super) policy: Option<PolicyConfig>,
     /// The governance root from `@governed(root:)`, a self-addressing
@@ -67,26 +71,6 @@ pub(super) struct ParsedTypeDirectives {
     pub(super) chunked_fields: Vec<schema::ChunkedField>,
     pub(super) chunk_of: Option<schema::ChunkSource>,
     pub(super) embedding_defaults: schema::VectorEmbeddingDefaults,
-}
-
-impl Default for ParsedTypeDirectives {
-    fn default() -> Self {
-        Self {
-            indexes: Vec::new(),
-            // Go defaults IsMaterialized to true for regular collections
-            is_materialized: true,
-            downsample_interval: None,
-            downsample_time_field: None,
-            downsample_retention: None,
-            retention_max_depth: None,
-            is_branchable: false,
-            policy: None,
-            governance_root: None,
-            chunked_fields: Vec::new(),
-            chunk_of: None,
-            embedding_defaults: schema::VectorEmbeddingDefaults::default(),
-        }
-    }
 }
 
 /// Policy configuration from @policy directive
@@ -130,7 +114,15 @@ impl<'a> SdlParser<'a> {
             kept_collections: KeptCollections::default(),
             errors: Vec::new(),
             cutters: Default::default(),
+            views: false,
         }
+    }
+
+    /// Parses the SDL of views, which alone may carry `@storage`,
+    /// `@headMerge` and `@sourceRetention`.
+    pub fn for_views(mut self) -> Self {
+        self.views = true;
+        self
     }
 
     /// Parses `@chunk` declarations against the cutters this node has, so a
@@ -313,7 +305,9 @@ pub fn parse_sdl_with_known_collections(
     sdl: &str,
     known_collections: RapidHashMap<String, String>,
 ) -> Result<Vec<CollectionVersion>> {
-    let mut parser = SdlParser::new(sdl).with_known_collections(known_collections);
+    let mut parser = SdlParser::new(sdl)
+        .with_known_collections(known_collections)
+        .for_views();
     parser.parse()
 }
 

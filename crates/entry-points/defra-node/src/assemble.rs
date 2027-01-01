@@ -10,7 +10,7 @@ use crate::background_tasks::BackgroundTasks;
 use crate::config::{NodeConfig, TransportConfig};
 use crate::network::NodeEdge;
 use crate::{acp_ops, db_impls, node_acp, node_identity, timeout_secs};
-use crate::{Error, Node, Result};
+use crate::{Error, Node, NodeState, Result};
 
 #[cfg(feature = "p2p")]
 use crate::access_hooks::AccessHooks;
@@ -114,6 +114,8 @@ where
         query_limits,
         max_txn_retries,
         deferred_index_sweep,
+        compact_idle_after,
+        compact_on_close_budget,
         vector_index_sweep,
         chunk_size,
         vector_memory_budget,
@@ -216,6 +218,12 @@ where
     }
     if let Some(every) = deferred_index_sweep {
         db_options = db_options.with_deferred_index_sweep(every);
+    }
+    if let Some(idle) = compact_idle_after {
+        db_options = db_options.with_compact_idle_after(idle);
+    }
+    if let Some(budget) = compact_on_close_budget {
+        db_options = db_options.with_compact_on_close_budget(budget);
     }
     if let Some(every) = vector_index_sweep {
         db_options = db_options.with_vector_index_sweep(every);
@@ -409,7 +417,7 @@ where
         match setup {
             Ok(setup) => setup,
             Err(error) => {
-                if let Err(close_error) = database.close().await {
+                if let Err(close_error) = database.close_without_compaction().await {
                     tracing::warn!(%close_error, "failed to close database after P2P setup error");
                 }
                 return Err(error);
@@ -661,7 +669,7 @@ where
     let prolly_reclaim = Arc::new(crate::background_tasks::ReclaimLifecycle::default());
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP};
+        use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP, RECLAIM_PERIOD};
         let store = Arc::clone(database.store());
         #[cfg(test)]
         let lifecycle = Arc::clone(&prolly_reclaim);
@@ -671,14 +679,17 @@ where
             move || async move {
                 #[cfg(test)]
                 let _lifetime = lifecycle.start();
-                let _ =
-                    reclaim_every(store, std::time::Duration::from_secs(60), NODES_PER_SWEEP).await;
+                let _ = reclaim_every(store, RECLAIM_PERIOD, NODES_PER_SWEEP).await;
             },
         ));
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(replay) = database.clone().start_parked_replay() {
         background_tasks.push(replay);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(compaction) = database.clone().start_compaction_task() {
+        background_tasks.push(compaction);
     }
     #[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
     if let Some(gate) = redrive {
@@ -713,9 +724,14 @@ where
     // Started once nothing else can fail, as the background tasks are: a
     // resumed build holds the database until it stops.
     database.start_resumed_index_backfills();
+    database.start_owed_view_builds();
 
     #[cfg(feature = "p2p")]
     let mut application_topics = None;
+    #[cfg(feature = "p2p")]
+    let local_peer_id = p2p_setup
+        .as_ref()
+        .map(|setup| defra_pinc::PeerId::new(setup.local_peer_id.clone()));
     #[cfg(feature = "p2p")]
     let p2p = p2p_setup.map(|setup| {
         application_topics = setup.application_topics;
@@ -743,7 +759,20 @@ where
         runtime
     });
 
-    Ok(Node {
+    let node_signs = !identity_only;
+    let shutdown_started = Arc::new(AtomicBool::new(false));
+    #[cfg(feature = "p2p")]
+    let stream_node = Arc::new(crate::NodeHandle::new(
+        Arc::clone(&runner),
+        node_signs,
+        node_identity_did.clone(),
+        node_query_identity.clone(),
+        network.as_ref().map(|network| network.requests().clone()),
+        Arc::clone(&shutdown_started),
+        local_peer_id.unwrap_or_else(|| defra_pinc::PeerId::new(String::new())),
+    ));
+
+    Ok(Node::from_state(NodeState {
         database,
         txn_registry: registry,
         nac_manager,
@@ -761,7 +790,7 @@ where
         document_acp,
         embedding_config,
         node_identity_did,
-        node_signs: !identity_only,
+        node_signs,
         node_query_identity,
         _signing_key_hold: signing_key_hold,
         network,
@@ -781,21 +810,28 @@ where
         compiled_queries,
         #[cfg(all(test, not(target_arch = "wasm32")))]
         prolly_reclaim,
+        #[cfg(feature = "p2p")]
+        _stream_node_stop: crate::stream_protocols::StopOnDrop {
+            stopped: Arc::clone(&shutdown_started),
+            peer: p2p.as_ref().map(Arc::downgrade).unwrap_or_default(),
+        },
         #[cfg(feature = "managed-p2p")]
         p2p,
+        #[cfg(feature = "p2p")]
+        stream_node,
         #[cfg(feature = "p2p")]
         application_topics,
         #[cfg(not(target_arch = "wasm32"))]
         purge: crate::purge::PurgeGate::new(extras.purge_handler, extras.development),
         #[cfg(not(target_arch = "wasm32"))]
         wipe_target: extras.wipe_target,
-        shutdown_started: AtomicBool::new(false),
+        shutdown_started,
         shutdown_finished: AtomicBool::new(false),
         shutdown_failure: OnceCell::new(),
         shutdown_notify: Notify::new(),
         #[cfg(feature = "otel")]
         telemetry: crate::single_slot(extras.telemetry),
-    })
+    }))
 }
 
 /// The identity that owns node access control when it is enabled at startup:
@@ -832,7 +868,7 @@ fn nac_owner(
 /// fails leaves nothing holding the store open.
 async fn close_on_error<T>(database: &Arc<db::DB>, result: Result<T>) -> Result<T> {
     if result.is_err() {
-        if let Err(error) = database.close().await {
+        if let Err(error) = database.close_without_compaction().await {
             tracing::warn!(%error, "failed to close database after a failed build");
         }
     }

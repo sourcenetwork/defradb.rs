@@ -26,7 +26,7 @@ impl Node {
             self.vector_field_embedding(&request.collection_name, &request.vector_field)?
         else {
             return Ok(db::hybrid_search_dense(
-                self.runner.as_ref(),
+                self.state().runner.as_ref(),
                 self.embedding_config(),
                 None,
                 request,
@@ -37,7 +37,10 @@ impl Node {
             .embedding_config()
             .clone()
             .with_collection_defaults(&defaults);
-        Ok(db::hybrid_search_dense(self.runner.as_ref(), &config, Some(&field), request).await?)
+        Ok(
+            db::hybrid_search_dense(self.state().runner.as_ref(), &config, Some(&field), request)
+                .await?,
+        )
     }
 
     /// Embedding `field` of `collection`, or of the chunk collection that

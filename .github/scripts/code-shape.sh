@@ -71,6 +71,15 @@ if ! tools_installed; then
     exit 1
 fi
 
+# Dylint clones Clippy, and a clone refuses a download that holds an object twice; a fetch takes it.
+if [[ -z "${DYLINT_CLIPPY_REPO:-}" ]]; then
+    export DYLINT_CLIPPY_REPO="$CARGO_TARGET_DIR/rust-clippy-$nightly.git"
+    if ! git -C "$DYLINT_CLIPPY_REPO" rev-parse --verify --quiet main >/dev/null 2>&1; then
+        git init --quiet --bare --initial-branch=main "$DYLINT_CLIPPY_REPO"
+        git -C "$DYLINT_CLIPPY_REPO" fetch --quiet https://github.com/rust-lang/rust-clippy main:main
+    fi
+fi
+
 lint() {
     cargo dylint --all --fail-on-no-libraries "$@"
 }

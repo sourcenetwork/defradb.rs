@@ -16,4 +16,14 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Contract],
         bound_by: "tools/integration-test/tests/testo/query/one_to_many/with_limited_selection_aggregates.rs",
     },
+    Property {
+        // The join field is chosen by relation, not by the parent it points at.
+        family: "Aggregate join reuse",
+        name: "by_relation_finds_this_relation: an aggregate joins on the other side of its own relation",
+        axis: Lean,
+        anchor: "crates/engine/query/src/planner/joins/aggregate_joins.rs Planner::apply_aggregate_joins; crates/foundation/schema/src/collection.rs CollectionVersion::field_by_relation",
+        model_ref: "AggregateJoinReuse.by_relation_finds_this_relation / by_parent_finds_another_relation",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/query/one_to_many/with_aggregate_relation_match.rs",
+    },
 ];

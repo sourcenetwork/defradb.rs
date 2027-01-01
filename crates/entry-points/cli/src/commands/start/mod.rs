@@ -26,6 +26,7 @@ use storage::backends::DurabilityMode;
 pub use node::Node;
 pub(crate) use node::{embedding_api_key, regolith_options};
 pub use pool_args::{StartCommand, WorkerArgs};
+pub(crate) use server::compaction_options;
 
 const DEV_MODE_BANNER: &str = r#"
 ******************************************
@@ -118,6 +119,18 @@ pub struct StartArgs {
     /// index on the node (default: 268435456, 256 MiB)
     #[arg(long)]
     pub vector_memory_budget: Option<u64>,
+
+    /// Seconds without a committed write before the node compacts its store
+    /// (0 = never, default: 60)
+    #[arg(long, value_name = "SECONDS", env = "DEFRA_COMPACT_IDLE_SECS")]
+    pub compact_idle_secs: Option<u64>,
+
+    /// Soft deadline in seconds for compacting the store on a clean
+    /// shutdown, checked before each slice; planning and a slice already
+    /// running may overrun it
+    /// (0 = never, default: 10)
+    #[arg(long, value_name = "SECONDS", env = "DEFRA_COMPACT_ON_CLOSE_SECS")]
+    pub compact_on_close_secs: Option<u64>,
 
     /// Disable the peer-to-peer network synchronization system
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
@@ -292,6 +305,10 @@ pub struct StartArgs {
     /// Max target documents one general join (`_join`) indexes before its query is refused (0 = unlimited, default: 1000000)
     #[arg(long, env = "DEFRA_QUERY_MAX_JOIN_ROWS")]
     pub query_max_join_rows: Option<usize>,
+
+    /// Max bytes one Blob field's `bytes` carries in a response (0 = no cap, default: 1048576)
+    #[arg(long, env = "DEFRA_QUERY_MAX_BLOB_RESPONSE_BYTES")]
+    pub query_max_blob_response_bytes: Option<u64>,
 
     /// Per-peer rate limit burst capacity (max tokens). Default: 500.
     #[arg(long, env = "DEFRA_P2P_RATE_LIMIT_BURST")]
@@ -716,6 +733,12 @@ impl StartArgs {
         if let Some(bytes) = self.vector_memory_budget {
             config.datastore.vector_memory_budget = bytes;
         }
+        if let Some(seconds) = self.compact_idle_secs {
+            config.datastore.compact_idle_secs = seconds;
+        }
+        if let Some(seconds) = self.compact_on_close_secs {
+            config.datastore.compact_on_close_secs = seconds;
+        }
         if let Some(no_p2p) = self.no_p2p {
             config.net.p2p_disabled = no_p2p;
         }
@@ -848,6 +871,9 @@ impl StartArgs {
         if let Some(rows) = self.query_max_join_rows {
             config.api.query_max_join_rows = rows;
         }
+        if let Some(bytes) = self.query_max_blob_response_bytes {
+            config.api.query_max_blob_response_bytes = bytes;
+        }
         #[cfg(feature = "postgres")]
         if let Some(ref addr) = self.pg_address {
             config.api.pg_address = addr.clone();
@@ -924,7 +950,7 @@ mod tests {
         config.net.pinc_hub_ca = Some(std::path::PathBuf::from("/srv/node/certs/hub.pem"));
         let endpoint = Node::pinc_endpoint_config(
             &config,
-            zeroize::Zeroizing::new([7u8; 32]),
+            defra_pinc::PeerSeeds::from_arrays([7u8; 32], [8u8; 32]),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
             None,
         );

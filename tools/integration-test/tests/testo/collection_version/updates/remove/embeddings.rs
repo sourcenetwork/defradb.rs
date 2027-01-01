@@ -40,7 +40,7 @@ fn col_version_update_remove_vector_embedding_should_succeed() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,

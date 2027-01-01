@@ -20,17 +20,17 @@ What must never happen:
   target argument as empty.
 
 Rust owner:
-  - crates/engine/query/src/select_convert.rs select_to_go_json,
-    order_by_to_go_json, filter_to_go_json, group_by_to_go_json
-  - crates/engine/query/src/planner/view_builder.rs select_from_go_json,
-    apply_select_arguments, requestable_from_go_json,
-    aggregate_target_from_go_json, child_mapping_from_fields
-  - crates/engine/query/src/plan/view.rs ViewSourceLimitsNode,
-    apply_relation_limit
+  - crates/engine/query/src/select_convert.rs select_to_go_json, target_json,
+    order_json, filter_json, group_json
+  - crates/engine/query/src/select_decode.rs select_from_go_json,
+    requestable_from_json, target_from_json
+  - crates/engine/query/src/planner/view_builder.rs child_mapping_from_fields
+  - crates/engine/query/src/runner/query/relation_rows.rs limit_relations, and
+    crates/engine/query/src/runner/query/nested.rs apply_relation_limits
   - crates/engine/query/src/plan/aggregate/target_items.rs
     select_target_items, distinct_group_count
-  - crates/foundation/schema/src/source.rs GoSelect, GoOptionalOrderBy,
-    GoOrderBy, GoOrderCondition
+  - crates/foundation/schema/src/source.rs GoSelect, GoOrderBy,
+    GoOrderCondition
 -/
 
 namespace ViewQueryArguments
@@ -270,7 +270,7 @@ def aggregateWindow (w : RowWindow) (rows : List Nat) : List Nat :=
   | some n => rest.take n
 
 -- The rows a relation selection renders: drop the offset, and treat an
--- explicit zero limit as unbounded just as `apply_relation_limit` does.
+-- explicit zero limit as unbounded just as `apply_relation_limits` does.
 def relationWindow (w : RowWindow) (rows : List Nat) : List Nat :=
   -- the slice starts after the offset and applies the relation's limit
   let rest := rows.drop w.offset

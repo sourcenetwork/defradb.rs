@@ -144,7 +144,14 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
 
     fn get_collection_name(&self, collection_id: &str) -> P2PResult<Option<String>>;
 
+    /// Every collection that can replicate.
     fn list_collections(&self) -> P2PResult<Vec<String>>;
+
+    /// Refuses `operation` on a collection that keeps no commits. A name this
+    /// node does not hold passes: the caller reports it.
+    fn require_history(&self, _name: &str, _operation: &'static str) -> P2PResult<()> {
+        Ok(())
+    }
 
     fn validate_replication_filters(&self, _filters: &p2p::ReplicationFilters) -> P2PResult<()> {
         Err(P2PError::invalid_input(
@@ -177,6 +184,32 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
     async fn persist_p2p_collections(&self, collections: &[String]) -> P2PResult<()>;
 
     fn validate_collection_exists(&self, name: &str) -> P2PResult<()>;
+
+    /// Refuses adding `collection_ids`, names or collection IDs, to the P2P
+    /// or a replicator's collections when one is a view this node will not
+    /// sync, with the
+    /// first cause's text (`defra.view.sync.eligibility.policy_refusal`,
+    /// `.scope_refusal`, `defra.view.sync.on_demand`). A truncated view is
+    /// added: a refresh or an activation makes it sync again.
+    async fn refuse_unsyncable_views(&self, _collection_ids: &[String]) -> P2PResult<()> {
+        Ok(())
+    }
+
+    /// Logs at warn level, with its refusal text, each view among
+    /// `collections`, the node's every collection a replicator set with no
+    /// collections takes, that this node will not sync yet: the replicator
+    /// keeps it, and the send check holds back its pushes until it syncs
+    /// (`defra.view.sync.eligibility.every_collection`).
+    async fn warn_unsyncable_views(&self, _collections: &[String]) -> P2PResult<()> {
+        Ok(())
+    }
+
+    /// Refuses a `SyncDocuments` naming a view this node will not sync, with
+    /// the reason the view listing's `Sync` gives
+    /// (`defra.view.sync.eligibility.ineligible`).
+    async fn refuse_unsyncable_view_pull(&self, _collection: &str) -> P2PResult<()> {
+        Ok(())
+    }
 
     fn validate_branchable_collection(&self, collection_id: &str) -> P2PResult<()>;
 }
@@ -564,9 +597,31 @@ impl TransportDocPusher for DbTransportDocPusher {
     }
 
     fn list_collections(&self) -> P2PResult<Vec<String>> {
-        self.db
-            .list_collections()
-            .map_err(|error| P2PError::internal(format!("failed to list collections: {error}")))
+        let failed = |error| P2PError::internal(format!("failed to list collections: {error}"));
+        let mut names = Vec::new();
+        for name in self.db.list_collections().map_err(failed)? {
+            let dagless = self
+                .db
+                .get_collection(&name)
+                .map_err(failed)?
+                .is_some_and(|collection| collection.schema().is_dagless);
+            if !dagless {
+                names.push(name);
+            }
+        }
+        Ok(names)
+    }
+
+    fn require_history(&self, name: &str, operation: &'static str) -> P2PResult<()> {
+        let collection = self.db.get_collection(name).map_err(|error| {
+            P2PError::internal(format!("failed to look up collection '{name}': {error}"))
+        })?;
+        collection.map_or(Ok(()), |collection| {
+            collection
+                .schema()
+                .require_history(operation)
+                .map_err(|error| P2PError::invalid_input(error.to_string()))
+        })
     }
 
     fn validate_replication_filters(&self, filters: &p2p::ReplicationFilters) -> P2PResult<()> {
@@ -688,6 +743,43 @@ impl TransportDocPusher for DbTransportDocPusher {
             .require_collection(name)
             .map(|_| ())
             .map_err(|error| P2PError::not_found(error.to_string()))
+    }
+
+    async fn refuse_unsyncable_views(&self, collection_ids: &[String]) -> P2PResult<()> {
+        for collection_id in collection_ids {
+            match self.db.view_sync_refusal(collection_id).await {
+                Ok(Some(refusal)) if refusal.refuses_add() => {
+                    return Err(P2PError::invalid_input(refusal.to_string()))
+                }
+                Ok(_) => {}
+                Err(error) => return Err(P2PError::internal(error.to_string())),
+            }
+        }
+        Ok(())
+    }
+
+    async fn warn_unsyncable_views(&self, collections: &[String]) -> P2PResult<()> {
+        for collection in collections {
+            match self.db.view_sync_refusal(collection).await {
+                Ok(Some(refusal)) if refusal.refuses_add() => {
+                    tracing::warn!(
+                        collection = %collection,
+                        "{refusal}; a replicator for every collection keeps it, and pushes it once it syncs"
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => return Err(P2PError::internal(error.to_string())),
+            }
+        }
+        Ok(())
+    }
+
+    async fn refuse_unsyncable_view_pull(&self, collection: &str) -> P2PResult<()> {
+        match self.db.view_sync_refusal(collection).await {
+            Ok(Some(refusal)) => Err(P2PError::invalid_input(refusal.to_string())),
+            Ok(None) => Ok(()),
+            Err(error) => Err(P2PError::internal(error.to_string())),
+        }
     }
 
     fn validate_branchable_collection(&self, collection_id: &str) -> P2PResult<()> {

@@ -3,8 +3,9 @@
 use crate::{
     ChunkSource, ChunkedField, CollectionSetDescription, CollectionSource,
     EncryptedIndexDescription, FieldDescription, FieldKind, FullTextIndexDescription,
-    IndexDescription, PolicyDescription, QuerySource, Result, SchemaError, VectorEmbeddingDefaults,
-    VectorEmbeddingDescription,
+    IndexDescription, IndexKind, PolicyDescription, QuerySource, Result, SchemaError,
+    VectorEmbeddingDefaults, VectorEmbeddingDescription, ViewHeadMerge, ViewSourceRetention,
+    ViewStorage,
 };
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -138,9 +139,43 @@ pub struct CollectionVersion {
     #[serde(rename = "IsActive", default = "default_active")]
     pub is_active: bool,
 
-    /// Whether collection items are cached (materialized) or computed at query-time
-    #[serde(rename = "IsMaterialized", default)]
-    pub is_materialized: bool,
+    /// How this node holds the view's output; `Materialized` on a collection
+    /// that is not a view. A record stored before this replaced
+    /// `IsMaterialized` reads its flag: true is `Materialized`, false
+    /// `OnDemand`.
+    ///
+    /// # Encrypted source documents
+    ///
+    /// Selecting `Materialized` leaves encrypted source documents out of a
+    /// view that can sync: every document encrypted as a whole or in any field,
+    /// even one the view does not read, and even when this node holds the keys.
+    /// A migration can copy an encrypted field into one the view reads, which
+    /// is why the others count. There are two reasons to leave them out. The view's output is sent to peers unencrypted, so a value
+    /// decrypted into it would reach peers that do not hold the key. And nodes
+    /// that hold different keys would compute different output from the same
+    /// documents, where syncing needs them to agree.
+    ///
+    /// `Dagless` and `OnDemand` views include every document this node can
+    /// decrypt, as an ordinary query does: their output never leaves the node.
+    /// So a view can lose documents when it is patched to `Materialized`, and
+    /// gets them back when it is patched to either of the others.
+    ///
+    /// # Changing it
+    ///
+    /// Patching a view between `Dagless` and `Materialized` builds its output
+    /// again in the new form, a page at a time. Until that build completes,
+    /// queries read the output stored before, and the view does not sync with
+    /// peers.
+    #[serde(rename = "ViewStorage", alias = "IsMaterialized", default)]
+    pub view_storage: ViewStorage,
+
+    /// Whether this node merges competing heads of the view by running it again.
+    #[serde(rename = "ViewHeadMerge", default)]
+    pub view_head_merge: ViewHeadMerge,
+
+    /// Which source versions this node keeps for the view.
+    #[serde(rename = "ViewSourceRetention", default)]
+    pub view_source_retention: ViewSourceRetention,
 
     /// Optional bucket interval for downsampled collections.
     #[serde(
@@ -182,6 +217,15 @@ pub struct CollectionVersion {
         skip_serializing_if = "Option::is_none"
     )]
     pub retention_max_depth: Option<u64>,
+
+    /// Whether `@dagless` keeps each document as its current value only: no
+    /// commit blocks, history, signatures or replication.
+    #[serde(
+        rename = "IsDagless",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_dagless: bool,
 
     /// Whether the collection history is tracked as a single verifiable entity
     #[serde(rename = "IsBranchable", default)]
@@ -249,6 +293,18 @@ fn default_active() -> bool {
 }
 
 impl CollectionVersion {
+    /// This version with each DiskANN index's block set to what it runs with:
+    /// an index stored without a block runs at 100, not today's default, so a
+    /// listing shows the parameters a reader would otherwise assume are 64.
+    pub fn with_diskann_resolved(mut self) -> Self {
+        for index in &mut self.indexes {
+            if let Some(IndexKind::Vector(vector)) = &mut index.kind {
+                *vector = vector.with_diskann_resolved();
+            }
+        }
+        self
+    }
+
     /// Whether an index of this version keeps no copy of a vector in its
     /// nodes ([`IndexDescription::is_codes_only`]): the only indexes whose
     /// writers need to know whether a lens sits in the collection's history.
@@ -290,12 +346,15 @@ impl CollectionVersion {
             policy_cid: None,
             governance_root: None,
             is_active: true,
-            is_materialized: true,
+            view_storage: ViewStorage::Materialized,
+            view_head_merge: ViewHeadMerge::Off,
+            view_source_retention: ViewSourceRetention::NoHistory,
             downsample_interval: None,
             downsample_time_field: None,
             downsample_retention: None,
             downsample_source: None,
             retention_max_depth: None,
+            is_dagless: false,
             is_branchable: false,
             is_embedded_only: false,
             is_placeholder: false,
@@ -306,6 +365,19 @@ impl CollectionVersion {
             embedding_generation: None,
             root_id: 0,
         }
+    }
+
+    /// Whether this version takes view settings: a view, or a downsample
+    /// collection, whose output is built from a source query too.
+    pub fn holds_view_settings(&self) -> bool {
+        self.query.is_some()
+            || self.downsample_source.is_some()
+            || self.downsample_interval.is_some()
+    }
+
+    /// Whether this version is a view this node stores the output of.
+    pub fn is_stored_view(&self) -> bool {
+        self.query.is_some() && self.view_storage.is_stored()
     }
 
     /// Whether this is a `@chunk` collection, written only through its parent.
@@ -482,8 +554,35 @@ impl CollectionVersion {
         self.fields.iter().filter(|f| f.kind.is_relation())
     }
 
+    /// The names a definition holds are GraphQL names: its own, its fields'
+    /// and every one of its source queries'. They become query text, so no
+    /// definition that holds another is stored, whichever way it arrives. Only
+    /// the placeholder a migration makes, with no name and inactive, has no
+    /// name to check.
+    pub fn validate_names(&self) -> Result<()> {
+        let unnamed_placeholder = self.is_placeholder && !self.is_active && self.name.is_empty();
+        let own = (!unnamed_placeholder).then_some(self.name.as_str());
+        let fields = self.fields.iter().map(|field| field.name.as_str());
+        if let Some(name) = own
+            .into_iter()
+            .chain(fields)
+            .find(|name| !crate::is_name(name))
+        {
+            return Err(SchemaError::DefinitionValidation(crate::name_refusal(name)));
+        }
+        if let Some(refusal) = [&self.query, &self.downsample_source]
+            .into_iter()
+            .flatten()
+            .find_map(|source| crate::query_select_refusal(&source.query))
+        {
+            return Err(SchemaError::DefinitionValidation(refusal));
+        }
+        Ok(())
+    }
+
     /// Validate the collection schema
     pub fn validate(&self) -> Result<()> {
+        self.validate_names()?;
         self.validate_materialization()?;
         self.validate_no_duplicate_names()?;
         self.validate_no_duplicate_index_names()?;
@@ -493,6 +592,7 @@ impl CollectionVersion {
         self.validate_policy()?;
         self.validate_downsample()?;
         self.validate_retention()?;
+        self.validate_dagless()?;
         Ok(())
     }
 
@@ -511,8 +611,58 @@ impl CollectionVersion {
         }
     }
 
+    /// Refuses `operation`, which works on commits, when this collection keeps none.
+    pub fn require_history(&self, operation: &'static str) -> Result<()> {
+        if self.is_dagless {
+            return Err(SchemaError::NoHistory {
+                collection: self.name.clone(),
+                operation,
+            });
+        }
+        Ok(())
+    }
+
+    /// `@dagless` keeps no commits, so nothing that is made of commits works on it.
+    fn validate_dagless(&self) -> Result<()> {
+        if !self.is_dagless {
+            return Ok(());
+        }
+        let refused = [
+            (self.is_branchable, "@branchable"),
+            (self.governance_root.is_some(), "@governed"),
+            (self.retention_max_depth.is_some(), "@retention"),
+            (self.downsample_interval.is_some(), "@downsample"),
+            (
+                !self.chunked_fields.is_empty() || self.chunk_of.is_some(),
+                "@chunk",
+            ),
+            (!self.encrypted_indexes.is_empty(), "@encryptedIndex"),
+            (
+                self.fields.iter().any(|field| {
+                    !matches!(
+                        field.crdt_type,
+                        crate::CType::None
+                            | crate::CType::LwwRegister
+                            | crate::CType::Object
+                            | crate::CType::Composite
+                            | crate::CType::PnCounter
+                            | crate::CType::PCounter
+                    )
+                }),
+                "a CRDT other than lww, pncounter and pcounter",
+            ),
+        ];
+        match refused.iter().find(|(used, _)| *used) {
+            Some((_, feature)) => Err(SchemaError::InvalidDagless(format!(
+                "{feature} needs the commit history. Collection: {}",
+                self.name
+            ))),
+            None => Ok(()),
+        }
+    }
+
     fn validate_materialization(&self) -> Result<()> {
-        if self.query.is_none() && !self.is_materialized {
+        if !self.holds_view_settings() && !self.view_storage.is_stored() {
             return Err(SchemaError::NonMaterializedCollection(self.name.clone()));
         }
         Ok(())
@@ -616,7 +766,7 @@ impl CollectionVersion {
                     self.name
                 )));
             }
-            if !self.is_materialized {
+            if self.view_storage != ViewStorage::Materialized {
                 return Err(SchemaError::InvalidDownsample(format!(
                     "downsampled collections must be materialized. Collection: {}",
                     self.name

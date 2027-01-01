@@ -445,13 +445,13 @@ pub(crate) fn field_query_input(
         .map(str::trim)
         .filter(|url| !url.is_empty())
         .unwrap_or(resolved.url);
-    // The node's credential goes only where the field's documents go. The
+    // A query override cannot widen the node's endpoint policy. The
     // same normalized form the request itself uses, so an override differing
     // only by whitespace or a trailing slash keeps it.
     let api_key = if inputs::embeddings::normalized_embedding_url(url)
         == inputs::embeddings::normalized_embedding_url(resolved.url)
     {
-        embedding_config.api_key.clone()
+        api_key_for_url(resolved.provider, embedding_config, url)
     } else {
         String::new()
     };
@@ -789,7 +789,8 @@ mod prepared_input_tests {
     }
 
     #[test]
-    fn a_write_sends_the_node_key_only_to_the_nodes_endpoint() {
+    #[mantra_macros::req_test("defra.embedding.defaults.query")]
+    fn writes_and_queries_send_the_node_key_only_to_the_nodes_endpoint() {
         let mut doc = Document::new(crate::common::schema::open_collection(&["text"]));
         doc.set("text", "source").unwrap();
         let config = EmbeddingClientConfig::new()
@@ -806,6 +807,9 @@ mod prepared_input_tests {
             max_tokens: None,
         };
 
+        let query =
+            field_query_input(&embedding, &config, QuerySettings::default(), "source").unwrap();
+        assert!(query.api_key.is_empty());
         let request = prepared_embedding_request(&embedding, &doc, &config).unwrap();
         assert!(EmbeddingInput::decode(request.exact_request())
             .unwrap()
@@ -813,6 +817,9 @@ mod prepared_input_tests {
             .is_empty());
 
         embedding.url = "https://node.example/v1/".to_string();
+        let query =
+            field_query_input(&embedding, &config, QuerySettings::default(), "source").unwrap();
+        assert_eq!(query.api_key, "node-secret");
         let request = prepared_embedding_request(&embedding, &doc, &config).unwrap();
         assert_eq!(
             EmbeddingInput::decode(request.exact_request())

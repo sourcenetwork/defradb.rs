@@ -5,6 +5,10 @@ pub enum PgCompatError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Schema(String),
+    /// The node refused the session's identity the permission the statement
+    /// needs.
+    #[error("{0}")]
+    NotAuthorized(String),
     #[error("SQL parse error: {0}")]
     SqlParse(String),
     #[error("parameter number must be between 1 and 65535")]
@@ -21,6 +25,8 @@ pub enum PgCompatError {
     MissingRelation(String),
     #[error("set operation requires SELECT")]
     UnsupportedSetOperand,
+    #[error("{0}")]
+    OperatorDoesNotExist(String),
     #[error("query execution error: {0}")]
     QueryExecution(String),
     #[error("table not found: {0}")]

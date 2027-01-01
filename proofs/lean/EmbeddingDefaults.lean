@@ -536,7 +536,7 @@ def resolveParksAtAnotherProvider (field collection node : Defaults) (signals : 
   else unset
 
 -- Promise, the RED case for the search: stopping at the collection's Ollama
--- endpoint sends OpenAI's field to Ollama's server, not the node's proxy.
+-- endpoint skips the node proxy and falls back to OpenAI's default URL.
 theorem red_parking_at_another_providers_endpoint_sends_openai_to_ollama :
     (resolveParksAtAnotherProvider openaiField ollamaEndpointCollection openaiProxyNode
       caseSignals).url = some "https://api.openai.com/v1" ∧

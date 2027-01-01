@@ -2,6 +2,17 @@
 
 - **Parents:** ["defra"]
 
+# `defra.lens.nan_canonical`: Lens float results have one NaN representation
+
+- **Parents:** ["defra.lens"]
+- **Scenarios:** ["collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_a_registered_lens", "collection_version::nan_canonical::arithmetic_nan_bits_are_canonical_through_an_inverse_migration"]
+
+Every lens engine canonicalizes NaN results produced by WASM floating-point
+arithmetic in transforms and inverse transforms. A module that reinterprets
+those results into integer bits observes a positive quiet NaN with zero payload.
+This does not promise deterministic results for other operations, including
+relaxed SIMD, or canonicalize NaN constants that undergo no arithmetic.
+
 # `defra.lens.prepared_path_bytes`: Path-only lenses execute their prepared bytes
 
 - **Parents:** ["defra.lens"]

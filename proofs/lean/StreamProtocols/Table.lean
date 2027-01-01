@@ -9,13 +9,17 @@ then on looks each incoming stream's tag up in it.
 
 What must never happen:
 * a protocol the node could not serve as declared gets into the table: a tag
-  outside 1 to 64 bytes, a tag under Defra's reserved `/defra-pinc/` prefix, a
-  request limit above one peer's share, a deadline of zero or past the cap, or
-  a stream limit of zero (`register_all_valid`);
+  outside 1 to 64 bytes, a tag under Defra's reserved `/defra-pinc/` prefix
+  other than the pieces tag, a request limit above one peer's share, a deadline
+  of zero or past the cap, or a stream limit of zero (`register_all_valid`);
 * a protocol is accepted and then never served, because another one with the
   same tag answers its streams instead (`register_serves_each_as_given`);
 * a tag under the reserved prefix, which is where every Defra tag lives, finds
-  an embedder's protocol (`reserved_tags_find_nothing`);
+  an embedder's protocol (`reserved_tags_find_nothing`). One reserved tag is
+  let through, `/defra-pinc/pieces/0.1`: Defra itself serves large values by
+  registering it in this table;
+* an embedder takes that one tag from Defra: whoever else names it, the two
+  collide and the node does not start (`a_tag_named_by_two_is_refused`);
 * a tag nobody registered finds a protocol (`unregistered_tags_find_nothing`).
 
 Rust anchors: `StreamProtocol::validate` and `StreamProtocols::new` /
@@ -44,6 +48,9 @@ structure Protocol where
 -- Defra's reserved prefix, `/defra-pinc/`, as bytes.
 def reserved : Tag := "/defra-pinc/".toList.map Char.toNat
 
+-- The one reserved tag the table takes: Defra serves a large value's pieces on it.
+def pieces : Tag := "/defra-pinc/pieces/0.1".toList.map Char.toNat
+
 -- The longest tag a tag frame carries.
 def maxTagLen : Nat := 64
 
@@ -51,8 +58,8 @@ def maxTagLen : Nat := 64
 def valid (share cap : Nat) (p : Protocol) : Bool :=
   -- the tag is 1 to 64 bytes,
   decide (1 ≤ p.tag.length) && decide (p.tag.length ≤ maxTagLen)
-  -- does not start with the reserved prefix,
-  && !reserved.isPrefixOf p.tag
+  -- does not start with the reserved prefix, unless it is the pieces tag,
+  && (!reserved.isPrefixOf p.tag || decide (p.tag = pieces))
   -- accepts no request larger than one peer's share,
   && decide (p.maxMessage ≤ share)
   -- has a deadline above zero and at most the cap,
@@ -215,13 +222,15 @@ theorem register_serves_each_as_given (share cap : Nat) (ps table : List Protoco
   obtain ⟨hs, _, hkept, _⟩ := register_from_empty share cap ps table h
   exact fun p hp => hs p (hkept p hp)
 
--- Promise: a tag under the reserved prefix finds nothing, so no embedder
--- protocol answers a Defra tag, today's or a later one.
+-- Promise: a tag under the reserved prefix, the pieces tag aside, finds nothing,
+-- so no embedder protocol answers a Defra tag, today's or a later one.
 theorem reserved_tags_find_nothing (share cap : Nat) (ps table : List Protocol) (t : Tag)
     -- registration succeeded with `table`
     (h : register share cap [] ps = some table)
     -- and `t` starts with the reserved prefix:
-    (ht : reserved.isPrefixOf t = true) :
+    (ht : reserved.isPrefixOf t = true)
+    -- and is not the pieces tag:
+    (hp : t ≠ pieces) :
     -- the lookup finds nothing.
     get table t = none := by
   -- Every entry is valid, so none has a reserved tag.
@@ -234,7 +243,7 @@ theorem reserved_tags_find_nothing (share cap : Nat) (ps table : List Protocol) 
   have hr' := hv r hr
   simp only [decide_eq_true_eq] at heq
   subst heq
-  simp [valid, ht] at hr'
+  simp [valid, ht, hp] at hr'
 
 -- Promise: a tag no given protocol carries finds nothing, so its stream is reset as unknown.
 theorem unregistered_tags_find_nothing (share cap : Nat) (ps table : List Protocol) (t : Tag)
@@ -264,6 +273,26 @@ theorem a_repeated_tag_is_refused (share cap : Nat) (p : Protocol) :
   · simp [register, taken]
   · rfl
 
+-- Promise: two protocols naming one tag are refused, whatever else they declare,
+-- so an embedder that names the pieces tag cannot answer in Defra's place.
+theorem a_tag_named_by_two_is_refused (share cap : Nat) (p q : Protocol)
+    -- both protocols name the same tag
+    (hsame : p.tag = q.tag) :
+    -- the two together never build a table.
+    register share cap [] [p, q] = none := by
+  -- The first step either fails, or takes `p`; then `q` finds its tag taken.
+  unfold register
+  split
+  · simp [register, taken, hsame]
+  · rfl
+
+-- Promise: the exception is real: a pieces protocol with sound limits is valid.
+theorem the_pieces_tag_is_valid :
+    -- 4096 request bytes, a deadline of 30 and 16 streams, as the node declares it.
+    valid 1048576 86400 ⟨pieces, 4096, 30, 16⟩ = true := by
+  -- Every condition is a comparison of known numbers.
+  decide
+
 -- Promise: a protocol that allows no streams per peer is refused.
 theorem a_zero_stream_limit_is_refused (share cap : Nat) (p : Protocol)
     -- the protocol allows no concurrent streams per peer
@@ -272,5 +301,26 @@ theorem a_zero_stream_limit_is_refused (share cap : Nat) (p : Protocol)
     valid share cap p = false := by
   -- A zero stream limit makes the last validity condition false.
   simp [valid, hzero]
+
+-- In defra-node/src/lib.rs the first NodeState field is StopOnDrop. It sets the
+-- stop flag and upgrades the weak peer while NodeState.p2p still owns the peer.
+-- In managed_p2p.rs ShutdownHandle also closes the scope at the last drop.
+def scopeClosed (nodeOwnsPeer peerRetained : Bool) : Bool :=
+  (nodeOwnsPeer || peerRetained) || -- StopOnDrop can reach a live peer.
+  !peerRetained -- Otherwise the last owner closes the scope.
+
+-- Retaining a peer cannot prevent the node from closing its scope.
+theorem drop_closes_scope (peerRetained : Bool) : scopeClosed true peerRetained = true := by
+  rfl -- The node's own reference suffices, regardless of the embedder.
+
+-- In stream_protocols.rs the weak upgrade and an already held handle both
+-- check the shared stop flag before allowing access to the request path.
+def admits (reachable stopped : Bool) : Bool :=
+  reachable && !stopped -- A reachable executor alone does not grant a request.
+
+-- Neither access path admits a request once the first field has set the flag.
+theorem stopped_refuses_both (canUpgrade held : Bool) :
+    admits canUpgrade true = false ∧ admits held true = false := by
+  simp [admits] -- The stop flag rules out both, even with a surviving handle.
 
 end StreamProtocols

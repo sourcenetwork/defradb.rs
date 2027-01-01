@@ -51,6 +51,8 @@ mod mutation_input_variables;
 #[cfg(feature = "p2p")]
 #[path = "integration/network_runtime.rs"]
 mod network_runtime;
+#[path = "integration/old_blob_store.rs"]
+mod old_blob_store;
 #[path = "integration/on_pool.rs"]
 mod on_pool;
 #[path = "integration/one_to_one_primary.rs"]
@@ -80,6 +82,9 @@ mod relation_identity;
 mod se_owner;
 #[path = "integration/shutdown.rs"]
 mod shutdown;
+#[cfg(feature = "p2p")]
+#[path = "integration/stream_protocols.rs"]
+mod stream_protocols;
 #[cfg(feature = "http")]
 #[path = "integration/subscription_shutdown.rs"]
 mod subscription_shutdown;

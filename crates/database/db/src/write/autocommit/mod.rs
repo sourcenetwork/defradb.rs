@@ -420,6 +420,13 @@ impl DocMutator for AutoCommitMutator {
             let mut docs = vec![doc];
             self.seed_creates(context, collection_name, &mut docs)
                 .await?;
+            let collection = self.collection_for(context, collection_name).await?;
+            for doc in &mut docs {
+                let sealed = crate::write::blob_cut::sealed_on_create(&collection, doc, context);
+                let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), 0);
+                crate::write::blob_cut::cut_blobs(&self.db, &collection, doc, &sealed, seals)
+                    .await?;
+            }
             let mut results: Vec<CreateResult> = self
                 .in_batch(
                     context,
@@ -457,6 +464,13 @@ impl DocMutator for AutoCommitMutator {
             let mut docs = docs;
             self.seed_creates(context, collection_name, &mut docs)
                 .await?;
+            let collection = self.collection_for(context, collection_name).await?;
+            for doc in &mut docs {
+                let sealed = crate::write::blob_cut::sealed_on_create(&collection, doc, context);
+                let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), 0);
+                crate::write::blob_cut::cut_blobs(&self.db, &collection, doc, &sealed, seals)
+                    .await?;
+            }
             return self
                 .in_batch(
                     context,
@@ -491,10 +505,22 @@ impl DocMutator for AutoCommitMutator {
         &self,
         context: &RequestContext,
         collection_name: &str,
-        doc: Document,
+        mut doc: Document,
         modified_fields: rapidhash::RapidHashSet<String>,
     ) -> query::error::Result<UpdateResult> {
         if let one_op::Route::Batch = self.chunk_route(collection_name)? {
+            let collection = self.collection_for(context, collection_name).await?;
+            let sealed = crate::write::blob_cut::sealed_on_stored_update(
+                &self.db,
+                &collection,
+                &doc,
+                context,
+                &modified_fields,
+            )
+            .await?;
+            let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), 0);
+            crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals)
+                .await?;
             return self
                 .in_batch(
                     context,
@@ -535,10 +561,22 @@ impl DocMutator for AutoCommitMutator {
         context: &RequestContext,
         collection_name: &str,
         expected: Document,
-        doc: Document,
+        mut doc: Document,
         modified_fields: rapidhash::RapidHashSet<String>,
     ) -> query::error::Result<UpdateResult> {
         if let one_op::Route::Batch = self.chunk_route(collection_name)? {
+            let collection = self.collection_for(context, collection_name).await?;
+            let sealed = crate::write::blob_cut::sealed_on_stored_update(
+                &self.db,
+                &collection,
+                &doc,
+                context,
+                &modified_fields,
+            )
+            .await?;
+            let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), 0);
+            crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals)
+                .await?;
             return self
                 .in_batch(
                     context,
@@ -588,10 +626,22 @@ impl DocMutator for AutoCommitMutator {
         collection_name: &str,
         expected: Document,
         expected_fields: rapidhash::RapidHashSet<String>,
-        doc: Document,
+        mut doc: Document,
         modified_fields: rapidhash::RapidHashSet<String>,
     ) -> query::error::Result<UpdateResult> {
         if let one_op::Route::Batch = self.chunk_route(collection_name)? {
+            let collection = self.collection_for(context, collection_name).await?;
+            let sealed = crate::write::blob_cut::sealed_on_stored_update(
+                &self.db,
+                &collection,
+                &doc,
+                context,
+                &modified_fields,
+            )
+            .await?;
+            let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), 0);
+            crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals)
+                .await?;
             return self
                 .in_batch(
                     context,

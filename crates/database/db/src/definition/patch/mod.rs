@@ -154,6 +154,7 @@ impl crate::database::DB {
                 Err(error) => return Err(error),
                 Ok(patched) => {
                     self.after_patch(patched, None).await;
+                    self.build_owed_views().await;
                     return Ok(());
                 }
             }
@@ -205,11 +206,6 @@ impl crate::database::DB {
             checked_collections.insert(None);
         }
         for raw_op in raw {
-            if writes_embedding_defaults(&with_leading_slashes(raw_op)) {
-                return Err(Error::InvalidPatch(
-                    EMBEDDING_DEFAULTS_IMMUTABLE.to_string(),
-                ));
-            }
             // Collections resolve by their stored names, which an earlier
             // operation may have moved away; fields by the current state.
             let op = substitute_slop::substitute(
@@ -234,6 +230,11 @@ impl crate::database::DB {
                     )
                     .await?;
                 }
+            }
+            if writes_embedding_defaults(&with_leading_slashes(raw_op)) {
+                return Err(Error::InvalidPatch(
+                    EMBEDDING_DEFAULTS_IMMUTABLE.to_string(),
+                ));
             }
             let (raw_op, op) = (std::slice::from_ref(raw_op), std::slice::from_ref(&op));
             validate::check_operation(&raw_op[0], &op[0], &patched)?;
@@ -386,6 +387,25 @@ impl crate::database::DB {
             &stored_new,
         )
         .map_err(|error| Error::InvalidPatch(error.to_string()))?;
+        // An older view the patch leaves its query keeps what it has.
+        let new_queries: Vec<&CollectionVersion> = changed
+            .iter()
+            .filter(|patched| patched.new_schema.query != patched.old_schema.query)
+            .map(|patched| &patched.new_schema)
+            .chain(&added)
+            .collect();
+        views::check_blob_members_named(&new_queries, &new_versions)?;
+        // A patch whose definition holds a name that is not a GraphQL name is
+        // refused as the patch it is, whichever name it is.
+        for version in changed
+            .iter()
+            .map(|patched| &patched.new_schema)
+            .chain(&added)
+        {
+            version
+                .validate_names()
+                .map_err(Error::InvalidSchemaPatch)?;
+        }
         for version in &added {
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;
@@ -403,7 +423,7 @@ impl crate::database::DB {
                     "the active chunk embedding generation can only change through a chunk embedding switch".into(),
                 ));
             }
-            self.validate_changed(txn, patched).await?;
+            self.validate_changed(patched).await?;
         }
         if migration.is_some()
             && changed.iter().any(|p| {
@@ -526,7 +546,7 @@ impl crate::database::DB {
     }
 
     /// The checks on a changed version that need the database, read in `txn`.
-    async fn validate_changed(&self, txn: &DbTxn, patched: &PendingPatch) -> Result<()> {
+    async fn validate_changed(&self, patched: &PendingPatch) -> Result<()> {
         let PendingPatch {
             old_schema,
             new_schema,
@@ -562,16 +582,6 @@ impl crate::database::DB {
             }
         }
         Collection::validate_default_values(new_schema)?;
-        // Matches Go's validateDematerializedViewHasNoData.
-        if old_schema.is_materialized
-            && !new_schema.is_materialized
-            && self.collection_has_data_with_txn(txn, old_schema).await?
-        {
-            return Err(Error::InvalidPatch(format!(
-                "cannot dematerialize a materialized view that has data, first truncate it and then try again. Name: {}, VersionID: {}",
-                old_schema.name, old_schema.version_id
-            )));
-        }
         validate_index_fields(new_schema)?;
         Ok(())
     }
