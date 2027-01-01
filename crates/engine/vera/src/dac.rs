@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use defra_core::thread_bounds::MaybeSend;
 use identity::Did;
 
-use acp::{DocumentACP, DocumentPermission, Identity, Result, Subject};
+use acp::{require_canonical_object, DocumentACP, DocumentPermission, Identity, Result, Subject};
 
 use crate::decisions::{DecisionKey, RemoteDecisions};
 use crate::foreign::{route_key, ForeignPolicies};
@@ -919,6 +919,7 @@ impl DocumentACP for VeraDocumentACP {
         resource_name: &str,
         doc_id: &str,
     ) -> Result<bool> {
+        require_canonical_object(doc_id)?;
         if let Some(home) = self.home(policy_id) {
             return home
                 .check_named_permission(subject, permission, policy_id, resource_name, doc_id)
@@ -1178,6 +1179,7 @@ impl DocumentACP for VeraDocumentACP {
         resource_name: &str,
         doc_id: &str,
     ) -> Result<bool> {
+        require_canonical_object(doc_id)?;
         if let Some(home) = self.home(policy_id) {
             return home
                 .check_doc_access(identity, permission, policy_id, resource_name, doc_id)

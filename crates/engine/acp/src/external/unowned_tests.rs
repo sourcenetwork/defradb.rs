@@ -366,3 +366,35 @@ fn a_provider_outside_vera_mode_keeps_no_record() {
     })
     .unwrap()
 }
+
+/// A DocID that is not canonical names no document, so whatever the provider
+/// would answer, the gate refuses to check access under the text.
+#[test]
+#[mantra_macros::req_test("defra.acp.doc_id_spelling.lookup")]
+fn a_doc_id_that_is_not_canonical_is_refused() {
+    const SPELLED: &str = "bae-0F8FAD5B-D9CB-469F-A165-70867728950E";
+    workers::block_on(async {
+        for answer in STATES {
+            let (_, gate) = gate(answer);
+            let access = gate
+                .check_doc_access(
+                    &Identity::Anonymous,
+                    DocumentPermission::Read,
+                    POLICY,
+                    RESOURCE,
+                    SPELLED,
+                )
+                .await;
+            let named = gate
+                .check_named_permission(&did("did:key:stranger"), "read", POLICY, RESOURCE, SPELLED)
+                .await;
+            for refused in [access.map(|_| ()), named.map(|_| ())] {
+                assert!(
+                    matches!(refused, Err(crate::Error::NonCanonicalDocId(_))),
+                    "{answer:?}: {refused:?}"
+                );
+            }
+        }
+    })
+    .unwrap()
+}

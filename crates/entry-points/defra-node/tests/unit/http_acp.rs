@@ -235,6 +235,104 @@ fn embedded_http_relationships_use_native_caller_and_authorization() {
         .unwrap();
 }
 
+async fn exercise_spelled_document_decision() {
+    let _serial = crate::tests::SIGNING_STORE_GUARD.lock().await;
+    let owner = identity();
+    let owner_did = owner.did().unwrap();
+    let public = owner.public_key_bytes();
+    defra_core::signing::store_identity(
+        owner_did.as_str(),
+        SigningConfig {
+            key_type: SigningKeyType::Ed25519,
+            private_key_bytes: owner.private_key_bytes(),
+            public_key_bytes: public.clone(),
+            public_key_hex: hex::encode(public),
+            remote_signer: None,
+            signing_authorization: None,
+        },
+    )
+    .expect("the store takes the identity");
+    let target = identity().did().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let node = Node::builder()
+        .with_node_identity_did(owner_did.as_str())
+        .with_http(HttpConfig::with_listener(listener).unwrap())
+        .build()
+        .await
+        .unwrap();
+    let as_owner = || node.with_identity(identity::Did::new(owner_did.to_string()).unwrap());
+    let policy = as_owner().add_dac_policy(POLICY, None).await.unwrap();
+    as_owner()
+        .add_collection(&format!(
+            "type Record @policy(id: \"{policy}\", resource: \"records\") {{ value: String }}"
+        ))
+        .await
+        .unwrap();
+    let created = node
+        .execute_request(
+            query::QueryRequest::new(
+                r#"mutation { add_Record(input: {value: "secret"}) { _docID } }"#,
+            )
+            .with_identity(Some(owner_did.clone())),
+        )
+        .await;
+    assert!(!created.has_errors(), "{:?}", created.errors);
+    let doc = created.data.unwrap()["add_Record"][0]["_docID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let spelled = format!(
+        "bae-urn:uuid:{}",
+        doc.strip_prefix("bae-").unwrap().to_ascii_uppercase()
+    );
+    let client = net::http::Client::builder(edge::testing::edge())
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let authorization = bearer(&owner, &address.to_string());
+    let base = format!("http://{address}/api/v0/acp/document");
+    let may_read = || async {
+        let response = client
+            .post(format!("{base}/decide"))
+            .header("Authorization", authorization.as_str())
+            .json(&json!({
+                "actor": target.as_str(), "permission": "read", "policy_id": policy,
+                "resource_name": "records", "doc_id": spelled,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success(), "{}", response.status());
+        response.json::<Value>().await.unwrap()["allowed"].clone()
+    };
+    let read = || async {
+        let request =
+            query::QueryRequest::new("{ Record { value } }").with_identity(Some(target.clone()));
+        node.execute_request(request).await.data.unwrap()["Record"].clone()
+    };
+    // A spelling is not a document nobody registered.
+    assert_eq!(may_read().await, false);
+    assert_eq!(read().await, json!([]));
+
+    as_owner()
+        .add_dac_actor_relationship("Record", &doc, "reader", target.as_str())
+        .await
+        .unwrap();
+    assert_eq!(may_read().await, true);
+    assert_eq!(read().await, json!([{"value": "secret"}]));
+    node.shutdown().await.unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.doc_id_spelling.document_access")]
+fn a_spelled_document_is_decided_as_itself_over_http() {
+    edge::testing::edge()
+        .block_on(exercise_spelled_document_decision())
+        .unwrap();
+}
+
 async fn exercise_transactional_http_relationships() -> Vec<Value> {
     let _serial = crate::tests::SIGNING_STORE_GUARD.lock().await;
     let owner = identity();

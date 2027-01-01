@@ -15,6 +15,7 @@ mod write;
 
 use std::sync::Arc;
 
+use defra_core::doc_id::ParsedDocId;
 use defra_core::RequestContext;
 use identity::Did;
 
@@ -284,7 +285,7 @@ impl DocumentRelationships {
                 permission,
                 policy_id,
                 resource_name,
-                doc_id,
+                &ParsedDocId::canonical_text(doc_id),
             )
             .await
             .map_err(|error| DocAcpError::Acp(error).into())

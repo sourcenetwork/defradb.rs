@@ -11,6 +11,8 @@ mod collection_scope_eval;
 mod cross_impl_tests;
 #[path = "integration/cross_object_ttu.rs"]
 mod cross_object_ttu;
+#[path = "integration/doc_id_spelling.rs"]
+mod doc_id_spelling;
 #[path = "integration/exact_observation.rs"]
 mod exact_observation;
 #[path = "integration/individual_actor_relation.rs"]

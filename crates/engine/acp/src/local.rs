@@ -17,7 +17,7 @@ use kovan::Atom;
 use rapidhash::{HashMapExt, RapidHashMap};
 use std::sync::Arc;
 
-use crate::dac::DocumentACP;
+use crate::dac::{require_canonical_object, DocumentACP};
 use crate::error::{Error, Result};
 use crate::identity::Identity;
 use crate::permission::DocumentPermission;
@@ -184,6 +184,7 @@ impl DocumentACP for LocalDocumentACP {
         resource_name: &str,
         doc_id: &str,
     ) -> Result<bool> {
+        require_canonical_object(doc_id)?;
         let ns_collection = Self::namespaced_collection(policy_id, resource_name);
         // Check if document is registered
         if !self.store.is_doc_registered(&ns_collection, doc_id).await? {

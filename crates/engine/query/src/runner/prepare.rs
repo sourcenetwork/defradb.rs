@@ -310,7 +310,7 @@ impl QueryRunner {
                 doc_ids: authorized
                     .acp_filtered_doc_ids
                     .or(authorized.resolved_doc_ids)
-                    .or_else(|| mutation.doc_ids.clone()),
+                    .or_else(|| mutation.doc_ids.as_deref().map(<[String]>::to_vec)),
                 ..Default::default()
             };
             if mutation.mutation_type == MutationType::Delete {

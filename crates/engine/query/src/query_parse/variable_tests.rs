@@ -115,7 +115,10 @@ fn test_variable_in_mutation_doc_ids() {
     let result = parse_request_with_variables(query, Some(&variables), None).unwrap();
     match result {
         ParsedOperation::Mutation { mutations, .. } => {
-            assert_eq!(mutations[0].doc_ids, Some(vec!["bae-999".to_string()]));
+            assert_eq!(
+                mutations[0].doc_ids,
+                Some(vec!["bae-999".to_string()].into())
+            );
         }
         _ => panic!("Expected mutation"),
     }

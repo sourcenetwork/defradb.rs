@@ -838,3 +838,31 @@ async fn the_owed_gate_opens_only_an_absent_object_that_states_no_owner() {
         );
     }
 }
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.doc_id_spelling.lookup")]
+async fn a_doc_id_that_is_not_canonical_is_refused() {
+    const SPELLED: &str = "bae-0F8FAD5B-D9CB-469F-A165-70867728950E";
+    let acp = VeraDocumentACP::new(Arc::new(MockProvider::new(vec![])));
+    let actor = Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
+
+    let access = acp
+        .check_doc_access(
+            &Identity::Anonymous,
+            DocumentPermission::Read,
+            "policy",
+            "users",
+            SPELLED,
+        )
+        .await;
+    let named = acp
+        .check_named_permission(&actor, "read", "policy", "users", SPELLED)
+        .await;
+
+    for refused in [access.map(|_| ()), named.map(|_| ())] {
+        assert!(
+            matches!(refused, Err(acp::Error::NonCanonicalDocId(_))),
+            "{refused:?}"
+        );
+    }
+}

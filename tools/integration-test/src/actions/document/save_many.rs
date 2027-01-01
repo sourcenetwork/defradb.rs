@@ -37,18 +37,19 @@ impl Op for SaveDocs {
     }
 
     fn run(&self, state: &State) -> crate::Result<Value> {
-        self.common.plain(Self::name())?;
+        let identity = self.common.client_identity(Self::name())?;
         let Some(node) = state.node(self.common.node())?.node.clone() else {
             return Err(Failure::unsupported(
                 "saveMany on a Go node: Go refuses it over HTTP",
             ));
         };
         state
-            .block_on(state.scope_as(self.txn, None).on(&node).save_docs(
-                &self.collection,
-                &self.docs,
-                &AddOptions::default(),
-            ))
+            .block_on(
+                state
+                    .scope_as_on(self.common.node(), self.txn, identity)
+                    .on(&node)
+                    .save_docs(&self.collection, &self.docs, &AddOptions::default()),
+            )
             .map(|doc_ids| json!({ "docIDs": doc_ids }))
             .map_err(|e| Failure::operation(e.to_string()))
     }

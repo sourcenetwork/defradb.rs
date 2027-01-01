@@ -764,3 +764,55 @@ A node that granted `read-document` before a restart still holds it after: the s
 A query answer never depends on whether the node compiled it. A collection under an access policy, a view, a `@chunk` collection, and an embedded-only collection are answered by the ordinary path, on every version of the collection: binding a policy to a collection after a query was planned protects that query as it protects the next one, and a caller the policy refuses gets the same refusal, and a caller it allows the same rows, as on a node with compiled queries off. A request that selects a collection version never answers through the fused fast path, which makes no access decision; it answers through the ordinary path and gets that path's answer, including for a selected version whose policy-less lineage a later version bound a policy to (the ordinary path's own decision for that request is `defra.acp.bind_existing`).
 
 A remembered query is never answered for a request that selects a collection version, carries variables or an operation name, or comes from a caller node access control has not decided for this request.
+
+# `defra.acp.doc_id_spelling`: A DocID is one document however it is written
+
+- **Parents:** ["defra.acp"]
+- **Scope:** "not covered: relationship calls (add, delete, list and observe, FFI included), ownership transfer, relationship projections, document owner observation and delegated-read observation naming a document by a spelling; the registration state the shared read rule reads (`DirectChecker::object_access`), which no client path brings a spelling to; a collection query whose `docID` is another spelling matches no document, as before; a `_docID` filter, a single-document save and an upsert by `filter` compare the text of `_docID`, as before"
+
+A DocID's version may be written in any multibase, and its UUID in capitals, without hyphens, in braces or after `urn:uuid:`. Every such text names the same document as the canonical DocID. The requirements below say where access is decided as that document's.
+
+# `defra.acp.doc_id_spelling.write`: Update, delete and save by another spelling
+
+- **Parents:** ["defra.acp.doc_id_spelling"]
+- **Scenarios:** ["acp::dac::doc_id_spelling::update_in_every_spelling_is_decided_as_the_document", "acp::dac::doc_id_spelling::delete_in_every_spelling_is_decided_as_the_document", "acp::dac::doc_id_spelling::a_save_in_every_spelling_is_decided_as_the_document", "acp::dac::doc_id_spelling::the_document_api_in_every_spelling_is_decided_as_the_document", "acp::dac::doc_id_spelling::a_write_in_a_transaction_in_every_spelling_is_decided_as_the_document", "acp::dac::doc_id_spelling::a_list_of_spelled_doc_ids_names_its_documents", "acp::dac::doc_id_spelling::a_document_listed_in_two_spellings_is_listed_twice", "acp::dac::doc_id_spelling::text_that_is_no_doc_id_is_answered_as_no_document", "acp::dac::doc_id_granted::a_granted_actor_writes_in_every_spelling", "acp::dac::doc_id_granted::a_granted_actor_saves_in_every_spelling"]
+
+An update or delete naming a document by any spelling of its DocID, in `docID` or `docIDs`, in autocommit or an explicit transaction, through GraphQL, REST, the CLI or an embedded node, and a save of many documents that names one by a spelling in `_docID`, is permitted or refused as one naming the canonical DocID. A caller that cannot read the document changes nothing and is answered as for the canonical DocID: `[]` from `update_` and `delete_`, and `document not found or not authorized to access` from the document API and a save of many. A caller that may do it succeeds and is answered with the canonical DocID. A document a list names twice, in any spellings, is listed twice. Text that is no DocID names no document: `update_` and `delete_` answer `[]`, and the document API `document not found or not authorized to access`.
+
+# `defra.acp.doc_id_spelling.document_access`: Access questions by another spelling
+
+- **Parents:** ["defra.acp.doc_id_spelling"]
+- **Scenarios:** ["acp::dac::doc_id_spelling::observing_a_spelled_document_answers_for_the_document", "http_acp_tests::a_spelled_document_is_decided_as_itself_over_http", "runner::json_conflicts_tests::a_spelled_doc_id_reaches_the_read_check_canonical", "runner::json_conflicts_tests::a_spelled_doc_id_is_decided_by_the_documents_access"]
+- **Scope:** "the decide route and the read validator of `_jsonConflicts` are crate tests: no testo client makes that call or installs a validator"
+
+`POST /api/v0/acp/document/decide`, `_jsonConflicts`, and observing document access in the named, document and authoritative-document modes answer for the document a spelled DocID names, under that document's access.
+
+# `defra.acp.doc_id_spelling.relation_value`: A relation value written as a spelling
+
+- **Parents:** ["defra.acp.doc_id_spelling"]
+- **Scenarios:** ["acp::dac::doc_id_spelling::a_spelled_relation_value_is_read_under_the_documents_access", "acp::dac::doc_id_spelling::a_create_under_a_spelled_relation_value_is_decided_over_the_document", "verified_remote_tests::a_verified_create_takes_authority_for_the_document_its_parent_names"]
+- **Scope:** "a verified create against a remote provider is an embedded node surface with no testo client, so that case is a `defra-node` test"
+
+The document a spelled relation value names is the one access control decides over in two places. A query at a commit reads the relation under that document's access, so a caller that cannot read it gets `null`. A create bound to it through `@policy(relation:)` is decided over, and registered with, that document.
+
+# `defra.acp.doc_id_spelling.lookup`: The access-control engine refuses a spelling
+
+- **Parents:** ["defra.acp.doc_id_spelling"]
+- **Scenarios:** ["doc_id_spelling::an_access_check_refuses_a_doc_id_that_is_not_canonical", "external::unowned_tests::a_doc_id_that_is_not_canonical_is_refused", "dac::tests::a_doc_id_that_is_not_canonical_is_refused"]
+- **Scope:** "the entry points the requirements above name rewrite a DocID before a permission check, so the refusal is an `acp` crate test. Not covered: the registration state the shared read rule reads (`DirectChecker::object_access`) is not guarded, because no client path brings a spelling there"
+
+A permission check of a document ACP engine (`check_doc_access`, `check_named_permission`) asked about a document by a DocID that is not canonical refuses with `document ID <id> is not in its canonical form`. It never answers it as a document nobody registered, which every caller may read and write.
+
+# `defra.acp.doc_id_spelling.truncate`: Truncate by another spelling
+
+- **Parents:** ["defra.acp.doc_id_spelling"]
+- **Scenarios:** ["acp::dac::doc_id_spelling::a_truncate_by_a_spelling_removes_that_document_under_node_access"]
+
+A truncate whose `docID` is a spelling of a document's DocID removes that document. It is permitted by node access control as any truncate is, and consults no document policy: a caller node access control refuses is answered `not authorized to perform operation` and removes nothing.
+
+# `defra.acp.untargeted_mutation`: An update or delete that names no document is decided per document
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::dac::untargeted_mutation::a_caller_that_reads_nothing_changes_nothing", "acp::dac::untargeted_mutation::a_reader_that_may_not_write_is_refused", "acp::dac::untargeted_mutation::an_executed_explain_writes_what_its_caller_may", "acp::dac::untargeted_mutation::the_owner_reaches_every_document", "acp::dac::untargeted_mutation::only_the_readable_documents_are_reached", "acp::dac::untargeted_mutation::an_edit_to_a_hidden_document_does_not_abort_the_statement", "runner::write_targets_tests::a_write_under_a_policy_without_a_checked_set_is_refused"]
+
+In a collection with a policy, an `update_` or `delete_` with neither `docID` nor `filter` reaches what a `filter` matching every document would, in autocommit and in an explicit transaction. A document the caller cannot read is left as it is and not returned, and another writer's edit to its fields does not abort the caller's transaction. A readable document the caller may not update or delete fails the whole statement with `document not found or not authorized to access`, changing nothing. A mutation on a collection with a policy that reaches execution without a checked set of documents fails with `mutation on a collection with a policy has no checked target set` instead of reading the collection.

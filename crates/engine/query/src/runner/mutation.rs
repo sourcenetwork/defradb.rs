@@ -26,6 +26,32 @@ pub(super) struct AuthorizedMutation {
     pub acp_filtered_doc_ids: Option<Vec<String>>,
 }
 
+impl AuthorizedMutation {
+    /// The documents the write hands its plan node. Under a policy they are
+    /// the ones the check passed: a write with no checked set would read the
+    /// whole collection and write documents nobody decided on, so it fails.
+    /// The exception is an upsert that names and matches nothing by ID, which
+    /// only creates. Without a policy they are the resolved or named ones, and
+    /// `None` lets the node read the collection.
+    pub(super) fn write_targets(&self, mutation: &Mutation) -> Result<Option<Vec<String>>> {
+        let named = || {
+            self.resolved_doc_ids
+                .clone()
+                .or_else(|| mutation.doc_ids.as_deref().map(<[String]>::to_vec))
+        };
+        if self.collection.policy.is_none() || mutation.mutation_type == MutationType::Add {
+            return Ok(named());
+        }
+        match &self.acp_filtered_doc_ids {
+            Some(ids) => Ok(Some(ids.clone())),
+            None if mutation.mutation_type == MutationType::Upsert && named().is_none() => Ok(None),
+            None => Err(QueryError::internal(
+                "mutation on a collection with a policy has no checked target set",
+            )),
+        }
+    }
+}
+
 /// The guard that cleared the encryption thread-local when mutations still
 /// set it. A mutation's encryption now travels in its `RequestContext`; the
 /// guard stays, test-only, for the tests written against it.
@@ -579,16 +605,28 @@ impl QueryRunner {
         // Build document mapping from requested fields
         let mapping = self.build_mutation_mapping(mutation, &collection)?;
 
-        // Resolve the filter to the doc_ids it matches, among the named ones if any
-        let resolved_doc_ids = self
+        // Resolve the filter to the doc_ids it matches, among the named ones if
+        // any. An update or delete that names neither reaches every document,
+        // and a policy decides each of those too.
+        let mut resolved_doc_ids = self
             .resolve_filter_to_doc_ids(mutation, caller_identity.clone(), fetcher)
             .await?;
+        if collection.policy.is_some()
+            && mutation.filter.is_none()
+            && mutation.doc_ids.is_none()
+            && matches!(
+                mutation.mutation_type,
+                MutationType::Update | MutationType::Delete
+            )
+        {
+            resolved_doc_ids = Some(self.all_doc_ids(mutation, &collection, fetcher).await?);
+        }
 
         // Get doc_ids for permission checking (UPDATE/DELETE need this)
         let doc_ids_for_check = resolved_doc_ids
-            .as_ref()
-            .or(mutation.doc_ids.as_ref())
-            .cloned();
+            .as_deref()
+            .or(mutation.doc_ids.as_deref())
+            .map(<[String]>::to_vec);
 
         // Two-phase ACP permission check for UPDATE/DELETE operations.
         //
@@ -856,7 +894,7 @@ impl QueryRunner {
                 }
                 authorization = Some(current);
             }
-            selected_mutation.doc_ids = Some(ids);
+            selected_mutation.doc_ids = Some(ids.into());
         }
         // An upsert that names its one document by DocID instead of a filter
         // is a save (`query::documents::save_many`): with no match, a named
@@ -866,12 +904,7 @@ impl QueryRunner {
             _ => None,
         };
         let mutation = &selected_mutation;
-        let AuthorizedMutation {
-            collection,
-            mapping,
-            resolved_doc_ids,
-            acp_filtered_doc_ids,
-        } = match authorization {
+        let authorization = match authorization {
             Some(authorization) => authorization,
             None => {
                 self.authorize_mutation(
@@ -885,6 +918,12 @@ impl QueryRunner {
                 .await?
             }
         };
+        let targets = authorization.write_targets(mutation)?;
+        let AuthorizedMutation {
+            collection,
+            mapping,
+            ..
+        } = authorization;
 
         // This mutation's own encryption and, for a remote signer, the access
         // decision its creates are signed under, so neither reaches another one.
@@ -1068,12 +1107,7 @@ impl QueryRunner {
                     prepared_inputs.clone(),
                 );
 
-                // Use ACP-filtered doc_ids (invisible docs removed), or resolved/original
-                if let Some(ref doc_ids) = acp_filtered_doc_ids {
-                    node = node.with_doc_ids(doc_ids.clone());
-                } else if let Some(ref doc_ids) = resolved_doc_ids {
-                    node = node.with_doc_ids(doc_ids.clone());
-                } else if let Some(ref doc_ids) = mutation.doc_ids {
+                if let Some(doc_ids) = &targets {
                     node = node.with_doc_ids(doc_ids.clone());
                 }
 
@@ -1102,21 +1136,14 @@ impl QueryRunner {
                 )
                 .with_context(context.clone());
 
-                // Use ACP-filtered doc_ids (invisible docs removed), or resolved/original
-                if let Some(ref doc_ids) = acp_filtered_doc_ids {
-                    node = node.with_doc_ids(doc_ids.clone());
-                } else if let Some(ref doc_ids) = resolved_doc_ids {
-                    node = node.with_doc_ids(doc_ids.clone());
-                } else if let Some(ref doc_ids) = mutation.doc_ids {
-                    node = node.with_doc_ids(doc_ids.clone());
-                }
-
-                // Pass through filter for node-level resolution when no doc_ids resolved
-                if mutation.filter.is_some()
-                    && resolved_doc_ids.is_none()
-                    && mutation.doc_ids.is_none()
-                {
-                    node = node.with_filter(mutation.filter.clone().unwrap());
+                match &targets {
+                    Some(doc_ids) => node = node.with_doc_ids(doc_ids.clone()),
+                    // Without a policy the node resolves the filter itself.
+                    None => {
+                        if let Some(filter) = &mutation.filter {
+                            node = node.with_filter(filter.clone());
+                        }
+                    }
                 }
 
                 Box::new(node)
@@ -1150,12 +1177,7 @@ impl QueryRunner {
                     node = node.with_update_input(update_input);
                 }
 
-                // Use ACP-filtered doc_ids (invisible docs removed), or resolved/original
-                if let Some(ref doc_ids) = acp_filtered_doc_ids {
-                    node = node.with_doc_ids(doc_ids.clone());
-                } else if let Some(ref doc_ids) = resolved_doc_ids {
-                    node = node.with_doc_ids(doc_ids.clone());
-                } else if let Some(ref doc_ids) = mutation.doc_ids {
+                if let Some(doc_ids) = &targets {
                     node = node.with_doc_ids(doc_ids.clone());
                 }
 

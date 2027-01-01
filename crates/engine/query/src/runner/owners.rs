@@ -8,6 +8,7 @@ use super::turn::{Start, Turned};
 use super::QueryRunner;
 use crate::error::{QueryError, Result};
 use crate::executor::QueryRequest;
+use crate::mapper::DocIds;
 use crate::owners::{
     DocumentAccessDecision, DocumentAccessMode, DocumentOwnerObservation, MAX_OWNER_OBSERVATIONS,
 };
@@ -97,7 +98,7 @@ impl QueryRunner {
         validate_observation_ids(collection, doc_ids)?;
         let context = context.with_dac_bypass(false);
         let collection = collection.to_owned();
-        let doc_ids = doc_ids.to_vec();
+        let doc_ids = DocIds::from(doc_ids.to_vec()).into_vec();
         let acp = self.acp.clone();
         let job = txn_job(move |turn| {
             Box::pin(async move {

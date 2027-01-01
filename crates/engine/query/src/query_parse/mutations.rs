@@ -123,7 +123,7 @@ pub(super) fn parse_field_to_mutation<'source>(
                 // Null docIDs is valid and means "no specific docIDs" (use filter or all)
                 if !matches!(arg_value, Value::Null) {
                     let doc_ids = parse_doc_ids_value(arg_value, variables)?;
-                    mutation.doc_ids = Some(doc_ids);
+                    mutation.doc_ids = Some(doc_ids.into());
                 }
             }
 
@@ -158,7 +158,7 @@ pub(super) fn parse_field_to_mutation<'source>(
                 if is_null_argument(arg_value, variables) {
                     return Err(QueryError::parse("truncate docID cannot be null"));
                 }
-                mutation.doc_ids = Some(parse_doc_ids_value(arg_value, variables)?);
+                mutation.doc_ids = Some(parse_doc_ids_value(arg_value, variables)?.into());
             }
 
             // Encryption: encrypt entire document

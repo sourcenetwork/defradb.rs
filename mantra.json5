@@ -60,6 +60,11 @@
             { path: "crates/engine/query/src/planner/index_selection/", source: "content", pattern: "*/tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
+            // No testo client installs a read validator.
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/json_conflicts_tests.rs" },
+            // No request reaches a write that skipped its check: this is the
+            // refusal behind that.
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/write_targets_tests.rs" },
             // Testo can resume a page but cannot inspect its storage seek bytes.
             { path: "crates/engine/query/src/planner/builder/cursor/", source: "content", pattern: "*/round_trip.rs" },
             // The transaction test pins an inactive writer during definition deletion.

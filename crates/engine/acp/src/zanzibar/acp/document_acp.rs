@@ -6,7 +6,7 @@ use identity::Did;
 use zanzibar::types::{Relationship, Subject};
 
 use super::{ZanzibarDocumentACP, OWNER_RELATION};
-use crate::dac::{DocumentACP, DocumentRelationship};
+use crate::dac::{require_canonical_object, DocumentACP, DocumentRelationship};
 use crate::error::{Error, Result};
 use crate::identity::Identity;
 use crate::permission::DocumentPermission;
@@ -196,6 +196,7 @@ impl DocumentACP for ZanzibarDocumentACP {
         resource_name: &str,
         doc_id: &str,
     ) -> Result<bool> {
+        require_canonical_object(doc_id)?;
         if let Some(scope) = self.store.begin_scope(true).await? {
             let scoped = self.scoped(scope.store());
             let result = scoped
@@ -424,6 +425,7 @@ impl DocumentACP for ZanzibarDocumentACP {
                 "an explicit actor DID is required".into(),
             ));
         }
+        require_canonical_object(doc_id)?;
         if let Some(scope) = self.store.begin_scope(true).await? {
             let scoped = self.scoped(scope.store());
             let result = scoped

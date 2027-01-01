@@ -67,7 +67,7 @@ fn test_parse_update_mutation() {
     let m = &mutations[0];
     assert_eq!(m.mutation_type, MutationType::Update);
     assert_eq!(m.collection_name, "Users");
-    assert_eq!(m.doc_ids, Some(vec!["bae-123".to_string()]));
+    assert_eq!(m.doc_ids, Some(vec!["bae-123".to_string()].into()));
     assert_eq!(
         m.update_input.get("email"),
         Some(&JsonValue::String("new@example.com".to_string()))
@@ -108,7 +108,7 @@ fn test_parse_delete_mutation() {
     assert_eq!(m.collection_name, "Users");
     assert_eq!(
         m.doc_ids,
-        Some(vec!["bae-123".to_string(), "bae-456".to_string()])
+        Some(vec!["bae-123".to_string(), "bae-456".to_string()].into())
     );
 }
 

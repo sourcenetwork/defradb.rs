@@ -13,7 +13,7 @@ use query::executor::WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE;
 use serde_json::json;
 
 use super::staged_relationship_tests::{
-    actor, node_identity, provision, request_token, start, Remote, READER,
+    actor, node_identity, provision, request_token, start, Remote, OWNER, READER,
 };
 use super::{Node, RelationshipChange, SignerCredential};
 
@@ -440,3 +440,166 @@ fn a_request_bound_delegation_that_expires_before_submission_parks_its_change() 
     })
     .unwrap();
 }
+
+const ENTRIES: &str = "name: Entries\nresources:\n  - name: parents\n    permissions:\n      - name: read\n      - name: update\n      - name: delete\n  - name: entries\n    relations:\n      - name: parent\n        types: [parents]\n    permissions:\n      - name: read\n      - name: update\n      - name: delete\n";
+
+/// A verified create whose `@policy(relation:)` field holds a spelling of its
+/// parent's DocID needs authority for the registration naming the parent's
+/// document: a delegation bound to the spelling is none.
+#[test]
+#[mantra_macros::req_test("defra.acp.doc_id_spelling.relation_value")]
+fn a_verified_create_takes_authority_for_the_document_its_parent_names() {
+    workers::block_on(async {
+        let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
+        let remote = Remote::new();
+        let node = start(&node_identity(), Some(&remote), None).await;
+        let owner = Did::new(OWNER).unwrap();
+        let policy = node
+            .with_identity(owner.clone())
+            .add_dac_policy(ENTRIES, None)
+            .await
+            .unwrap();
+        node.with_identity(owner.clone())
+            .add_collection(&format!(
+                "type Parent @policy(id: \"{policy}\", resource: \"parents\") {{ name: String entries: [Entry] }} type Entry @governed(root: \"root-a\") @policy(id: \"{policy}\", resource: \"entries\") {{ name: String parent: Parent @immutable @policy(relation: \"parent\") }}"
+            ))
+            .await
+            .unwrap();
+        let added = node
+            .execute_request(
+                query::QueryRequest::new(
+                    "mutation { add_Parent(input: {name: \"parent\"}) { _docID } }",
+                )
+                .with_identity(Some(owner)),
+            )
+            .await;
+        assert!(!added.has_errors(), "{:?}", added.errors);
+        let parent = added.data.unwrap()["add_Parent"][0]["_docID"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let spelled = format!("bae-{}", parent["bae-".len()..].to_ascii_uppercase());
+        let (user, signing) = user();
+
+        // The user's verified create of an entry under `named`, and the
+        // DocID it creates.
+        let create = |name: &'static str, named: String, credential: CredentialOf| {
+            let (node, user, signing) = (&node, &user, &signing);
+            async move {
+                let schema = node.get_collection("Entry").unwrap().unwrap();
+                let crdts = storage::Crdts::default();
+                let input = json!({ "name": name, "_parentID": named });
+                let signed = db::block::builder::ClientCreateSignatures::from_input(
+                    &crdts, &schema, &input, signing,
+                )
+                .unwrap();
+                let graph = db::block::builder::VerifiedClientCreate::verify(
+                    &crdts,
+                    &schema,
+                    &input,
+                    signed.evidence(),
+                )
+                .unwrap();
+                let request = query::QueryRequest::new(
+                    "mutation($input:EntryMutationInputArg!) { create_Entry(input:$input) {_docID} }",
+                )
+                .with_variables(json!({ "input": input }))
+                .with_identity(Some(Did::new(user).unwrap()));
+                let doc = graph.doc_id().to_owned();
+                let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
+                let response = node
+                    .with_transaction(txn)
+                    .execute_verified_create(request, &graph, credential(&doc))
+                    .await;
+                Attempt {
+                    doc,
+                    txn: query::TransactionHandle::new(txn.to_string()),
+                    response,
+                }
+            }
+        };
+        let bound = |target: &str| -> CredentialOf {
+            let (user, target) = (user.clone(), target.to_owned());
+            Box::new(move |doc: &str| {
+                SignerCredential::RequestBound(request_token(
+                    &user,
+                    &format!("register {doc} with {target}"),
+                ))
+            })
+        };
+
+        // No authority, or authority bound to another name of the parent.
+        for (name, named, credential) in [
+            (
+                "unowned",
+                spelled.as_str(),
+                Box::new(|_: &str| SignerCredential::None) as CredentialOf,
+            ),
+            ("by spelling", spelled.as_str(), bound(&spelled)),
+        ] {
+            let Attempt { doc, txn, response } =
+                create(name, named.to_owned(), credential).await;
+            assert_eq!(
+                response.errors.first().and_then(|error| error.code()),
+                Some(WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE),
+                "{name}: {:?}",
+                response.errors
+            );
+            assert!(node
+                .with_transaction(txn.parse::<defra_core::TxnId>().unwrap())
+                .commit()
+                .await
+                .is_err());
+            assert!(remote.owners.get(&doc).is_none(), "{name}");
+            assert!(remote.take_writes().is_empty(), "{name}");
+        }
+
+        // A delegation bound to the registration over the parent's document,
+        // then a key the node holds for the signer.
+        let mut registered = Vec::new();
+        for (name, named, credential) in [
+            ("granted by spelling", spelled.as_str(), bound(&parent)),
+        ] {
+            registered.push(create(name, named.to_owned(), credential).await);
+        }
+        remote.keys.insert(user.clone(), ());
+        registered.push(
+            create(
+                "held",
+                spelled.clone(),
+                Box::new(|_: &str| SignerCredential::None),
+            )
+            .await,
+        );
+        for Attempt { doc, txn, response } in registered {
+            assert!(!response.has_errors(), "{:?}", response.errors);
+            node.with_transaction(txn.parse::<defra_core::TxnId>().unwrap())
+                .commit()
+                .await
+                .unwrap();
+            assert_eq!(remote.owners.get(&doc).as_deref(), Some(user.as_str()));
+        }
+
+        // Only what was admitted is stored.
+        let response = node
+            .execute_request(
+                query::QueryRequest::new("{ Entry { name } }")
+                    .with_identity(Some(Did::new(&user).unwrap())),
+            )
+            .await;
+        assert!(!response.has_errors(), "{:?}", response.errors);
+        let mut names = response.data.unwrap()["Entry"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["granted by spelling", "held"]);
+        node.shutdown().await.unwrap();
+    })
+    .unwrap();
+}
+
+/// What makes the credential of the create of the document it is given.
+type CredentialOf = Box<dyn FnOnce(&str) -> SignerCredential>;

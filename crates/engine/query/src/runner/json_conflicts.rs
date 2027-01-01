@@ -2,6 +2,7 @@ use super::QueryRunner;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{DocFetcher, JsonConflictOptions};
 use crate::mapper::{Requestable, Select};
+use defra_core::doc_id::ParsedDocId;
 use identity::Did;
 use serde_json::{json, Map, Value};
 
@@ -17,8 +18,9 @@ impl QueryRunner {
         let usage = || QueryError::parse("_jsonConflicts requires collection, docID and field");
         let collection_name = select.arrival_collection.as_ref().ok_or_else(usage)?;
         let field = select.json_field.as_ref().ok_or_else(usage)?;
+        // The checks and the read name one document, however it was written.
         let doc_id = match select.doc_ids.as_deref() {
-            Some([doc_id]) => doc_id,
+            Some([doc_id]) => ParsedDocId::canonical_text(doc_id),
             _ => return Err(usage()),
         };
         let collection = self
@@ -36,7 +38,7 @@ impl QueryRunner {
                 &policy.resource_name,
                 &collection.collection_id,
                 collection.is_branchable,
-                doc_id,
+                &doc_id,
                 None,
             )
             .await?;
@@ -45,7 +47,7 @@ impl QueryRunner {
             }
         }
         if !self
-            .app_may_read(caller.as_ref(), &collection, doc_id)
+            .app_may_read(caller.as_ref(), &collection, &doc_id)
             .await?
         {
             return Ok(Value::Array(Vec::new()));
@@ -53,7 +55,7 @@ impl QueryRunner {
         let conflicts = fetcher
             .get_json_conflicts(&JsonConflictOptions {
                 collection: collection_name.clone(),
-                doc_id: doc_id.clone(),
+                doc_id: doc_id.into_owned(),
                 field: field.clone(),
             })
             .await?;

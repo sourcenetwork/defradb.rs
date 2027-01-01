@@ -81,6 +81,11 @@ pub enum Error {
     #[error("document already registered: {0}")]
     DocumentAlreadyRegistered(String),
 
+    /// An access check named a document by a DocID that is not canonical. No
+    /// object is filed under that text, so it would pass as public.
+    #[error("document ID {0} is not in its canonical form")]
+    NonCanonicalDocId(String),
+
     /// Invalid relation name
     #[error("invalid relation: {0}")]
     InvalidRelation(String),

@@ -42,7 +42,7 @@ use storage::corekv::{IterOptions, Reader, Store};
 use storage::namespace::{Namespace, NamespacedStore};
 use zanzibar::types::Subject;
 
-use crate::dac::DocumentACP;
+use crate::dac::{require_canonical_object, DocumentACP};
 use crate::error::{Error, Result};
 use crate::identity::Identity;
 use crate::outbox::deny::{owed_denial, OwedDenial};
@@ -1252,6 +1252,7 @@ impl DocumentACP for ExternalDocumentAcp {
         resource_name: &str,
         doc_id: &str,
     ) -> Result<bool> {
+        require_canonical_object(doc_id)?;
         self.owed_layout().await?;
         // A deleted document's owed archive, and a transfer owed away from
         // the identity, deny before a registration still owed to its
@@ -1485,6 +1486,7 @@ impl DocumentACP for ExternalDocumentAcp {
                 "an explicit actor DID is required".into(),
             ));
         }
+        require_canonical_object(doc_id)?;
         if self.owed(policy_id, resource_name, doc_id).await?.is_some()
             || self
                 .revoked(
