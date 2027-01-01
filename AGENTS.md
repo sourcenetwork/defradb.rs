@@ -795,7 +795,37 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   format check`. `ci:unit-test` runs the Linux unit tests alone; `ci:macos` runs
   the macOS unit tests. `cache:kache` compiles the PR's Linux jobs through kache
   instead of sccache (the `COMPILER_CACHE` repository variable switches every
-  run); it adds no jobs, so it leaves a single PR single.
+  run); it adds no jobs, so it leaves a single PR single. `ci:code-shape` runs
+  `Code shape` alone on a single PR, with none of the suite; the queue and a PR
+  with `ci:full` run it regardless. `ci:rustc-threads`
+  (a prototype) builds the PR's Linux jobs that use the compiler cache with
+  rustc's parallel frontend (`-Z threads=8`, on the pinned stable toolchain
+  through `RUSTC_BOOTSTRAP=1`, set on the host target's rustflags only), and ends
+  each of those jobs, and each unit-test group run from the nextest archive, with
+  a `PEAK_MEM job=<name> bytes=<n>` line in its log and step summary. `ci:peak-mem`
+  prints that line alone, with the default flags, as the baseline for it. Neither
+  adds jobs, and the merge queue never builds this way, so a `ci:full` run with
+  `ci:rustc-threads` stamps no tree for the queue to reuse. `ci:nextest-archive`
+  (a prototype) makes the Linux unit tests compile once into a nextest archive
+  that the groups run from; it adds no job, so it needs `ci:full` or `ci:unit-test`
+  to run the unit tests at all, and the merge queue never uses it. A `ci:full`
+  run with it stamps no tree either. Every run, the merge queue's included,
+  compiles with rustc's next trait solver (`-Znext-solver=globally`, on the
+  pinned stable toolchain through `RUSTC_BOOTSTRAP=1`, set on the host target's
+  rustflags only, so clippy gets it too and wasm builds do not) in the Linux jobs
+  of `ci.yml` that set up the compiler cache, the unit tests included;
+  `Code shape` passes the flag to its lint passes itself, on their pinned
+  nightly. Everything else keeps the default solver: `Feature checks (release)`,
+  `WASM Build Check`, `Go converter`, rustdoc, the jobs on hosted runners
+  (`CAR format check`, `OpenAPI`) and every workflow `ci.yml` does not call,
+  among them `Native ACP consumer`, `Quick benchmark`, `CI (macOS)`, `Nix` and
+  `Windows cryptography`. `Feature checks (release)` checks `cli` with and
+  without its features and the `ffi` library with its full features, so code
+  those builds compile that the default solver rejects still fails CI. It does
+  not check the lean `ffi` library (`native,p2p`), which `release.yml` also
+  ships, or test targets outside `cli`. The next solver is part of the default
+  flags: its runs stamp their tree as any run does, and `ci:rustc-threads` adds
+  `-Z threads=8` beside it.
 - **Only the top of a stack and its bottom (based on main) run CI.** A middle PR
   of a stack, one based on the branch below it, runs as a single PR whatever its
   labels, on every push and label event: the single PR's own checks, no suite,
@@ -858,10 +888,11 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
 The queue runs full CI for each entry, whatever ran on the pull request: it is
 where a PR gets its one full run, shared by every PR of its stack (below). There
 are two exceptions. A lower entry of a stack mirrors the run of an entry above it
-(see Stacks). And an entry whose tree is one a `ci:full` run on the PR already
-passed runs only `C API compatibility` (the label may have changed since) and
-`Merge gate`. To get that, bring the PR up to date with main, run `ci:full`,
-then queue while nothing is ahead of it. The queue
+(see Stacks). And an entry whose tree is one a `ci:full` run on the PR, without
+`ci:rustc-threads` or `ci:nextest-archive`, already passed runs only `C API
+compatibility` (the label may have changed since) and `Merge gate`. To get
+that, bring the PR up to date with main, run `ci:full`, then queue while
+nothing is ahead of it. The queue
 reads the passed tree only from a `Merge gate` job of a `ci.yml` pull request
 run, never from a check run another workflow or app created.
 Main runs CI once a night (07:00 UTC, or by hand with `gh workflow run ci.yml`): it saves the caches pull requests restore and runs the heavy suite.
@@ -898,8 +929,9 @@ each PR still merges on its own.
 - A failed run ejects the stack. Find the PR that broke it by testing prefixes
   of the stack locally, or by taking the PRs above a PR out of the stack so that
   PR is the top, then putting a `ci:<job>` label on it (or `ci:full` when the
-  failed job has no label: Code shape and Wizard run only under `ci:full`;
-  Unit tests takes `ci:unit-test` and in-process Testo `ci:testo-in-process`).
+  failed job has no label: Wizard runs only under `ci:full`; Unit tests takes
+  `ci:unit-test`, in-process Testo `ci:testo-in-process` and Code shape
+  `ci:code-shape`).
   Fix it in that PR with a new commit and merge it up the stack, or take the PR
   out of the stack (it stays open), and queue it again.
 - A queued PR's branch can't be pushed: dequeue the stack first. A PR from a

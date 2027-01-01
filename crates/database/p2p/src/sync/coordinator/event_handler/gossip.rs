@@ -188,6 +188,15 @@ impl SyncCoordinator {
         match self.gate_arrival(&message).await {
             Ok(true) => {}
             Ok(false) => return,
+            Err(Error::ReceiveGateUnavailable(_)) => {
+                let origin = match authorization {
+                    GossipHintAuthorization::Ignore => return,
+                    GossipHintAuthorization::Recovery(peer) => peer.as_str().to_owned(),
+                    GossipHintAuthorization::UnroutableOrigin(origin) => origin,
+                };
+                self.park_gossip_hint(origin, propagation_source, message, topic, false);
+                return;
+            }
             Err(error) => {
                 tracing::debug!(
                     peer_id = %propagation_source,
@@ -253,6 +262,15 @@ impl SyncCoordinator {
         match self.gate_arrival(&message).await {
             Ok(true) => {}
             Ok(false) => return,
+            Err(Error::ReceiveGateUnavailable(_)) => {
+                let origin = match authorization {
+                    GossipHintAuthorization::Ignore => return,
+                    GossipHintAuthorization::Recovery(peer) => peer.as_str().to_owned(),
+                    GossipHintAuthorization::UnroutableOrigin(origin) => origin,
+                };
+                self.park_gossip_hint(origin, propagation_source, message, topic, false);
+                return;
+            }
             Err(error) => {
                 tracing::warn!(
                     peer_id = %propagation_source,
@@ -727,6 +745,7 @@ fn replay_error_is_retryable(error: &Error) -> bool {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.net.local_only")]
 fn a_catalog_read_failure_keeps_the_parked_hint_retryable() {
     assert!(replay_error_is_retryable(&Error::ReceiveGateUnavailable(
         "catalog read failed".into(),

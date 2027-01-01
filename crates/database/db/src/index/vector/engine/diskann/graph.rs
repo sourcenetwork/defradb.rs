@@ -311,13 +311,18 @@ where
             return self.scan_pending(m, None, every).await;
         };
         let cache = &codes.pending;
+        let epoch = self.store().epoch();
         let head = self.store().pending_log_head().await?;
         let copy = cache.load();
-        if copy.is_oversized() && copy.tag().is_some_and(|tag| tag.generation >= generation) {
+        if copy.is_oversized()
+            && copy
+                .tag()
+                .is_some_and(|tag| tag.epoch == epoch && tag.generation >= generation)
+        {
             return self.scan_pending(m, None, every).await;
         }
         let reload = match copy.tag() {
-            Some(tag) if tag.generation == generation => {
+            Some(tag) if tag.epoch == epoch && tag.generation == generation => {
                 if tag.position >= head {
                     copy.for_each_latest_through(head, m, latest);
                     return Ok(());
@@ -332,7 +337,7 @@ where
                 }
                 true
             }
-            Some(tag) => tag.generation < generation,
+            Some(tag) => (tag.epoch, tag.generation) < (epoch, generation),
             None => true,
         };
         if !reload {
@@ -341,6 +346,7 @@ where
         let mut segment = Segment::default();
         self.scan_pending(m, Some(&mut segment), every).await?;
         let tag = Tag {
+            epoch,
             generation,
             position: head,
         };

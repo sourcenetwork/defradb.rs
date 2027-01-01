@@ -7,13 +7,18 @@ use cid::Cid;
 use p2p::transport::PeerId;
 use p2p::{DynTransport, P2PTransport};
 
-fn retain_replicable_collections(db: &db::DB, collections: &mut Vec<String>) {
-    collections.retain(|name| {
-        !db.get_collection(name)
-            .ok()
-            .flatten()
-            .is_some_and(|collection| collection.schema().is_local)
-    });
+fn retain_replicable_collections(db: &db::DB, collections: &mut Vec<String>) -> P2PResult<()> {
+    let mut names = Vec::new();
+    for name in collections.iter() {
+        let collection = db.get_collection(name).map_err(|error| {
+            P2PError::internal(format!("failed to load collection '{name}': {error}"))
+        })?;
+        if collection.is_some_and(|c| !c.schema().is_local && !c.schema().is_dagless) {
+            names.push(name.clone());
+        }
+    }
+    *collections = names;
+    Ok(())
 }
 
 /// The durable record and incarnation left by a replicator removal, plus the
@@ -156,7 +161,14 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
     /// Whether `name` is a local-only collection.
     fn collection_is_local(&self, name: &str) -> P2PResult<bool>;
 
+    /// Every collection that can replicate.
     fn list_collections(&self) -> P2PResult<Vec<String>>;
+
+    /// Refuses `operation` on a collection that keeps no commits. A name this
+    /// node does not hold passes: the caller reports it.
+    fn require_history(&self, _name: &str, _operation: &'static str) -> P2PResult<()> {
+        Ok(())
+    }
 
     fn validate_replication_filters(&self, _filters: &p2p::ReplicationFilters) -> P2PResult<()> {
         Err(P2PError::invalid_input(
@@ -580,7 +592,7 @@ impl TransportDocPusher for DbTransportDocPusher {
             .db
             .list_collections()
             .map_err(|error| P2PError::internal(format!("failed to list collections: {error}")))?;
-        retain_replicable_collections(&self.db, &mut collections);
+        retain_replicable_collections(&self.db, &mut collections)?;
         Ok(collections)
     }
 
@@ -591,6 +603,18 @@ impl TransportDocPusher for DbTransportDocPusher {
             .map_err(|error| {
                 P2PError::internal(format!("failed to load collection '{name}': {error}"))
             })
+    }
+
+    fn require_history(&self, name: &str, operation: &'static str) -> P2PResult<()> {
+        let collection = self.db.get_collection(name).map_err(|error| {
+            P2PError::internal(format!("failed to look up collection '{name}': {error}"))
+        })?;
+        collection.map_or(Ok(()), |collection| {
+            collection
+                .schema()
+                .require_history(operation)
+                .map_err(|error| P2PError::invalid_input(error.to_string()))
+        })
     }
 
     fn validate_replication_filters(&self, filters: &p2p::ReplicationFilters) -> P2PResult<()> {
@@ -763,7 +787,7 @@ mod tests {
             .await
             .unwrap();
             let mut collections = db.list_collections().unwrap();
-            retain_replicable_collections(&db, &mut collections);
+            retain_replicable_collections(&db, &mut collections).unwrap();
             assert_eq!(collections, vec!["Users"]);
         })
         .unwrap();

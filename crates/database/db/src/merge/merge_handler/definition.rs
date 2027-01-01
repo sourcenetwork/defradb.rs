@@ -202,8 +202,9 @@ impl DbMergeHandler {
         // it supersedes, rather than by rebuilding from the delta alone.
         //
         // A delta carries a name, and per field a name, kind and CRDT type; it
-        // also carries the governance root and whether the history is
-        // branchable, which only the merge of an initial version reads. It
+        // also carries the governance root, whether the history is branchable
+        // and whether there is one, which only the merge of an initial version
+        // reads. It
         // carries none of the rest — the policy, the indexes in all four of
         // their flavours, the embeddings, the downsample configuration, the
         // collection set, or whether the collection is embedded-only. Listing
@@ -232,14 +233,15 @@ impl DbMergeHandler {
         schema.is_active = false;
         // This block is a definition, whatever stood in for it before.
         schema.is_placeholder = false;
-        // Both are in the delta and in the identity, so a record rebuilt from
+        // All three are in the delta and in the identity, so a record rebuilt from
         // one that dropped them would describe a different collection from the
         // one the block names. Being in the identity is also why a patch writes
-        // the same values as the version it supersedes: changing either would
+        // the same values as the version it supersedes: changing one would
         // change the collection ID.
         if previous.is_none() {
             schema.is_branchable = payload.is_branchable;
             schema.is_local = payload.is_local;
+            schema.is_dagless = payload.is_dagless;
             schema.governance_root.clone_from(&payload.governance_root);
         }
         // Every version's block carries the `@chunk` settings, so this peer
@@ -342,6 +344,18 @@ impl DbMergeHandler {
             }
         }
         schema.is_materialized = schema.query.is_none();
+        if let Some(refusal) = schema
+            .query
+            .as_ref()
+            .and_then(|source| schema::query_select_refusal(&source.query))
+        {
+            tracing::warn!(
+                cid = %cid,
+                collection_name = %collection_name,
+                "Synced collection definition rejected: its source query names a name that is not a GraphQL name"
+            );
+            return Ok(MergeOutcome::rejected(refusal));
+        }
 
         if let Some(error) = definition_chunks::chunk_settings_error(previous.as_ref(), &schema) {
             return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
@@ -390,6 +404,18 @@ impl DbMergeHandler {
             return Ok(MergeOutcome::rejected(error.to_string()));
         }
 
+        // The version holds GraphQL names only, as the author's own definition
+        // had to: a peer's block that leaves it holding others, its own or
+        // those it inherits, is quarantined and no version of it is stored.
+        if let Err(schema::SchemaError::DefinitionValidation(refusal)) = schema.validate_names() {
+            tracing::warn!(
+                cid = %cid,
+                collection_name = %collection_name,
+                "Synced collection definition rejected: a name is not a GraphQL name"
+            );
+            return Ok(MergeOutcome::rejected(refusal));
+        }
+
         // Store in systemstore
         let txn = self.db.new_txn(false).await.map_err(MergeError::Database)?;
         {
@@ -429,9 +455,8 @@ impl DbMergeHandler {
 
             // 1. Store full schema at /collection/id/{version_id}
             let collection_key = CollectionKey::new(&version_id);
-            let data = serde_json::to_vec(&schema).map_err(|e| {
-                MergeError::Storage(format!("Failed to serialize collection schema: {}", e))
-            })?;
+            let data =
+                crate::definition::stored_definition(&schema).map_err(MergeError::Database)?;
             systemstore
                 .set(&collection_key.bytes(), &data)
                 .await

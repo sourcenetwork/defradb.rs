@@ -486,19 +486,23 @@ async fn assert_ancestor_superseded_by_root(db: &Arc<DB>, root: &Cid, ancestor: 
     );
 }
 
+fn batch_block(cid: &Cid, bytes: &[u8]) -> MergeBlock {
+    MergeBlock {
+        cid: *cid,
+        block_data: bytes.to_vec().into(),
+        doc_id: String::new(),
+        collection_id: collection_id(),
+        creator: "peer-did".to_string(),
+        sender_peer: Some("peer".to_string()),
+        is_explicit_replicator: false,
+        explicit_replay_authorization: None,
+        verified_creator: None,
+    }
+}
+
 async fn merge_batch(handler: &Handler, cid: &Cid, bytes: &[u8]) -> MergeOutcome {
     let results = handler
-        .try_batch_merge(&[MergeBlock {
-            cid: *cid,
-            block_data: bytes.to_vec().into(),
-            doc_id: String::new(),
-            collection_id: collection_id(),
-            creator: "peer-did".to_string(),
-            sender_peer: Some("peer".to_string()),
-            is_explicit_replicator: false,
-            explicit_replay_authorization: None,
-            verified_creator: None,
-        }])
+        .try_batch_merge(&[batch_block(cid, bytes)])
         .await
         .unwrap();
     match results.into_iter().next() {
@@ -625,6 +629,70 @@ fn a_parent_that_is_not_held_or_not_a_collection_block_is_skipped() {
                 "batch walk: {batch}: the root's head must install: {heads:?}"
             );
         }
+    })
+    .unwrap()
+}
+
+/// A dagless collection has no head set, so a peer's collection block that
+/// names it, in the block or in the carrier, is refused on both merge paths.
+#[test]
+#[mantra_macros::req_test("defra.dagless.refused")]
+fn a_collection_block_for_a_dagless_collection_is_refused() {
+    workers::block_on(async {
+        let (db, handler, blockstore) = node().await;
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Reading @dagless { value: Int }",
+        )
+        .await
+        .unwrap();
+        let reading = db.get_collection("Reading").unwrap().unwrap();
+        let block_for = |version: &str| {
+            let block = Block::new(
+                CrdtDelta::Collection(CollectionDeltaPayload {
+                    collection_version_id: version.to_string(),
+                    priority: 1,
+                }),
+                vec![],
+                vec![],
+            );
+            (block.generate_cid().unwrap(), block.to_dag_cbor().unwrap())
+        };
+        let own = block_for(reading.version_id());
+        let other = block_for(&crate::common::schema::parsed(LEDGER_SDL).version_id);
+        let mut outcomes = Vec::new();
+        for (cid, bytes) in [&own, &other] {
+            blockstore.put(cid, bytes).await.unwrap();
+            let metadata =
+                BlockMetadata::normal("", reading.collection_id(), "peer-did", Some("peer"), false);
+            outcomes.push(handler.handle_block(cid, bytes, metadata).await.unwrap());
+        }
+        // A batch holding a refused block fails whole, so its blocks are then
+        // judged one by one, as above.
+        let batch = handler
+            .try_batch_merge(&[batch_block(&own.0, &own.1)])
+            .await
+            .unwrap_err();
+        assert!(batch.to_string().contains("which a merge needs"), "{batch}");
+        for outcome in outcomes {
+            assert_eq!(
+                outcome,
+                MergeOutcome::rejected(
+                    "collection Reading is @dagless: it keeps no commit history, which a merge needs"
+                        .to_string()
+                )
+            );
+        }
+        let txn = db.new_txn(true).await.unwrap();
+        let heads = db::block::heads::live_collection_heads(
+            &txn.headstore().unwrap(),
+            reading.resolved_root_id(),
+        )
+        .await
+        .unwrap()
+        .live;
+        let _ = txn.discard();
+        assert!(heads.is_empty(), "{heads:?}");
     })
     .unwrap()
 }

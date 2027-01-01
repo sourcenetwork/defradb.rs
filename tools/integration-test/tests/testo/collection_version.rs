@@ -13,6 +13,7 @@ mod client_introspection {
     mod simple;
 }
 mod comment;
+mod crdt_byte;
 mod crdt_type;
 mod describe_string_kind;
 mod duplicate_relation_name;
@@ -51,6 +52,8 @@ mod migrations {
     mod simple;
     mod with_txn;
 }
+mod names;
+mod nan_canonical;
 mod nil_type;
 mod one_many;
 mod one_one_many_self_ref;
@@ -107,6 +110,7 @@ mod updates {
                 mod string_nil_array;
             }
             mod simple;
+            mod stored_relation;
             mod with_filter;
             mod with_index_sub;
             mod with_introspection;
@@ -117,6 +121,7 @@ mod updates {
     }
     mod copy {
         mod field {
+            mod existing;
             mod simple;
             mod with_introspection;
         }

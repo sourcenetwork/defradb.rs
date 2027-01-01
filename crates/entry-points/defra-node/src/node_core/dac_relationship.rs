@@ -24,7 +24,7 @@ impl NodeCore<'_> {
     ) -> Result<bool> {
         let identity = requester(context);
         let context = context.clone();
-        let ops = std::sync::Arc::clone(&self.node.acp_ops);
+        let ops = std::sync::Arc::clone(&self.node.state().acp_ops);
         let (collection, doc_id, relation, target) = (
             collection.to_owned(),
             doc_id.to_owned(),
@@ -59,7 +59,7 @@ impl NodeCore<'_> {
     ) -> Result<RelationshipChange> {
         let identity = requester(context);
         let context = context.clone();
-        let ops = std::sync::Arc::clone(&self.node.acp_ops);
+        let ops = std::sync::Arc::clone(&self.node.state().acp_ops);
         let (collection, doc_id, relation, target) = (
             collection.to_owned(),
             doc_id.to_owned(),
@@ -96,7 +96,7 @@ impl NodeCore<'_> {
             .ok_or_else(|| query::QueryError::execution("identity required for document ACP"))?
             .to_owned();
         let context = context.clone();
-        let ops = std::sync::Arc::clone(&self.node.acp_ops);
+        let ops = std::sync::Arc::clone(&self.node.state().acp_ops);
         let (collection, doc_id) = (collection.to_owned(), doc_id.to_owned());
         run_on_pool!(self.node.acp_pool(), async move {
             ops.list_dac_relationships(&context, &identity, &collection, &doc_id)
@@ -117,7 +117,7 @@ impl NodeCore<'_> {
             .ok_or_else(|| query::QueryError::execution("identity required for document ACP"))?
             .to_owned();
         let context = context.clone();
-        let ops = std::sync::Arc::clone(&self.node.acp_ops);
+        let ops = std::sync::Arc::clone(&self.node.state().acp_ops);
         let (collection, doc_id, relation, target) = (
             collection.to_owned(),
             doc_id.to_owned(),
@@ -152,7 +152,7 @@ impl NodeCore<'_> {
     ) -> Result<bool> {
         let identity = requester(context);
         let context = context.clone();
-        let ops = std::sync::Arc::clone(&self.node.acp_ops);
+        let ops = std::sync::Arc::clone(&self.node.state().acp_ops);
         let (collection, doc_id, relation, target) = (
             collection.to_owned(),
             doc_id.to_owned(),
@@ -190,7 +190,7 @@ impl NodeCore<'_> {
     ) -> Result<RelationshipChange> {
         let transaction_context = self.node.node_context().with_txn(Some(id));
         let actor = actor.clone();
-        let ops = Arc::clone(&self.node.acp_ops);
+        let ops = Arc::clone(&self.node.state().acp_ops);
         let (collection, doc_id, relation, target) = (
             collection.to_owned(),
             doc_id.to_owned(),
@@ -262,7 +262,7 @@ impl NodeCore<'_> {
     ) -> Result<bool> {
         let transaction_context = self.node.node_context().with_txn(Some(id));
         let actor = actor.clone();
-        let ops = Arc::clone(&self.node.acp_ops);
+        let ops = Arc::clone(&self.node.state().acp_ops);
         let edge = edge.clone();
         run_on_pool!(self.node.acp_pool(), async move {
             ops.change_nac_source_for_in_txn(&transaction_context, &actor, &edge)

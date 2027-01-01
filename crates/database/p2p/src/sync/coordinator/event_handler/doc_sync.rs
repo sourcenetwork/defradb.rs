@@ -99,11 +99,17 @@ impl SyncCoordinator {
                 continue;
             };
 
-            if self
+            let local = match self
                 .collection_version_is_local(&collection_version_id)
                 .await
-                .unwrap_or(true)
             {
+                Ok(local) => local,
+                Err(error) => {
+                    tracing::warn!(%error, %collection_version_id, "Skipping DocSync head because the collection catalog is unavailable");
+                    continue;
+                }
+            };
+            if local {
                 tracing::debug!(
                     peer_id = %peer_id,
                     doc_id = %doc_id,

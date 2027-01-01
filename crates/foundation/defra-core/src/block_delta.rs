@@ -447,6 +447,10 @@ pub struct CollectionDefinitionDeltaPayload {
     /// bytes and CID it had before local-only collections existed.
     #[serde(rename = "local", default, skip_serializing_if = "is_false")]
     pub is_local: bool,
+    /// Whether the collection keeps its documents' current state only, with
+    /// no commits to replicate. Skipped when false.
+    #[serde(rename = "dagless", default, skip_serializing_if = "is_false")]
+    pub is_dagless: bool,
 
     /// The collection's policy, as a CID over its reference.
     ///
@@ -603,6 +607,7 @@ impl CollectionDefinitionDeltaPayload {
             governance_root: None,
             is_branchable: false,
             is_local: false,
+            is_dagless: false,
             policy_cid: None,
             chunked_fields: Vec::new(),
             chunk_of: None,
@@ -645,6 +650,12 @@ impl CollectionDefinitionDeltaPayload {
     /// Mark this collection definition as local-only.
     pub fn with_local(mut self, is_local: bool) -> Self {
         self.is_local = is_local;
+        self
+    }
+
+    /// Mark the collection as keeping no commit history.
+    pub fn with_dagless(mut self, is_dagless: bool) -> Self {
+        self.is_dagless = is_dagless;
         self
     }
 

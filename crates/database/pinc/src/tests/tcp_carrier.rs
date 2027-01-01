@@ -5,7 +5,7 @@
 
 use std::net::SocketAddr;
 
-use super::{loopback, run, seed, TestNode, IO_TIMEOUT};
+use super::{loopback, run, TestNode, IO_TIMEOUT};
 use crate::{spawn_hub, HubConfig, PincAllowlistConfig, PincEndpointConfig};
 use p2p::topics::DefraTopic;
 use p2p::transport::P2PTransport;
@@ -13,7 +13,7 @@ use p2p::transport::P2PTransport;
 /// An open hub with one TCP listener on loopback, relaying: its UDP ticket
 /// and its carrier ticket.
 async fn tcp_hub() -> (String, String) {
-    let mut config = HubConfig::new(seed(), loopback());
+    let mut config = HubConfig::new(super::seeds(), loopback());
     config.members = PincAllowlistConfig::AcceptAll;
     config.tcp = vec![loopback()];
     let (udp, carriers, task) = spawn_hub(config, edge::testing::edge()).await.unwrap();
@@ -30,7 +30,7 @@ async fn tcp_hub() -> (String, String) {
 
 /// A node naming `hubs`.
 async fn node_on(hubs: &[String]) -> TestNode {
-    let mut config = PincEndpointConfig::new(seed(), loopback());
+    let mut config = PincEndpointConfig::new(super::seeds(), loopback());
     config.hubs = hubs.to_vec();
     config.max_connections = 8;
     TestNode::with_config(config).await

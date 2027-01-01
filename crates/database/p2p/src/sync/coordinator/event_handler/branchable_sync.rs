@@ -103,12 +103,15 @@ impl SyncCoordinator {
                 heads.iter().map(|cid| cid.to_bytes()).collect()
             }
             Err(e) => {
-                tracing::warn!(
-                    collection_id = %request.collection_id,
-                    error = %e,
-                    "Failed to get collection heads"
-                );
-                Vec::new()
+                return Err(self
+                    .reject_branchable_sync(
+                        &request.message_id,
+                        &request.collection_id,
+                        token,
+                        "collection heads unavailable",
+                        e,
+                    )
+                    .await);
             }
         };
 

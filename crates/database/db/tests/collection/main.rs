@@ -11,6 +11,7 @@ mod delete;
 mod encrypted_index_client;
 mod encrypted_index_concurrent;
 mod fulltext_index_status;
+mod graphql_names;
 mod if_missing;
 mod index_projection;
 mod local_only;

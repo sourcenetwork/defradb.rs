@@ -197,8 +197,10 @@ fn doc_sync_hides_local_chunks_and_uncached_heads() {
                 .await
                 .unwrap();
             for paging in [false, true] {
-                let mut request =
-                    p2p::message::DocSyncRequest::new(vec![created.doc_id.to_string()]);
+                let mut request = p2p::message::DocSyncRequest::new(vec![
+                    created.doc_id.to_string(),
+                    created.derived[0].doc_id.to_string(),
+                ]);
                 request.paging = paging;
                 requester
                     .send_doc_sync_request(&provider, request)
@@ -220,7 +222,9 @@ fn doc_sync_hides_local_chunks_and_uncached_heads() {
                     assert!(reply.results.is_empty(), "{reply:?}");
                     assert!(reply.next_after.is_none());
                 } else {
-                    assert!(reply.results.len() > 1, "{reply:?}");
+                    for id in [&created.doc_id, &created.derived[0].doc_id] {
+                        assert!(reply.results.iter().any(|item| item.doc_id == id.to_string() && !item.heads.is_empty()), "{reply:?}");
+                    }
                 }
             }
             requester.shutdown().await.unwrap();

@@ -43,9 +43,10 @@ struct Calls {
 /// sets up its trap handlers once per process, from the first engine, and
 /// every later engine must agree with it.
 pub(super) fn base_config() -> Config {
-    // Only macOS has a setting to change.
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut config = Config::new();
+    // WASM leaves arithmetic NaN bits unconstrained; modules can observe them
+    // through reinterpretation even though JSON itself cannot represent NaN.
+    config.cranelift_nan_canonicalization(true);
     #[cfg(target_os = "macos")]
     {
         // Fork-capable embedders can crash when Wasmtime's Mach-port
@@ -151,5 +152,36 @@ impl LensEngine {
     #[cfg(test)]
     pub(crate) fn ticks_handle(&self) -> Option<std::sync::Weak<dyn Ticking>> {
         self.ticks.as_ref().map(Arc::downgrade)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::{LensEngine, ThreadTicks};
+    use wasmtime::{Instance, Module, Store};
+
+    /// `(module (func (export "nan_add_zero") (param f64) (result f64)
+    /// local.get 0 f64.const 0 f64.add))`
+    const NAN_ADD_ZERO: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60, 0x01, 0x7c, 0x01,
+        0x7c, 0x03, 0x02, 0x01, 0x00, 0x07, 0x10, 0x01, 0x0c, 0x6e, 0x61, 0x6e, 0x5f, 0x61, 0x64,
+        0x64, 0x5f, 0x7a, 0x65, 0x72, 0x6f, 0x00, 0x00, 0x0a, 0x10, 0x01, 0x0e, 0x00, 0x20, 0x00,
+        0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x0b,
+    ];
+
+    #[test]
+    fn arithmetic_nan_payloads_are_canonicalized() {
+        let owner = LensEngine::new(None, &ThreadTicks).unwrap();
+        let engine = owner.engine();
+        let module = Module::new(engine, NAN_ADD_ZERO).unwrap();
+        let mut store = Store::new(engine, ());
+        let instance = Instance::new(&mut store, &module, &[]).unwrap();
+        let nan_add_zero = instance
+            .get_typed_func::<f64, f64>(&mut store, "nan_add_zero")
+            .unwrap();
+        for bits in [0x7ff8_0000_0000_1234, 0xfff8_0000_0000_1234] {
+            let result = nan_add_zero.call(&mut store, f64::from_bits(bits)).unwrap();
+            assert_eq!(result.to_bits(), 0x7ff8_0000_0000_0000);
+        }
     }
 }

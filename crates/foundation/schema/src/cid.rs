@@ -46,6 +46,10 @@ pub struct Commitments<'a> {
     pub is_branchable: bool,
     /// Whether the collection is local to this node.
     pub is_local: bool,
+    /// Whether the collection keeps no commit history. It reaches the delta
+    /// for every schema, so a peer's history of the same type without
+    /// `@dagless` belongs to another collection and can't land in this one.
+    pub is_dagless: bool,
     /// The collection's policy, as a CID over its reference.
     ///
     /// **Version ID only.** The collection ID derivation leaves this unset, so
@@ -128,6 +132,7 @@ impl<'a> Commitments<'a> {
             governance_root: version.governance_root.as_deref(),
             is_branchable: version.is_branchable,
             is_local: version.is_local,
+            is_dagless: version.is_dagless,
             policy_cid: policy_commitment(version.policy.as_ref()),
             chunked_fields: &version.chunked_fields,
             chunk_of: version.chunk_of.as_ref(),
@@ -340,7 +345,9 @@ fn build_collection_delta(
     // Outside the gate: a peer that holds only this block cannot otherwise
     // tell a branchable collection from a flat one, and would replicate and
     // store it as flat.
-    delta = delta.with_branchable(commitments.is_branchable);
+    delta = delta
+        .with_branchable(commitments.is_branchable)
+        .with_dagless(commitments.is_dagless);
     // Sorted, so the order fields appear in the SDL doesn't change the identity.
     let mut chunked: Vec<ChunkedFieldDelta> = commitments
         .chunked_fields

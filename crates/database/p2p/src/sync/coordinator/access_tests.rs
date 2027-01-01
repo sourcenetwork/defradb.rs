@@ -5461,3 +5461,38 @@ async fn a_two_stream_push_the_gate_refuses_stores_nothing() {
         .await
         .unwrap());
 }
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.net.local_only")]
+async fn branchable_sync_reports_a_catalog_failure() {
+    struct Unavailable;
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+    impl crate::sync::collection_policy::CollectionReplicationPolicy for Unavailable {
+        async fn is_local_collection(&self, _: &str) -> crate::error::Result<bool> {
+            Err(Error::ReceiveGateUnavailable("catalog offline".into()))
+        }
+
+        async fn is_local_collection_version(&self, _: &str) -> crate::error::Result<bool> {
+            Err(Error::ReceiveGateUnavailable("catalog offline".into()))
+        }
+    }
+
+    let (coordinator, _events) = create_test_coordinator(
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(PeerStateTracker::new()),
+    );
+    assert!(coordinator.set_collection_replication_policy(Arc::new(Unavailable)));
+    let result = coordinator
+        .handle_transport_event(branchable_sync_event(random_peer_id(), "collection1"))
+        .await;
+    assert!(matches!(result, Err(Error::ReceiveGateUnavailable(_))));
+    let replies = test_transport(&coordinator).branchable_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0].err_message.as_deref(),
+        Some("collection catalog unavailable")
+    );
+}
