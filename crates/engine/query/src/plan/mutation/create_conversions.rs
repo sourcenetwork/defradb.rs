@@ -156,6 +156,26 @@ pub fn json_to_normal_value_for_field(
         set_field,
     ) {
         Ok(value) => Ok(value),
+        Err(_)
+            if set_field
+                && matches!(
+                    field.kind,
+                    FieldKind::ScalarArray(
+                        ScalarArrayKind::Float32Array | ScalarArrayKind::NillableFloat32Array
+                    )
+                )
+                && value.as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .filter_map(JsonValue::as_f64)
+                        .any(|number| !(number as f32).is_finite())
+                }) =>
+        {
+            Err(QueryError::execution(format!(
+                "{} cannot hold a non-finite number",
+                field.name
+            )))
+        }
         Err(_) if set_field => document::encoding::json_to_normal_value(value.clone())
             .map_err(|error| QueryError::execution(error.to_string())),
         Err(error) => Err(error),

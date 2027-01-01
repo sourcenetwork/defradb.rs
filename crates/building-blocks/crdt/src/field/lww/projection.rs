@@ -165,7 +165,9 @@ fn array_time(text: &str) -> Option<NormalValue> {
     time_with(text, parse_signed_year_time)
 }
 
-fn time_with(text: &str, parse: fn(&str) -> Option<NormalValue>) -> Option<NormalValue> {
+type TimeParser = fn(&str) -> Option<NormalValue>;
+
+fn time_with(text: &str, parse: TimeParser) -> Option<NormalValue> {
     if let Some(time) = parse(text) {
         return Some(time);
     }
