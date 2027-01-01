@@ -108,16 +108,16 @@ fn a_blob_in_a_group_is_capped() {
 #[mantra_macros::req_test("defra.blob.view")]
 fn a_view_over_groups_reads_their_blobs() {
     let source = "Rec(groupBy: [title]) { title recs: GROUP { audio { hash size bytes } } }";
-    let sdl = |name: &str, materialized: bool| {
+    let sdl = |name: &str, mode: &str| {
         format!(
-            "type {name} @materialized(if: {materialized}) {{ title: String recs: [{name}Rec] }}\n\
+            "type {name} @storage(mode: {mode}) {{ title: String recs: [{name}Rec] }}\n\
              interface {name}Rec {{ audio: Blob }}"
         )
     };
-    let view = |query: &str, name: &str, materialized: bool, expected_error: Option<String>| {
+    let view = |query: &str, name: &str, mode: &str, expected_error: Option<String>| {
         AddView {
             query: query.into(),
-            sdl: sdl(name, materialized).into(),
+            sdl: sdl(name, mode).into(),
             expected_error,
             ..Default::default()
         }
@@ -134,15 +134,17 @@ fn a_view_over_groups_reads_their_blobs() {
     };
     run(vec![
         rec("x", 7, b"hello"),
-        view(source, "Live", false, None),
-        view(source, "Kept", true, None),
+        view(source, "Live", "OnDemand", None),
+        view(source, "Kept", "Dagless", None),
+        view(source, "Stored", "Materialized", None),
         RefreshViews::default().into(),
         read("Live"),
         read("Kept"),
+        read("Stored"),
         view(
             "Rec(groupBy: [title]) { title recs: GROUP { audio } }",
             "Bare",
-            false,
+            "OnDemand",
             Some("Field \"audio\" of type \"Blob\" must have a selection of subfields".into()),
         ),
     ]);
