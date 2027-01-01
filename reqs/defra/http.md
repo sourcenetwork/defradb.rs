@@ -12,6 +12,13 @@ What the HTTP surface answers beyond what Go's integration suite checks.
 
 Only a Rust node answers this document; a Go node answers with Go's own, so the scenario runs under the in-process, rust-http and cli clients and not under go-http. It fetches both endpoints from the node the scenario already owns: over a socket under rust-http and cli, and from the handler the route serves under in-process, whose node serves no socket. The unit tests above cover the rest of the document inside `defra-http`, which is where it is built.
 
+# `defra.http.document_leaves`: Reading a document by ID returns its scalar arrays
+
+- **Parents:** ["defra.http"]
+- **Scenarios:** ["node::document_get::a_document_get_returns_the_same_leaves_as_graphql"]
+
+`GET /api/v0/collections/{name}/document/{docID}` returns 200 with the readable document's `_docID`, scalars and scalar arrays, as if selected explicitly in GraphQL. Empty arrays stay empty, and element order and null positions are preserved. Related documents are not expanded. A missing document returns 404 with `{"error":"document not found or not authorized: <docID>"}`. These answers are the same in autocommit and in an explicit transaction reading the same data.
+
 # `defra.http.graphql_get_read_only`: `GET /graphql` runs no mutation
 
 - **Parents:** ["defra.http"]
