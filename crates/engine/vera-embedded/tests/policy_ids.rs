@@ -1,9 +1,14 @@
 //! Policy IDs that vera.rs derives from the definition, the creator and a
 //! nonce, against a Vera node hosted in the test process.
 
+use defra_core::thread_bounds::MaybeBoxFuture;
+use regolith::sync::{bounded, BoundedSender};
+use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use vera::vera_rs::RpcTransport;
+use vera_embedded::EmbeddedTransport;
 
 use vera::vera_rs::{DelegationSigner, Ed25519Signer, NativeWorker, P256Signer, VeraRsProvider};
 use vera::{AcpTuning, PolicyNonce, VeraProvider};
@@ -60,14 +65,57 @@ async fn provider(
     name: &str,
     signer: Arc<dyn DelegationSigner>,
 ) -> VeraRsProvider {
-    let tuning = AcpTuning::default();
-    let transport = Arc::new(node.transport(tuning.request_timeout));
+    connect(node, directory, name, signer, None).await
+}
+
+fn journal(directory: &Path, name: &str) -> NativeWorker {
     let keyring = keyring::FileKeyring::open(directory.join(name).join("keys"), b"test-password")
         .expect("keyring");
-    let worker = NativeWorker::open(&directory.join(name).join("worker"), &keyring, DEPLOYMENT)
-        .expect("worker");
+    NativeWorker::open(&directory.join(name).join("worker"), &keyring, DEPLOYMENT).expect("worker")
+}
+
+struct WithholdReceipt {
+    inner: Arc<EmbeddedTransport>,
+    ready: BoundedSender<()>,
+}
+
+impl RpcTransport for WithholdReceipt {
+    fn call<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        max_bytes: usize,
+    ) -> MaybeBoxFuture<'a, vera::Result<Value>> {
+        Box::pin(async move {
+            let response = self.inner.call(method, params, max_bytes).await?;
+            if method == "vera_getReceiptProof" && !response.is_null() {
+                self.ready.try_send(()).unwrap();
+                return std::future::pending().await;
+            }
+            Ok(response)
+        })
+    }
+}
+
+async fn connect(
+    node: &HostedNode,
+    directory: &Path,
+    name: &str,
+    signer: Arc<dyn DelegationSigner>,
+    ready: Option<BoundedSender<()>>,
+) -> VeraRsProvider {
+    let tuning = AcpTuning::default();
+    let transport = Arc::new(node.transport(tuning.request_timeout));
+    let worker = journal(directory, name);
+    let rpc: Arc<dyn RpcTransport> = match ready {
+        None => transport.clone(),
+        Some(sender) => Arc::new(WithholdReceipt {
+            inner: transport.clone(),
+            ready: sender,
+        }),
+    };
     VeraRsProvider::with_transition(
-        transport.clone(),
+        rpc,
         transport,
         node.home_trust().expect("home trust"),
         signer,
@@ -214,4 +262,76 @@ async fn a_seeded_policy_is_found_under_its_predicted_id() {
         .unwrap();
     assert_ne!(theirs, seeded);
     node.stop().await.expect("stop");
+}
+
+/// The caller disappears after dispatch. Only the request survives the restart.
+#[nuclei::test]
+async fn recover_policy_after_lost_reply() {
+    use alloy_primitives::Bytes;
+    use alloy_sol_types::SolCall;
+    use vera_modules::acp::{abi::IAcp, types::PolicyRecord};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let nonce = PolicyNonce([7; 32]);
+    let expected;
+    {
+        let node = start(path, Vec::new()).await;
+        let (ready, receipt) = bounded(1);
+        let owner = connect(&node, path, "owner", ed25519(42), Some(ready)).await;
+        let reader = provider(&node, path, "reader", ed25519(43)).await;
+        expected = owner.predict_policy_id(POLICY, nonce).unwrap();
+        let create = owner.create_policy(POLICY, Some(nonce));
+        match futures::future::select(Box::pin(receipt.recv_async()), create).await {
+            futures::future::Either::Left((signal, pending)) => {
+                signal.expect("receipt proof available");
+                assert_eq!(stored(&reader, &expected).await.as_deref(), Some(POLICY));
+                drop(pending);
+            }
+            futures::future::Either::Right((result, _)) => panic!("unexpected reply: {result:?}"),
+        }
+        node.stop().await.unwrap();
+        assert!(reader.query_policy_current(&expected).await.is_err());
+        assert!(owner.create_policy(POLICY, Some(nonce)).await.is_err());
+    }
+    {
+        let worker = journal(path, "owner");
+        assert!(worker.pending().is_some());
+        assert_eq!(worker.next_sequence(), 0);
+    }
+    let node = start(path, Vec::new()).await;
+    let reader = provider(&node, path, "reader", ed25519(43)).await;
+    assert_eq!(stored(&reader, &expected).await.as_deref(), Some(POLICY));
+    drop(provider(&node, path, "owner", ed25519(42)).await);
+    {
+        let worker = journal(path, "owner");
+        assert!(worker.pending().is_none());
+        assert_eq!(worker.next_sequence(), 1);
+    }
+    let owner = provider(&node, path, "owner", ed25519(42)).await;
+    let recovered = owner.create_policy(POLICY, Some(nonce)).await.unwrap();
+    assert_eq!(recovered, expected);
+
+    assert_eq!(stored(&reader, &expected).await.as_deref(), Some(POLICY));
+
+    // Count logical policies independently of how many submissions the worker made.
+    let call = Bytes::from(IAcp::getPoliciesCall {}.abi_encode());
+    let response = node
+        .transport(AcpTuning::default().request_timeout)
+        .call(
+            "vera_call",
+            serde_json::json!([vera_client::ACP_ADDRESS, call]),
+            1024 * 1024,
+        )
+        .await
+        .unwrap();
+    let result: vera_domain::ViewCallResult = serde_json::from_value(response).unwrap();
+    assert_eq!(result.refusal, None);
+    let records = IAcp::getPoliciesCall::abi_decode_returns(&result.output).unwrap();
+    let [policy]: [PolicyRecord; 1] = serde_json::from_slice(&records).unwrap();
+    assert_eq!(policy.policy.id.as_str(), expected);
+    assert_eq!(policy.metadata.owner_did, owner.self_did().unwrap());
+    assert_eq!(policy.raw_policy, POLICY);
+    assert_eq!(policy.nonce.0, nonce.0);
+    node.stop().await.unwrap();
 }
