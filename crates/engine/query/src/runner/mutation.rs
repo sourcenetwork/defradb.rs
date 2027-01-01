@@ -9,7 +9,8 @@ use std::sync::Arc;
 use web_time::Instant;
 
 use crate::error::{QueryError, Result};
-use crate::mapper::{Mutation, MutationType, Requestable};
+use crate::executor::QueryResponseError;
+use crate::mapper::{Mutation, MutationType, Requestable, Select};
 use crate::mutator::DocMutator;
 use crate::plan::{AddNode, DeleteNode, UpdateNode, UpsertNode};
 use crate::planner::PlanNode;
@@ -277,6 +278,8 @@ impl QueryRunner {
 
             return Ok(serde_json::json!({ mutation.output_name(): true }));
         }
+
+        let mutations = self.settled_mutations(mutations).await?;
 
         // Compute request time once for all mutations in this request.
         // This ensures UTC_NOW resolves to the same timestamp across all mutations,
@@ -1456,43 +1459,37 @@ impl QueryRunner {
                     if let Some(doc_id) =
                         obj.get("_docID").and_then(|v| v.as_str()).map(String::from)
                     {
-                        // Build a GQL query to fetch relation data for this document
-                        let mut relation_fields = String::new();
-                        for sel in &relation_selects {
-                            relation_fields.push(' ');
-                            render_select_to_gql(sel, &mut relation_fields);
+                        let mut related = Select::new(mutation.collection_name.clone());
+                        related.doc_ids = Some(vec![doc_id]);
+                        related.fields = relation_selects
+                            .iter()
+                            .map(|select| Requestable::Select(Box::new((*select).clone())))
+                            .collect();
+                        let mut refusals = Vec::new();
+                        let answered = Box::pin(self.execute_select_internal(
+                            &related,
+                            fetcher.as_ref(),
+                            caller_identity.clone(),
+                            &mut Vec::new(),
+                            &mut refusals,
+                        ))
+                        .await;
+                        // As for a Blob of the document itself, a refused read fails the write.
+                        if let Some(refusal) = refusals.into_iter().next() {
+                            return Err(refusal);
                         }
-
-                        let query = format!(
-                            "query {{ {}(docID: \"{}\") {{{} }} }}",
-                            mutation.collection_name, doc_id, relation_fields
-                        );
-
-                        // The backstop's refusal is the whole request's, as
-                        // the walk's would be: it aborts the batch instead of
-                        // dropping the fields. A Blob read whose data is
-                        // answered beside its error keeps its data.
-                        let answered = self
-                            .execute_query_internal(
-                                &query,
-                                fetcher.as_ref(),
-                                caller_identity.clone(),
-                            )
-                            .await;
-                        if let Some(refusal) =
-                            answered.errors.iter().find(|e| e.is_access_refused())
-                        {
-                            return Err(QueryError::AccessRefused(refusal.message.clone()));
-                        }
-                        if let Some(query_result) = answered.data {
-                            if let Some(docs) = query_result
-                                .get(&mutation.collection_name)
-                                .and_then(|v| v.as_array())
-                            {
-                                if let Some(JsonValue::Object(fetched)) = docs.first() {
-                                    for (key, value) in fetched {
-                                        obj.insert(key.clone(), value.clone());
-                                    }
+                        match answered {
+                            Ok(JsonValue::Array(docs)) => {
+                                if let Some(JsonValue::Object(fetched)) = docs.into_iter().next() {
+                                    obj.extend(fetched);
+                                }
+                            }
+                            Ok(_) => {}
+                            // Access refused fails the request instead of dropping the fields.
+                            Err(error) => {
+                                let error = QueryResponseError::from_query_error(error);
+                                if error.is_access_refused() {
+                                    return Err(QueryError::AccessRefused(error.message));
                                 }
                             }
                         }
@@ -1506,28 +1503,6 @@ impl QueryRunner {
         }
 
         Ok(JsonValue::Array(results))
-    }
-}
-
-/// Render a Select sub-select back to GQL selection syntax.
-fn render_select_to_gql(select: &crate::mapper::Select, out: &mut String) {
-    out.push_str(select.field.output_name());
-    if !select.fields.is_empty() {
-        out.push_str(" { ");
-        for child in &select.fields {
-            match child {
-                Requestable::Field(f) => {
-                    out.push_str(f.output_name());
-                    out.push(' ');
-                }
-                Requestable::Select(s) => {
-                    render_select_to_gql(s, out);
-                    out.push(' ');
-                }
-                _ => {}
-            }
-        }
-        out.push('}');
     }
 }
 
