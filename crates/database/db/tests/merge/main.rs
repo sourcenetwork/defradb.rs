@@ -6,6 +6,7 @@ mod common;
 mod acp_merge_handler;
 mod acp_protected_update;
 mod blob_pieces;
+mod blob_sealed_merge;
 #[cfg(feature = "p2p")]
 mod broadcast_chunk_filter;
 #[cfg(feature = "p2p")]
@@ -37,6 +38,7 @@ mod collection_guard_race;
 mod collection_heads;
 mod collection_predecessor;
 mod deferred_vector_limit;
+mod definition_names;
 mod field_definition_overlay;
 mod genesis_access;
 mod governance;

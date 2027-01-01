@@ -10,6 +10,17 @@ pub(super) const CRATES: &str = "storage";
 // a_piece_is_keyed_by_a_blake3_raw_cid`, and no CBOR shape is pinned at all.
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        // Pieces share commits, so a stop between two of them must not leave a
+        // list that names a piece nobody stored.
+        family: "Piece layout",
+        name: "ListNamesStoredPieces / CommitIsBounded / FewCommits — a value's list is stored after its last pieces or with them, whatever commit the machine stops after, a commit carries a bounded part of the value and its list, and pieces that fit together share one",
+        axis: Tla,
+        anchor: "crates/engine/storage/src/stores/piece_store.rs PieceStore::put_cut, PutCut, COMMIT_BYTES; crates/database/db/src/write/blob_cut.rs cut",
+        model_ref: "MC_PieceCut_{Green,Red_*}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/storage/src/stores/piece_store_tests.rs a_cut_value_and_its_list_are_stored_together; crates/database/db/tests/write/blob_cut.rs a_cut_value_costs_one_commit_a_mebibyte",
+    },
+    Property {
         // A reader is handed the bytes under a piece key and must know whether
         // they are a piece or a description of one, and a node that reads back a
         // piece other than the one written hands a caller wrong bytes. The model

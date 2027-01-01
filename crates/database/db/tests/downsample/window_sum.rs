@@ -7,6 +7,9 @@ use storage::RegolithStore;
 
 use super::*;
 
+#[path = "chained.rs"]
+mod chained;
+
 /// A database for its store alone: window aggregation is pure arithmetic.
 fn database() -> Arc<crate::DB> {
     Arc::new(crate::DB::new(RegolithStore::in_memory().unwrap()).unwrap())

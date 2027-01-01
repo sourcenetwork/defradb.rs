@@ -98,7 +98,11 @@ fn whole_document_put_preserves_only_untouched_legacy_registers() {
         let collection = db.get_collection("Parted").unwrap().unwrap();
         let mut doc = Document::new(collection.schema_arc());
         doc.set("numbers", NormalValue::IntArray(vec![1])).unwrap();
-        doc.set("content", NormalValue::Bytes(vec![2])).unwrap();
+        doc.set(
+            "content",
+            NormalValue::Blob(defra_core::BlobValue::inline(vec![2])),
+        )
+        .unwrap();
         doc.set("score", NormalValue::Float32(1.5)).unwrap();
         for field in ["xs", "ys"] {
             doc.set(field, NormalValue::Float32Array(vec![1.0])).unwrap();
@@ -175,7 +179,7 @@ fn whole_document_put_preserves_only_untouched_legacy_registers() {
             .unwrap();
         assert_eq!(
             saved_doc.get("content"),
-            Some(&NormalValue::Bytes(vec![3, 4]))
+            Some(&NormalValue::Blob(defra_core::BlobValue::inline(vec![3, 4])))
         );
         assert_eq!(saved_doc.get("numbers"), doc.get("numbers"));
 
