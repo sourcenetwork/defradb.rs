@@ -15,17 +15,19 @@ use serde_json::Value as JsonValue;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
-use crate::mutator::{CreateResult, DocMutator};
+use crate::mutator::DocMutator;
 use crate::planner::{Doc, PlanNode};
 
-use super::create_conversions::{json_to_normal_value_for_field, normal_value_to_json};
+use super::answer::answer_doc;
+use super::create_conversions::json_to_normal_value_for_field;
 
 pub(super) fn normal_value_for_create(
+    owner: &str,
     field: Option<&FieldDescription>,
     value: &JsonValue,
     request_time: Option<DateTime<FixedOffset>>,
 ) -> Result<document::NormalValue> {
-    let value = json_to_normal_value_for_field(value, field, request_time)?;
+    let value = json_to_normal_value_for_field(value, owner, field, request_time)?;
     let Some(field) = field.filter(|field| field.crdt_type == CType::Set) else {
         return Ok(value);
     };
@@ -87,7 +89,8 @@ impl AddInput {
             let field_def = collection.fields.iter().find(|f| f.name == *field_name);
 
             // Convert JsonValue to appropriate NormalValue, using schema for type coercion
-            let normal_value = normal_value_for_create(field_def, value, request_time)?;
+            let normal_value =
+                normal_value_for_create(&collection.name, field_def, value, request_time)?;
 
             doc.set(field_name.clone(), normal_value).map_err(|e| {
                 QueryError::execution(format!("Failed to set field '{}': {}", field_name, e))
@@ -111,8 +114,12 @@ impl AddInput {
 
             // Convert the default value using schema-aware coercion.
             // This handles UTC_NOW for DateTime fields.
-            let normal_value =
-                normal_value_for_create(Some(field_def), default_value, request_time)?;
+            let normal_value = normal_value_for_create(
+                &collection.name,
+                Some(field_def),
+                default_value,
+                request_time,
+            )?;
 
             doc.set(field_def.name.clone(), normal_value).map_err(|e| {
                 QueryError::execution(format!(
@@ -260,26 +267,6 @@ impl AddNode {
     pub fn created_count(&self) -> usize {
         self.created_docs.len()
     }
-
-    /// Convert a CreateResult to a plan Doc using our document mapping.
-    fn create_result_to_doc(&self, result: &CreateResult) -> Result<Doc> {
-        let num_fields = self.document_mapping.next_index();
-        let mut doc = Doc::new(num_fields);
-
-        // Set document ID at index 0
-        doc.set_doc_id(result.doc_id.to_string());
-
-        // Map each field from the created document
-        for (field_name, field_value) in result.document.values() {
-            if let Some(index) = self.document_mapping.first_index_of_name(field_name) {
-                // Convert NormalValue back to JsonValue for the plan Doc
-                let json_value = normal_value_to_json(field_value.value())?;
-                doc.set(index, json_value);
-            }
-        }
-
-        Ok(doc)
-    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -327,7 +314,11 @@ impl PlanNode for AddNode {
                 .await?;
 
             for result in &results {
-                let plan_doc = self.create_result_to_doc(result)?;
+                let plan_doc = answer_doc(
+                    &result.document,
+                    Some(result.doc_id.to_string()),
+                    &self.document_mapping,
+                )?;
                 self.created_docs.push(plan_doc);
             }
             self.did_create = true;

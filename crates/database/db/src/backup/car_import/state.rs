@@ -10,7 +10,7 @@ use acp::ZanzibarStore;
 use blockstore::Blockstore;
 use car::record::{
     CollectionSetRef, FieldTarget, IndexDef, IndexKind, LensState, PolicyState, RelationField,
-    RelationshipState, VersionState,
+    RelationshipState, VersionState, ViewState,
 };
 use cid::Cid;
 use defra_core::block::{Block, CrdtDelta};
@@ -22,7 +22,7 @@ use rapidhash::RapidHashSet;
 use schema::{
     CType, CollectionSetDescription, CollectionVersion, FieldDescription, FieldKind,
     FullTextIndexDescription, IndexedFieldDescription, OrderedIndexDescription, PolicyDescription,
-    ScalarKind, VectorIndexDescription,
+    ScalarKind, VectorIndexDescription, ViewSetting, ViewSettings, ViewStorage,
 };
 use storage::corekv::Key;
 use storage::keys::systemstore::CollectionKey;
@@ -279,6 +279,85 @@ pub(super) async fn mark_branchable(
             })
         })
         .await
+}
+
+/// Gives each stored view version the settings its record carries, which no
+/// definition block states, or `OnDemand` for one a file written before the
+/// record carried them holds: that is how the node that wrote it served a
+/// restored view (`defra.backup.car.import.views`). A view the node serves
+/// keeps its own, as they are local to a node.
+pub(super) async fn hold_views(
+    caller: &RequestContext,
+    database: &Arc<DB>,
+    versions: &[VersionState],
+) -> crate::Result<()> {
+    let settings = versions
+        .iter()
+        .map(|version| {
+            let settings = version.view.as_ref().map(view_settings).transpose()?;
+            Ok((version.version_id.to_string(), settings))
+        })
+        .collect::<Result<Vec<_>, BackupError>>()?;
+    let settings = Arc::new(settings);
+    let (caller, checking) = (caller.clone(), Arc::clone(database));
+    database
+        .transact_db(move |txn| {
+            let settings = Arc::clone(&settings);
+            let (caller, checking) = (caller.clone(), Arc::clone(&checking));
+            Box::pin(async move {
+                crate::backup::allowed_in(&caller, &checking, txn).await?;
+                let systemstore = txn.systemstore()?;
+                for (version_id, settings) in settings.iter() {
+                    let key = CollectionKey::new(version_id).bytes();
+                    let Some(bytes) = systemstore.get(&key).await? else {
+                        continue;
+                    };
+                    let mut version: CollectionVersion =
+                        serde_json::from_slice(&bytes).map_err(|error| {
+                            BackupError::Corrupt(format!(
+                                "collection version {version_id} does not decode: {error}"
+                            ))
+                        })?;
+                    if version.query.is_none()
+                        || served(&systemstore, &version.name).await?.is_some()
+                    {
+                        continue;
+                    }
+                    let settings = settings.unwrap_or(ViewSettings {
+                        storage: ViewStorage::OnDemand,
+                        ..Default::default()
+                    });
+                    version.view_storage = settings.storage;
+                    version.view_head_merge = settings.head_merge;
+                    version.view_source_retention = settings.source_retention;
+                    let bytes = crate::definition::stored_definition(&version)?;
+                    systemstore.set(&key, &bytes).await?;
+                }
+                Ok(())
+            })
+        })
+        .await
+}
+
+/// The settings `view` names.
+fn view_settings(view: &ViewState) -> Result<ViewSettings, BackupError> {
+    fn named<T>(name: &str) -> Result<T, BackupError>
+    where
+        T: ViewSetting,
+    {
+        T::parse(name).ok_or_else(|| {
+            BackupError::Corrupt(format!(
+                "a view's {} is {name:?}, not one of {}",
+                T::FIELD,
+                T::allowed()
+            ))
+        })
+    }
+    Ok(ViewSettings {
+        storage: named(&view.storage)?,
+        head_merge: named(&view.head_merge)?,
+        source_retention: named(&view.source_retention)?,
+    })
 }
 
 /// Gives each stored version the relation metadata and collection set its

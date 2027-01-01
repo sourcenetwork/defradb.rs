@@ -24,7 +24,7 @@ use crate::planner::{Doc, PlanNode};
 
 use super::add::normal_value_for_create;
 use super::add::AddInput;
-use super::create_conversions::normal_value_to_json;
+use super::answer::answer_doc;
 use super::update::UpdateInput;
 
 /// Input for an upsert mutation - field values for create or update.
@@ -357,7 +357,11 @@ impl UpsertNode {
                 .update_as(&self.context, &self.collection_name, doc, modified_fields)
                 .await?;
 
-            let plan_doc = self.result_to_doc(&result.document)?;
+            let plan_doc = answer_doc(
+                &result.document,
+                result.document.id().map(|id| id.to_string()),
+                &self.document_mapping,
+            )?;
             self.upserted_docs.push(plan_doc);
             self.actions.push(UpsertAction::Updated);
         } else {
@@ -380,7 +384,8 @@ impl UpsertNode {
                     .fields
                     .iter()
                     .find(|field| field.name == *field_name);
-                let normal_value = normal_value_for_create(field, value, Some(utc_now))?;
+                let normal_value =
+                    normal_value_for_create(&collection.name, field, value, Some(utc_now))?;
                 doc.set(field_name.clone(), normal_value).map_err(|e| {
                     QueryError::execution(format!("Failed to set field '{}': {}", field_name, e))
                 })?;
@@ -392,7 +397,11 @@ impl UpsertNode {
                 .create_as(&self.context, &self.collection_name, doc)
                 .await?;
 
-            let plan_doc = self.result_to_doc(&result.document)?;
+            let plan_doc = answer_doc(
+                &result.document,
+                result.document.id().map(|id| id.to_string()),
+                &self.document_mapping,
+            )?;
             self.upserted_docs.push(plan_doc);
             self.actions.push(UpsertAction::Created);
         }
@@ -428,32 +437,15 @@ impl UpsertNode {
             .create_as(&self.context, &self.collection_name, doc)
             .await?;
 
-        let plan_doc = self.result_to_doc(&result.document)?;
+        let plan_doc = answer_doc(
+            &result.document,
+            result.document.id().map(|id| id.to_string()),
+            &self.document_mapping,
+        )?;
         self.upserted_docs.push(plan_doc);
         self.actions.push(UpsertAction::Created);
 
         Ok(())
-    }
-
-    /// Convert a Document to a plan Doc using our document mapping.
-    fn result_to_doc(&self, document: &Document) -> Result<Doc> {
-        let num_fields = self.document_mapping.next_index();
-        let mut doc = Doc::new(num_fields);
-
-        // Set document ID at index 0
-        if let Some(doc_id) = document.id() {
-            doc.set_doc_id(doc_id.to_string());
-        }
-
-        // Map each field from the document
-        for (field_name, field_value) in document.values() {
-            if let Some(index) = self.document_mapping.first_index_of_name(field_name) {
-                let json_value = normal_value_to_json(field_value.value())?;
-                doc.set(index, json_value);
-            }
-        }
-
-        Ok(doc)
     }
 }
 

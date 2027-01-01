@@ -124,7 +124,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
-        name: "register_all_valid / register_serves_each_as_given / reserved_tags_find_nothing / unregistered_tags_find_nothing / a_repeated_tag_is_refused / a_zero_stream_limit_is_refused / drop_closes_scope / stopped_refuses_both",
+        name: "register_all_valid / register_serves_each_as_given / reserved_tags_find_nothing / unregistered_tags_find_nothing / a_repeated_tag_is_refused / a_tag_named_by_two_is_refused / the_pieces_tag_is_valid / a_zero_stream_limit_is_refused / drop_closes_scope / stopped_refuses_both",
         axis: Lean,
         anchor: "crates/database/pinc/src/stream_protocols.rs StreamProtocol::validate, StreamProtocols::new, StreamProtocols::get; crates/entry-points/defra-node/src/lib.rs NodeState._stream_node_stop; crates/entry-points/defra-node/src/stream_protocols.rs StopOnDrop, StreamContext::node, NodeHandle::execute_request; crates/entry-points/defra-node/src/managed_p2p.rs ManagedP2PSystem::close_scope, ShutdownHandle::drop",
         model_ref: "StreamProtocols (lake build)",

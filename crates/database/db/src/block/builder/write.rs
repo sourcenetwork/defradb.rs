@@ -708,6 +708,9 @@ pub(crate) async fn build_document_blocks(
             )
             .await
             .map_err(|error| BuildError::Message(error.to_string()))?;
+            if !matches!(source, FieldEncryptionSource::Plaintext) {
+                guard_sealed_blob(field_name, field_value.value())?;
+            }
             let fresh_key_field = match source {
                 FieldEncryptionSource::Explicit { individual: true } => {
                     Some(Some(field_name.as_str()))
@@ -833,6 +836,9 @@ pub(crate) async fn build_document_blocks(
                 head_write.supersede(&doc_heads::name(field_name, old_head));
             }
             head_write.add(&doc_heads::name(field_name, &field_cid), field_priority);
+            if field_block.is_encrypted() {
+                doc_heads::mark_encrypted(&mut head_write);
+            }
 
             headstore_entries.push((
                 priority_index_key(identity.doc_short_id, field_priority, field_cid),

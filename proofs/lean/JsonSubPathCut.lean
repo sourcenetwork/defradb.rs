@@ -37,7 +37,7 @@ that run is the same (`newRun_eq_mainRun`).
 Rust anchors:
 - `Planner::relation_filter_paths` and `Planner::relation_prefix`
   (`crates/engine/query/src/planner/joins/relation_paths.rs`);
-- `validate_select` (`crates/engine/query/src/runner/plan_validation.rs`), and the
+- `validate_select_in` (`crates/engine/query/src/runner/plan_validation.rs`), and the
   same check in `Planner::apply_selection_relation_join`
   (`crates/engine/query/src/planner/joins/selection_join.rs`).
 -/
@@ -394,7 +394,7 @@ inductive Item (S : Type) where
 -- has no such field, `some true` for a relation, `some false` for anything else.
 abbrev Kinds (S : Type) := S → Option Bool
 
--- The new loop in `validate_select`: no sub-selection on a known non-relation.
+-- The new loop in `validate_select_in`: no sub-selection on a known non-relation.
 def leafOk (kind : Kinds S) : List (Item S) → Bool
   -- an empty selection breaks no rule
   | [] => true
@@ -441,7 +441,7 @@ theorem leafOk_false_iff (kind : Kinds S) :
     -- any other item passes, the rest decides
     | other => simp [leafOk, ih]
 
--- `validate_select` now: the leaf rule, and every check that was there before
+-- `validate_select_in` now: the leaf rule, and every check that was there before
 -- (`main`, whatever those checks decide).
 def newValidate (kind : Kinds S) (main : List (Item S) → Bool) (sel : List (Item S)) : Bool :=
   -- both must accept

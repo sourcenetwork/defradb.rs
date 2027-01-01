@@ -10,9 +10,12 @@
 //! Pending nodes and a tree's roots commit together, in the publication's
 //! own transaction or in a caller's ([`Publication::stage`]). Each tree's
 //! roots live under a key of their own, so publications of different trees
-//! never conflict. Reclamation marks from every tree's roots in a snapshot,
-//! then scans them validated before deleting a page's unmarked node keys
-//! (`reclaim`).
+//! never conflict. A view generation's persisted view-level tree has its root
+//! beside the view's own state instead (`h/vp/`, [`ViewTreeRootKey`]), written
+//! by the view transaction that writes the tree's new nodes.
+//! Reclamation marks from every tree's roots, those of views included, in a
+//! snapshot, then scans them validated before deleting a page's unmarked node
+//! keys (`reclaim`).
 //! A tree's roots carry the order of their publication beside them, so a
 //! publication taken before the one that wrote them is refused instead of
 //! replacing them (`proofs/tla/ProllyPublicationOrder.tla`).
@@ -30,6 +33,8 @@ use rapidhash::{HashMapExt, RapidHashMap};
 
 use crate::corekv::{transact, IterOptions, Reader, RetryOptions, Store};
 use crate::dyn_store::DynStore;
+use crate::keys::view::ViewTreeRootKey;
+use crate::namespace::Namespace;
 
 mod publish;
 mod reclaim;
@@ -40,7 +45,7 @@ pub use publish::Publication;
 #[cfg(test)]
 use reclaim::{LiveRoots, LiveRootsFuture};
 pub use reclaim::{Marks, ReclaimPage};
-pub use schedule::reclaim_every;
+pub use schedule::{reclaim_every, RECLAIM_PERIOD};
 pub use txn::{ProllyTxn, ProllyTxnFuture};
 
 /// The multicodec of raw bytes.
@@ -212,6 +217,11 @@ pub fn node_key(hash: &Hash) -> Vec<u8> {
     key
 }
 
+/// Whether `key` is a node key, as [`node_key`] writes one.
+pub fn is_node_key(key: &[u8]) -> bool {
+    node_hash(key).is_some()
+}
+
 fn store_error(error: impl std::fmt::Display) -> prolly::Error {
     prolly::Error::Store(error.to_string())
 }
@@ -284,9 +294,10 @@ where
     decode_roots(&view.read(key).await?.unwrap_or_default())
 }
 
-/// Every tree's live roots, from one scan of the root keys. A `validated`
-/// scan makes a publication of any tree that commits first, a new tree's
-/// included, run the reader's attempt again.
+/// Every tree's live roots, from one scan of the root keys and one of the
+/// view-level trees' roots. A `validated` scan makes a publication of any
+/// tree that commits first, a new tree's included, run the reader's attempt
+/// again.
 async fn all_roots<R>(reader: &R, validated: bool) -> crate::corekv::Result<Vec<Hash>>
 where
     R: Reader + ?Sized,
@@ -300,7 +311,31 @@ where
         roots.extend(decode_roots(&pair.value)?);
     }
     scan.close().await?;
+    view_tree_roots(reader, validated, &mut roots).await?;
     Ok(roots)
+}
+
+/// Adds to `roots` the root of every persisted view-level tree. A key with
+/// no value is a generation whose tree is empty.
+async fn view_tree_roots<R>(
+    reader: &R,
+    validated: bool,
+    roots: &mut Vec<Hash>,
+) -> crate::corekv::Result<()>
+where
+    R: Reader + ?Sized,
+{
+    let prefix = [&[Namespace::Headstore.prefix()], ViewTreeRootKey::START].concat();
+    let options = IterOptions::new()
+        .with_prefix(prefix)
+        .with_validation(validated);
+    let mut scan = reader.iterator(options).await?;
+    while let Some(pair) = scan.next().await? {
+        if !pair.value.is_empty() {
+            roots.push(Hash::from_slice(&pair.value).map_err(node_error)?);
+        }
+    }
+    scan.close().await
 }
 
 fn node_error(error: prolly::Error) -> crate::corekv::Error {

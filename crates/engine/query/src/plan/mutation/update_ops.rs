@@ -30,12 +30,13 @@ pub(super) fn implicit_op(
 /// take it.
 pub(super) fn named_op(
     crdts: &Crdts,
+    owner: &str,
     field: &str,
     field_def: Option<&FieldDescription>,
     op: &InputOp,
     request_time: Option<DateTime<FixedOffset>>,
 ) -> Result<FieldOp> {
-    let value = |json| json_to_normal_value_for_field(json, field_def, request_time);
+    let value = |json| json_to_normal_value_for_field(json, owner, field_def, request_time);
     let op = match op {
         InputOp::Set(json) => FieldOp::Set(value(json)?),
         InputOp::Increment(json) => FieldOp::Increment(value(json)?),

@@ -150,6 +150,10 @@ impl Part<'_> {
         schema: PartSchema<'_>,
     ) -> Option<NormalValue> {
         let value = crdt.materialize(self)?;
+        // A document converts the Blobs it loads by itself.
+        if matches!(schema, PartSchema::Field(field) if field.kind.is_blob()) {
+            return Some(document::encoding::stored_blob(value));
+        }
         if self.kind == ValueKind::Lww
             && matches!(&value, NormalValue::JsonArray(items) if items.first().is_some_and(serde_json::Value::is_null))
         {
