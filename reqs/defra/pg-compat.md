@@ -84,6 +84,13 @@ Grouped `HAVING` predicates combine supported comparisons with `AND` and `OR`. `
 
 These requirements cover only an explicit `GROUP BY` list over a single `FROM` table. `GROUP BY ALL` does not reach the grouped binder. The ungrouped single-table aggregate path ignores `HAVING`. Joins with `HAVING` and comma-separated `FROM` lists are rejected.
 
+# `defra.pg_compat.scalar_type`: Scalar float aggregates retain their numeric type
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::scalar_type::float_aggregate_types_do_not_follow_the_rendered_value"]
+
+For an ungrouped query, `SUM`, `MIN` and `MAX` of a floating-point column and `AVG` of a numeric column report double precision (OID 701), including whole, fractional and empty results. An explicit transaction uses its own collection definition. `COUNT` reports bigint (OID 20), as does an integer sum that fits in a bigint. This does not change the aggregate values: an empty sum or average is zero and an empty extremum is null.
+
 # `defra.pg_compat.aggregate_parentheses`: Parenthesized aggregate arguments resolve columns
 
 - **Parents:** ["defra"]
