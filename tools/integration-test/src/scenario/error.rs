@@ -4,6 +4,8 @@ use std::borrow::Cow;
 pub enum ScenarioError {
     #[error("{0}")]
     Operation(#[from] OperationFailure),
+    #[error("{0}")]
+    GoSpelling(#[from] crate::actions::shared::Unmapped),
     #[error(transparent)]
     Node(#[from] defra_node::Error),
     #[error("{0}")]
@@ -32,6 +34,8 @@ pub enum ScenarioError {
     CrashUrl(String),
     #[error("the node answered {0:?} to arm")]
     CrashArm(String),
+    #[error("the node answered {0:?} to workers")]
+    CrashWorkers(String),
     #[error("the node's process stopped with {0}")]
     CrashStop(std::process::ExitStatus),
     #[error("the node's process ended with {0}, not SIGKILL")]

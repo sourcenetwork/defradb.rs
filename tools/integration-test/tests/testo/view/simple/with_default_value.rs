@@ -29,7 +29,7 @@ fn view_simple_with_default_value_does_not_set_field_value() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                         age: Int @default(value: 40)
                     }

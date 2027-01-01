@@ -310,6 +310,9 @@ impl From<&FieldDefinitionDeltaPayload> for Ipld {
         if let Some(rid) = payload.relative_id {
             map.insert("relativeID".to_string(), Ipld::Integer(rid as i128));
         }
+        if payload.is_array {
+            map.insert("isArray".to_string(), Ipld::Bool(true));
+        }
         if payload.immutable {
             map.insert("immutable".to_string(), Ipld::Bool(true));
         }

@@ -31,8 +31,9 @@ impl Tree {
         Self { root: None, target }
     }
 
-    /// The tree whose root node is `root` (`None` for an empty tree), as a
-    /// store holds it, with chunks of `target` items on average.
+    /// The tree whose root node is stored under `root`, `None` for an empty
+    /// tree, cut at `target`: a tree kept elsewhere by its root, to read or
+    /// edit through a store that holds its nodes.
     pub fn from_root(root: Option<Hash>, target: NonZeroU32) -> Self {
         Self { root, target }
     }
