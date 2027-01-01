@@ -2499,6 +2499,56 @@
         ]
       }
     },
+    "/collections/{name}/document/{docID}/blob/{field}": {
+      "get": {
+        "description": "Stream a Blob field's bytes whole (200) or a byte range of them (206, with Content-Range and Accept-Ranges: bytes). A Range header takes `bytes=<first>-<last>`, `bytes=<first>-` or the suffix `bytes=-<length>`; a range at or past the value's end answers 416, an unreadable one 400, and a unit other than bytes is ignored. The `version` query parameter names the commit whose value is read; without it the document's current value is read. Answers 404 for an unknown collection, field or document, 400 for a field that is not a Blob, and 503 when no reachable holder has the value's first piece.",
+        "operationId": "get_collections_name_document_docid_blob_field",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "docID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "collection"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/collections/{name}/documents/purge": {
       "delete": {
         "description": "Served by this node. No description or request body is derived yet (#3263).",

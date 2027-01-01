@@ -822,6 +822,14 @@ impl Server {
                 header::CONTENT_TYPE,
                 header::AUTHORIZATION,
                 header::CONTENT_RANGE,
+                header::RANGE,
+            ])
+            // What a range reader needs to place the bytes it got.
+            .expose_headers([
+                header::CONTENT_RANGE,
+                header::ACCEPT_RANGES,
+                header::CONTENT_LENGTH,
+                header::ETAG,
             ])
             // MaxAge matching Go DefraDB: 300 seconds
             .max_age(Duration::from_secs(300));

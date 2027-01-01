@@ -114,3 +114,36 @@ fn a_blob_locality_question_parses_on_its_own() {
     assert!(audio.local);
     assert!(!audio.hash && !audio.size && !audio.bytes && audio.slice.is_none());
 }
+
+#[test]
+fn no_text_asks_for_a_handle() {
+    // `handle` is no member of a Blob selection: the field becomes a nested
+    // select, which the schema then refuses.
+    if let Ok(parsed) = crate::parse_request("{ Recording { audio { handle } } }") {
+        let ParsedOperation::Query { selects, .. } = parsed else {
+            panic!("expected a query");
+        };
+        let blob = selects[0]
+            .fields
+            .iter()
+            .find_map(|requestable| match requestable {
+                crate::mapper::Requestable::Blob(blob) => Some(blob),
+                _ => None,
+            });
+        assert!(blob.is_none(), "text asked for a handle: {blob:?}");
+    }
+
+    let parsed = crate::parse_request("{ Recording { audio { hash } } }").unwrap();
+    let ParsedOperation::Query { selects, .. } = parsed else {
+        panic!("expected a query");
+    };
+    let audio = selects[0]
+        .fields
+        .iter()
+        .find_map(|requestable| match requestable {
+            crate::mapper::Requestable::Blob(blob) => Some(blob),
+            _ => None,
+        })
+        .expect("audio is a Blob selection");
+    assert!(!audio.handle);
+}

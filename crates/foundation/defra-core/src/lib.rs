@@ -8,6 +8,7 @@ pub mod action;
 pub mod ambient;
 pub mod batch_signing;
 pub mod blob;
+pub mod blob_range;
 pub mod block;
 pub mod block_delta;
 mod block_encode;

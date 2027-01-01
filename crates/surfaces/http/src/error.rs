@@ -452,6 +452,7 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
         QueryError::CollectionNotFound(_) | QueryError::DocumentNotFound(_) => {
             HttpError::NotFound(message())
         }
+        QueryError::BlobNotLocal { .. } => HttpError::ServiceUnavailable(message()),
         QueryError::Storage(source) if source.is_not_found() => HttpError::NotFound(message()),
         QueryError::Storage(source @ storage::Error::WalLatched(_)) if source.is_storage_full() => {
             HttpError::StorageFull(message()).with_commit_outcome(CommitOutcome::NotCommitted)
@@ -760,6 +761,7 @@ impl From<RestError> for HttpError {
             RestError::DocumentNotFound(id) => {
                 HttpError::NotFound(format!("document not found or not authorized: {}", id))
             }
+            RestError::NotFound(message) => HttpError::NotFound(message),
             RestError::InvalidDocId(id) => {
                 HttpError::BadRequest(format!("Invalid document ID: {}", id))
             }

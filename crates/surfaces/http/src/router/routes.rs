@@ -138,6 +138,10 @@ pub(crate) fn create_router_with_state_and_body_limits(
             "/{name}/history/prune",
             post(handlers::prune_history::prune_history),
         )
+        .route(
+            "/{name}/document/{docID}/blob/{field}",
+            get(handlers::blob_read::get_blob),
+        )
         .route("/{name}/document/{docID}", get(handlers::get_document))
         .route("/{name}/document/{docID}", patch(handlers::update_document))
         .route(

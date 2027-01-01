@@ -60,6 +60,25 @@ pub(super) fn build_document_query(
     ))
 }
 
+/// One document's Blob field, now or at `version`. A document ID and a version
+/// come from the client, so they are quoted.
+pub(super) fn build_blob_query(
+    collection: &str,
+    doc_id: &str,
+    field: &str,
+    version: Option<&str>,
+) -> RestResult<String> {
+    let (collection, field) = (name(collection)?, name(field)?);
+    let quoted = crate::documents::quoted;
+    let version = version
+        .map(|cid| format!(", cid: {}", quoted(cid)))
+        .unwrap_or_default();
+    Ok(format!(
+        "{{ {collection}(docID: {}{version}) {{ _docID {field} {{ hash size }} }} }}",
+        quoted(doc_id)
+    ))
+}
+
 pub(super) fn build_count_query(collection: &str) -> RestResult<String> {
     let collection = name(collection)?;
     Ok(format!(r#"{{ total: COUNT({collection}: {{}}) }}"#))
@@ -81,6 +100,8 @@ mod tests {
         assert!(build_list_ids_query(hostile, None).is_err());
         assert!(build_count_query(hostile).is_err());
         assert!(build_document_query(hostile, "bae-1", &[]).is_err());
+        assert!(build_blob_query(hostile, "bae-1", "audio", None).is_err());
+        assert!(build_blob_query("Notes", "bae-1", hostile, None).is_err());
         for kind in [FieldKind::string(), FieldKind::blob()] {
             let hostile = field(hostile, kind);
             assert!(build_document_query("Notes", "bae-1", &[&hostile]).is_err());

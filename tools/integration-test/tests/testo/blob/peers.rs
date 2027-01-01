@@ -16,13 +16,13 @@ use serde_json::{json, Value};
 
 use super::support::{add, blob_hash, bytes_of, recording, LARGE};
 
-const READER: &str = "db0";
-const WRITER: &str = "db1";
+pub(super) const READER: &str = "db0";
+pub(super) const WRITER: &str = "db1";
 
 /// A short value that stays inline in its field's block.
 const SHORT: usize = 100;
 
-fn on(node: &str) -> Common {
+pub(super) fn on(node: &str) -> Common {
     Common {
         node: Some(node.into()),
         ..Default::default()
@@ -30,7 +30,7 @@ fn on(node: &str) -> Common {
 }
 
 /// Two nodes subscribed to `Recording` and joined on its topic.
-fn subscribed_peers(sizes: Option<(u32, u32, u32)>, kms: bool) -> Vec<Actions> {
+pub(super) fn subscribed_peers(sizes: Option<(u32, u32, u32)>, kms: bool) -> Vec<Actions> {
     let mut actions: Vec<Actions> = Vec::new();
     for node in [READER, WRITER] {
         actions.push(
@@ -101,7 +101,7 @@ fn subscribed_peers(sizes: Option<(u32, u32, u32)>, kms: bool) -> Vec<Actions> {
 }
 
 /// The writer adds one document whose `audio` holds `value`.
-fn added_by_writer(value: &[u8]) -> Actions {
+pub(super) fn added_by_writer(value: &[u8]) -> Actions {
     AddDoc {
         collection: "Recording".into(),
         doc_map: Some(json!({
@@ -118,7 +118,7 @@ fn added_by_writer(value: &[u8]) -> Actions {
 }
 
 /// The reader waits for the synced value's hash and size, with no pieces local.
-fn reader_sees_hash(value: &[u8]) -> Actions {
+pub(super) fn reader_sees_hash(value: &[u8]) -> Actions {
     Request {
         request: "query { Recording { title audio { hash size local } } }".into(),
         expected_data: json!({

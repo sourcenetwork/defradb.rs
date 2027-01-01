@@ -17,6 +17,7 @@ mod negative;
 mod order;
 mod peers;
 mod pieces;
+mod range;
 mod read;
 mod related;
 mod support;

@@ -293,6 +293,15 @@ impl db::Client for MockClient {
         Err(not_found(upload))
     }
 
+    fn blob_reader(&self, handle: query::blob_handle::BlobHandle) -> Result<db::BlobReader> {
+        self.record(
+            "blob_reader",
+            &RequestContext::ambient(),
+            &[Some(&handle.doc_id), Some(&handle.field)],
+        );
+        Err(not_found(&handle.doc_id))
+    }
+
     async fn create_store_backup(
         &self,
         context: &RequestContext,

@@ -14,6 +14,9 @@ pub enum RestError {
     /// Document not found.
     #[error("document not found: {0}")]
     DocumentNotFound(String),
+    /// Nothing under the name the request gives.
+    #[error("{0}")]
+    NotFound(String),
     /// Invalid document ID format.
     #[error("invalid document ID: {0}")]
     InvalidDocId(String),

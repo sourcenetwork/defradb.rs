@@ -41,6 +41,14 @@ impl BlobSource {
         Ok(BlobSource::Clear(list))
     }
 
+    /// The text [`Self::parse`] reads back, and whether the value is sealed.
+    pub fn name(&self) -> (String, bool) {
+        match self {
+            Self::Clear(root) => (root.to_cid().to_string(), false),
+            Self::Sealed(seal) => (seal.to_string(), true),
+        }
+    }
+
     /// The list root whose pieces hold the value.
     pub fn root(&self) -> defra_core::ListRoot {
         match self {

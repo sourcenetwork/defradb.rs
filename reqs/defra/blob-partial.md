@@ -15,7 +15,7 @@ A value whose hash and piece list are local reads back in GraphQL before any of 
 # `defra.blob.partial.read`: A read fetches the pieces it is missing
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** ["blob::peers::a_read_fetches_the_pieces_it_lacks", "blob::peers::a_range_read_fetches_only_its_pieces", "blob::peers::a_view_that_renames_a_value_brings_its_pieces", "blob::peers::a_view_through_a_lens_brings_the_pieces_of_the_document_it_read"]
+- **Scenarios:** ["blob::peers::a_read_fetches_the_pieces_it_lacks", "blob::peers::a_range_read_fetches_only_its_pieces", "blob::peers::a_view_that_renames_a_value_brings_its_pieces", "blob::peers::a_view_through_a_lens_brings_the_pieces_of_the_document_it_read", "blob::range::a_range_brings_the_pieces_it_lacks_from_a_peer"]
 
 A range read of a value whose pieces are not local fetches the missing pieces and returns the range's bytes. A `Range: bytes=0-1023` request over a value whose list is local and whose pieces are not answers 206 with the value's first 1024 bytes, and the pieces it needed are local afterwards. A read through a view fetches as the source document, whatever name the view or its lens gives the field: a row a lens makes reads the pieces of the document the lens read last. A caller in the same process that stops waiting frees its fetches at once. A GraphQL request over HTTP runs to its end even when its client has left, so its fetches end with it.
 
@@ -50,7 +50,7 @@ A node keeps all pieces of a value, or its list plus the pieces it has read, as 
 # `defra.blob.partial.offline`: A miss with no reachable holder is a typed offline error
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** ["blob::peers::a_value_nobody_reachable_holds_is_an_offline_error"]
+- **Scenarios:** ["blob::peers::a_value_nobody_reachable_holds_is_an_offline_error", "blob::range::a_range_nobody_reachable_holds_answers_503"]
 
 A read with any of the pieces it needs first (`defra.blob.range.mid_stream`) not local, with no peer that holds it reachable, fails before any byte of the answer is sent, with an error containing `not available offline. Field: Recording.audio, Version: <commit CID>`, rather than hanging. The HTTP answer is 503 with `{"error": "not available offline. Field: Recording.audio, Version: <commit CID>"}`, and `local` stays `false`. A GraphQL `bytes(offset:, length:)` read with any piece it needs unreachable fails with this same error and returns no partial value. Once the response has begun, a later piece that turns out to be unavailable cannot be answered this way, and the stream ends as `defra.blob.range.mid_stream` says.
 

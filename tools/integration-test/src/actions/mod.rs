@@ -1,4 +1,5 @@
 mod backup;
+mod blob_get;
 mod blob_upload;
 mod block;
 mod collection;
@@ -34,6 +35,7 @@ mod view_sync;
 mod wait;
 
 pub use backup::*;
+pub use blob_get::*;
 pub use blob_upload::*;
 pub use block::*;
 pub use collection::*;
@@ -239,6 +241,7 @@ client_actions! {
         WaitForCliHubCarriers,
         ArmCommitFault,
         StorageStats,
+        BlobGet,
         BlobUpload,
         CreateStoreBackup,
         ListStoreBackups,

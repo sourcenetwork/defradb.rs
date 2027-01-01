@@ -22,6 +22,7 @@ use crate::write::blob_upload::UploadProgress;
 use crate::write::blob_writer::WrittenBlob;
 use crate::{DocRelationship, RelationshipChange};
 
+pub use crate::read::blob_reader::BlobReader;
 pub use blob_uploads::BlobPart;
 pub use db_client::DbClient;
 
@@ -128,6 +129,10 @@ pub trait Client: MaybeSendSync {
     /// Forgets `upload`; the pieces it stored are named by no document.
     #[cfg(not(target_arch = "wasm32"))]
     async fn abort_blob_upload(&self, context: &RequestContext, upload: &str) -> crate::Result<()>;
+
+    /// A reader of the value `handle` names.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn blob_reader(&self, handle: query::blob_handle::BlobHandle) -> crate::Result<BlobReader>;
 
     /// Backs the node's store up into its backup directory
     /// (`defra.backup.store.create`), and describes the backup, or names it

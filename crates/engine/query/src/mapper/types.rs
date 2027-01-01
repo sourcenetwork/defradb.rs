@@ -321,6 +321,7 @@ pub struct BlobSelection {
     pub slice: Option<BlobSlice>,
     /// The most bytes one response carries; `0` caps nothing.
     pub cap: u64,
+    pub handle: bool,
 }
 
 impl BlobSelection {
@@ -333,7 +334,14 @@ impl BlobSelection {
             bytes: false,
             slice: None,
             cap: crate::limits::DEFAULT_MAX_BLOB_RESPONSE_BYTES,
+            handle: false,
         }
+    }
+
+    /// Asks for the value's source, for a caller inside the node. No GraphQL text sets it.
+    pub fn with_handle(mut self) -> Self {
+        self.handle = true;
+        self
     }
 
     pub fn with_hash(mut self) -> Self {
