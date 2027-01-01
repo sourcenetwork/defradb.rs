@@ -179,7 +179,7 @@ fn blob_members_in(select: &Select, collection: &CollectionVersion) -> Result<()
 /// The Blob refusals a select owes: no pattern operator in its filter, no
 /// order by a Blob, and the same for every aggregate target filter and child
 /// select, which read other collections of their own.
-fn blob_checks_in(
+pub(crate) fn blob_checks_in(
     select: &Select,
     collection: &CollectionVersion,
     collections: &[CollectionVersion],
