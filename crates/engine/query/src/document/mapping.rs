@@ -308,9 +308,7 @@ pub fn project_blob_partial(
     read: &BlobRead,
     doc_id: Option<&str>,
 ) -> (JsonValue, Option<BlobRefusal>) {
-    // The rows an older version kept for a view hold a Blob as its text.
-    let from_text = value.as_str().map(document::encoding::blob_text_to_json);
-    let Some(source) = from_text.as_ref().unwrap_or(value).as_object() else {
+    let Some(source) = value.as_object() else {
         return (JsonValue::Null, None);
     };
     let length = blob_length(source);

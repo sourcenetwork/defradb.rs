@@ -417,7 +417,7 @@ fn a_view_that_renames_a_value_brings_its_pieces() {
     actions.extend([
         AddView {
             query: "Recording { clip: audio { hash size bytes } }".into(),
-            sdl: "type ClipView @materialized(if: false) { clip: Blob }".into(),
+            sdl: "type ClipView @storage(mode: OnDemand) { clip: Blob }".into(),
             common: on(READER),
             ..Default::default()
         }
@@ -451,7 +451,7 @@ fn a_view_through_a_lens_brings_the_pieces_of_the_document_it_read() {
         .into(),
         AddView {
             query: "Recording { audio { hash size bytes } }".into(),
-            sdl: "type ClipView @materialized(if: false) { clip: Blob }".into(),
+            sdl: "type ClipView @storage(mode: OnDemand) { clip: Blob }".into(),
             transform_cid: Some(Text::reference("lens")),
             common: on(READER),
             ..Default::default()
@@ -472,7 +472,7 @@ fn a_materialized_view_answers_the_local_it_was_refreshed_with() {
         add(recording(None)),
         AddView {
             query: "Recording { audio { hash size local } }".into(),
-            sdl: "type LocalView @materialized(if: true) { audio: Blob }".into(),
+            sdl: "type LocalView @storage(mode: Dagless) { audio: Blob }".into(),
             ..Default::default()
         }
         .into(),
@@ -499,16 +499,16 @@ fn a_materialized_view_answers_the_local_it_was_refreshed_with() {
 fn a_view_answers_the_local_its_source_selects() {
     let value = bytes_of(LARGE);
     let mut actions = subscribed_peers(None, false);
-    for (name, members, stored) in [
-        ("StoredLocalView", "local", true),
-        ("LiveLocalView", "local", false),
-        ("StoredHashView", "hash size", true),
-        ("LiveHashView", "hash size", false),
+    for (name, members, mode) in [
+        ("StoredLocalView", "local", "Dagless"),
+        ("LiveLocalView", "local", "OnDemand"),
+        ("StoredHashView", "hash size", "Dagless"),
+        ("LiveHashView", "hash size", "OnDemand"),
     ] {
         actions.push(
             AddView {
                 query: format!("Recording {{ audio {{ {members} }} }}").into(),
-                sdl: format!("type {name} @materialized(if: {stored}) {{ audio: Blob }}").into(),
+                sdl: format!("type {name} @storage(mode: {mode}) {{ audio: Blob }}").into(),
                 common: on(READER),
                 ..Default::default()
             }

@@ -542,11 +542,11 @@ fn a_read_at_a_commit_counts_its_bytes_toward_the_result_memory() {
     .unwrap()
 }
 
-fn view_sdl(name: &str, materialized: bool) -> String {
-    format!("type {name} @materialized(if: {materialized}) {{ title: String audio: Blob }}")
+fn view_sdl(name: &str, mode: &str) -> String {
+    format!("type {name} @storage(mode: {mode}) {{ title: String audio: Blob }}")
 }
 
-async fn add_cut_view(database: &Arc<DB>, name: &str, materialized: bool) {
+async fn add_cut_view(database: &Arc<DB>, name: &str, mode: &str) {
     let source = query::parse_query_with_limits(
         "query { Recording { title audio { hash size bytes } } }",
         None,
@@ -554,15 +554,13 @@ async fn add_cut_view(database: &Arc<DB>, name: &str, materialized: bool) {
     )
     .unwrap()
     .remove(0);
-    let mut view = query::parse_sdl(&view_sdl(name, materialized))
-        .unwrap()
-        .remove(0);
+    let mut view = query::parse_sdl(&view_sdl(name, mode)).unwrap().remove(0);
     view.query = Some(schema::QuerySource::new(query::select_to_go_json(&source)));
     database
         .create_view_collections_as(&RequestContext::ambient(), vec![view], None, None)
         .await
         .expect("store the view");
-    if materialized {
+    if mode != "OnDemand" {
         database
             .refresh_views(db::CollectionSelector::with_names(vec![name.to_string()]))
             .await
@@ -577,8 +575,12 @@ fn a_view_over_a_cut_value_answers_its_bytes_each_read() {
         let audio = bytes(LARGE);
         add(executor.as_ref(), "talk", &audio).await;
 
-        for (name, materialized) in [("LazyView", false), ("CachedView", true)] {
-            add_cut_view(&db, name, materialized).await;
+        for (name, mode) in [
+            ("LazyView", "OnDemand"),
+            ("CachedView", "Dagless"),
+            ("StoredView", "Materialized"),
+        ] {
+            add_cut_view(&db, name, mode).await;
             for _ in 0..2 {
                 let (data, errors) = run(
                     executor.as_ref(),
