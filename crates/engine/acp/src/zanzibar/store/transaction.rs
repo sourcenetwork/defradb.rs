@@ -12,6 +12,20 @@ pub struct TransactionZanzibarStore {
     validated: bool,
 }
 const POLICY_PREFIX: &str = "/zanzibar/policy/";
+
+pub(crate) trait LoadFastPathsCallback<T, Fut>: FnOnce() -> Fut
+where
+    Fut: std::future::Future<Output = crate::Result<(T, bool, bool, Vec<String>)>>,
+{
+}
+
+impl<Callback, T, Fut> LoadFastPathsCallback<T, Fut> for Callback
+where
+    Callback: FnOnce() -> Fut + ?Sized,
+    Fut: std::future::Future<Output = crate::Result<(T, bool, bool, Vec<String>)>>,
+{
+}
+
 impl TransactionZanzibarStore {
     pub fn new(view: NamespaceView) -> Self {
         Self {
@@ -132,7 +146,7 @@ impl TransactionZanzibarStore {
         >,
     >
     where
-        F: FnOnce() -> Fut,
+        F: LoadFastPathsCallback<T, Fut>,
         Fut: std::future::Future<Output = crate::Result<(T, bool, bool, Vec<String>)>>,
     {
         use rapidhash::{HashSetExt, RapidHashSet};

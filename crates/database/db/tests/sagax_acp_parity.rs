@@ -1369,3 +1369,181 @@ fn writable_explicit_txn_validates_acp_reads_against_concurrent_revoke() {
     })
     .unwrap();
 }
+
+#[test]
+fn non_transactional_provider_denies_stranger_and_fails_closed_on_registry_runner() {
+    workers::block_on(async {
+        let (db, acp, policy_id, version) = setup_policied_db().await;
+        create_doc(
+            &db,
+            &acp,
+            &policy_id,
+            &version,
+            Some(&alice()),
+            "secret-row",
+            42,
+            "gold",
+        )
+        .await;
+
+        struct NonTransactionalAcp {
+            allowed_actor: Option<Did>,
+            fail_unavailable: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl DocumentACP for NonTransactionalAcp {
+            fn supports_transactions(&self) -> bool {
+                false
+            }
+            async fn register_doc_object(
+                &self,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[acp::DerivedRelationship],
+            ) -> acp::Result<()> {
+                Ok(())
+            }
+            async fn is_doc_registered(&self, _: &str, _: &str, _: &str) -> acp::Result<bool> {
+                Ok(true)
+            }
+            async fn unregister_doc_object(&self, _: &str, _: &str, _: &str) -> acp::Result<()> {
+                Ok(())
+            }
+            async fn check_doc_access(
+                &self,
+                identity: &acp::Identity,
+                _: acp::DocumentPermission,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> acp::Result<bool> {
+                if self.fail_unavailable {
+                    return Err(acp::Error::ProviderUnavailable("external acp down".into()));
+                }
+                Ok(self
+                    .allowed_actor
+                    .as_ref()
+                    .is_some_and(|did| identity.did() == Some(did)))
+            }
+            async fn add_actor_relationship(
+                &self,
+                _: &Did,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[String],
+            ) -> acp::Result<bool> {
+                Ok(false)
+            }
+            async fn delete_actor_relationship(
+                &self,
+                _: &Did,
+                _: &Did,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[String],
+            ) -> acp::Result<bool> {
+                Ok(false)
+            }
+        }
+
+        let gql = "query { User { name } }";
+
+        // 1. Non-transactional provider (like Vera) on a registry runner:
+        //    owner sees the row, stranger gets an empty answer from the compiled path.
+        let non_tx_acp: Arc<dyn DocumentACP> = Arc::new(NonTransactionalAcp {
+            allowed_actor: Some(alice()),
+            fail_unavailable: false,
+        });
+        let rt = Arc::new(
+            SagaxRuntime::new(SagaxConfig {
+                compile_policy: CompilePolicy::FirstRun,
+                enable_graphql_cache: true,
+                ..SagaxConfig::default()
+            })
+            .unwrap(),
+        );
+        let runner = QueryRunner::with_arc_registry_and_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+            Arc::new(DbTransactionRegistry::new(db.clone())),
+        )
+        .with_acp(non_tx_acp)
+        .with_sagax(rt.clone());
+
+        let alice_data = run_as(&runner, gql, Some(alice()), false).await;
+        assert_eq!(
+            alice_data,
+            serde_json::json!({ "User": [{ "name": "secret-row" }] })
+        );
+        assert_eq!(
+            rt.stats().answered,
+            1,
+            "owner query through OverlayReadSession must execute on sagax"
+        );
+
+        let answered_before = rt.stats().answered;
+        let stranger_data = run_as(&runner, gql, Some(dave()), false).await;
+        assert_eq!(
+            stranger_data,
+            serde_json::json!({ "User": [] }),
+            "stranger must be denied via OverlayReadSession on registry runner"
+        );
+        assert_eq!(
+            rt.stats().answered,
+            answered_before + 1,
+            "stranger denial must be answered on the compiled path"
+        );
+
+        // 2. Non-transactional failing provider on a registry runner:
+        //    non-strict hides the row on the compiled path; strict surfaces the error.
+        let failing_acp: Arc<dyn DocumentACP> = Arc::new(NonTransactionalAcp {
+            allowed_actor: None,
+            fail_unavailable: true,
+        });
+        let fail_rt = Arc::new(
+            SagaxRuntime::new(SagaxConfig {
+                compile_policy: CompilePolicy::FirstRun,
+                enable_graphql_cache: true,
+                ..SagaxConfig::default()
+            })
+            .unwrap(),
+        );
+        let fail_runner = QueryRunner::with_arc_registry_and_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+            Arc::new(DbTransactionRegistry::new(db.clone())),
+        )
+        .with_acp(failing_acp)
+        .with_sagax(fail_rt.clone());
+
+        let non_strict_data = run_as(&fail_runner, gql, Some(dave()), false).await;
+        assert_eq!(
+            non_strict_data,
+            serde_json::json!({ "User": [] }),
+            "non-strict query with failing non-transactional provider must return empty"
+        );
+        assert_eq!(
+            fail_rt.stats().answered,
+            1,
+            "non-strict failing non-transactional query must run on the compiled path"
+        );
+
+        let mut strict_req = QueryRequest::new(gql);
+        strict_req.identity = Some(dave());
+        strict_req.context = RequestContext::default().with_strict_access_reads();
+        let strict_resp = fail_runner.execute(strict_req).await;
+        assert!(
+            strict_resp.has_errors(),
+            "strict query with failing non-transactional provider must surface an error"
+        );
+    })
+    .unwrap();
+}

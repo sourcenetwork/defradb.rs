@@ -13,7 +13,7 @@ pub mod permission;
 pub mod session;
 
 pub use bitmask::{clear_mask, get_bit, set_all_bits, set_bit, words_for};
-pub use error::{ReadAccessError, ReadAccessResult};
+pub use error::{ReadAccessError, ReadAccessResult, Result};
 pub use identity::Identity;
 pub use permission::DocumentPermission;
 pub use session::{

@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use defra_core::thread_bounds::{MaybeSend, MaybeSendSync};
 
 use crate::bitmask::{clear_mask, set_bit, words_for};
-use crate::error::ReadAccessResult;
+use crate::error::Result;
 use crate::identity::Identity;
 
 /// Request scope binding a [`ReadAccessSession`] once per query.
@@ -158,7 +158,7 @@ pub enum AccessPlan {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait ReadAccessSession: MaybeSend {
     /// Classify read access up front before scanning pages.
-    async fn plan(&mut self) -> ReadAccessResult<AccessPlan>;
+    async fn plan(&mut self) -> Result<AccessPlan>;
 
     /// Whether `evaluate_mask` requires `AccessCandidate::doc_id` to be populated.
     /// Backends keyed solely by `short_id` return `false` to skip `short_id -> doc_id` lookups.
@@ -177,7 +177,7 @@ pub trait ReadAccessSession: MaybeSend {
         &mut self,
         candidates: &[AccessCandidate<'_>],
         out_mask: &mut [u64],
-    ) -> ReadAccessResult<()>;
+    ) -> Result<()>;
 }
 
 #[cfg(test)]

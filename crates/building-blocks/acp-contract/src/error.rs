@@ -18,6 +18,13 @@ pub enum ReadAccessError {
     },
 
     /// Typed host or adapter error passed through without stringifying its cause.
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(
+            erased_error_signature,
+            reason = "host and query adapters depend on acp-contract; preserve their original typed error as the source without depending on them"
+        )
+    )]
     #[error("access evaluation failed: {0}")]
     External(#[source] Box<dyn std::error::Error + Send + Sync>),
 
@@ -26,4 +33,6 @@ pub enum ReadAccessError {
     Internal(String),
 }
 
-pub type ReadAccessResult<T> = std::result::Result<T, ReadAccessError>;
+pub type Result<T, E = ReadAccessError> = std::result::Result<T, E>;
+
+pub type ReadAccessResult<T> = Result<T>;

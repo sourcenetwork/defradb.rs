@@ -8944,7 +8944,7 @@ dependencies = [
 [[package]]
 name = "sagax"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/sagax?rev=59eed49a8850cb055018448973b71143dd3c51ae#59eed49a8850cb055018448973b71143dd3c51ae"
+source = "git+https://github.com/sourcenetwork/sagax?rev=04081869e8238ace7c5adba61b8207c422d7bd32#04081869e8238ace7c5adba61b8207c422d7bd32"
 dependencies = [
  "kovan",
  "rapidhash",
@@ -8960,7 +8960,7 @@ dependencies = [
 [[package]]
 name = "sagax-cache"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/sagax?rev=59eed49a8850cb055018448973b71143dd3c51ae#59eed49a8850cb055018448973b71143dd3c51ae"
+source = "git+https://github.com/sourcenetwork/sagax?rev=04081869e8238ace7c5adba61b8207c422d7bd32#04081869e8238ace7c5adba61b8207c422d7bd32"
 dependencies = [
  "blake3",
  "kovan",
@@ -8978,7 +8978,7 @@ dependencies = [
 [[package]]
 name = "sagax-core"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/sagax?rev=59eed49a8850cb055018448973b71143dd3c51ae#59eed49a8850cb055018448973b71143dd3c51ae"
+source = "git+https://github.com/sourcenetwork/sagax?rev=04081869e8238ace7c5adba61b8207c422d7bd32#04081869e8238ace7c5adba61b8207c422d7bd32"
 dependencies = [
  "blake3",
  "kovan",
@@ -8989,7 +8989,7 @@ dependencies = [
 [[package]]
 name = "sagax-data"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/sagax?rev=59eed49a8850cb055018448973b71143dd3c51ae#59eed49a8850cb055018448973b71143dd3c51ae"
+source = "git+https://github.com/sourcenetwork/sagax?rev=04081869e8238ace7c5adba61b8207c422d7bd32#04081869e8238ace7c5adba61b8207c422d7bd32"
 dependencies = [
  "blake3",
  "rapidhash",
@@ -8999,7 +8999,7 @@ dependencies = [
 [[package]]
 name = "sagax-jit"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/sagax?rev=59eed49a8850cb055018448973b71143dd3c51ae#59eed49a8850cb055018448973b71143dd3c51ae"
+source = "git+https://github.com/sourcenetwork/sagax?rev=04081869e8238ace7c5adba61b8207c422d7bd32#04081869e8238ace7c5adba61b8207c422d7bd32"
 dependencies = [
  "blake3",
  "cranelift-codegen",
@@ -9014,7 +9014,7 @@ dependencies = [
 [[package]]
 name = "sagax-plan"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/sagax?rev=59eed49a8850cb055018448973b71143dd3c51ae#59eed49a8850cb055018448973b71143dd3c51ae"
+source = "git+https://github.com/sourcenetwork/sagax?rev=04081869e8238ace7c5adba61b8207c422d7bd32#04081869e8238ace7c5adba61b8207c422d7bd32"
 dependencies = [
  "blake3",
  "rapidhash",
@@ -9024,7 +9024,7 @@ dependencies = [
 [[package]]
 name = "sagax-simd"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/sagax?rev=59eed49a8850cb055018448973b71143dd3c51ae#59eed49a8850cb055018448973b71143dd3c51ae"
+source = "git+https://github.com/sourcenetwork/sagax?rev=04081869e8238ace7c5adba61b8207c422d7bd32#04081869e8238ace7c5adba61b8207c422d7bd32"
 dependencies = [
  "rapidhash",
  "sagax-core",
@@ -9033,7 +9033,7 @@ dependencies = [
 [[package]]
 name = "sagax-vm"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/sagax?rev=59eed49a8850cb055018448973b71143dd3c51ae#59eed49a8850cb055018448973b71143dd3c51ae"
+source = "git+https://github.com/sourcenetwork/sagax?rev=04081869e8238ace7c5adba61b8207c422d7bd32#04081869e8238ace7c5adba61b8207c422d7bd32"
 dependencies = [
  "blake3",
  "rapidhash",
