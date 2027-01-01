@@ -5,8 +5,8 @@
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
+use crate::fetcher::ViewCacheRow;
 use crate::planner::Doc;
-use serde_json::Value as JsonValue;
 
 /// Serialize a Doc for view cache storage.
 ///
@@ -18,14 +18,12 @@ pub fn marshal_view_item(doc: &Doc, mapping: &DocumentMapping) -> Result<Vec<u8>
         .map_err(|e| QueryError::internal(format!("failed to serialize view cache item: {}", e)))
 }
 
-/// Deserialize cached bytes back to a Doc.
+/// Turn a stored row back into a Doc.
 ///
 /// Expects a JSON object with field values keyed by field name.
 /// Reconstructs a Doc with values at the correct mapping indexes.
-pub fn unmarshal_view_item(bytes: &[u8], mapping: &DocumentMapping) -> Result<Doc> {
-    let json: JsonValue = serde_json::from_slice(bytes).map_err(|e| {
-        QueryError::internal(format!("failed to deserialize view cache item: {}", e))
-    })?;
+pub fn unmarshal_view_item(row: ViewCacheRow, mapping: &DocumentMapping) -> Result<Doc> {
+    let json = row.into_json()?;
 
     let obj = json
         .as_object()
@@ -61,6 +59,30 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn stored(bytes: &'static [u8]) -> ViewCacheRow {
+        ViewCacheRow::Bytes(bytes::Bytes::from_static(bytes))
+    }
+
+    #[test]
+    fn a_row_reads_the_same_as_bytes_and_as_json() {
+        let mut mapping = DocumentMapping::new();
+        mapping.add(0, "name");
+        mapping.add(1, "score");
+        mapping.add_render_key(0, "alias");
+        mapping.add_render_key(1, "score");
+        let row = json!({"name": "Alice", "score": 0.1, "nested": {"list": [1, -2, null]}});
+        let bytes = serde_json::to_vec(&row).unwrap();
+
+        let from_bytes = unmarshal_view_item(ViewCacheRow::Bytes(bytes.into()), &mapping).unwrap();
+        let from_json = unmarshal_view_item(ViewCacheRow::Json(row), &mapping).unwrap();
+
+        assert_eq!(
+            mapping.render_doc_to_json(&from_bytes),
+            mapping.render_doc_to_json(&from_json)
+        );
+        assert_eq!(from_json.get(1), Some(&json!(0.1)));
+    }
+
     #[test]
     fn test_marshal_unmarshal_roundtrip() {
         // Create a mapping with some fields
@@ -82,7 +104,7 @@ mod tests {
         let bytes = marshal_view_item(&doc, &mapping).unwrap();
 
         // Unmarshal
-        let restored = unmarshal_view_item(&bytes, &mapping).unwrap();
+        let restored = unmarshal_view_item(ViewCacheRow::Bytes(bytes.into()), &mapping).unwrap();
 
         // Verify
         assert_eq!(restored.get(0), Some(&json!("bae-123")));
@@ -99,7 +121,7 @@ mod tests {
         mapping.add_render_key(1, "name");
 
         let json_bytes = br#"{"_docID":"bae-456","name":null}"#;
-        let doc = unmarshal_view_item(json_bytes, &mapping).unwrap();
+        let doc = unmarshal_view_item(stored(json_bytes), &mapping).unwrap();
 
         assert_eq!(doc.get(0), Some(&json!("bae-456")));
         assert_eq!(doc.get(1), Some(&json!(null)));
@@ -113,7 +135,7 @@ mod tests {
         mapping.add(2, "score");
         mapping.add_render_key(1, "name");
 
-        let doc = unmarshal_view_item(br#"{"name":"Alice","score":7}"#, &mapping).unwrap();
+        let doc = unmarshal_view_item(stored(br#"{"name":"Alice","score":7}"#), &mapping).unwrap();
 
         assert_eq!(doc.get(1), Some(&json!("Alice")));
         assert_eq!(doc.get(2), Some(&json!(7)));
@@ -127,7 +149,7 @@ mod tests {
         mapping.add(1, "name");
         mapping.add_render_key(1, "userName");
 
-        let doc = unmarshal_view_item(br#"{"name":"Alice"}"#, &mapping).unwrap();
+        let doc = unmarshal_view_item(stored(br#"{"name":"Alice"}"#), &mapping).unwrap();
 
         assert_eq!(doc.get(1), Some(&json!("Alice")));
         assert_eq!(

@@ -795,8 +795,8 @@ impl Node {
             &(dyn db::block::compaction::CheckpointVerifier + Send + Sync),
         >,
     > {
-        self.checkpoint_verifier.as_deref().map(|verifier| {
-            db::block::compaction::CheckpointStore::new(self.database.as_ref(), verifier)
+        self.state().checkpoint_verifier.as_deref().map(|verifier| {
+            db::block::compaction::CheckpointStore::new(self.database().as_ref(), verifier)
         })
     }
 

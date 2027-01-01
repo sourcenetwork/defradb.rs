@@ -319,6 +319,9 @@ pub(crate) fn compute_document_blocks_with_inputs(
             &crate::block::heads::document::name(field_name, &field_cid),
             priority,
         );
+        if field_block.is_encrypted() {
+            crate::block::heads::document::mark_encrypted(&mut head_write);
+        }
         headstore_entries.push((
             priority_index_key(identity.doc_short_id, priority, field_cid),
             vec![],

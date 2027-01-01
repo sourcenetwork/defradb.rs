@@ -119,6 +119,20 @@ impl PincTransport {
         self.publishes.snapshot()
     }
 
+    /// Whether a topic message published now is sent to anyone: a node with
+    /// no hub and no connected peer publishes to nobody.
+    pub async fn publish_reaches(&self) -> PincResult<bool> {
+        self.send_command(|reply| Command::PublishReaches { reply })
+            .await
+            .map_err(PincError::P2p)
+    }
+
+    /// Signs messages as this node, with the identity its connections
+    /// authenticate.
+    pub fn message_signer(&self) -> crate::MessageSigner {
+        crate::MessageSigner::new(self.identity.clone())
+    }
+
     /// Open a stream for `protocol` to `peer_id`, dialing `addrs` if the two
     /// nodes share no connection, and write `request` as its first message.
     /// The peer serves it if it registered `protocol`.

@@ -373,6 +373,7 @@ impl<'a> SdlParser<'a> {
         directives: &[Directive<'_, String>],
     ) -> Result<ParsedTypeDirectives> {
         let mut result = ParsedTypeDirectives::default();
+        let mut storage = None;
         let type_name = self.current_type.clone().unwrap_or_default();
 
         for directive in directives {
@@ -408,9 +409,21 @@ impl<'a> SdlParser<'a> {
                     }
                 }
                 "materialized" => {
-                    result.is_materialized = self
-                        .get_bool_with_warning(directive, "if", &type_name, None)
-                        .unwrap_or(true);
+                    return Err(QueryError::ViewSettingDirective(format!(
+                        "@materialized is replaced by @storage: use @storage(mode: Dagless) \
+                         or @storage(mode: OnDemand). Collection: {type_name}"
+                    )));
+                }
+                "storage" => {
+                    storage = Some(self.parse_view_setting(directive, &type_name)?);
+                }
+                "headMerge" => {
+                    result.view_settings.head_merge =
+                        self.parse_view_setting(directive, &type_name)?;
+                }
+                "sourceRetention" => {
+                    result.view_settings.source_retention =
+                        self.parse_view_setting(directive, &type_name)?;
                 }
                 "downsample" => {
                     let interval = match get_directive_arg(directive, "interval") {
@@ -456,7 +469,6 @@ impl<'a> SdlParser<'a> {
                     {
                         return Err(QueryError::parse("@downsample retention must not be empty"));
                     }
-                    result.is_materialized = true;
                     result.downsample_interval = Some(interval);
                     result.downsample_time_field = Some(time_field);
                     result.downsample_retention = retention;
@@ -489,7 +501,39 @@ impl<'a> SdlParser<'a> {
             }
         }
 
+        if self.views && result.downsample_interval.is_none() {
+            let dagless = std::mem::take(&mut result.is_dagless);
+            result.view_settings.storage = view_storage(dagless, storage, &type_name)?;
+        } else {
+            result.view_settings.storage = storage.unwrap_or_default();
+        }
         Ok(result)
+    }
+
+    /// The value a view setting directive's `mode` names. Only a view's SDL
+    /// may carry one.
+    fn parse_view_setting<T>(&self, directive: &Directive<'_, String>, type_name: &str) -> Result<T>
+    where
+        T: schema::ViewSetting,
+    {
+        if !self.views {
+            return Err(QueryError::ViewSettingDirective(format!(
+                "@{} is only allowed on a view. Collection: {type_name}",
+                T::DIRECTIVE
+            )));
+        }
+        let mode = match get_directive_arg(directive, "mode") {
+            Some(graphql_parser::schema::Value::Enum(mode))
+            | Some(graphql_parser::schema::Value::String(mode)) => mode.clone(),
+            Some(other) => other.to_string(),
+            None => {
+                return Err(QueryError::ViewSettingDirective(format!(
+                    "@{} directive requires a 'mode' argument",
+                    T::DIRECTIVE
+                )))
+            }
+        };
+        T::parse(&mode).ok_or_else(|| QueryError::ViewSettingDirective(T::directive_refusal(&mode)))
     }
 
     /// `@crdt(type: "<native>")`, or `@crdt(custom: "<name>")` for a type
@@ -1246,4 +1290,28 @@ fn read_includes_value(value: &SchemaValue<'_>) -> Vec<(String, Option<bool>)> {
             _ => None,
         })
         .collect()
+}
+
+/// The storage the directives of the added view `type_name` give it
+/// (`ViewSettings.viewStorage`): `@dagless` there is
+/// `@storage(mode: Dagless)`, not the `@dagless` of a collection
+/// (`defra.view.settings.storage.dagless_directive`).
+fn view_storage(
+    dagless: bool,
+    mode: Option<schema::ViewStorage>,
+    type_name: &str,
+) -> Result<schema::ViewStorage> {
+    use schema::{ViewSetting, ViewStorage};
+    match mode {
+        Some(mode) if dagless && mode != ViewStorage::Dagless => {
+            Err(QueryError::ViewSettingDirective(format!(
+                "@dagless is @storage(mode: Dagless) on a view, so it cannot be combined with \
+                 @storage(mode: {}). Collection: {type_name}",
+                mode.name()
+            )))
+        }
+        Some(mode) => Ok(mode),
+        None if dagless => Ok(ViewStorage::Dagless),
+        None => Ok(ViewStorage::ADDED),
+    }
 }

@@ -3141,6 +3141,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "views",
  "web-time",
  "workers",
  "zanzibar",
@@ -3399,6 +3400,7 @@ dependencies = [
  "mantra-macros",
  "nuclei",
  "p2p",
+ "prolly",
  "query",
  "rapidhash",
  "regolith",
@@ -3410,9 +3412,11 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "storage",
+ "telemetry",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "views",
  "web-time",
  "workers",
  "zeroize",
@@ -3455,6 +3459,7 @@ dependencies = [
  "pinc-connect",
  "pinc-core",
  "pinc-crypto",
+ "prolly",
  "rand 0.10.3",
  "rapidhash",
  "regolith",
@@ -5351,6 +5356,7 @@ dependencies = [
  "hex",
  "http",
  "identity",
+ "ipld-core",
  "keyring 0.5.0",
  "kovan",
  "kovan-channel",
@@ -5363,6 +5369,7 @@ dependencies = [
  "paste",
  "pinc-crypto",
  "proc-macro2",
+ "prolly",
  "query",
  "rapidhash",
  "rcgen",
@@ -5381,6 +5388,7 @@ dependencies = [
  "tempfile",
  "testo",
  "thiserror 2.0.21",
+ "tracing",
  "tracing-subscriber",
  "vera",
  "vera-client",
@@ -5391,6 +5399,7 @@ dependencies = [
  "vera-harness",
  "vera-modules",
  "vera-node",
+ "views",
  "wat",
  "workers",
  "zeroize",
@@ -11497,6 +11506,30 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "views"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "cid",
+ "datastore",
+ "defra-core",
+ "futures",
+ "lens",
+ "mantra-macros",
+ "prolly",
+ "query",
+ "rapidhash",
+ "regolith",
+ "schema",
+ "serde",
+ "serde_json",
+ "storage",
+ "thiserror 2.0.21",
+ "tracing",
+ "workers",
+]
 
 [[package]]
 name = "wait-timeout"

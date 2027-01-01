@@ -143,11 +143,15 @@ fn changed_lens_stays_visible_without_discarding_ordinary_replacements() {
                 .await
                 .unwrap();
             if proof {
-                assert!(
-                    !cache_migrated_document_with_indexes(&store, &system, &collection, &doc, None)
-                        .await
-                        .unwrap()
-                );
+                assert!(!cache_migrated_document_with_indexes(
+                    &store,
+                    &system,
+                    &collection,
+                    &doc,
+                    None
+                )
+                .await
+                .unwrap());
             }
             assert_eq!(
                 cache_migrated_document(&store, &system, &collection, &doc)
@@ -323,16 +327,14 @@ fn an_unchanged_projection_of_an_older_version_is_written_back() {
         let (db, collection, doc, short_id) = older_entry(false).await;
         let (before, _) = stored_entry(&db, &collection, short_id).await;
         let txn = db.new_txn(false).await.unwrap();
-        assert!(
-            cache_migrated_document(
-                &txn.datastore().unwrap(),
-                &txn.systemstore().unwrap(),
-                &collection,
-                &doc
-            )
-            .await
-            .unwrap()
-        );
+        assert!(cache_migrated_document(
+            &txn.datastore().unwrap(),
+            &txn.systemstore().unwrap(),
+            &collection,
+            &doc
+        )
+        .await
+        .unwrap());
         txn.force_commit().await.unwrap();
         let (after, version) = stored_entry(&db, &collection, short_id).await;
         assert_eq!(version.as_deref(), Some(collection.version_id()));
@@ -349,32 +351,34 @@ fn an_unchanged_projection_of_an_older_version_is_written_back() {
 #[mantra_macros::req_test("defra.retention.checkpoint")]
 fn an_update_carries_a_lens_change_to_another_proof_field() {
     workers::block_on(async {
-        let (db, collection, mut doc, short_id) = older_entry(true).await;
-        let (before, _) = stored_entry(&db, &collection, short_id).await;
-        doc.set("note", NormalValue::String("new".into())).unwrap();
-        AutoCommitMutator::new(db.clone())
-            .update("Entry", doc, ["note".to_string()].into_iter().collect())
-            .await
-            .unwrap();
-        let (after, version) = stored_entry(&db, &collection, short_id).await;
-        assert_eq!(version.as_deref(), Some(collection.version_id()));
-        for field in ["created", "tags", "emptyTags"] {
+        for note in ["new", "keep"] {
+            let (db, collection, mut doc, short_id) = older_entry(true).await;
+            let (before, _) = stored_entry(&db, &collection, short_id).await;
+            doc.set("note", NormalValue::String(note.into())).unwrap();
+            AutoCommitMutator::new(db.clone())
+                .update("Entry", doc, ["note".to_string()].into_iter().collect())
+                .await
+                .unwrap();
+            let (after, version) = stored_entry(&db, &collection, short_id).await;
+            assert_eq!(version.as_deref(), Some(collection.version_id()));
+            for field in ["created", "tags", "emptyTags"] {
+                assert_eq!(
+                    crdt::field::LwwField::winner_digest(part_named(&before, field).part()),
+                    crdt::field::LwwField::winner_digest(part_named(&after, field).part()),
+                    "{field}"
+                );
+            }
+            let title = part_named(&after, "title");
             assert_eq!(
-                crdt::field::LwwField::winner_digest(part_named(&before, field).part()),
-                crdt::field::LwwField::winner_digest(part_named(&after, field).part()),
-                "{field}"
+                title.materialize(collection.crdts()),
+                Some(NormalValue::String("lensed".into()))
+            );
+            assert_eq!(title.priority, part_named(&before, "title").priority + 1);
+            assert_ne!(
+                crdt::field::LwwField::winner_digest(title.part()),
+                crdt::field::LwwField::winner_digest(part_named(&before, "title").part())
             );
         }
-        let title = part_named(&after, "title");
-        assert_eq!(
-            title.materialize(collection.crdts()),
-            Some(NormalValue::String("lensed".into()))
-        );
-        assert_eq!(title.priority, part_named(&before, "title").priority + 1);
-        assert_ne!(
-            crdt::field::LwwField::winner_digest(title.part()),
-            crdt::field::LwwField::winner_digest(part_named(&before, "title").part())
-        );
     })
     .unwrap();
 }

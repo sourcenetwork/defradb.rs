@@ -32,7 +32,7 @@ impl Node {
         peer: &str,
         collection_id: &str,
     ) -> Result<Option<u64>> {
-        let verifier = self.checkpoint_verifier.clone().ok_or_else(|| {
+        let verifier = self.state().checkpoint_verifier.clone().ok_or_else(|| {
             db::Error::Other("collection watermark verifier is not configured".into())
         })?;
         let transport = self

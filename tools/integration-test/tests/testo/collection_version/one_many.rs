@@ -28,7 +28,7 @@ fn collection_version_one_many_primary() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "User",
                             "PreviousVersion": null,
@@ -67,7 +67,7 @@ fn collection_version_one_many_primary() {
                         })),
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Dog",
                             "PreviousVersion": null,
@@ -147,7 +147,7 @@ fn collection_version_one_many_self_reference_many_field_lexographically_first()
                         m::object(json!({
                             "Name": "User",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [
@@ -222,7 +222,7 @@ fn collection_version_one_many_self_reference_one_field_lexographically_first() 
                         m::object(json!({
                             "Name": "User",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [
@@ -300,7 +300,7 @@ fn collection_version_one_many_self_using_actual_name() {
                         m::object(json!({
                             "Name": "User",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [

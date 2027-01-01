@@ -40,6 +40,20 @@
 \* What must never happen: a node the live root names is missing from the
 \* store (SweepKeepsLiveRoots).
 \*
+\* A second kind of writer follows the same steps: a view transaction that
+\* edits a generation's view-level tree (`TreeEdits::apply` and
+\* `TxnNodes::write` in crates/database/views/src/tree/edits.rs and
+\* crates/database/views/src/tree/node_store.rs). Its root is one key per
+\* generation (`ViewTreeRootKey`, `h/vp/`), read with a validated get; it
+\* stages every node its edit put that the new root reaches and the root
+\* together in that transaction (the PublishWithNodes guard); every other
+\* node the new root names is a node of the tree under the root it read,
+\* so it reuses only what that root proves (ProveReuse). The sweep reads
+\* those roots wherever it reads the trees' own (`all_roots`,
+\* `view_tree_roots`): in the snapshot it marks from, and validated in the
+\* transaction that deletes, so each root key is one more live root of this
+\* model, kept by the same guards.
+\*
 \* Each tree's roots use an ordinary key. Regolith refuses a delete whose
 \* validated scan of the roots prefix saw any tree's key change or a new
 \* tree's key appear. The snapshot mark reads only content-addressed
