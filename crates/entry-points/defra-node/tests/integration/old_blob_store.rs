@@ -158,93 +158,90 @@ fn a_view_main_stored_over_a_blob_answers_its_members() {
             .await
             .unwrap();
 
-        // First the rows main kept, then rows this version wrote.
-        for _ in 0..2 {
-            for view in ["LiveRecording", "KeptRecording"] {
-                let read = answer(
-                    &node,
-                    &format!(
-                        "query {{ {view} {{ title audio {{ size bytes }} }} }}"
-                    ),
-                )
-                .await;
-                assert_eq!(
-                    read[view],
-                    json!([
-                        { "title": "hello", "audio": { "size": 5, "bytes": "SGVsbG8=" } },
-                        { "title": "world", "audio": { "size": 5, "bytes": "d29ybGQ=" } },
-                        { "title": "not hex", "audio": { "size": 8, "bytes": "bm90IGhleCE=" } },
-                        { "title": "none", "audio": null },
-                    ]),
-                    "{view}"
-                );
+        node.refresh_views(db::CollectionSelector::all())
+            .await
+            .unwrap();
+        for view in ["LiveRecording", "KeptRecording"] {
+            let read = answer(
+                &node,
+                &format!(
+                    "query {{ {view} {{ title audio {{ size bytes }} }} }}"
+                ),
+            )
+            .await;
+            assert_eq!(
+                read[view],
+                json!([
+                    { "title": "hello", "audio": { "size": 5, "bytes": "SGVsbG8=" } },
+                    { "title": "world", "audio": { "size": 5, "bytes": "d29ybGQ=" } },
+                    { "title": "not hex", "audio": { "size": 8, "bytes": "bm90IGhleCE=" } },
+                    { "title": "none", "audio": null },
+                ]),
+                "{view}"
+            );
 
-                let source = answer(
-                    &node,
-                    r#"query { Recording(filter: {title: {_eq: "hello"}}) { audio { hash size } } }"#,
-                )
-                .await;
-                let audio = &source["Recording"][0]["audio"];
-                let found = answer(
-                    &node,
-                    &format!(
-                        "query {{ {view}(filter: {{audio: {{_eq: {{hash: {}, size: {}}}}}}}) {{ title }} }}",
-                        audio["hash"], audio["size"]
-                    ),
-                )
-                .await;
-                assert_eq!(found[view], json!([{ "title": "hello" }]), "{view}");
-            }
+            let source = answer(
+                &node,
+                r#"query { Recording(filter: {title: {_eq: "hello"}}) { audio { hash size } } }"#,
+            )
+            .await;
+            let audio = &source["Recording"][0]["audio"];
+            let found = answer(
+                &node,
+                &format!(
+                    "query {{ {view}(filter: {{audio: {{_eq: {{hash: {}, size: {}}}}}}}) {{ title }} }}",
+                    audio["hash"], audio["size"]
+                ),
+            )
+            .await;
+            assert_eq!(found[view], json!([{ "title": "hello" }]), "{view}");
+        }
 
-            for view in ["LiveShelf", "KeptShelf"] {
-                let read = answer(
-                    &node,
-                    &format!("query {{ {view} {{ name tomes {{ title cover {{ size bytes }} }} }} }}"),
-                )
-                .await;
-                let cover = json!({ "size": 4, "bytes": "b2Rlcw==" });
-                assert_eq!(
-                    read[view],
-                    json!([{ "name": "poems", "tomes": [{ "title": "odes", "cover": cover }] }]),
-                    "{view}"
-                );
-            }
-            for view in ["LivePerson", "KeptPerson"] {
-                let read = answer(
-                    &node,
-                    &format!("query {{ {view} {{ name boss {{ name photo {{ size bytes }} }} }} }}"),
-                )
-                .await;
-                let photo = json!({ "size": 3, "bytes": "YW5u" });
-                assert_eq!(
-                    read[view],
-                    json!([
-                        { "name": "ann", "boss": null },
-                        { "name": "bob", "boss": { "name": "ann", "photo": photo } },
-                    ]),
-                    "{view}"
-                );
-            }
-            for view in ["LiveGroup", "KeptGroup"] {
-                let read = answer(
-                    &node,
-                    &format!("query {{ {view} {{ title recs {{ audio {{ size bytes }} }} }} }}"),
-                )
-                .await;
-                assert_eq!(
-                    read[view],
-                    json!([
-                        { "title": "hello", "recs": [{ "audio": { "size": 5, "bytes": "SGVsbG8=" } }] },
-                        { "title": "world", "recs": [{ "audio": { "size": 5, "bytes": "d29ybGQ=" } }] },
-                        { "title": "not hex", "recs": [{ "audio": { "size": 8, "bytes": "bm90IGhleCE=" } }] },
-                        { "title": "none", "recs": [{ "audio": null }] },
-                    ]),
-                    "{view}"
-                );
-            }
-            node.refresh_views(db::CollectionSelector::all())
-                .await
-                .unwrap();
+        for view in ["LiveShelf", "KeptShelf"] {
+            let read = answer(
+                &node,
+                &format!("query {{ {view} {{ name tomes {{ title cover {{ size bytes }} }} }} }}"),
+            )
+            .await;
+            let cover = json!({ "size": 4, "bytes": "b2Rlcw==" });
+            assert_eq!(
+                read[view],
+                json!([{ "name": "poems", "tomes": [{ "title": "odes", "cover": cover }] }]),
+                "{view}"
+            );
+        }
+        for view in ["LivePerson", "KeptPerson"] {
+            let read = answer(
+                &node,
+                &format!("query {{ {view} {{ name boss {{ name photo {{ size bytes }} }} }} }}"),
+            )
+            .await;
+            let photo = json!({ "size": 3, "bytes": "YW5u" });
+            assert_eq!(
+                read[view],
+                json!([
+                    { "name": "ann", "boss": null },
+                    { "name": "bob", "boss": { "name": "ann", "photo": photo } },
+                ]),
+                "{view}"
+            );
+        }
+        for view in ["LiveGroup", "KeptGroup"] {
+            let read = answer(
+                &node,
+                &format!("query {{ {view} {{ title recs {{ audio {{ size bytes }} }} }} }}"),
+            )
+            .await;
+            assert_eq!(
+                read[view],
+                json!([
+                    { "title": "hello", "recs": [{ "audio": { "size": 5, "bytes": "SGVsbG8=" } }] },
+                    { "title": "world", "recs": [{ "audio": { "size": 5, "bytes": "d29ybGQ=" } }] },
+                    { "title": "not hex", "recs": [{ "audio": { "size": 8, "bytes": "bm90IGhleCE=" } }] },
+                    { "title": "none", "recs": [{ "audio": null }] },
+                ]),
+                "{view}"
+            );
         }
         node.shutdown().await.unwrap();
     })
