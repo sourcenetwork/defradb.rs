@@ -47,9 +47,10 @@ single-active-version invariant, blockstore cache↔storage coherence. (Full row
 
 ### Out of scope — 28 crates
 `survey/INDEX.md` §3 explains which wiring is out of scope in each crate.
-The CLI models three rules: checking the client endpoint scheme, resolving
-relative paths exactly once, and publishing generated SDL without clobbering
-an existing file or a concurrent creator's output (`CliSdlPublish`).
+The [CLI survey](survey/cli.md#candidates) covers endpoint validation,
+root-relative paths, Go config keys and legacy network settings. It also
+covers how `CliSdlPublish` protects an existing file or a concurrent
+creator's output unless the caller requests `--overwrite`.
 
 ## Build / run everything
 
