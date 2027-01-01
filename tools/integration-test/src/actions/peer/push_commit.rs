@@ -182,7 +182,7 @@ impl PushCommit {
         let pushed = update.as_ref().unwrap_or(genesis);
         let (peer, reply) = edge::testing::edge()
             .block_on(async {
-                let peer = HostilePeer::dial_serving(addresses, pushed.blocks.clone()).await;
+                let peer = HostilePeer::dial_giving(addresses, pushed).await;
                 let reply = peer
                     .push_root(pushed, pushed.root, self.collection_id.as_str())
                     .await;

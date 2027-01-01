@@ -77,7 +77,7 @@ impl DbMergeHandler {
         else {
             return Ok(());
         };
-        let deleted = build_deleted_key(collection.collection_id(), context.doc_short_id);
+        let deleted = collection.deleted_key(context.doc_short_id);
         if datastore
             .has(&deleted)
             .await

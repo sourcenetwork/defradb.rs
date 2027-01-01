@@ -5,10 +5,34 @@
 
 use rapidhash::{HashMapExt, RapidHashMap};
 
+use crate::document::DocumentMapping;
 use crate::error::Result;
-use crate::mapper::Select;
+use crate::mapper::{Limit, OrderBy, Select};
 use crate::plan::{CachedViewFetcher, LimitNode, OrderByNode, SelectNode};
 use crate::planner::{PlanNode, PlanResult, Planner};
+
+/// `plan`, the rows of a view, in the order and page a query of the view
+/// asks for.
+pub(super) fn order_and_limit(
+    mut plan: Box<dyn PlanNode>,
+    order_by: Option<&OrderBy>,
+    limit: Option<&Limit>,
+    mapping: &DocumentMapping,
+) -> Box<dyn PlanNode> {
+    // A limit of 0 is none.
+    let count = limit.and_then(|limit| limit.limit.filter(|count| *count > 0));
+    let offset = limit.map_or(0, |limit| limit.offset);
+    if let Some(order_by) = order_by {
+        plan = Box::new(
+            OrderByNode::new(plan, order_by.clone(), mapping.clone())
+                .with_fetch_limit(count, offset),
+        );
+    }
+    if count.is_some() || offset > 0 {
+        plan = Box::new(LimitNode::new(plan, count, offset));
+    }
+    plan
+}
 
 impl Planner {
     /// Build a plan for a materialized view.
@@ -34,7 +58,7 @@ impl Planner {
         }
 
         // Wrap in SelectNode (matches Go's structure: selectNode -> scanNode)
-        let mut plan: Box<dyn PlanNode> = if let Some(ref filter) = select.filter {
+        let plan: Box<dyn PlanNode> = if let Some(ref filter) = select.filter {
             Box::new(
                 SelectNode::new(Box::new(fetcher), mapping.clone()).with_filter(filter.clone()),
             )
@@ -42,21 +66,10 @@ impl Planner {
             Box::new(SelectNode::new(Box::new(fetcher), mapping.clone()))
         };
 
-        if let Some(ref order_by) = select.order_by {
-            let mut order = OrderByNode::new(plan, order_by.clone(), mapping.clone());
-            if let Some(ref limit) = select.limit {
-                order =
-                    order.with_fetch_limit(limit.limit.filter(|limit| *limit > 0), limit.offset);
-            }
-            plan = Box::new(order);
-        }
-
-        if let Some(ref limit) = select.limit {
-            let effective_limit = limit.limit.filter(|limit| *limit > 0);
-            if effective_limit.is_some() || limit.offset > 0 {
-                plan = Box::new(LimitNode::new(plan, effective_limit, limit.offset));
-            }
-        }
+        // Stored rows come in row key order, so an order with no keys of its
+        // own is already theirs.
+        let order_by = select.order_by.as_ref().filter(|order| !order.is_empty());
+        let plan = order_and_limit(plan, order_by, select.limit.as_ref(), &mapping);
 
         Ok(PlanResult {
             plan,

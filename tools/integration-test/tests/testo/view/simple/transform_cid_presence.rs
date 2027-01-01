@@ -29,7 +29,7 @@ fn add_view_blank_transform_cid_fails_and_creates_no_view() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#

@@ -209,7 +209,7 @@ const wasmCrates = [
   "crates/building-blocks/car", "crates/building-blocks/chunk-split", "crates/building-blocks/crdt",
   "crates/building-blocks/document", "crates/building-blocks/identity", "crates/building-blocks/inputs",
   "crates/building-blocks/telemetry", "crates/building-blocks/zanzibar", "crates/database/db",
-  "crates/database/kms", "crates/engine/acp", "crates/engine/blockstore", "crates/engine/datastore",
+  "crates/database/kms", "crates/database/views", "crates/engine/acp", "crates/engine/blockstore", "crates/engine/datastore",
   "crates/engine/query", "crates/engine/storage", "crates/engine/vera", "crates/engine/vera-delegation",
   "crates/foundation/crypto", "crates/foundation/cursor", "crates/foundation/defra-core",
   "crates/foundation/edge", "crates/foundation/events", "crates/foundation/lens", "crates/foundation/pieces",
