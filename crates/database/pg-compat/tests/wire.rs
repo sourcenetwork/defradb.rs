@@ -1272,6 +1272,7 @@ fn a_full_listener_keeps_its_clients_and_refuses_an_extra_socket() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.missing_relation")]
 #[mantra_macros::req_test("defra.pg_compat.write_lookup")]
 fn failed_write_schema_lookup_cannot_dispatch_an_untyped_mutation() {
     struct Provider(StaticCollectionProvider);
@@ -1311,6 +1312,8 @@ fn failed_write_schema_lookup_cannot_dispatch_an_untyped_mutation() {
             "INSERT INTO Broken (name) VALUES (42)",
             "UPDATE Broken SET name = 42 WHERE name = 7",
             "DELETE FROM Broken WHERE name = 42",
+            "SELECT name FROM Broken",
+            "SELECT DISTINCT name FROM Broken",
             "SELECT name FROM Broken WHERE name = 42",
             "SELECT name FROM Users UNION SELECT name FROM Broken",
         ] {
@@ -1324,15 +1327,26 @@ fn failed_write_schema_lookup_cannot_dispatch_an_untyped_mutation() {
             );
             assert!(executor.dispatched.is_empty(), "{sql}");
         }
-        let (kinds, body) = statement(&mut client, "INSERT INTO Missing (name) VALUES (42)").await;
-        assert_eq!(kinds, b"EZ");
-        assert_eq!(
-            error_fields(&body),
-            (
-                "42P01".into(),
-                r#"relation "Missing" does not exist"#.into()
-            )
-        );
+        for sql in [
+            "SELECT name FROM Missing",
+            "SELECT DISTINCT name FROM Missing",
+            "SELECT COUNT(*) FROM Missing",
+            "INSERT INTO Missing (name) VALUES (42)",
+            "UPDATE Missing SET name = 'Alice' WHERE name = 'Ada'",
+            "DELETE FROM Missing WHERE name = 'Alice'",
+        ] {
+            let (kinds, body) = statement(&mut client, sql).await;
+            assert_eq!(kinds, b"EZ", "{sql}");
+            assert_eq!(
+                error_fields(&body),
+                (
+                    "42P01".into(),
+                    r#"relation "Missing" does not exist"#.into()
+                ),
+                "{sql}"
+            );
+            assert!(executor.dispatched.is_empty(), "{sql}");
+        }
         assert_eq!(statement(&mut client, "SELECT 1").await.0, b"TDCZ");
         assert!(executor.dispatched.is_empty());
         assert_eq!(
@@ -1383,6 +1397,8 @@ fn translation_and_results_use_the_transaction_schema() {
         assert!(executor.dispatched.is_empty());
         for (sql, frames) in [
             (count, &b"TDCZ"[..]),
+            ("SELECT name FROM Users", b"TCZ"),
+            ("SELECT DISTINCT name FROM Users", b"TCZ"),
             ("SELECT name FROM Users WHERE name = 42", b"TCZ"),
             ("SELECT DISTINCT name FROM Users WHERE name = 42", b"TCZ"),
             (

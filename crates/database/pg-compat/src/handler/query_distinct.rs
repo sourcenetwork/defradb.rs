@@ -1,9 +1,6 @@
-use futures::Sink;
 use identity::auth::Caller;
 use pgwire::api::results::Response;
-use pgwire::api::ClientInfo;
 use pgwire::error::PgWireResult;
-use pgwire::messages::PgWireBackendMessage;
 use rapidhash::{HashSetExt, RapidHashSet};
 
 use crate::bridge::SqlStatement;
@@ -12,18 +9,15 @@ use crate::encode;
 use super::{pg_error, DefraQueryHandler};
 
 impl DefraQueryHandler {
-    pub(super) async fn handle_distinct<C>(
+    pub(super) async fn handle_distinct(
         &self,
         inner: SqlStatement,
-        _client: &mut C,
-        txn_id: Option<String>,
-        caller: Option<Caller>,
-    ) -> PgWireResult<Response>
-    where
-        C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
-    {
-        let graphql = match &inner {
-            SqlStatement::Query(g) => g.clone(),
+        collection: &schema::CollectionVersion,
+        txn_id: Option<&str>,
+        caller: Option<&Caller>,
+    ) -> PgWireResult<Response> {
+        let graphql = match inner {
+            SqlStatement::Query(g) => g,
             _ => {
                 return Err(pg_error(
                     "0A000",
@@ -33,9 +27,7 @@ impl DefraQueryHandler {
         };
 
         let table_name = super::extract_table_name_from_graphql(&graphql);
-        let response = self
-            .execute_graphql(&graphql, txn_id.as_deref(), caller.as_ref())
-            .await?;
+        let response = self.execute_graphql(&graphql, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(pg_error("XX000", super::format_errors(&response.errors)));
@@ -62,10 +54,8 @@ impl DefraQueryHandler {
             .cloned()
             .collect();
 
-        let collections = self.session_collections(txn_id.as_deref(), caller.as_ref())?;
-        let col = Self::require_collection(collections.as_ref(), &table_name).await?;
         let fields_str = super::extract_fields_from_graphql(&graphql);
         let requested = encode::extract_requested_fields(&fields_str);
-        encode::encode_response(&deduped, &col, &requested)
+        encode::encode_response(&deduped, collection, &requested)
     }
 }

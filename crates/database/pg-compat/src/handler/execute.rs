@@ -90,7 +90,7 @@ impl DefraQueryHandler {
         };
         let txn_id = client.metadata().get(TXN_ID_KEY).cloned();
         let caller = auth::session_caller(client);
-        let statement = match self
+        let (statement, source) = match self
             .translate_sql(parsed, txn_id.as_deref(), caller.as_ref())
             .await
         {
@@ -101,9 +101,16 @@ impl DefraQueryHandler {
             }
         };
 
+        // Only a SELECT with a named FROM source produces Query or Distinct.
+        // A statement without FROM translates to SyntheticQuery instead.
+        let projection = || {
+            source
+                .as_deref()
+                .expect("a projection binds its source during translation")
+        };
         match statement {
             SqlStatement::Query(graphql) => {
-                self.handle_query_single(&graphql, txn_id.as_deref(), caller.as_ref())
+                self.handle_query_single(&graphql, projection(), txn_id.as_deref(), caller.as_ref())
                     .await
             }
             SqlStatement::Mutation {
@@ -287,7 +294,8 @@ impl DefraQueryHandler {
                     .await
             }
             SqlStatement::Distinct { inner } => {
-                self.handle_distinct(*inner, client, txn_id, caller).await
+                self.handle_distinct(*inner, projection(), txn_id.as_deref(), caller.as_ref())
+                    .await
             }
             SqlStatement::SetOperation {
                 left_query,
@@ -333,31 +341,43 @@ impl DefraQueryHandler {
         statement: sqlparser::ast::Statement,
         txn_id: Option<&str>,
         caller: Option<&Caller>,
-    ) -> PgWireResult<SqlStatement> {
+    ) -> PgWireResult<(SqlStatement, Option<Arc<schema::CollectionVersion>>)> {
         use sqlparser::ast::{SetExpr, Statement};
 
-        if let Statement::Query(query) = &statement {
+        let needs_types = if let Statement::Query(query) = &statement {
             let mut body = query.body.as_ref();
             while let SetExpr::Query(inner) = body {
                 body = inner.body.as_ref();
             }
-            // JOIN binding loads each source in the transaction snapshot.
-            // Set operation arms also resolve their own schema.
-            if !matches!(body, SetExpr::Select(select) if select.selection.is_some() && !bridge::join::involves_join(body))
-            {
-                return bridge::translate_statement(&statement, None)
-                    .map_err(super::translation_error);
+            // JOINs and set operations resolve their own sources. A simple
+            // read still needs its schema when there is no filter to type.
+            match body {
+                SetExpr::Select(select) if !bridge::join::involves_join(body) => {
+                    select.selection.is_some()
+                }
+                _ => {
+                    return bridge::translate_statement(&statement, None)
+                        .map(|stmt| (stmt, None))
+                        .map_err(super::translation_error)
+                }
             }
-        }
-        let primary = match bridge::statement_table(&statement) {
+        } else {
+            true
+        };
+        let source = match bridge::statement_table(&statement) {
             Some(name) => {
                 let collections = self.session_collections(txn_id, caller)?;
-                let collection = Self::require_collection(collections.as_ref(), &name).await?;
-                Some(Self::field_types_for(&collection))
+                Some(Self::require_collection(collections.as_ref(), &name).await?)
             }
             None => None,
         };
-        bridge::translate_statement(&statement, primary.as_ref()).map_err(super::translation_error)
+        let types = source
+            .as_deref()
+            .filter(|_| needs_types)
+            .map(Self::field_types_for);
+        let translated = bridge::translate_statement(&statement, types.as_ref())
+            .map_err(super::translation_error)?;
+        Ok((translated, source))
     }
 
     pub(super) fn field_types_for(collection: &schema::CollectionVersion) -> FieldTypeMap {
