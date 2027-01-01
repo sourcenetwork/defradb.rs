@@ -1036,21 +1036,24 @@ fn branchable_materialized_view_refresh(refuse_write: bool) {
             .add_view(
                 &context,
                 "Users { name }",
-                r#"type UserView @materialized(if: true) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#,
+                r#"type UserView @storage(mode: Materialized) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#,
                 None,
                 Default::default(),
             )
             .await;
         let visible = db.get_collection("UserView").unwrap().is_some();
-        let (status, collection_id) = if refuse_write {
+        // No build starts before the views commit, so a refused add leaves
+        // no action and announces none.
+        if refuse_write {
             assert!(result.unwrap_err().to_string().contains("view name write refused"));
             assert!(!visible);
             assert_eq!(remote.registered_objects(), 0);
-            let actions = db.list_actions().await.unwrap();
-            assert_eq!(actions.len(), 1);
-            assert_eq!(actions[0].status, ActionStatus::ERRORED);
-            (ActionStatus::ERRORED, actions[0].collection_id.clone())
-        } else {
+            assert!(db.list_actions().await.unwrap().is_empty());
+            assert_eq!(remote.registrations.load(Ordering::SeqCst), 1);
+            assert!(events.try_recv().is_err());
+            return;
+        }
+        let (status, collection_id) = {
             let views = result.unwrap();
             assert!(visible);
             assert_eq!(remote.owner(&views[0].collection_id), Some(alice()));
@@ -1122,7 +1125,7 @@ fn a_view_attempt_that_conflicts_at_commit_announces_completion_once() {
             .add_view(
                 &defra_core::RequestContext::default(),
                 "Users { name }",
-                "type UserView @materialized(if: true) { name: String }",
+                "type UserView @storage(mode: Materialized) { name: String }",
                 None,
                 Default::default(),
             )

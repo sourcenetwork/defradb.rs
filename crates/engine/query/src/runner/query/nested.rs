@@ -71,6 +71,15 @@ impl QueryRunner {
         profile.precompute_fulltext_elapsed = precompute_fulltext_start.elapsed();
 
         let index_estimates = estimate_select(fetcher, &collection, select).await?;
+        let view_orders = self
+            .view_orders(&select.collection_name, &collections_map)
+            .await;
+        let live_views = super::super::live_views::live_views(
+            fetcher,
+            &select.collection_name,
+            &collections_map,
+        )
+        .await?;
 
         let plan_build_start = Instant::now();
         let mut planner = Planner::new(collections)
@@ -84,12 +93,17 @@ impl QueryRunner {
             .with_retry_inputs(self.retry_inputs.clone())
             .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_cutters(self.cutters.clone())
-            .with_index_estimates(index_estimates);
+            .with_index_estimates(index_estimates)
+            .with_live_views(live_views)
+            .with_view_orders(view_orders);
         if !fts_scores.is_empty() {
             planner = planner.with_fts_scores(fts_scores);
         }
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
+        }
+        if self.view_sources {
+            planner = planner.with_view_sources();
         }
         let plan_result = planner.plan_with_index_info(select)?;
         profile.plan_build_elapsed = plan_build_start.elapsed();
@@ -165,7 +179,7 @@ impl QueryRunner {
         // Post-process relation-based aggregates
         // For aggregates like _count(books: {}), compute the value from joined data
         let relation_aggregate_start = Instant::now();
-        let results = self.compute_relation_aggregates(
+        let results = Self::compute_relation_aggregates(
             results,
             select,
             &aggregate_internal_keys,
@@ -275,7 +289,7 @@ impl QueryRunner {
     /// the filter can evaluate on rendered JSON. This causes the relation field to
     /// appear in output even though the user didn't request it. This function
     /// retains only the fields explicitly listed in each nested Select.
-    fn clean_filter_only_relation_fields(
+    pub(crate) fn clean_filter_only_relation_fields(
         mut results: Vec<JsonValue>,
         select: &Select,
     ) -> Vec<JsonValue> {
