@@ -8,6 +8,7 @@ use schema::CollectionVersion;
 use crate::blob_select::{is_blob_field, names_blob_members, settled};
 use crate::error::Result;
 use crate::mapper::{Mutation, MutationType, Requestable, Select};
+use crate::view_source::Documents;
 
 use super::{plan, QueryRunner};
 
@@ -31,7 +32,7 @@ impl QueryRunner {
         let settled = settled(select, &collection, &collections);
         if is_unchecked {
             let select = settled.as_ref().unwrap_or(select);
-            plan::blob_checks_in(select, &collection, &collections)?;
+            plan::blob_checks_in(select, &Documents::of(&collection), &collections)?;
         }
         Ok(settled)
     }
@@ -57,7 +58,7 @@ impl QueryRunner {
             answer.fields = std::mem::take(&mut mutation.fields);
             let collections = self.collections_under(&answer.fields, &collection).await?;
             let answer = settled(&answer, &collection, &collections).unwrap_or(answer);
-            plan::blob_checks_in(&answer, &collection, &collections)?;
+            plan::blob_checks_in(&answer, &Documents::of(&collection), &collections)?;
             mutation.fields = answer.fields;
         }
         Ok(mutations)
