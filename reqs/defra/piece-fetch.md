@@ -50,7 +50,7 @@ A fetch that stopped part way, and is asked again, requests only the pieces it d
 # `defra.piece.fetch.partial`: A peer holding part of a value fetches only the rest
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::range::a_value_held_for_another_document_is_still_fetched_for_this_one", "pieces::client::tests::a_resumed_fetch_asks_only_for_what_is_missing"]
 
 A node that holds some of a value's pieces fetches the missing ones and reads the value complete. A node holding the value's list and half of the value's pieces, as this document's (`defra.piece.access.possession`), reads the whole value once the other half arrives, and it never asks a peer for a piece it already holds for this document: `GET /api/v0/collections/Recording/document/<docID>/blob/audio` with `Range: bytes=0-131071` answers 206 with every byte, and the peer receives requests for the 16 pieces it holds and none for the 16 already local. Bytes the node holds for another document are not counted as held for this one, so a read of a document whose pieces never arrived for it fetches them even when the same bytes sit on the node for another document.
 
@@ -64,7 +64,7 @@ A piece fetch that fails at one peer is retried at another peer that holds the p
 # `defra.piece.fetch.slow`: One slow peer does not hold the others back
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** []
+- **Scenarios:** ["pieces::client::tests::a_silent_peer_does_not_hold_back_what_another_peer_has"]
 
 While one peer answers slowly, the pieces the other peers hold keep arriving, so a read of what they hold is not held to the slowest peer's rate: over a 32-piece value whose pieces the fast peers hold for the first 24 and the slow peer for the last 8, with the slow peer answering a piece in 5 s and the others in 50 ms, `Range: bytes=0-98303` answers 206 in about 300 ms with those 24 pieces — six round trips of 50 ms at four fetches in flight. The ceiling of four caps the fetches a read starts and, on an open reader, covers read-ahead; every range fetch is issued before any read-ahead fetch starts, and the node's 64 slots serve range fetches before read-ahead ones (`defra.piece.fetch.cancel`), so a read-ahead fetch never takes the slot a 206 is waiting for. Over HTTP `Range: bytes=0-98303` fetches only its 24 pieces, about 300 ms, and starts no slow-peer fetch, since an HTTP request does no read-ahead and its fetches end with it: a second request, `Range: bytes=0-131071`, is a new read that fetches the 8 slow pieces itself, four at a time at 5 s each, and answers 206 in about 10 s. On one open reader — an embedded or FFI stream (`defra.blob.range.reader`), reading 98304 bytes at offset 0 and then 32768 bytes at offset 98304 — the first read answers in the same about 300 ms, and once its 24 range fetches are issued, at about 300 ms, it starts four slow-peer fetches as read-ahead, for pieces 24 to 27, each answered in 5 s from the slow peer. The second read, issued once the first has answered, needs those four pieces, which are already that open read's fetches and hold its four slots (`defra.piece.fetch.cancel`): nothing is handed over, the second read waits on them and starts no fetch of its own while it holds four. They land at about 5.3 s, it then fetches pieces 28 to 31 in four fetches of 5 s, and it returns its 32768 bytes at about 10.3 s, when all 32 pieces are local.
 
