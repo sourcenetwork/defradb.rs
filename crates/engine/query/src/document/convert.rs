@@ -57,23 +57,26 @@ pub fn document_to_plan_doc_with_status(
     let num_fields = mapping.next_index();
     let mut fields: Vec<Option<JsonValue>> = vec![None; num_fields];
 
-    // Set _docID if present in mapping
-    if let Some(index) = mapping.first_index_of_name("_docID") {
-        if let Some(doc_id) = doc.id() {
-            fields[index] = Some(JsonValue::String(doc_id.to_string()));
-        }
-    }
+    // Set _docID at every index of the mapping, and at index 0 when the
+    // mapping names no _docID there.
     if let Some(doc_id) = doc.id() {
+        let doc_id = JsonValue::String(doc_id.to_string());
+        for &index in mapping.indexes_of_name("_docID").unwrap_or_default() {
+            fields[index] = Some(doc_id.clone());
+        }
         let missing_at_zero = mapping
             .first_index_of_name("_docID")
             .is_none_or(|index| index != 0);
         if missing_at_zero && num_fields > 0 {
-            fields[0] = Some(JsonValue::String(doc_id.to_string()));
+            fields[0] = Some(doc_id);
         }
     }
 
     // Set _deleted if present in mapping
-    if let Some(index) = mapping.first_index_of_name(DELETED_FIELD_NAME) {
+    for &index in mapping
+        .indexes_of_name(DELETED_FIELD_NAME)
+        .unwrap_or_default()
+    {
         fields[index] = Some(JsonValue::Bool(is_deleted));
     }
 
@@ -83,8 +86,9 @@ pub fn document_to_plan_doc_with_status(
     let stored_field_count = doc.field_names().count() + doc.unread_fields();
     let mut unrenderable_json = false;
     for field_name in doc.field_names() {
-        if let Some(index) = mapping.first_index_of_name(field_name) {
-            if let Some(value) = doc.get(field_name) {
+        if let Some(value) = doc.get(field_name) {
+            // Each alias of a field has an index of its own.
+            for &index in mapping.indexes_of_name(field_name).unwrap_or_default() {
                 if mapping.defer_json_errors
                     && matches!(value, document::NormalValue::UnrenderableJson(_))
                 {

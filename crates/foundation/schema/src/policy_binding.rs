@@ -57,14 +57,18 @@ impl CollectionVersion {
 }
 
 /// The collection a relation field of `host` points to, among `collections`.
-pub fn related_collection<'a>(
+pub fn related_collection<'a, C>(
     host: &'a CollectionVersion,
     kind: &FieldKind,
-    collections: &'a [CollectionVersion],
-) -> Option<&'a CollectionVersion> {
+    collections: C,
+) -> Option<&'a CollectionVersion>
+where
+    C: IntoIterator<Item = &'a CollectionVersion>,
+{
+    let mut collections = collections.into_iter();
     match kind {
-        FieldKind::Named { name, .. } => collections.iter().find(|col| col.name == *name),
-        FieldKind::Relation { collection_id, .. } => collections.iter().find(|col| {
+        FieldKind::Named { name, .. } => collections.find(|col| col.name == *name),
+        FieldKind::Relation { collection_id, .. } => collections.find(|col| {
             col.collection_id == *collection_id
                 || col.version_id == *collection_id
                 || col.name == *collection_id
@@ -72,7 +76,7 @@ pub fn related_collection<'a>(
         FieldKind::SelfRef { relative_id, .. } if relative_id.is_empty() => Some(host),
         FieldKind::SelfRef { relative_id, .. } => {
             let host_set = host.collection_set.as_ref()?;
-            collections.iter().find(|col| {
+            collections.find(|col| {
                 col.collection_set.as_ref().is_some_and(|set| {
                     set.collection_set_id == host_set.collection_set_id
                         && set.relative_id.to_string() == *relative_id

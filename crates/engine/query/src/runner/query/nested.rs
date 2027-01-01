@@ -112,7 +112,7 @@ impl QueryRunner {
         if self.view_sources {
             planner = planner.with_view_sources();
         }
-        let plan_result = planner.plan_with_index_info(select)?;
+        let plan_result = planner.plan_request(select)?;
         profile.plan_build_elapsed = plan_build_start.elapsed();
         warnings.extend(plan_result.warnings);
         let mut plan = plan_result.plan;
@@ -201,7 +201,7 @@ impl QueryRunner {
         // while avoiding a full-corpus BM25 pass for session-scoped child queries.
         let mut scoped_fulltext = ScopedFulltextProfile::default();
         let scoped_fulltext_start = Instant::now();
-        let results = Self::apply_scoped_relation_fulltext_with_profile(
+        let mut results = Self::apply_scoped_relation_fulltext_with_profile(
             results,
             select,
             &mut scoped_fulltext,
@@ -212,16 +212,18 @@ impl QueryRunner {
         // Strip fields from relation data that were added for filter evaluation
         // but not explicitly requested in the selection set.
         let clean_filter_only_fields_start = Instant::now();
-        let mut results = Self::clean_filter_only_relation_fields(results, select);
-        if collection.query.is_some() {
-            super::view_blobs::read_related_blobs(
+        let results = if collection.query.is_some() {
+            super::view_fields::select_related_fields(
                 &mut results,
                 select,
                 &collection,
                 &collections_map,
                 refusals,
-            );
-        }
+            )?;
+            results
+        } else {
+            Self::clean_filter_only_relation_fields(results, select)
+        };
         profile.clean_filter_only_fields_elapsed = clean_filter_only_fields_start.elapsed();
 
         // Apply deferred limit/offset to relation fields.
