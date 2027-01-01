@@ -3,6 +3,7 @@
 mod common;
 
 mod admin_ops;
+mod backup_deleted;
 mod config;
 mod delete;
 mod embedding;

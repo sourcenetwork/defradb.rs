@@ -291,7 +291,7 @@ async fn source_on(peer: &Node, parent: &str, body: &str) -> Option<String> {
 }
 
 /// [`create_chunk`] naming the commit `source`.
-async fn create_chunk_named(
+pub(super) async fn create_chunk_named(
     author: &Node,
     parent: &str,
     body: &str,
@@ -334,6 +334,10 @@ async fn create_chunk_named(
     };
     if let Some(source) = source {
         chunk.set("sourceCID", NormalValue::String(source)).unwrap();
+    }
+    for embedding in &chunks.schema().vector_embeddings {
+        let vector = NormalValue::Float32Array(vec![1.0, 0.0, 0.0]);
+        chunk.set(&embedding.field_name, vector).unwrap();
     }
 
     let txn = author.db.new_txn(false).await.unwrap();

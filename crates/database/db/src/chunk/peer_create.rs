@@ -44,7 +44,9 @@ pub(crate) async fn create_is_stale(
     };
     let state = parent_state(db, datastore, systemstore, chunks_col, parent_id, hash).await?;
     if state == ParentState::Deleted {
-        return Ok(Some("the chunk's parent is deleted"));
+        return Ok(Some(
+            defra_core::merge::MergeOutcome::CHUNK_PARENT_IS_DELETED,
+        ));
     }
     let index_manager = IndexManager::from_collection(
         chunks_col.resolved_root_id(),

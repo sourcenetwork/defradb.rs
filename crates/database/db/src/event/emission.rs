@@ -170,11 +170,7 @@ pub(crate) fn register_update_event_callback(
 pub(crate) struct PurgedChunkNotice {
     /// The chunk collection, as a chunk write names it.
     pub(crate) collection_id: String,
-    /// The stable chunk collection a subscriber is scoped to, when they differ.
-    pub(crate) observation_collection_id: Option<String>,
     pub(crate) doc_id: String,
-    /// Whether the purge came from a merge of a peer's parent delete.
-    pub(crate) is_relay: bool,
 }
 
 impl PurgedChunkNotice {
@@ -182,9 +178,7 @@ impl PurgedChunkNotice {
     pub(crate) fn local(collection: &Collection, doc_id: String) -> Self {
         Self {
             collection_id: collection.collection_id().to_string(),
-            observation_collection_id: None,
             doc_id,
-            is_relay: false,
         }
     }
 }
@@ -214,13 +208,9 @@ pub(crate) fn register_purged_chunk_notices(
                 notice.collection_id,
                 parent_block.clone(),
                 false,
-                notice.is_relay,
+                false,
             )
             .with_origin(origin.clone());
-            let update = match notice.observation_collection_id {
-                Some(collection_id) => update.with_observation_collection_id(collection_id),
-                None => update,
-            };
             Message::update(update)
         })
         .collect();

@@ -1106,6 +1106,7 @@ fn applied(
             reason,
             terminal: true,
         }) if MergeOutcome::skip_reason_is_applied(&reason)
+            || reason == MergeOutcome::CHUNK_PARENT_IS_DELETED
             || reason == crate::merge::merge_handler::FIELD_BLOCK_MERGED_VIA_COMPOSITE =>
         {
             return Ok(())

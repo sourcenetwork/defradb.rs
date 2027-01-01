@@ -254,7 +254,7 @@ impl DbMergeHandler {
             .map_err(MergeError::Database)?
             {
                 return Err(MergeError::DroppedChunk(
-                    "the chunk's parent is deleted".into(),
+                    defra_core::merge::MergeOutcome::CHUNK_PARENT_IS_DELETED.into(),
                 ));
             }
             // Encrypted and embedded chunks only come from their writer, so they are kept.

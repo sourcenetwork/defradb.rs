@@ -848,10 +848,6 @@ impl DocMutator for DbDocMutator {
             let txn = self.shared_txn()?;
             let purged = self
                 .chunk_writes(&txn, context)
-                .following(FollowedParent {
-                    collection_id: collection.collection_id().to_string(),
-                    document: pre_delete_document_json.map(Arc::new),
-                })
                 .delete_all(collection.schema(), &canonical_doc_id.to_string())
                 .await?;
             register_purged_chunk_notices(

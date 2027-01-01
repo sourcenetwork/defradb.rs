@@ -8,21 +8,7 @@ use p2p::sync::DocumentHeadProvider;
 use query::mutator::{DerivedWrite, DocMutator};
 use rapidhash::RapidHashSet;
 
-use super::sync::{article, book, setup, text_of, update_body, CHUNKS, CONFIG};
-
-/// Creates an article whose body is encrypted, so a peer can't make its chunks.
-async fn create_encrypted(
-    mutator: &db::AutoCommitMutator,
-    text: &str,
-) -> query::mutator::CreateResult {
-    defra_core::encryption::set_encryption_config(Some(defra_core::encryption::EncryptionConfig {
-        encrypt_doc: false,
-        encrypt_fields: vec!["body".to_string()],
-    }));
-    let created = mutator.create("Article", article("t", text)).await;
-    defra_core::encryption::set_encryption_config(None);
-    created.unwrap()
-}
+use super::sync::{article, book, create_encrypted, setup, text_of, update_body, CHUNKS, CONFIG};
 
 fn hash_of(write: &DerivedWrite) -> String {
     write

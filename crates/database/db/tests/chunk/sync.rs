@@ -53,6 +53,20 @@ pub(super) async fn setup() -> (db::AutoCommitMutator, Arc<db::DB>, Arc<dyn Bus>
     (db::AutoCommitMutator::new(Arc::clone(&db)), db, bus)
 }
 
+/// Creates an article whose body is encrypted, so a peer can't make its chunks.
+pub(super) async fn create_encrypted(
+    mutator: &db::AutoCommitMutator,
+    text: &str,
+) -> query::mutator::CreateResult {
+    defra_core::encryption::set_encryption_config(Some(defra_core::encryption::EncryptionConfig {
+        encrypt_doc: false,
+        encrypt_fields: vec!["body".to_string()],
+    }));
+    let created = mutator.create("Article", article("t", text)).await;
+    defra_core::encryption::set_encryption_config(None);
+    created.unwrap()
+}
+
 pub(super) fn article(title: &str, text: &str) -> Document {
     let mut doc = blank("Article");
     doc.set("title", NormalValue::String(title.into())).unwrap();

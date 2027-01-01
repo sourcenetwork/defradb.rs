@@ -10,8 +10,8 @@ use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
 
 use super::chunk_update_journal::{
-    create_chunk, merge_outcome, merge_outcome_in, merge_updated_chunk, node, node_with_cutters,
-    node_with_policy, owner, Node, BODY, CHUNKS,
+    create_chunk, create_chunk_named, merge_outcome, merge_outcome_in, merge_updated_chunk, node,
+    node_with_cutters, node_with_policy, node_with_sdl, owner, Node, BODY, CHUNKS,
 };
 use db::merge::merge_handler::MergeError;
 use db::DbOptions;
@@ -275,7 +275,7 @@ fn a_chunk_delete_that_arrives_before_its_parents_merges_after_it() {
             panic!("expected the chunk to be gone already, got {retried:?}");
         };
         assert!(terminal, "{retried:?}");
-        assert_eq!(reason, "the chunk is not stored here");
+        assert_eq!(reason, MergeOutcome::CHUNK_PARENT_IS_DELETED);
         assert!(!chunk_is_stored(&peer, &chunk_id).await);
     })
     .unwrap()
@@ -419,6 +419,62 @@ fn a_parent_delete_removes_its_chunks_on_a_peer() {
             assert!(!chunk_is_stored(&peer, &chunk.doc_id.to_string()).await);
         }
         assert!(shown(&peer).await.is_empty());
+    })
+    .unwrap()
+}
+
+const EMBEDDED_SDL: &str = r#"type Article {
+    title: String
+    body: String @chunk(maxChars: 64)
+    body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m1", url: "http://127.0.0.1:1")
+}"#;
+
+/// Only its writer makes a chunk with a vector, so this one reaches the peer
+/// after the parent's delete. The same chunk of a live parent is stored.
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.delete.late_chunk")]
+fn a_late_chunk_of_a_deleted_parent_is_never_stored() {
+    workers::block_on(async {
+        let author = node_with_sdl(EMBEDDED_SDL).await;
+        let peer = node_with_sdl(EMBEDDED_SDL).await;
+        for deleted in [false, true] {
+            let data = peer
+                .run(
+                    &format!(
+                        r#"mutation {{ add_Article(input: {{title: "{deleted}"}}) {{ _docID _version {{ cid }} }} }}"#
+                    ),
+                    Some(owner()),
+                )
+                .await;
+            let article = &data["add_Article"][0];
+            let parent = article["_docID"].as_str().unwrap();
+            let commit = article["_version"][0]["cid"].as_str().unwrap().to_string();
+            if deleted {
+                peer.run(
+                    &format!(
+                        r#"mutation {{ delete_Article(docID: "{parent}") {{ _docID }} }}"#
+                    ),
+                    Some(owner()),
+                )
+                .await;
+            }
+            let (_, _, chunk) =
+                create_chunk_named(&author, parent, "A late text.", None, Some(commit)).await;
+
+            let outcome = merge_outcome(&author, &peer, &chunk.cid, &chunk.doc_id)
+                .await
+                .unwrap();
+
+            match deleted {
+                false => assert!(outcome.is_merged(), "{outcome:?}"),
+                true => assert!(
+                    matches!(&outcome, MergeOutcome::Skipped { reason, terminal: true }
+                        if reason == MergeOutcome::CHUNK_PARENT_IS_DELETED),
+                    "{outcome:?}"
+                ),
+            }
+            assert_eq!(chunk_is_stored(&peer, &chunk.doc_id).await, !deleted);
+        }
     })
     .unwrap()
 }

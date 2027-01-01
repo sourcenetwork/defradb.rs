@@ -44,7 +44,15 @@ pub(crate) async fn delete_verdict(
         .get_with_datastore(datastore, chunk_short_id, chunk_id)
         .await?
     else {
-        return Ok(DeleteVerdict::Drop("the chunk is not stored here"));
+        return unstored_verdict(
+            db,
+            datastore,
+            systemstore,
+            chunks_col,
+            chunk_short_id,
+            chunk_id,
+        )
+        .await;
     };
     // A chunk stored under an older, superseded embedding generation may be
     // deleted even while its parent is live, because the active generation owns
@@ -90,6 +98,37 @@ pub(crate) async fn delete_verdict(
             ParentState::Live(None) => DeleteVerdict::Wait("the chunk's parent is live"),
         },
     )
+}
+
+/// What a chunk's delete does here when the chunk is not stored: nothing to
+/// delete, unless the chunk's data is left here under a deletion marker and its
+/// parent is deleted, so nothing of it is left to store.
+async fn unstored_verdict(
+    db: &DB,
+    datastore: &NamespaceView,
+    systemstore: &NamespaceView,
+    chunks_col: &Collection,
+    chunk_short_id: u64,
+    chunk_id: &DocID,
+) -> Result<DeleteVerdict> {
+    let preserved = chunks_col
+        .get_with_datastore_include_deleted(datastore, chunk_short_id, chunk_id, true)
+        .await?
+        .map(|(chunk, _)| chunk);
+    let Some(NormalValue::String(parent_id)) = preserved
+        .as_ref()
+        .and_then(|chunk| chunk.get(CHUNK_SOURCE_ID_FIELD))
+    else {
+        return Ok(DeleteVerdict::Drop("the chunk is not stored here"));
+    };
+    if parent_presence(db, datastore, systemstore, chunks_col, parent_id).await?
+        == ParentPresence::Deleted
+    {
+        return Ok(DeleteVerdict::Drop(
+            defra_core::merge::MergeOutcome::CHUNK_PARENT_IS_DELETED,
+        ));
+    }
+    Ok(DeleteVerdict::Drop("the chunk is not stored here"))
 }
 
 /// Whether a chunk's parent exists here and is deleted, without reading its body.
