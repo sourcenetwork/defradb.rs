@@ -442,11 +442,11 @@ fn an_older_commit_refuses_a_wrong_blob_selection() {
 #[test]
 #[mantra_macros::req_test("defra.blob.view")]
 fn a_view_reads_a_blob_between_two_types_that_each_hold_a_relation() {
-    let view = |query: &str, name: &str, materialized: bool, expected_error: Option<String>| {
+    let view = |query: &str, name: &str, mode: &str, expected_error: Option<String>| {
         AddView {
             query: query.into(),
             sdl: format!(
-                "type {name} @materialized(if: {materialized}) {{ name: String b: {name}R }}\n\
+                "type {name} @storage(mode: {mode}) {{ name: String b: {name}R }}\n\
                  interface {name}R {{ name: String pic: Blob }}"
             )
             .into(),
@@ -475,15 +475,17 @@ fn a_view_reads_a_blob_between_two_types_that_each_hold_a_relation() {
         ),
         stores("R", json!({ "name": "right", "pic": "aGVsbG8=" }), "right"),
         stores("L", json!({ "name": "left", "b": m::r("right") }), "left"),
-        view(source, "Live", false, None),
-        view(source, "Kept", true, None),
+        view(source, "Live", "OnDemand", None),
+        view(source, "Kept", "Dagless", None),
+        view(source, "Stored", "Materialized", None),
         RefreshViews::default().into(),
         read("Live"),
         read("Kept"),
+        read("Stored"),
         view(
             "L { name b { name pic } }",
             "Bare",
-            false,
+            "OnDemand",
             Some(NO_MEMBERS.into()),
         ),
     ]);
@@ -492,11 +494,11 @@ fn a_view_reads_a_blob_between_two_types_that_each_hold_a_relation() {
 #[test]
 #[mantra_macros::req_test("defra.blob.view")]
 fn a_view_renames_the_blob_of_a_related_document() {
-    let view = |name: &str, materialized: bool| {
+    let view = |name: &str, mode: &str| {
         AddView {
             query: "Rec { n owner { face: pic { hash size bytes } } }".into(),
             sdl: format!(
-                "type {name} @materialized(if: {materialized}) {{ n: Int owner: {name}Own }}\n\
+                "type {name} @storage(mode: {mode}) {{ n: Int owner: {name}Own }}\n\
                  interface {name}Own {{ face: Blob }}"
             )
             .into(),
@@ -512,11 +514,13 @@ fn a_view_renames_the_blob_of_a_related_document() {
     };
     let mut actions = records(b"hello", b"ann");
     actions.extend([
-        view("Live", false),
-        view("Kept", true),
+        view("Live", "OnDemand"),
+        view("Kept", "Dagless"),
+        view("Stored", "Materialized"),
         RefreshViews::default().into(),
         read("Live"),
         read("Kept"),
+        read("Stored"),
         refused(
             "query { Live { owner { fce { size } } } }",
             "Cannot query field \"fce\" on type \"LiveOwn\"",
