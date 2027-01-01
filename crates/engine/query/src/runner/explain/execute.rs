@@ -43,7 +43,10 @@ impl QueryRunner {
         let mut execution_success = true;
         let mut execution_errors: Vec<String> = Vec::new();
 
-        for select in selects {
+        for mut select in selects {
+            if let Some(settled) = self.settled_select(&select).await? {
+                select = settled;
+            }
             let is_top_level_aggregate = Self::is_top_level_aggregate(&select);
 
             // A request that fails validation never runs, so its error is the
