@@ -2,6 +2,7 @@
 
 use serde_json::Value as JsonValue;
 
+use crate::error::BlobRefusal;
 use crate::plan::row_key::RowKey;
 
 /// Document status (active or deleted)
@@ -31,6 +32,8 @@ pub struct Doc {
     /// A selected JSON field cannot be rendered. Only the output path may
     /// defer its error until after the row passes filtering and permissions.
     pub(crate) unrenderable_json: bool,
+    /// Refusals to report in the query's errors, each with the field whose value met it.
+    refusals: Vec<(usize, BlobRefusal)>,
     /// What orders a view's row among the rows a view above it reads.
     row_key: Option<Box<RowKey>>,
 }
@@ -45,6 +48,7 @@ impl Doc {
             collection_version_id: None,
             stored_field_count: 0,
             unrenderable_json: false,
+            refusals: Vec::new(),
             row_key: None,
         }
     }
@@ -58,6 +62,7 @@ impl Doc {
             collection_version_id: None,
             stored_field_count: 0,
             unrenderable_json: false,
+            refusals: Vec::new(),
             row_key: None,
         }
     }
@@ -118,6 +123,32 @@ impl Doc {
     /// Clone the document
     pub fn deep_clone(&self) -> Self {
         self.clone()
+    }
+
+    /// Keep the refusals met while rendering the value of `field`.
+    pub fn refuse(&mut self, field: usize, errors: impl IntoIterator<Item = BlobRefusal>) {
+        let errors = errors.into_iter().map(|error| (field, error));
+        self.refusals.extend(errors);
+    }
+
+    pub(crate) fn drop_refusals(&mut self) {
+        self.refusals.clear();
+    }
+
+    /// Each refusal met while rendering this document, with its field.
+    pub(crate) fn refused(&self) -> impl Iterator<Item = (usize, &BlobRefusal)> {
+        self.refusals.iter().map(|(field, error)| (*field, error))
+    }
+
+    /// The refusals met while rendering this document.
+    pub fn refusals(&self) -> impl Iterator<Item = &BlobRefusal> {
+        self.refused().map(|(_, error)| error)
+    }
+
+    /// The refusals met while rendering the value of `field`.
+    pub(crate) fn refusals_of(&self, field: usize) -> impl Iterator<Item = &BlobRefusal> {
+        self.refused()
+            .filter_map(move |(at, error)| (at == field).then_some(error))
     }
 
     /// Mark as deleted

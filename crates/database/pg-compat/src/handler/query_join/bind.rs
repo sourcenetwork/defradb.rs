@@ -35,6 +35,7 @@ pub(super) struct BoundJoin<'plan> {
     pub on: Vec<OnTypes>,
     pub projection: Projection<'plan>,
     pub filters: Vec<Vec<Filter<'plan>>>,
+    pub blobs: Vec<Vec<String>>,
 }
 
 pub(super) struct OnTypes {
@@ -184,6 +185,10 @@ impl<'plan> BoundJoin<'plan> {
         }
 
         expand_wildcards(&mut plan.projection, schemas)?;
+        let blobs = schemas
+            .iter()
+            .map(|col| crate::blob::blob_fields(col))
+            .collect();
         let projection = if plan.grouped() {
             Projection::Grouped(GroupedJoin::bind(plan, schemas)?)
         } else {
@@ -213,6 +218,7 @@ impl<'plan> BoundJoin<'plan> {
             on,
             projection,
             filters,
+            blobs,
         })
     }
 }

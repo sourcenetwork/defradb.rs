@@ -1,13 +1,8 @@
 //! CBOR encoding/decoding helpers for NormalValue conversion.
 
-use crate::encoding::format_time_rfc3339_nano;
+use crate::encoding::{base64_encode, format_time_rfc3339_nano};
 use crate::error::{Error, Result};
 use crate::NormalValue;
-
-fn base64_encode(bytes: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(bytes)
-}
 
 /// Convert a NormalValue to a ciborium::Value for CBOR encoding.
 ///
@@ -21,6 +16,13 @@ pub fn normal_value_to_cbor(value: &NormalValue) -> Result<ciborium::Value> {
         NormalValue::Float32(f) => Ok(ciborium::Value::Float(*f as f64)),
         NormalValue::String(s) => Ok(ciborium::Value::Text(s.clone())),
         NormalValue::Bytes(b) => Ok(ciborium::Value::Bytes(b.clone())),
+        // A stored Blob keeps its bytes: the `{hash, size, bytes}` or
+        // `{hash, size, pieces}` map, or the identity alone when it has none.
+        NormalValue::Blob(blob) => {
+            let bytes = blob.to_cbor()?;
+            ciborium::from_reader(&bytes[..])
+                .map_err(|e| Error::CborDecode(format!("blob value: {}", e)))
+        }
         NormalValue::Time(t) => Ok(ciborium::Value::Text(format_time_rfc3339_nano(t))),
         NormalValue::Json(v) => json_to_cbor_value(v),
         NormalValue::IntArray(arr) => Ok(ciborium::Value::Array(
@@ -354,6 +356,14 @@ fn encode_json(value: &serde_json::Value, numbers: JsonNumbers) -> Result<cibori
 ///
 /// This is used for decoding CBOR bytes back into document values.
 pub fn cbor_to_normal_value(value: ciborium::Value) -> Result<NormalValue> {
+    // A Blob is the one map a field stores that is not JSON: it names bytes by
+    // a CID and a length. A map that is no Blob's falls through to the JSON arm.
+    match defra_core::BlobValue::from_value(&value) {
+        Some(Ok(blob)) => return Ok(NormalValue::Blob(blob)),
+        Some(Err(error)) => return Err(error.into()),
+        None => {}
+    }
+
     match value {
         ciborium::Value::Null => Ok(NormalValue::Null),
         ciborium::Value::Bool(b) => Ok(NormalValue::Bool(b)),

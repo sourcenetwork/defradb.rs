@@ -9,6 +9,7 @@ use serde::Serialize;
 use testo::prelude::*;
 
 mod abort;
+mod bytea;
 mod cascade;
 mod catalog;
 mod conflict_target;

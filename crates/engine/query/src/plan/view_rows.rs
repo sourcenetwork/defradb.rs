@@ -9,7 +9,7 @@ use serde_json::Value as JsonValue;
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::planner::{Doc, ExecInfo, PlanNode};
-use crate::runner::{doc_to_json, RelationRowFinish};
+use crate::runner::{doc_to_json_with_refusals, RelationRowFinish};
 
 pub(crate) struct ViewRowsNode {
     source: Box<dyn PlanNode>,
@@ -36,7 +36,8 @@ impl ViewRowsNode {
     /// when the query's filter on an aggregate leaves the row out
     /// (`defra.view.stored_query.aggregate_filter`).
     fn finished(&self, mut doc: Doc) -> Result<Option<Doc>> {
-        let row = doc_to_json(doc.deep_clone(), &self.mapping)?;
+        // `doc` keeps its refusals, for whoever answers it.
+        let row = doc_to_json_with_refusals(doc.deep_clone(), &self.mapping, &mut Vec::new())?;
         let Some(finished) = self.finish.finish(vec![row])?.pop() else {
             return Ok(None);
         };
