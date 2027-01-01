@@ -8,7 +8,7 @@ use p2p::access::{
     BlockAcpMeta, BlockClass, BlockClassifier, LateBoundServeAcp, ReplicatorRegistry,
 };
 use p2p::transport::PeerId;
-use query::fetcher::BlobHeld;
+use query::fetcher::{BlobHeld, BlobMissing};
 use regolith::sync::OnceCell;
 use storage::stores::piece_layout::CAP;
 use storage::stores::piece_range::ValueRange;
@@ -44,8 +44,8 @@ impl PieceServer {
         let PieceRequest {
             doc_id,
             block,
+            root,
             want,
-            field,
         } = request;
         // The node is still starting and cannot decide access yet, so this is no refusal.
         let (Some(merges), Some(_), Some(_)) =
@@ -108,15 +108,14 @@ impl PieceServer {
         }
         let pool_db = Arc::clone(&self.db);
         let merges = Arc::clone(merges);
-        let served =
-            workers::run_on(
-                self.db.pool(),
-                workers::Target::LeastLoaded,
-                move || async move {
-                    answer_stored(&pool_db, &merges, &doc_id, &field, &data, want).await
-                },
-            )
-            .await;
+        let served = workers::run_on(
+            self.db.pool(),
+            workers::Target::LeastLoaded,
+            move || async move {
+                answer_stored(&pool_db, &merges, &doc_id, (block, &data), root, want).await
+            },
+        )
+        .await;
         match served {
             Ok(reply) => reply,
             Err(error) => {
@@ -159,11 +158,11 @@ async fn answer_stored(
     db: &Arc<db::DB>,
     merges: &db::merge::DbMergeHandler,
     doc_id: &str,
-    field: &str,
-    data: &[u8],
+    (block, data): (cid::Cid, &[u8]),
+    root: cid::Cid,
     want: Want,
 ) -> PieceReply {
-    let Some(root) = merges.blob_pieces_root(data, field).await else {
+    let Ok(root) = defra_core::ListRoot::from_cid(&root) else {
         return PieceReply::Missing;
     };
     let txn = match db.new_txn(true).await {
@@ -174,19 +173,20 @@ async fn answer_stored(
         }
     };
     let store = db.piece_store().clone();
-    let held = match txn.systemstore() {
-        Ok(systemstore) => {
-            db::read::blob::held_list(&systemstore, &store, root, doc_id, |stored| {
-                wanted_ranges(want, stored)
-            })
-            .await
+    let held: db::error::Result<_> = async {
+        let systemstore = txn.systemstore()?;
+        if !merges
+            .block_names_list(&systemstore, &block, data, root)
+            .await?
+        {
+            return Ok(BlobHeld::NotHere(BlobMissing::List));
         }
-        Err(error) => {
-            tracing::warn!(%error, "pieces ownership view did not open");
-            let _ = txn.discard();
-            return PieceReply::Missing;
-        }
-    };
+        db::read::blob::held_list(&systemstore, &store, root, doc_id, |stored| {
+            wanted_ranges(want, stored)
+        })
+        .await
+    }
+    .await;
     let _ = txn.discard();
     let list = match held {
         Ok(BlobHeld::Here(list)) => list,

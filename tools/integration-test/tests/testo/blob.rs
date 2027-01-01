@@ -21,7 +21,7 @@ mod pieces;
 mod range;
 mod read;
 mod related;
-mod support;
+pub(crate) mod support;
 mod upload;
 mod value;
 mod version;

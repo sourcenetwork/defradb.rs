@@ -26,8 +26,10 @@ pub enum Want {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PieceRequest {
     pub doc_id: String,
-    pub field: String,
+    /// The commit that names the value.
     pub block: Cid,
+    /// The value's list: the server need not open an encrypted commit to find it.
+    pub root: Cid,
     pub want: Want,
 }
 
@@ -57,16 +59,11 @@ pub enum Error {
 }
 
 impl PieceRequest {
-    pub fn new(
-        doc_id: impl Into<String>,
-        field: impl Into<String>,
-        block: Cid,
-        want: Want,
-    ) -> Self {
+    pub fn new(doc_id: impl Into<String>, block: Cid, root: Cid, want: Want) -> Self {
         Self {
             doc_id: doc_id.into(),
-            field: field.into(),
             block,
+            root,
             want,
         }
     }

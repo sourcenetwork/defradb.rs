@@ -1,4 +1,4 @@
-//! Keeps the keys of synced sealed `Blob` values, and finds a field's pieces root.
+//! Keeps the keys of synced sealed `Blob` values, and finds the commit that names a value.
 
 use super::*;
 use defra_core::{BlobValue, ListRoot};
@@ -33,25 +33,40 @@ pub(super) async fn record_named(
 }
 
 impl DbMergeHandler {
-    /// The pieces root the stored field block names for `field`.
-    pub async fn blob_pieces_root(&self, block: &[u8], field: &str) -> Option<ListRoot> {
-        let block = match Block::from_dag_cbor(block) {
-            Ok(block) => block,
-            Err(error) => return root_failure(error),
+    /// Whether the stored field block `cid` names the Blob list `root`.
+    ///
+    /// The record comes first: it answers for an encrypted block too, whose key
+    /// an access policy refuses to a caller that names nobody.
+    pub async fn block_names_list(
+        &self,
+        systemstore: &NamespaceView,
+        cid: &Cid,
+        block: &[u8],
+        root: ListRoot,
+    ) -> crate::Result<bool> {
+        if crate::docid::map::is_list_named(systemstore, &root, cid).await? {
+            return Ok(true);
+        }
+        let names = |data: &[u8]| {
+            BlobValue::from_cbor(data).is_ok_and(|value| value.pieces_root() == Some(root))
         };
-        let data = match &block.delta {
-            CrdtDelta::Lww(delta) if delta.field_name == field => match self
+        let block = Block::from_dag_cbor(block).map_err(|error| {
+            crate::Error::Other(format!("a field block does not decode: {error}"))
+        })?;
+        Ok(match &block.delta {
+            CrdtDelta::Lww(delta) => match self
                 .decrypt_block_data_locally(&delta.data, block.encryption.as_ref())
                 .await
             {
-                Ok(data) => data,
-                Err(error) => return root_failure(error),
+                Ok(data) => names(&data),
+                Err(error) => {
+                    tracing::debug!(%error, "a field block did not open");
+                    false
+                }
             },
-            CrdtDelta::Immutable(delta) => delta.fields.get(field)?.to_vec(),
-            _ => return None,
-        };
-        // The peer picks the field, and a decode error can quote its decrypted value.
-        BlobValue::from_cbor(&data).ok()?.pieces_root()
+            CrdtDelta::Immutable(delta) => delta.fields.values().any(|data| names(data)),
+            _ => false,
+        })
     }
 
     /// The field of `doc_id` that holds the pieces of `root`, and the commit nearest to its heads that says so.
@@ -106,7 +121,10 @@ impl DbMergeHandler {
             let Some(bytes) = blockstore.get(&cid.to_bytes()).await? else {
                 continue;
             };
-            if self.blob_pieces_root(&bytes, field).await == Some(root) {
+            if self
+                .block_names_list(&systemstore, &cid, &bytes, root)
+                .await?
+            {
                 return Ok(Some((field.to_owned(), cid)));
             }
             let block = Block::from_dag_cbor(&bytes).map_err(|error| {
@@ -120,9 +138,4 @@ impl DbMergeHandler {
         }
         Ok(None)
     }
-}
-
-fn root_failure(error: impl std::fmt::Display) -> Option<ListRoot> {
-    tracing::debug!(%error, "pieces root read failed");
-    None
 }

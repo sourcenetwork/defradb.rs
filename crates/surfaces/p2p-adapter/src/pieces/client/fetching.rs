@@ -27,7 +27,6 @@ const REPLY_SLACK: usize = 1024;
 #[derive(Debug, Clone)]
 pub(super) struct Wanted {
     pub(super) doc_id: String,
-    pub(super) field: String,
     pub(super) block: Cid,
     pub(super) root: ListRoot,
     /// The piece and its place in the stored bytes; `None` for the list.
@@ -253,8 +252,8 @@ async fn bring_list(
 ) -> Outcome {
     let request = PieceRequest::new(
         wanted.doc_id.clone(),
-        wanted.field.clone(),
         wanted.block,
+        wanted.root.to_cid(),
         Want::List,
     );
     let bytes = match ask(&link, &peer, &request, MAX_LIST, patience).await {
@@ -295,7 +294,6 @@ async fn bring_piece(
     hash: PieceHash,
     range: Range<u64>,
 ) -> Outcome {
-    let field = wanted.field.clone();
     let mut joined = Vec::new();
     let mut start = range.start;
     while start < range.end {
@@ -303,8 +301,8 @@ async fn bring_piece(
         let len = (end - start) as usize;
         let request = PieceRequest::new(
             wanted.doc_id.clone(),
-            field.clone(),
             wanted.block,
+            wanted.root.to_cid(),
             Want::Stored { start, end },
         );
         let bytes = match ask(&link, &peer, &request, len + REPLY_SLACK, patience).await {
