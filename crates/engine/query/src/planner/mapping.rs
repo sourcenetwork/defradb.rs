@@ -346,18 +346,23 @@ mod tests {
             .find(|collection| collection.name == "Rec")
             .unwrap()
             .clone();
-        let mut owner = Select::new("Own").with_field_name("owner");
-        owner.fields = vec![Requestable::Blob(Box::new(
-            BlobSelection::new(Field::new("face")).with_size(),
-        ))];
-        let mut select = Select::new("Rec");
-        select.fields = vec![Requestable::Select(Box::new(owner))];
+        let asking = |name: &str| {
+            let blob = BlobSelection::new(Field::new(name)).with_size();
+            let mut owner = Select::new("Own").with_field_name("owner");
+            owner.fields = vec![Requestable::Blob(Box::new(blob))];
+            let mut select = Select::new("Rec");
+            select.fields = vec![Requestable::Select(Box::new(owner))];
+            select
+        };
 
-        assert!(settled(&select, &rec, &collections[..]).is_some());
+        assert!(settled(&asking("face"), &rec, &collections[..]).is_some());
         rec.query = Some(schema::QuerySource {
-            query: serde_json::json!({}),
+            query: serde_json::json!({ "Name": "Rec", "Fields": [
+                { "Name": "owner", "Fields": [{ "Name": "pic", "Alias": "face" }] },
+            ] }),
             transform: None,
         });
-        assert!(settled(&select, &rec, &collections[..]).is_none());
+        assert!(settled(&asking("face"), &rec, &collections[..]).is_none());
+        assert!(settled(&asking("fce"), &rec, &collections[..]).is_some());
     }
 }
