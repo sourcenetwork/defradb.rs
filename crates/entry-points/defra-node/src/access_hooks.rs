@@ -62,14 +62,15 @@ impl AccessHooks {
         self
     }
 
-    pub(crate) fn install(&self, database: &db::DB) {
+    pub(crate) fn install(&self, database: &db::DB) -> db::Result<()> {
         let governance = MergeGovernance::new(self.governed.iter().cloned());
         database.set_merge_governance(match &self.merge {
             Some(validator) => governance.with_validator(validator.clone()),
             None => governance,
         });
-        if let Some(validator) = &self.peer_read {
-            database.set_peer_read_validator(validator.clone());
+        match &self.peer_read {
+            Some(validator) => database.set_peer_read_validator(validator.clone()),
+            None => Ok(()),
         }
     }
 

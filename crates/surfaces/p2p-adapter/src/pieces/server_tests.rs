@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use acp::Identity;
 use async_trait::async_trait;
@@ -186,7 +187,7 @@ impl AppGate {
 
 #[async_trait]
 impl PeerReadGate for AppGate {
-    async fn governs(&self, _collection_id: &str) -> bool {
+    async fn governs(&self, _collection_id: &str, _limit: Duration) -> bool {
         true
     }
 
@@ -195,6 +196,7 @@ impl PeerReadGate for AppGate {
         peer_id: &str,
         collection_id: &str,
         doc_id: Option<&str>,
+        _limit: Duration,
     ) -> PeerReadVerdict {
         self.asked.lock().await.push((
             peer_id.to_string(),

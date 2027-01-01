@@ -434,6 +434,7 @@ where
         ),
         document_acp: super::new_document_acp_cell(),
         peer_read: None,
+        peer_read_reply_limit: None,
         #[cfg(feature = "kms")]
         kms_transport: Arc::new(regolith::sync::OnceCell::new()),
     };

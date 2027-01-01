@@ -6,7 +6,7 @@ use std::sync::Arc;
 use acp::Identity;
 use p2p::access::{
     BlockAcpMeta, BlockClass, BlockClassifier, LateBoundServeAcp, PeerReadGate, PeerReadVerdict,
-    ReplicatorRegistry,
+    ReplicatorRegistry, ReplyBudget,
 };
 use p2p::transport::PeerId;
 use query::fetcher::{BlobHeld, BlobMissing};
@@ -45,6 +45,7 @@ impl PieceServer {
     }
 
     pub(crate) async fn answer(&self, peer: &PeerId, request: PieceRequest) -> PieceReply {
+        let budget = ReplyBudget::start();
         let PieceRequest {
             doc_id,
             block,
@@ -111,7 +112,7 @@ impl PieceServer {
             return refused(&doc_id);
         }
         // Asked last, and for a full replicator too: the app may refuse what the node allows.
-        if !self.app_allows(peer, &doc_id, &meta).await {
+        if !self.app_allows(peer, &doc_id, &meta, &budget).await {
             return refused(&doc_id);
         }
         let pool_db = Arc::clone(&self.db);
@@ -157,11 +158,21 @@ impl PieceServer {
     }
 
     /// Asked for every answer, so a peer that loses access gets no further piece.
-    async fn app_allows(&self, peer: &PeerId, doc_id: &str, meta: &BlockAcpMeta) -> bool {
+    async fn app_allows(
+        &self,
+        peer: &PeerId,
+        doc_id: &str,
+        meta: &BlockAcpMeta,
+        budget: &ReplyBudget,
+    ) -> bool {
         let Some(gate) = self.peer_reads.as_ref() else {
             return true;
         };
-        gate.decide(peer.as_str(), &meta.collection_id, Some(doc_id))
+        let Some(left) = budget.left() else {
+            budget.exhausted(peer.as_str());
+            return false;
+        };
+        gate.decide(peer.as_str(), &meta.collection_id, Some(doc_id), left)
             .await
             != PeerReadVerdict::Refused
     }

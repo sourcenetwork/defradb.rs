@@ -476,6 +476,8 @@ pub struct DB {
     migration_generation: AtomicU64,
     /// Whether the database has been closed.
     closed: AtomicBool,
+    /// Whether a peer was started over this database.
+    peer_started: AtomicBool,
     /// Set when the database starts to close, so work parked at a hook (an
     /// index build gate) stops waiting before the pool stops.
     closing: regolith::sync::Event,
@@ -762,6 +764,7 @@ impl DB {
             txn_id_counter: AtomicU64::new(0),
             migration_generation: AtomicU64::new(0),
             closed: AtomicBool::new(false),
+            peer_started: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
             close_state: AtomicU8::new(0),
             close_changed: regolith::sync::Notify::new(),
@@ -1115,9 +1118,26 @@ impl DB {
     }
 
     /// Install the app's say over which documents a peer may receive. First
-    /// call wins; install it before any peer-facing answer is served.
-    pub fn set_peer_read_validator(&self, validator: Arc<dyn crate::peer_read::PeerReadValidator>) {
-        let _ = self.peer_read_validator.set(validator);
+    /// call wins, and it must come before the peer starts: an install after
+    /// that, or a second one, is an error.
+    pub fn set_peer_read_validator(
+        &self,
+        validator: Arc<dyn crate::peer_read::PeerReadValidator>,
+    ) -> Result<()> {
+        // Set before the look: a peer that starts meanwhile sees the validator.
+        let second = self.peer_read_validator.set(validator).is_err();
+        if second || self.peer_started.load(Ordering::SeqCst) {
+            return Err(Error::Other(
+                "install the peer-read validator before the peer starts".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Record that a peer runs over this database, so the peer-read validator
+    /// can no longer be installed.
+    pub fn mark_peer_started(&self) {
+        self.peer_started.store(true, Ordering::SeqCst);
     }
 
     /// The installed peer-read validator, if any.

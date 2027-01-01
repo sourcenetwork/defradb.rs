@@ -941,7 +941,9 @@ async fn a_refused_documents_head_block_is_missing_from_a_car_reply() {
     let allowed_head = allowed.commit_cid.expect("allowed head cid");
     let refused_head = refused.commit_cid.expect("refused head cid");
 
-    database.set_peer_read_validator(Arc::new(AllowsDocs(vec![allowed.doc_id.to_string()])));
+    database
+        .set_peer_read_validator(Arc::new(AllowsDocs(vec![allowed.doc_id.to_string()])))
+        .unwrap();
     let provider = start_peer_with_database(
         store,
         Arc::clone(&database),

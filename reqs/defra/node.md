@@ -88,19 +88,27 @@ An embedder may give a node a `db::peer_read::PeerReadValidator`
 (`AccessHooks::with_peer_read_validator`, re-exported from `defra_node`),
 asked `may_receive` for the answers it covers: each document of a doc sync
 reply, each block of a CAR reply, each answer about a large value's pieces,
-and a collection commit, which names no document (`doc_id: None`). It is not
-asked for what this node pushes on its own, to a replicator or on a topic.
-The request carries
+and a collection commit, which names no
+document (`doc_id: None`). It is not asked about what this node pushes on its
+own, to a replicator or on a topic, an encrypted-search artifact query, or a
+key request: those keep the answers they have. The request carries
 the peer id the transport proves and never one a request names, the
 collection's id and name, the document id if there is one, and a read-only
 view of this node's copy of the document, read from one snapshot taken for
 the check and dropped after it; the validator may await while deciding, and
 nothing it decides is cached, so a peer that loses access gets nothing from
-the next answer on. The check only narrows: it runs after every existing
+the next answer on. An old document id this node still maps to a document is
+resolved to that document's canonical id before the validator is asked, so
+one document is asked about under one id; an id the node does not map is
+asked as sent. The check only narrows: it runs after every existing
 check and vetoes a document, a block, a rooted CAR grant, a replicator
 registration and `AccessMode::Open`, and it never grants what another
-check refuses. A validator that has not answered after 10 seconds counts as a
-refusal, and the peer is answered as for a refused document. With no
+check refuses. A validator has 10 seconds for one question and one reply
+spends at most 20 seconds on the validator's questions. A question that has
+not been answered in its time counts as a refusal, and the peer is answered as
+for a refused document. Once the reply's budget is spent, the rest of the
+reply is refused without asking, also from a collection the validator does not
+govern; the peer gets that part when it asks again. With no
 validator installed nothing changes, and a collection its `governs` returns
 false for is served as before. A refused peer sees exactly what it sees when
 it asks this node for a document the node never held: the call itself
@@ -174,6 +182,50 @@ otherwise be sent, so the reply looks to the peer as a collection this
 node does not hold. A collection definition names no document either: its
 block is served as before, and the validator is not asked about it.
 
+# `defra.peer_read_validator.reply_budget`: One reply spends at most 20 seconds on the validator
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scope:** "a crate test, not testo: the silent gate in `crates/database/p2p/tests/unit/peer_read_gate.rs` (`one_reply_budget_refuses_every_document_a_silent_gate_is_asked_about`, `one_reply_budget_refuses_every_car_block_a_silent_gate_is_asked_about`) shortens the reply through `SyncCoordinator::peer_read_reply_limit` and no testo client can hold a validator silent"
+
+A reply spends at most 20 seconds on the validator's questions, whether it
+answers two documents, five documents or every block of a CAR request. A
+question that has not been answered when the reply's budget is spent is a
+refusal, and the rest of that reply is refused without asking the validator
+again, so a peer asking about many documents of a validator that never
+answers is refused each of them and answered within the budget.
+
+# `defra.peer_read_validator.chunk`: A chunk is judged by its parent document
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scope:** "a crate test, not testo: `crates/surfaces/p2p-adapter/src/peer_read_gate_chunk_tests.rs` stores a chunk whose parent has not merged, which no testo client can do"
+
+The validator is never asked about a chunk collection or a chunk. A chunk
+collection is governed when its parent collection is, and a chunk of it is
+asked about as the parent documents it was cut from: it is served when the
+peer may receive at least one of them. A chunk none of whose parents has
+merged here is refused, and so is a chunk whose parent collection this node
+does not have.
+
+# `defra.peer_read_validator.failure`: A validator that fails refuses
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scope:** "a crate test, not testo: the stub validators in `crates/surfaces/p2p-adapter/src/peer_read_gate.rs` panic, never answer or meet a failed lookup, which no testo client can cause"
+
+A validator that returns an error, panics or does not answer in time refuses
+what it was asked about. With a validator installed, a collection this node
+does not know and a lookup that fails are refused too. This holds for a
+database opened without a worker pool as well. The peer sees an ordinary
+refusal; the reason is only in this node's debug log.
+
+# `defra.peer_read_validator.install`: The validator is installed once, before the peer starts
+
+- **Parents:** ["defra.peer_read_validator"]
+- **Scope:** "a crate test, not testo: `crates/database/db/tests/database/db.rs` calls `DB::set_peer_read_validator`, which no testo client offers"
+
+`DB::set_peer_read_validator` succeeds once, before a peer starts over the
+database. A second call, or a call after the peer started, fails with
+`install the peer-read validator before the peer starts`.
+
 # `defra.node_options`: Options every node entry point takes
 
 - **Parents:** ["defra"]
@@ -204,6 +256,14 @@ Development mode is off unless the node is started with it: `NodeBuilder::with_d
 A node in development mode lists its store's keys on `dump` (`GET /api/v0/debug/dump`, `defradb client dump`, `defra_print_dump`). A node out of development mode refuses it on every client with `dump is only available in development mode` (HTTP status 403). `defradb server-dump`, which reads a data directory no node serves, is not refused.
 
 This is an intentional divergence from Go, whose `PrintDump` is served on any node: Go only writes the store to its own log, while this dump hands the store's keys to the caller. testo cannot show it under go-http, because a Go node's dump returns no lines to the caller (`debug.dump` is an unsupported op on a Go node), so it is recorded here rather than in `.github/testo/divergences.txt`.
+
+# `defra.node_options.timer_dispatch`: Dispatch time counts toward a worker delay
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["pool::tests::time_queued_before_timer_dispatch_counts_against_the_limit"]
+- **Scope:** "Native tests in crates/foundation/workers/src/pool/tests.rs: Testo cannot advance a pool's manual clock while holding its timer queue."
+
+A delay counts from submission on the selected pool clock, including time spent in the queue. For a ten-microsecond timeout first polled at tick 100, servicing the timer at 104 leaves six ticks. Servicing it at 112 times out pending work without another clock advance. This applies on a worker and when an external caller uses that pool.
 
 # `defra.node_options.development.purge`: Only a development node purges its database
 
@@ -270,6 +330,14 @@ A node compiles the queries it runs and keeps the compiled form, so a query of a
 - **Scenarios:** ["node::compiled_queries::a_node_on_disk_keeps_its_compiled_queries_across_a_restart", "node::compiled_queries::the_compiled_query_directory_stays_within_its_limit", "node::compiled_queries::a_node_in_memory_writes_no_compiled_query_file", "node::compiled_queries::a_compiled_query_limit_under_the_minimum_fails_startup", "node::compiled_queries::a_purge_removes_the_compiled_query_files"]
 
 A node whose store is on disk keeps the compiled queries it writes in the directory `compiled-queries` inside the store's directory, in files ending in `.sgax`, and reads them back at its next start, before it answers its first query, so a query it compiled before the restart is not compiled again. Adding or changing a collection ends every compiled query written before the change, on disk and in memory: each is compiled again when it next earns it. A query is written only once it is compiled to machine code. The files in that directory never add up to more than the limit, 512 MiB unless the node is started with another: `NodeBuilder::with_compiled_query_cache_bytes(<bytes>)`, `api.compiled_query_cache_bytes` in the config file, or `defradb start --compiled-query-cache-bytes <bytes>`; when the limit is reached the node removes the files it used least recently. A limit under 16 MiB fails the startup of a node whose store is on disk with `compiled query cache size must be at least 16777216 bytes; turn compiled queries off instead`. A node whose store is in memory keeps its compiled queries in memory only and writes no file. The directory holds nothing the node cannot make again: removing it while the node is stopped loses no data, and the node compiles its queries again. A node whose store is encrypted at rest encrypts the query shapes it keeps and signs its files with keys derived from the at-rest key; files written under another key are ignored and replaced. Wiping a node removes the directory with its store. A node on the embedded storage profile keeps smaller limits unless it is given one: 16 MiB on disk and 4 MiB in memory.
+
+# `defra.node_options.sleep_ticks`: A worker sleep never rounds a positive interval down
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["worker::tests::fractional_sleeps_wait_for_the_first_whole_clock_tick"]
+- **Scope:** "Native test in crates/foundation/workers/src/worker/tests.rs: Testo cannot advance a worker clock one microsecond at a time."
+
+A worker sleep waits until the first whole microsecond covering the requested duration. Zero is immediately ready, 999 and 1000 nanoseconds take one tick, and 1500 nanoseconds take two. Deadlines beyond the clock range stop at its last tick instead of wrapping. Local and off-worker delays use that same rounding when submitted, before deducting time spent in the queue.
 
 # `defra.node_options.compiled_queries.cache.reopen`: A node closed and opened again on its store finds its compiled queries free
 
