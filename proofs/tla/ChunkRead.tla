@@ -10,6 +10,16 @@
 \* is not shown. Chunks of one article share one decision about that article,
 \* made once per query.
 \*
+\* A chunk names its article by a link, which is stored text. The lookup that
+\* follows the link also takes another way of writing the article's DocID, a
+\* spelling or an older DocID a migration kept. The access engine files the
+\* article under its DocID only, and an older DocID is a well-formed one it has
+\* nothing filed under, so it would answer for it as for a public document. So
+\* a query asks about the DocID of the article the link loaded, never about
+\* the link's text. Only chunk queries are followed this way here: rankings,
+\* block serving and key release are modelled for a link that writes the
+\* DocID itself.
+\*
 \* The article stores no list of its chunks, so the decision cuts the current
 \* text itself to learn which chunks it uses.
 \*
@@ -77,7 +87,8 @@
 \* Code it models:
 \*   crates/engine/query/src/plan/chunk_parent.rs  parent_hashes (deleted parent, the text cut again), ChunkFields::verified_hash
 \*   crates/engine/query/src/plan/chunk_parent.rs  ChunkCutCache::get_or_cut (the same cut, reused for the same text and settings)
-\*   crates/engine/query/src/plan/chunk_gate.rs    ChunkGate::allows, ChunkGate::decide (one decision per parent per query)
+\*   crates/engine/query/src/plan/chunk_gate.rs    ChunkGate::allows, ChunkGate::decide (one decision per parent
+\*                                          per query, about the DocID of the article the link loaded)
 \*   crates/engine/query/src/plan/permission_filter.rs PermissionFilterNode::permission_check (the chunk's fields
 \*                                          come from its scan row, read at the query's snapshot)
 \*   crates/engine/query/src/plan/chunk_read.rs    ChunkReadCheck::allows (the article's check, then the chunk
@@ -87,7 +98,8 @@
 \*   crates/engine/query/src/plan/chunk_similarity/passages.rs Passages::verdict (the check inside a routed passage
 \*                                          scan; ChunkPassages.tla models how its page is filled)
 \*   crates/engine/query/src/runner/chunk_access.rs chunk_readable, ChunkReads (commits, arrivals, updates and
-\*                                          version reads; one decision per parent per request, then
+\*                                          version reads; one decision per parent per request, about the DocID
+\*                                          of the article the link loaded, then
 \*                                          the chunk collection's own app check per chunk)
 \*   crates/database/db/src/chunk/access.rs         history_parents, read_owners, merged (an unarrived parent owns nothing)
 \*   crates/database/db/src/chunk/access.rs         parent_collection, read_owners (an unknown collection owns nothing)
@@ -137,7 +149,10 @@ CONSTANTS
   WholeRest,     \* TRUE: a list that did not fit is not used (the guard)
   RestCap,       \* how many chunks the list holds, at most
   MayMiss,       \* TRUE: the index may leave one of its chunks out of a query's answers
-  MayOmit        \* TRUE: the index may hold no entry for one of the stored chunks
+  MayOmit,       \* TRUE: the index may hold no entry for one of the stored chunks
+  LinkText,      \* how the stored chunks' link writes their article's DocID: "id" (the DocID itself)
+                 \* or "other" (a spelling or an older DocID, which the lookup takes to the same article)
+  DecideOnLoaded \* TRUE: access is asked about the DocID of the article the link loaded (the guard)
 
 \* Writers edit at least once.
 ASSUME MaxEdits \in Nat \ {0}
@@ -160,6 +175,8 @@ ASSUME HeldKeepsBest \in BOOLEAN /\ RestFrom \in {"stored", "index", "none"}
 ASSUME WholeRest \in BOOLEAN /\ RestCap \in Nat
 \* And whether the index may miss a chunk, or hold no entry for one.
 ASSUME MayMiss \in BOOLEAN /\ MayOmit \in BOOLEAN
+\* And how the link writes the DocID, and what access is asked about.
+ASSUME LinkText \in {"id", "other"} /\ DecideOnLoaded \in BOOLEAN
 
 \* The collections a block can be in, and a delegation bound to: the article's or its chunk collection.
 Collections == {"parent", "chunk"}
@@ -241,9 +258,16 @@ Now == [text |-> text, merged |-> merged, deleted |-> deleted, granted |-> grant
         stored |-> stored, ownApp |-> ownApp]
 
 
-\* The decision about the article from view v: may its chunks show, and which.
-Decide(v) ==
-  [ok |-> (v.merged /\ (CheckGranted => v.granted) /\ (CheckDeleted => ~v.deleted)),  \* arrived, readable (with the guard), live
+\* The engine's answer when a chunk query asks whether the reader may read the
+\* article at view v. With the guard it is asked about the loaded article's
+\* DocID. Without it, it is asked about the link's text, and any text but the
+\* DocID has nothing filed under it, so the answer is the public one: yes.
+MayReadLinked(v) == IF DecideOnLoaded \/ LinkText = "id" THEN v.granted ELSE TRUE
+
+\* The decision about the article from view v, where `may` is the engine's
+\* answer for the reader: may its chunks show, and which.
+Decide(v, may) ==
+  [ok |-> (v.merged /\ (CheckGranted => may) /\ (CheckDeleted => ~v.deleted)),  \* arrived, readable (with the guard), live
    hashes |-> ChunksOf(v.text),                          \* the text cut again
    made |-> TRUE]                                        \* a decision exists now
 
@@ -307,7 +331,7 @@ Accepted(S) ==
 \* The answer over the stored chunks S: the best of the article's current, honest
 \* ones, or 0 when the article may not show or its chunks' own app check refuses them.
 BestOf(S) ==
-  LET d == Decide(snap)                                   \* the same decision
+  LET d == Decide(snap, snap.granted)                     \* the same decision, about the article itself
   IN IF d.ok /\ OwnAppOK                                  \* the article and its chunks may show
      THEN Max({Score(c) : c \in {e \in S : HashOK(e) /\ e.hash \in d.hashes}})
      ELSE 0
@@ -414,6 +438,7 @@ AppRefuse ==
 \* old decisions.
 Start(k) ==
   /\ phase \in {"idle", "done"}                     \* no query running
+  /\ k = "similar" => LinkText = "id"               \* a ranking is modelled for a plain link only
   /\ phase' = "reading"                             \* one is now
   /\ kind' = k                                      \* chunks or a ranking
   /\ snap' = Now                                    \* reading this moment
@@ -432,7 +457,7 @@ Start(k) ==
 \* The query shows the chunks the decision allows, deciding first if needed.
 Answer ==
   /\ phase = "reading" /\ kind = "chunks"           \* a chunk query is running
-  /\ LET d == IF memo.made THEN memo ELSE Decide(snap)  \* reuse or decide
+  /\ LET d == IF memo.made THEN memo ELSE Decide(snap, MayReadLinked(snap))  \* reuse or decide
      IN /\ memo' = d                                \* remember the decision
         /\ result' = {c \in snap.stored :           \* the stored chunks that
              HashOK(c) /\ d.ok /\ CutOK(c, d)      \* pass every check on the article
@@ -532,6 +557,7 @@ Resolve ==
 \* It is served when allowed; a serve the peer may not have is a leak.
 Serve ==
   /\ stored # {}                                    \* there is a block to ask for
+  /\ LinkText = "id"                                \* serving is modelled for a plain link only
   /\ ServeAllowed                                   \* this node hands it over
   /\ leaked' = (leaked \/ ~(merged /\ granted))     \* bad if the article is unknown or unreadable
   /\ UNCHANGED <<scopeLeaked, text, merged, deleted, granted, stored, edits, phase, snap, memo, result, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>
@@ -542,6 +568,7 @@ Serve ==
 \* counts as covering every block of the article.
 DelegatedKey(d, b) ==
   /\ ServeAllowed                                    \* the article's rules let the key go
+  /\ LinkText = "id"                                 \* so is key release
   /\ CheckDelegationScope => DelegationCovers(d, b)  \* the guard: the delegation covers the block
   /\ scopeLeaked' = (scopeLeaked \/ ~DelegationCovers(d, b))  \* bad if it doesn't
   /\ UNCHANGED <<text, merged, deleted, granted, stored, edits, phase, snap, memo, result, leaked, resolved, ownApp, kind, width, missed, unindexed, ranked, ruled>>

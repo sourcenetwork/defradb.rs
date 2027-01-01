@@ -47,6 +47,7 @@ fn a_write_under_a_policy_without_a_checked_set_is_refused() {
         );
     }
     for mutation in [Mutation::create("User"), Mutation::upsert("User")] {
-        assert_eq!(unchecked(None).write_targets(&mutation).unwrap(), None);
+        let (_, _, targets) = unchecked(None).write_targets(&mutation).unwrap();
+        assert_eq!(targets, None);
     }
 }

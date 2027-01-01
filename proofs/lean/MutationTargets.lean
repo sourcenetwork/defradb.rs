@@ -27,9 +27,12 @@ Rust owners:
 * crates/engine/query/src/runner/mutation.rs `QueryRunner::authorize_mutation`
   and `AuthorizedMutation::write_targets`
 * crates/engine/query/src/runner/mutation_inputs.rs `QueryRunner::all_doc_ids`
+* crates/engine/query/src/runner/version.rs
+  `QueryRunner::render_historical_relation`
 
-The model leaves out the parsing itself, which DocIdText.lean covers: here a
-text is a spelling of a numbered document, or no DocID at all.
+The model leaves out most of the parsing. DocIdText.lean covers the UUID part
+of a DocID; its multibase version is not modelled. Except in the last section,
+a text here is a spelling of a numbered document, or no DocID at all.
 -/
 
 namespace MutationTargets
@@ -237,28 +240,227 @@ theorem readable_unwritable_fails (chosen : List Doc) (doc : Doc) (member : doc 
   -- It fails, which is what is promised.
   · rfl
 
--- Promise: naming nothing is a filter that matches everything.
-theorem untargeted_is_match_all (collection : List Doc) :
-  -- Both sides compute to the check of the whole collection.
-  written collection none = written collection (some collection) := rfl
+-- Promise: a relation value stored as a spelling is followed only to a
+-- document the caller may read, once the node has rewritten it.
+theorem followed_only_if_readable (registered : Registered) (stored : Text) (doc : Nat)
+    (h : parse stored = some doc)
+    (shown : strictCheck registered (canonical stored) = some true) :
+    decision registered doc = true := by
+  -- The rewritten text is answered, and its answer is the document's.
+  rw [strict_answers_every_rewritten_text, decision_is_the_documents registered stored doc h] at shown
+  -- `some true` equals `some` of the answer, so the answer is "may".
+  exact Option.some.inj shown
 
--- The bug, shown: a request that chose nothing checked nothing, and the plan
--- read and wrote the whole collection.
-def unresolved (collection : List Doc) : Option (List Doc) := some collection
+-- The documents a request chooses: the named ones, or the ones its filter
+-- matches, or with neither, the whole collection.
+def choose (collection : List Doc) (named : Option (List Doc)) (filter : Option (Doc → Bool)) :
+    List Doc :=
+  -- A name wins; then a filter; then everything.
+  match named, filter with
+  -- Named documents.
+  | some docs, _ => docs
+  -- No names, but a filter: what it matches.
+  | none, some matching => collection.filter matching
+  -- Neither: every document.
+  | none, none => collection
 
--- A document the caller cannot read was written.
-theorem unresolved_targets_write_the_unreadable :
-    ∃ (collection w : List Doc) (doc : Doc),
-      unresolved collection = some w ∧ doc ∈ w ∧ doc.readable = false := by
-  -- One private document, deleted by a stranger.
-  exact ⟨[⟨false, false⟩], [⟨false, false⟩], ⟨false, false⟩, rfl, List.mem_singleton.mpr rfl, rfl⟩
+-- Promise: naming nothing chooses what a filter matching everything chooses.
+theorem untargeted_chooses_what_match_all_chooses (collection : List Doc) :
+    choose collection none none = choose collection none (some fun _ => true) := by
+  -- Filtering by "always yes" keeps every document.
+  exact (List.filter_eq_self.mpr fun _ _ => rfl).symm
 
--- What the plan does with the checked set: under a policy it writes that set
--- and nothing else; a missing set is an error (`none`).
-def execute (checked : Option (List Doc)) : Option (List Doc) := checked
+-- The four kinds of write that reach `write_targets`.
+inductive Kind where
+  -- Creates a document.
+  | add
+  -- Changes documents.
+  | update
+  -- Removes documents.
+  | delete
+  -- Changes a document, or creates it.
+  | upsert
+  deriving DecidableEq
 
--- Promise (fail closed): with no checked set nothing is written.
--- The plan writes the checked set, so with none it has nothing to write.
-theorem no_checked_set_writes_nothing : execute none = none := rfl
+-- What a write holds when it is about to run.
+structure Write where
+  -- Which kind of write it is.
+  kind : Kind
+  -- Whether the collection has an access policy.
+  underPolicy : Bool
+  -- The documents the request names.
+  named : Option (List Nat)
+  -- The documents its filter, or the choice of everything, resolved to.
+  resolved : Option (List Nat)
+  -- The documents the access check passed.
+  checked : Option (List Nat)
+
+-- What the node hands its plan: `none` is a refusal, `some none` lets the plan
+-- read the collection, `some (some ids)` writes exactly `ids`. Rust takes the
+-- write by value, so its sets are read once.
+def writeTargets (w : Write) : Option (Option (List Nat)) :=
+  -- With no policy, and for a create, the resolved or named documents.
+  if w.underPolicy = false ∨ w.kind = .add then some (w.resolved.or w.named)
+  else
+    -- Under a policy, the checked set and nothing else.
+    match w.checked with
+    -- The checked set, as it is.
+    | some ids => some (some ids)
+    -- With none: only an upsert that names and matches nothing goes on, to create.
+    | none =>
+      if w.kind = .upsert ∧ w.resolved = none ∧ w.named = none then some none else none
+
+-- Promise (fail closed): under a policy, an update or delete writes exactly the
+-- checked set, and never reads the collection to find more.
+theorem policy_writes_only_the_checked_set (w : Write) (targets : Option (List Nat))
+    (policy : w.underPolicy = true) (writes : w.kind = .update ∨ w.kind = .delete)
+    (h : writeTargets w = some targets) : ∃ ids, w.checked = some ids ∧ targets = some ids := by
+  -- Neither "no policy", "add" nor "upsert" applies, so only a checked set passes.
+  -- Spell out what the node hands the plan.
+  unfold writeTargets at h
+  -- The first branch, "no policy or a create", is not this one.
+  have gate : ¬(w.underPolicy = false ∨ w.kind = .add) := by
+    -- An update or a delete is no create, and there is a policy.
+    rcases writes with kind | kind <;> simp [policy, kind]
+  -- So the second branch is what ran.
+  rw [if_neg gate] at h
+  -- Two cases: there is a checked set, or there is none.
+  cases checked : w.checked with
+  -- There is one.
+  | some ids =>
+    -- The plan was handed exactly it.
+    simp [checked] at h
+    -- So it is the set to name, and `targets` is it.
+    exact ⟨ids, rfl, h.symm⟩
+  -- There is none: an update or delete is refused, so `h` cannot hold.
+  | none => rcases writes with kind | kind <;> simp [checked, kind] at h
+
+-- Promise: an upsert under a policy that runs with no checked set named and
+-- matched nothing, so it only creates.
+theorem unchecked_upsert_only_creates (w : Write) (policy : w.underPolicy = true)
+    (kind : w.kind = .upsert) (unchecked : w.checked = none) (targets : Option (List Nat))
+    (h : writeTargets w = some targets) : w.named = none ∧ w.resolved = none ∧ targets = none := by
+  -- The one branch that succeeds asks for both to be empty.
+  unfold writeTargets at h
+  -- With a policy, an upsert and no checked set, only that branch is left.
+  simp [policy, kind, unchecked] at h
+  -- It asked for no names and no resolved set, and handed the plan nothing.
+  exact ⟨h.1.2, h.1.1, h.2.symm⟩
+
+/-!
+## The canonical text, and the shortcut that recognizes it
+
+`ParsedDocId::canonical_text` first asks `is_canonical`, a shortcut that reads
+the text without parsing it. Only when it says no is the text parsed and
+printed again. The two promises below: the shortcut says yes to exactly the
+texts the node prints, and rewriting a rewritten text changes nothing.
+-/
+
+-- A hex digit in the case the node prints.
+def isLowerHex (c : Char) : Bool := ('0' ≤ c ∧ c ≤ '9') ∨ ('a' ≤ c ∧ c ≤ 'f')
+
+-- How the node prints a DocID of version 1 whose UUID has hex digits `h`:
+-- `bae-`, then the digits in groups of 8, 4, 4, 4 and 12.
+def display (h : List Char) : List Char :=
+  'b' :: 'a' :: 'e' :: '-' ::
+    (h.take 8 ++ '-' :: (h.drop 8).take 4 ++ '-' :: (h.drop 12).take 4 ++
+      '-' :: (h.drop 16).take 4 ++ '-' :: h.drop 20)
+
+-- The shortcut: `bae-`, 36 characters, hyphens at their four places and
+-- lowercase hex everywhere else.
+def isCanonical (s : List Char) : Bool :=
+  -- Read the four characters before the UUID, then check the UUID.
+  match s with
+  -- `bae-` and then the UUID: 36 characters, each the kind its place asks for.
+  | 'b' :: 'a' :: 'e' :: '-' :: uuid =>
+    uuid.length == 36 &&
+      (List.range 36).all fun at_ =>
+        if at_ = 8 ∨ at_ = 13 ∨ at_ = 18 ∨ at_ = 23 then uuid[at_]? == some '-'
+        else (uuid[at_]?).any isLowerHex
+  -- Anything else is not canonical.
+  | _ => false
+
+-- Promise: the shortcut accepts everything the node prints.
+theorem printed_is_canonical (h : List Char) (length : h.length = 32)
+    (hex : h.all isLowerHex = true) : isCanonical (display h) = true := by
+  -- Name the 32 digits; then every position computes.
+  match h, length with
+  | [a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, c0, c1, c2, c3,
+     d0, d1, d2, d3, e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, f0, f1], _ =>
+    -- Every one of the 32 digits is a lowercase hex digit.
+    simp only [List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true] at hex
+    -- So each of the 36 places holds what the shortcut asks for.
+    simp [display, isCanonical, List.range_succ, hex]
+
+-- Promise: the shortcut accepts nothing else.
+theorem canonical_is_printed (s : List Char) (accepted : isCanonical s = true) :
+    ∃ h : List Char, h.length = 32 ∧ h.all isLowerHex = true ∧ s = display h := by
+  -- Only a text starting `bae-` is accepted; name its 36 characters.
+  -- Spell out what the shortcut checks.
+  unfold isCanonical at accepted
+  -- Two cases: the text starts `bae-`, or it does not.
+  split at accepted
+  -- It does: name what follows.
+  · rename_i uuid
+    -- The shortcut asked for the length and for every place.
+    simp only [Bool.and_eq_true, beq_iff_eq] at accepted
+    -- Take the two facts apart.
+    obtain ⟨length, places⟩ := accepted
+    -- Name the characters.
+    match uuid, length with
+    -- A list of exactly 36 characters.
+    | a0 :: a1 :: a2 :: a3 :: a4 :: a5 :: a6 :: a7 :: p :: b0 :: b1 :: b2 :: b3 :: q :: c0 :: c1 :: c2 :: c3 ::
+       r :: d0 :: d1 :: d2 :: d3 :: u :: e0 :: e1 :: e2 :: e3 :: e4 :: e5 :: e6 :: e7 :: e8 :: e9 :: f0 :: f1 :: [], _ =>
+      -- The four hyphen places hold hyphens and the rest are digits.
+      simp [List.range_succ] at places
+      -- The digits are the characters at all the other places.
+      refine ⟨[a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, c0, c1, c2, c3,
+        d0, d1, d2, d3, e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, f0, f1], rfl, ?_, ?_⟩
+      -- They are all lowercase hex.
+      · simp [places]
+      -- And printing them gives back the text.
+      · simp [display, places]
+  -- It does not: the shortcut said no, so `accepted` cannot hold.
+  · simp at accepted
+
+-- Promise: the shortcut says yes to exactly the printed form.
+theorem fast_path_is_the_display_form (s : List Char) :
+    isCanonical s = true ↔ ∃ h : List Char, h.length = 32 ∧ h.all isLowerHex = true ∧ s = display h :=
+  -- The two directions above.
+  ⟨canonical_is_printed s, fun ⟨h, length, hex, printed⟩ => printed ▸ printed_is_canonical h length hex⟩
+
+-- The slow path's parser, left abstract: the digits of the UUID a DocID holds,
+-- 32 of them (`DocIdText.parse_accepts`), printed in lowercase.
+structure Parser where
+  -- The digits of a DocID's text, or nothing when it is no DocID.
+  digits : List Char → Option (List Char)
+  -- What it finds is 32 digits in the printed case.
+  sound : ∀ s h, digits s = some h → h.length = 32 ∧ h.all isLowerHex = true
+
+-- `canonical_text`: keep what the shortcut accepts, print any other DocID
+-- again, and leave text that is no DocID.
+def canonicalText (p : Parser) (s : List Char) : List Char :=
+  if isCanonical s then s else ((p.digits s).map display).getD s
+
+-- Promise: rewriting a rewritten text changes nothing.
+theorem canonical_text_once (p : Parser) (s : List Char) :
+    canonicalText p (canonicalText p s) = canonicalText p s := by
+  -- A printed result is accepted; an unchanged one is rewritten the same way.
+  -- Spell out what rewriting does.
+  unfold canonicalText
+  -- Two cases: the shortcut accepts the text, or it does not.
+  by_cases accepted : isCanonical s = true
+  -- Accepted: both rewrites leave it.
+  · simp [accepted]
+  -- Not accepted: does the parser find digits?
+  · cases found : p.digits s with
+    -- No DocID: both rewrites leave it.
+    | none => simp [accepted, found]
+    -- A DocID with digits `h`.
+    | some h =>
+      -- The digits are 32, in lowercase.
+      have ⟨length, hex⟩ := p.sound s h found
+      -- So the printed text is accepted and the second rewrite leaves it.
+      simp [accepted, found, printed_is_canonical h length hex]
 
 end MutationTargets

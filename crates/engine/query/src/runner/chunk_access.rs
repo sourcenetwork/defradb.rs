@@ -121,12 +121,20 @@ impl QueryRunner {
         chunked: &ChunkedField,
         parent_id: &str,
     ) -> Result<Option<Arc<RapidHashSet<String>>>> {
-        let Some(hashes) = get_projected(fetcher, &parent.name, parent_id, &parent_fields(chunked))
-            .await?
-            .and_then(|doc| self.chunk_cuts.get_or_cut(&doc, chunked, &self.cutters))
+        let Some(doc) =
+            get_projected(fetcher, &parent.name, parent_id, &parent_fields(chunked)).await?
         else {
             return Ok(None);
         };
+        let Some(hashes) = self.chunk_cuts.get_or_cut(&doc, chunked, &self.cutters) else {
+            return Ok(None);
+        };
+        // The stored link is text, and the lookup also takes a spelling or an
+        // alias of the ID; access is decided on the document it found.
+        let Some(parent_id) = doc.id().map(ToString::to_string) else {
+            return Ok(None);
+        };
+        let parent_id = parent_id.as_str();
         if let Some(policy) = &parent.policy {
             let allowed = crate::txn::check_doc_read_access_as(
                 &self.context(),

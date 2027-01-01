@@ -63,6 +63,8 @@ mod prepare_parse_tests;
 mod query;
 pub(crate) use plan::doc_to_json_with_refusals;
 pub(crate) use query::RelationRowFinish;
+#[cfg(test)]
+mod read_rule_tests;
 mod remembered;
 mod remote_authority;
 mod scoped_fetcher;

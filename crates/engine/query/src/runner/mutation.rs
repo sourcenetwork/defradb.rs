@@ -27,28 +27,47 @@ pub(super) struct AuthorizedMutation {
 }
 
 impl AuthorizedMutation {
-    /// The documents the write hands its plan node. Under a policy they are
-    /// the ones the check passed: a write with no checked set would read the
-    /// whole collection and write documents nobody decided on, so it fails.
-    /// The exception is an upsert that names and matches nothing by ID, which
-    /// only creates. Without a policy they are the resolved or named ones, and
-    /// `None` lets the node read the collection.
-    pub(super) fn write_targets(&self, mutation: &Mutation) -> Result<Option<Vec<String>>> {
-        let named = || {
-            self.resolved_doc_ids
-                .clone()
-                .or_else(|| mutation.doc_ids.as_deref().map(<[String]>::to_vec))
-        };
-        if self.collection.policy.is_none() || mutation.mutation_type == MutationType::Add {
-            return Ok(named());
-        }
-        match &self.acp_filtered_doc_ids {
-            Some(ids) => Ok(Some(ids.clone())),
-            None if mutation.mutation_type == MutationType::Upsert && named().is_none() => Ok(None),
-            None => Err(QueryError::internal(
-                "mutation on a collection with a policy has no checked target set",
-            )),
-        }
+    /// The write's collection and mapping, and the documents it hands its plan
+    /// node. Under a policy they are the ones the check passed: a write with
+    /// no checked set would read the whole collection and write documents
+    /// nobody decided on, so it fails. The exception is an upsert that names
+    /// and matches nothing by ID, which only creates. Without a policy they
+    /// are the resolved or named ones, and `None` lets the node read the
+    /// collection.
+    pub(super) fn write_targets(
+        self,
+        mutation: &Mutation,
+    ) -> Result<(
+        Arc<schema::CollectionVersion>,
+        crate::document::DocumentMapping,
+        Option<Vec<String>>,
+    )> {
+        let Self {
+            collection,
+            mapping,
+            resolved_doc_ids: resolved,
+            acp_filtered_doc_ids: checked,
+        } = self;
+        let targets =
+            if collection.policy.is_none() || mutation.mutation_type == MutationType::Add {
+                resolved.or_else(|| mutation.doc_ids.as_deref().map(<[String]>::to_vec))
+            } else {
+                match checked {
+                    Some(ids) => Some(ids),
+                    None if mutation.mutation_type == MutationType::Upsert
+                        && resolved.is_none()
+                        && mutation.doc_ids.is_none() =>
+                    {
+                        None
+                    }
+                    None => {
+                        return Err(QueryError::internal(
+                            "mutation on a collection with a policy has no checked target set",
+                        ))
+                    }
+                }
+            };
+        Ok((collection, mapping, targets))
     }
 }
 
@@ -918,12 +937,7 @@ impl QueryRunner {
                 .await?
             }
         };
-        let targets = authorization.write_targets(mutation)?;
-        let AuthorizedMutation {
-            collection,
-            mapping,
-            ..
-        } = authorization;
+        let (collection, mapping, targets) = authorization.write_targets(mutation)?;
 
         // This mutation's own encryption and, for a remote signer, the access
         // decision its creates are signed under, so neither reaches another one.
@@ -1107,8 +1121,8 @@ impl QueryRunner {
                     prepared_inputs.clone(),
                 );
 
-                if let Some(doc_ids) = &targets {
-                    node = node.with_doc_ids(doc_ids.clone());
+                if let Some(doc_ids) = targets {
+                    node = node.with_doc_ids(doc_ids);
                 }
 
                 // Keep the filter even when it was already resolved to IDs.
@@ -1136,8 +1150,8 @@ impl QueryRunner {
                 )
                 .with_context(context.clone());
 
-                match &targets {
-                    Some(doc_ids) => node = node.with_doc_ids(doc_ids.clone()),
+                match targets {
+                    Some(doc_ids) => node = node.with_doc_ids(doc_ids),
                     // Without a policy the node resolves the filter itself.
                     None => {
                         if let Some(filter) = &mutation.filter {
@@ -1177,8 +1191,8 @@ impl QueryRunner {
                     node = node.with_update_input(update_input);
                 }
 
-                if let Some(doc_ids) = &targets {
-                    node = node.with_doc_ids(doc_ids.clone());
+                if let Some(doc_ids) = targets {
+                    node = node.with_doc_ids(doc_ids);
                 }
 
                 Box::new(node)

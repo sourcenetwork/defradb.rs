@@ -820,6 +820,7 @@ pub trait DocumentACP: MaybeSendSync {
         resource_name: &str,
         doc_id: &str,
     ) -> Result<DocumentRegistration> {
+        require_canonical_object(doc_id)?;
         if self
             .is_doc_registered(policy_id, resource_name, doc_id)
             .await?

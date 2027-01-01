@@ -367,8 +367,8 @@ fn a_provider_outside_vera_mode_keeps_no_record() {
     .unwrap()
 }
 
-/// A DocID that is not canonical names no document, so whatever the provider
-/// would answer, the gate refuses to check access under the text.
+/// A DocID that is not canonical names no registration, so whatever the
+/// provider would answer, the gate refuses the text instead.
 #[test]
 #[mantra_macros::req_test("defra.acp.doc_id_spelling.lookup")]
 fn a_doc_id_that_is_not_canonical_is_refused() {
@@ -376,6 +376,7 @@ fn a_doc_id_that_is_not_canonical_is_refused() {
     workers::block_on(async {
         for answer in STATES {
             let (_, gate) = gate(answer);
+            let registration = gate.document_registration(POLICY, RESOURCE, SPELLED).await;
             let access = gate
                 .check_doc_access(
                     &Identity::Anonymous,
@@ -388,7 +389,11 @@ fn a_doc_id_that_is_not_canonical_is_refused() {
             let named = gate
                 .check_named_permission(&did("did:key:stranger"), "read", POLICY, RESOURCE, SPELLED)
                 .await;
-            for refused in [access.map(|_| ()), named.map(|_| ())] {
+            for refused in [
+                registration.map(|_| ()),
+                access.map(|_| ()),
+                named.map(|_| ()),
+            ] {
                 assert!(
                     matches!(refused, Err(crate::Error::NonCanonicalDocId(_))),
                     "{answer:?}: {refused:?}"

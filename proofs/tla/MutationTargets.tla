@@ -1,57 +1,77 @@
 ---- MODULE MutationTargets ----
-\* The story: a caller asks to update or delete documents of a collection that
-\* has an access policy. The node chooses the documents, asks the
-\* access-control engine about each, and writes only those that passed.
+\* The story: a collection has an access policy. A caller asks for one of three
+\* things. "write": update or delete documents, naming one or none. "follow":
+\* read a relation at a past commit, where a stored value names the other
+\* document. "bind": create a document under a parent that a relation value
+\* names. Each time the node must ask the access-control engine about the real
+\* document.
 \*
-\* Who acts: the caller, who names one document (by its canonical DocID or by
-\* another spelling of it) or names nothing; the node, which chooses and checks
-\* the documents and then writes them; and the engine, which files a document
-\* under its canonical DocID only and treats a text it has no file for as a
-\* public document's.
+\* Who acts: the caller, who names a document by its canonical DocID or by
+\* another spelling of it, or names nothing; the node, which chooses and checks
+\* documents and then reads or writes them; and the engine, which files a
+\* document under its canonical DocID only.
 \*
-\* What can happen: the caller may read some documents and write some. A
-\* document it cannot read is left out; one it reads but may not write fails
-\* the request.
+\* The engine's answer for a text it has no file for is "public" when it is
+\* asked who may read or write, and "no grant" when it is asked who may create
+\* under it.
+\*
+\* What can happen: the caller may read some documents and write some (writing
+\* also stands for creating under one). A write leaves out a document the caller
+\* cannot read, and fails on one it reads but may not write.
 \*
 \* What must never happen: a write to a document the caller may not read and
-\* write; a partly refused request that writes anything; and a permitted
-\* request (the owner's, by any spelling, or with nothing named) that fails.
+\* write; a relation that shows a document the caller cannot read; a partly
+\* refused request that writes anything; and a permitted request (by any
+\* spelling, or with nothing named) that fails.
+\*
+\* Left out: the model is one transaction, so choosing, checking and writing see
+\* the same documents and permissions. In autocommit the node also chooses the
+\* documents before that transaction (runner/prepare.rs), and the transaction
+\* checks the prepared ones again.
 \*
 \* Code it models:
 \*   crates/engine/query/src/mapper/mutation.rs        DocIds, which rewrites named DocIDs canonically where the request enters
 \*   crates/engine/query/src/runner/mutation.rs        QueryRunner::authorize_mutation, the two checks per document, and AuthorizedMutation::write_targets
 \*   crates/engine/query/src/runner/mutation_inputs.rs QueryRunner::all_doc_ids, which chooses every document when nothing is named
-\*   crates/engine/acp/src/dac.rs                      require_canonical_object, the engine's refusal of a spelling
+\*   crates/engine/query/src/runner/version.rs         QueryRunner::render_historical_relation, which rewrites a stored relation value before it follows it
+\*   crates/engine/query/src/derived_relationships.rs  derived_relationships, which rewrites the parent a create is bound to
+\*   crates/engine/acp/src/dac.rs                      require_canonical_object, the engine's refusal of a spelling, in DocumentACP::document_registration for reads
 EXTENDS Naturals, FiniteSets   \* numbers to compare, and sets of documents with their sizes
 
 CONSTANTS
-  Docs,          \* the documents of the collection
-  Canonicalize,  \* whether a named DocID is rewritten canonically on entry
-  RefuseAlias,   \* whether the engine refuses a spelling instead of looking it up
-  Resolve,       \* whether a request naming nothing chooses every document
-  FailClosed     \* whether a write with no checked set is an error
+  Docs,           \* the documents of the collection
+  Canonicalize,   \* whether a DocID named by a write is rewritten canonically on entry
+  RefuseAlias,    \* whether the engine refuses a spelling when asked about a write
+  Resolve,        \* whether a write naming nothing chooses every document
+  FailClosed,     \* whether a write with no checked set is an error
+  CanonicalLink,  \* whether a stored relation value is rewritten canonically before it is used
+  RefuseOnRead    \* whether the engine refuses a spelling when asked who may read
 
 \* At least one document, so there is something to protect.
 ASSUME Docs # {}
 \* Each guard is a plain yes or no.
-ASSUME {Canonicalize, RefuseAlias, Resolve, FailClosed} \subseteq BOOLEAN
+ASSUME {Canonicalize, RefuseAlias, Resolve, FailClosed, CanonicalLink, RefuseOnRead} \subseteq BOOLEAN
 
 VARIABLES
+  request,   \* what is asked: "write", "follow" or "bind"
   readable,  \* the documents the caller may read
-  writable,  \* the documents the caller may update or delete
+  writable,  \* the documents the caller may update, delete or create under
   named,     \* the documents the request names: none or one
   spelled,   \* whether the text the node holds for that name is a non-canonical spelling
   step,      \* where the node is: "enter", "choose", "check", "done"
   targets,   \* the documents chosen to be checked
   checked,   \* whether a set was chosen for checking at all
   outcome,   \* how the request ended: "none", "ok" or "refused"
-  written    \* the documents the request wrote
+  written,   \* the documents a write changed
+  disclosed, \* the documents a follow showed
+  bound      \* the parent a bind filed its new document under
 
 \* Every variable.
-vars == <<readable, writable, named, spelled, step, targets, checked, outcome, written>>
+vars == <<request, readable, writable, named, spelled, step, targets, checked, outcome, written, disclosed, bound>>
 
 \* Every variable holds a value of the right shape.
 TypeOK ==
+  /\ request \in {"write", "follow", "bind"}          \* the three requests
   /\ readable \subseteq Docs                          \* documents
   /\ writable \subseteq Docs                          \* documents
   /\ named \subseteq Docs                             \* documents
@@ -62,45 +82,56 @@ TypeOK ==
   /\ checked \in BOOLEAN                              \* yes or no
   /\ outcome \in {"none", "ok", "refused"}            \* the three ends
   /\ written \subseteq Docs                           \* documents
+  /\ disclosed \subseteq Docs                         \* documents
+  /\ bound \subseteq Docs                             \* documents
 
 \* The start: every choice of permissions, and every request.
 Init ==
+  /\ request \in {"write", "follow", "bind"}                    \* any of the three
   /\ readable \in SUBSET Docs                                   \* what the caller may read
   /\ writable \in SUBSET Docs                                   \* what it may write
-  /\ named \in {{}} \cup {{d} : d \in Docs}                     \* nothing named, or one document
+  /\ named \in (IF request = "write" THEN {{}} ELSE {})         \* only a write may name nothing
+                 \cup {{d} : d \in Docs}                        \* or it names one document
   /\ spelled \in (IF named = {} THEN {FALSE} ELSE BOOLEAN)      \* a name may be spelled another way
   /\ step = "enter"                                             \* the request arrives
   /\ targets = {}                                               \* nothing chosen yet
   /\ checked = FALSE                                            \* nothing to check yet
   /\ outcome = "none"                                           \* not ended
   /\ written = {}                                               \* nothing written
+  /\ disclosed = {}                                             \* nothing shown
+  /\ bound = {}                                                 \* nothing filed
 
-\* Where the request enters, a named DocID is rewritten canonically.
+\* The name is rewritten canonically: a write's where the request enters, a
+\* relation value where the node is about to use it.
 Enter ==
-  /\ step = "enter"                                                              \* first
-  /\ spelled' = (IF Canonicalize THEN FALSE ELSE spelled)                        \* the rewrite removes the spelling
-  /\ step' = "choose"                                                            \* next choose the documents
-  /\ UNCHANGED <<readable, writable, named, targets, checked, outcome, written>> \* nothing else moves
+  /\ step = "enter"                                                        \* first
+  /\ spelled' = (IF (IF request = "write" THEN Canonicalize ELSE CanonicalLink)
+                   THEN FALSE ELSE spelled)                                \* the rewrite removes the spelling
+  /\ step' = "choose"                                                      \* next choose the documents
+  /\ UNCHANGED <<request, readable, writable, named, targets, checked,     \* nothing else moves
+                 outcome, written, disclosed, bound>>
 
-\* The node chooses what to check: the named document, or all of them.
+\* The node chooses what a write checks: the named document, or all of them.
 Choose ==
   /\ step = "choose"                                                            \* after entry
+  /\ request = "write"                                                          \* only a write chooses
   /\ IF named # {}                                                              \* a name was given
        THEN targets' = named /\ checked' = TRUE                                 \* check the named one
        ELSE IF Resolve                                                          \* nothing named
               THEN targets' = Docs /\ checked' = TRUE                           \* choose every document, as a match-all filter
               ELSE targets' = {} /\ checked' = FALSE                            \* choose nothing
   /\ step' = "check"                                                            \* next check
-  /\ UNCHANGED <<readable, writable, named, spelled, outcome, written>>         \* nothing else moves
+  /\ UNCHANGED <<request, readable, writable, named, spelled, outcome,          \* nothing else moves
+                 written, disclosed, bound>>
 
-\* What the engine answers for a permission: a spelling it does not file looks
-\* public.
+\* What the engine answers for a permission to read or write: a spelling it
+\* does not file looks public.
 Allows(permitted, d) == spelled \/ d \in permitted
 
 \* The documents the check lets through: the ones that look readable.
 Seen == {d \in targets : Allows(readable, d)}
 
-\* The check and the write, in one transaction.
+\* A write's check and the write, in one transaction.
 CheckAndWrite ==
   /\ step = "check"                                                   \* after choosing
   /\ step' = "done"                                                   \* the request ends
@@ -113,10 +144,33 @@ CheckAndWrite ==
               ELSE IF \A d \in Seen : Allows(writable, d)             \* every readable one is writable
                      THEN outcome' = "ok" /\ written' = Seen          \* write exactly those
                      ELSE outcome' = "refused" /\ written' = {}       \* else fail the whole statement
-  /\ UNCHANGED <<readable, writable, named, spelled, targets, checked>>  \* the rest stays
+  /\ UNCHANGED <<request, readable, writable, named, spelled, targets, \* the rest stays
+                 checked, disclosed, bound>>
+
+\* A query at a commit follows the stored value to the other document.
+Follow ==
+  /\ step = "choose"                                                  \* after the rewrite
+  /\ request = "follow"                                               \* a relation is read
+  /\ step' = "done"                                                   \* the request ends
+  /\ IF spelled /\ RefuseOnRead                                       \* the engine refuses a spelling
+       THEN outcome' = "refused" /\ disclosed' = {}                   \* so nothing is shown
+       ELSE outcome' = "ok" /\ disclosed' = {d \in named : Allows(readable, d)} \* show it if it looks readable
+  /\ UNCHANGED <<request, readable, writable, named, spelled, targets, \* the rest stays
+                 checked, written, bound>>
+
+\* A create under a parent: allowed only by a grant on the parent.
+Bind ==
+  /\ step = "choose"                                                  \* after the rewrite
+  /\ request = "bind"                                                 \* a create is decided
+  /\ step' = "done"                                                   \* the request ends
+  /\ IF ~spelled /\ named \subseteq writable                          \* a spelling has no grant
+       THEN outcome' = "ok" /\ bound' = named                         \* create it under the parent
+       ELSE outcome' = "refused" /\ bound' = {}                       \* else create nothing
+  /\ UNCHANGED <<request, readable, writable, named, spelled, targets, \* the rest stays
+                 checked, written, disclosed>>
 
 \* One step of the request.
-Next == Enter \/ Choose \/ CheckAndWrite
+Next == Enter \/ Choose \/ CheckAndWrite \/ Follow \/ Bind
 
 \* The whole behaviour.
 Spec == Init /\ [][Next]_vars
@@ -124,17 +178,30 @@ Spec == Init /\ [][Next]_vars
 \* A write reaches only documents the caller may both read and write.
 INV_OnlyPermittedWritten == written \subseteq (readable \cap writable)
 
-\* A refused request writes nothing.
-INV_RefusedWritesNothing == outcome = "refused" => written = {}
+\* A relation never shows a document the caller cannot read.
+INV_OnlyReadableDisclosed == disclosed \subseteq readable
 
-\* The documents the request is about: the named one, or all of them.
+\* A refused request writes, shows and files nothing.
+INV_RefusedWritesNothing == outcome = "refused" => written = {} /\ disclosed = {} /\ bound = {}
+
+\* The documents a write is about: the named one, or all of them.
 Asked == IF named # {} THEN named ELSE Docs
 
-\* The request ends as the permissions say: it succeeds, writing every asked
-\* document the caller reads, exactly when all of those are writable.
+\* The request ends as the permissions say, whichever way it was named. A write
+\* succeeds, writing every asked document the caller reads, exactly when all of
+\* those are writable. A follow shows the document exactly when the caller
+\* reads it. A bind succeeds exactly when the caller may create under the
+\* parent, and files the document under that parent.
 INV_ExactlyPermitted ==
   step = "done" =>
-    IF (Asked \cap readable) \subseteq writable
-      THEN outcome = "ok" /\ written = Asked \cap readable
-      ELSE outcome = "refused"
+    CASE request = "write" ->
+           IF (Asked \cap readable) \subseteq writable
+             THEN outcome = "ok" /\ written = Asked \cap readable
+             ELSE outcome = "refused"
+      [] request = "follow" ->
+           outcome = "ok" /\ disclosed = named \cap readable
+      [] OTHER ->
+           IF named \subseteq writable
+             THEN outcome = "ok" /\ bound = named
+             ELSE outcome = "refused"
 ====
