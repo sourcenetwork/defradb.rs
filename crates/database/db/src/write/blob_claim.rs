@@ -9,7 +9,6 @@ use query::prepared::{FirstMiss, PreparedInputMemo};
 use rapidhash::RapidHashSet;
 use schema::FieldDescription;
 use storage::keys::BlobUploadKey;
-use storage::stores::piece_keys::list_key;
 use storage::stores::piece_range::ValueRange;
 use storage::stores::sealed_range::plain_len;
 
@@ -140,7 +139,13 @@ async fn claim_named(
 
     for (field, id, from) in found {
         let body = match from {
-            Found::Upload(source) => take_upload(db, field, doc, id, source, who).await?,
+            Found::Upload(source) => match take_upload(db, field, doc, id, source, who).await? {
+                Some(body) => body,
+                None => {
+                    let source = blob_source::find(db, id, context, inputs).await?;
+                    take_from(db, field, doc, id, source).await?
+                }
+            },
             Found::Document(source) => take_from(db, field, doc, id, source).await?,
         };
         let value = BlobValue::with_body(id, body)
@@ -159,7 +164,6 @@ async fn uploads(db: &DB, who: &str, ids: &[ValueId]) -> Result<Vec<Option<BlobS
     let txn = db.new_txn(true).await.map_err(|error| failed(&error))?;
     let looked: Result<Vec<Option<BlobSource>>> = async {
         let systemstore = txn.systemstore().map_err(|error| failed(&error))?;
-        let raw = txn.datastore().map_err(|error| failed(&error))?.root();
         let mut sources = Vec::with_capacity(ids.len());
         for id in ids {
             let hash = id.to_cid().to_string();
@@ -167,22 +171,14 @@ async fn uploads(db: &DB, who: &str, ids: &[ValueId]) -> Result<Vec<Option<BlobS
                 .get(&BlobUploadKey::bytes_for(&hash, who))
                 .await
                 .map_err(|error| failed(&error))?;
-            let source: Option<Result<BlobSource>> = record.map(|bytes| {
+            let source = record.map(|bytes| {
                 upload_source(&bytes).ok_or_else(|| {
                     QueryError::execution(format!(
                         "blob upload record for {hash} names no list root"
                     ))
                 })
             });
-            let mut source = source.transpose()?;
-            if let Some(upload) = &source {
-                // A sweep removes a list before the record that names it.
-                let list = list_key(&upload.root().to_cid().to_bytes());
-                if !raw.has(&list).await.map_err(|error| failed(&error))? {
-                    source = None;
-                }
-            }
-            sources.push(source);
+            sources.push(source.transpose()?);
         }
         Ok(sources)
     }
@@ -193,6 +189,7 @@ async fn uploads(db: &DB, who: &str, ids: &[ValueId]) -> Result<Vec<Option<BlobS
     Ok(looked)
 }
 
+/// `None` when a sweep has removed the upload its record names.
 async fn take_upload(
     db: &DB,
     field: &FieldDescription,
@@ -200,12 +197,12 @@ async fn take_upload(
     id: ValueId,
     source: BlobSource,
     who: &str,
-) -> Result<BlobBody> {
+) -> Result<Option<BlobBody>> {
     let hash = id.to_cid().to_string();
     let root = source.root();
     // From here on the write keeps the value, not the upload it came from.
     let Some(claimed) = blob_cut::Cut::hold(db, root).await? else {
-        return Err(QueryError::BlobNotHeld { hash });
+        return Ok(None);
     };
     let size = id.size();
     let list = load_list(db, root).await?;
@@ -243,7 +240,7 @@ async fn take_upload(
         id,
     };
     claimed.hold_in(doc, Some(upload));
-    Ok(body)
+    Ok(Some(body))
 }
 
 /// The value as another document has it: its own pieces when this field stores
