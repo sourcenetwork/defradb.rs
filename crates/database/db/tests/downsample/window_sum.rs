@@ -188,3 +188,26 @@ fn a_window_sum_can_return_to_i64_range() {
         assert_eq!(windows[0].sum, Some(NumericValue::Int(bound)));
     }
 }
+
+#[test]
+fn float32_windows_reject_overflow_after_rounding() {
+    use crate::downsample::parse::{average_value_to_normal_value, numeric_value_to_normal_value};
+    use document::NormalValue;
+
+    let target =
+        crate::common::schema::parsed("type Window { sum: Float32 avg: Float32 wide: Float }");
+    for sign in [-1.0, 1.0] {
+        let large = sign * 1e39;
+        assert!(numeric_value_to_normal_value(&target, "sum", NumericValue::Float(large)).is_err());
+        assert!(average_value_to_normal_value(&target, "avg", large).is_err());
+        assert_eq!(
+            average_value_to_normal_value(&target, "wide", large).unwrap(),
+            NormalValue::Float64(large)
+        );
+        let edge = sign * f64::from(f32::MAX);
+        assert_eq!(
+            average_value_to_normal_value(&target, "avg", edge).unwrap(),
+            NormalValue::Float32(edge as f32)
+        );
+    }
+}

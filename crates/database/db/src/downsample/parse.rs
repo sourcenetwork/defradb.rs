@@ -331,6 +331,21 @@ pub(super) fn group_commit_values_by_height(
     values_by_height
 }
 
+fn float32_value(
+    collection: &CollectionVersion,
+    field_name: &str,
+    value: f64,
+) -> Result<NormalValue> {
+    let narrowed = value as f32;
+    if !narrowed.is_finite() {
+        return Err(Error::Other(format!(
+            "downsample field '{}.{}' cannot store {value} as a finite Float32",
+            collection.name, field_name
+        )));
+    }
+    Ok(NormalValue::Float32(narrowed))
+}
+
 pub(super) fn numeric_value_to_normal_value(
     collection: &CollectionVersion,
     field_name: &str,
@@ -350,7 +365,7 @@ pub(super) fn numeric_value_to_normal_value(
                 collection.name, field_name
             ))),
         },
-        Some(ScalarKind::NillableFloat32) => Ok(NormalValue::Float32(value.as_f64() as f32)),
+        Some(ScalarKind::NillableFloat32) => float32_value(collection, field_name, value.as_f64()),
         Some(ScalarKind::NillableFloat64) => Ok(NormalValue::Float64(value.as_f64())),
         _ => Err(Error::Other(format!(
             "downsample field '{}.{}' must be numeric",
@@ -371,7 +386,7 @@ pub(super) fn average_value_to_normal_value(
         ))
     })?;
     match field.kind.as_scalar().map(ScalarKind::base_kind) {
-        Some(ScalarKind::NillableFloat32) => Ok(NormalValue::Float32(value as f32)),
+        Some(ScalarKind::NillableFloat32) => float32_value(collection, field_name, value),
         Some(ScalarKind::NillableFloat64) => Ok(NormalValue::Float64(value)),
         _ => Err(Error::Other(format!(
             "downsample field '{}.{}' must be Float or Float32",
