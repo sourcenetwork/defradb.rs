@@ -303,7 +303,7 @@ pub const CONSTANTS: &[Constant] = &[
         models: &[],
     },
     Constant {
-        file: "crates/database/p2p/src/sync/car.rs",
+        file: "crates/foundation/defra-core/src/car.rs",
         name: "CAR_MAX_REPLY_BYTES",
         value: Count(60 * 1024 * 1024),
         models: &[],

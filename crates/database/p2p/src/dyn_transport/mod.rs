@@ -493,6 +493,10 @@ impl P2PTransport for DynTransport {
         self.inner.sync_blocks(root, providers, missing)
     }
 
+    fn block_sync_success_is_durable(&self) -> bool {
+        self.inner.block_sync_success_is_durable()
+    }
+
     fn sync_blocks_within<'life0, 'async_trait>(
         &'life0 self,
         root: Cid,

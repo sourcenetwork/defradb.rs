@@ -17,6 +17,8 @@ use crate::stored::{Part, StoredField, ValueKind};
 /// bytes. Empty bytes are a tombstone, ordered like any other value.
 pub struct LwwField;
 
+const WINNER_DIGEST_BYTES: usize = 32;
+
 impl LwwField {
     fn read_item(field: &FieldDescription, data: &[u8]) -> crate::Result<ciborium::Value> {
         if data.is_empty() {
@@ -112,6 +114,58 @@ impl LwwField {
             priority,
             value,
         })
+    }
+
+    /// Build proof-profile state from a CID-verified BLAKE2s block carrying
+    /// wire data. Every supported CID has the same prefix, so its digest
+    /// orders as the CID.
+    pub fn block_state_with_digest(
+        &self,
+        field: &FieldDescription,
+        priority: u64,
+        digest: &[u8; WINNER_DIGEST_BYTES],
+        data: &[u8],
+    ) -> crate::Result<StoredField> {
+        let state = self.block_state(field, priority, data)?;
+        let mut value = Vec::with_capacity(WINNER_DIGEST_BYTES + state.value.len());
+        value.extend_from_slice(digest);
+        value.extend_from_slice(&state.value);
+        Ok(StoredField {
+            kind: ValueKind::LwwCid,
+            value,
+            ..state
+        })
+    }
+
+    /// Build proof-profile state from stored canonical bytes. The proof CID
+    /// authenticates these exact bytes, so they are kept as they are; the
+    /// declared kind is still checked.
+    pub fn stored_state_with_digest(
+        &self,
+        field: &FieldDescription,
+        priority: u64,
+        digest: &[u8; WINNER_DIGEST_BYTES],
+        data: &[u8],
+    ) -> crate::Result<StoredField> {
+        // Check the kind without the wire path, which would project a stored
+        // relation map that resembles a FieldValue envelope.
+        project(field, Self::read_item(field, data)?)?;
+        let mut value = Vec::with_capacity(WINNER_DIGEST_BYTES + data.len());
+        value.extend_from_slice(digest);
+        value.extend_from_slice(data);
+        Ok(StoredField {
+            name: field.name.clone(),
+            kind: ValueKind::LwwCid,
+            priority,
+            value,
+        })
+    }
+
+    pub fn winner_digest(state: Part<'_>) -> Option<&[u8; WINNER_DIGEST_BYTES]> {
+        if state.kind != ValueKind::LwwCid {
+            return None;
+        }
+        state.value.first_chunk()
     }
 }
 
@@ -211,16 +265,17 @@ impl FieldCrdt for LwwField {
     }
 
     fn materialize(&self, state: Part<'_>) -> Option<NormalValue> {
-        if state.kind != ValueKind::Lww {
-            return None;
-        }
-        if state.value.is_empty() {
+        let mut reader = match state.kind {
+            ValueKind::Lww => state.value,
+            ValueKind::LwwCid => state.value.get(WINNER_DIGEST_BYTES..)?,
+            _ => return None,
+        };
+        if reader.is_empty() {
             return Some(NormalValue::Null);
         }
-        if let Some(floats) = decode_f64_array(state.value) {
+        if let Some(floats) = decode_f64_array(reader) {
             return Some(NormalValue::Float64Array(floats));
         }
-        let mut reader = state.value;
         let value = ciborium::from_reader(&mut reader).ok()?;
         if !reader.is_empty() {
             return None;
@@ -236,13 +291,26 @@ impl FieldCrdt for LwwField {
                 part.value.clear();
             }
         }
+        if state.kind != incoming.kind {
+            return None;
+        }
+        let wins_tie = if state.kind == ValueKind::LwwCid {
+            let incoming_digest = Self::winner_digest(incoming.part())?;
+            match Self::winner_digest(state.part()) {
+                Some(digest) => incoming_digest > digest,
+                None if state.priority == 0 && state.value.is_empty() => true,
+                None => return None,
+            }
+        } else {
+            incoming.value > state.value
+        };
         if incoming.priority < state.priority {
             return Some(MergeResult::RejectedLowerPriority {
                 current: state.priority,
                 incoming: incoming.priority,
             });
         }
-        if incoming.priority == state.priority && incoming.value <= state.value {
+        if incoming.priority == state.priority && !wins_tie {
             return Some(MergeResult::RejectedTieBreak);
         }
         state.priority = incoming.priority;

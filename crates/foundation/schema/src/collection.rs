@@ -217,6 +217,13 @@ pub struct CollectionVersion {
     )]
     pub retention_max_depth: Option<u64>,
 
+    /// Use the committed BLAKE2s and CID-order document history profile.
+    #[serde(
+        rename = "ProofHistory",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub proof_history: bool,
     /// Whether `@dagless` keeps each document as its current value only: no
     /// commit blocks, history, signatures or replication.
     #[serde(
@@ -345,6 +352,7 @@ impl CollectionVersion {
             downsample_retention: None,
             downsample_source: None,
             retention_max_depth: None,
+            proof_history: false,
             is_dagless: false,
             is_branchable: false,
             is_embedded_only: false,
@@ -583,6 +591,39 @@ impl CollectionVersion {
         self.validate_downsample()?;
         self.validate_retention()?;
         self.validate_dagless()?;
+        self.validate_proof_history()?;
+        Ok(())
+    }
+
+    /// Validate that a proof-profile collection can write compatible DAGs.
+    pub fn validate_proof_history(&self) -> Result<()> {
+        if self.proof_history && self.is_dagless {
+            return Err(SchemaError::InvalidProofHistory(format!(
+                "@proofHistory cannot be combined with @dagless. Collection: {}",
+                self.name
+            )));
+        }
+        if self.proof_history
+            && (self.policy.is_some()
+                || self.policy_cid.is_some()
+                || self.query.is_some()
+                || self.retention_max_depth.is_some()
+                || !self.encrypted_indexes.is_empty()
+                || !self.chunked_fields.is_empty()
+                || self.chunk_of.is_some()
+                || self.fields.iter().any(|field| {
+                    field.immutable
+                        || !matches!(
+                            field.crdt_type,
+                            crate::CType::None | crate::CType::LwwRegister
+                        )
+                }))
+        {
+            return Err(SchemaError::InvalidProofHistory(format!(
+                "@proofHistory requires a public, unencrypted LWW collection without automatic retention. Collection: {}",
+                self.name
+            )));
+        }
         Ok(())
     }
 

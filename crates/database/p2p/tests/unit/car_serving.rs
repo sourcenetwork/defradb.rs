@@ -419,6 +419,8 @@ async fn car_size_notice_stores_siblings_and_only_reports_missing_link() {
             query_id: Some(QueryId(71)),
             peer_id: peer.clone(),
             root_cid: root,
+            requested_cids: Vec::new(),
+            checkpoint_accepted: None,
             car_data: data,
         })
         .await
@@ -438,6 +440,8 @@ async fn car_size_notice_stores_siblings_and_only_reports_missing_link() {
             query_id: Some(QueryId(72)),
             peer_id: peer.clone(),
             root_cid: root,
+            requested_cids: Vec::new(),
+            checkpoint_accepted: None,
             car_data: data,
         })
         .await

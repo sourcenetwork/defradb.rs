@@ -52,6 +52,8 @@ mod benchmark_queries;
 mod benchmark_stats;
 #[doc(hidden)]
 pub mod benchmark_support;
+#[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
+pub mod checkpoint;
 pub mod coding_search;
 pub mod config;
 
@@ -108,6 +110,8 @@ mod transaction;
 #[cfg(feature = "vera")]
 mod vera_config;
 pub mod version;
+#[cfg(feature = "p2p")]
+mod watermark_sync;
 
 /// Run an async block returning [`crate::Result`] on `pool`, mapping worker
 /// transport failures through [`crate::Error::worker_pool_call`].
@@ -282,6 +286,7 @@ pub(crate) struct NodeState {
     #[cfg(feature = "p2p")]
     _stream_node_stop: stream_protocols::StopOnDrop,
     database: Arc<db::DB>,
+    checkpoint_verifier: Option<Arc<dyn db::block::compaction::CheckpointVerifier + Send + Sync>>,
     txn_registry: Arc<db::DbTransactionRegistry>,
     nac_manager: Arc<dyn db::NacManagerApi>,
     local_zanzibar_store: Option<Arc<dyn acp::ZanzibarStore>>,
@@ -779,6 +784,20 @@ impl Node {
     /// The database the node runs on.
     pub fn database(&self) -> &Arc<db::DB> {
         &self.state().database
+    }
+
+    /// Access compaction operations using the verifier configured at startup.
+    pub fn checkpoint_store(
+        &self,
+    ) -> Option<
+        db::block::compaction::CheckpointStore<
+            '_,
+            &(dyn db::block::compaction::CheckpointVerifier + Send + Sync),
+        >,
+    > {
+        self.state().checkpoint_verifier.as_deref().map(|verifier| {
+            db::block::compaction::CheckpointStore::new(self.database().as_ref(), verifier)
+        })
     }
 
     /// The registry of the node's explicit transactions.

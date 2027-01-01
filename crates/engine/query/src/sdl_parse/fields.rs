@@ -476,6 +476,7 @@ impl<'a> SdlParser<'a> {
                 "retention" => {
                     result.retention_max_depth = Some(parse_retention_directive(directive)?);
                 }
+                "proofHistory" => result.proof_history = true,
                 "dagless" => result.is_dagless = true,
                 "branchable" => {
                     result.is_branchable = self

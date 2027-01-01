@@ -112,6 +112,13 @@ The collection's update-with-filter accepts a filter as GraphQL text, a map, or 
 
 An update can omit a `DateTime!` field and change another field. Setting the required timestamp to null fails with `null value provided for non-nillable field. Name: <field>`. The rejected update changes no fields, even when it also supplies a valid value for another field. The document keeps its ID, timestamp and prior edit.
 
+# `defra.mutation.update.same_datetime`: Repeating a timestamp preserves its field history
+
+- **Parents:** ["go.mutation.update"]
+- **Scenarios:** ["collection::proof_history::repeating_a_timestamp_keeps_one_field_commit"]
+
+Updating a scalar DateTime to the same instant and offset in a plain collection adds no commit for that field.
+
 # `go.mutation.update.set_null`: Setting a scalar to null
 
 - **Parents:** ["go.mutation.update"]

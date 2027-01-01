@@ -3,6 +3,7 @@ mod delete;
 mod delete_selectors;
 mod deterministic_ids;
 mod id_added_alone;
+mod proof_history;
 mod retention;
 mod refresh {
     mod list_actions;

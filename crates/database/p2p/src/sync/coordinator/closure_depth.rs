@@ -14,6 +14,8 @@ const MAX_CLOSURE_DEPTH: u32 = CAR_MAX_BLOCKS as u32;
 pub(crate) struct ClosureDepth(u32);
 
 impl ClosureDepth {
+    pub(crate) const EXACT: Self = Self(0);
+
     pub(crate) fn initial() -> Self {
         Self(INITIAL_CLOSURE_DEPTH)
     }

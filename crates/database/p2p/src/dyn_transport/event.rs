@@ -139,11 +139,15 @@ where
                 query_id,
                 peer_id,
                 root_cid,
+                requested_cids,
+                checkpoint_accepted,
                 car_data,
             } => TransportEvent::CarFetchResponse {
                 query_id,
                 peer_id,
                 root_cid,
+                requested_cids,
+                checkpoint_accepted,
                 car_data,
             },
             TransportEvent::SEArtifactsReceived { peer_id, data } => {

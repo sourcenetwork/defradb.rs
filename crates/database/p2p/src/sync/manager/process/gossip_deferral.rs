@@ -9,7 +9,7 @@
 
 use cid::Cid;
 
-use blockstore::{verify_block_cid, Blockstore};
+use blockstore::{verify_replication_block_cid, Blockstore};
 
 use super::pushlog::{announced_block_kind, AnnouncedBlockKind};
 use super::SyncManager;
@@ -73,7 +73,7 @@ impl SyncManager {
         }
 
         // Keeping the bytes saves the promotion a fetch round trip.
-        verify_block_cid(&cid, &msg.block)
+        verify_replication_block_cid(&cid, &msg.block)
             .map_err(|e| crate::error::blockstore_verify_to_p2p(e, &cid))?;
         self.blockstore
             .put(&cid, &msg.block)

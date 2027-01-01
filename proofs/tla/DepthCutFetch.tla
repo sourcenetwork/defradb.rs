@@ -26,6 +26,9 @@
 \* The model is one attempt: each retry attempt restarts at InitCut, so
 \* INV_RoundsLogarithmic bounds rounds per attempt, not per fetch.
 EXTENDS Naturals, FiniteSets
+\* Correspondence: Blocks is the fetchable graph after walk_uncovered_links
+\* omits verified checkpoint-covered collection links. This model does not
+\* promise to fetch physically pruned blocks or prove certificate validity.
 
 \* N: blocks in the chain; block N is the head, block 1 the oldest.
 \* InitCut: the first cut, ClosureDepth::initial.

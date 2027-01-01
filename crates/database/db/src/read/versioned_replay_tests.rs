@@ -40,9 +40,14 @@ where
 
 fn replayed(collection: &Arc<CollectionVersion>, blocks: &[(Cid, Block)]) -> NormalValue {
     let doc_id = "bae-0000";
-    replay_deltas(&crdt::Crdts::default(), collection, blocks, doc_id, &|_| {
-        false
-    })
+    replay_deltas(
+        &crdt::Crdts::default(),
+        collection,
+        blocks,
+        doc_id,
+        None,
+        &|_| false,
+    )
     .unwrap()
     .get("score")
     .cloned()
@@ -167,6 +172,7 @@ fn a_counter_block_on_an_lww_field_is_skipped_in_a_replay() {
         &collection,
         std::slice::from_ref(&increment),
         "bae-0000",
+        None,
         &|_| false,
     )
     .unwrap();
@@ -217,6 +223,7 @@ fn an_undecodable_text_block_fails_the_replay_with_its_error() {
         &collection,
         &[broken.clone(), child],
         "bae-0000",
+        None,
         &|_| false,
     )
     .unwrap_err()
@@ -314,18 +321,100 @@ fn a_published_legacy_json_set_replays_through_a_later_delete() {
 
         let txn = db.new_txn(true).await.unwrap();
         let history = [root, set, delete];
-        assert!(replay_deltas(txn.crdts(), &collection, &history, &doc_id, &|_| false).is_err());
-        let before = replay_document(&txn, &collection, &history[..2], &doc_id)
+        assert!(
+            replay_deltas(txn.crdts(), &collection, &history, &doc_id, None, &|_| {
+                false
+            })
+            .is_err()
+        );
+        let before = replay_document(&txn, &collection, &history[..2], &doc_id, None)
             .await
             .unwrap();
         assert!(matches!(
             before.get("meta"),
             Some(NormalValue::UnrenderableJson(_))
         ));
-        let replayed = replay_document(&txn, &collection, &history, &doc_id)
+        let replayed = replay_document(&txn, &collection, &history, &doc_id, None)
             .await
             .unwrap();
         assert_eq!(replayed.get("meta"), Some(&NormalValue::Json(value)));
     })
     .unwrap();
+}
+
+#[test]
+fn proof_history_replay_uses_binary_cid_winner_with_or_without_checkpoint() {
+    use crate::block::compaction::{LwwCheckpointField, LwwCheckpointHead};
+    use defra_core::{BlockCidProfile, LwwDeltaPayload};
+
+    let mut schema = CollectionVersion::new(
+        "Entry",
+        "v1",
+        "col-entry",
+        vec![FieldDescription::new(
+            "1",
+            "title",
+            FieldKind::string(),
+            CType::LwwRegister,
+        )],
+    );
+    schema.proof_history = true;
+    let schema = Arc::new(schema);
+    let make = |value: &[u8]| {
+        let block = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: "title".into(),
+                priority: 2,
+                collection_version_id: "v1".into(),
+                data: value.to_vec(),
+            }),
+            vec![],
+            vec![],
+        );
+        (
+            block
+                .generate_cid_with_profile(BlockCidProfile::Blake2s256)
+                .unwrap(),
+            block,
+        )
+    };
+    let low_cid = make(b"bzz");
+    let (high_cid, winner_value) = (0..100)
+        .find_map(|i| {
+            let value = format!("{i:02}");
+            let bytes = [0x62, value.as_bytes()[0], value.as_bytes()[1]];
+            let candidate = make(&bytes);
+            (candidate.0.to_bytes() > low_cid.0.to_bytes()).then_some((candidate, value))
+        })
+        .unwrap();
+    let crdts = crdt::Crdts::default();
+    let cut = BlockCidProfile::Blake2s256.cid(b"checkpoint cut").unwrap();
+    let seed = LwwCheckpointSnapshot {
+        cut,
+        document_id: "bae-0000".into(),
+        collection_version: "v1".into(),
+        deleted: false,
+        fields: [(
+            "title".into(),
+            LwwCheckpointField {
+                priority: 2,
+                value: b"bzz".to_vec(),
+                winner: Some(low_cid.0),
+            },
+        )]
+        .into(),
+        heads: vec![LwwCheckpointHead {
+            field: "C".into(),
+            cid: cut,
+            priority: 1,
+        }],
+    };
+    let expected = NormalValue::String(winner_value);
+    for (blocks, seed) in [
+        (vec![low_cid, high_cid.clone()], None),
+        (vec![high_cid], Some(&seed)),
+    ] {
+        let doc = replay_deltas(&crdts, &schema, &blocks, "bae-0000", seed, &|_| false).unwrap();
+        assert_eq!(doc.get("title"), Some(&expected));
+    }
 }

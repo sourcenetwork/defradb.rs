@@ -89,6 +89,8 @@ pub enum SchemaError {
     #[error("invalid retention configuration: {0}")]
     InvalidRetention(String),
 
+    #[error("Invalid proof history: {0}")]
+    InvalidProofHistory(String),
     #[error("invalid @dagless collection: {0}")]
     InvalidDagless(String),
 

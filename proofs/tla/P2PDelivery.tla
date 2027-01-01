@@ -90,6 +90,10 @@
 \*   crates/database/pinc/src/serve.rs                       Node::serve_connection (Reconnect: both sides serve it)
 \*   crates/surfaces/p2p-adapter/src/pinc_peer/peer.rs       PincPeer::assemble (Crash, RestoreReplicators)
 EXTENDS Naturals, Sequences, FiniteSets
+\* Correspondence: fetch_dag_attempt completes logical DAG coverage; its
+\* walk_uncovered_links may omit collection links covered by installed,
+\* verified checkpoints. CertifiedCompaction checks install/retry safety;
+\* this model assumes those certificates and required providers are available.
 
 CONSTANTS
   Nodes,            \* the nodes, as strings

@@ -10,6 +10,7 @@ pub(super) enum WindowFailure {
     Error,
     SendFailed,
     NoBlocks,
+    CheckpointRequired,
     Unservable,
     Refused,
     Busy,
@@ -19,11 +20,12 @@ pub(super) enum WindowFailure {
 impl WindowFailure {
     /// In the order an operator acts on them; [`FetchFailures::dominant`]
     /// breaks ties toward the earlier one.
-    pub(super) const ALL: [Self; 8] = [
+    pub(super) const ALL: [Self; 9] = [
         Self::TimedOut,
         Self::Error,
         Self::SendFailed,
         Self::NoBlocks,
+        Self::CheckpointRequired,
         Self::Unservable,
         Self::Refused,
         Self::Busy,
@@ -36,6 +38,7 @@ impl WindowFailure {
             Self::Error => "error",
             Self::SendFailed => "send_failed",
             Self::NoBlocks => "no_blocks",
+            Self::CheckpointRequired => "checkpoint_required",
             Self::Unservable => "unservable",
             Self::Refused => "refused",
             Self::Busy => "busy",
@@ -49,6 +52,7 @@ impl WindowFailure {
             Self::Error => "provider requests failed with a transport error",
             Self::SendFailed => "requests could not be sent to providers",
             Self::NoBlocks => "providers answered without the requested blocks",
+            Self::CheckpointRequired => "a verified checkpoint covers the requested history",
             Self::Unservable => "providers cannot serve it within their CAR byte limits",
             Self::Refused => "providers refused it (capacity, rate limit or access)",
             Self::Busy => "providers shed it as busy",
@@ -63,6 +67,7 @@ impl From<FetchFailureCause> for WindowFailure {
             FetchFailureCause::Refused => Self::Refused,
             FetchFailureCause::TimedOut => Self::TimedOut,
             FetchFailureCause::NoBlocks => Self::NoBlocks,
+            FetchFailureCause::CheckpointRequired { .. } => Self::CheckpointRequired,
             FetchFailureCause::Error => Self::Error,
         }
     }

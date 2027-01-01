@@ -56,6 +56,8 @@ pub(crate) struct Extras {
     pub stream_protocols: Vec<defra_pinc::StreamRegistration>,
     #[cfg(feature = "p2p")]
     pub local_links: Option<defra_pinc::LinkConfig>,
+    pub checkpoint_verifier:
+        Option<Arc<dyn db::block::compaction::CheckpointVerifier + Send + Sync>>,
     #[cfg(feature = "otel")]
     pub telemetry: Option<TelemetryHandle>,
 }
@@ -403,6 +405,7 @@ where
                 network.sibling(),
                 extras.stream_protocols,
                 extras.local_links,
+                extras.checkpoint_verifier.clone(),
                 persistence == crate::Persistence::Persistent,
             )
             .await
@@ -770,6 +773,7 @@ where
 
     Ok(Node::from_state(NodeState {
         database,
+        checkpoint_verifier: extras.checkpoint_verifier,
         txn_registry: registry,
         nac_manager,
         local_zanzibar_store,

@@ -35,6 +35,7 @@ pub const KNOWN_TYPE_DIRECTIVES: &[&str] = &[
     "policy",
     "governed",
     "retention",
+    "proofHistory",
     "dagless",
 ];
 
