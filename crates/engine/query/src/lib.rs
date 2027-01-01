@@ -46,6 +46,7 @@ pub mod subscription;
 #[cfg(test)]
 pub mod test_utils;
 
+mod blob_select;
 pub mod doc_stream;
 pub mod fetcher;
 pub mod mutator;
