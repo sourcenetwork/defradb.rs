@@ -360,7 +360,7 @@ impl QueryRunner {
             if let Some(ref lens_store) = self.lens_store {
                 planner = planner.with_lens_store(lens_store.clone());
             }
-            let plan_result = planner.plan_with_index_info(select)?;
+            let plan_result = planner.plan_request(select)?;
             warnings.extend(plan_result.warnings);
             let mut plan = plan_result.plan;
 
