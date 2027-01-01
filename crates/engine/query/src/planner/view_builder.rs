@@ -8,48 +8,15 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value;
 
 use crate::document::DocumentMapping;
-use crate::error::{QueryError, Result};
+use crate::error::Result;
 use crate::mapper::{Requestable, Select};
 use crate::plan::row_key::RowKeys;
-use crate::plan::{lens_node::LensNode, view::ViewNode, SelectNode};
+use crate::plan::{lens_node::LensNode, view::ViewNode, SelectNode, ViewBlobsNode};
 use crate::planner::cached_view_builder::order_and_limit;
+use crate::planner::view_blobs::is_blob_member_json;
 use crate::planner::{PlanNode, PlanResult, Planner};
 
 impl Planner {
-    /// Validate that all nested select fields exist in the target collection's schema.
-    ///
-    /// This catches invalid field references in view queries, e.g. querying
-    /// `books { author { name } }` when `BookView` only defines `name`.
-    /// In Go, this is caught by the GraphQL schema validator. In Rust, we
-    /// do it here during plan building.
-    pub(crate) fn validate_nested_select_fields(
-        &self,
-        select: &Select,
-        collection: &schema::CollectionVersion,
-    ) -> Result<()> {
-        for requestable in &select.fields {
-            if let Requestable::Select(nested) = requestable {
-                let field_name = &nested.field.name;
-                if field_name == "GROUP" || field_name == "_version" {
-                    continue;
-                }
-                let field = collection.field_by_name(field_name).ok_or_else(|| {
-                    QueryError::unknown_field(format!(
-                        "Cannot query field \"{}\" on type \"{}\". ",
-                        field_name, collection.name
-                    ))
-                })?;
-                // Recurse into the target collection for deeper validation
-                if let Some(target_id) = field.kind.relation_collection_id() {
-                    if let Some(target) = self.get_collection(target_id) {
-                        self.validate_nested_select_fields(nested, &target)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// A plan of `select`, a query of the view `collection`: one this node
     /// stores reads its stored output, and an `OnDemand` one runs live, as a
     /// stored one does until its first output is built.
@@ -80,13 +47,14 @@ impl Planner {
         query_source: &schema::QuerySource,
         keyed: bool,
     ) -> Result<PlanResult> {
-        // Validate user's query fields against the view's schema types.
-        // This catches references to fields that don't exist in the view's SDL,
-        // e.g. circular view references where an embedded type omits a relation.
-        self.validate_nested_select_fields(select, collection)?;
-
-        let source_select =
-            self.view_source_select(&select.collection_name, &query_source.query)?;
+        let mut source_select = self.stored_select(&query_source.query)?;
+        let source_collection = self.get_collection(&source_select.collection_name);
+        // A lens may read bytes the query does not ask for.
+        if query_source.transform.is_none() {
+            let asked: Vec<&Requestable> = select.fields.iter().collect();
+            crate::blob_select::leave_out_unasked_bytes(&mut source_select.fields, &asked);
+        }
+        let source_select = self.order_view_source(&select.collection_name, source_select);
         let source_fields_json = crate::select_decode::fields_of(&query_source.query);
 
         // Build the source plan
@@ -109,6 +77,9 @@ impl Planner {
             )?)),
             false => None,
         };
+        let has_lens = query_source.transform.is_some() && self.lens_store.is_some();
+        source_plan_result.plan =
+            ViewBlobsNode::wrap(source_plan_result.plan, &source_mapping, has_lens);
         let keys = std::mem::take(&mut source_plan_result.aggregate_internal_keys);
         source_plan_result.plan =
             self.finish_view_rows(source_plan_result.plan, source_select, keys);
@@ -122,14 +93,23 @@ impl Planner {
         // are needed for correct field renaming during JSON filtering. The
         // view's own field has the selection's alias, if it has one.
         for field_json in source_fields_json {
+            // A Blob's stored members are the reads it was asked for, not a
+            // relation's fields, so they must not filter the Blob value.
+            if is_blob_member_json(source_collection.as_deref(), field_json) {
+                continue;
+            }
             if let Some(inner_fields) = field_json.get("Fields").and_then(|v| v.as_array()) {
                 let field_name = field_json
                     .get("Alias")
                     .and_then(|v| v.as_str())
                     .unwrap_or_else(|| crate::select_decode::name_of(field_json));
-                if let Some(field_index) = target_mapping.first_index_of_name(field_name) {
-                    target_mapping
-                        .set_child_at(field_index, child_mapping_from_fields(inner_fields));
+                // A query may select the relation more than once.
+                let indexes = target_mapping
+                    .indexes_of_name(field_name)
+                    .map(|indexes| indexes.to_vec())
+                    .unwrap_or_default();
+                for index in indexes {
+                    target_mapping.set_child_at(index, child_mapping_from_fields(inner_fields));
                 }
             }
         }
@@ -138,9 +118,6 @@ impl Planner {
         // converts source docs to JSON, applies the transform, and converts back
         // using target_mapping. The ViewNode then does field filtering (identity
         // mapping for scalars, nested JSON filtering for relations).
-        let has_lens = query_source.transform.is_some() && self.lens_store.is_some();
-        let _ = has_lens; // suppress unused warning
-
         let (effective_source, view_source_mapping): (Box<dyn PlanNode>, DocumentMapping) =
             if let Some(ref transform_cid) = query_source.transform {
                 if let Some(ref lens_store) = self.lens_store {

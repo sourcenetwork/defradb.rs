@@ -410,9 +410,15 @@ where
         timer: &mut FetchTimer,
         handoff: Rc<BlockHandoff>,
     ) -> Result<Vec<u8>> {
-        let (connection, _send, mut recv) = self
-            .open_request(peer_id, services::STREAM_CAR, &wire::encode(request)?)
-            .await?;
+        // Progress renews the write idle timer. Bound setup as a whole while
+        // the caller still has no query ID with which to cancel the request.
+        let setup_budget = OPEN_STREAM_TIMEOUT.saturating_add(self.request_write_timeout);
+        let (connection, _send, mut recv) = p2p::rt::time::timeout(
+            setup_budget,
+            self.open_request(peer_id, services::STREAM_CAR, &wire::encode(request)?),
+        )
+        .await
+        .map_err(|_| Error::ResponseTimeout)??;
         drop(handoff);
         let read = wire::read_to_end_observed(&mut recv, MAX_CAR_SIZE, |len| timer.received(len));
         let car = futures::select_biased! {

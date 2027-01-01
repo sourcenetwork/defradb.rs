@@ -8,6 +8,7 @@ use crate::mapper::OrderDirection;
 use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
 
 use super::node::GroupByNode;
+use super::rendering::GroupRefusals;
 use super::types::DocumentGroup;
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -172,19 +173,24 @@ impl PlanNode for GroupByNode {
 
         // Return the representative document for the current group
         self.current_doc = std::mem::take(&mut self.groups[self.position].1.representative);
+        // The group reports what it shows, which its first document alone cannot tell.
+        self.current_doc.drop_refusals();
 
         // Populate _group field(s) — one per alias
         let group_docs = &self.groups[self.position].1.docs;
+        let mut refusals = GroupRefusals::default();
+        if let Some(first) = group_docs.first() {
+            let joined = self.document_mapping.render_keys.iter();
+            for key in joined.filter(|key| key.blob.is_none()) {
+                refusals.join(first, key.index);
+                self.current_doc.refuse(key.index, refusals.take());
+            }
+        }
         for alias in &self.group_aliases {
-            let group_array = self.build_group_array(
-                group_docs,
-                alias.index,
-                alias.filter.as_ref(),
-                alias.order.as_ref(),
-                alias.limit.as_ref(),
-                alias.doc_ids.as_deref(),
-            )?;
+            let group_array =
+                self.build_group_array(group_docs, alias.index, Some(alias), &mut refusals)?;
             self.current_doc.set(alias.index, group_array);
+            self.current_doc.refuse(alias.index, refusals.take());
         }
 
         self.position += 1;

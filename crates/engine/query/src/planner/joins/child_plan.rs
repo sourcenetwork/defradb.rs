@@ -410,7 +410,11 @@ impl Planner {
                             .iter()
                             .position(|f| f.name == fk_field_name)
                         {
-                            filter_mapping.add(fk_idx, &fk_field_name);
+                            filter_mapping.add_schema_field_named(
+                                &target_collection,
+                                fk_idx,
+                                &fk_field_name,
+                            );
                         }
                         // Add filter referenced fields at schema positions
                         for field_name in rel_filter.referenced_fields() {
@@ -420,7 +424,11 @@ impl Planner {
                                     .iter()
                                     .position(|f| f.name == field_name)
                                 {
-                                    filter_mapping.add(idx, &field_name);
+                                    filter_mapping.add_schema_field_named(
+                                        &target_collection,
+                                        idx,
+                                        &field_name,
+                                    );
                                 }
                             }
                         }

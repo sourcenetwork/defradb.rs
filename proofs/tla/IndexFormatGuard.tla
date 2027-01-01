@@ -11,7 +11,9 @@
 \* never resumed, and a retry starts rebuilding each collection again.
 \* Format 8 rebuilds ordered JSON indexes in formats 5, 6 and 7: backfill
 \* could have mixed native scalar keys with JSON leaf keys. Format 5 also
-\* lacked empty-array entries. A model collection represents one index;
+\* lacked empty-array entries. Format 9 names a Blob by its identity in an
+\* index: formats 5 to 8 kept the text it was stored as, so a lookup by identity
+\* would miss every document written before. A model collection represents one index;
 \* vector indexes are not ordered JSON indexes. Collections ranges over
 \* indexes that can rebuild immediately. Independent mode debt and failed
 \* unique indexes deferred to settlement are outside this plan; the native regression
@@ -28,13 +30,19 @@ CONSTANTS Collections, Rebuild, StampLast, RefuseFuture, RetainLegacy, GuardReco
 \* JsonCollections: the collections with a JSON index. RebuildJson: the guard
 \* that a previous-format store rebuilds them (FALSE plants the bug).
 CONSTANTS JsonCollections, RebuildJson
+\* BlobCollections and RebuildBlob: the same for the collections with an index
+\* on a Blob field.
+CONSTANTS BlobCollections, RebuildBlob
 ASSUME /\ Rebuild \in BOOLEAN /\ StampLast \in BOOLEAN /\ RefuseFuture \in BOOLEAN /\ RetainLegacy \in BOOLEAN /\ GuardRecordedKeys \in BOOLEAN /\ FreshToken \in BOOLEAN
 \* The JSON collections are some of the collections, and the guard is on or off.
 ASSUME /\ JsonCollections \subseteq Collections /\ RebuildJson \in BOOLEAN
+\* So are the Blob collections, with a guard of their own.
+ASSUME /\ BlobCollections \subseteq Collections /\ RebuildBlob \in BOOLEAN
 VARIABLES stamp, initialStamp, rebuilt, phase, legacyIntact, wrote, oldRecords, staleProgress, attemptDone
 vars == <<stamp, initialStamp, rebuilt, phase, legacyIntact, wrote, oldRecords, staleProgress, attemptDone>>
 JsonFormats == {"Format5", "Format6", "Format7"}  \* Only ordered JSON keys are stale.
-Stamps == {"Old", "None", "Current", "Future"} \cup JsonFormats
+BlobFormats == JsonFormats \cup {"Format8"}  \* Blob keys are stale in one format more.
+Stamps == {"Old", "None", "Current", "Future"} \cup BlobFormats
 TypeOK == /\ stamp \in Stamps
           /\ initialStamp \in Stamps
           /\ rebuilt \subseteq Collections
@@ -43,14 +51,17 @@ TypeOK == /\ stamp \in Stamps
           /\ oldRecords \subseteq Collections /\ staleProgress \subseteq Collections
           /\ attemptDone \subseteq Collections
 \* The collections whose entries already match the current format when an
-\* attempt starts: none in an old or unstamped store, all but the JSON ones in
-\* a previous-format store.
-AlreadyCurrent == IF initialStamp \in JsonFormats THEN Collections \ JsonCollections ELSE {}
-\* The collections the code plans to rebuild: the JSON ones in a
-\* previous-format store (none when the guard is off), all in an older one.
-Plan == IF initialStamp \in JsonFormats
-          THEN IF RebuildJson THEN JsonCollections ELSE {}
-          ELSE Collections
+\* attempt starts: none in an old or unstamped store, all but the JSON and the
+\* Blob ones in formats 5 to 7, all but the Blob ones in format 8.
+AlreadyCurrent == IF initialStamp \in JsonFormats THEN Collections \ (JsonCollections \cup BlobCollections)
+                  ELSE IF initialStamp \in BlobFormats THEN Collections \ BlobCollections
+                  ELSE {}
+\* What each guard adds to the plan; a guard that is off adds nothing.
+JsonPlan == IF RebuildJson /\ initialStamp \in JsonFormats THEN JsonCollections ELSE {}
+BlobPlan == IF RebuildBlob THEN BlobCollections ELSE {}
+\* The collections the code plans to rebuild: only the stale ones in formats 5
+\* to 8, all in an older store.
+Plan == IF initialStamp \in BlobFormats THEN JsonPlan \cup BlobPlan ELSE Collections
 Init == /\ initialStamp \in Stamps
         /\ stamp = initialStamp
         /\ rebuilt = IF stamp = "Current" THEN Collections ELSE {}

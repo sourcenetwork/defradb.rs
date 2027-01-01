@@ -8,7 +8,6 @@
 
 use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
-use serde_json::Value;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
@@ -17,7 +16,6 @@ use crate::plan::row_key::RowsBy;
 use crate::plan::ViewRowsNode;
 use crate::planner::{PlanNode, Planner};
 use crate::runner::RelationRowFinish;
-use crate::select_decode::select_from_go_json;
 use crate::view_shape::{QueryScope, QueryShape};
 
 /// How the views a request reads order their documents, each by name.
@@ -47,8 +45,7 @@ impl Planner {
     /// An unordered view ([`Planner::with_view_orders`]) gets no docID key at
     /// its top level. One that reads another view gets none either: with no
     /// keys left to compare, its rows sort by row key.
-    pub(crate) fn view_source_select(&self, view: &str, query: &Value) -> Result<Select> {
-        let mut select = select_from_go_json(query)?;
+    pub(crate) fn order_view_source(&self, view: &str, mut select: Select) -> Select {
         let root = self.get_collection(&select.collection_name);
         let stored_order = select.order_by.clone();
         self.order_view_level(&mut select, root.as_deref(), true);
@@ -57,7 +54,7 @@ impl Planner {
         } else if root.is_some_and(|root| root.query.is_some()) {
             select.order_by = Some(stored_order.unwrap_or_default());
         }
-        Ok(select)
+        select
     }
 
     /// What puts the outputs of the live view `view` into groups. `source`

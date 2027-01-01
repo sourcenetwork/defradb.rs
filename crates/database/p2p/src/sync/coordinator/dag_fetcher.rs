@@ -1259,6 +1259,8 @@ async fn poll_fetch_rooted_provider(
     if !context.is_current() {
         return ProviderWindowOutcome::Superseded;
     }
+    // A slow setup spends attempt budget even when the refusal follows immediately.
+    let attempt_started = Instant::now();
     let query_id = match transport
         .sync_blocks_within(
             *root_cid,
@@ -1275,8 +1277,8 @@ async fn poll_fetch_rooted_provider(
             return ProviderWindowOutcome::SendFailed;
         }
     };
-    let start = Instant::now();
-    let deadline = window.deadline(start, context.block_sync_completion_watchdog());
+    // The response watchdog starts only once the transport hands back the ID.
+    let deadline = window.deadline(Instant::now(), context.block_sync_completion_watchdog());
     let mut completion = context.track_block_sync(query_id);
     let completion_is_observable = completion.is_some();
     let mut outcome = ProviderWindowOutcome::Stalled;
@@ -1332,7 +1334,7 @@ async fn poll_fetch_rooted_provider(
                     match fetch_completion {
                         FetchCompletion::Success => {}
                         FetchCompletion::Failure(cause) => {
-                            ended_early = Some(failure_outcome(cause, start.elapsed()));
+                            ended_early = Some(failure_outcome(cause, attempt_started.elapsed()));
                             break;
                         }
                         FetchCompletion::ProviderBusy => {
@@ -1660,6 +1662,8 @@ async fn poll_fetch_blocks(
     if !context.is_current() {
         return ProviderWindowOutcome::Superseded;
     }
+    // A slow setup spends attempt budget even when the refusal follows immediately.
+    let attempt_started = Instant::now();
     let query_id = match transport
         .sync_blocks_within(
             *root_cid,
@@ -1681,8 +1685,8 @@ async fn poll_fetch_blocks(
             return ProviderWindowOutcome::SendFailed;
         }
     };
-    let start = Instant::now();
-    let deadline = window.deadline(start, context.block_sync_completion_watchdog());
+    // The response watchdog starts only once the transport hands back the ID.
+    let deadline = window.deadline(Instant::now(), context.block_sync_completion_watchdog());
     let mut completion = context.track_block_sync(query_id);
     let completion_is_observable = completion.is_some();
     let mut landing_deadline = None;
@@ -1736,7 +1740,7 @@ async fn poll_fetch_blocks(
                             landing_deadline = Some(Instant::now() + SUCCESS_LANDING_GRACE);
                         }
                         FetchCompletion::Failure(cause) => {
-                            ended_early = Some(failure_outcome(cause, start.elapsed()));
+                            ended_early = Some(failure_outcome(cause, attempt_started.elapsed()));
                             break;
                         }
                         FetchCompletion::ProviderBusy => {
