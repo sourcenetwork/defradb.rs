@@ -91,6 +91,7 @@ async fn a_read_at_a_starved_head_waits_for_the_next_revision() {
             transport: Default::default(),
             data_dir: directory.path().join("vera"),
             deployment: Deployment {
+                blocks_per_epoch: None,
                 sealed_bulletin: false,
                 chain_id: DEPLOYMENT,
                 threshold: 1,

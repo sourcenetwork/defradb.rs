@@ -57,6 +57,7 @@ impl Home {
                 transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: EmbeddedVeraDeployment {
+                    blocks_per_epoch: None,
                     sealed_bulletin: false,
                     chain_id,
                     threshold: 1,

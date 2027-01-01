@@ -184,6 +184,7 @@ async fn starting_with(
             transport: Default::default(),
             data_dir: directory.join("vera"),
             deployment: EmbeddedVeraDeployment {
+                blocks_per_epoch: None,
                 sealed_bulletin: false,
                 chain_id: 9403,
                 threshold: 1,
@@ -563,6 +564,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
                 transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: EmbeddedVeraDeployment {
+                    blocks_per_epoch: None,
                     sealed_bulletin: false,
                     chain_id: 9404,
                     threshold: 1,

@@ -30,6 +30,7 @@ async fn start(directory: &Path, policies: Vec<SeededPolicy>) -> HostedNode {
         transport: Default::default(),
         data_dir: directory.join("vera"),
         deployment: Deployment {
+            blocks_per_epoch: None,
             sealed_bulletin: false,
             chain_id: DEPLOYMENT,
             threshold: 1,

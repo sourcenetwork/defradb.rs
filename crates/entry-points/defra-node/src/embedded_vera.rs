@@ -90,11 +90,11 @@ pub(crate) async fn start(
     Ok(setup)
 }
 
-/// Open the embedded Vera host without opening DefraDB or serving document ACP.
-async fn open_embedded_vera_host(
+/// Build the embedded Vera [`vera_embedded::HostConfig`] for `config`.
+async fn build_embedded_vera_host_config(
     config: &EmbeddedVeraConfig,
     edge: &edge::Edge,
-) -> Result<vera_embedded::HostedNode> {
+) -> Result<vera_embedded::HostConfig> {
     let transport = match &config.transport {
         EmbeddedVeraTransport::Provided(transport) => transport.clone(),
         EmbeddedVeraTransport::KeyringValidator {
@@ -114,7 +114,7 @@ async fn open_embedded_vera_host(
             }
         }
     };
-    let host = vera_embedded::HostConfig {
+    Ok(vera_embedded::HostConfig {
         transport,
         data_dir: config.data_dir.clone(),
         deployment: config.deployment.clone(),
@@ -123,7 +123,15 @@ async fn open_embedded_vera_host(
         dialable: config.dialable,
         start_deadline: config.start_deadline,
         stop_deadline: config.stop_deadline,
-    };
+    })
+}
+
+/// Open the embedded Vera host without opening DefraDB or serving document ACP.
+async fn open_embedded_vera_host(
+    config: &EmbeddedVeraConfig,
+    edge: &edge::Edge,
+) -> Result<vera_embedded::HostedNode> {
+    let host = build_embedded_vera_host_config(config, edge).await?;
     Ok(vera_embedded::HostedNode::start_serving(host, config.rpc_listen, edge).await?)
 }
 
@@ -154,7 +162,8 @@ impl EmbeddedVeraRecovery {
         if let EmbeddedVeraTransport::KeyringValidator { create, .. } = &mut config.transport {
             *create = false;
         }
-        let host = open_embedded_vera_host(&config, edge).await?;
+        let host_config = build_embedded_vera_host_config(&config, edge).await?;
+        let host = vera_embedded::HostedNode::start_offline_recovery(host_config, edge).await?;
         Ok(Self { host })
     }
 

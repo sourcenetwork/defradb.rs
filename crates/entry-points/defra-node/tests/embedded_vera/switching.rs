@@ -191,6 +191,7 @@ async fn tuned(
 
 pub(super) fn identity() -> EmbeddedVeraDeployment {
     EmbeddedVeraDeployment {
+        blocks_per_epoch: None,
         sealed_bulletin: false,
         chain_id: 9_471,
         threshold: 1,

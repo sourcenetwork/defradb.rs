@@ -5678,7 +5678,7 @@ dependencies = [
 [[package]]
 name = "jsonrpsee-server"
 version = "0.26.1"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "futures-util",
  "http",
@@ -10982,7 +10982,7 @@ dependencies = [
 [[package]]
 name = "vera-app"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -11008,7 +11008,7 @@ dependencies = [
 [[package]]
 name = "vera-backend"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -11030,7 +11030,7 @@ dependencies = [
 [[package]]
 name = "vera-cli"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "libc",
 ]
@@ -11038,7 +11038,7 @@ dependencies = [
 [[package]]
 name = "vera-client"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11071,7 +11071,7 @@ dependencies = [
 [[package]]
 name = "vera-config"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "commonware-codec",
  "commonware-cryptography",
@@ -11086,7 +11086,7 @@ dependencies = [
 [[package]]
 name = "vera-consensus"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "commonware-codec",
  "parking_lot 0.12.5",
@@ -11097,7 +11097,7 @@ dependencies = [
 [[package]]
 name = "vera-crypto"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "base64 0.22.1",
  "blst",
@@ -11149,7 +11149,7 @@ dependencies = [
 [[package]]
 name = "vera-domain"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -11209,7 +11209,7 @@ dependencies = [
 [[package]]
 name = "vera-epoch"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "bytes",
  "commonware-actor",
@@ -11235,7 +11235,7 @@ dependencies = [
 [[package]]
 name = "vera-executor"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11258,7 +11258,7 @@ dependencies = [
 [[package]]
 name = "vera-genesis"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -11277,7 +11277,7 @@ dependencies = [
 [[package]]
 name = "vera-harness"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "commonware-codec",
  "commonware-consensus",
@@ -11304,7 +11304,7 @@ dependencies = [
 [[package]]
 name = "vera-identity"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -11313,7 +11313,7 @@ dependencies = [
 [[package]]
 name = "vera-indexer"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "parking_lot 0.12.5",
@@ -11325,7 +11325,7 @@ dependencies = [
 [[package]]
 name = "vera-jsonrpc"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -11351,7 +11351,7 @@ dependencies = [
 [[package]]
 name = "vera-light-client"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "commonware-codec",
@@ -11382,7 +11382,7 @@ dependencies = [
 [[package]]
 name = "vera-modules"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11409,7 +11409,7 @@ dependencies = [
 [[package]]
 name = "vera-node"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -11470,7 +11470,7 @@ dependencies = [
 [[package]]
 name = "vera-permission"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "alloy-primitives",
  "bytes",
@@ -11488,7 +11488,7 @@ dependencies = [
 [[package]]
 name = "vera-test-infra"
 version = "0.3.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=d91be133a383a3698c8236a8a73fc3e303fa5ef7#d91be133a383a3698c8236a8a73fc3e303fa5ef7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=a7e71e8932b0a44aac90a6b877e0ad831e1d0334#a7e71e8932b0a44aac90a6b877e0ad831e1d0334"
 dependencies = [
  "eyre",
  "libc",

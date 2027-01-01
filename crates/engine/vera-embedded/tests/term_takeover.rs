@@ -413,6 +413,7 @@ async fn rotated_takeover(competing_rotation: bool) {
         DeviceKey::generate().unwrap(),
     ];
     let identity = SoloGenesis {
+        blocks_per_epoch: support::BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         chain_id: CHAIN_ID,
         operators: serde_json::from_value(serde_json::json!({

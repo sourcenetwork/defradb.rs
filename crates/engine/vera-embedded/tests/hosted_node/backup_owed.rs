@@ -197,6 +197,7 @@ async fn replay_after_switch(hybrid: bool) {
         edge::testing::reserved_loopback(),
     ];
     let identity = SoloGenesis {
+        blocks_per_epoch: super::support::BLOCKS_PER_EPOCH,
         sealed_bulletin: false,
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(serde_json::json!({

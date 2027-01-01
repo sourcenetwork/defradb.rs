@@ -19,6 +19,7 @@ fn config(directory: &Path) -> HostConfig {
         transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
+            blocks_per_epoch: None,
             sealed_bulletin: false,
             chain_id: DEPLOYMENT,
             threshold: 1,

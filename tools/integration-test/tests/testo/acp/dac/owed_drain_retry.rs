@@ -80,6 +80,7 @@ fn pair() -> [Paired; 2] {
 
 fn deployment_config() -> EmbeddedVeraDeployment {
     EmbeddedVeraDeployment {
+        blocks_per_epoch: None,
         sealed_bulletin: false,
         chain_id: 9_472,
         threshold: 1,
