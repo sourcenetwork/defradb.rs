@@ -367,6 +367,14 @@ pub struct DatastoreConfig {
     /// Room is first-come. Default: 256 MiB.
     #[serde(default = "default_vector_memory_budget")]
     pub vector_memory_budget: u64,
+    /// The threads one DiskANN background merge runs on: `auto`, a quarter of
+    /// the worker pool clamped to 1 through 8, or a count of at least 1. A
+    /// count of 1 runs the merge on the sweep's worker; more run it on
+    /// threads of its own at background priority. What a merge writes is the
+    /// same for every count; consolidating deleted vectors runs on one
+    /// thread whatever the count. Default: `auto`.
+    #[serde(default)]
+    pub vector_merge_workers: db::index::vector::merge_workers::VectorMergeWorkers,
     /// Seconds without a committed write before the node compacts its store,
     /// freeing the superseded data the engine's own compaction has not yet
     /// reached. 0 turns it off. Default: 60.
@@ -415,6 +423,7 @@ impl Default for DatastoreConfig {
             max_merge_depth: default_max_merge_depth(),
             at_rest_encryption: false,
             vector_memory_budget: default_vector_memory_budget(),
+            vector_merge_workers: Default::default(),
             compact_idle_secs: default_compact_idle_secs(),
             compact_on_close_secs: default_compact_on_close_secs(),
         }

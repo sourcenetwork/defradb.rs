@@ -120,6 +120,11 @@ pub struct StartArgs {
     #[arg(long)]
     pub vector_memory_budget: Option<u64>,
 
+    /// Threads one DiskANN background merge runs on; what it writes is the
+    /// same for any count (default: auto, a quarter of the workers, 1 to 8)
+    #[arg(long, value_name = "auto|COUNT", env = "DEFRA_VECTOR_MERGE_WORKERS")]
+    pub vector_merge_workers: Option<db::index::vector::merge_workers::VectorMergeWorkers>,
+
     /// Seconds without a committed write before the node compacts its store
     /// (0 = never, default: 60)
     #[arg(long, value_name = "SECONDS", env = "DEFRA_COMPACT_IDLE_SECS")]
@@ -724,6 +729,9 @@ impl StartArgs {
         }
         if let Some(bytes) = self.vector_memory_budget {
             config.datastore.vector_memory_budget = bytes;
+        }
+        if let Some(workers) = self.vector_merge_workers {
+            config.datastore.vector_merge_workers = workers;
         }
         if let Some(seconds) = self.compact_idle_secs {
             config.datastore.compact_idle_secs = seconds;

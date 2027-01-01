@@ -49,7 +49,7 @@ where
         entry: NodeId,
         table: &[f32],
         l: usize,
-        reads: &mut CodeReads,
+        reads: &mut CodeReads<'_>,
     ) -> Result<Vec<Visit>> {
         let m = pq.code_len();
         let Some((start, _)) = self.record_under(m, entry, reads).await? else {
@@ -119,6 +119,9 @@ where
     /// `INV_OneRecord`); a new one joins a cluster near it.
     ///
     /// The first node of an empty graph becomes its entry, with no edges.
+    ///
+    /// A merge on several threads takes the same steps, the walks run ahead
+    /// of their turn (`parallel.rs`).
     pub(super) async fn link(
         &mut self,
         pq: &ProductQuantizer,
@@ -130,50 +133,103 @@ where
     ) -> Result<Vec<(NodeId, Vec<u8>)>> {
         let m = pq.code_len();
         let linked = self.locate(m, id).await?.map(|located| located.cluster);
+        self.begin_link(graph, id, code, linked).await?;
+        let Some(entry) = graph.entry else {
+            self.found_graph(graph, sizes, id, code, linked).await?;
+            return Ok(Vec::new());
+        };
+        let visited = self
+            .walk_from(pq, entry, vector, &mut self.write_reads())
+            .await?;
+        let near = visited.iter().map(|visit| visit.id);
+        let cluster = self.join_cluster(sizes, id, code, linked, near).await?;
+        let neighbors = self.out_edges(pq, id, vector, visited);
+        self.store_link(id, cluster, code, neighbors).await
+    }
+
+    /// The walk from `entry` that linking a node at `vector` takes.
+    pub(super) async fn walk_from(
+        &self,
+        pq: &ProductQuantizer,
+        entry: NodeId,
+        vector: &[f32],
+        reads: &mut CodeReads<'_>,
+    ) -> Result<Vec<Visit>> {
+        let table = pq.distance_table(vector);
+        self.walk(pq, entry, &table, self.params.l_build as usize, reads)
+            .await
+    }
+
+    /// What linking `id` writes before its walk is ranked: the graph's live
+    /// count for a new node, and for one already linked its new code.
+    pub(super) async fn begin_link(
+        &mut self,
+        graph: &mut GraphState,
+        id: NodeId,
+        code: &[u8],
+        linked: Option<Option<u32>>,
+    ) -> Result<()> {
         if linked.is_none() {
             graph.live += 1;
         }
         if let (true, Some(cluster)) = (self.params.resident_codes, linked) {
             self.put_code(id, code, cluster).await?;
         }
-        let Some(entry) = graph.entry else {
-            graph.entry = Some(id);
-            let cluster = match linked {
-                Some(cluster) => cluster,
-                None => self.found_cluster(sizes, id, code).await?,
-            };
-            self.put_record(
-                id,
-                cluster,
-                &Record {
-                    code: code.to_vec(),
-                    neighbors: Vec::new(),
-                },
-            )
-            .await?;
-            return Ok(Vec::new());
-        };
-        let table = pq.distance_table(vector);
-        let visited = self
-            .walk(
-                pq,
-                entry,
-                &table,
-                self.params.l_build as usize,
-                &mut self.write_reads(),
-            )
-            .await?;
+        Ok(())
+    }
+
+    /// Makes `id` the entry of an empty graph.
+    pub(super) async fn found_graph(
+        &mut self,
+        graph: &mut GraphState,
+        sizes: &mut ClusterSizes,
+        id: NodeId,
+        code: &[u8],
+        linked: Option<Option<u32>>,
+    ) -> Result<()> {
+        graph.entry = Some(id);
         let cluster = match linked {
             Some(cluster) => cluster,
+            None => self.found_cluster(sizes, id, code).await?,
+        };
+        self.store_link(id, cluster, code, Vec::new()).await?;
+        Ok(())
+    }
+
+    /// The cluster `id`'s record goes under: the one it has, or for a new node
+    /// one of those `near` it, which its code is then written with.
+    pub(super) async fn join_cluster<I>(
+        &mut self,
+        sizes: &mut ClusterSizes,
+        id: NodeId,
+        code: &[u8],
+        linked: Option<Option<u32>>,
+        near: I,
+    ) -> Result<Option<u32>>
+    where
+        I: Iterator<Item = NodeId> + Send,
+    {
+        Ok(match linked {
+            Some(cluster) => cluster,
             None if self.params.resident_codes => {
-                let tag = self.choose_cluster(m, id, &visited, sizes).await?;
+                let tag = self.choose_cluster(code.len(), id, near, sizes).await?;
                 sizes.add(tag);
                 self.put_code(id, code, Some(tag)).await?;
                 Some(tag)
             }
             None => None,
-        };
-        let neighbors = self.prune(
+        })
+    }
+
+    /// The out-edges RobustPrune keeps for `id` from what its walk expanded.
+    pub(super) fn out_edges(
+        &self,
+        pq: &ProductQuantizer,
+        id: NodeId,
+        vector: &[f32],
+        visited: Vec<Visit>,
+    ) -> Vec<(NodeId, Vec<u8>)> {
+        self.prune(
             pq,
             vector,
             visited
@@ -181,17 +237,23 @@ where
                 .filter(|visit| visit.id != id)
                 .map(|visit| (visit.id, visit.code))
                 .collect(),
-        );
-        self.put_record(
-            id,
-            cluster,
-            &Record {
-                code: code.to_vec(),
-                neighbors: neighbors.clone(),
-            },
         )
-        .await?;
-        Ok(neighbors)
+    }
+
+    /// Writes `id`'s record and hands its out-edges back.
+    pub(super) async fn store_link(
+        &mut self,
+        id: NodeId,
+        cluster: Option<u32>,
+        code: &[u8],
+        neighbors: Vec<(NodeId, Vec<u8>)>,
+    ) -> Result<Vec<(NodeId, Vec<u8>)>> {
+        let record = Record {
+            code: code.to_vec(),
+            neighbors,
+        };
+        self.put_record(id, cluster, &record).await?;
+        Ok(record.neighbors)
     }
 
     /// Insert (paper Algorithm 2), back-edges applied at once: how training
@@ -434,7 +496,7 @@ where
         self.refresh_codes(pq.code_len(), version).await?;
         let mut reads = CodeReads {
             version: Some(version),
-            refused: 0,
+            ..CodeReads::default()
         };
         let mut candidates = match graph.entry {
             Some(entry) => self.walk(&pq, entry, &table, l, &mut reads).await?,

@@ -49,6 +49,8 @@ mod store_compaction;
 mod tls_tests;
 #[path = "integration/vector_memory_budget.rs"]
 mod vector_memory_budget;
+#[path = "integration/vector_merge_workers.rs"]
+mod vector_merge_workers;
 #[path = "integration/view_go_wire.rs"]
 mod view_go_wire;
 #[cfg(unix)]

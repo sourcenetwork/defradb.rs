@@ -32,7 +32,7 @@ filter = "package(integration-test) & binary(testo) & test(/^index::query_perfor
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
-filter = "package(integration-test) & binary(testo) & (test(/^node::vector_memory_budget::/) | test(/^node::vector_cache_reclamation::/))"
+filter = "package(integration-test) & binary(testo) & (test(/^node::vector_memory_budget::/) | test(/^node::vector_cache_reclamation::/) | test(/^node::vector_merge_workers::/))"
 test-group = "diskann-nodes"
 
 [[profile.default.overrides]]

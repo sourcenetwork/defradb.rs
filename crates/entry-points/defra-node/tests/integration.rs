@@ -94,6 +94,8 @@ mod v015_store_migration;
 mod vector_index_query_path;
 #[path = "integration/vector_memory_budget.rs"]
 mod vector_memory_budget;
+#[path = "integration/vector_merge_workers.rs"]
+mod vector_merge_workers;
 #[path = "integration/vector_post_scan_filters.rs"]
 mod vector_post_scan_filters;
 #[path = "integration/view_truncate.rs"]

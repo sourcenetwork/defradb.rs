@@ -43,14 +43,16 @@
 //! per run: a catch-up writes it), then
 //!
 //! ```text
-//! PHASE=catchup DIR=/path/copy [CACHE=1] \
+//! PHASE=catchup DIR=/path/copy [CACHE=1] [WORKERS=<n>] \
 //!   cargo test --release -p db --test vector -- vector_disk_cost --ignored --nocapture
 //! ```
 //!
 //! `CACHE=1` gives the merge the node's shared code cache, loaded by a plan
 //! whose merge reads enough codes to pay for it.
+//! `WORKERS=<n>` runs each merge on `n` threads, as the sweep does (unset: 1).
 //! It prints each merge's time and the entries it read from its transaction,
-//! the totals, and a digest of the graph, which `CACHE` must not change.
+//! the totals, the CPU time of the merge's threads (Linux), and a digest of
+//! the graph, which neither `CACHE` nor `WORKERS` may change.
 //!
 //! The corpus is synthetic and clustered unless `CORPUS_DIR` holds `base.f32`
 //! and `queries.f32` (little-endian, `DIMS` floats per vector, as
@@ -67,7 +69,7 @@ use crate::support::Corpus;
 use db::index::vector::budget::MemoryBudget;
 use db::index::vector::engine::ann::VectorIndexEngine;
 use db::index::vector::engine::diskann::codec;
-use db::index::vector::engine::diskann::{CodeCache, DiskAnn, DiskAnnParams};
+use db::index::vector::engine::diskann::{CodeCache, DiskAnn, DiskAnnParams, MergeCrew};
 use db::index::vector::engine::hnsw::Hnsw;
 use db::index::vector::engine::ivf::pq::{IvfPq, IvfPqParams};
 use db::index::vector::params::{Params, DEFAULT_M};
@@ -757,6 +759,32 @@ async fn graph_digest(store: &RegolithStore) -> (u64, usize) {
     (digest, entries)
 }
 
+/// The CPU time, in clock ticks, that a process or thread `stat` file reports.
+fn stat_ticks(path: &Path) -> Option<u64> {
+    let stat = std::fs::read_to_string(path).ok()?;
+    // The command name may hold spaces; the fields after it do not.
+    let fields: Vec<&str> = stat.rsplit_once(") ")?.1.split(' ').collect();
+    Some(fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?)
+}
+
+/// The ticks the process has run, less those of its live threads but this one:
+/// around a merge, what the calling thread and the threads the merge started
+/// and ended took.
+fn merge_ticks() -> Option<u64> {
+    let this = std::fs::read_link("/proc/thread-self").ok()?;
+    let mut ticks = stat_ticks(Path::new("/proc/self/stat"))?;
+    for task in std::fs::read_dir("/proc/self/task").ok()? {
+        let task = task.ok()?;
+        if this.file_name() != Some(&task.file_name()) {
+            ticks = ticks.saturating_sub(stat_ticks(&task.path().join("stat")).unwrap_or(0));
+        }
+    }
+    Some(ticks)
+}
+
+/// The clock ticks of a second in `/proc` CPU times.
+const TICKS_PER_SECOND: f64 = 100.0;
+
 async fn catchup(dir: &Path) {
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -783,8 +811,10 @@ async fn catchup(dir: &Path) {
         }
     }
 
+    let workers: usize = env("WORKERS", "1").parse().unwrap();
     let reads = AtomicU64::new(0);
     let (mut merges, mut vectors) = (0, 0);
+    let mut cpu = Some(0);
     let (mut planning, mut merging, mut committing) = (
         std::time::Duration::ZERO,
         std::time::Duration::ZERO,
@@ -811,14 +841,26 @@ async fn catchup(dir: &Path) {
         }
 
         let started = Instant::now();
+        let ticks = merge_ticks();
         let before = reads.load(Ordering::Relaxed);
-        let mut txn = store.new_txn(false).await.unwrap();
+        let mut txn = if workers > 1 {
+            store.new_blocking_txn().await.unwrap()
+        } else {
+            store.new_txn(false).await.unwrap()
+        };
         let outcome = {
             let kv = KvNodeStore::new(&mut txn, COLLECTION, RESIDENT, 0).counting_reads(&reads);
-            engine(kv, &cache).merge(plan).await.unwrap()
+            engine(kv, &cache)
+                .with_merge_crew(MergeCrew::new(workers))
+                .merge(plan)
+                .await
+                .unwrap()
         };
         let merged = started.elapsed();
         merging += merged;
+        cpu = cpu
+            .zip(ticks.zip(merge_ticks()))
+            .map(|(total, (start, end))| total + end.saturating_sub(start));
         let started = Instant::now();
         txn.commit().await.unwrap();
         committing += started.elapsed();
@@ -833,10 +875,15 @@ async fn catchup(dir: &Path) {
     let total = planning + merging + committing;
     let (digest, entries) = graph_digest(&store).await;
     eprintln!(
-        "CATCHUP cache={} merges={merges} vectors={vectors} total={total:.1?} plan={planning:.1?} \
-         merge={merging:.1?} commit={committing:.1?} reads={} per_vector={:.0} \
+        "CATCHUP workers={workers} cache={} merges={merges} vectors={vectors} total={total:.1?} \
+         plan={planning:.1?} merge={merging:.1?} merge_cpu={} commit={committing:.1?} reads={} \
+         per_vector={:.0} \
          rate={:.0}/s digest={digest:016x} entries={entries} cache_bytes={}",
         cache.is_some(),
+        cpu.map_or_else(
+            || "n/a".to_string(),
+            |ticks| format!("{:.1}s", ticks as f64 / TICKS_PER_SECOND)
+        ),
         reads.load(Ordering::Relaxed),
         reads.load(Ordering::Relaxed) as f64 / vectors.max(1) as f64,
         vectors as f64 / total.as_secs_f64(),

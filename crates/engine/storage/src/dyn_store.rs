@@ -126,6 +126,16 @@ impl Store for DynStore {
         self.inner.new_txn(readonly)
     }
 
+    fn new_blocking_txn<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> StoreFuture<'async_trait, Result<Box<dyn Txn>>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.inner.new_blocking_txn()
+    }
+
     fn transact_retry<'life0, 'async_trait>(
         &'life0 self,
         options: RetryOptions,

@@ -290,6 +290,14 @@ pub trait Store: MaybeSendSync + private::Sealed + std::any::Any {
     /// * `Err(Error)` for other errors
     async fn new_txn(&self, readonly: bool) -> Result<Box<dyn Txn>>;
 
+    /// A write transaction for a thread that is not a pool worker, whose reads
+    /// that miss the cache, and whose commit, block that thread rather than
+    /// waiting on a worker's queue. By default [`new_txn`](Self::new_txn).
+    /// Store wrappers must forward it.
+    async fn new_blocking_txn(&self) -> Result<Box<dyn Txn>> {
+        self.new_txn(false).await
+    }
+
     /// Run an attempt in a transaction owned and committed by the store.
     /// Only commit conflicts are retried; an error returned by the operation
     /// is returned immediately. The restricted view cannot commit or escape.

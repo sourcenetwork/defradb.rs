@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use testo::prelude::*;
@@ -80,6 +82,17 @@ impl Op for StorageStats {
     fn run(&self, state: &State) -> Result<Value, Failure> {
         let identity = self.common.client_identity(Self::name())?;
         let mut report = match state.client_type() {
+            ClientType::InProcess if self.txn.is_none() && identity.is_none() => {
+                let node = state.node_on(self.common.node())?;
+                let report = state
+                    .block_on(
+                        node.database()
+                            .storage_stats(self.versions.as_deref() == Some("true")),
+                    )
+                    .map_err(|error| Failure::operation(error.to_string()))?;
+                serde_json::to_value(report)
+                    .map_err(|error| Failure::operation(error.to_string()))?
+            }
             ClientType::RustHttp => self.fetch(state, identity)?,
             ClientType::Cli => {
                 let args: &[&str] = match self.versions.as_deref() {
@@ -116,6 +129,66 @@ impl Op for StorageStats {
 }
 
 impl Action for StorageStats {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}
+
+/// Past anything a sweep takes to merge a test's backlog.
+const MERGE_DEADLINE: Duration = Duration::from_secs(120);
+
+/// Reads the node's storage report until no vector is pending a merge, as the
+/// node's periodic vector index sweep takes them into its graphs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AwaitVectorMerge {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+impl Op for AwaitVectorMerge {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        None
+    }
+
+    fn run(&self, state: &State) -> Result<Value, Failure> {
+        let stats = StorageStats {
+            common: self.common.clone(),
+            ..Default::default()
+        };
+        let end = Instant::now() + MERGE_DEADLINE;
+        loop {
+            let report = stats.run(state)?;
+            let pending = report["collections"].as_array().is_none_or(|collections| {
+                collections
+                    .iter()
+                    .any(|collection| !collection["datastore_by_kind"]["vector_pending"].is_null())
+            });
+            if !pending {
+                return Ok(report);
+            }
+            if Instant::now() >= end {
+                return Err(Failure::operation(format!(
+                    "a vector backlog never merged: {report}"
+                )));
+            }
+            std::thread::yield_now();
+        }
+    }
+}
+
+impl Action for AwaitVectorMerge {
     type TState = State;
 
     fn execute(&self, state: &mut State) {

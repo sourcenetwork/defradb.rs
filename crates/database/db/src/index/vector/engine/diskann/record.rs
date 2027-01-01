@@ -9,7 +9,6 @@ use rapidhash::RapidHashMap;
 
 use super::cache::{CodeCache, Coded, MISS_OVERHEAD};
 use super::codec::{self, Record, Version};
-use super::graph::Visit;
 use super::params::CLUSTER_CANDIDATES;
 use super::pending_cache::PendingUpdate;
 use super::DiskAnn;
@@ -31,9 +30,48 @@ pub(super) struct Located {
 /// version never touch the cache: a write outside a merge has no committed
 /// version to read at.
 #[derive(Debug, Default)]
-pub(super) struct CodeReads {
+pub(super) struct CodeReads<'chunk> {
     pub(super) version: Option<Version>,
     pub(super) refused: usize,
+    /// A code these reads take for a node in place of the stored one: the one
+    /// linking it writes before its walk, for a walk planned without writing.
+    pub(super) own: Option<(NodeId, Coded)>,
+    /// For a walk planned ahead of the inserts before it.
+    pub(super) watch: Option<Watch<'chunk>>,
+}
+
+/// Whether a planned walk read the keys of a node its chunk links before its
+/// own, which the walk run in turn would find rewritten.
+#[derive(Debug)]
+pub(super) struct Watch<'chunk> {
+    /// Where each node of the chunk first sits in it.
+    chunk: &'chunk RapidHashMap<NodeId, usize>,
+    at: usize,
+    stale: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'chunk> Watch<'chunk> {
+    pub(super) fn new(chunk: &'chunk RapidHashMap<NodeId, usize>, at: usize) -> Self {
+        Self {
+            chunk,
+            at,
+            stale: false,
+        }
+    }
+
+    pub(super) fn stale(&self) -> bool {
+        self.stale
+    }
+}
+
+impl CodeReads<'_> {
+    /// Notes a read of `id`'s record or code.
+    fn saw(&mut self, id: NodeId) {
+        if let Some(watch) = &mut self.watch {
+            watch.stale |= watch.chunk.get(&id).is_some_and(|&at| at < watch.at);
+        }
+    }
 }
 
 /// What a merge reads codes under, for as long as the merge runs.
@@ -185,13 +223,14 @@ where
     }
 
     /// [`locate`](Self::locate) under a search's `reads`.
-    async fn locate_under(
+    pub(super) async fn locate_under(
         &self,
         m: usize,
         id: NodeId,
-        reads: &mut CodeReads,
+        reads: &mut CodeReads<'_>,
     ) -> Result<Option<Located>> {
         if !self.params.resident_codes {
+            reads.saw(id);
             let key = codec::record_key(id);
             return Ok(self
                 .store()
@@ -249,7 +288,7 @@ where
         &self,
         m: usize,
         id: NodeId,
-        reads: &mut CodeReads,
+        reads: &mut CodeReads<'_>,
     ) -> Result<Option<(Record, Option<u32>)>> {
         let Some(located) = self.locate_under(m, id, reads).await? else {
             return Ok(None);
@@ -273,7 +312,7 @@ where
         &self,
         m: usize,
         id: NodeId,
-        reads: &mut CodeReads,
+        reads: &mut CodeReads<'_>,
         mut visit: F,
     ) -> Result<bool>
     where
@@ -288,6 +327,7 @@ where
             }
             return Ok(true);
         }
+        reads.saw(id);
         let key = codec::record_key(id);
         let Some(bytes) = self.store().get_aux(codec::GRAPH, &key).await? else {
             return Ok(false);
@@ -308,13 +348,18 @@ where
         cluster: Option<u32>,
         record: &Record,
     ) -> Result<()> {
-        let bytes = if self.params.resident_codes {
+        let bytes = self.record_bytes(record);
+        self.stage_put(codec::GRAPH, &codec::graph_key(id, cluster), &bytes)
+            .await
+    }
+
+    /// `record` as the index's layout stores it.
+    pub(super) fn record_bytes(&self, record: &Record) -> Vec<u8> {
+        if self.params.resident_codes {
             codec::encode_ids(&record.neighbors)
         } else {
             codec::encode_record(record)
-        };
-        self.stage_put(codec::GRAPH, &codec::graph_key(id, cluster), &bytes)
-            .await
+        }
     }
 
     /// A node's code and cluster, from the cache where it has them.
@@ -324,10 +369,10 @@ where
 
     /// What a write reads codes under: the version of the merge it is
     /// part of, and no version, so no cache, outside one.
-    pub(super) fn write_reads(&self) -> CodeReads {
+    pub(super) fn write_reads(&self) -> CodeReads<'static> {
         CodeReads {
             version: self.merging.version,
-            refused: 0,
+            ..CodeReads::default()
         }
     }
 
@@ -370,8 +415,14 @@ where
         &self,
         m: usize,
         id: NodeId,
-        reads: &mut CodeReads,
+        reads: &mut CodeReads<'_>,
     ) -> Result<Option<Coded>> {
+        reads.saw(id);
+        if let Some((own, coded)) = &reads.own {
+            if *own == id {
+                return Ok(Some(coded.clone()));
+            }
+        }
         if let Some(written) = self.written_code(id) {
             return Ok(written.cloned());
         }
@@ -435,20 +486,19 @@ where
     /// room, or else a cluster of its own. The choice only places the record,
     /// so a cluster read from another generation costs locality, never
     /// correctness.
-    pub(super) async fn choose_cluster(
+    pub(super) async fn choose_cluster<I>(
         &self,
         m: usize,
         id: NodeId,
-        visited: &[Visit],
+        visited: I,
         sizes: &mut ClusterSizes,
-    ) -> Result<u32> {
+    ) -> Result<u32>
+    where
+        I: Iterator<Item = NodeId> + Send,
+    {
         let capacity = self.params.cluster_capacity();
-        for visit in visited
-            .iter()
-            .filter(|visit| visit.id != id)
-            .take(CLUSTER_CANDIDATES)
-        {
-            let Some((_, Some(tag))) = self.code(m, visit.id).await? else {
+        for near in visited.filter(|near| *near != id).take(CLUSTER_CANDIDATES) {
+            let Some((_, Some(tag))) = self.code(m, near).await? else {
                 continue;
             };
             if self.cluster_size(sizes, tag).await? < capacity {

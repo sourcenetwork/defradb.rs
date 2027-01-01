@@ -147,6 +147,7 @@ async fn open(
     let mut db_options = compaction_options(db::DbOptions::new(), &config.datastore)
         .with_max_txn_retries(config.datastore.max_txn_retries)
         .with_vector_memory_budget(config.datastore.vector_memory_budget)
+        .with_vector_merge_workers(config.datastore.vector_merge_workers)
         .with_max_merge_depth(config.datastore.max_merge_depth)
         .with_pool(pool.clone())
         .with_development(config.development)

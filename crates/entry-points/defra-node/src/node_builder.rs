@@ -374,6 +374,17 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the threads one DiskANN background merge runs on: `auto`, the
+    /// default, or a count, where one runs it on the sweep's worker. What a
+    /// merge writes is the same for every count.
+    pub fn with_vector_merge_workers(
+        mut self,
+        workers: db::index::vector::merge_workers::VectorMergeWorkers,
+    ) -> Self {
+        self.config.vector_merge_workers = Some(workers);
+        self
+    }
+
     /// Set the fallback OpenAI-compatible embedding base URL.
     pub fn with_embedding_url(mut self, url: impl Into<String>) -> Self {
         self.embedding_url = Some(url.into());

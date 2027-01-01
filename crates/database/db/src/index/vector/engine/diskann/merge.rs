@@ -20,7 +20,7 @@ use crate::index::vector::store::{NodeId, VectorNodeStore};
 
 /// Where one merge stands against its budget.
 #[derive(Clone, Copy)]
-struct Round {
+pub(super) struct Round {
     /// The bytes the engine had counted when the merge began.
     start: u64,
     /// What the merge has set aside for the pending-log truncation it ends
@@ -360,7 +360,21 @@ where
         let slice = MERGE_MIN_BATCH.max(graph.live as usize / 10);
         let mut sizes = ClusterSizes::default();
         let mut consumed = 0;
+        #[cfg(not(target_arch = "wasm32"))]
+        let crew = self.crew();
         for ids in plan.pending.chunks(slice) {
+            #[cfg(not(target_arch = "wasm32"))]
+            let dealt = match &crew {
+                Some(crew) => {
+                    self.merge_slice_on(crew, &pq, &mut graph, &mut sizes, ids, round)
+                        .await?
+                }
+                None => {
+                    self.merge_slice(&pq, &mut graph, &mut sizes, ids, round)
+                        .await?
+                }
+            };
+            #[cfg(target_arch = "wasm32")]
             let dealt = self
                 .merge_slice(&pq, &mut graph, &mut sizes, ids, round)
                 .await?;
@@ -453,7 +467,7 @@ where
     /// budget, with what it has set aside for its truncation. It always can
     /// while it has staged nothing, so a merge whose first insert alone
     /// passes the budget still makes progress.
-    fn has_room(&self, round: Round, more: u64) -> bool {
+    pub(super) fn has_room(&self, round: Round, more: u64) -> bool {
         self.staged == round.start
             || self.staged - round.start + round.reserve + more <= self.merge_budget
     }
@@ -506,6 +520,8 @@ where
             if !self.has_room(round, record_bound) {
                 return Ok(false);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            self.check_stop()?;
             let Some((record, cluster)) = self.record(m, id).await? else {
                 continue;
             };

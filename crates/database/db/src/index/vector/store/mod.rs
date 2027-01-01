@@ -85,6 +85,14 @@ pub trait VectorNodeStore: MaybeSendSync {
         self.get_node(id).await
     }
 
+    /// [`get_node`](Self::get_node) for work done ahead of the write that
+    /// decides on the node: nothing is validated at commit, so the caller
+    /// reads the node again with [`get_node_stored`](Self::get_node_stored)
+    /// before it writes by it.
+    async fn peek_node(&self, id: NodeId) -> Result<Option<Node>> {
+        self.get_node(id).await
+    }
+
     /// `None` when no graph has been built yet, so there is no entry point to
     /// start from.
     async fn get_meta(&self) -> Result<Option<Meta>>;

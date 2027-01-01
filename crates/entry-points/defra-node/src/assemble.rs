@@ -118,6 +118,7 @@ where
         vector_index_sweep,
         chunk_size,
         vector_memory_budget,
+        vector_merge_workers,
         node_acp_enabled,
         node_acp_owner,
         development,
@@ -229,6 +230,9 @@ where
     }
     if let Some(bytes) = vector_memory_budget {
         db_options = db_options.with_vector_memory_budget(bytes);
+    }
+    if let Some(workers) = vector_merge_workers {
+        db_options = db_options.with_vector_merge_workers(workers);
     }
     if let Some(filter) = replication_filter {
         db_options = db_options.with_replication_filter(filter.0);

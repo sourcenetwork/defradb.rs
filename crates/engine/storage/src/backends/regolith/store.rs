@@ -387,6 +387,18 @@ impl Store for RegolithStore {
         Ok(Box::new(txn))
     }
 
+    async fn new_blocking_txn(&self) -> Result<Box<dyn Txn>> {
+        let txn = RegolithTxn::new(
+            &self.inner.db,
+            false,
+            self.inner.options.isolation,
+            self.inner.slots.enter()?,
+            Arc::clone(&self.inner.event_order),
+            regolith::ReadMode::Blocking,
+        )?;
+        Ok(Box::new(txn))
+    }
+
     async fn transact_retry(
         &self,
         options: RetryOptions,

@@ -129,6 +129,10 @@ pub struct NewNode {
     /// between searches, in place of the default budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_memory_budget: Option<u64>,
+    /// A Rust node whose DiskANN background merges run on this many threads,
+    /// in place of the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_merge_workers: Option<defra_node::VectorMergeWorkers>,
     /// A Rust node whose general join (`_join`) indexes at most this many
     /// target documents before refusing the query, in place of the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -421,6 +425,7 @@ impl Op for NewNode {
         probe.vector_index_sweep_ms = None;
         probe.orphan_sweep = None;
         probe.vector_memory_budget = None;
+        probe.vector_merge_workers = None;
         probe.query_timeout_secs = None;
         probe.compiled_queries = None;
         probe.compiled_query_sharing = None;
@@ -507,6 +512,7 @@ impl Op for NewNode {
             ));
         }
         let vector_memory_budget = self.vector_memory_budget(state.client_type())?;
+        let vector_merge_workers = self.vector_merge_workers(state.client_type())?;
         if self.query_timeout_secs.is_some() && state.client_type() == ClientType::GoHttp {
             return Err(Failure::unsupported(format!(
                 "{} argument queryTimeoutSecs under GoHttp",
@@ -651,6 +657,7 @@ impl Op for NewNode {
                     ttl: Duration::from_millis(sweep.ttl_millis),
                 }),
             vector_memory_budget,
+            vector_merge_workers,
             query_timeout: self.query_timeout_secs.map(Duration::from_secs),
             compiled_queries: self.compiled_queries,
             compiled_query_sharing: self.compiled_query_sharing,
@@ -1323,6 +1330,21 @@ impl NewNode {
             )));
         }
         Ok(self.vector_memory_budget)
+    }
+
+    /// The threads the node's DiskANN merges run on. Go has no such setting,
+    /// so a Go node cannot take it.
+    fn vector_merge_workers(
+        &self,
+        client: ClientType,
+    ) -> Result<Option<defra_node::VectorMergeWorkers>, Failure> {
+        if self.vector_merge_workers.is_some() && client == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument vectorMergeWorkers under {client:?}",
+                Self::name()
+            )));
+        }
+        Ok(self.vector_merge_workers)
     }
 
     /// How long an idle explicit transaction lives and how often the node
