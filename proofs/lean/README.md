@@ -160,6 +160,7 @@ See `crates/database/db/src/index/manager/unique.rs`.
 
 - `survives`, `promote`, `retain`: `[propext, Quot.sound]`
 - `released`: `[propext, Classical.choice, Quot.sound]`
+- `sameLocation`: `[propext]`
 
 Worker auto sizing (`WorkerAutoCount`):
 

@@ -6,7 +6,7 @@ Upgrade and replay must never lose a surviving claim, skip an older repair or re
 Rust: crates/database/db/src/index/manager/unique.rs
 `save_resolving_unique_conflict`, `save_healing_stale_unique`
 Rust: crates/engine/storage/src/index/unique.rs
-`save_holders`, `delete`
+`UniqueIndex::save_holders`, `UniqueIndex::delete`, `UniqueIndex::update`, `UniqueIndex::holders`
 Rust: crates/database/db/src/definition/migration/format.rs
 `rebuild_indexes_owed`
 -/
@@ -35,5 +35,25 @@ theorem retain (a b : Nat) (xs : List Nat) (h : a ≠ b) : -- The head is not le
 theorem released (d : Nat) (xs : List Nat) : -- All sizes, including the empty slot.
     leave d xs = [] ↔ ∀ x ∈ xs, x = d := by -- Every member would have to leave.
   simp [leave, List.filter_eq_nil_iff] -- Characterize an empty filter result.
+
+-- A range scan can return the same key as bytes instead of the written text.
+inductive Reading where -- Only the representation differs.
+  | text (payload : List Nat) -- A string from the document.
+  | blob (payload : List Nat) -- The bytes returned by a scan.
+  | optional (payload : List Nat) -- The same string in a present optional field.
+
+-- Each of these readings names the same physical slot for the same payload.
+def location : Reading → List Nat -- Omit the common index prefix.
+  | .text bytes | .blob bytes | .optional bytes => bytes -- Encoding drops the variant.
+
+-- A winner already holds the destination. Remove the old claim only on a real move.
+def replay (winner : Nat) (old new : Reading) (slot : List Nat) := -- Inspect the old slot.
+  if location old = location new then slot else leave winner slot -- Never delete a shared key.
+
+-- A change of representation cannot lose the winner or any waiting claimant.
+theorem sameLocation (winner : Nat) (bytes others : List Nat) : -- Singletons have no others.
+    replay winner (.text bytes) (.blob bytes) (winner :: others) = winner :: others ∧ -- Scan spelling.
+    replay winner (.text bytes) (.optional bytes) (winner :: others) = winner :: others := by -- Optional spelling.
+  simp [replay, location] -- The comparison sees identical encoded keys.
 
 end UniqueSurvivor -- Finish the model of preserving unique claims across merges and deletions.

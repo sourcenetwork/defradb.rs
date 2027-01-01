@@ -565,6 +565,64 @@ fn test_composite_unique_partial_null_second_field() {
 
 #[test]
 #[mantra_macros::req_test("defra.index.unique_survivor")]
+fn unique_update_preserves_singleton_across_equivalent_encodings() {
+    on_workers(|| async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let index = UniqueIndex::new(1, unique_index_description());
+        let original = [NormalValue::String("alice".into())];
+        index.save(&mut txn, 1, &original).await.unwrap();
+
+        for equivalent in [
+            [NormalValue::Bytes(b"alice".to_vec())],
+            [NormalValue::NillableString(Some("alice".into()))],
+        ] {
+            index
+                .update(&mut txn, 1, &original, &equivalent)
+                .await
+                .unwrap();
+            assert_eq!(index.holders(&txn, &original).await.unwrap(), [1]);
+            assert!(matches!(
+                index.save(&mut txn, 2, &equivalent).await,
+                Err(storage::corekv::Error::UniqueConstraintViolation)
+            ));
+        }
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.unique_survivor")]
+fn unique_empty_slot_blocks_save_until_deleted() {
+    use storage::corekv::Writer;
+    use storage::keys::{IndexDataStoreKey, IndexedField};
+
+    on_workers(|| async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let index = UniqueIndex::new(1, unique_index_description());
+        let values = [NormalValue::String("alice".into())];
+        let key = IndexDataStoreKey::new(
+            1,
+            index.id(),
+            vec![IndexedField::new(values[0].clone(), false)],
+        )
+        .try_bytes()
+        .unwrap();
+        txn.set(&key, &[]).await.unwrap();
+
+        assert!(index.holders(&txn, &values).await.unwrap().is_empty());
+        assert!(matches!(
+            index.save(&mut txn, 1, &values).await,
+            Err(storage::corekv::Error::UniqueConstraintViolation)
+        ));
+        index.delete(&mut txn, 1, &values).await.unwrap();
+        index.save(&mut txn, 2, &values).await.unwrap();
+        assert_eq!(index.holders(&txn, &values).await.unwrap(), [2]);
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.unique_survivor")]
 fn unique_reads_and_updates_preserve_competing_claims() {
     use storage::index::IndexIterator;
     on_workers(|| async {
@@ -609,6 +667,11 @@ fn unique_reads_and_updates_preserve_competing_claims() {
                         .unwrap(),
                     Some(5000)
                 );
+                index
+                    .update(&mut txn, 5000, &hidden.values, &old)
+                    .await
+                    .unwrap();
+                assert_eq!(index.holders(&txn, &old).await.unwrap(), [5000, 300]);
                 index.update(&mut txn, 5000, &old, &moved).await.unwrap();
             }
         }

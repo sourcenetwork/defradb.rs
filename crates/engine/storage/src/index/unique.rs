@@ -191,6 +191,10 @@ impl UniqueIndex {
         let Some(existing) = txn.get(&self.build_key(values)?).await? else {
             return Ok(Vec::new());
         };
+        // An empty slot still blocks a save, but has no claim to reconcile.
+        if existing.is_empty() {
+            return Ok(Vec::new());
+        }
         let (winner, others) = decode_holders(&existing)?;
         Ok(std::iter::once(winner).chain(others).collect())
     }
@@ -240,8 +244,11 @@ impl UniqueIndex {
         if Self::has_never_unique_field(values) {
             return Ok(None);
         }
-        let key = self.build_key(values)?;
-        match txn.get(&key).await? {
+        Self::holder_for_key(txn, &self.build_key(values)?).await
+    }
+
+    async fn holder_for_key(txn: &dyn Reader, key: &[u8]) -> Result<Option<u64>> {
+        match txn.get(key).await? {
             Some(existing) if !existing.is_empty() => Ok(Some(decode_holders(&existing)?.0)),
             _ => Ok(None),
         }
@@ -393,20 +400,26 @@ impl CollectionIndex for UniqueIndex {
         self.validate_field_count(old_values, doc_short_id)?;
         self.validate_field_count(new_values, doc_short_id)?;
 
-        // Check the destination first. Replaying the winner must not replace a
-        // contested slot with a singleton or promote a loser temporarily.
-        let held = self.conflicting_doc_id(txn, new_values).await?;
-        if held.is_some_and(|id| id != doc_short_id) {
-            return Err(crate::corekv::Error::UniqueConstraintViolation);
+        if Self::has_never_unique_field(new_values) {
+            let key = self.build_key_with_doc_short_id(new_values, doc_short_id)?;
+            self.delete(txn, doc_short_id, old_values).await?;
+            return txn.set(&key, &[]).await;
         }
-        if held.is_some() && old_values == new_values {
-            return Ok(());
+
+        let new_key = self.build_key(new_values)?;
+        if let Some(holder) = Self::holder_for_key(txn, &new_key).await? {
+            if holder != doc_short_id {
+                return Err(crate::corekv::Error::UniqueConstraintViolation);
+            }
+            // A scan can return bytes for a string. Replaying the winner must
+            // leave the whole physical slot intact, including any other claims.
+            if !Self::has_never_unique_field(old_values) && self.build_key(old_values)? == new_key {
+                return Ok(());
+            }
+            return self.delete(txn, doc_short_id, old_values).await;
         }
         self.delete(txn, doc_short_id, old_values).await?;
-        if held.is_some() {
-            return Ok(());
-        }
-        self.save_blind(txn, doc_short_id, new_values).await
+        txn.set(&new_key, &encode_doc_short_id(doc_short_id)).await
     }
 
     async fn delete(
@@ -426,6 +439,9 @@ impl CollectionIndex for UniqueIndex {
             let Some(existing) = txn.get(&key).await? else {
                 return Ok(());
             };
+            if existing.is_empty() {
+                return txn.delete(&key).await;
+            }
             let (winner, others) = decode_holders(&existing)?;
             if existing[0] != CONTESTED {
                 if winner == doc_short_id {
