@@ -9,8 +9,14 @@ members = [
     "rust_wasm32_increment",
     "rust_wasm32_prepend",
     "rust_wasm32_remove",
+    "rust_wasm32_scope_all",
+    "rust_wasm32_scope_fn",
+    "rust_wasm32_scope_fn_no_group",
+    "rust_wasm32_scope_single",
+    "rust_wasm32_scope_unknown",
     "rust_wasm32_set_default",
     "rust_wasm32_std_dev",
+    "scope_passthrough",
 ]
 
 [workspace.package]

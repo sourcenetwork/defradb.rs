@@ -212,6 +212,37 @@ fn periodic_jobs_run_once_per_period() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node_options.sleep_ticks")]
+fn fractional_sleeps_wait_for_the_first_whole_clock_tick() {
+    for (start, duration, ticks) in [
+        (100, Duration::ZERO, 0),
+        (100, Duration::from_nanos(999), 1),
+        (100, Duration::from_nanos(1000), 1),
+        (100, Duration::from_nanos(1500), 2),
+        (u64::MAX - 1, Duration::from_nanos(1500), 1),
+        (u64::MAX - 2, Duration::MAX, 2),
+    ] {
+        let clock = Arc::new(ManualClock::default());
+        clock.advance(start);
+        let (mut worker, _) = worker_with(clock.clone(), false);
+        let mut slept = spawn_local(async move { sleep(duration).unwrap().await }).unwrap();
+        settle(&mut worker);
+        for elapsed in 0..ticks {
+            assert_eq!(
+                ready(&mut slept),
+                None,
+                "{duration:?} after {elapsed} ticks"
+            );
+            assert_eq!(worker.next_due(), Some(start + ticks));
+            clock.advance(1);
+            settle(&mut worker);
+        }
+        assert_eq!(ready(&mut slept), Some(Ok(())), "{duration:?}");
+        assert_eq!(worker.next_due(), None);
+    }
+}
+
+#[test]
 fn yield_now_lets_the_other_ready_tasks_run_first() {
     let (mut worker, _) = worker();
     let order = Rc::new(RefCell::new(Vec::new()));

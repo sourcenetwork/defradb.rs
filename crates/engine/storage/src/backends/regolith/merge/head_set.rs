@@ -443,6 +443,11 @@ impl Set {
             .is_some_and(|state| matches!(state, State::Live(_)))
     }
 
+    /// Whether `name` is held ahead.
+    pub fn is_ahead(&self, name: &[u8]) -> bool {
+        self.state(name) == Some(State::Ahead)
+    }
+
     fn state(&self, name: &[u8]) -> Option<State> {
         self.names
             .binary_search_by(|(held, _)| held.as_slice().cmp(name))
