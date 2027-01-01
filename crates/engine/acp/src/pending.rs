@@ -68,9 +68,8 @@ pub struct PendingRegistration {
     /// it is never sent again. Set only beside a refused state.
     #[serde(default, skip_serializing_if = "is_plain")]
     pub create_refused: bool,
-    /// Whether the provider ever refused this gated registration. Kept while
-    /// the registration is sent again, so its document stays hidden until the
-    /// provider holds it.
+    /// A refusal prevents this registration from vouching for children
+    /// during retries. Only gated documents also lose creator visibility.
     #[serde(default, skip_serializing_if = "is_plain")]
     pub was_refused: bool,
     /// The local row created with this registration, if cleanup may remove it.
@@ -285,6 +284,7 @@ impl PendingRegistration {
     pub(crate) fn vouches(&self) -> bool {
         self.state == OwedState::Staged
             && !self.hidden()
+            && !self.was_refused
             && self.attempts == 0
             && self.authority.is_some()
             && self.replica_of.is_none()
@@ -306,7 +306,7 @@ impl PendingRegistration {
     }
 
     fn remember_refusal(&mut self) {
-        self.was_refused |= self.gated && matches!(self.state, OwedState::Refused { .. });
+        self.was_refused |= matches!(self.state, OwedState::Refused { .. });
     }
 
     /// Record what a submission came to and why, the reason cut to what a
@@ -491,6 +491,31 @@ mod tests {
         };
         assert!(!parked.create_refused());
         assert!(parked.hidden(), "refused for another reason");
+    }
+
+    #[test]
+    fn a_reauthorized_ungated_parent_stays_visible_without_vouching() {
+        let mut parent = PendingRegistration::new(
+            Did::new("did:key:creator").unwrap(),
+            "policy",
+            "authors",
+            "author",
+        )
+        .gated(false)
+        .with_local_create(1)
+        .with_authority(Ok(OwedAuthority::NodeKey), false);
+        assert!(parent.vouches());
+        parent.park(
+            OwedState::Refused {
+                reason: "invalid relation".into(),
+            },
+            "invalid relation".into(),
+        );
+        parent.restage();
+        parent.attempts = 0;
+        let parent = PendingRegistration::decode(&parent.encode().unwrap()).unwrap();
+        assert!(!parent.hidden());
+        assert!(!parent.vouches());
     }
 
     #[test]
