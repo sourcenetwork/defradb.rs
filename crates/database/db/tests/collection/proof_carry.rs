@@ -361,7 +361,10 @@ fn an_update_carries_a_lens_change_to_another_proof_field() {
                 .unwrap();
             let (after, version) = stored_entry(&db, &collection, short_id).await;
             assert_eq!(version.as_deref(), Some(collection.version_id()));
-            for field in ["created", "tags", "emptyTags"] {
+            for field in ["created", "tags", "emptyTags"]
+                .into_iter()
+                .chain((note == "keep").then_some("note"))
+            {
                 assert_eq!(
                     crdt::field::LwwField::winner_digest(part_named(&before, field).part()),
                     crdt::field::LwwField::winner_digest(part_named(&after, field).part()),

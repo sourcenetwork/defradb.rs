@@ -4359,7 +4359,7 @@ fn first_materialization_and_local_create_arrive_in_commit_order() {
 }
 
 /// A register and a document from an older peer both hold the array [1].
-/// A concurrent Blob [2] must win in both places, despite its lower CBOR header.
+/// A concurrent Blob [2] must win in both places.
 #[test]
 fn legacy_blob_part_agrees_with_register() {
     check_legacy_blob(&[0x81, 1], &[0x81, 1], &[0x41, 2]);
@@ -4371,9 +4371,9 @@ fn unprojectable_document_part_does_not_block_a_resolved_put() {
 }
 
 #[test]
-fn unprojectable_legacy_register_keeps_its_bytewise_vote() {
+fn a_blob_wins_a_tie_against_a_register_that_never_was_one() {
     let legacy = &[0x81, 0x19, 1, 0x2c];
-    check_legacy_blob(legacy, legacy, legacy);
+    check_legacy_blob(legacy, legacy, &[0x41, 2]);
 }
 
 fn check_legacy_blob(document_bytes: &[u8], register_bytes: &[u8], expected: &[u8]) {
@@ -4479,17 +4479,25 @@ fn an_unprojectable_document_at_the_head_priority_seeds_the_register() {
     // The document used a wide integer. The register seed is the
     // materialized value encoded by LwwField::stored, not a copy of those bytes.
     let wide = &[0x81, 0x1a, 0, 0, 1, 0x2c];
-    merge_legacy_blob(wide, &[0x41, 1], 1, &[0x41, 2], &[0x81, 0x19, 1, 0x2c]);
+    let smaller = &[0x81, 0x19, 1, 0];
+    merge_legacy_value(
+        ("type Files { content: Blob }", NormalValue::Null),
+        wide,
+        &[0xf6],
+        1,
+        smaller,
+        Some((&[0x81, 0x19, 1, 0x2c], NormalValue::IntArray(vec![300]))),
+    );
 }
 
 #[test]
 fn an_in_flight_legacy_block_uses_the_document_seeds_spelling() {
     let wide = &[0x81, 0x1a, 0, 0, 1, 0x2c];
-    merge_legacy_blob(&[0x41, 1], &[0x41, 1], 2, wide, &[0x81, 0x19, 1, 0x2c]);
+    merge_legacy_blob(&[0x41, 1], &[0x41, 1], 2, wide, &[0x41, 1]);
     let larger = &[0x81, 0x19, 2, 0];
     merge_legacy_blob(wide, wide, 2, larger, larger);
-    merge_legacy_blob(wide, wide, 2, &[0x41, 2], &[0x81, 0x19, 1, 0x2c]);
-    merge_legacy_blob(wide, &[0x41, 1], 1, larger, larger);
+    merge_legacy_blob(wide, wide, 2, &[0x41, 2], &[0x41, 2]);
+    merge_legacy_blob(wide, &[0x41, 1], 1, larger, &[0x41, 1]);
 }
 
 #[test]
@@ -4645,6 +4653,14 @@ fn trailing_data_in_a_legacy_block_is_terminal() {
     );
 }
 
+/// The state a Blob of `bytes` has now, and its value.
+fn blob_state(bytes: &[u8]) -> (Vec<u8>, NormalValue) {
+    let value = NormalValue::Blob(defra_core::BlobValue::inline(bytes.to_vec()));
+    let state = crdt::field::LwwField::stored("content".into(), 0, &value).unwrap();
+    (state.value, value)
+}
+
+/// `expected` is a Blob when it is a CBOR byte string of one byte.
 fn merge_legacy_blob(
     document_bytes: &[u8],
     register_bytes: &[u8],
@@ -4652,12 +4668,10 @@ fn merge_legacy_blob(
     incoming: &[u8],
     expected: &[u8],
 ) {
-    let expected_value = if expected == [0x41, 2] {
-        NormalValue::Bytes(vec![2])
-    } else if expected == [0x81, 0x19, 2, 0] {
-        NormalValue::IntArray(vec![512])
-    } else {
-        NormalValue::IntArray(vec![300])
+    let (expected, expected_value) = match expected {
+        [0x41, byte] => blob_state(&[*byte]),
+        [0x81, 0x19, 2, 0] => (expected.to_vec(), NormalValue::IntArray(vec![512])),
+        _ => (expected.to_vec(), NormalValue::IntArray(vec![300])),
     };
     merge_legacy_value(
         ("type Files { content: Blob }", NormalValue::Bytes(vec![0])),
@@ -4665,7 +4679,7 @@ fn merge_legacy_blob(
         register_bytes,
         priority,
         incoming,
-        Some((expected, expected_value)),
+        Some((&expected, expected_value)),
     );
 }
 
@@ -4691,19 +4705,45 @@ fn a_legacy_non_null_int_array_with_a_null_element_still_replays() {
 #[test]
 #[mantra_macros::req_test("defra.events.delivery.merge-once")]
 fn a_losing_branch_journals_only_a_visible_legacy_repair() {
+    let text = |time: &str| {
+        let value = NormalValue::String(time.into());
+        crdt::field::LwwField::stored("content".into(), 0, &value)
+            .unwrap()
+            .value
+    };
+    let (old, now) = ("2024-01-01T00:00:00+00:00", "2024-01-01T00:00:00Z");
+    // Both registers need repair, but only the first document still reads as the
+    // older spelling. The older peer's bytes must never replace either.
+    for parent_seen in [false, true] {
+        for (document, journaled) in [(old, true), (now, false)] {
+            merge_legacy_value_at(
+                (
+                    "type Files { content: DateTime }",
+                    NormalValue::Time(document::parse_rfc3339("2020-01-01T00:00:00Z").unwrap()),
+                ),
+                &text(document),
+                &text(old),
+                3,
+                (2, &text("2021-01-01T00:00:00Z")),
+                Some((&text(now), NormalValue::String(now.into()))),
+                Some((parent_seen, journaled)),
+            );
+        }
+    }
+
+    // Every older form of a Blob already reads as the Blob, so none is an update.
     let array = &[0x82, 1, 2][..];
     let blob = &[0x42, 1, 2][..];
-    // Both registers need repair, but only the first document still reads
-    // as an integer array. The older peer's bytes must never replace either.
+    let (state, value) = blob_state(&[1, 2]);
     for parent_seen in [false, true] {
-        for (document, journaled) in [(array, true), (blob, false)] {
+        for (document, journaled) in [(array, false), (blob, false)] {
             merge_legacy_value_at(
                 ("type Files { content: Blob }", NormalValue::Bytes(vec![0])),
                 document,
                 array,
                 3,
                 (2, &[0x41, 9]),
-                Some((blob, NormalValue::Bytes(vec![1, 2]))),
+                Some((&state, value.clone())),
                 Some((parent_seen, journaled)),
             );
         }

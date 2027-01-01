@@ -12,6 +12,7 @@ use super::config::PincPeerConfig;
 use super::events::spawn_event_handler;
 use super::shutdown::{Consumers, PincPeerShutdown};
 use crate::manage::hooks::ManageHooksCell;
+use crate::pieces;
 use crate::{
     DbBlockClassifier, DbBlockReadGate, DbTransportDocPusher, DbTransportVersionSyncer,
     P2POperations, PincP2PAdapter, TransportDocPusher,
@@ -127,6 +128,24 @@ impl PincPeer {
                 .stream_protocols
                 .push(handler.clone().registration());
         }
+        let serve_acp = Arc::new(LateBoundServeAcp::new());
+        let mut classifier = DbBlockClassifier::new(Arc::clone(&database));
+        if let Some(verifier) = verifier {
+            classifier = classifier.with_checkpoint_verifier(verifier);
+        }
+        let classifier: Arc<dyn p2p::access::BlockClassifier> = Arc::new(classifier);
+        let piece_replicators = Arc::new(regolith::sync::OnceCell::new());
+        let piece_merges = Arc::new(regolith::sync::OnceCell::new());
+        let piece_server = pieces::PieceServer::new(
+            Arc::clone(&database),
+            Arc::clone(&classifier),
+            Arc::clone(&serve_acp),
+            Arc::clone(&piece_replicators),
+            Arc::clone(&piece_merges),
+        );
+        endpoint
+            .stream_protocols
+            .push(pieces::registration(piece_server));
         // Views are pulled under their own tag, answered from the database.
         endpoint
             .stream_protocols
@@ -157,6 +176,7 @@ impl PincPeer {
         if let Some(handler) = &watermarks {
             handler.set_access(access_mode, Arc::clone(&replicators));
         }
+        let _ = piece_replicators.set(Arc::clone(&replicators));
         let dyn_transport = p2p::DynTransport::from_transport(transport.clone());
         let endpoint_task = p2p::Completion::new(endpoint_task);
         let application_topics = ApplicationTopics::new(transport.clone());
@@ -170,11 +190,6 @@ impl PincPeer {
                 .with_max_txn_retries(database.options().max_txn_retries())
                 .placed_on(database.pool()),
         );
-        let serve_acp = Arc::new(LateBoundServeAcp::new());
-        let mut classifier = DbBlockClassifier::new(Arc::clone(&database));
-        if let Some(verifier) = verifier {
-            classifier = classifier.with_checkpoint_verifier(verifier);
-        }
         let (mut coordinator, sync_events) =
             match p2p::sync::SyncCoordinator::with_head_provider_and_serve_gate(
                 dyn_transport.clone(),
@@ -192,7 +207,7 @@ impl PincPeer {
                 ),
                 Arc::new(db::merge::create_head_provider(Arc::clone(&database))),
                 Arc::new(replication_filter::QueryReplicationFilterMatcher::new()),
-                Arc::new(classifier),
+                Arc::clone(&classifier),
                 Arc::clone(&serve_acp),
             )
             .await
@@ -270,6 +285,7 @@ impl PincPeer {
             gate: DbBlockReadGate::new_arc(Arc::clone(&document_acp)),
         });
         coordinator.set_document_acp(Arc::clone(&document_acp));
+        let _ = piece_merges.set(Arc::clone(&replication.merge_handler_inner));
         replication
             .merge_handler
             .set_strict_replicated_doc_access(strict_replicated_doc_access);

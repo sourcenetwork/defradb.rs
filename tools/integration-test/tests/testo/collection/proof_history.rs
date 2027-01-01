@@ -110,6 +110,20 @@ fn a_proof_history_collection_refuses_automatic_retention() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.retention.checkpoint")]
+fn a_proof_history_collection_refuses_dagless() {
+    TestCase::from_actions(vec![AddCollection {
+        sdl: "type Entry @proofHistory @dagless { title: String }".into(),
+        expected_error: Some(
+            "@proofHistory cannot be combined with @dagless. Collection: Entry".into(),
+        ),
+        ..Default::default()
+    }
+    .into()])
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.mutation.update.same_datetime")]
 fn repeating_a_timestamp_keeps_one_field_commit() {
     TestCase::from_actions(vec![

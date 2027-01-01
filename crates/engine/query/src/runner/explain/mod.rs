@@ -174,6 +174,7 @@ impl QueryRunner {
             ExplainType::Simple | ExplainType::Debug => {
                 // Simple and Debug modes: explain without execution
                 let mutations = parse_mutations_with_limits(mutation_str, None, self.query_limits)?;
+                let mutations = self.settled_mutations(mutations).await?;
                 let mut operation_children: Vec<JsonValue> = Vec::new();
 
                 for mutation in mutations {

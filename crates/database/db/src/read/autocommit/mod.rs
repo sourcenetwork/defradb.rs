@@ -8,7 +8,7 @@
 use async_trait::async_trait;
 use document::Document;
 use query::doc_stream::DocStream;
-use query::runner::{DocFetcher, FetchByIdsResult};
+use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
 use std::sync::Arc;
 use storage::corekv::IterOptions;
 use tracing::warn;
@@ -37,6 +37,15 @@ impl AutoCommitFetcher {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for AutoCommitFetcher {
+    async fn blob_bytes(
+        &self,
+        source: BlobSource,
+        offset: u64,
+        len: u64,
+    ) -> query::error::Result<Vec<u8>> {
+        query::fetcher::read_blob_bytes(self.db.piece_store(), source, offset, len).await
+    }
+
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,

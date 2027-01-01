@@ -597,9 +597,14 @@ impl CollectionVersion {
 
     /// Validate that a proof-profile collection can write compatible DAGs.
     pub fn validate_proof_history(&self) -> Result<()> {
+        if self.proof_history && self.is_dagless {
+            return Err(SchemaError::InvalidProofHistory(format!(
+                "@proofHistory cannot be combined with @dagless. Collection: {}",
+                self.name
+            )));
+        }
         if self.proof_history
-            && (self.is_dagless
-                || self.policy.is_some()
+            && (self.policy.is_some()
                 || self.policy_cid.is_some()
                 || self.query.is_some()
                 || self.retention_max_depth.is_some()

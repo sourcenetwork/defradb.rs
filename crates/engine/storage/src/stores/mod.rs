@@ -23,6 +23,7 @@ pub mod piece_store;
 pub mod prolly_nodes;
 pub mod retry_info;
 pub mod rootstore;
+pub mod sealed_range;
 pub mod systemstore;
 
 // Re-export commonly used types

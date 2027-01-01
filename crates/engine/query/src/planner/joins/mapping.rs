@@ -34,7 +34,9 @@ impl Planner {
 
         // Add ALL fields from the schema at their schema indices
         for (i, field) in collection.fields.iter().enumerate() {
-            mapping.add(i, &field.name);
+            // A Blob is marked here so this mapping filters it by identity, like
+            // the render mapping the same select built.
+            mapping.add_schema_field(i, field);
         }
 
         // Add _docID at a dedicated slot after all schema fields.
@@ -68,12 +70,14 @@ impl Planner {
                         // This schema_index already has a render_key (aliased field).
                         // Allocate a new index to avoid TypeJoinMany nodes overwriting each other.
                         let new_index = mapping.next_index();
+                        // The Blob marking is keyed by field name, so the loop above
+                        // already carries it onto this extra index.
                         mapping.add(new_index, field_name);
-                        mapping.add_render_key(new_index, &render_key.key);
+                        mapping.add_render_key_copy(new_index, render_key);
                         indices_with_render_keys.insert(new_index);
                     } else {
                         // First render_key for this schema_index
-                        mapping.add_render_key(schema_index, &render_key.key);
+                        mapping.add_render_key_copy(schema_index, render_key);
                         indices_with_render_keys.insert(schema_index);
                     }
                 }
@@ -94,15 +98,20 @@ impl Planner {
 
         // Copy _deleted virtual field from render_mapping if present.
         // _deleted is not in the schema, so it must be explicitly added to the scan mapping.
-        if let Some(deleted_render_idx) = render_mapping.first_index_of_name("_deleted") {
+        // Each alias of _deleted gets an index of its own.
+        let mut deleted_added = false;
+        for rk in &render_mapping.render_keys {
+            if render_mapping.try_find_name_from_index(rk.index) == Some("_deleted") {
+                let new_index = mapping.next_index();
+                mapping.add(new_index, "_deleted");
+                mapping.add_render_key(new_index, &rk.key);
+                deleted_added = true;
+            }
+        }
+        // A filter reads _deleted without rendering it, so it needs one index.
+        if !deleted_added && render_mapping.first_index_of_name("_deleted").is_some() {
             let new_index = mapping.next_index();
             mapping.add(new_index, "_deleted");
-            for rk in &render_mapping.render_keys {
-                if rk.index == deleted_render_idx && rk.key == "_deleted" {
-                    mapping.add_render_key(new_index, &rk.key);
-                    break;
-                }
-            }
         }
 
         // Copy type_info from render_mapping if set (for __typename support)
@@ -112,15 +121,12 @@ impl Planner {
         // actual collection name (e.g., "Author")
         if render_mapping.type_name().is_some() {
             mapping.set_type_name(&collection.name);
-            // Find the __typename render_key in render_mapping and copy it
+            // Every alias of __typename renders from the one typename index.
             if let Some(typename_index) = mapping.first_index_of_name("__typename") {
                 for rk in &render_mapping.render_keys {
                     // Find the render_key for __typename (key might be __typename or an alias)
-                    if let Some(field_name) = render_mapping.try_find_name_from_index(rk.index) {
-                        if field_name == "__typename" {
-                            mapping.add_render_key(typename_index, &rk.key);
-                            break;
-                        }
+                    if render_mapping.try_find_name_from_index(rk.index) == Some("__typename") {
+                        mapping.add_render_key(typename_index, &rk.key);
                     }
                 }
             }

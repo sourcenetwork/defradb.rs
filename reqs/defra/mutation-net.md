@@ -17,7 +17,7 @@ A created document (single or a JSON array of several) is returned by a later `U
 - **Parents:** ["go.mutation.add"]
 - **Scenarios:** ["mutation.add.with-default-jsonbool-value-should-be-set", "mutation.add.with-default-jsondeep-object-value-should-be-set", "mutation.add.with-default-jsonfloat-value-should-be-set", "mutation.add.with-default-jsonint-value-should-be-set", "mutation.add.with-default-jsonnull-value-return-error", "mutation.add.with-default-jsonobject-values-should-be-set", "mutation.add.with-default-value-no-value-provided-added-twice-unique-index-returns-error", "mutation.add.with-default-values-nil-values-provided-sets-nil-value", "mutation.add.with-default-values-no-values-provided-sets-default-value", "mutation.add.with-default-values-values-provided-sets-value"]
 
-Omitted fields take their `@default(value: ...)` for Boolean, DateTime, String, Int, Float, Float32, Float64, JSON and Blob; explicit nulls store null and provided values win. JSON defaults may be int, float, bool, an object or a nested object (returned as canonical sorted-key JSON text); `@default(value: null)` on a JSON field fails schema creation with `default value is invalid`. A defaulted value still counts for a unique index: a second doc defaulting to the same `name` fails with `can not index a doc's field(s) that violates unique index`.
+Omitted fields take their `@default(value: ...)` for Boolean, DateTime, String, Int, Float, Float32, Float64, JSON and Blob; explicit nulls store null and provided values win. A Blob default is the base64 of its bytes (`defra.blob.write`), and it is applied to every document that omits the field; a Blob default that names bytes the node does not hold fails collection creation with `default field value is invalid. Collection: <name>, Inner: Field '<field>' default holds no bytes`. JSON defaults may be int, float, bool, an object or a nested object (returned as canonical sorted-key JSON text); `@default(value: null)` on a JSON field fails schema creation with `default value is invalid`. A defaulted value still counts for a unique index: a second doc defaulting to the same `name` fails with `can not index a doc's field(s) that violates unique index`.
 
 # `go.mutation.duplicate`: Identical content yields the same docID and is rejected
 
@@ -117,7 +117,7 @@ An update can omit a `DateTime!` field and change another field. Setting the req
 - **Parents:** ["go.mutation.update"]
 - **Scenarios:** ["collection::proof_history::repeating_a_timestamp_keeps_one_field_commit"]
 
-Updating a scalar DateTime to the same instant in a plain collection adds no commit for that field.
+Updating a scalar DateTime to the same instant and offset in a plain collection adds no commit for that field.
 
 # `go.mutation.update.set_null`: Setting a scalar to null
 
@@ -376,7 +376,7 @@ After two disconnected writers set the same `DateTime` to `2024-01-15T10:30:00.5
 - **Parents:** ["defra.crdt.lww_projection"]
 - **Scenarios:** ["mutation::update::field_kinds::register_values::blob_array_ties_match_local_bytes"]
 
-At equal priority, Blob `02` wins over Blob `01` whichever writer receives the other value as an array of bytes.
+At equal priority two writers keep the same Blob, whichever of them receives the other's value as an array of bytes: of Blob `01` and Blob `02` both keep `02`. The order is that of the hashes and says nothing about the bytes.
 
 # `defra.crdt.lww_projection.index`: Unique indexes compare stored Float32 values
 

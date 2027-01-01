@@ -17,7 +17,8 @@ use crate::collection::Collection;
 use crate::database::DB;
 use crate::index::IndexManager;
 use crate::write::autocommit::helpers::{
-    prepare_local_update, register_block_doc_id_mappings, write_branchable_collection_block,
+    prepare_local_update, register_block_doc_id_mappings, register_piece_owners,
+    write_branchable_collection_block,
 };
 use crate::write::WriteStores;
 
@@ -165,8 +166,10 @@ pub(crate) async fn write_blocks(
     context: &RequestContext,
     inputs: Option<&PreparedInputMemo>,
     prebuilt: Option<ComputedBlocks>,
+    cut_roots: &[defra_core::ListRoot],
 ) -> query::error::Result<Updated> {
     let collection = target.collection;
+    register_piece_owners(stores.systemstore, cut_roots, target.doc_id).await?;
     if collection.schema().is_dagless {
         if context
             .encryption()
@@ -351,6 +354,7 @@ mod tests {
                 &context,
                 None,
                 Some(prebuilt),
+                &[],
             )
             .await
             .unwrap();

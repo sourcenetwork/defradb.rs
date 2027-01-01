@@ -5,6 +5,17 @@ pub(super) const CRATES: &str = "db, query, storage, p2p, p2p-adapter";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        // A large value in an encrypted field is sealed under a random key, and a
+        // remote signature is asked for by the exact block that names the result.
+        family: "Retry input and marker fencing",
+        name: "INV_SignerAskedOnce / INV_SealedOnce / INV_DoneByTheSecond — a request seals a large value once and shows its signer one block, whatever attempts a missing signature or a conflict ends",
+        axis: Tla,
+        anchor: "crates/database/db/src/write/blob_cut.rs Seals, seal_and_cut; crates/database/db/src/write/autocommit/create.rs create_many_with_resolved_inputs; update.rs update_with_projected_resolved_inputs; crates/database/db/src/block/builder/mod.rs",
+        model_ref: "MC_SealedBlobRetry_{Green,Red_SealAgain}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/remote_inputs.rs a_large_encrypted_value_is_sealed_once_while_its_blocks_are_signed",
+    },
+    Property {
         family: "Retry input and marker fencing",
         name: "INV_ProviderOncePerContext / INV_PreparedAnswerReused / INV_NewRegistrationSurvivesOldAck / ACT_NewRegistrationSurvivesOldClear",
         axis: Tla,

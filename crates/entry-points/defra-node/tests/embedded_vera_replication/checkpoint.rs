@@ -5,24 +5,16 @@ use vera::checkpoint::{BlsSigner, CheckpointPublisher, ProofClient, VeraClient};
 
 use super::{actor::Actor, peer::Peer, wait::eventually};
 
-#[tokio::test]
-async fn protected_checkpoint_recovery_follows_vera_revocations_without_changing_ownership() {
+#[test]
+fn protected_checkpoint_recovery_follows_vera_revocations_without_changing_ownership() {
+    super::on_large_stack(|| {
+        workers::block_on(async {
     let dir = tempfile::tempdir().unwrap();
     let owner = Actor::new(91);
     let reader = Actor::new(92);
     let home = dir.path().to_owned();
-    let source_actor = owner.clone();
-    let replica_actor = reader.clone();
-    let (source, replica) = tokio::task::spawn_blocking(move || {
-        workers::block_on(async {
-            let source = Peer::start_serving(&home.join("source"), 9491, &source_actor).await;
-            let replica = Peer::start_sharing(&home.join("replica"), &source, &replica_actor).await;
-            (source, replica)
-        })
-        .unwrap()
-    })
-    .await
-    .unwrap();
+    let source = Peer::start_serving(&home.join("source"), 9491, &owner).await;
+    let replica = Peer::start_sharing(&home.join("replica"), &source, &reader).await;
     let sdl = format!(
         r#"type Notes @policy(id: "{}", resource: "users") {{ title: String }}"#,
         source.policy
@@ -212,4 +204,6 @@ async fn protected_checkpoint_recovery_follows_vera_revocations_without_changing
     assert_eq!(answer.data.unwrap()["Notes"][0]["title"], "after");
     replica.stop().await;
     source.stop().await;
+    }).unwrap();
+    });
 }

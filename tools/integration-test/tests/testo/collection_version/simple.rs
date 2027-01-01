@@ -210,7 +210,7 @@ fn collection_version_simple_adds_collection_given_type_with_blob_field() {
                             },
                             {
                                 "name": "data",
-                                "type": { "kind": "SCALAR", "name": "Blob", "ofType": null },
+                                "type": { "kind": "OBJECT", "name": "Blob", "ofType": null },
                             },
                         ],
                     },
@@ -722,7 +722,7 @@ fn collection_version_simple_with_all_types_adds_collection_given_types() {
                             },
                             {
                                 "name": "tBlob",
-                                "type": { "kind": "SCALAR", "name": "Blob", "ofType": null },
+                                "type": { "kind": "OBJECT", "name": "Blob", "ofType": null },
                             },
                             {
                                 "name": "tBool",
