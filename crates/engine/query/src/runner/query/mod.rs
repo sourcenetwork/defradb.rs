@@ -100,33 +100,6 @@ impl QueryRunner {
         .await
     }
 
-    /// Execute a GraphQL query with a specific fetcher and identity.
-    ///
-    /// This is used internally for both regular queries (using the default fetcher)
-    /// and transactional queries (using a transaction-scoped fetcher).
-    pub(crate) async fn execute_query_internal(
-        &self,
-        query: &str,
-        fetcher: &dyn DocFetcher,
-        caller_identity: Option<Did>,
-    ) -> QueryResponse {
-        let mut refusals = Vec::new();
-        let answered = self
-            .execute_query_internal_with_vars(query, fetcher, caller_identity, None, &mut refusals)
-            .await;
-        match answered {
-            Ok(data) => QueryResponse {
-                data: Some(data),
-                errors: refusals
-                    .into_iter()
-                    .map(QueryResponseError::from_query_error)
-                    .collect(),
-                extensions: None,
-            },
-            Err(error) => QueryResponse::error(QueryResponseError::from_query_error(error)),
-        }
-    }
-
     /// Execute a GraphQL query with a specific fetcher, identity, and variables.
     pub(crate) async fn execute_query_internal_with_vars(
         &self,
