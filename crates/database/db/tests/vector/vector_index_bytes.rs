@@ -375,8 +375,8 @@ async fn time_searches(
         let txn = db.new_txn(true).await.unwrap();
         let mut view = txn.datastore().unwrap();
         let start = std::time::Instant::now();
-        let (found, count) = index
-            .search_counted(&mut view, query, 10, None)
+        let (found, count, _) = index
+            .search_counted(&mut view, query, 10, None, true)
             .await
             .unwrap();
         times.push(start.elapsed());

@@ -49,6 +49,7 @@ pub(crate) trait Candidates: MaybeSend {
 pub(crate) struct Widened {
     pub searches: u64,
     pub gave_up: Option<GaveUp>,
+    pub left_out_pending: bool,
 }
 
 pub(crate) struct Widening<'a> {
@@ -58,6 +59,8 @@ pub(crate) struct Widening<'a> {
     pub vector: &'a [f64],
     /// How many results the page needs.
     pub k: usize,
+    /// Whether the index search reads the pending maintenance writes.
+    pub include_pending: bool,
 }
 
 impl Widening<'_> {
@@ -68,16 +71,25 @@ impl Widening<'_> {
         let mut width = self.k.max(1);
         let budget = width.saturating_mul(CANDIDATES_PER_RESULT);
         let mut searches = 0;
+        let mut left_out_pending = false;
         let mut seen: RapidHashSet<u64> = RapidHashSet::new();
         let gave_up = loop {
             if width > budget {
                 break Some(GaveUp::Budget);
             }
-            let ids = self
+            let answer = self
                 .fetcher
-                .vector_search(self.chunks, self.index_id, self.vector, width, None)
-                .await?
-                .short_ids;
+                .vector_search(
+                    self.chunks,
+                    self.index_id,
+                    self.vector,
+                    width,
+                    None,
+                    self.include_pending,
+                )
+                .await?;
+            left_out_pending |= answer.left_out_pending;
+            let ids = answer.short_ids;
             searches += 1;
             let ran_out = ids.len() < width;
             let fresh: Vec<u64> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
@@ -108,6 +120,10 @@ impl Widening<'_> {
                 "chunk vector index could not fill the page"
             );
         }
-        Ok(Widened { searches, gave_up })
+        Ok(Widened {
+            searches,
+            gave_up,
+            left_out_pending,
+        })
     }
 }

@@ -133,3 +133,112 @@ fn the_chunk_collections_own_app_validator_keeps_the_ranking_off_the_chunk_index
     let planner = planner().with_read_validator(Some(Arc::new(Governs("Article__body_chunk"))));
     assert_eq!(unused_reasons(planner), vec!["filter".to_string()]);
 }
+
+/// The same schema, with the chunk index a graph-only query can be refused for.
+const DISKANN_SDL: &str = r#"type Article {
+    title: String
+    body: String @chunk(maxChars: 64)
+    body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m")
+        @index(vector: {dimensions: 3, diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}})
+}"#;
+
+/// The query whose `GROUP` holds a graph-only similarity on the chunk embedding.
+const GROUPED_GRAPH_ONLY: &str = r#"query { Article(groupBy: [title], limit: 2) {
+    title
+    GROUP(limit: 2, order: {_alias: {score: DESC}}) {
+        score: SIMILARITY(body_v: {vector: [1, 0, 0], includePending: false})
+    }
+} }"#;
+
+fn diskann_planner() -> Planner {
+    Planner::new(crate::parse_sdl(DISKANN_SDL).unwrap()).with_fetcher(Arc::new(VectorFetcher))
+}
+
+/// A `GROUP`'s similarity reads the parent's chunk index, so it is refused the same way.
+#[test]
+fn a_graph_only_similarity_inside_a_group_is_refused() {
+    let select = &crate::parse_query(GROUPED_GRAPH_ONLY).unwrap()[0];
+    let Err(error) = diskann_planner().plan_with_index_info(select) else {
+        panic!("a graph-only similarity in a GROUP is refused");
+    };
+    assert!(
+        error.to_string().contains("includePending: false"),
+        "{error}"
+    );
+}
+
+/// A parent with a one-to-many relation to the collection carrying the index.
+const PARENT_SDL: &str = r#"type User {
+    name: String
+    books: [Book]
+}
+
+type Book {
+    name: String
+    author: User
+    vector: [Float32!] @index(vector: {dimensions: 2, diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}})
+}"#;
+
+/// A child's graph-only similarity on a relation the parent reaches.
+const CHILD_GRAPH_ONLY: &str = r#"query { User {
+    name
+    books(order: {_alias: {sim: DESC}}, limit: 1) {
+        name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false})
+    }
+} }"#;
+
+fn child_planner(governed: Option<&'static str>) -> Planner {
+    let planner =
+        Planner::new(crate::parse_sdl(PARENT_SDL).unwrap()).with_fetcher(Arc::new(VectorFetcher));
+    match governed {
+        Some(collection) => planner.with_read_validator(Some(Arc::new(Governs(collection)))),
+        None => planner,
+    }
+}
+
+#[test]
+fn a_child_similarity_without_read_rules_routes_through_the_childs_index() {
+    let select = &crate::parse_query(CHILD_GRAPH_ONLY).unwrap()[0];
+    let result = child_planner(None).plan_with_index_info(select);
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
+/// Routing a child through its vector index would hide the child's own read
+/// validator, so the child stays unrouted and is refused.
+#[test]
+fn a_child_under_an_app_read_validator_is_refused() {
+    let select = &crate::parse_query(CHILD_GRAPH_ONLY).unwrap()[0];
+    let Err(error) = child_planner(Some("Book")).plan_with_index_info(select) else {
+        panic!("a graph-only child under a read validator is refused");
+    };
+    assert!(
+        error.to_string().contains("includePending: false"),
+        "{error}"
+    );
+}
+
+/// A parent's index and a chunk's index may share a name, since each collection
+/// checks only its own: the chunk index still refuses a graph-only docID query.
+const SHARED_NAME_SDL: &str = r#"type Article {
+    title: String @index(name: "shared")
+    body: String @chunk(maxChars: 64)
+    body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m")
+        @index(name: "shared", vector: {dimensions: 3, diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}})
+}"#;
+
+#[test]
+fn a_chunk_index_named_like_its_parents_still_refuses_a_graph_only_query() {
+    let planner = Planner::new(crate::parse_sdl(SHARED_NAME_SDL).unwrap())
+        .with_fetcher(Arc::new(VectorFetcher));
+    let query = r#"query { Article(docID: "bae-1", order: {_alias: {sim: DESC}}, limit: 2) {
+        sim: SIMILARITY(body_v: {vector: [1, 0, 0], includePending: false})
+    } }"#;
+    let select = &crate::parse_query(query).unwrap()[0];
+    let Err(error) = planner.plan_with_index_info(select) else {
+        panic!("the chunk index refuses a graph-only docID query");
+    };
+    assert!(
+        error.to_string().contains("includePending: false"),
+        "{error}"
+    );
+}

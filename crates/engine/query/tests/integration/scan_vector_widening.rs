@@ -154,12 +154,14 @@ impl DocFetcher for WideningFetcher {
         _query_vector: &[f64],
         k: usize,
         _effort: Option<usize>,
+        include_pending: bool,
     ) -> Result<query::fetcher::VectorCandidates> {
         self.max_requested.fetch_max(k, Ordering::Relaxed);
         self.searches.fetch_add(1, Ordering::Relaxed);
         Ok(query::fetcher::VectorCandidates {
             short_ids: (1..=self.indexed.min(k as u64)).collect(),
             index_reads: k as u64,
+            left_out_pending: !include_pending,
         })
     }
 }
@@ -218,6 +220,7 @@ fn a_single_batch_closes_its_stream() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: 4,
+                include_pending: true,
             });
 
         assert_eq!(drain(&mut node).await, 4);
@@ -248,6 +251,7 @@ fn widening_has_a_fixed_budget_and_falls_back_without_losing_matches() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: 4,
+                include_pending: true,
             });
         for _ in 0..2 {
             assert_eq!(drain(&mut node).await, 1);
@@ -273,6 +277,7 @@ fn oversized_initial_page_skips_the_index() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: 4097,
+                include_pending: true,
             });
         assert_eq!(drain(&mut node).await, CORPUS as usize);
         assert_eq!(fetcher.searches.load(Ordering::Relaxed), 0);
@@ -302,6 +307,7 @@ fn every_replaced_stream_is_closed() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: 4,
+                include_pending: true,
             });
 
         assert_eq!(drain(&mut node).await, 0, "the filter matches nothing");
@@ -337,6 +343,7 @@ fn an_exhausted_index_falls_back_to_the_collection() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: (CORPUS as usize) + 8,
+                include_pending: true,
             });
 
         let rows = drain(&mut node).await;
@@ -373,6 +380,7 @@ fn a_protected_fallback_scan_reports_no_index_reads() {
                     index_id: 0,
                     query_vector: vec![1.0],
                     k: (CORPUS as usize) + 8,
+                    include_pending: true,
                 });
             if protected {
                 node = node.with_vector_page(query::planner::vector_routing::AcceptedRows::new());
@@ -510,6 +518,7 @@ fn a_lagging_read_check_neither_duplicates_nor_drops_a_page_row() {
                         index_id: 0,
                         query_vector: vec![1.0],
                         k: 2,
+                        include_pending: true,
                     })
                     .with_vector_page(accepted.clone()),
             );
@@ -592,6 +601,7 @@ fn a_lagging_check_does_not_widen_past_the_page() {
                         index_id: 0,
                         query_vector: vec![1.0],
                         k: 2,
+                        include_pending: true,
                     })
                     .with_vector_page(accepted.clone()),
             );
@@ -663,6 +673,7 @@ fn a_full_page_stops_the_widened_batch_before_its_tail() {
                         index_id: 0,
                         query_vector: vec![1.0],
                         k: 2,
+                        include_pending: true,
                     })
                     .with_vector_page(accepted.clone()),
             );
@@ -786,6 +797,7 @@ fn a_fallback_scan_keeps_checks_in_flight() {
                         index_id: 0,
                         query_vector: vec![1.0],
                         k: 5,
+                        include_pending: true,
                     })
                     .with_vector_page(accepted.clone()),
             );
@@ -850,6 +862,7 @@ fn a_parent_drain_reads_the_collection_without_touching_the_index() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: 4,
+                include_pending: true,
             })
             .with_vector_page(page);
         node.set_parent_drain(true);
@@ -881,6 +894,7 @@ fn a_nested_parent_drain_keeps_the_scan_off_the_index_until_the_outer_drain_ends
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: 4,
+                include_pending: true,
             })
             .with_vector_page(page);
         // The outer drain starts, then the inner one runs and ends.
@@ -914,6 +928,7 @@ fn initialising_a_scan_clears_the_page_target_of_an_earlier_run() {
                 index_id: 0,
                 query_vector: vec![1.0],
                 k: 4,
+                include_pending: true,
             })
             .with_vector_page(page.clone());
         node.set_parent_drain(true);

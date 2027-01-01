@@ -10,6 +10,7 @@ impl LensedAutoCommitFetcher {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
+        include_pending: bool,
     ) -> query::error::Result<query::fetcher::VectorCandidates> {
         let collection = self
             .db
@@ -31,8 +32,11 @@ impl LensedAutoCommitFetcher {
             self.db.vector_codes(),
             index_id,
             query_vector,
-            k,
-            effort,
+            crate::read::vector::VectorSearchParams {
+                k,
+                effort,
+                include_pending,
+            },
         )
         .await;
 

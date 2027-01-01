@@ -184,6 +184,10 @@ impl GroupBy {
     }
 }
 
+/// A `groupBy` query's virtual field: no schema carries it, so it resolves
+/// through the collection it groups.
+pub const GROUP_FIELD: &str = "GROUP";
+
 /// A simple field reference
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
@@ -239,6 +243,8 @@ pub struct Similarity {
     /// the field. `None` means the field's only index, or cosine when it has
     /// none.
     pub metric: Option<schema::DistanceMetric>,
+    /// Whether a deferred vector index may score writes that are still pending.
+    pub include_pending: bool,
 }
 
 impl Similarity {
@@ -248,6 +254,7 @@ impl Similarity {
             vector,
             alias: None,
             metric: None,
+            include_pending: true,
         }
     }
 
@@ -258,6 +265,11 @@ impl Similarity {
 
     pub fn with_metric(mut self, metric: schema::DistanceMetric) -> Self {
         self.metric = Some(metric);
+        self
+    }
+
+    pub fn with_include_pending(mut self, include_pending: bool) -> Self {
+        self.include_pending = include_pending;
         self
     }
 
@@ -656,6 +668,12 @@ impl Select {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Whether this is a `groupBy` query's virtual `GROUP` field, whose members
+    /// are the grouping collection's own documents.
+    pub fn is_group(&self) -> bool {
+        self.field.name == GROUP_FIELD
     }
 
     /// Create a version of this Select filtered to a specific document ID.

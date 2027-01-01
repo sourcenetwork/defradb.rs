@@ -6,11 +6,11 @@ use crate::mapper::{Requestable, Select};
 use crate::planner::index_selection::{
     can_be_ordered_by_index, estimate_select, select_best_index,
 };
-use crate::planner::Planner;
 use crate::query_parse::ExplainType;
+use identity::Did;
 
 use super::super::plan;
-use super::super::QueryRunner;
+use super::super::{DocFetcher, QueryRunner};
 
 impl QueryRunner {
     /// Generate an explanation of a single Select operation.
@@ -18,6 +18,8 @@ impl QueryRunner {
         &self,
         select: &Select,
         explain_type: ExplainType,
+        caller_identity: Option<Did>,
+        fetcher: &dyn DocFetcher,
     ) -> Result<JsonValue> {
         // Handle encrypted search queries - return a simple seScanNode explanation
         if select.is_encrypted {
@@ -137,7 +139,7 @@ impl QueryRunner {
         {
             // Use the Planner for views, nested selections, index usage, relation aggregates,
             // relation filters/ordering, similarity, or secondary relation IDs
-            self.explain_nested_select(select, &collection, explain_type)
+            self.explain_nested_select(select, &collection, explain_type, caller_identity, fetcher)
                 .await
         } else {
             // Explain simple query plan
@@ -151,6 +153,8 @@ impl QueryRunner {
         select: &Select,
         root_collection: &CollectionVersion,
         explain_type: ExplainType,
+        caller_identity: Option<Did>,
+        fetcher: &dyn DocFetcher,
     ) -> Result<JsonValue> {
         // Build the plan using the Planner
         let provider = self.effective_provider();
@@ -162,10 +166,7 @@ impl QueryRunner {
             }
         }
 
-        let mut planner = Planner::new(collections)
-            .with_query_limits(self.query_limits)
-            .with_chunk_cut_cache(self.chunk_cuts.clone())
-            .with_cutters(self.cutters.clone());
+        let mut planner = self.planner(collections, caller_identity, fetcher);
         if explain_type == ExplainType::Predict {
             planner = planner.with_index_estimates(
                 estimate_select(self.read_fetcher().as_ref(), root_collection, select).await?,

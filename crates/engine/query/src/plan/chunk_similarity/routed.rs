@@ -90,6 +90,32 @@ impl ChunkSimilarityScanNode {
         Ok(row)
     }
 
+    /// The parents a graph-only search found before it ran out, best first,
+    /// each scored by the best of its current chunks the index returned. The
+    /// collection is not read: what it adds would be the pending writes the
+    /// query skips.
+    fn graph_only_rows(&self) -> Result<VecDeque<Doc>> {
+        let mut found: Vec<(&Document, f64)> = self
+            .known
+            .values()
+            .filter_map(|known| {
+                known
+                    .held
+                    .iter()
+                    .filter(|(hash, _)| known.listed.contains(*hash))
+                    .map(|(_, held)| held.best)
+                    .reduce(f64::max)
+                    .map(|best| (&known.parent, best))
+            })
+            .collect();
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        found.truncate(self.k);
+        found
+            .into_iter()
+            .map(|(parent, score)| self.scored(parent, Some(score)))
+            .collect()
+    }
+
     fn count(&mut self, reads: Reads) {
         self.exec_info.docs_fetched += reads.docs;
         self.exec_info.fields_fetched += reads.fields;
@@ -261,11 +287,15 @@ impl PlanNode for ChunkSimilarityScanNode {
                 self.rest = rest;
                 self.ranked = VecDeque::new();
                 self.known = known;
-                self.fallback = Some(
-                    self.fetcher
-                        .stream_all_with_deleted(&self.collection.name, false)
-                        .await?,
-                );
+                if !search.left_out_pending {
+                    self.fallback = Some(
+                        self.fetcher
+                            .stream_all_with_deleted(&self.collection.name, false)
+                            .await?,
+                    );
+                } else {
+                    self.ranked = self.graph_only_rows()?;
+                }
             }
         }
         Ok(())

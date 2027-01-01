@@ -7,7 +7,6 @@ use crate::error::Result;
 use crate::executor::GqlWarning;
 use crate::mapper::{Mutation, Requestable, Select};
 use crate::planner::index_selection::{estimate_select, ESTIMATE_CAP};
-use crate::planner::Planner;
 use crate::query_parse::{parse_mutations_with_limits, parse_query_with_limits, ExplainType};
 
 use super::super::QueryRunner;
@@ -82,8 +81,16 @@ impl QueryRunner {
         let collections = self.prediction_collections().await?;
         let mut operation_children = Vec::with_capacity(selects.len());
         let mut prediction = Prediction::default();
+        let fetcher = self.read_fetcher();
         for select in selects {
-            let select_explain = self.explain_select(&select, ExplainType::Predict).await?;
+            let select_explain = self
+                .explain_select(
+                    &select,
+                    ExplainType::Predict,
+                    caller_identity.clone(),
+                    fetcher.as_ref(),
+                )
+                .await?;
             prediction.merge(
                 self.predict_select(&select, &collections, caller_identity.clone())
                     .await?,
@@ -327,7 +334,13 @@ impl QueryRunner {
             return Ok(point_prediction(&[id.to_string()], fields_per_doc));
         }
         if let Some(prediction) = self
-            .predict_index_scan(select, collection, collections, fields_per_doc)
+            .predict_index_scan(
+                select,
+                collection,
+                collections,
+                fields_per_doc,
+                caller_identity,
+            )
             .await?
         {
             return Ok(prediction);
@@ -370,13 +383,16 @@ impl QueryRunner {
         collection: &CollectionVersion,
         collections: &[CollectionVersion],
         fields_per_doc: u64,
+        caller_identity: Option<Did>,
     ) -> Result<Option<Prediction>> {
         let fetcher = self.read_fetcher();
         if !fetcher.supports_index_queries() {
             return Ok(None);
         }
         let estimates = estimate_select(fetcher.as_ref(), collection, select).await?;
-        let planner = Planner::new(collections.to_vec()).with_index_estimates(estimates);
+        let planner = self
+            .planner(collections.to_vec(), caller_identity, fetcher.as_ref())
+            .with_index_estimates(estimates);
         let Some(mut params) = planner.select_index(select, collection) else {
             return Ok(None);
         };

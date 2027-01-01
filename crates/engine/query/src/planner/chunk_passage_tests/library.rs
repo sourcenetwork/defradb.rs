@@ -54,6 +54,8 @@ pub(super) struct Library {
     pub search_read_fails: bool,
     /// Whether a read of every chunk fails after its first chunk.
     pub full_read_fails: bool,
+    /// Whether the vector index reports that it left pending writes out.
+    pub left_out_pending: bool,
     pub searches: AtomicUsize,
     pub widest: AtomicUsize,
     pub chunk_reads: AtomicUsize,
@@ -274,6 +276,7 @@ impl DocFetcher for Library {
         query: &[f64],
         k: usize,
         _: Option<usize>,
+        _: bool,
     ) -> Result<VectorCandidates> {
         assert_eq!(collection, CHUNKS);
         self.searches.fetch_add(1, Ordering::Relaxed);
@@ -293,6 +296,7 @@ impl DocFetcher for Library {
         Ok(VectorCandidates {
             index_reads: short_ids.len() as u64,
             short_ids,
+            left_out_pending: self.left_out_pending,
         })
     }
 }

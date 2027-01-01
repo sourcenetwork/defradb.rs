@@ -13,7 +13,6 @@ use crate::plan::PermissionFilterNode;
 use crate::planner::index_selection::{
     can_be_ordered_by_index, can_or_filter_use_index, estimate_select, select_best_index,
 };
-use crate::planner::Planner;
 use crate::query_parse::{parse_query_with_limits, ExplainType};
 
 use super::super::fetcher::FetcherWrapper;
@@ -306,7 +305,6 @@ impl QueryRunner {
                 Some(collection) => estimate_select(fetcher, collection, select).await?,
                 None => None,
             };
-            let fetcher_arc = FetcherWrapper::new(fetcher);
             let collections: Vec<CollectionVersion> =
                 collections_map.values().map(|c| (**c).clone()).collect();
 
@@ -321,17 +319,8 @@ impl QueryRunner {
                 )
                 .await?;
 
-            let mut planner = Planner::new(collections)
-                .with_query_limits(self.query_limits)
-                .with_fetcher(Arc::new(fetcher_arc))
-                .with_acp(self.acp.clone(), caller_identity.clone())
-                .with_dac_bypass(self.context().dac_bypass())
-                .with_strict_access(self.context().strict_access_reads())
-                .with_read_validator(self.read_validator.clone())
-                .with_acp_registration_projection(self.acp_registration_projection.clone())
-                .with_retry_inputs(self.retry_inputs.clone())
-                .with_chunk_cut_cache(self.chunk_cuts.clone())
-                .with_cutters(self.cutters.clone())
+            let mut planner = self
+                .planner(collections, caller_identity.clone(), fetcher)
                 .with_index_estimates(index_estimates);
             if !fts_scores.is_empty() {
                 planner = planner.with_fts_scores(fts_scores);

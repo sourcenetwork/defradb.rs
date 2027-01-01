@@ -100,9 +100,11 @@ impl QueryRunner {
         // Handle CID-based time-travel queries
         if let Some(ref cids) = select.cid {
             if cids.is_empty() {
-                self.get_collection(&select.collection_name)
-                    .await?
-                    .require_history(AT_COMMIT)?;
+                // The refusal still runs, so `cid: []` is refused like `docID: []`.
+                let collection = self.get_collection(&select.collection_name).await?;
+                collection.require_history(AT_COMMIT)?;
+                self.refuse_graph_only_through_relations(select, &collection)
+                    .await?;
                 return Ok(JsonValue::Array(vec![]));
             }
             return self

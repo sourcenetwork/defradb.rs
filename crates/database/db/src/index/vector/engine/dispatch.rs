@@ -86,4 +86,15 @@ where
     ) -> Result<Vec<Neighbor>> {
         dispatch!(self, e => e.search_prepared(query, k, effort, admit).await)
     }
+
+    async fn search_prepared_with_pending(
+        &self,
+        query: &[f32],
+        k: usize,
+        effort: Option<usize>,
+        admit: &dyn Admit,
+        include_pending: bool,
+    ) -> Result<(Vec<Neighbor>, bool)> {
+        dispatch!(self, e => e.search_prepared_with_pending(query, k, effort, admit, include_pending).await)
+    }
 }

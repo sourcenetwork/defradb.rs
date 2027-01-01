@@ -34,7 +34,7 @@ impl Planner {
         for field in &select.fields {
             match field {
                 Requestable::Field(field) if field.name == CHUNK_SOURCE_ID_FIELD => {}
-                Requestable::Select(nested) if nested.field.name == "GROUP" && group.is_none() => {
+                Requestable::Select(nested) if nested.is_group() && group.is_none() => {
                     group = Some(nested.as_ref());
                 }
                 _ => return Ok(None),

@@ -1,10 +1,12 @@
 //! The hybrid retrieval query `db-search` emits, driven through the real
 //! parser and the real extraction.
 
-use query::planner::vector_routing::{route, similarity_query, NotRouted};
+use query::planner::vector_routing::{
+    refuse_unrouted_graph_only, route, similarity_query, NotRouted,
+};
 use schema::{
     DistanceMetric, HnswParams, IndexDescription, IndexedFieldDescription, VectorAlgorithm,
-    VectorIndexDescription,
+    VectorIndexDescription, VectorIndexMaintenance,
 };
 
 const BM25_ALIAS: &str = "dense_v1_bm25_score";
@@ -13,9 +15,17 @@ const SIMILARITY_ALIAS: &str = "dense_v1_similarity_score";
 const VECTOR: [f64; 4] = [0.1, 0.2, 0.3, 0.4];
 
 fn vector_index() -> Vec<IndexDescription> {
-    vec![IndexDescription {
-        name: "by_embedding".to_string(),
-        id: 5,
+    vector_index_with(VectorIndexMaintenance::Sync)
+}
+
+fn vector_index_with(maintenance: VectorIndexMaintenance) -> Vec<IndexDescription> {
+    vec![index(5, DistanceMetric::Dot, maintenance)]
+}
+
+fn index(id: u32, metric: DistanceMetric, maintenance: VectorIndexMaintenance) -> IndexDescription {
+    IndexDescription {
+        name: format!("by_embedding_{id}"),
+        id,
         fields: vec![IndexedFieldDescription {
             name: "embedding".to_string(),
             descending: false,
@@ -26,16 +36,16 @@ fn vector_index() -> Vec<IndexDescription> {
     }
     .as_vector(VectorIndexDescription {
         algorithm: VectorAlgorithm::Hnsw,
-        metric: DistanceMetric::Dot,
+        metric,
         dimensions: VECTOR.len() as u32,
         hnsw: Some(HnswParams::default()),
         ivfpq: None,
         ivfflat: None,
         ssg: None,
         diskann: None,
-        maintenance: Default::default(),
+        maintenance,
         deferred: None,
-    })]
+    })
 }
 
 fn hybrid_query(filter: Option<&str>, order_alias: &str, limit: usize) -> String {
@@ -88,6 +98,75 @@ fn the_dense_ranked_hybrid_query_routes() {
     assert_eq!(routed.index_id, 5);
     assert_eq!(routed.query_vector, VECTOR);
     assert_eq!(routed.k, 20);
+    assert!(routed.include_pending);
+}
+
+#[test]
+fn include_pending_false_reaches_the_route_of_an_index_with_pending_writes() {
+    let query = hybrid_query(None, SIMILARITY_ALIAS, 20).replace(
+        "SIMILARITY(embedding: {",
+        "SIMILARITY(embedding: {includePending: false, ",
+    );
+
+    let routed = route(
+        &similarity_query(&parse(&query)),
+        &vector_index_with(VectorIndexMaintenance::Deferred),
+    )
+    .expect("the graph-only query must route");
+
+    assert!(!routed.include_pending);
+}
+
+/// A synchronous HNSW index keeps no pending writes, so a graph-only query
+/// routes as the default does, collection fallback included.
+#[test]
+fn include_pending_false_changes_nothing_on_an_index_without_pending_writes() {
+    let query = hybrid_query(None, SIMILARITY_ALIAS, 20).replace(
+        "SIMILARITY(embedding: {",
+        "SIMILARITY(embedding: {includePending: false, ",
+    );
+
+    let routed = route_query(&query).expect("the graph-only query must route");
+
+    assert!(routed.include_pending);
+}
+
+/// The refusal follows the index the similarity's metric selects: a deferred
+/// cosine index beside a synchronous dot one refuses an unrouted graph-only
+/// cosine query, and one naming no metric, but not a dot query, whose index
+/// keeps nothing pending.
+#[test]
+fn an_unrouted_graph_only_query_is_refused_by_the_index_of_its_metric() {
+    let indexes = [
+        index(5, DistanceMetric::Cosine, VectorIndexMaintenance::Deferred),
+        index(6, DistanceMetric::Dot, VectorIndexMaintenance::Sync),
+    ];
+    let refused = |metric: &str| {
+        let query = hybrid_query(None, BM25_ALIAS, 20).replace(
+            "SIMILARITY(embedding: {",
+            &format!("SIMILARITY(embedding: {{includePending: false, {metric}"),
+        );
+        refuse_unrouted_graph_only(&parse(&query), &indexes, false).is_err()
+    };
+
+    assert!(refused("metric: COSINE, "));
+    assert!(refused(""));
+    assert!(!refused("metric: DOT, "));
+}
+
+#[test]
+fn a_routed_doc_id_graph_only_query_is_refused() {
+    let query = hybrid_query(None, SIMILARITY_ALIAS, 20)
+        .replace(
+            "SIMILARITY(embedding: {",
+            "SIMILARITY(embedding: {includePending: false, ",
+        )
+        .replace("Article(", r#"Article(docID: "bae-1","#);
+    let select = parse(&query);
+    assert!(select.doc_ids.is_some());
+    let indexes = vector_index_with(VectorIndexMaintenance::Deferred);
+    assert!(route(&similarity_query(&select), &indexes).is_ok());
+    assert!(refuse_unrouted_graph_only(&select, &indexes, true).is_err());
 }
 
 #[test]

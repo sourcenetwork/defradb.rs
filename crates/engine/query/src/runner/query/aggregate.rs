@@ -13,9 +13,8 @@ use crate::executor::GqlWarning;
 use crate::mapper::{Requestable, Select};
 use crate::plan::aggregate::{Extreme, Extremum};
 use crate::planner::index_selection::estimate_select;
-use crate::planner::{Doc, Planner};
+use crate::planner::Doc;
 
-use super::super::fetcher::FetcherWrapper;
 use super::super::plan;
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
@@ -343,21 +342,11 @@ impl QueryRunner {
             Some(collection) => estimate_select(fetcher, collection, &filter_select).await?,
             None => None,
         };
-        let fetcher_arc = FetcherWrapper::new(fetcher);
         let collections: Vec<CollectionVersion> =
             collections_map.values().map(|c| (**c).clone()).collect();
 
-        let mut planner = Planner::new(collections)
-            .with_query_limits(self.query_limits)
-            .with_fetcher(Arc::new(fetcher_arc))
-            .with_acp(self.acp.clone(), identity)
-            .with_dac_bypass(self.context().dac_bypass())
-            .with_strict_access(self.context().strict_access_reads())
-            .with_acp_registration_projection(self.acp_registration_projection.clone())
-            .with_read_validator(self.read_validator.clone())
-            .with_retry_inputs(self.retry_inputs.clone())
-            .with_chunk_cut_cache(self.chunk_cuts.clone())
-            .with_cutters(self.cutters.clone())
+        let mut planner = self
+            .planner(collections, identity, fetcher)
             .with_index_estimates(index_estimates);
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
