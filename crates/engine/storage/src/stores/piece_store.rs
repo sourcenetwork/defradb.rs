@@ -279,11 +279,11 @@ impl PieceStore {
         Ok(list.root())
     }
 
-    /// [`Self::put_cut_uploaded`] for a value sealed with `key`, stored with its list.
-    pub async fn put_sealed_uploaded(
+    /// [`Self::put_cut`] for a value sealed with `key`, which is stored with the list.
+    /// `uploaded` is who may name which value.
+    pub async fn put_sealed(
         &self,
-        uploader: &str,
-        id: ValueId,
+        uploaded: Option<(&str, ValueId)>,
         pieces: &[Piece],
         list: &PieceList,
         key: &PieceKey,
@@ -292,8 +292,10 @@ impl PieceStore {
             root: list.root(),
             key: key.id(),
         };
-        let record = held_key(BlobUploadKey::bytes_for(&id.to_cid().to_string(), uploader));
-        let record = Some((record, seal.to_string().into_bytes()));
+        let record = uploaded.map(|(uploader, id)| {
+            let record = BlobUploadKey::bytes_for(&id.to_cid().to_string(), uploader);
+            (held_key(record), seal.to_string().into_bytes())
+        });
         let mut put = self.list_put(list, record).await?;
         put.seal = Some(PutSeal::new(list.root(), key));
         self.write_cut(pieces, Some(put)).await?;
