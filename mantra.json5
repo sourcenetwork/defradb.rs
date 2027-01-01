@@ -65,6 +65,11 @@
             // No testo client puts a spelled DocID before the read rule: every
             // entry point rewrites it.
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/read_rule_tests.rs" },
+            // No testo client answers an encrypted search with a DocID of its
+            // choosing: a node's replicators are other nodes.
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/encrypted_select_tests.rs" },
+            // No testo client makes an access provider fail.
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/alias_error_tests.rs" },
             // No testo client can store a chunk whose link is spelled: users
             // cannot write chunk collections (`defra.chunk.protect`), so only a
             // peer can.

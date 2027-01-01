@@ -810,6 +810,61 @@ A document ACP engine asked about a document by a DocID that is not canonical, w
 
 A truncate whose `docID` is a spelling of a document's DocID removes that document. It is permitted by node access control as any truncate is, and consults no document policy: a caller node access control refuses is answered `not authorized to perform operation` and removes nothing.
 
+# `defra.acp.doc_id_alias`: An old DocID is decided as its document
+
+- **Parents:** ["defra.acp"]
+- **Scope:** "not covered: relationship calls (add, delete, list and observe, FFI included), ownership transfer, relationship projections, document owner observation and delegated-read observation naming a document by its old DocID"
+
+Migrating a store written before v0.16 gives each document a new DocID and keeps the old one as an alias of it. In the requests the requirements below name, access to a document is decided under its new DocID, so one naming the old DocID is permitted or refused as the same caller's request naming the new one, and never reaches the document as one nobody registered.
+
+# `defra.acp.doc_id_alias.write`: Update, delete and save by an old DocID
+
+- **Parents:** ["defra.acp.doc_id_alias"]
+- **Scenarios:** ["v015_doc_id_alias::an_old_doc_id_is_decided_as_its_document", "doc_id_alias::an_old_doc_id_is_written_as_its_document", "doc_id_alias::a_granted_actor_writes_through_an_old_doc_id", "doc_id_alias::write_validator::a_write_validator_is_asked_about_the_document_an_old_doc_id_names", "runner::alias_error_tests::a_failed_write_check_names_the_old_doc_id_the_caller_gave"]
+- **Scope:** "testo cannot open a migrated store or keep an alias, or make an access provider fail, so these are node and crate tests"
+
+In a collection with a policy, an update or delete naming a document by its old DocID, in `docID` or `docIDs`, in autocommit or an explicit transaction, and a save of many documents whose `_docID` is an old one, changes nothing for a caller that cannot read the document: `update_` and `delete_` answer `[]`, and the save `document not found or not authorized to access`. A caller that may do it succeeds and is answered with the new DocID. A save of a deleted document by its old DocID is refused naming the DocID the caller gave. An application's write validator is asked about the new DocID. When the access check of an update or delete itself fails, the error names the DocID the caller gave.
+
+# `defra.acp.doc_id_alias.read`: Reads that follow an old DocID
+
+- **Parents:** ["defra.acp.doc_id_alias"]
+- **Scenarios:** ["doc_id_alias::an_old_doc_id_is_read_as_its_document", "runner::json_conflicts_tests::an_old_doc_id_reaches_the_access_checks_as_its_document", "runner::alias_error_tests::a_failed_check_of_a_read_at_a_commit_names_the_old_doc_id_the_caller_gave", "runner::alias_error_tests::a_failed_check_of_a_related_read_at_a_commit_names_the_old_doc_id_stored"]
+- **Scope:** "testo cannot open a migrated store or keep an alias, so these are node and crate tests"
+
+A caller that cannot read a document gets none of it through its old DocID: a `docID` query answers no row, `_commits` no commit, `_jsonConflicts` no conflict, and a query at a commit gets `null` for a relation stored as the old DocID. A caller that can read it gets it. An application's read validator is asked about the new DocID by `_jsonConflicts`. When the access check of a query at a commit itself fails, the error names the DocID the caller gave.
+
+# `defra.acp.doc_id_alias.observe`: Observing a permission by an old DocID
+
+- **Parents:** ["defra.acp.doc_id_alias"]
+- **Scenarios:** ["doc_id_alias::an_old_doc_id_is_observed_as_its_document"]
+- **Scope:** "testo cannot open a migrated store or keep an alias, so this is a node test"
+
+Observing document access in the named, document and authoritative-document modes, naming the document by an old DocID, answers what naming it by the new one answers.
+
+# `defra.acp.doc_id_alias.decide`: An access decision by an old DocID
+
+- **Parents:** ["defra.acp.doc_id_alias"]
+- **Scenarios:** ["doc_id_alias::an_old_doc_id_is_decided_as_its_document"]
+- **Scope:** "testo cannot open a migrated store or keep an alias, so this is a node test"
+
+The access decision `POST /api/v0/acp/document/decide` makes, asked about a document by its old DocID, answers for that document, under that document's access.
+
+# `defra.acp.doc_id_alias.create`: A create bound to an old DocID
+
+- **Parents:** ["defra.acp.doc_id_alias"]
+- **Scenarios:** ["doc_id_alias::an_old_doc_id_binds_a_create_to_its_document", "verified_remote_tests::a_verified_create_takes_authority_for_the_document_its_parent_names"]
+- **Scope:** "testo cannot open a migrated store or keep an alias, so these are node tests"
+
+A create in a governed collection whose `@policy(relation:)` field holds an old DocID is decided over, and registered with, the document it names: a caller the new DocID would admit creates it, and any other is refused.
+
+# `defra.acp.doc_id_alias.search`: A search answered with an old DocID
+
+- **Parents:** ["defra.acp.doc_id_alias"]
+- **Scenarios:** ["runner::encrypted_select_tests::an_old_doc_id_in_a_search_result_is_decided_as_its_document", "runner::encrypted_select_tests::a_granted_reader_finds_the_document_an_old_doc_id_in_a_result_names", "runner::encrypted_select_tests::a_read_check_alone_decides_an_old_doc_id_in_a_result_as_its_document"]
+- **Scope:** "a testo client cannot make a replicator answer a search with an old DocID, so these are crate tests"
+
+In a collection with a policy or a read check, an old DocID a replicator answers a searchable-encryption search with is returned as the new DocID, under that document's access, once. In a collection with neither, the results are returned as the replicator sent them.
+
 # `defra.acp.untargeted_mutation`: An update or delete that names no document is decided per document
 
 - **Parents:** ["defra.acp"]

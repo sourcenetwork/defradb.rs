@@ -84,6 +84,25 @@ impl DocFetcher for LensedAutoCommitFetcher {
         query::fetcher::read_blob_bytes(self.db.piece_store(), source, offset, len).await
     }
 
+    async fn canonical_doc_ids(
+        &self,
+        doc_ids: &[String],
+    ) -> query::error::Result<Option<Vec<String>>> {
+        let txn = self
+            .db
+            .new_txn(true)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        let found = match txn.systemstore() {
+            Ok(systemstore) => crate::docid::map::canonical_doc_ids(&systemstore, doc_ids)
+                .await
+                .map_err(|error| query::error::QueryError::execution(error.to_string())),
+            Err(error) => Err(query::error::QueryError::execution(error.to_string())),
+        };
+        let _ = txn.discard();
+        found
+    }
+
     fn nac_enabled(&self) -> bool {
         self.db.nac_manager().is_some()
     }

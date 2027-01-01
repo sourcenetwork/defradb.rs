@@ -5,6 +5,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use identity::Did;
 use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::{Map, Value as JsonValue};
+use std::borrow::Cow;
 use std::sync::Arc;
 use web_time::Instant;
 
@@ -48,25 +49,25 @@ impl AuthorizedMutation {
             resolved_doc_ids: resolved,
             acp_filtered_doc_ids: checked,
         } = self;
-        let targets =
-            if collection.policy.is_none() || mutation.mutation_type == MutationType::Add {
-                resolved.or_else(|| mutation.doc_ids.as_deref().map(<[String]>::to_vec))
-            } else {
-                match checked {
-                    Some(ids) => Some(ids),
-                    None if mutation.mutation_type == MutationType::Upsert
-                        && resolved.is_none()
-                        && mutation.doc_ids.is_none() =>
-                    {
-                        None
-                    }
-                    None => {
-                        return Err(QueryError::internal(
-                            "mutation on a collection with a policy has no checked target set",
-                        ))
-                    }
+        let targets = if collection.policy.is_none() || mutation.mutation_type == MutationType::Add
+        {
+            resolved.or_else(|| mutation.doc_ids.as_deref().map(<[String]>::to_vec))
+        } else {
+            match checked {
+                Some(ids) => Some(ids),
+                None if mutation.mutation_type == MutationType::Upsert
+                    && resolved.is_none()
+                    && mutation.doc_ids.is_none() =>
+                {
+                    None
                 }
-            };
+                None => {
+                    return Err(QueryError::internal(
+                        "mutation on a collection with a policy has no checked target set",
+                    ))
+                }
+            }
+        };
         Ok((collection, mapping, targets))
     }
 }
@@ -589,7 +590,38 @@ impl QueryRunner {
         Ok(())
     }
 
+    /// [`Self::decide_mutation`], with a failed access check naming its
+    /// document as `mutation` does.
     pub(super) async fn authorize_mutation(
+        &self,
+        mutation: &Mutation,
+        caller_identity: &Option<Did>,
+        fetcher: &dyn crate::fetcher::DocFetcher,
+        projected_ids: Option<&rapidhash::RapidHashSet<String>>,
+        prepared_inputs: Option<&crate::prepared::PreparedInputMemo>,
+        strict_attempt: bool,
+    ) -> Result<AuthorizedMutation> {
+        let decided = self
+            .decide_mutation(
+                mutation,
+                caller_identity,
+                fetcher,
+                projected_ids,
+                prepared_inputs,
+                strict_attempt,
+            )
+            .await;
+        match decided {
+            Ok(authorized) => Ok(authorized),
+            Err(error) => Err(self
+                .naming_given_doc_id(error, mutation.doc_ids.as_deref(), fetcher)
+                .await),
+        }
+    }
+
+    /// The collection, mapping and documents of `mutation`, with each named
+    /// document checked against ACP and the write validator.
+    async fn decide_mutation(
         &self,
         mutation: &Mutation,
         caller_identity: &Option<Did>,
@@ -600,6 +632,12 @@ impl QueryRunner {
     ) -> Result<AuthorizedMutation> {
         // Validate collection exists - resolve on-demand from provider
         let collection = self.get_collection(&mutation.collection_name).await?;
+        // The checks and the targets below name a document by its canonical
+        // DocID, however the request named it.
+        let mutation = self
+            .naming_canonical_doc_ids(mutation, &collection, fetcher)
+            .await?;
+        let mutation = mutation.as_ref();
 
         // Validate encryptFields if present
         // Match Go's validation order: check existence first, then builtin prefix.
@@ -853,6 +891,34 @@ impl QueryRunner {
         })
     }
 
+    /// `mutation` naming its documents by their canonical DocIDs, for what
+    /// decides on a DocID: ACP and the write validator, which know a document
+    /// by its canonical DocID only. An alias is an older DocID a document
+    /// migration kept. Under a policy the write goes to the checked set, which
+    /// names the canonical DocIDs. With a write validator and no policy, the
+    /// validator is asked about the canonical DocID, while a write that has no
+    /// filter is still addressed by the caller's text and reaches the document
+    /// through the alias. Borrowed where nothing decides on a DocID or none is
+    /// an alias.
+    async fn naming_canonical_doc_ids<'m>(
+        &self,
+        mutation: &'m Mutation,
+        collection: &schema::CollectionVersion,
+        fetcher: &dyn crate::fetcher::DocFetcher,
+    ) -> Result<Cow<'m, Mutation>> {
+        let decided = collection.policy.is_some() || self.write_validator.is_some();
+        let Some(named) = mutation.doc_ids.as_deref().filter(|_| decided) else {
+            return Ok(Cow::Borrowed(mutation));
+        };
+        Ok(match fetcher.canonical_doc_ids(named).await? {
+            Some(doc_ids) => Cow::Owned(Mutation {
+                doc_ids: Some(doc_ids.into()),
+                ..mutation.clone()
+            }),
+            None => Cow::Borrowed(mutation),
+        })
+    }
+
     /// Execute a single mutation operation with ACP enforcement.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn execute_single_mutation(
@@ -917,24 +983,37 @@ impl QueryRunner {
         }
         // An upsert that names its one document by DocID instead of a filter
         // is a save (`query::documents::save_many`): with no match, a named
-        // document that is deleted or hidden is refused, not added.
+        // document that is deleted or hidden is refused, not added. The
+        // refusal names the DocID the caller gave; the deleted and exists
+        // checks behind it follow an alias to its document.
         let named_doc_id = match (&mutation.mutation_type, &mutation.filter, &mutation.doc_ids) {
             (MutationType::Upsert, None, Some(ids)) if ids.len() == 1 => Some(ids[0].clone()),
             _ => None,
         };
+        let given = mutation.doc_ids.as_deref();
         let mutation = &selected_mutation;
         let authorization = match authorization {
             Some(authorization) => authorization,
             None => {
-                self.authorize_mutation(
-                    mutation,
-                    &caller_identity,
-                    fetcher.as_ref(),
-                    None,
-                    prepared_inputs.as_ref(),
-                    strict_attempt,
-                )
-                .await?
+                match self
+                    .authorize_mutation(
+                        mutation,
+                        &caller_identity,
+                        fetcher.as_ref(),
+                        None,
+                        prepared_inputs.as_ref(),
+                        strict_attempt,
+                    )
+                    .await
+                {
+                    Ok(authorization) => authorization,
+                    // Preparation left canonical DocIDs on the mutation.
+                    Err(error) => {
+                        return Err(self
+                            .naming_given_doc_id(error, given, fetcher.as_ref())
+                            .await)
+                    }
+                }
             }
         };
         let (collection, mapping, targets) = authorization.write_targets(mutation)?;

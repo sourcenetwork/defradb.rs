@@ -140,6 +140,12 @@ impl QueryRunner {
                     let Some(node_allowed) = node else {
                         return Ok(vec![DocumentAccessDecision::Unknown; doc_ids.len()]);
                     };
+                    // Each answer is about the document, so an alias is decided
+                    // as its canonical DocID.
+                    let doc_ids = fetcher
+                        .canonical_doc_ids(&doc_ids)
+                        .await?
+                        .unwrap_or(doc_ids);
                     let rows = fetcher.get_by_ids(&collection, &doc_ids).await?;
                     let missing: RapidHashSet<&str> =
                         rows.missing_ids().iter().map(String::as_str).collect();

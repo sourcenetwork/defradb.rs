@@ -51,6 +51,10 @@ pub fn doc_from_json(json: &str) -> Document {
 /// Mock fetcher for testing that stores documents in memory.
 pub struct MockFetcher {
     docs: HopscotchMap<String, Arc<Atom<Vec<Document>>>, RandomState>,
+    /// Old DocIDs and the documents they name, as a migration keeps them.
+    aliases: HopscotchMap<String, String, RandomState>,
+    /// Commit CIDs and the documents they are of.
+    commits: HopscotchMap<String, String, RandomState>,
 }
 
 impl MockFetcher {
@@ -58,7 +62,21 @@ impl MockFetcher {
     pub fn new() -> Self {
         Self {
             docs: HopscotchMap::with_hasher(RandomState::default()),
+            aliases: HopscotchMap::with_hasher(RandomState::default()),
+            commits: HopscotchMap::with_hasher(RandomState::default()),
         }
+    }
+
+    /// Keep `old` as an alias of document `doc_id`.
+    pub fn keep_alias(&self, old: &str, doc_id: &str) {
+        self.aliases.insert(old.to_owned(), doc_id.to_owned());
+    }
+
+    /// Keep `cid` as a commit of document `doc_id`. The mock holds no copy of
+    /// a document it was not given, so a read at that commit finds its history
+    /// pruned.
+    pub fn keep_commit(&self, cid: &str, doc_id: &str) {
+        self.commits.insert(cid.to_owned(), doc_id.to_owned());
     }
 
     /// Add a document to a collection.
@@ -106,8 +124,43 @@ impl DocFetcher for MockFetcher {
             .collect();
         Ok(Box::new(crate::doc_stream::VecStream::new(picked)))
     }
+    async fn canonical_doc_ids(&self, doc_ids: &[String]) -> Result<Option<Vec<String>>> {
+        if !doc_ids.iter().any(|id| self.aliases.contains_key(id)) {
+            return Ok(None);
+        }
+        Ok(Some(
+            doc_ids
+                .iter()
+                .map(|id| self.aliases.get(id).unwrap_or_else(|| id.clone()))
+                .collect(),
+        ))
+    }
+
     async fn get_all(&self, collection_name: &str) -> Result<Vec<Document>> {
         Ok(self.collection_docs(collection_name))
+    }
+
+    async fn get_documents_at_cid(
+        &self,
+        collection: &Arc<schema::CollectionVersion>,
+        cid: &str,
+        _expected_doc_id: Option<&str>,
+        _caller_identity: Option<&identity::Did>,
+    ) -> Result<Vec<Document>> {
+        let Some(doc_id) = self.commits.get(cid) else {
+            return Err(crate::error::QueryError::execution(
+                "the mock has no such commit",
+            ));
+        };
+        let mut docs = self.collection_docs(&collection.name);
+        docs.retain(|doc| doc.id().is_some_and(|id| id.to_string() == doc_id));
+        if docs.is_empty() {
+            return Err(crate::error::QueryError::HistoryPruned {
+                doc_id,
+                cid: cid.to_owned(),
+            });
+        }
+        Ok(docs)
     }
 
     /// In-memory mock: there is no storage to stream from.

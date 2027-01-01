@@ -29,6 +29,8 @@ mod compiled_queries;
 mod datetime_update_revalidation;
 #[path = "integration/definition_cids.rs"]
 mod definition_cids;
+#[path = "integration/doc_id_alias.rs"]
+mod doc_id_alias;
 #[path = "integration/document_save.rs"]
 mod document_save;
 #[path = "integration/embedded_signer.rs"]
@@ -90,6 +92,8 @@ mod stream_protocols;
 mod subscription_shutdown;
 #[path = "integration/transaction_guard.rs"]
 mod transaction_guard;
+#[path = "integration/v015_doc_id_alias.rs"]
+mod v015_doc_id_alias;
 #[path = "integration/v015_store_migration.rs"]
 mod v015_store_migration;
 #[path = "integration/vector_index_query_path.rs"]

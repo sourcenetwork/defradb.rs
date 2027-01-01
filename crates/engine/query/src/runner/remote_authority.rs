@@ -74,7 +74,7 @@ pub(super) async fn remote_write_authority(
                     )
                 })?;
                 let relationships =
-                    derived_relationships(collections, &collection, mutation).await?;
+                    derived_relationships(fetcher, collections, &collection, mutation).await?;
                 let registration = acp::PendingRegistration::new(
                     signer.clone(),
                     &policy.id,
@@ -102,6 +102,7 @@ pub(super) async fn remote_write_authority(
 /// The related resource is the related collection's, which the collection
 /// add checked is the one the bound relation admits.
 async fn derived_relationships(
+    fetcher: &dyn DocFetcher,
     collections: &dyn CollectionProvider,
     collection: &schema::CollectionVersion,
     mutation: &Mutation,
@@ -119,7 +120,7 @@ async fn derived_relationships(
         let target = target_resource(collections, collection, &binding).await?;
         targets.insert(binding.id_field.name.clone(), target);
     }
-    crate::derived_relationships::derived_relationships(
+    let mut derived = crate::derived_relationships::derived_relationships(
         collection,
         |binding: &schema::PolicyBinding<'_>| {
             input
@@ -145,7 +146,15 @@ async fn derived_relationships(
                     ))
                 })
         },
-    )
+    )?;
+    // What the registration names is each related document, not an alias of it.
+    for relationship in &mut derived {
+        let target = std::slice::from_ref(&relationship.target_doc_id);
+        if let Some(mut canonical) = fetcher.canonical_doc_ids(target).await? {
+            relationship.target_doc_id = canonical.swap_remove(0);
+        }
+    }
+    Ok(derived)
 }
 
 /// The resource of the collection `binding` points to: the one the bound

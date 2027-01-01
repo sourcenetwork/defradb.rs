@@ -24,7 +24,7 @@ const ADMIN: &str = "did:key:z6MkpTHR8VNsBxYAAWHut2Geadd9jSwuBV8xRoAnwWsdvktH";
 
 /// What each create saw of its request's context.
 #[derive(Default)]
-struct ContextMutator {
+pub(super) struct ContextMutator {
     creators: SegQueue<Option<String>>,
     encryptions: SegQueue<Option<defra_core::encryption::EncryptionConfig>>,
     authorizations: SegQueue<Option<defra_core::signing::SigningAuthorization>>,

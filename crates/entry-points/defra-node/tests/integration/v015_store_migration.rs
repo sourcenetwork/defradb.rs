@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 
 const OLD_TASK_1_ID: &str = "bae-7513a70e-b156-5803-b492-017180bd20b8";
 const LAST_LEGACY_TASK_ID: &str = "bae-aba20f79-3f40-5f9e-a2e3-849786094ac9";
-const TASK_COLLECTION_ID: &str = "bafyreia5e7ttg5pzmgkokb7fafom5nqb5tajlc443p5fmbzsb4646lw334";
+pub(crate) const TASK_COLLECTION_ID: &str =
+    "bafyreia5e7ttg5pzmgkokb7fafom5nqb5tajlc443p5fmbzsb4646lw334";
 const LAST_LEGACY_COMPOSITE_HEAD: &str =
     "bafyreidz66r3ozihn5gum475v5s7evufcjy4fewvywv6n24eh3x5vncwae";
 const MIGRATION_MARKER: &[u8] = b"/migration/doc-short-id/v1";
@@ -22,7 +23,7 @@ const MIGRATION_MARKER: &[u8] = b"/migration/doc-short-id/v1";
 ///
 /// A regolith store is a directory, so the fixture is a tar rather than the
 /// single file the Redb-era one was.
-fn materialize_fixture(directory: &Path) -> Result<PathBuf> {
+pub(crate) fn materialize_fixture(directory: &Path) -> Result<PathBuf> {
     let encoded: String = include_str!("../fixtures/v015_populated.regolith.tar.zst.b64")
         .split_whitespace()
         .collect();
@@ -243,7 +244,7 @@ fn malformed_v015_store_rolls_back_the_entire_migration() -> Result<()> {
 /// Each fixture document as `(task_id, v0.15 DocID, genesis DocID)`. v0.15
 /// keyed documents by an ID that is not their genesis block's, so every one is
 /// re-keyed by the upgrade.
-const REKEYED_TASKS: [(&str, &str, &str); 3] = [
+pub(crate) const REKEYED_TASKS: [(&str, &str, &str); 3] = [
     (
         "task-1",
         OLD_TASK_1_ID,

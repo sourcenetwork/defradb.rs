@@ -5,7 +5,7 @@ The story, in plain words. A caller asks to update or delete documents of a
 collection with a policy. The node must choose the documents first and ask the
 access-control engine about each one before it writes any.
 
-Two ways this went wrong:
+Three ways this went wrong:
 
 * A DocID can be written in several ways (capitals, no hyphens, braces,
   `urn:uuid:`, another multibase for the version). The engine files a document
@@ -14,11 +14,15 @@ Two ways this went wrong:
   text, then changed the real document.
 * A request naming no document and no filter chose nothing to check, and the
   write then read the whole collection.
+* A migration gives a document a new DocID and keeps the old one as an alias.
+  The engine files the document under the new one, so a check of the old one
+  passed, and the write followed the alias to the real document.
 
-This file writes both down and proves what the fixed code promises: every
-spelling is decided as the document it names, the engine never answers a
-spelling as public, and a write reaches only documents its caller may read and
-write, the same ones a filter that matches everything would reach.
+This file writes all three down and proves what the fixed code promises: every
+spelling is decided as the document it names, and so is an old DocID, the
+engine never answers a spelling as public, and a write reaches only documents
+its caller may read and write, the same ones a filter that matches everything
+would reach.
 
 Rust owners:
 * crates/foundation/defra-core/src/doc_id.rs `ParsedDocId::canonical_text`
@@ -29,6 +33,7 @@ Rust owners:
 * crates/engine/query/src/runner/mutation_inputs.rs `QueryRunner::all_doc_ids`
 * crates/engine/query/src/runner/version.rs
   `QueryRunner::render_historical_relation`
+* crates/database/db/src/docid/map.rs `alias_target` and `canonical_doc_ids`
 
 The model leaves out most of the parsing. DocIdText.lean covers the UUID part
 of a DocID; its multibase version is not modelled. Except in the last section,
@@ -346,6 +351,43 @@ theorem unchecked_upsert_only_creates (w : Write) (policy : w.underPolicy = true
   simp [policy, kind, unchecked] at h
   -- It asked for no names and no resolved set, and handed the plan nothing.
   exact ⟨h.1.2, h.1.1, h.2.symm⟩
+
+/-!
+## Old DocIDs
+
+A document's DocIDs are numbers here: the engine files each document under one
+of them, and the node keeps, for some others, which document they now name.
+-/
+
+-- What the node keeps: for an old DocID, the DocID its document has now.
+abbrev Aliases := Nat → Option Nat
+
+-- The DocID of the document a named DocID finds: its alias's, or itself.
+def current (aliases : Aliases) (named : Nat) : Nat := (aliases named).getD named
+
+-- Promise (the fix): deciding over the current DocID gives the answer of the
+-- document the request reaches, whether it named it by an old DocID or not.
+theorem an_old_doc_id_is_decided_as_its_document (registered : Registered) (aliases : Aliases)
+    (old now : Nat) (kept : aliases old = some now) :
+    decision registered (current aliases old) = decision registered now := by
+  -- The alias is what `current` reads.
+  simp [current, kept]
+
+-- Promise: a DocID that is not an old one is decided as it was before.
+theorem a_current_doc_id_is_unchanged (aliases : Aliases) (named : Nat)
+    (kept : aliases named = none) : current aliases named = named := by
+  -- With no alias, `current` keeps the name.
+  simp [current, kept]
+
+-- The bug, shown: without the lookup a caller the document refuses passes the
+-- check with the old DocID, which the engine has no file for.
+theorem an_old_doc_id_skips_the_check :
+    ∃ (registered : Registered) (aliases : Aliases) (old now : Nat),
+      aliases old = some now ∧ decision registered now = false ∧
+        decision registered old = true := by
+  -- Document 1 refuses the caller; its old DocID 0 has no file.
+  exact ⟨fun doc => if doc = 1 then some false else none,
+    fun named => if named = 0 then some 1 else none, 0, 1, rfl, rfl, rfl⟩
 
 /-!
 ## The canonical text, and the shortcut that recognizes it

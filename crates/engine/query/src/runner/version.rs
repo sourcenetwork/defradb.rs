@@ -99,19 +99,34 @@ impl QueryRunner {
                     let readable = match &collection.policy {
                         Some(policy) => {
                             let identity = Identity::from(caller_identity.clone());
-                            self.check_doc_access_for_read(
-                                &identity,
-                                DocumentPermission::Read,
-                                &policy.id,
-                                &policy.resource_name,
-                                &doc_id,
-                            )
-                            .await
-                            .map_err(|error| {
-                                self.access_check_failure(error, |error| {
-                                    QueryError::acp_check_failed("read", &doc_id, error.to_string())
-                                })
-                            })?
+                            match self
+                                .check_doc_access_for_read(
+                                    &identity,
+                                    DocumentPermission::Read,
+                                    &policy.id,
+                                    &policy.resource_name,
+                                    &doc_id,
+                                )
+                                .await
+                            {
+                                Ok(readable) => readable,
+                                Err(error) => {
+                                    let error = self.access_check_failure(error, |error| {
+                                        QueryError::acp_check_failed(
+                                            "read",
+                                            &doc_id,
+                                            error.to_string(),
+                                        )
+                                    });
+                                    return Err(self
+                                        .naming_given_doc_id(
+                                            error,
+                                            select.doc_ids.as_deref(),
+                                            fetcher,
+                                        )
+                                        .await);
+                                }
+                            }
                         }
                         None => true,
                     };
@@ -186,9 +201,12 @@ impl QueryRunner {
                         );
                     }
                     Err(e) => {
-                        return Err(self.access_check_failure(e, |e| {
+                        let error = self.access_check_failure(e, |e| {
                             QueryError::acp_check_failed("read", doc_id, e.to_string())
-                        }));
+                        });
+                        return Err(self
+                            .naming_given_doc_id(error, select.doc_ids.as_deref(), fetcher)
+                            .await);
                     }
                 }
             }
@@ -508,16 +526,9 @@ impl QueryRunner {
     ) -> Result<JsonValue> {
         let relation_name = &select.field.name;
         let fk = CollectionVersion::relation_id_field_name(relation_name);
-        let Some(JsonValue::String(mut id)) = document
-            .get(&fk)
-            .map(crate::json_convert::normal_value_to_json)
-            .transpose()?
-        else {
+        let Some(id) = related_doc_id(document, &fk)? else {
             return Ok(JsonValue::Null);
         };
-        // The access checks and the read below name one document, however the
-        // stored value wrote its DocID.
-        ParsedDocId::canonicalize(&mut id);
         let Some(target_name) = self
             .resolve_relation_target_name(parent, relation_name)
             .await
@@ -525,9 +536,14 @@ impl QueryRunner {
             return Ok(JsonValue::Null);
         };
         let collection = self.get_collection(&target_name).await?;
+        // A value stored before a document migration is an alias.
+        let id = self
+            .decided_doc_id(id.into(), &collection, relations.caller, relations.fetcher)
+            .await?
+            .into_owned();
         let identity = Identity::from(relations.caller.cloned());
         if let Some(policy) = &collection.policy {
-            let allowed = self
+            let allowed = match self
                 .check_doc_access_for_read(
                     &identity,
                     DocumentPermission::Read,
@@ -536,11 +552,20 @@ impl QueryRunner {
                     &id,
                 )
                 .await
-                .map_err(|error| {
-                    self.access_check_failure(error, |error| {
+            {
+                Ok(allowed) => allowed,
+                Err(error) => {
+                    let error = self.access_check_failure(error, |error| {
                         QueryError::acp_check_failed("read", &id, error.to_string())
-                    })
-                })?;
+                    });
+                    // The caller is answered with the stored DocID, which `id`
+                    // no longer is when that one is an alias.
+                    let given = related_doc_id(document, &fk)?;
+                    return Err(self
+                        .naming_given_doc_id(error, Some(given.as_slice()), relations.fetcher)
+                        .await);
+                }
+            };
             if !allowed {
                 return Ok(JsonValue::Null);
             }
@@ -640,4 +665,19 @@ impl QueryRunner {
         }
         None
     }
+}
+
+/// The DocID the relation field `fk` of `document` stores, in its canonical
+/// spelling: the access checks and the read of the related document name one
+/// document, however the stored value wrote its DocID.
+fn related_doc_id(document: &Document, fk: &str) -> Result<Option<String>> {
+    let Some(JsonValue::String(mut id)) = document
+        .get(fk)
+        .map(crate::json_convert::normal_value_to_json)
+        .transpose()?
+    else {
+        return Ok(None);
+    };
+    ParsedDocId::canonicalize(&mut id);
+    Ok(Some(id))
 }

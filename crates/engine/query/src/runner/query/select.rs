@@ -80,7 +80,9 @@ impl QueryRunner {
         }
         // Handle encrypted search queries (encrypted_<Collection>)
         if select.is_encrypted {
-            return self.execute_encrypted_select(select, caller_identity).await;
+            return self
+                .execute_encrypted_select(select, fetcher, caller_identity)
+                .await;
         }
 
         // Handle _commits system collection specially
@@ -509,6 +511,7 @@ impl QueryRunner {
     async fn execute_encrypted_select(
         &self,
         select: &Select,
+        fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
     ) -> Result<JsonValue> {
         let transport = self.encrypted_search_transport(&select.collection_name)?;
@@ -549,7 +552,7 @@ impl QueryRunner {
             .map(Self::extract_eq_conditions)
             .unwrap_or_default();
 
-        let ids = super::super::se_transport::query_with_prepared_inputs(
+        let mut ids = super::super::se_transport::query_with_prepared_inputs(
             transport.as_ref(),
             self.retry_inputs.as_ref(),
             super::super::se_transport::PreparedEncryptedSearch {
@@ -559,6 +562,20 @@ impl QueryRunner {
             },
         )
         .await?;
+
+        // A result may be an alias, an older DocID a document migration kept
+        // here: it is decided and answered as the document it names.
+        let decided = collection.policy.is_some()
+            || self
+                .app_read_check(caller_identity.clone(), &collection)
+                .is_some();
+        if decided {
+            if let Some(canonical) = fetcher.canonical_doc_ids(&ids).await? {
+                ids = canonical;
+                let mut seen = rapidhash::RapidHashSet::default();
+                ids.retain(|id| seen.insert(id.clone()));
+            }
+        }
 
         let filtered_ids = self
             .filter_ids_by_acp(&ids, &collection, caller_identity.clone())

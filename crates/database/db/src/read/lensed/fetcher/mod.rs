@@ -216,6 +216,19 @@ impl DocFetcher for LensedDocFetcher {
         query::fetcher::read_blob_bytes(self.db.piece_store(), source, offset, len).await
     }
 
+    async fn canonical_doc_ids(
+        &self,
+        doc_ids: &[String],
+    ) -> query::error::Result<Option<Vec<String>>> {
+        let txn = &*self.shared_txn()?;
+        let systemstore = txn
+            .systemstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        crate::docid::map::canonical_doc_ids(&systemstore, doc_ids)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn change_node_admin_relationship(
         &self,
