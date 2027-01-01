@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use super::slab::{Key, Slab};
-use super::{micros, Local};
+use super::Local;
 use crate::Error;
 
 /// Rebuild the heap only past this many stale entries.
@@ -116,7 +116,7 @@ impl Timers {
 /// thread: the timer lives in that worker's deadline queue.
 pub fn sleep(duration: Duration) -> crate::Result<Sleep> {
     let local = super::current().ok_or(Error::NotOnWorker)?;
-    let due = local.now().saturating_add(micros(duration));
+    let due = local.now().saturating_add(super::deadline_ticks(duration));
     Ok(Sleep::new(local, due))
 }
 

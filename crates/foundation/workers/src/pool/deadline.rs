@@ -50,7 +50,7 @@ pub fn delay_on(pool: Option<&Pool>, duration: Duration) -> crate::Result<Delay>
     };
     // A timer has no work to finish: shutdown does not wait for one whose
     // waiter already moved on.
-    let wait = crate::worker::micros(duration);
+    let wait = crate::worker::deadline_ticks(duration);
     let fired = if let Some(now) = crate::worker::now_micros() {
         crate::worker::spawn_daemon_named("workers::delay", tick(now.saturating_add(wait)))?
     } else {

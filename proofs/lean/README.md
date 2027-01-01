@@ -42,6 +42,7 @@ The model proves:
 |---|---|---|
 | `ProjectionContext.projection_requires_database`, `foreign_owner_refused`, `absent_owner_skips` | Only the DB's owner context projects. A foreign context is refused; an absent context skips projection. | `crates/database/db/src/document_projection.rs` |
 | `NodeSigningChoice.default_build_unchanged`, `identity_only_runs_as_caller`, `identity_only_never_signs`, `identity_only_never_refused` | A node's identity and its signing are separate: an identity-only node runs each request as its caller and never signs, and a node built without `with_identity_only` runs requests as before. | `crates/entry-points/defra-node/src/lib.rs`, `crates/entry-points/defra-node/src/assemble.rs` |
+| `SleepTicks.covers` / `first` / `bounded` | A sleep uses the first whole tick covering its duration and never wraps the deadline. | `crates/foundation/workers/src/worker/timers.rs` |
 | `NodeSigningChoice.execute_as_keeps_the_caller`, `execute_as_signs_as_the_caller`, `execute_as_unsigned_without_signing`, `execute_as_refuses_a_missing_signer` | `ScopedNode::execute` signs with the node key without making the request act as the node, keeps the caller's identity and DAC bypass, stays unsigned when signing is disabled, and refuses when the configured signer is missing. | `crates/entry-points/defra-node/src/node_core/execute.rs`, `crates/entry-points/defra-node/src/signed_query/mod.rs` |
 | `NodeSigningChoice.begin_and_execute_agree`, `owner_before_disagreed`, `default_owner_unchanged` | A transaction the node begins and every request the node runs in it, signed or not, agree on its owner: the node's principal, no one on an identity-only node. The old owner (the DID whenever the node had one) disagreed on an identity-only node; a default build owns its transactions as before. | `crates/entry-points/defra-node/src/lib.rs`, `crates/entry-points/defra-node/src/signed_query/mod.rs`, `crates/entry-points/defra-node/src/ops/request.rs` |
 | `RequestDrain.start_keeps_permit`, `finish_keeps_permit`, `dropped_waiter_keeps_permit`, `expired_task_loses_permit`, `task_guard_survives_cancellation`, `caller_guard_is_abandoned`, `begin_open_has_owner`, `abandoned_begin_is_closed` | A running worker keeps its admission, and an edge-admitted commit task owns its guard when the caller stops waiting. | `crates/entry-points/defra-node/src/signed_query/mod.rs`, `crates/entry-points/defra-node/src/transaction.rs` |
@@ -254,6 +255,11 @@ Postgres JSONB results (`PgJsonbResult`):
 - `native`: no axioms
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
+
+Worker sleep deadlines (`SleepTicks`):
+
+- `covers`, `first`: `[propext, Quot.sound]`
+- `bounded`: `[propext, Classical.choice, Quot.sound]`
 
 Peer key loading (`PeerKeyLoad`):
 
