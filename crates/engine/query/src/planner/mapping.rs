@@ -5,17 +5,12 @@
 
 use schema::CollectionVersion;
 
+use crate::blob_select::is_blob_field;
 use crate::document::{BlobRead, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::mapper::{Filter, Requestable, Select};
 
 use super::builder::Planner;
-
-fn is_blob_field(collection: &CollectionVersion, field_name: &str) -> bool {
-    collection
-        .field_by_name(field_name)
-        .is_some_and(|field| field.kind.is_blob())
-}
 
 /// The filters an aggregate applies to its target's documents, which run
 /// against the same mapping as the rest of the select.
@@ -29,40 +24,6 @@ fn aggregate_target_filters(select: &Select) -> impl Iterator<Item = &Filter> {
         })
         .flatten()
         .filter_map(|target| target.filter.as_ref())
-}
-
-pub(crate) fn has_relation_blob_candidate(select: &Select, collection: &CollectionVersion) -> bool {
-    select.fields.iter().any(|field| {
-        matches!(field, Requestable::Blob(blob) if !is_blob_field(collection, &blob.field.name))
-    })
-}
-
-impl Planner {
-    pub(super) fn resolve_blob_relations(
-        &self,
-        select: &Select,
-        collection: &CollectionVersion,
-    ) -> Option<Select> {
-        if !select
-            .fields
-            .iter()
-            .any(|field| matches!(field, Requestable::Blob(_)))
-        {
-            return None;
-        }
-        let mut resolved = select.clone();
-        let mut turned = false;
-        for requestable in &mut resolved.fields {
-            let Requestable::Blob(blob) = requestable else {
-                continue;
-            };
-            if !is_blob_field(collection, &blob.field.name) {
-                *requestable = Requestable::Select(Box::new((**blob).clone().into_nested_select()));
-                turned = true;
-            }
-        }
-        turned.then_some(resolved)
-    }
 }
 
 impl Planner {
@@ -326,8 +287,7 @@ impl Planner {
 mod tests {
     use schema::{CType, CollectionVersion, FieldDescription, FieldKind};
 
-    use super::super::builder::Planner;
-    use super::has_relation_blob_candidate;
+    use crate::blob_select::settled;
     use crate::mapper::{BlobSelection, Field, Requestable, Select};
 
     fn holding(audio: FieldKind) -> CollectionVersion {
@@ -353,32 +313,28 @@ mod tests {
     #[test]
     fn a_blob_field_keeps_its_blob_read() {
         let collection = holding(FieldKind::blob());
-        let select = blob_select();
-        assert!(!has_relation_blob_candidate(&select, &collection));
-        let planner = Planner::new(vec![collection.clone()]);
-        assert!(planner
-            .resolve_blob_relations(&select, &collection)
-            .is_none());
-    }
-
-    #[test]
-    fn a_relation_selecting_hash_needs_the_planner() {
-        let collection = holding(FieldKind::relation("coll-audio", false));
-        assert!(has_relation_blob_candidate(&blob_select(), &collection));
+        let collections = [collection.clone()];
+        assert!(settled(&blob_select(), &collection, &collections[..]).is_none());
     }
 
     #[test]
     fn a_relation_selecting_hash_is_read_as_the_relation() {
         let collection = holding(FieldKind::relation("coll-audio", false));
-        let select = blob_select();
-        let planner = Planner::new(vec![collection.clone()]);
-        let resolved = planner
-            .resolve_blob_relations(&select, &collection)
-            .expect("a relation is not a Blob");
+        let collections = [collection.clone()];
+        let mut group = Select::new("GROUP").with_field_name("GROUP");
+        group.fields = blob_select().fields;
+        let mut select = blob_select();
+        select.fields.push(Requestable::Select(Box::new(group)));
+
+        let settled =
+            settled(&select, &collection, &collections[..]).expect("a relation is not a Blob");
+        let [Requestable::Select(_), Requestable::Select(group)] = settled.fields.as_slice() else {
+            panic!("{:?}", settled.fields);
+        };
         assert!(
-            matches!(resolved.fields.as_slice(), [Requestable::Select(_)]),
+            matches!(group.fields.as_slice(), [Requestable::Select(_)]),
             "{:?}",
-            resolved.fields
+            group.fields
         );
     }
 }
