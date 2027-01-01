@@ -141,8 +141,14 @@ pub struct EmbeddedVeraRecovery {
 }
 
 impl EmbeddedVeraRecovery {
-    /// Open the backup, or reopen an already certified successor using its local keys.
-    /// The recovery host exposes no HTTP RPC. The caller owns the network runtime.
+    /// Open an existing backup for offline recovery of a lost active device, or
+    /// reopen an already certified successor using its local keys.
+    ///
+    /// For a backup role this skips asking the active device even if it is
+    /// still up, so a takeover cuts from this backup's own newest block and
+    /// voids anything the active device finalized after it; use this only when
+    /// the active device is lost. The recovery host exposes no HTTP RPC. The
+    /// caller owns the network runtime.
     pub async fn open(config: &EmbeddedVeraConfig, edge: &edge::Edge) -> Result<Self> {
         if !matches!(
             &config.device,

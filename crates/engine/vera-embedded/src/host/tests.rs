@@ -328,6 +328,7 @@ async fn a_hybrid_follow_without_a_signed_route_is_refused_only_for_its_term() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
 fn genesis_uses_default_or_configured_blocks_per_epoch() {
     let directory = tempfile::tempdir().unwrap();
     let default_cfg = config(directory.path());
@@ -344,6 +345,7 @@ fn genesis_uses_default_or_configured_blocks_per_epoch() {
 }
 
 #[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
 async fn offline_recovery_config_sets_backup_offline_and_preserves_active_proof_rpc() {
     let created = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();

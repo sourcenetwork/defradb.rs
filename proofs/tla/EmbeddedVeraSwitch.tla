@@ -120,7 +120,9 @@
 \*                  Settling guard when the slot holds no node;
 \*   Restarts       crates/engine/vera-embedded/src/host/restart.rs
 \*                  HostedNode::start_again, behind complete_switch and
-\*                  restart;
+\*                  restart (and initial offline-recovery starts go through
+\*                  HostedNode::start_offline_recovery with the same stop and
+\*                  switch rules);
 \*   LinkShuts      crates/engine/vera-embedded/src/link.rs Link::open, which
 \*                  points the link at a new node only while it is open, in one
 \*                  atomic update, so a closed link stays closed;

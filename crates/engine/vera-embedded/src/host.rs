@@ -92,7 +92,9 @@ pub struct Deployment {
     /// Blocks in each epoch, fixed when the deployment is created. Part of its
     /// identity: a directory is reopened only with the same epoch length.
     /// `None` uses [`vera_node::SOLO_BLOCKS_PER_EPOCH`]; shorter epochs let
-    /// tests cross epoch boundaries in fewer blocks.
+    /// tests cross epoch boundaries in fewer blocks. `vera.rs` refuses an epoch
+    /// shorter than four blocks (too short to hold a committee), and the epoch
+    /// length bounds how many devices a node tracks.
     pub blocks_per_epoch: Option<u64>,
 }
 
@@ -413,8 +415,10 @@ impl HostedNode {
     /// Open an existing backup for offline term recovery without waiting for
     /// an absent active device to answer. For a backup role, sets
     /// [`vera_node::Backup::offline`] and clears `transport.proof_rpc` for this
-    /// start; later starts and restarts rebuild settings from [`HostConfig`]
-    /// with `offline` cleared and `proof_rpc` restored.
+    /// start; switches made directly on this recovery host copy the running
+    /// settings (keeping `proof_rpc` cleared), while later starts or
+    /// [`HostedNode::restart`] rebuild settings from [`HostConfig`] with
+    /// `offline` cleared and `proof_rpc` restored.
     pub async fn start_offline_recovery(config: HostConfig, edge: &Edge) -> crate::Result<Self> {
         let (mut settings, threads) = placed(&config, None, edge)?;
         configure_offline_recovery(&mut settings);
