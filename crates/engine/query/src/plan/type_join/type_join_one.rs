@@ -936,7 +936,7 @@ impl TypeJoinOne {
                     .child_at(self.parent_side.relation_field_index())
                     .unwrap_or(self.child_plan.document_map());
                 let (rendered, refusals) = child_mapping.render_child_to_json(doc);
-                parent_doc.refuse(refusals);
+                parent_doc.refuse(self.parent_side.relation_field_index(), refusals);
                 let doc_id = doc.doc_id().map(String::from);
                 (rendered, doc_id)
             }
