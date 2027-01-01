@@ -73,6 +73,12 @@ pub struct NodeSpec {
     /// The store sizing the CLI's loader resolved for a node it configured.
     pub store_tuning: storage::StoreTuning,
     pub store_profile: storage::StoreProfile,
+    /// How long the node commits no write before it compacts its store;
+    /// `None` keeps the builder default, zero turns it off.
+    pub compact_idle_after: Option<Duration>,
+    /// The soft deadline a clean close checks before each compaction slice;
+    /// `None` keeps the builder default, zero turns it off.
+    pub compact_on_close_budget: Option<Duration>,
     /// The node starts on a directory holding Go DefraDB's Badger store,
     /// which only a Rust node's refusal is checked against.
     pub go_datastore: bool,
@@ -200,6 +206,10 @@ pub struct NodeSpec {
     pub no_purge_handler: bool,
     /// A process node keeps its keyring on, so its peer key lives there.
     pub keyring: bool,
+    /// Keep the product's worker placement, pinned on Linux, in place of the
+    /// harness's unpinned one ([`crate::node_builder`]). Stream nodes and
+    /// `own_process` nodes under a remote client ignore it.
+    pub product_placement: bool,
     /// More `start` flags for a process node.
     pub start_args: Vec<String>,
     /// The embedder's replication filter the node asks about each
@@ -306,6 +316,11 @@ impl Started {
     /// the URL it serves at.
     pub fn wait_restarted(&self, seen: usize) -> crate::Result<String> {
         self.node.wait_restarted(seen)
+    }
+
+    /// What the node's process logged before it first served HTTP.
+    pub fn boot_log(&self) -> &str {
+        self.node.boot_log()
     }
 }
 
@@ -508,6 +523,7 @@ impl TestNode {
             keyring: spec.keyring,
             start_args: spec.start_args.clone(),
             start: spec.process_start.clone(),
+            product_placement: spec.product_placement,
             action_gate_dir: spec
                 .action_gate
                 .as_deref()
@@ -722,7 +738,10 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     // match with both, as the FFI's `defra_init` sets them for Go's suite.
     crypto::encryption::nonce::set_deterministic_nonce(true);
     defra_core::encryption::set_deterministic_encryption_key(true);
-    let mut builder = Node::builder();
+    let mut builder = match spec.product_placement {
+        true => Node::builder(),
+        false => crate::node_builder(),
+    };
     if let Some(dir) = &spec.dir {
         builder = builder.data_path(dir.path());
     }
@@ -817,6 +836,12 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(every) = spec.vector_index_sweep {
         builder = builder.with_vector_index_sweep(every);
+    }
+    if let Some(idle) = spec.compact_idle_after {
+        builder = builder.with_compact_idle_after(idle);
+    }
+    if let Some(budget) = spec.compact_on_close_budget {
+        builder = builder.with_compact_on_close_budget(budget);
     }
     if let Some(bytes) = spec.vector_memory_budget {
         builder = builder.with_vector_memory_budget(bytes);
@@ -1603,4 +1628,29 @@ trait UpdateCallback: FnOnce(&mut EventLog) {}
 impl<CallbackImplementation> UpdateCallback for CallbackImplementation where
     CallbackImplementation: FnOnce(&mut EventLog) + ?Sized
 {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A harness node carries the compaction periods its spec names into the
+    /// database options the builder makes.
+    #[test]
+    fn a_node_spec_forwards_its_compaction_periods() {
+        let spec = NodeSpec {
+            compact_idle_after: Some(Duration::from_secs(1)),
+            compact_on_close_budget: Some(Duration::from_secs(30)),
+            ..Default::default()
+        };
+        let started = TestNode::start(ClientType::InProcess, spec);
+        let node = started.core().expect("in-process node");
+        let options = node.database().options();
+        assert_eq!(options.compact_idle_after(), Some(Duration::from_secs(1)));
+        assert_eq!(
+            options.compact_on_close_budget(),
+            Some(Duration::from_secs(30))
+        );
+        workers::block_on(node.shutdown()).unwrap().unwrap();
+    }
 }
