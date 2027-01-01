@@ -34,9 +34,9 @@ fn view(query: &str, sdl: String) -> Actions {
 #[mantra_macros::req_test("defra.blob.view")]
 fn a_view_reads_a_blob_through_a_relation_to_its_own_type() {
     let source = "Person { name boss { name photo { hash size bytes } } }";
-    let sdl = |name: &str, materialized: bool| {
+    let sdl = |name: &str, mode: &str| {
         format!(
-            "type {name} @materialized(if: {materialized}) {{ name: String boss: {name}Boss }}\n\
+            "type {name} @storage(mode: {mode}) {{ name: String boss: {name}Boss }}\n\
              interface {name}Boss {{ name: String photo: Blob }}"
         )
     };
@@ -71,11 +71,13 @@ fn a_view_reads_a_blob_through_a_relation_to_its_own_type() {
             ..Default::default()
         }
         .into(),
-        view(source, sdl("Live", false)),
-        view(source, sdl("Kept", true)),
+        view(source, sdl("Live", "OnDemand")),
+        view(source, sdl("Kept", "Dagless")),
+        view(source, sdl("Stored", "Materialized")),
         RefreshViews::default().into(),
         read("Live"),
         read("Kept"),
+        read("Stored"),
     ]);
 }
 
@@ -97,7 +99,7 @@ fn a_patched_view_names_the_members_too() {
         add(PERSON.into()),
         view(
             "Person { name }",
-            "type People @materialized(if: false) { name: String photo: Blob }".into(),
+            "type People @storage(mode: OnDemand) { name: String photo: Blob }".into(),
         ),
         patch(
             r#"{"Name": "name"}, {"Name": "photo"}"#,
@@ -133,7 +135,7 @@ fn a_member_renamed_through_a_views_related_document_answers_under_its_name() {
         .into(),
         view(
             "Person { name boss { name photo { hash size bytes } } }",
-            "type People @materialized(if: false) { name: String boss: PeopleBoss }\n\
+            "type People @storage(mode: OnDemand) { name: String boss: PeopleBoss }\n\
              interface PeopleBoss { name: String photo: Blob }"
                 .into(),
         ),
