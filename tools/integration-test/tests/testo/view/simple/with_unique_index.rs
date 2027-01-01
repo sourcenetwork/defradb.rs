@@ -10,7 +10,7 @@ fn clash(id: &'static str, materialized: bool) {
     let directive = if materialized {
         ""
     } else {
-        "@materialized(if: false)"
+        "@storage(mode: OnDemand)"
     };
     TestCase {
         id,

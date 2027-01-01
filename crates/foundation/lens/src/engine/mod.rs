@@ -36,7 +36,7 @@ mod unsupported;
 use std::sync::Arc;
 
 #[cfg(feature = "wasmtime-runtime")]
-pub(crate) use call::{CompiledModule, Pipeline};
+pub(crate) use call::{declare, CompiledModule, Pipeline};
 #[cfg(feature = "wasmtime-runtime")]
 pub(crate) use clock::ThreadTicks;
 #[cfg(feature = "wasmtime-runtime")]

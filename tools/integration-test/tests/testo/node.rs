@@ -12,6 +12,7 @@ mod identity_only;
 mod legacy_rust_config;
 mod node_acp_owner;
 mod openapi_document;
+mod plain_builder;
 mod purge;
 mod query_timeout;
 mod rewrite_recovery;
