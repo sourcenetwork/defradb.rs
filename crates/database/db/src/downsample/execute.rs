@@ -37,20 +37,22 @@ type WindowAttempt<'attempt> = (&'attempt LentTxn, &'attempt dyn DocMutator);
 impl crate::database::DB {
     pub(super) async fn latest_doc_priority(&self, doc_id: &str) -> Result<u64> {
         let txn = self.new_txn(true).await?;
-        Self::latest_doc_priority_in(&txn, doc_id).await
+        Ok(Self::latest_doc_priority_in(&txn, doc_id)
+            .await?
+            .map_or(0, |(_, height)| height))
     }
 
-    async fn latest_doc_priority_in(txn: &DbTxn, doc_id: &str) -> Result<u64> {
+    async fn latest_doc_priority_in(txn: &DbTxn, doc_id: &str) -> Result<Option<(u64, u64)>> {
         let systemstore = txn.systemstore()?;
         let Some(doc_ref) = crate::docid::map::get_doc_ref(&systemstore, doc_id).await? else {
-            return Ok(0);
+            return Ok(None);
         };
 
         // The ordinary head iterator is deliberately unvalidated. Closing a
         // window depends on *all* the source heads, including a new sibling at
         // the same priority. Validate the set key, not just the maximum.
         let Some(bytes) = txn.headstore()?.get(&set_key(doc_ref.doc_short_id)).await? else {
-            return Ok(0);
+            return Ok(None);
         };
         let heads = Set::read(&bytes)
             .ok_or_else(|| Error::Other("a stored head set is malformed".into()))?;
@@ -59,7 +61,7 @@ impl crate::database::DB {
             .map(|(_, priority)| priority)
             .max()
             .unwrap_or(0);
-        Ok(highest)
+        Ok((highest > 0).then_some((doc_ref.doc_short_id, highest)))
     }
 
     pub(super) async fn load_source_documents(
@@ -365,10 +367,11 @@ impl crate::database::DB {
             return Ok(());
         };
         let source_doc_id = source_doc_id.to_string();
-        let latest_source_priority = Self::latest_doc_priority_in(txn, &source_doc_id).await?;
-        if latest_source_priority == 0 {
+        let Some((source, latest_source_priority)) =
+            Self::latest_doc_priority_in(txn, &source_doc_id).await?
+        else {
             return Ok(());
-        }
+        };
 
         let series_doc_id = self.series_doc_id(source_doc)?;
 
@@ -379,12 +382,37 @@ impl crate::database::DB {
         // makes this attempt start again against the winning document.
         let current_target =
             Self::load_series_target(&datastore, &systemstore, &target, &series_doc_id).await?;
-        let processed_height = current_target
+        // A purge retires the short ID even if the next genesis yields the
+        // same public ID. Read the owner in the same attempt as the heads.
+        let history_key = target.series_history_key(&series_doc_id);
+        let owner = datastore.get(&history_key).await?;
+        let same_history = owner.as_deref() == Some(source.to_be_bytes().as_slice());
+        if let Some(bytes) = owner
+            .as_deref()
+            .filter(|_| !same_history && current_target.is_some())
+        {
+            let former = u64::from_be_bytes(
+                bytes
+                    .try_into()
+                    .map_err(|_| Error::Other("invalid downsample history owner".into()))?,
+            );
+            // Two live sources naming the same explicit series are not a purge.
+            if crate::docid::map::get_doc_id(&systemstore, former)
+                .await?
+                .is_some()
+            {
+                return Err(Error::Other(format!(
+                    "downsample series '{series_doc_id}' already has a live source"
+                )));
+            }
+        }
+        let published_height = current_target
             .as_ref()
             .and_then(|doc| doc.get("source_height"))
-            .and_then(|value| value.as_int())
+            .and_then(NormalValue::as_int)
             .and_then(|value| u64::try_from(value).ok())
             .unwrap_or(0);
+        let processed_height = if same_history { published_height } else { 0 };
         let current_window_start = current_target
             .as_ref()
             .and_then(|doc| doc.get("window_start"))
@@ -407,7 +435,32 @@ impl crate::database::DB {
             .await
             .map_err(Error::Query)?;
 
-        let samples = self.build_source_samples(plan, commits)?;
+        let mut samples = self.build_source_samples(plan, commits)?;
+        if let Some(previous) = current_target.as_ref().filter(|_| !same_history) {
+            // A replacement can repeat the genesis. Skip only the prefix
+            // covered by closed windows, never a later out-of-order sample.
+            let end = previous
+                .get("window_end")
+                .and_then(normal_value_to_time)
+                .ok_or_else(|| Error::Other("downsample target is missing window_end".into()))?;
+            let covered = samples
+                .iter()
+                .take_while(|sample| sample.time < end)
+                .count();
+            // Adopt a pre-upgrade target without rewriting it when its cursor
+            // exactly matches the covered prefix. Never bind the old height
+            // to a shorter history just because its genesis was replayed.
+            if owner.is_none()
+                && covered == samples.len()
+                && samples
+                    .last()
+                    .is_some_and(|last| last.height == published_height)
+            {
+                datastore.set(&history_key, &source.to_be_bytes()).await?;
+                return Ok(());
+            }
+            samples.drain(..covered);
+        }
         if samples.is_empty() {
             return Ok(());
         }
@@ -437,8 +490,12 @@ impl crate::database::DB {
         };
         let mut existing = current_target;
         let mut windows = windows.into_iter().peekable();
+        let mut resume = same_history;
         while let Some(window) = windows.next() {
-            let id = writer.write(mutator, existing.take(), &window).await?;
+            let id = writer
+                .write(mutator, existing.take(), &window, resume)
+                .await?;
+            resume = true;
             if windows.peek().is_some() {
                 existing = mutator
                     .get_for_update(&plan.target.name, &id)
@@ -446,7 +503,9 @@ impl crate::database::DB {
                     .map_err(Error::Query)?;
             }
         }
-
+        if !same_history {
+            datastore.set(&history_key, &source.to_be_bytes()).await?;
+        }
         Ok(())
     }
 
@@ -593,6 +652,7 @@ impl WindowWrite<'_> {
         mutator: &dyn DocMutator,
         existing: Option<Document>,
         aggregate: &WindowAggregate,
+        same_history: bool,
     ) -> Result<DocID> {
         let target = &self.plan.target;
         let Some(mut doc) = existing else {
@@ -615,10 +675,11 @@ impl WindowWrite<'_> {
             .id()
             .cloned()
             .ok_or_else(|| Error::Other("downsample target has no document ID".into()))?;
-        if doc
-            .get("source_height")
-            .and_then(NormalValue::as_int)
-            .is_some_and(|height| height >= aggregate.source_height)
+        if same_history
+            && doc
+                .get("source_height")
+                .and_then(NormalValue::as_int)
+                .is_some_and(|height| height >= aggregate.source_height)
         {
             return Ok(id);
         }
@@ -682,7 +743,7 @@ mod tests {
                         source_doc,
                         series_doc_id,
                     }
-                    .write(&mutator, existing, aggregate)
+                    .write(&mutator, existing, aggregate, true)
                     .await
                 })
             })
