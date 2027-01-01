@@ -113,6 +113,26 @@ fn successful_replacement_publishes_only_complete_output() {
 
 #[cfg(unix)]
 #[test]
+#[mantra_macros::req_test("defra.cli.sdl.replacement")]
+fn overwrite_of_a_missing_schema_uses_normal_file_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let mut args = publisher(&dir);
+    let ordinary = dir.path().join("ordinary.graphql");
+    fs::write(&ordinary, BOOKS).unwrap();
+    args.overwrite = true;
+    args.write_output(AUTHORS).unwrap();
+    assert_eq!(fs::read_to_string(&args.output).unwrap(), AUTHORS);
+    assert_eq!(
+        fs::metadata(&args.output).unwrap().permissions().mode() & 0o777,
+        fs::metadata(ordinary).unwrap().permissions().mode() & 0o777
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[mantra_macros::req_test("defra.cli.sdl.replacement")]
 fn authorized_replacement_keeps_symlinks_and_permissions() {
     use std::os::unix::fs::{symlink, PermissionsExt};
     let dir = TempDir::new().unwrap();
