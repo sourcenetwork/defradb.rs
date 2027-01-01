@@ -337,4 +337,27 @@ mod tests {
             group.fields
         );
     }
+    #[test]
+    fn a_blob_keeps_the_name_only_its_view_gives_it() {
+        let collections =
+            crate::parse_sdl("type Rec { owner: Own } type Own { pic: Blob }").unwrap();
+        let mut rec = collections
+            .iter()
+            .find(|collection| collection.name == "Rec")
+            .unwrap()
+            .clone();
+        let mut owner = Select::new("Own").with_field_name("owner");
+        owner.fields = vec![Requestable::Blob(Box::new(
+            BlobSelection::new(Field::new("face")).with_size(),
+        ))];
+        let mut select = Select::new("Rec");
+        select.fields = vec![Requestable::Select(Box::new(owner))];
+
+        assert!(settled(&select, &rec, &collections[..]).is_some());
+        rec.query = Some(schema::QuerySource {
+            query: serde_json::json!({}),
+            transform: None,
+        });
+        assert!(settled(&select, &rec, &collections[..]).is_none());
+    }
 }
