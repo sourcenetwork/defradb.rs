@@ -150,7 +150,7 @@ fn mutation_explain_counts_the_computed_filter_match() {
             read(
                 1,
                 r#"mutation @explain(type: execute) { update_Author(filter: {displayName: {_eq: "Ada"}}, input: {age: 99}) { name } }"#,
-                m::explain_target("updateNode", false, 0, json!({"updates": 1})),
+                m::explain_target("updateNode", false, 0, json!({"iterations": 2, "updates": 1})),
             ),
             read(
                 1,

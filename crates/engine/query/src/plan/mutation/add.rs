@@ -69,8 +69,12 @@ impl AddInput {
             let field_kind = field_def.map(|f| &f.kind);
 
             // Convert JsonValue to appropriate NormalValue, using schema for type coercion
-            let normal_value =
-                json_to_normal_value_with_kind_and_time(value, field_kind, request_time)?;
+            let normal_value = json_to_normal_value_with_kind_and_time(
+                value,
+                field_kind,
+                Some(field_name),
+                request_time,
+            )?;
 
             doc.set(field_name.clone(), normal_value).map_err(|e| {
                 QueryError::execution(format!("Failed to set field '{}': {}", field_name, e))
@@ -96,8 +100,12 @@ impl AddInput {
 
             // Convert the default value using schema-aware coercion.
             // This handles UTC_NOW for DateTime fields via json_to_normal_value_with_kind_and_time.
-            let normal_value =
-                json_to_normal_value_with_kind_and_time(default_value, field_kind, request_time)?;
+            let normal_value = json_to_normal_value_with_kind_and_time(
+                default_value,
+                field_kind,
+                Some(&field_def.name),
+                request_time,
+            )?;
 
             doc.set(field_def.name.clone(), normal_value).map_err(|e| {
                 QueryError::execution(format!(

@@ -121,6 +121,7 @@ impl RetryAttemptFn for DefineIndexAttempt {
                 self.name.as_deref().unwrap_or(""),
                 &self.fields,
                 self.kind.clone(),
+                self.restore,
             )
             .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             let index = self
@@ -233,6 +234,8 @@ impl DB {
         fields: Vec<IndexedFieldDescription>,
         kind: IndexKind,
     ) -> Result<IndexDescription> {
+        // A backup of an index created without a DiskANN block names none; the
+        // manager stores it as exported, and the index still runs at 100.
         let (index, lease, plan) = self
             .define_index_inner(Some(context), collection_name, name, fields, kind, true)
             .await?;

@@ -29,11 +29,11 @@ impl Node {
     /// The handles the node's operations run on.
     pub(crate) fn ops(&self) -> NodeOps {
         NodeOps {
-            database: Arc::clone(&self.database),
-            txn_registry: Arc::clone(&self.txn_registry),
-            schema_ops: self.schema_ops.clone(),
-            document_acp: Arc::clone(&self.document_acp),
-            pool: self.pool.clone(),
+            database: Arc::clone(&self.state().database),
+            txn_registry: Arc::clone(&self.state().txn_registry),
+            schema_ops: self.state().schema_ops.clone(),
+            document_acp: Arc::clone(&self.state().document_acp),
+            pool: self.state().pool.clone(),
         }
     }
 }

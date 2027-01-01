@@ -233,7 +233,7 @@ impl ExportOperation {
         definitions.push(Definition::Operation(operation));
         definitions.extend(self.fragments.iter().cloned());
         super::parser::parse_operation_document(
-            Document { definitions },
+            &Document { definitions },
             "",
             Some(variables),
             None,

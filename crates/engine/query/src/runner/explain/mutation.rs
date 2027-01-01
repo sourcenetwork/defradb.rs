@@ -399,11 +399,11 @@ impl QueryRunner {
                     let mut node = crate::plan::UpsertNode::new(
                         &mutation.collection_name,
                         mutator.clone(),
+                        fetcher.clone(),
                         mapping.clone(),
                     )
                     .with_context(self.context().into_owned())
                     .with_collection(collection.clone())
-                    .with_fetcher(fetcher.clone())
                     .with_request_time(request_time)
                     .with_prepared_writes(prepared_mutation.clone());
 

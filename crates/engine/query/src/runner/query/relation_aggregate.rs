@@ -211,7 +211,7 @@ impl QueryRunner {
                                     items,
                                     target,
                                     average_field,
-                                );
+                                )?;
                                 match agg_type {
                                     AggregateType::Count => {
                                         total_count += match target.group_by {

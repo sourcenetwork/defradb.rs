@@ -21,6 +21,7 @@ mod field_rename;
 mod function;
 mod index;
 mod kept;
+mod name;
 mod pieces;
 mod pieces_rules;
 mod policy;
@@ -76,6 +77,7 @@ pub use index::{
     DISKANN_WRITE_OVERHEAD,
 };
 pub use kept::{Counterpart, KeptCollections};
+pub use name::{is_name, name_refusal, query_select_refusal};
 pub use pieces::{
     PieceSettings, DEFAULT_PIECE_AVG_KIB, DEFAULT_PIECE_CUTTER, DEFAULT_PIECE_CUTTER_VERSION,
     DEFAULT_PIECE_MAX_KIB, DEFAULT_PIECE_MIN_KIB,

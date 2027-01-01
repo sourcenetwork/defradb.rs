@@ -851,6 +851,7 @@ impl P2POperations for PincP2PAdapter {
         let mut collection_cids = Vec::new();
         if let Some(ref pusher) = self.doc_pusher {
             for name in &effective_collections {
+                pusher.require_history(name, "replication")?;
                 if let Some(cid) = pusher.get_collection_id(name) {
                     collection_cids.push(cid);
                 } else {
@@ -1167,6 +1168,7 @@ impl P2POperations for PincP2PAdapter {
                 .into_iter()
                 .map(|collection_name| {
                     if let Some(ref pusher) = self.doc_pusher {
+                        pusher.require_history(&collection_name, "replication")?;
                         pusher.get_collection_id(&collection_name).ok_or_else(|| {
                             P2PError::not_found(format!(
                                 "collection not found. Name: {}",
@@ -1308,6 +1310,7 @@ impl P2POperations for PincP2PAdapter {
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("no database context for sync"))?;
         pusher.validate_collection_exists(collection_name)?;
+        pusher.require_history(collection_name, "a document sync")?;
 
         let event_bus = self
             .event_bus

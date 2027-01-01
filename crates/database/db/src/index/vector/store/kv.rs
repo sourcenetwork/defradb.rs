@@ -246,6 +246,10 @@ impl KvNodeStore<'_> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl VectorNodeStore for KvNodeStore<'_> {
+    fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
     async fn get_node_advisory(&self, id: NodeId) -> Result<Option<Node>> {
         self.read();
         self.txn
