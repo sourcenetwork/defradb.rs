@@ -31,8 +31,8 @@ pub struct Doc {
     /// A selected JSON field cannot be rendered. Only the output path may
     /// defer its error until after the row passes filtering and permissions.
     pub(crate) unrenderable_json: bool,
-    /// Refusals to report in the query's errors, carried so a join can forward them.
-    refusals: Vec<BlobRefusal>,
+    /// Refusals to report in the query's errors, each with the field whose value met it.
+    refusals: Vec<(usize, BlobRefusal)>,
     /// The document a view row's Blobs belong to, when the row names none.
     blob_source: Option<String>,
 }
@@ -124,18 +124,30 @@ impl Doc {
         self.clone()
     }
 
-    /// Keep the refusals met while rendering this document.
-    pub fn refuse(&mut self, errors: impl IntoIterator<Item = BlobRefusal>) {
+    /// Keep the refusals met while rendering the value of `field`.
+    pub fn refuse(&mut self, field: usize, errors: impl IntoIterator<Item = BlobRefusal>) {
+        let errors = errors.into_iter().map(|error| (field, error));
         self.refusals.extend(errors);
     }
 
-    pub(crate) fn take_refusals(&mut self) -> Vec<BlobRefusal> {
-        std::mem::take(&mut self.refusals)
+    pub(crate) fn drop_refusals(&mut self) {
+        self.refusals.clear();
+    }
+
+    /// Each refusal met while rendering this document, with its field.
+    pub(crate) fn refused(&self) -> impl Iterator<Item = (usize, &BlobRefusal)> {
+        self.refusals.iter().map(|(field, error)| (*field, error))
     }
 
     /// The refusals met while rendering this document.
-    pub fn refusals(&self) -> &[BlobRefusal] {
-        &self.refusals
+    pub fn refusals(&self) -> impl Iterator<Item = &BlobRefusal> {
+        self.refused().map(|(_, error)| error)
+    }
+
+    /// The refusals met while rendering the value of `field`.
+    pub(crate) fn refusals_of(&self, field: usize) -> impl Iterator<Item = &BlobRefusal> {
+        self.refused()
+            .filter_map(move |(at, error)| (at == field).then_some(error))
     }
 
     /// Mark as deleted

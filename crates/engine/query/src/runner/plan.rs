@@ -561,7 +561,7 @@ pub(crate) fn doc_to_json_with_refusals(
     if doc.unrenderable_json {
         return Err(document::Error::StoredJsonTooDeep.into());
     }
-    refusals.extend(doc.refusals().iter().cloned().map(QueryError::from));
+    refusals.extend(doc.refusals().cloned().map(QueryError::from));
     let mut obj = Map::new();
 
     // Get the __typename index and name if set
