@@ -121,7 +121,7 @@ impl PatchCollection {
     fn run_http_now(&self, state: &State) -> crate::Result<Value> {
         self.check_arguments()?;
         let txn = state.txn_id(self.txn);
-        let patch = self.patch.as_str().to_owned();
+        let patch = self.patch_on(state)?;
         let migration = self.lens.as_ref().map(Lens::to_wire);
         let in_txn = txn.is_some();
         state
@@ -155,6 +155,19 @@ impl PatchCollection {
             ))),
             None => Ok(()),
         }
+    }
+}
+
+impl PatchCollection {
+    /// The patch as the node reads it: a Go node gets Go's spelling of the
+    /// view settings, and fails on a setting Go has none for.
+    fn patch_on(&self, state: &State) -> crate::Result<String> {
+        let patch = self.patch.as_str();
+        if !state.node(self.common.node())?.is_go() {
+            return Ok(patch.to_owned());
+        }
+        crate::actions::shared::patch_for_go(patch)
+            .map_err(|e| Failure::unsupported(format!("{} {e} on a Go node", Self::name())))
     }
 }
 

@@ -26,6 +26,8 @@ pub(super) struct ServerSetup {
     pub vector_rebuild_task: Option<db::Background>,
     pub compaction_task: Option<db::Background>,
     pub deferred_index_task: Option<db::Background>,
+    /// Reclaims the tree nodes no live root names.
+    pub tree_reclaim_task: Option<db::Background>,
     #[cfg(feature = "vera")]
     pub refused_create_cleanup: Option<db::Background>,
     pub txn_cleanup_task: Option<db::Background>,
@@ -56,6 +58,7 @@ pub struct Node {
     pub(super) vector_rebuild_task: Option<db::Background>,
     pub(super) compaction_task: Option<db::Background>,
     pub(super) deferred_index_task: Option<db::Background>,
+    pub(super) tree_reclaim_task: Option<db::Background>,
     #[cfg(feature = "vera")]
     pub(super) refused_create_cleanup: Option<db::Background>,
     pub(super) txn_cleanup_task: Option<db::Background>,
@@ -410,6 +413,7 @@ impl Node {
             vector_rebuild_task: servers.vector_rebuild_task,
             compaction_task: servers.compaction_task,
             deferred_index_task: servers.deferred_index_task,
+            tree_reclaim_task: servers.tree_reclaim_task,
             #[cfg(feature = "vera")]
             refused_create_cleanup: servers.refused_create_cleanup,
             txn_cleanup_task: servers.txn_cleanup_task,

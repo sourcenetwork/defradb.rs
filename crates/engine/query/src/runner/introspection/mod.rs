@@ -19,7 +19,8 @@ mod operators;
 pub(crate) mod schema_builder;
 pub(crate) mod schema_model;
 
-use schema::CollectionVersion;
+use rapidhash::RapidHashSet;
+use schema::{CollectionVersion, FieldDescription, FieldKind};
 #[cfg(test)]
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
@@ -60,6 +61,38 @@ use operators::{
     build_string_filter_arg, build_string_list_operator_block, build_string_operator_block,
 };
 
+/// `collection` as the schema shows it: without each relation field whose
+/// target is not one of `names`, the types the schema has. One field naming a
+/// type the schema lacks would fail it for every collection
+/// (`defra.view.sync.view_only.embedded_types.unlisted`).
+fn listed_fields(
+    collection: &Arc<CollectionVersion>,
+    relation_names: &RelationNames<'_>,
+    names: &RapidHashSet<&str>,
+) -> Arc<CollectionVersion> {
+    let is_listed = |field: &FieldDescription| match &field.kind {
+        FieldKind::Named { name, .. } => names.contains(name.as_str()),
+        kind => collection::relation_target(kind, relation_names, collection)
+            .is_none_or(|(target, _)| names.contains(target)),
+    };
+    if collection.fields.iter().all(is_listed) {
+        return Arc::clone(collection);
+    }
+    let mut listed = CollectionVersion::clone(collection);
+    listed.fields.retain(|field| {
+        let keep = is_listed(field);
+        if !keep {
+            tracing::warn!(
+                collection_name = %collection.name,
+                field_name = %field.name,
+                "Field left out of the GraphQL schema: this node does not list its type"
+            );
+        }
+        keep
+    });
+    Arc::new(listed)
+}
+
 /// Build an introspection schema from collections.
 pub fn build_introspection_schema(
     collections: &[Arc<CollectionVersion>],
@@ -81,19 +114,22 @@ pub fn build_introspection_schema(
     // Subscriptions are served over SSE; this type only describes them.
     let mut subscription_type = Object::new("Subscription");
 
+    let names: RapidHashSet<&str> = collections.iter().map(|c| c.name.as_str()).collect();
+
     // Create object types for each collection and add query fields
     for collection in collections {
+        let listed = listed_fields(collection, &relation_names, &names);
         // Create object type for this collection (always register for type system)
         let targets: Vec<_> = similarity_targets(collection, collections).collect();
-        let obj_type = build_collection_type(collection, &relation_names, &targets);
+        let obj_type = build_collection_type(&listed, &relation_names, &targets);
         schema_builder = schema_builder.register(obj_type);
 
         // Create filter input type
-        let filter_type = build_filter_input_type(collection, &relation_names);
+        let filter_type = build_filter_input_type(&listed, &relation_names);
         schema_builder = schema_builder.register(filter_type);
 
         // Create order input type
-        let order_type = build_order_input_type(collection, &relation_names);
+        let order_type = build_order_input_type(&listed, &relation_names);
         schema_builder = schema_builder.register(order_type);
 
         // Create Field enum for this collection (e.g., UserField)
@@ -389,6 +425,9 @@ mod executor_tests;
 #[cfg(test)]
 #[path = "named_relation_tests.rs"]
 mod named_relation_tests;
+#[cfg(test)]
+#[path = "unlisted_type_tests.rs"]
+mod unlisted_type_tests;
 
 #[cfg(test)]
 mod tests {
