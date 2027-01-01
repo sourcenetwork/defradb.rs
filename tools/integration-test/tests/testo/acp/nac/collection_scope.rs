@@ -1164,7 +1164,7 @@ fn owner_switches_own_chunk_embedding_and_non_owner_is_refused() {
             ..Default::default()
         }
         .into(),
-        vectors_written_as(Some(1), None),
+        vectors_written_as(Some(1), None).into(),
         // Identity B (seed 3, holding only `create-collection`) tries to switch
         // Identity A's chunk embedding -> refused naming `patch-collection`.
         PatchCollection {

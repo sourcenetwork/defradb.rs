@@ -1062,7 +1062,7 @@ fn the_owner_scores_a_similarity_over_its_own_chunked_field() {
             ..Default::default()
         }
         .into(),
-        vectors_written_as(Some(1), None),
+        vectors_written_as(Some(1), None).into(),
         // The embedding model answers the chunk's vector, which the owner
         // then scores through its own collection's `@chunk` field.
         EmbeddingModel {
