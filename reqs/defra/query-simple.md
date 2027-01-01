@@ -503,6 +503,14 @@ On a `@branchable` collection, `Users(cid: "<collection commit CID>")` returns e
 
 When a document is read at a commit, a failure to read or decode an ancestor fails the read. The same applies to a related document read at that position. Missing blocks still follow retention rules: a known pruned ancestor produces the history-pruned error.
 
+# `defra.query.cid.snapshot_read`: A failed snapshot read is not an absent document
+
+- **Parents:** ["go.query.simple.cid.branchable"]
+- **Scenarios:** ["query::simple::snapshot_read::a_broken_collection_head_does_not_shorten_the_snapshot", "snapshot_read::a_failed_snapshot_read_never_looks_like_a_membership_filter"]
+- **Scope:** "Testo can read a corrupted head on an in-process node but cannot inject a store error at each individual discovery and replay step. Native tests in crates/database/db/tests/read/snapshot_read.rs cover that boundary."
+
+A read at a collection commit fails if an earlier collection head or a required document composite cannot be read or decoded. It never returns just the other documents on that failure. A document ID restriction still selects only matching members.
+
 # `go.query.simple.cid.errors`: Invalid, unknown and foreign CIDs
 
 - **Parents:** ["go.query.simple.cid"]

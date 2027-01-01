@@ -220,6 +220,7 @@ mod simple {
     mod count_filter_unknown;
     mod history_read;
     mod simple;
+    mod snapshot_read;
     mod with_aggregate_nonnillable;
     mod with_average;
     mod with_average_filter;
