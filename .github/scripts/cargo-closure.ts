@@ -61,7 +61,6 @@ export async function workspacePackages(root = ".") {
   const manifests = [
     ...new Bun.Glob("crates/*/*/Cargo.toml").scanSync(root),
     ...new Bun.Glob("tools/*/Cargo.toml").scanSync(root),
-    ...new Bun.Glob("vendor/*/Cargo.toml").scanSync(root),
     ...(await Bun.file(join(root, "proofs/Cargo.toml")).exists() ? ["proofs/Cargo.toml"] : []),
   ];
   const packages: { name: string; version?: string; dir: string }[] = [];

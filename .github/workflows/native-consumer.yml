@@ -147,7 +147,7 @@ jobs:
             // CI's own approval already covers this run, even when the run is here
             // for the workflow's own files too. A second gate here would ask a
             // maintainer to approve the same run twice.
-            const pathLabelled = /^(?:crates|tools|vendor|proofs)\/|^SURVEY\.md$|^Cargo\.(?:toml|lock)$|^\.github\/testo\/(?:divergences\.txt|known-failures\/(?:go-http|cli|rust-http|legacy|in-process(?:-secondary-index)?)\.txt)$/;
+            const pathLabelled = /^(?:crates|tools|proofs)\/|^SURVEY\.md$|^Cargo\.(?:toml|lock)$|^\.github\/testo\/(?:divergences\.txt|known-failures\/(?:go-http|cli|rust-http|legacy|in-process(?:-secondary-index)?)\.txt)$/;
             const askedOfCi = files.length >= (stack ? 300 : 3000)
               || names.some((file) => pathLabelled.test(file));
             core.setOutput('ci_approval', run && single && askedOfCi ? 'true' : 'false');

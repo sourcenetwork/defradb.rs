@@ -7,7 +7,7 @@ use pinc::{Hosted, RecvStream, SendStream};
 
 use p2p::error::{Error, Result};
 
-/// External premise: vendored `pinc` (`vendor/pinc/src/engine/topics.rs`)
+/// External premise: `pinc` (`pinc:src/engine/topics.rs`)
 /// translates `pinc_broadcast::Refused::TopicsFull` to `pinc::ErrorKind::Busy`
 /// with message `"the endpoint tracks as many topics as it can"`.
 fn is_topics_full(error: &pinc::Error) -> bool {
