@@ -361,6 +361,7 @@ impl BlobSelection {
     pub fn merge(&mut self, other: &Self) {
         self.hash |= other.hash;
         self.size |= other.size;
+        self.local |= other.local;
         if other.bytes || other.slice.is_some() {
             self.bytes = other.bytes;
             self.slice = other.slice;
