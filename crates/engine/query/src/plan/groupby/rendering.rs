@@ -15,8 +15,8 @@ use super::types::{GroupAlias, InnerAggregateDef};
 #[derive(Default)]
 pub(super) struct GroupRefusals {
     refusals: Vec<BlobRefusal>,
-    /// Documents whose own refusals are in, as two aliases may show one document.
-    joined: RapidHashSet<usize>,
+    /// The documents and fields whose refusals are in, as two aliases may show one document.
+    joined: RapidHashSet<(usize, usize)>,
 }
 
 impl GroupRefusals {
@@ -24,15 +24,17 @@ impl GroupRefusals {
         self.refusals.extend(refusals);
     }
 
-    /// Takes over what the joins of `doc` refused.
-    pub(super) fn join(&mut self, doc: &Doc) {
-        if !doc.refusals().is_empty() && self.joined.insert(std::ptr::from_ref(doc) as usize) {
-            self.extend(doc.refusals().iter().cloned());
+    /// Takes over what the join of `field` refused in `doc`.
+    pub(super) fn join(&mut self, doc: &Doc, field: usize) {
+        let mut refused = doc.refusals_of(field).peekable();
+        let shown = (std::ptr::from_ref(doc) as usize, field);
+        if refused.peek().is_some() && self.joined.insert(shown) {
+            self.refusals.extend(refused.cloned());
         }
     }
 
-    pub(super) fn into_inner(self) -> Vec<BlobRefusal> {
-        self.refusals
+    pub(super) fn take(&mut self) -> Vec<BlobRefusal> {
+        std::mem::take(&mut self.refusals)
     }
 }
 
@@ -48,7 +50,10 @@ fn render_blob(render_key: &RenderKey, doc: &Doc, refusals: &mut GroupRefusals) 
             refusals.extend(refusal);
             projected
         }
-        None => value,
+        None => {
+            refusals.join(doc, render_key.index);
+            value
+        }
     }
 }
 
@@ -665,11 +670,13 @@ impl GroupByNode {
         }
 
         for doc in docs {
-            refusals.join(doc);
             let mut obj = template.clone();
             for (value_slot, field) in obj.values_mut().zip(&prepared_fields) {
                 let value = match &field.source {
                     PreparedValueSource::Field(index) => {
+                        if field.blob.is_none() {
+                            refusals.join(doc, *index);
+                        }
                         doc.get(*index).cloned().unwrap_or(JsonValue::Null)
                     }
                     PreparedValueSource::Static(value) => value.clone(),

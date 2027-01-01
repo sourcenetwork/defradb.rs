@@ -304,7 +304,7 @@ impl TypeJoinMany {
         } else {
             self.build_simple_array(&children, &mut refusals)
         };
-        parent_doc.refuse(refusals);
+        parent_doc.refuse(self.parent_side.relation_field_index(), refusals);
 
         parent_doc.set(
             self.parent_side.relation_field_index(),
@@ -380,12 +380,13 @@ impl TypeJoinMany {
             // Add groupBy field values from the first document in the group
             if let Some(first_doc) = group_docs.first() {
                 for field_name in &group_by.fields {
-                    let Some(value) = child_mapping
-                        .first_index_of_name(field_name)
-                        .and_then(|idx| first_doc.get(idx))
-                    else {
+                    let Some(index) = child_mapping.first_index_of_name(field_name) else {
                         continue;
                     };
+                    let Some(value) = first_doc.get(index) else {
+                        continue;
+                    };
+                    refusals.extend(first_doc.refusals_of(index).cloned());
                     let reads = render_mapping.render_keys.iter().filter_map(|key| {
                         let name = render_mapping.try_find_name_from_index(key.index)?;
                         let read = key.blob.as_ref()?;
@@ -491,7 +492,6 @@ impl TypeJoinMany {
         exclude_fields: &[String],
         refusals: &mut Vec<BlobRefusal>,
     ) -> JsonValue {
-        refusals.extend(doc.refusals().iter().cloned());
         let mut obj = serde_json::Map::new();
         for rk in &mapping.render_keys {
             // Skip excluded fields (groupBy fields) and _group pseudo-field
@@ -499,6 +499,7 @@ impl TypeJoinMany {
                 continue;
             }
             if let Some(value) = doc.get(rk.index) {
+                refusals.extend(doc.refusals_of(rk.index).cloned());
                 let value = match &rk.blob {
                     Some(read) => {
                         let (projected, refusal) = project_blob_partial(value, read);
