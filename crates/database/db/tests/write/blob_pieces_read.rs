@@ -554,7 +554,10 @@ async fn add_cut_view(database: &Arc<DB>, name: &str, mode: &str) {
     )
     .unwrap()
     .remove(0);
-    let mut view = query::parse_sdl(&view_sdl(name, mode)).unwrap().remove(0);
+    let mut view =
+        query::parse_sdl_with_known_collections(&view_sdl(name, mode), Default::default())
+            .unwrap()
+            .remove(0);
     view.query = Some(schema::QuerySource::new(query::select_to_go_json(&source)));
     database
         .create_view_collections_as(&RequestContext::ambient(), vec![view], None, None)
