@@ -3,7 +3,9 @@ use nuclei::net::TcpStream;
 use serde::Serialize;
 use testo::prelude::*;
 
-use super::{prepared::send_requests, read_rows, run_session, Session, WireError};
+use super::{
+    assert_server_error, prepared::send_requests, read_rows, run_session, Session, WireError,
+};
 
 #[derive(Clone, Copy, Debug, Serialize)]
 struct PortalNames;
@@ -67,23 +69,33 @@ impl Session for PortalNames {
                 }
             }
         }
-        // A lookup after Close must identify the client's name, not the private key.
-        send_requests(
-            &mut client,
-            &[
-                (b'B', b"POSTGRESQL_DEFAULT_NAME\0one\0\0\0\0\0\0\0"),
-                (b'C', b"PPOSTGRESQL_DEFAULT_NAME\0"),
-                (b'D', b"PPOSTGRESQL_DEFAULT_NAME\0"),
-                (b'S', b""),
-            ],
-        )
-        .await?;
-        let Err(WireError::Server(body)) = read_rows(&mut client).await else {
-            panic!("expected a missing portal after Close");
-        };
-        assert!(body
-            .split(|byte| *byte == 0)
-            .any(|field| field.starts_with(b"M") && field.ends_with(b"POSTGRESQL_DEFAULT_NAME")));
+        // Both lookup paths must undo the key translation, even for an empty wire name.
+        for name in ["", "POSTGRESQL_DEFAULT_NAME", "ordinary"] {
+            let bind = format!("{name}\0one\0\0\0\0\0\0\0");
+            let target = format!("P{name}\0");
+            let execute = format!("{name}\0\0\0\0\0");
+            for lookup in [(b'D', target.as_bytes()), (b'E', execute.as_bytes())] {
+                send_requests(
+                    &mut client,
+                    &[
+                        (b'B', bind.as_bytes()),
+                        (b'C', target.as_bytes()),
+                        lookup,
+                        (b'S', b""),
+                    ],
+                )
+                .await?;
+                let Err(WireError::Server(body)) = read_rows(&mut client).await else {
+                    panic!("expected a missing portal after closing {name:?}");
+                };
+                assert_server_error(
+                    &body,
+                    "26000",
+                    &format!("Portal not found for name: {name}"),
+                    name,
+                );
+            }
+        }
         Ok(())
     }
 }

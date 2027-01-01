@@ -136,7 +136,7 @@ Portal name separation (`PortalNames`): The literal marker and the empty wire na
 See `crates/database/pg-compat/src/wire/process.rs`.
 
 - `separate`: *(no axioms)*
-- `unique`: `[propext]`
+- `unique`, `diagnostic`: `[propext]`
 
 HTTP body deadline (`HttpClient.BodyDeadline`):
 

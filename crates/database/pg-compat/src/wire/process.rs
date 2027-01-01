@@ -237,6 +237,8 @@ where
             if let PgWireError::PortalNotFound(name) = &mut error {
                 if name.is_empty() {
                     name.push_str(pgwire::api::DEFAULT_NAME);
+                } else if name == pgwire::api::DEFAULT_NAME {
+                    name.clear();
                 }
             }
             errors.on_error(&connection, &mut error);

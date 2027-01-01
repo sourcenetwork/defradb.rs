@@ -5,6 +5,8 @@
 
 `POSTGRESQL_DEFAULT_NAME` is a valid named portal, not an alias for the unnamed portal. Binding either one leaves the other intact. `Describe`, `Execute` and `Close` select only the requested portal. As with other named portals, a suspended result for the literal name can resume and counts toward the paging limit.
 
+After `Close`, `Describe` and `Execute` report `26000` with `Portal not found for name: <name>` using the name sent by the client. The unnamed portal has an empty name, not the literal `POSTGRESQL_DEFAULT_NAME`.
+
 # `defra.pg_compat.upsert.values_batch`: An upsert validates and applies every input row
 
 - **Parents:** ["defra"]
