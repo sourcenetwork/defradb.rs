@@ -108,6 +108,7 @@
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/if_missing.rs" },
             { path: "crates/database/db/tests/database/", source: "content", pattern: "*/legacy_diskann_l_build.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
+            { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/document_id.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
             // Testo cannot inspect the raw CRDT byte before collection validation.
             { path: "crates/foundation/schema/src/", source: "content", pattern: "*/ctype.rs" },

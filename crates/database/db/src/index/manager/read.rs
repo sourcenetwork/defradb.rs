@@ -58,6 +58,7 @@ impl IndexManager {
         let (mut hidden, mut added) = (Vec::new(), Vec::new());
         let prefix = IndexDataStoreKey::index_prefix(self.collection_short_id, desc.id);
         let mut live_docs = LiveDocs::for_read(collection, datastore, systemstore, lens_store);
+        let needs_id = crate::index::indexes_doc_id(desc);
         for doc in owed {
             let record = index_position_key(self.collection_short_id, desc.id, doc);
             // It only says which stored keys to hide at this snapshot, so a
@@ -65,7 +66,7 @@ impl IndexManager {
             let frame = Frame::new(&prefix, doc);
             let recorded =
                 frame.recorded(datastore.get_parts(&record, &[]).await?.as_deref(), desc)?;
-            if let Some(live) = live_docs.get(doc).await? {
+            if let Some(live) = live_docs.get_for_index(doc, needs_id).await? {
                 added.extend(self.live_entry_keys(
                     index,
                     doc,

@@ -368,6 +368,8 @@ Field instantiations:
 - `MixedField.mixed_lww_component_dup_safe`: `[propext, Classical.choice, Quot.sound]`
 - `DocumentMaterialization.active_age_after_delete_keeps_deleted`: *(no axioms)*
 - `DocumentMaterialization.delete_active_age_converge`: *(no axioms)*
+- `DocumentIdIndex.assigned_wins`, `hydrated_matches_live`, `missing_refused`, `ordinary_null`: *(no axioms)*. A missing public ID is not an ordinary null.
+- `DocumentIdIndex.distinct`, `old_identity`, `selective`: `[propext]`. Ordered keys distinguish public IDs. Format 8 still needs the ID repair, not the JSON repair.
 - `PurgeFulltext.purge_live`, `PurgeFulltext.purge_deleted`, `PurgeFulltext.purge_legacy`: `[propext]`
 - `PurgeFulltext.purge_marked`, `PurgeFulltext.purge_again`, `PurgeFulltext.double_removal`: *(no axioms)*
 - `DiskAnnCodes.get_returns_inserted`: `[propext, Quot.sound]`

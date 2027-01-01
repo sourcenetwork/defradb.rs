@@ -15,6 +15,10 @@ pub(crate) mod pages;
 mod settle;
 pub mod vector;
 
+pub(crate) fn indexes_doc_id(index: &schema::IndexDescription) -> bool {
+    index.is_ordered() && index.fields.iter().any(|field| field.name == "_docID")
+}
+
 pub use client::ClientIndexListing;
 pub use error::{Error, Result};
 pub use listing::index_listing;

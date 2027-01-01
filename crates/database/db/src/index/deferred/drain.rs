@@ -134,6 +134,7 @@ pub(crate) async fn apply(
         .get_index(&desc.name)
         .ok_or_else(|| Error::Other(format!("index '{}' not found", desc.name)))?;
     let mut live_docs = LiveDocs::new(&collection, &datastore, &systemstore, Some(lens_store));
+    let needs_id = crate::index::indexes_doc_id(&desc);
     let mut drained = Worked::default();
     let mut carry = Vec::new();
     let prefix = storage::keys::IndexDataStoreKey::index_prefix(short_id, index_id);
@@ -145,7 +146,7 @@ pub(crate) async fn apply(
             continue;
         }
         let entries = async {
-            let live = live_docs.get(doc).await?;
+            let live = live_docs.get_for_index(doc, needs_id).await?;
             // Read only once the live value is known, so a document carried
             // forward validates nothing.
             let record = datastore

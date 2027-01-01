@@ -20,6 +20,7 @@ mod composite_order_only;
 mod crdt;
 mod ddl_under_writes;
 mod delete;
+mod document_id;
 mod dynamic_fulltext;
 mod failed_backfill;
 mod float32_range;

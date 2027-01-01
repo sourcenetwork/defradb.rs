@@ -255,6 +255,12 @@ impl IndexManager {
         schema: &CollectionVersion,
         name: &str,
     ) -> Result<Vec<NormalValue>> {
+        if name == "_docID" && index_desc.is_ordered() {
+            let id = doc
+                .id()
+                .ok_or_else(|| Error::InvalidDocument("document must have an ID".into()))?;
+            return Ok(vec![NormalValue::String(id.to_string())]);
+        }
         let (value, kind) = Self::index_input(doc, index_desc, schema, name)?;
         // Reloaded JSON scalars and arrays can be native values. Use the
         // same leaf encoding on inserts, removals and opaque sibling repair.

@@ -13,6 +13,7 @@ use storage::corekv::{IterOptions, Iterator as _};
 use storage::keys::{IndexDataStoreKey, IndexedField};
 use storage::RegolithStore;
 
+mod document_id;
 mod drop_history;
 mod plan_size;
 mod requests;
