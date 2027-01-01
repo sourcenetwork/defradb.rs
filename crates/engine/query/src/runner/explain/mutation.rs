@@ -21,6 +21,7 @@ impl QueryRunner {
         use crate::query_parse::parse_mutations_with_limits;
 
         let mutations = parse_mutations_with_limits(mutation_str, None, self.query_limits)?;
+        let mutations = self.settled_mutations(mutations).await?;
         let mut operation_children: Vec<JsonValue> = Vec::new();
         let mut execution_errors: Vec<String> = Vec::new();
         let mut created_ids = RapidHashMap::default();
