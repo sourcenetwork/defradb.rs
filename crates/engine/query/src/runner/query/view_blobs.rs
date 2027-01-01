@@ -9,6 +9,7 @@ use serde_json::Value as JsonValue;
 use crate::document::project_blob_partial;
 use crate::error::QueryError;
 use crate::mapper::{Requestable, Select};
+use crate::view_source::selected_from;
 
 /// A view's related documents come as plain JSON, so no join read their Blobs.
 pub(super) fn read_related_blobs(
@@ -22,7 +23,7 @@ pub(super) fn read_related_blobs(
         let Requestable::Select(nested) = field else {
             continue;
         };
-        let Some(related) = related(view, &nested.field.name, collections) else {
+        let Some(related) = selected_from(view, &nested.field.name, collections) else {
             continue;
         };
         for row in rows.iter_mut() {
@@ -63,25 +64,6 @@ fn read_own_blobs(
                 refusals.extend(refusal.map(QueryError::from));
             }
         }
-    }
-}
-
-fn related<'a>(
-    collection: &'a CollectionVersion,
-    field: &str,
-    collections: &'a RapidHashMap<String, Arc<CollectionVersion>>,
-) -> Option<&'a CollectionVersion> {
-    match collection
-        .field_by_name(field)?
-        .kind
-        .relation_collection_id()?
-    {
-        "" => Some(collection),
-        id => collections
-            .values()
-            .find(|c| c.collection_id == id || c.version_id == id)
-            .or_else(|| collections.get(id))
-            .map(Arc::as_ref),
     }
 }
 

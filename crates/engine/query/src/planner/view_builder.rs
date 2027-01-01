@@ -19,7 +19,7 @@ use crate::plan::{
     SelectNode,
 };
 use crate::planner::{PlanNode, PlanResult, Planner};
-use crate::view_source::{select_blob_members, selected_from, SourceCollections};
+use crate::view_source::{is_added_with, select_blob_members, selected_from, SourceCollections};
 
 impl SourceCollections for Planner {
     fn source_collection(&self, name_or_id: &str) -> Option<&schema::CollectionVersion> {
@@ -27,6 +27,17 @@ impl SourceCollections for Planner {
             .get(name_or_id)
             .or_else(|| self.collections_by_id.get(name_or_id))
             .map(|collection| collection.as_ref())
+    }
+
+    fn added_with(
+        &self,
+        host: &schema::CollectionVersion,
+        relative_id: &str,
+    ) -> Option<&schema::CollectionVersion> {
+        self.collections
+            .values()
+            .map(|collection| collection.as_ref())
+            .find(|version| is_added_with(version, host, relative_id))
     }
 }
 
@@ -99,6 +110,12 @@ impl Planner {
             source_fields_json,
             source_collection.as_deref(),
         )?;
+
+        // A lens may read bytes the query does not ask for.
+        if query_source.transform.is_none() {
+            let asked: Vec<&Requestable> = select.fields.iter().collect();
+            crate::blob_select::leave_out_unasked_bytes(&mut source_select.fields, &asked);
+        }
 
         // Build the source plan
         let mut source_plan_result = self.plan_with_index_info(&source_select)?;
