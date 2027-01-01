@@ -9,6 +9,7 @@ use query::prepared::{FirstMiss, PreparedInputMemo};
 use rapidhash::RapidHashSet;
 use schema::FieldDescription;
 use storage::keys::BlobUploadKey;
+use storage::stores::piece_keys::list_key;
 use storage::stores::piece_range::ValueRange;
 use storage::stores::sealed_range::plain_len;
 
@@ -158,6 +159,7 @@ async fn uploads(db: &DB, who: &str, ids: &[ValueId]) -> Result<Vec<Option<BlobS
     let txn = db.new_txn(true).await.map_err(|error| failed(&error))?;
     let looked: Result<Vec<Option<BlobSource>>> = async {
         let systemstore = txn.systemstore().map_err(|error| failed(&error))?;
+        let raw = txn.datastore().map_err(|error| failed(&error))?.root();
         let mut sources = Vec::with_capacity(ids.len());
         for id in ids {
             let hash = id.to_cid().to_string();
@@ -165,14 +167,22 @@ async fn uploads(db: &DB, who: &str, ids: &[ValueId]) -> Result<Vec<Option<BlobS
                 .get(&BlobUploadKey::bytes_for(&hash, who))
                 .await
                 .map_err(|error| failed(&error))?;
-            let source = record.map(|bytes| {
+            let source: Option<Result<BlobSource>> = record.map(|bytes| {
                 upload_source(&bytes).ok_or_else(|| {
                     QueryError::execution(format!(
                         "blob upload record for {hash} names no list root"
                     ))
                 })
             });
-            sources.push(source.transpose()?);
+            let mut source = source.transpose()?;
+            if let Some(upload) = &source {
+                // A sweep removes a list before the record that names it.
+                let list = list_key(&upload.root().to_cid().to_bytes());
+                if !raw.has(&list).await.map_err(|error| failed(&error))? {
+                    source = None;
+                }
+            }
+            sources.push(source);
         }
         Ok(sources)
     }
@@ -310,7 +320,7 @@ async fn load_list(db: &DB, root: ListRoot) -> Result<PieceList> {
 
 /// What an upload record names: a list by its CID, or an encrypted value by the
 /// text of its seal.
-fn upload_source(record: &[u8]) -> Option<BlobSource> {
+pub(crate) fn upload_source(record: &[u8]) -> Option<BlobSource> {
     if let Ok(cid) = cid::Cid::try_from(record) {
         return ListRoot::from_cid(&cid).ok().map(BlobSource::Clear);
     }

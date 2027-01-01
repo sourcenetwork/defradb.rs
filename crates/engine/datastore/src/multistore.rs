@@ -485,6 +485,10 @@ impl SharedTxn {
         self.txn()?.get(key).await
     }
 
+    pub(crate) async fn root_has_engine(&self, key: &[u8]) -> Result<bool> {
+        self.txn()?.has(key).await
+    }
+
     /// Set in rootstore (no namespace prefix).
     pub async fn root_set(&self, key: &[u8], value: &[u8]) -> crate::Result<()> {
         self.root_set_engine(key, value)
@@ -870,6 +874,11 @@ impl RootView {
     /// Get a value.
     pub async fn get(&self, key: &[u8]) -> crate::Result<Option<Bytes>> {
         (self.txn.root_get_engine(key).await).map_err(crate::Error::Engine)
+    }
+
+    /// Check if a key exists.
+    pub async fn has(&self, key: &[u8]) -> crate::Result<bool> {
+        (self.txn.root_has_engine(key).await).map_err(crate::Error::Engine)
     }
 
     /// Set a value.
