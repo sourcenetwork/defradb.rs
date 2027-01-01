@@ -48,6 +48,16 @@ Non-null `net.iroh_bind_addr` and `net.iroh_bind_port` supply `net.pinc_bind_add
 
 Without `--overwrite`, only one of two `sdl generate` commands writing to the same new path succeeds. The other reports `output file <path> already exists (use --overwrite to replace)` without altering the winner’s schema. `--overwrite` permits replacement; `-o -` still prints to stdout.
 
+# `defra.cli.sdl.replacement`: An authorized SDL replacement publishes only a complete schema
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["commands::sdl::tests::failed_replacement_keeps_the_complete_schema", "commands::sdl::tests::successful_replacement_publishes_only_complete_output", "commands::sdl::tests::overwrite_of_a_missing_schema_uses_normal_file_permissions", "commands::sdl::tests::authorized_replacement_keeps_symlinks_and_permissions"]
+- **Scope:** "Native tests in crates/entry-points/cli/tests/unit/sdl_publish.rs: Testo cannot fail a file write after a prefix or inspect the unpublished schema."
+
+With `sdl generate --overwrite`, a failure while writing or publishing the replacement reports the output path and leaves the previous schema intact. On success the complete new schema takes its place. Neither outcome leaves a temporary schema beside the output. Omitting `--overwrite` still refuses an existing schema.
+
+On Unix, `--overwrite` on a missing path creates the schema with the same permissions as an ordinary new file under the current umask. Replacing an existing schema preserves its permissions, including when the output is a symlink to that file.
+
 # `defra.cli.pinc`: A CLI node's pinc settings
 
 - **Parents:** ["defra"]

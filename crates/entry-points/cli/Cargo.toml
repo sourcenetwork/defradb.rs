@@ -92,6 +92,9 @@ base64 = { workspace = true }
 net = { path = "../../building-blocks/net", default-features = false, features = ["client", "server", "http2"] }
 axum.workspace = true
 
+# Same-directory staging for complete SDL replacements.
+tempfile = "3.17"
+
 # URL parsing
 url = "2.5"
 
@@ -148,7 +151,6 @@ defra-http = { path = "../../surfaces/http", features = ["test-utils"] }
 kovan-channel.workspace = true
 rcgen = "0.14"
 toml = "1.1"
-tempfile = "3.17"
 portpicker = "0.1"
 # Delegations a test signs as a caller of `--document-acp-type vera-embedded`.
 vera-delegation = { path = "../../engine/vera-delegation" }

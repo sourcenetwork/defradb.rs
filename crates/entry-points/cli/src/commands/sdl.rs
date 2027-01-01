@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
+use super::wizard::replace_file::{replace_output, WriteOutput};
 use crate::error::{Error, Result};
 
 /// Manage SDL (Schema Definition Language)
@@ -125,13 +126,17 @@ impl SdlGenerateArgs {
     }
 
     fn write_output(&self, output_sdl: &str) -> Result<()> {
+        self.write_output_with(&mut |file| file.write_all(output_sdl.as_bytes()))
+    }
+
+    fn write_output_with(&self, write: &mut WriteOutput<'_>) -> Result<()> {
         let result = if self.overwrite {
-            std::fs::write(&self.output, output_sdl)
+            replace_output(&self.output, write)
         } else {
             // Check for a competing publisher in the same operation that
             // creates the file. A prior existence check cannot claim it.
             match std::fs::File::create_new(&self.output) {
-                Ok(mut file) => file.write_all(output_sdl.as_bytes()),
+                Ok(mut file) => write(&mut file),
                 Err(source) if source.kind() == ErrorKind::AlreadyExists => {
                     return Err(Error::SdlOutputExists {
                         path: self.output.clone(),
