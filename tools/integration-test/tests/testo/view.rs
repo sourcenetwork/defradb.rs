@@ -1,6 +1,8 @@
 mod query_arguments;
 mod selection_aliases;
 mod one_to_many {
+    mod related_fields;
+    mod related_types;
     mod simple;
     mod with_alias;
     mod with_count;
