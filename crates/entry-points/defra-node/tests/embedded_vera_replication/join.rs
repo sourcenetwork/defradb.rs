@@ -85,8 +85,10 @@ fn a_joiner_reads_and_writes_only_what_the_owner_shares_document_by_document() {
             assert_eq!(refused.to_string(), not_verified("Ledger", &joiner.did, &a.policy));
 
             a.replicate_collection_to(&b, "Ledger").await;
-            b.replicate_collection_to(&a, "Ledger").await;
             let shared = a.write(owner.signed(add("Ledger", "shared")), "add_Ledger").await;
+            let revoked = a
+                .write(owner.signed(add("Ledger", "revoked")), "add_Ledger")
+                .await;
             let private = a.write(owner.signed(add("Ledger", "private")), "add_Ledger").await;
             let unowned = a
                 .node
@@ -98,14 +100,18 @@ fn a_joiner_reads_and_writes_only_what_the_owner_shares_document_by_document() {
                 .as_str()
                 .expect("document ID")
                 .to_owned();
-            a.node
-                .with_identity(owner.did.clone())
-                .add_dac_actor_relationship("Ledger", &shared, "reader", joiner.did.as_str())
-                .await
-                .expect("reader grant");
+            for doc in [&shared, &revoked] {
+                a.node
+                    .with_identity(owner.did.clone())
+                    .add_dac_actor_relationship("Ledger", doc, "reader", joiner.did.as_str())
+                    .await
+                    .expect("reader grant");
+            }
 
-            eventually("the joiner reads the shared document", || async {
-                rows(&b, "Ledger", &joiner.did).await == [(shared.clone(), 0)]
+            let mut both_shared = vec![(shared.clone(), 0), (revoked.clone(), 0)];
+            both_shared.sort();
+            eventually("the joiner reads both granted documents", || async {
+                rows(&b, "Ledger", &joiner.did).await == both_shared
             })
             .await;
             let by_document = format!("(docID: \"{shared}\")");
@@ -113,26 +119,54 @@ fn a_joiner_reads_and_writes_only_what_the_owner_shares_document_by_document() {
                 !commit_subjects(&b, &joiner.did, &by_document).await.is_empty()
             })
             .await;
-            // The owner reads the collection's own history; it names no document.
-            // All three documents and the collection's own history, which
-            // names no document, are on the joiner's node: its owner reads them there.
-            let documents = [shared.clone(), private.clone(), unowned.clone()];
-            eventually("every document reaches the joiner's node", || async {
-                rows(&b, "Ledger", &owner.did).await.len() == documents.len()
+            // Revoking `revoked` leaves it stored on `b` while hiding it from
+            // `joiner`; `private` and `unowned` were never granted to `b`'s
+            // node identity, so strict Vera merge keeps them off `b` altogether.
+            a.node
+                .with_identity(owner.did.clone())
+                .delete_dac_actor_relationship("Ledger", &revoked, "reader", joiner.did.as_str())
+                .await
+                .expect("revoke reader on second document");
+            eventually("the second document's revocation reaches the joiner's node", || async {
+                matches!(
+                    b.may(&joiner.did, DocumentPermission::Read, &revoked).await,
+                    Ok(false)
+                )
             })
             .await;
-            eventually("the collection's history reaches the joiner's node", || async {
-                commit_subjects(&b, &owner.did, "")
+
+            // On the owner's node, all four documents and the collection's own
+            // history exist: the owner reads every one, and the joiner reads
+            // only `shared` and its history (never `revoked`, `private`,
+            // `unowned`, or the collection's own history).
+            let documents = [
+                shared.clone(),
+                revoked.clone(),
+                private.clone(),
+                unowned.clone(),
+            ];
+            assert_eq!(rows(&a, "Ledger", &owner.did).await.len(), documents.len());
+            assert!(
+                commit_subjects(&a, &owner.did, "")
                     .await
                     .iter()
-                    .any(|subject| !documents.contains(subject))
-            })
-            .await;
+                    .any(|subject| !documents.contains(subject)),
+                "owner reads the collection's own history"
+            );
+            assert_eq!(rows(&a, "Ledger", &joiner.did).await, [(shared.clone(), 0)]);
+            assert!(
+                commit_subjects(&a, &joiner.did, "")
+                    .await
+                    .iter()
+                    .all(|subject| *subject == shared),
+                "joiner never reads private, unowned, or collection history"
+            );
             throughout(
-                "the joiner reads one document and only its history",
+                "the joiner's node holds only granted documents and exposes only `shared` to the joiner",
                 Duration::from_secs(5),
                 || async {
-                    rows(&b, "Ledger", &joiner.did).await == [(shared.clone(), 0)]
+                    rows(&b, "Ledger", &owner.did).await == both_shared
+                        && rows(&b, "Ledger", &joiner.did).await == [(shared.clone(), 0)]
                         && commit_subjects(&b, &joiner.did, "")
                             .await
                             .iter()
@@ -142,7 +176,8 @@ fn a_joiner_reads_and_writes_only_what_the_owner_shares_document_by_document() {
             .await;
 
             // A writer grant lets the joiner change the document, and the
-            // change reaches the owner.
+            // change reaches the owner once the joiner replicates back.
+            b.replicate_collection_to(&a, "Ledger").await;
             a.node
                 .with_identity(owner.did.clone())
                 .add_dac_actor_relationship("Ledger", &shared, "writer", joiner.did.as_str())
