@@ -134,8 +134,7 @@ impl RegolithTxn {
         if self.callbacks.is_empty() {
             return;
         }
-        let (_, aborted) = std::mem::take(&mut self.callbacks).into_ends();
-        aborted.run_now();
+        drop(std::mem::take(&mut self.callbacks));
     }
 
     fn handle(&self) -> Result<&Arc<Handle>> {
@@ -163,11 +162,11 @@ impl RegolithTxn {
 
 impl Drop for RegolithTxn {
     /// A transaction dropped without a commit or a discard ended without
-    /// committing: regolith rolls its writes back, and its discard
-    /// callbacks run here, once. Not while unwinding, where a callback that
-    /// panicked too would abort the process.
+    /// committing: regolith rolls its writes back, and then its abort
+    /// callbacks run here, once, a panic unwinding or not (`Aborted` catches
+    /// what one of them raises).
     fn drop(&mut self) {
-        if self.handle.take().is_some() && !std::thread::panicking() {
+        if self.handle.take().is_some() {
             self.abort_now();
         }
     }
@@ -436,7 +435,8 @@ impl Txn for RegolithTxn {
         };
         let Handle::Writable(mut txn) = handle else {
             // A snapshot has nothing to commit and cannot carry ordered work.
-            let (committed, _) = callbacks.into_ends();
+            let (committed, aborted) = callbacks.into_ends();
+            aborted.forget();
             committed.then.run().await;
             return Ok(());
         };

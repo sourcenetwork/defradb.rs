@@ -711,6 +711,7 @@ impl Tree {
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
+    use std::path::Path;
     use std::process::Command;
 
     use super::*;
@@ -1078,15 +1079,77 @@ EXTENDS Naturals
         path == "proofs/src/anchor.rs" || path.starts_with("proofs/src/anchor/")
     }
 
+    fn git(folder: &Path) -> Command {
+        let mut command = Command::new("git");
+        command.current_dir(folder);
+        // A git hook or `git rebase -x` exports these, and they name a repository whatever the folder is.
+        for variable in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+        ] {
+            command.env_remove(variable);
+        }
+        command
+    }
+
+    /// `git ls-files -z` of the repository at `folder`. A listing that fails or
+    /// is empty would check no file and pass, so both panic.
+    fn git_listing(folder: &Path) -> String {
+        let listing = git(folder)
+            // A repository above `folder` must not answer for it, so name its own.
+            .args(["--git-dir=.git", "ls-files", "-z"])
+            // git's error text in English, whatever the caller's locale.
+            .env("LC_ALL", "C")
+            .output()
+            .expect("git ls-files runs: run this test in a git checkout");
+        assert!(
+            listing.status.success(),
+            "`git ls-files` failed in {}: run this test in a git checkout. git said: {}",
+            folder.display(),
+            String::from_utf8_lossy(&listing.stderr)
+        );
+        assert!(
+            !listing.stdout.is_empty(),
+            "`git ls-files` listed no files: run this test in a git checkout ({})",
+            folder.display()
+        );
+        String::from_utf8(listing.stdout).expect("tracked paths are UTF-8")
+    }
+
+    fn init(folder: &Path) {
+        let status = git(folder).args(["init", "--quiet"]).status().unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "run this test in a git checkout. git said: fatal: not a git repository"
+    )]
+    fn a_folder_without_a_repository_is_not_listed() {
+        let outer = tempfile::tempdir().unwrap();
+        init(outer.path());
+        // git splits its path lists on `:`, so the listing must not rely on one. Windows can't create the name.
+        let parent = if cfg!(unix) { "with:colon" } else { "parent" };
+        let folder = outer.path().join(parent).join("copy");
+        fs::create_dir_all(&folder).unwrap();
+        git_listing(&folder);
+    }
+
+    #[test]
+    #[should_panic(expected = "`git ls-files` listed no files: run this test in a git checkout")]
+    fn an_empty_repository_is_not_listed() {
+        let folder = tempfile::tempdir().unwrap();
+        init(folder.path());
+        git_listing(folder.path());
+    }
+
     #[test]
     fn every_source_file_named_in_prose_resolves() {
         let root = repository_root();
-        let listing = Command::new("git")
-            .args(["ls-files", "-z"])
-            .current_dir(&root)
-            .output()
-            .expect("git ls-files runs in the repository");
-        let listing = String::from_utf8(listing.stdout).expect("tracked paths are UTF-8");
+        let listing = git_listing(&root);
         let tracked: Vec<&str> = listing
             .split('\0')
             .filter(|path| !path.is_empty())

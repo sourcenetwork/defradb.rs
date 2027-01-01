@@ -18,6 +18,7 @@ use tracing;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
+use crate::fetcher::DocFetcher;
 use crate::mutator::DocMutator;
 use crate::planner::{Doc, PlanNode};
 
@@ -106,7 +107,7 @@ pub enum UpsertAction {
 /// let update_input = UpsertInput::new()
 ///     .with_field("age", json!(31));
 ///
-/// let mut node = UpsertNode::new("Users", mutator, mapping)
+/// let mut node = UpsertNode::new("Users", mutator, fetcher, mapping)
 ///     .with_create_input(create_input)
 ///     .with_update_input(update_input)
 ///     .with_doc_ids(vec!["bae-123".to_string()]);
@@ -124,6 +125,8 @@ pub struct UpsertNode {
     collection_name: String,
     /// Document mutator for storage operations
     mutator: Arc<dyn DocMutator>,
+    /// Reads existing documents at the version of this mutation attempt.
+    fetcher: Arc<dyn DocFetcher>,
     /// The context of the request the upserts serve: [`RequestContext::ambient`]
     /// until [`UpsertNode::with_context`] sets it
     context: RequestContext,
@@ -166,11 +169,13 @@ impl UpsertNode {
     pub fn new(
         collection_name: impl Into<String>,
         mutator: Arc<dyn DocMutator>,
+        fetcher: Arc<dyn DocFetcher>,
         document_mapping: DocumentMapping,
     ) -> Self {
         Self {
             collection_name: collection_name.into(),
             mutator,
+            fetcher,
             context: RequestContext::ambient(),
             document_mapping,
             collection: None,
@@ -303,18 +308,23 @@ impl UpsertNode {
     /// Upsert a single document by ID with the given input.
     async fn upsert_by_id(
         &mut self,
-        doc_id_str: &str,
+        doc_id_str: String,
         input: &UpsertInput,
         utc_now: DateTime<FixedOffset>,
     ) -> Result<()> {
-        let doc_id = DocID::from_string(doc_id_str)
+        let doc_id = DocID::from_string(&doc_id_str)
             .map_err(|e| QueryError::execution(format!("Invalid DocID '{}': {}", doc_id_str, e)))?;
 
-        // Check if document exists
+        // As for an update, patch the migrated row. A storage-only read
+        // would stamp the new version without applying the lens to fields
+        // the caller omitted. Keep this read inside the current attempt.
         let existing = self
-            .mutator
-            .get_for_update(&self.collection_name, &doc_id)
-            .await?;
+            .fetcher
+            .get_by_ids(&self.collection_name, std::slice::from_ref(&doc_id_str))
+            .await?
+            .into_docs()
+            .into_iter()
+            .next();
 
         if let Some(mut doc) = existing {
             // Document exists - update it
@@ -370,8 +380,12 @@ impl UpsertNode {
                     .iter()
                     .find(|f| f.name == *field_name)
                     .map(|f| &f.kind);
-                let normal_value =
-                    json_to_normal_value_with_kind_and_time(value, field_kind, Some(utc_now))?;
+                let normal_value = json_to_normal_value_with_kind_and_time(
+                    value,
+                    field_kind,
+                    Some(field_name),
+                    Some(utc_now),
+                )?;
                 doc.set(field_name.clone(), normal_value).map_err(|e| {
                     QueryError::execution(format!("Failed to set field '{}': {}", field_name, e))
                 })?;
@@ -481,24 +495,22 @@ impl PlanNode for UpsertNode {
 
             // Go DefraDB upsert semantics (with create_input and update_input)
             if self.create_input.is_some() || self.update_input.is_some() {
-                // Clone doc_ids to avoid borrow conflict
-                let doc_ids_clone = self.doc_ids.clone();
-                match doc_ids_clone {
-                    Some(ref doc_ids) if doc_ids.len() > 1 => {
+                match self.doc_ids.as_deref() {
+                    Some(doc_ids) if doc_ids.len() > 1 => {
                         // Go returns error when filter matches multiple documents
                         return Err(QueryError::execution(
                             "cannot upsert multiple matching documents",
                         ));
                     }
-                    Some(ref doc_ids) if doc_ids.len() == 1 => {
+                    Some([doc_id]) => {
                         // Exactly one match - UPDATE with update_input
                         let update_input = self.update_input.clone().ok_or_else(|| {
                             QueryError::execution(
                                 "upsert matched existing document but no 'update' input was provided",
                             )
                         })?;
-                        let doc_id = doc_ids[0].clone();
-                        self.upsert_by_id(&doc_id, &update_input, utc_now).await?;
+                        self.upsert_by_id(doc_id.clone(), &update_input, utc_now)
+                            .await?;
                     }
                     _ => {
                         // No matches - CREATE with create_input
@@ -524,7 +536,7 @@ impl PlanNode for UpsertNode {
                     UpsertInput::default()
                 });
                 for doc_id_str in doc_ids.clone() {
-                    self.upsert_by_id(&doc_id_str, &input, utc_now).await?;
+                    self.upsert_by_id(doc_id_str, &input, utc_now).await?;
                 }
             } else if !self.inputs.is_empty() {
                 // Create new documents from inputs

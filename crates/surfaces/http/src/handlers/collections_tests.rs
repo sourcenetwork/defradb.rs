@@ -3,7 +3,7 @@ use crate::identity_extractor::ExtractIdentity;
 use crate::mock::{
     FailingMockExecutor, MockCollectionManagementOperations, MockQueryExecutor, MockRestOperations,
 };
-use crate::router::{AppStateBuilder, CollectionManagementOperations};
+use crate::router::AppStateBuilder;
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use query::executor::QueryExecutor;
@@ -64,20 +64,25 @@ async fn test_list_collections_error() {
     assert!(result.is_err());
 }
 
-fn router_with_collection_mgmt() -> axum::Router {
-    router_with_collection_mgmt_operations(Arc::new(MockCollectionManagementOperations::new()))
-}
-
-fn router_with_collection_mgmt_operations(
-    operations: Arc<dyn CollectionManagementOperations>,
-) -> axum::Router {
-    let state = AppStateBuilder::new(
-        Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>,
-        edge::testing::edge(),
-    )
-    .with_collection_mgmt(operations)
-    .build();
-    crate::router::create_router_with_state(state)
+async fn delete_by_query(
+    query: &str,
+) -> (
+    axum::response::Response,
+    Arc<MockCollectionManagementOperations>,
+) {
+    let service = Arc::new(MockCollectionManagementOperations::new());
+    let state = AppStateBuilder::new(Arc::new(MockQueryExecutor::new()), edge::testing::edge())
+        .with_collection_mgmt(service.clone())
+        .build();
+    let response = crate::router::create_router_with_state(state)
+        .oneshot(
+            Request::delete(format!("/api/v0/collections{query}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    (response, service)
 }
 
 fn router_with_rest() -> axum::Router {
@@ -222,65 +227,72 @@ async fn collection_doc_ids_rejects_limit_above_max() {
 }
 
 #[nuclei::test]
-async fn delete_collections_by_query_returns_ok_for_single_name() {
-    let router = router_with_collection_mgmt();
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/api/v0/collections?name=Users")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+#[mantra_macros::req_test("defra.collection.delete.first_selector")]
+async fn delete_collections_uses_each_first_query_value() {
+    for (query, names, active_only) in [
+        ("?name=Users", vec!["Users"], false),
+        (
+            "?name=Users,Books&active-only=true",
+            vec!["Users", "Books"],
+            true,
+        ),
+        (
+            "?name=Users,Books&active-only=false",
+            vec!["Users", "Books"],
+            false,
+        ),
+        ("?name=Users&name=Books", vec!["Users"], false),
+        ("?name=Books&name=Users", vec!["Books"], false),
+        (
+            "?name=Users&active-only=true&active-only=false",
+            vec!["Users"],
+            true,
+        ),
+        (
+            "?active-only=false&name=Books&active-only=true",
+            vec!["Books"],
+            false,
+        ),
+        (
+            "?name=Users%2CBooks&active-only=true&name=Other&active-only=bad",
+            vec!["Users", "Books"],
+            true,
+        ),
+    ] {
+        let (response, service) = delete_by_query(query).await;
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+        let calls = service.deleted_batches();
+        let [(batch, scope)] = calls.as_slice() else {
+            panic!("{query}: {calls:?}")
+        };
+        assert_eq!(batch, &names, "{query}");
+        assert_eq!(*scope, active_only, "{query}");
+    }
 }
 
 #[nuclei::test]
-async fn delete_collections_by_query_returns_ok_for_csv_names() {
-    let router = router_with_collection_mgmt();
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/api/v0/collections?name=Users,Books&active-only=true")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-}
-
-#[nuclei::test]
-async fn delete_collections_by_query_rejects_missing_name_param() {
-    let router = router_with_collection_mgmt();
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/api/v0/collections")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[nuclei::test]
-async fn delete_collections_by_query_rejects_invalid_active_only() {
-    let router = router_with_collection_mgmt();
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/api/v0/collections?name=Users&active-only=not-a-bool")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+#[mantra_macros::req_test("defra.collection.delete.first_selector")]
+async fn invalid_delete_selectors_never_reach_collection_management() {
+    for (query, reason) in [
+        ("", "missing required 'name' query parameter"),
+        (
+            "?name=Users&active-only=not-a-bool",
+            "'active-only' must be true or false, got 'not-a-bool'",
+        ),
+        (
+            "?name=Users&active-only=bad&active-only=true",
+            "'active-only' must be true or false, got 'bad'",
+        ),
+    ] {
+        let (response, service) = delete_by_query(query).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["error"],
+            reason,
+            "{query}"
+        );
+        assert!(service.deleted_batches().is_empty(), "{query}");
+        assert!(service.dropped_collections().is_empty(), "{query}");
+    }
 }

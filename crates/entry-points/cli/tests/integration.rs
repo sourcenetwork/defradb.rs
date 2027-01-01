@@ -2,6 +2,8 @@ mod common;
 
 #[path = "integration/cli_surface_tests.rs"]
 mod cli_surface_tests;
+#[path = "integration/client_reply.rs"]
+mod client_reply;
 #[path = "integration/client_tests.rs"]
 mod client_tests;
 #[path = "integration/config_sections_tests.rs"]
@@ -28,6 +30,8 @@ mod index_output;
 mod index_vector_args;
 #[path = "integration/node_identity_tests.rs"]
 mod node_identity_tests;
+#[path = "integration/query_envelope.rs"]
+mod query_envelope;
 #[path = "integration/retry_config.rs"]
 mod retry_config;
 #[path = "integration/server_dump_tests.rs"]
@@ -39,6 +43,8 @@ mod start_tests;
 mod startup_warnings;
 #[path = "integration/storage_stats.rs"]
 mod storage_stats;
+#[path = "integration/store_compaction.rs"]
+mod store_compaction;
 #[path = "integration/tls_tests.rs"]
 mod tls_tests;
 #[path = "integration/vector_memory_budget.rs"]
