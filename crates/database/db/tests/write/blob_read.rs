@@ -451,3 +451,99 @@ fn a_document_read_by_its_id_answers_its_blob_and_leaves_out_bytes_over_the_cap(
     })
     .unwrap()
 }
+
+const OWNED_SDL: &str = "\
+    type Rec { title: String n: Int audio: Blob owner: Own }
+    type Own { name: String pic: Blob recs: [Rec] }";
+
+/// Two records of one owner, every Blob one byte over a cap of 4.
+async fn owned_over_the_cap() -> (Arc<DB>, Arc<dyn QueryExecutor>) {
+    let (db, executor) = node(OWNED_SDL, 4).await;
+    let owner = run(
+        &*executor,
+        r#"mutation { add_Own(input: {name: "ann", pic: "aGVsbG8="}) { _docID } }"#,
+    )
+    .await;
+    let owner = serde_json::to_value(&owner.data).unwrap();
+    let owner = owner["add_Own"][0]["_docID"].as_str().unwrap().to_owned();
+    for n in [1, 2] {
+        let created = run(
+            &*executor,
+            &format!(
+                r#"mutation {{ add_Rec(input: {{title: "x", n: {n}, audio: "aGVsbG8=", owner: "{owner}"}}) {{ n }} }}"#
+            ),
+        )
+        .await;
+        assert!(!created.has_errors(), "{:?}", created.errors);
+    }
+    (db, executor)
+}
+
+#[test]
+fn a_group_reports_each_related_blob_over_the_cap_once() {
+    workers::block_on(async {
+        let (_db, executor) = owned_over_the_cap().await;
+        for (request, refused) in [
+            (
+                "{ Rec(groupBy: [title]) { GROUP { owner { pic { bytes } } } } }",
+                2,
+            ),
+            (
+                "{ Rec(groupBy: [title]) { a: GROUP { owner { pic { bytes } } } b: GROUP { n } } }",
+                2,
+            ),
+            (
+                "{ Rec(groupBy: [title]) { GROUP(limit: 1) { owner { pic { bytes } } } } }",
+                1,
+            ),
+            (
+                "{ Rec(groupBy: [title]) { GROUP { owner { pic { size } } } } }",
+                0,
+            ),
+        ] {
+            let read = run(&*executor, &format!("query {request}")).await;
+            assert_eq!(read.errors.len(), refused, "{request}: {:?}", read.errors);
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_live_view_refuses_only_the_bytes_a_query_asks_for() {
+    workers::block_on(async {
+        let (db, executor) = owned_over_the_cap().await;
+        for (query, sdl) in [
+            (
+                "Rec(groupBy: [title]) { title g: GROUP { audio { hash size bytes } } }",
+                "type Grouped @materialized(if: false) { title: String g: [GroupedRec] }
+                 interface GroupedRec { audio: Blob }",
+            ),
+            (
+                "Rec { n owner { pic { hash size bytes } } }",
+                "type Owned @materialized(if: false) { n: Int owner: OwnedOwn }
+                 interface OwnedOwn { pic: Blob }",
+            ),
+        ] {
+            DbTransactionRegistry::new(Arc::clone(&db))
+                .add_view(
+                    &RequestContext::ambient(),
+                    query,
+                    sdl,
+                    None,
+                    Default::default(),
+                )
+                .await
+                .unwrap();
+        }
+        for (request, refused) in [
+            ("{ Grouped { g { audio { size } } } }", 0),
+            ("{ Grouped { g { audio { bytes } } } }", 2),
+            ("{ Owned { owner { pic { size } } } }", 0),
+            ("{ Owned { owner { pic { bytes } } } }", 2),
+        ] {
+            let read = run(&*executor, &format!("query {request}")).await;
+            assert_eq!(read.errors.len(), refused, "{request}: {:?}", read.errors);
+        }
+    })
+    .unwrap();
+}
