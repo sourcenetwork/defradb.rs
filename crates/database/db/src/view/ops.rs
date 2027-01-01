@@ -443,7 +443,11 @@ impl crate::database::DB {
         let query_str = format!(
             "query {{ {} {{ {} }} }}",
             collection.name,
-            super::selection::cache_selection(collection, &query_source.query)?
+            super::selection::cache_selection(
+                collection,
+                &query_source.query,
+                &modified_collections
+            )?
         );
 
         // Execute the view query
