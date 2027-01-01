@@ -373,13 +373,16 @@ fn a_view_only_peer_receives_the_view_and_the_view_is_added_to_sync() {
 fn a_status_wait_reads_the_view_listing() {
     let mut actions = producer_and_peer();
     actions.push(
-        status_step(
-            &[
-                (field::SERVING_DEFINITION, m::cid()),
-                (field::STAGED, json!(0)),
-            ],
-            m::object(json!({"Status": 3})),
-        )
+        ExpectViewStatus {
+            common: on("db0"),
+            ..status_step(
+                &[
+                    (field::SERVING_DEFINITION, m::cid()),
+                    (field::STAGED, json!(0)),
+                ],
+                m::object(json!({"Status": 3})),
+            )
+        }
         .into(),
     );
     TestCase {

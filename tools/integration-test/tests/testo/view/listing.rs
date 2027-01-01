@@ -6,7 +6,8 @@
 use integration_test::actions::{
     eligible_sync, view_status_field as field, Actions, AddCollection, AddDoc, AddView, Close,
     ConnectPeers, DisconnectPeers, ExpectViewStatus, GetCollections, ListViews, NewNode,
-    ReceiveView, RefreshViews, SetActiveCollectionVersion, Start, Truncate, ViewSyncRefusal,
+    PatchCollection, ReceiveView, RefreshViews, SetActiveCollectionVersion, Start, Truncate,
+    ViewSyncRefusal,
 };
 use integration_test::scenario::{captures, m, Common, Text};
 use integration_test::test_case::TestCase;
@@ -201,13 +202,47 @@ fn a_truncated_view_is_truncated_and_does_not_sync_until_a_refresh_completes() {
     ]);
 }
 
+/// Deactivating the collection a view's output was built from leaves the view
+/// serving that output and not syncing, until the collection is active again.
+#[test]
+#[mantra_macros::req_test("defra.view.status.listing.fields")]
+#[mantra_macros::req_test("defra.view.sync.eligibility.built_sources")]
+fn a_view_whose_source_is_deactivated_does_not_sync_until_it_is_active_again() {
+    let replaced = json!({
+        "ServingDefinition": reference("UserView.version"),
+        "Truncated": false,
+        "Sync": ViewSyncRefusal::SourcesReplaced.listing_sync("UserView"),
+        "SplitGroups": 0,
+        "Staged": 0,
+    });
+    run(vec![
+        users(),
+        capture("User"),
+        view("UserView", "Materialized"),
+        capture("UserView"),
+        listed(None, json!([entry("UserView", built("UserView"))])),
+        PatchCollection {
+            patch: r#"[{"op": "replace", "path": "/User/IsActive", "value": false}]"#.into(),
+            ..Default::default()
+        }
+        .into(),
+        listed(None, json!([entry("UserView", replaced)])),
+        SetActiveCollectionVersion {
+            version_id: Text::reference("User.version"),
+            ..Default::default()
+        }
+        .into(),
+        listed(None, json!([entry("UserView", built("UserView"))])),
+    ]);
+}
+
 #[test]
 #[mantra_macros::req_test("defra.view.status.listing.fields")]
 fn an_on_demand_view_serves_no_stored_definition_and_does_not_sync() {
     let on_demand = json!({
         "ServingDefinition": null,
         "Truncated": false,
-        "Sync": ViewSyncRefusal::NotMaterialized.listing_sync("UserView"),
+        "Sync": ViewSyncRefusal::NotMaterialized { storage: "OnDemand".into() }.listing_sync("UserView"),
         "SplitGroups": 0,
         "Staged": 0,
     });
@@ -261,7 +296,7 @@ fn a_waiting_switch_is_the_views_execution_until_it_completes() {
         .into(),
         AddView {
             query: "User { name }".into(),
-            sdl: "type UserView { name: String }".into(),
+            sdl: "type UserView @storage(mode: Materialized) { name: String }".into(),
             common: on("db0"),
             ..Default::default()
         }

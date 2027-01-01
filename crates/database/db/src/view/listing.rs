@@ -5,7 +5,7 @@
 use defra_core::{ActionExecution, RequestContext};
 use schema::CollectionVersion;
 use serde::{Deserialize, Serialize};
-use views::eligibility::{view_sync_eligibility, SyncStatus};
+use views::eligibility::{built_sources_refusal, view_sync_eligibility, SyncStatus};
 
 use super::ViewError;
 use crate::error::Result;
@@ -89,10 +89,20 @@ impl crate::database::DB {
         let mut listed = Vec::with_capacity(active.len());
         for view in active {
             let record = views::generation::read_record(&headstore, view.root_id).await?;
-            let refusal =
+            let serving = record.serving.as_ref().filter(|_| view.is_stored_view());
+            let mut refusal =
                 view_sync_eligibility(view, &held, self.lens_store().as_ref(), record.truncated)
                     .await?;
-            let serving = record.serving.as_ref().filter(|_| view.is_stored_view());
+            if let (None, Some(serving)) = (&refusal, serving) {
+                // The served output can be an earlier definition's, which the
+                // sources it was built from belong to.
+                let definition = versions
+                    .iter()
+                    .find(|version| version.version_id == serving.version_id);
+                if let Some(definition) = definition {
+                    refusal = built_sources_refusal(definition, serving, &held)?;
+                }
+            }
             let split_groups = match serving {
                 Some(serving) => {
                     views::single::split_groups(&headstore, view.root_id, serving.id).await?
