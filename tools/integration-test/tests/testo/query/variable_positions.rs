@@ -309,6 +309,47 @@ fn explicit_transaction_rejects_mistyped_mutation_variables() {
 
 #[test]
 #[mantra_macros::req_test("defra.query.variables.allowed-position")]
+fn an_order_alias_takes_a_variable_for_its_direction_only() {
+    let actions = vec![
+        AddCollection {
+            sdl: "type User { name: String }".into(),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query($a: String) { User(order: {_alias: $a}) { name } }".into(),
+            variables: Some(json!({"a": "name"})),
+            expected_error: Some(
+                "Variable \"$a\" of type \"String\" used in position expecting type \"JSON\""
+                    .into(),
+            ),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "mutation { add_User(input: [{name: \"Ann\"}, {name: \"Bob\"}]) { name } }"
+                .into(),
+            expected_data: json!({"add_User": [{"name": "Ann"}, {"name": "Bob"}]}),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query($d: Ordering) { User(order: {_alias: {n: $d}}) { n: name } }".into(),
+            variables: Some(json!({"d": "DESC"})),
+            expected_data: json!({"User": [{"n": "Bob"}, {"n": "Ann"}]}),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    TestCase {
+        id: integration_test::scenario_id!(),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.variables.allowed-position")]
 fn syntax_errors_keep_the_graphql_prefix() {
     let mut actions = vec![AddCollection {
         sdl: "type User { name: String }".into(),

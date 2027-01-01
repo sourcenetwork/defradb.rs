@@ -325,40 +325,51 @@ pub(super) fn build_commit_type() -> Object {
     Object::new("Commit")
         .description(d::COMMIT)
         .field(
-            null_field!("AVG", TypeRef::named_nn("Float")).argument(InputValue::new(
-                "field",
-                TypeRef::named("commitNumericFieldArg"),
-            )),
+            null_field!("AVG", TypeRef::named_nn("Float"))
+                .description(d::AVG)
+                .argument(
+                    InputValue::new("field", TypeRef::named("commitNumericFieldArg"))
+                        .description("The field to aggregate."),
+                ),
         )
         .field(
             null_field!("COUNT", TypeRef::named("Int"))
                 .description(d::COUNT)
-                .argument(InputValue::new(
-                    "field",
-                    TypeRef::named("commitCountFieldArg"),
-                )),
+                .argument(
+                    InputValue::new("field", TypeRef::named("commitCountFieldArg"))
+                        .description("The field to count."),
+                ),
         )
         .field(null_field!("GROUP", TypeRef::named_list("Commit")).description(d::GROUP_FIELD))
         .field(
-            null_field!("MAX", TypeRef::named("Float")).argument(InputValue::new(
-                "field",
-                TypeRef::named("commitNumericFieldArg"),
-            )),
+            null_field!("MAX", TypeRef::named("Float"))
+                .description(d::MAX)
+                .argument(
+                    InputValue::new("field", TypeRef::named("commitNumericFieldArg"))
+                        .description("The field to aggregate."),
+                ),
         )
         .field(
-            null_field!("MIN", TypeRef::named("Float")).argument(InputValue::new(
-                "field",
-                TypeRef::named("commitNumericFieldArg"),
-            )),
+            null_field!("MIN", TypeRef::named("Float"))
+                .description(d::MIN)
+                .argument(
+                    InputValue::new("field", TypeRef::named("commitNumericFieldArg"))
+                        .description("The field to aggregate."),
+                ),
         )
         .field(
-            null_field!("SUM", TypeRef::named_nn("Float")).argument(InputValue::new(
-                "field",
-                TypeRef::named("commitNumericFieldArg"),
-            )),
+            null_field!("SUM", TypeRef::named_nn("Float"))
+                .description(d::SUM)
+                .argument(
+                    InputValue::new("field", TypeRef::named("commitNumericFieldArg"))
+                        .description("The field to aggregate."),
+                ),
         )
         .field(null_field!("cid", TypeRef::named("String")).description(d::COMMIT_CID))
-        .field(null_field!("collectionID", TypeRef::named("String")))
+        .field(
+            null_field!("collectionID", TypeRef::named("String"))
+                .description("The ID of the collection the commit belongs to."),
+        )
         .field(
             null_field!("collectionVersionId", TypeRef::named("String"))
                 .description(d::COMMIT_COLLECTION_VERSION_ID),

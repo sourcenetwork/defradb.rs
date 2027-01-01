@@ -814,7 +814,7 @@ fn overlapping_field_conflicts_are_caught_statically() {
 }
 
 #[test]
-fn invisible_registered_scalars_work_for_variables_and_hide_from_introspection() {
+fn a_scalar_no_collection_uses_works_for_variables_and_is_listed() {
     let schema = user_schema();
 
     let ok = execute_via_production_path(
@@ -824,8 +824,8 @@ fn invisible_registered_scalars_work_for_variables_and_hide_from_introspection()
     .expect("registered Blob scalar must be valid in variable declarations");
     assert_eq!(ok, json!({ "__typename": "Query", "User": [] }));
 
-    let hidden = execute_against(&schema, r#"{ __type(name: "Blob") { name } }"#).unwrap();
-    assert_eq!(hidden, json!({ "__type": null }));
+    let listed = execute_against(&schema, r#"{ __type(name: "Blob") { name } }"#).unwrap();
+    assert_eq!(listed, json!({ "__type": { "name": "Blob" } }));
 }
 
 #[test]

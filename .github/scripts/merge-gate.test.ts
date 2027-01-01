@@ -115,6 +115,7 @@ function gateEnv(outputs: Scope): Record<string, string> {
     FEATURE_TESTS: labelled("feature_tests"),
     WASM: labelled("wasm"),
     CAR_FORMAT: labelled("car_format"),
+    INTROSPECTION: labelled("introspection"),
     LEAN: labelled("lean"),
     CONFORMANCE: labelled("conformance"),
     INTEGRATION: labelled("integration"),
@@ -149,6 +150,7 @@ test("a single pull request runs the cheap checks and none of the suite", async 
   for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
   const run = JSON.parse(outputs.run);
   expect(run.car_format).toBe(true);
+  expect(run.introspection).toBe(true);
   for (const name of ["unit_tests", "feature_checks", "feature_tests", "wasm", "lean", "conformance", "integration", "go_convert"]) {
     expect(run[name]).toBe(false);
   }
@@ -164,6 +166,7 @@ test("a check that ran on a single pull request still fails the merge", async ()
     ["C_API", "C API compatibility"],
     ["FORMAT", "Format and scripts"],
     ["CAR_FORMAT", "CAR format check"],
+    ["INTROSPECTION", "Introspection snapshot"],
     ["CI_SCOPE", "CI scope"],
   ]) {
     const run = gateRun(outputs, { [job]: "failure" });
@@ -173,6 +176,7 @@ test("a check that ran on a single pull request still fails the merge", async ()
   // A cancelled or skipped required job is no pass either.
   expect(gateRun(outputs, { FORMAT: "skipped" }).exitCode).toBe(1);
   expect(gateRun(outputs, { CAR_FORMAT: "skipped" }).exitCode).toBe(1);
+  expect(gateRun(outputs, { INTROSPECTION: "skipped" }).exitCode).toBe(1);
   expect(gateRun(outputs, { CI_SCOPE: "cancelled" }).exitCode).toBe(1);
 });
 
@@ -183,6 +187,7 @@ test("ci:fast runs the fast checks on a single pull request", async () => {
   for (const name of ["code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
   const run = JSON.parse(outputs.run);
   expect(run.car_format).toBe(true);
+  expect(run.introspection).toBe(true);
   for (const name of ["unit_tests", "feature_checks", "feature_tests", "wasm", "lean", "conformance", "integration", "go_convert"]) {
     expect(run[name]).toBe(false);
   }
@@ -232,7 +237,7 @@ test("a middle stack member runs no suite, whatever its labels", async () => {
       const outputs = await scope("pull_request", [], { labels, prStack: { number: 9, position, size: 3 }, base: "release/1.0" });
       expect(outputs.single).toBe("true");
       for (const name of ["fast", "code_shape", "full", "heavy"]) expect(outputs[name]).toBe("false");
-      expect(Object.entries(JSON.parse(outputs.run)).every(([name, wanted]) => wanted === (name === "car_format"))).toBe(true);
+      expect(Object.entries(JSON.parse(outputs.run)).every(([name, wanted]) => wanted === ["car_format", "introspection"].includes(name))).toBe(true);
       const run = gateRun(outputs);
       expect(run.exitCode).toBe(0);
       expect(run.stdout.toString()).toContain("::notice title=Single pull request::");

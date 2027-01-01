@@ -608,7 +608,7 @@ jobs:
             // single pull request.
             // A single pull request asks for none of them: besides Merge gate's own
             // checks, Format and scripts, C API compatibility and the cheap CAR
-            // format check, it runs only the jobs its ci:<job> labels name. A pull
+            // format and introspection checks, it runs only the jobs its ci:<job> labels name. A pull
             // request in the middle of a stack reads no labels, so it runs those same
             // checks and nothing else. `ci:fast` turns the fast checks on for
             // a single pull request; its ci: label still waits for approval.
@@ -651,7 +651,8 @@ jobs:
             core.setOutput('nextest_archive', labels.includes('ci:nextest-archive') ? 'true' : 'false');
             // Every pull request, including one in the middle of its stack, checks
             // the CAR backup sample on a hosted runner, so a stale sample fails the
-            // pull request rather than ejecting a queue group.
+            // pull request rather than ejecting a queue group. The GraphQL schema
+            // clients introspect is checked the same way.
             const run = {
               // Unit tests are a tree job, so the suite runs them; ci:unit-test
               // runs them alone on a single pull request.
@@ -660,6 +661,7 @@ jobs:
               feature_tests: want('feature-tests'),
               wasm: want('wasm'),
               car_format: want('car-format') || pr,
+              introspection: heavy || pr,
               lean: want('lean'),
               // The io variants are Conformance lanes, so their label runs Conformance.
               conformance: want('conformance') || want('io-variants'),
@@ -1569,6 +1571,29 @@ jobs:
           frames="$(cat "$file.frames")"
           test "$frames" -gt 1
 
+  # What a GraphQL client introspects from a schema, against the committed
+  # snapshot `just update-introspection-snapshot` writes. It builds one crate and
+  # starts no node, so every pull request runs it, a single one included: a lost
+  # directive, type or description fails the pull request that loses it (#5282).
+  introspection:
+    name: Introspection snapshot
+    needs: ci-scope
+    if: ${{ !cancelled() && !failure() && fromJson(needs.ci-scope.outputs.run).introspection }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: introspection
+          save-if: ${{ env.SAVE_CACHE == 'true' }}
+      - uses: ./.github/actions/cargo-deps
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Check the introspected GraphQL schema
+        run: cargo nextest run -p query --lib -E 'test(/^runner::introspection::/)'
+
   lean-conformance:
     name: Lean Conformance
     needs: ci-scope
@@ -2206,6 +2231,7 @@ jobs:
       - feature-tests
       - wasm-check
       - car-format
+      - introspection
       - lean-conformance
       - conformance
       - integration
@@ -2351,6 +2377,7 @@ jobs:
           RUN_FEATURE_TESTS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_tests }}
           RUN_WASM: ${{ fromJson(needs.ci-scope.outputs.run || '{}').wasm }}
           RUN_CAR_FORMAT: ${{ fromJson(needs.ci-scope.outputs.run || '{}').car_format }}
+          RUN_INTROSPECTION: ${{ fromJson(needs.ci-scope.outputs.run || '{}').introspection }}
           RUN_LEAN: ${{ fromJson(needs.ci-scope.outputs.run || '{}').lean }}
           RUN_CONFORMANCE: ${{ fromJson(needs.ci-scope.outputs.run || '{}').conformance }}
           RUN_INTEGRATION: ${{ fromJson(needs.ci-scope.outputs.run || '{}').integration }}
@@ -2374,6 +2401,7 @@ jobs:
           FEATURE_TESTS: ${{ needs.feature-tests.result }}
           WASM: ${{ needs.wasm-check.result }}
           CAR_FORMAT: ${{ needs.car-format.result }}
+          INTROSPECTION: ${{ needs.introspection.result }}
           LEAN: ${{ needs.lean-conformance.result }}
           CONFORMANCE: ${{ needs.conformance.result }}
           INTEGRATION: ${{ needs.integration.result }}
@@ -2412,6 +2440,7 @@ jobs:
           check "Feature tests" "$FEATURE_TESTS" "$RUN_FEATURE_TESTS"
           check "WASM Build Check" "$WASM" "$RUN_WASM"
           check "CAR format check" "$CAR_FORMAT" "$RUN_CAR_FORMAT"
+          check "Introspection snapshot" "$INTROSPECTION" "$RUN_INTROSPECTION"
           check "Lean Conformance" "$LEAN" "$RUN_LEAN"
           check "Conformance" "$CONFORMANCE" "$RUN_CONFORMANCE"
           check "Integration" "$INTEGRATION" "$RUN_INTEGRATION"

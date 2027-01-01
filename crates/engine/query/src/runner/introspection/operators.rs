@@ -185,10 +185,10 @@ macro_rules! list_operator_block {
                     InputValue::new("_none", TypeRef::named($element_block))
                         .description(super::descriptions::NONE_OPERATOR),
                 )
-                .field(InputValue::new(
-                    "_count",
-                    TypeRef::named("IntOperatorBlock"),
-                ))
+                .field(
+                    InputValue::new("_count", TypeRef::named("IntOperatorBlock"))
+                        .description("Filter by the number of items in the array."),
+                )
         }
     };
 }
@@ -212,12 +212,6 @@ scalar_operator_block!(
     build_int_operator_block,
     "IntOperatorBlock",
     "Int",
-    comparison
-);
-scalar_operator_block!(
-    build_float_operator_block,
-    "FloatOperatorBlock",
-    "Float",
     comparison
 );
 scalar_operator_block!(

@@ -56,6 +56,9 @@
             { path: "crates/engine/query/src/planner/index_selection/", source: "content", pattern: "*/tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
+            // The introspected schema against its snapshot and the SDL parser's own
+            // directive lists, which a testo client cannot read.
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/snapshot_tests.rs" },
             // Testo can resume a page but cannot inspect its storage seek bytes.
             { path: "crates/engine/query/src/planner/builder/cursor/", source: "content", pattern: "*/round_trip.rs" },
             // The transaction test pins an inactive writer during definition deletion.

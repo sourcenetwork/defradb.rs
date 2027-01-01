@@ -535,6 +535,32 @@ In `_commits { links { fieldName delta } heads { delta } }`, each link and head 
 
 Introspection describes, in Go DefraDB's words (the only reference so far), every type, field, argument, input field and enum value both schemas share: collection objects (`_docID`, `_deleted`, `_version`, `GROUP` and the aggregates), filter, selector and operator blocks, `Commit`, `Signature`, the `_commits` query, mutations, `Ordering` and the custom scalars. A GraphQL client such as GraphiQL shows them in its docs pane. Exceptions: the built-in `ID`, `Int`, `Float` and `String` scalars keep async-graphql's texts, `docID` on update and delete is one ID in defradb.rs and is described as one, and `BlobOperatorBlock` says Blob where Go says String (#2106).
 
+# `defra.request.introspection_directives`: Introspection lists DefraDB's own directives
+
+- **Parents:** ["defra.request"]
+- **Scenarios:** ["query::schema_descriptions::introspection_lists_the_directives_of_defradb"]
+
+`__schema { directives }` lists the five standard directives and every directive DefraDB accepts in an SDL (`@primary`, `@relation`, `@crdt`, `@default`, `@constraints`, `@immutable`, `@index`, `@encryptedIndex`, `@fulltext`, `@embedding`, `@chunk`, `@pieces`, `@policy`, `@governed`, `@materialized`, `@branchable`, `@dagless`, `@retention`, `@downsample`) or on a request (`@explain`, `@exhaustive`, `@export`). Each has its locations, its arguments and a description, and so do the types its arguments use. Scalar, filter and directive types are listed even when no collection uses them. An introspection request itself still takes only the standard directives: `query @exhaustive { __schema { ... } }` fails with `Unknown directive "exhaustive"`.
+
+Names, types and descriptions are Go's where Go has them. Arguments and types Go leaves undescribed get a description, and what only defradb.rs accepts is added, such as `@crdt(custom:)` and `@policy` on a field. The other differences are:
+
+- An entry of `@index(includes:)` is the scalar `IndexInclude`, not Go's input object `IndexField`, because it is a field name or `{field, direction}`.
+- `@embedding(template:)` is described as not applied rather than ignored, because a template on a `@chunk` field is refused.
+- `VectorIndexAlgorithm` lists the names defradb.rs reads (`HNSW`, `FLAT`, ...), where Go lists `hnsw`.
+- `@materialized` and `@branchable` don't say that repeated directives are combined, because defradb.rs doesn't combine them.
+
+# `defra.request.introspection_name_clash`: A collection can have the name of a directive's type
+
+- **Parents:** ["defra.request"]
+
+A collection named like a type that only directive arguments use, such as `Any` or `IndexKind`, keeps its name in the GraphQL schema. The directive's type is listed as `AnyDirective` instead, with underscores added when that name is taken too, and the directives' arguments refer to it by that name. A type that queries use too, such as `Ordering`, or `VectorDistanceMetric` when a collection has a numeric list field, is not renamed.
+
+# `defra.request.introspection_snapshot`: A change to the introspected schema is deliberate
+
+- **Parents:** ["defra.request"]
+
+The response to a full introspection query, for a schema with scalar, list and vector fields and a relation, is the one in `crates/engine/query/tests/snapshots/introspection.json`. CI checks this on every pull request. No listed object, input object or enum is empty when every collection has a field, because GraphQL tools reject such a schema. `just update-introspection-snapshot` rewrites the file after an intended change.
+
 # `defra.request.relation_field_args`: Introspection shows the arguments of relation fields
 
 - **Parents:** ["defra.request"]

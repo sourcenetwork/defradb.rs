@@ -1,3 +1,4 @@
+use super::descriptions as d;
 use super::schema_model::{
     EnumDef as Enum, EnumValueDef as EnumItem, InputObjectDef as InputObject,
     InputValueDef as InputValue, TypeDef as Type, TypeRef,
@@ -206,10 +207,15 @@ const SIMILARITY_VECTOR_DESCRIPTION: &str = "\nThe vector to compare the field's
 /// Go's name, so a query written against either runtime introspects the same
 /// type. Built from `DistanceMetric::ALL`, so a new metric appears here without
 /// another edit.
-fn vector_distance_metric_enum() -> Enum {
-    let mut enum_type = Enum::new("VectorDistanceMetric");
+pub(super) fn vector_distance_metric_enum() -> Enum {
+    let mut enum_type = Enum::new("VectorDistanceMetric")
+        .description("How the distance between two vectors is measured.");
     for metric in schema::DistanceMetric::ALL {
-        enum_type = enum_type.item(EnumItem::new(metric.as_str()));
+        enum_type = enum_type.item(EnumItem::new(metric.as_str()).description(match metric {
+            schema::DistanceMetric::Cosine => d::METRIC_COSINE,
+            schema::DistanceMetric::Euclidean => d::METRIC_EUCLIDEAN,
+            schema::DistanceMetric::Dot => d::METRIC_DOT,
+        }));
     }
     enum_type
 }
@@ -224,6 +230,11 @@ pub(super) fn build_numeric_fields_enum(collection: &CollectionVersion) -> Enum 
         if is_numeric {
             enum_type = enum_type.item(EnumItem::new(&field.name));
         }
+    }
+
+    // An aggregate over GROUP can also read the aggregates its inner groups select.
+    for name in ["COUNT", "SUM", "AVG", "MIN", "MAX"] {
+        enum_type = enum_type.item(EnumItem::new(name));
     }
 
     enum_type

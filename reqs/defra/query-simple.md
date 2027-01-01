@@ -638,7 +638,7 @@ Divergences from Go, kept on purpose: a transient failure of a subscription's op
 # `defra.query.variables.allowed-position`: Variable declarations fit every use
 
 - **Parents:** ["go.query.simple.filter"]
-- **Scenarios:** ["query.variable_positions.mistyped_variables_are_rejected", "query.variable_positions.doc_id_spellings_are_checked_as_doc_id", "query.variable_positions.compatible_variable_wrappers_are_accepted", "query.variable_positions.explicit_transaction_rejects_mistyped_query_variables", "query.variable_positions.explicit_transaction_rejects_mistyped_mutation_variables", "query.variable_positions.syntax_errors_keep_the_graphql_prefix", "query.variable_positions.directives_and_skipped_selections_are_checked"]
+- **Scenarios:** ["query.variable_positions.mistyped_variables_are_rejected", "query.variable_positions.doc_id_spellings_are_checked_as_doc_id", "query.variable_positions.compatible_variable_wrappers_are_accepted", "query.variable_positions.an_order_alias_takes_a_variable_for_its_direction_only", "query.variable_positions.explicit_transaction_rejects_mistyped_query_variables", "query.variable_positions.explicit_transaction_rejects_mistyped_mutation_variables", "query.variable_positions.syntax_errors_keep_the_graphql_prefix", "query.variable_positions.directives_and_skipped_selections_are_checked"]
 
 Reported in [#3259](https://github.com/sourcenetwork/defradb.rs/issues/3259).
 
