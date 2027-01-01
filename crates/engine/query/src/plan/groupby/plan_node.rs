@@ -173,21 +173,25 @@ impl PlanNode for GroupByNode {
 
         // Return the representative document for the current group
         self.current_doc = std::mem::take(&mut self.groups[self.position].1.representative);
-        // Taken from the documents below, so that none is reported twice.
-        self.current_doc.take_refusals();
+        // The group reports what it shows, which its first document alone cannot tell.
+        self.current_doc.drop_refusals();
 
         // Populate _group field(s) — one per alias
         let group_docs = &self.groups[self.position].1.docs;
         let mut refusals = GroupRefusals::default();
-        if let Some(first) = group_docs.first().filter(|_| self.answers_related) {
-            refusals.join(first);
+        if let Some(first) = group_docs.first() {
+            let joined = self.document_mapping.render_keys.iter();
+            for key in joined.filter(|key| key.blob.is_none()) {
+                refusals.join(first, key.index);
+                self.current_doc.refuse(key.index, refusals.take());
+            }
         }
         for alias in &self.group_aliases {
             let group_array =
                 self.build_group_array(group_docs, alias.index, Some(alias), &mut refusals)?;
             self.current_doc.set(alias.index, group_array);
+            self.current_doc.refuse(alias.index, refusals.take());
         }
-        self.current_doc.refuse(refusals.into_inner());
 
         self.position += 1;
         Ok(true)
