@@ -8,14 +8,13 @@ use std::cell::RefCell;
 use async_trait::async_trait;
 use datastore::{BasicTxn, NamespaceView};
 use futures::future::LocalBoxFuture;
-use rapidhash::RapidHashSet;
 use storage::corekv::OnCommit;
 use views::generation::{sweep_page, SweptPage};
 
 use crate::database::DB;
 use crate::error::{Error, Result};
 use crate::index::pages::{Page, PAGE_ITEMS};
-use crate::owed::{Drive, PageSize, Progress, Target, TurnReport};
+use crate::owed::{Drive, Progress, Target, TurnReport};
 
 /// The sweep's one target: it covers every view.
 pub(crate) const TARGET: Target = Target {
@@ -86,8 +85,7 @@ impl Drive for ViewSweepDrive {
         _label: &'a str,
         _target: Target,
         pages: usize,
-        _skip: RapidHashSet<u64>,
-        size: PageSize,
+        page: crate::owed::Page,
     ) -> LocalBoxFuture<'a, TurnReport<String>> {
         Box::pin(async move {
             let mut report = TurnReport {
@@ -95,11 +93,11 @@ impl Drive for ViewSweepDrive {
                 moved: Vec::new(),
                 failed: Vec::new(),
                 carried: false,
-                size,
+                size: page.size,
                 emptied: false,
                 broke: None,
             };
-            let mut items = size.entries().min(PAGE_ITEMS);
+            let mut items = page.size.entries().min(PAGE_ITEMS);
             for _ in 0..pages {
                 let after = self.after.borrow().clone();
                 let page = match db.run_page(SweepPage { after }, &mut items).await {
