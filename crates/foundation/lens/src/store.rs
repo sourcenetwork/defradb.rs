@@ -66,6 +66,8 @@ pub trait TransformStore: Send + Sync {
     /// Register a lens transform under a specific ID.
     ///
     /// Used for P2P sync where the transform ID is the Go-generated IPLD CID.
+    /// Both memory and Wasmtime stores accept an occupied ID without
+    /// replacing its modules. Remove it first to register a different list.
     async fn add_with_id(&self, id: TransformId, config: LensConfig) -> Result<()>;
 
     /// List all registered transforms.
@@ -183,7 +185,7 @@ impl TransformStore for MemoryTransformStore {
     }
 
     async fn add_with_id(&self, id: TransformId, config: LensConfig) -> Result<()> {
-        self.transforms.insert(id, config);
+        self.transforms.insert_if_absent(id, config);
         Ok(())
     }
 

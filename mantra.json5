@@ -83,6 +83,8 @@
             // is awaited under a deadline and a latch, which no testo client
             // configures (a node's shutdown is one caller of it).
             { path: "crates/foundation/workers/", source: "content", pattern: "*.rs" },
+            // Only native fixtures control individual Wasmtime store registrations.
+            { path: "crates/foundation/lens/src/wasm/", source: "content", pattern: "*/tests.rs" },
             // DB fixtures control encoded priorities, history pages and dependency commits.
             // The chunk follow and delete checks install a misreporting cutter in memory to
             // prove a cut refuses a bad hash where a testo client cannot toggle one.
