@@ -4,10 +4,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
+use crate::collection::Collection;
 use crate::database::DB;
 use crate::index::vector::engine::diskann::{MergeOutcome, MAX_PLAN_PENDING};
 use crate::index::vector::index::VectorIndex;
-use schema::VectorAlgorithm;
+use crate::txn::DbTxn;
+use schema::{IndexDescription, VectorAlgorithm};
 
 /// How often the sweep looks for due rebuilds when no interval is
 /// configured. A due check is one meta read per HNSW index, so a short
@@ -27,11 +29,17 @@ async fn yield_between_indexes() {
 
 /// Logs and counts a DiskANN merge that did not commit, and returns the
 /// reason it counted it under: `conflict` for a conflict with a concurrent
-/// update, logged at `warn`, which the next sweep retries, and `failed` for
+/// update, or for a merge `overtaken` by a drop or a reindex clearing its
+/// index, logged at `warn`, which the next sweep retries, and `failed` for
 /// anything else, logged at `error` because the next sweep plans the same
 /// merge again.
-pub fn report_merge_failure(collection: &str, index: &str, error: &crate::Error) -> &'static str {
-    if error.is_txn_conflict() {
+pub fn report_merge_failure(
+    collection: &str,
+    index: &str,
+    error: &crate::Error,
+    overtaken: bool,
+) -> &'static str {
+    if overtaken || error.is_txn_conflict() {
         telemetry::record_vector_merge_error(collection, index, "conflict");
         tracing::warn!(collection, index, error = %error, "DiskANN merge conflicted, retrying next sweep");
         "conflict"
@@ -40,6 +48,70 @@ pub fn report_merge_failure(collection: &str, index: &str, error: &crate::Error)
         tracing::error!(collection, index, error = %error, "DiskANN merge failed; its pending backlog is not draining");
         "failed"
     }
+}
+
+/// A DiskANN merge that did not commit.
+struct FailedMerge {
+    error: crate::Error,
+    /// Whether a reindex that rebuilds the index, one no unique index had
+    /// stopped, was owed in the transaction the merge failed on.
+    reindex_owed: bool,
+}
+
+impl From<crate::Error> for FailedMerge {
+    fn from(error: crate::Error) -> Self {
+        Self {
+            error,
+            reindex_owed: false,
+        }
+    }
+}
+
+impl FailedMerge {
+    /// The failure of a merge step on `txn`, which is discarded. The owed
+    /// reindex is read there, so it is what the step saw: by the time the
+    /// failure is reported the reindex that cleared the index may have
+    /// finished (`proofs/tla/DiskAnnMergeReport.tla`). A record that cannot be
+    /// read leaves the failure reported as one.
+    async fn on(txn: DbTxn, collection_id: &str, index_id: u32, error: crate::Error) -> Self {
+        let owed = match txn.systemstore() {
+            Ok(systemstore) => {
+                crate::definition::migration::reindex_rebuilds(
+                    &systemstore,
+                    collection_id,
+                    index_id,
+                )
+                .await
+            }
+            Err(unread) => Err(unread),
+        };
+        let reindex_owed = owed.unwrap_or_else(|unread| {
+            tracing::warn!(
+                collection_id,
+                index_id,
+                error = %unread,
+                "cannot read the owed reindex; the failed DiskANN merge is reported as a failure"
+            );
+            false
+        });
+        let _ = txn.discard();
+        Self {
+            error,
+            reindex_owed,
+        }
+    }
+}
+
+/// Commits a merge's transaction, then gives back the shared codes the merge
+/// made old. A merge that does not commit releases nothing.
+async fn commit_merge(
+    txn: DbTxn,
+    index: &VectorIndex,
+    merged: MergeOutcome,
+) -> crate::error::Result<MergeOutcome> {
+    txn.commit().await?;
+    index.release_merged_codes(&merged);
+    Ok(merged)
 }
 
 /// How much one sweep does for one DiskANN index before it moves on, so one
@@ -172,10 +244,22 @@ impl DB {
                     };
                 index.defer_through(self.owed.requests.backlogs());
                 if vector.algorithm == VectorAlgorithm::DiskAnn {
+                    // The merge reads the codes searches keep in memory rather
+                    // than one point read each.
+                    index = index.with_code_caches(self.vector_codes());
+                    // The index may have been dropped while this yielded, and
+                    // its caches evicted before they were made again here. A
+                    // drop publishes the definition before it evicts, so
+                    // looking after making them misses none.
+                    if !self.holds_index(&name, &collection, desc.id)? {
+                        self.vector_codes()
+                            .evict(collection.resolved_root_id(), desc.id);
+                        continue;
+                    }
                     if let Some(bytes) = self.options().vector_merge_budget {
                         index = index.with_merge_budget(bytes);
                     }
-                    self.merge_diskann(&name, &desc.name, &index).await;
+                    self.merge_diskann(&name, &collection, desc, &index).await;
                     continue;
                 }
                 let txn = match self.new_txn(false).await {
@@ -239,6 +323,20 @@ impl DB {
         Ok(())
     }
 
+    /// Whether the collection named `name` is still the one `collection` was
+    /// read from, with the index `index_id`.
+    fn holds_index(
+        &self,
+        name: &str,
+        collection: &Collection,
+        index_id: u32,
+    ) -> crate::error::Result<bool> {
+        Ok(self.get_collection(name)?.is_some_and(|now| {
+            now.resolved_root_id() == collection.resolved_root_id()
+                && now.get_indexes().iter().any(|index| index.id == index_id)
+        }))
+    }
+
     /// Merges one DiskANN index a plan at a time until nothing is pending or
     /// a sweep's worth of work is done. A merge stops at its byte budget
     /// rather than outgrow what one write may log, so a large backlog takes
@@ -246,35 +344,69 @@ impl DB {
     /// linked, and the next plans from what is left.
     ///
     /// A conflict with an update to a node being merged is logged at `warn`
-    /// and retried next sweep. Any other failure is logged at `error`,
-    /// because the next sweep plans the same merge again and a merge that
-    /// cannot commit leaves the backlog where it is. Both are counted in
-    /// `defradb.vector.merge.errors`.
-    async fn merge_diskann(&self, collection: &str, name: &str, index: &VectorIndex) {
+    /// and retried next sweep. So is a merge that failed because its index was
+    /// being cleared, not because it is damaged: the index is no longer there,
+    /// or a reindex that rebuilds it was owed and had not stopped. Any other
+    /// failure is logged at `error`, one under a reindex that stopped at a
+    /// unique index included, because the next sweep plans the same merge
+    /// again and a merge that cannot commit leaves the backlog where it is.
+    /// All are counted in `defradb.vector.merge.errors`. Returns the reason a
+    /// failed merge was counted under.
+    async fn merge_diskann(
+        &self,
+        name: &str,
+        collection: &Collection,
+        desc: &IndexDescription,
+        index: &VectorIndex,
+    ) -> Option<&'static str> {
         let mut sweep = SweepWork::default();
         while sweep.due() {
-            match self.merge_diskann_once(index).await {
+            match self
+                .merge_diskann_once(collection.collection_id(), desc.id, index)
+                .await
+            {
                 Ok(Some(merged)) => sweep.took(&merged),
-                Ok(None) => return,
-                Err(error) => {
-                    report_merge_failure(collection, name, &error);
-                    return;
+                Ok(None) => break,
+                Err(failed) => {
+                    // A drop publishes the definition before it clears, and
+                    // never gives the ID out again, so looking now misses none.
+                    let overtaken = failed.reindex_owed
+                        || matches!(self.holds_index(name, collection, desc.id), Ok(false));
+                    return Some(report_merge_failure(
+                        name,
+                        &desc.name,
+                        &failed.error,
+                        overtaken,
+                    ));
                 }
             }
         }
+        None
     }
 
     /// Plans on a read-only snapshot and applies the plan on a write
     /// transaction, so writers appending to the pending set meanwhile neither
-    /// abort the merge nor are aborted by it. `None` when nothing was due.
-    async fn merge_diskann_once(&self, index: &VectorIndex) -> crate::Result<Option<MergeOutcome>> {
+    /// abort the merge nor are aborted by it. `None` when nothing was due. The
+    /// codes a committed merge made old leave the node's memory with it.
+    async fn merge_diskann_once(
+        &self,
+        collection_id: &str,
+        index_id: u32,
+        index: &VectorIndex,
+    ) -> Result<Option<MergeOutcome>, FailedMerge> {
         let snapshot = self.new_txn(true).await?;
         let plan: crate::Result<_> = match snapshot.datastore() {
             Ok(mut view) => index.merge_plan(&mut view).await,
             Err(error) => Err(error),
         };
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(error) => {
+                return Err(FailedMerge::on(snapshot, collection_id, index_id, error).await)
+            }
+        };
         let _ = snapshot.discard();
-        let Some(plan) = plan? else {
+        let Some(plan) = plan else {
             return Ok(None);
         };
 
@@ -285,13 +417,9 @@ impl DB {
         };
         let merged = match merged {
             Ok(merged) => merged,
-            Err(error) => {
-                let _ = txn.discard();
-                return Err(error);
-            }
+            Err(error) => return Err(FailedMerge::on(txn, collection_id, index_id, error).await),
         };
-        txn.commit().await?;
-        Ok(Some(merged))
+        Ok(Some(commit_merge(txn, index, merged).await?))
     }
 }
 
@@ -335,3 +463,15 @@ mod tests {
         assert_eq!(merges_in_a_sweep(1), SweepWork::MAX_MERGES);
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/vector/sweep_drop.rs"]
+mod sweep_drop_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/vector/sweep_overtaken.rs"]
+mod sweep_overtaken_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/vector/sweep_release.rs"]
+mod sweep_release_tests;

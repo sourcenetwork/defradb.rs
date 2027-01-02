@@ -54,7 +54,8 @@ Clean == /\ opened /\ debt # None /\ Bug # "no resume"
 \* A generation restarts at zero in every epoch, so a cache keyed on the
 \* generation alone matches a copy from any epoch. Hit(at) is whether a cache
 \* taken at epoch `at` is used: the code compares the epoch too (cache.rs
-\* get_at, pending_cache.rs Tag); the planted bug compares only the generation.
+\* get_at and pending_cache.rs Tag compare codec.rs Version); the planted bug
+\* compares only the generation.
 Hit(at, bug) == at # None /\ (Bug = bug \/ at = live)
 \* A search uses its loaded codes on a hit and reloads them from the live
 \* epoch on a miss; using a copy from another epoch is the violation.

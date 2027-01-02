@@ -288,7 +288,7 @@ fn a_dense_query_embeds_with_its_vector_fields_settings() {
             .unwrap();
         assert_eq!(result.embedding_model, "text-embedding-3-small");
         let sent = requests.try_recv().unwrap();
-        assert_eq!(sent.header("authorization"), Some("Bearer node-secret"));
+        assert_eq!(sent.header("authorization"), None);
         assert_eq!(
             sent.body,
             json!({"input": "question", "model": "text-embedding-3-small"})
@@ -306,7 +306,7 @@ fn a_dense_query_embeds_with_its_vector_fields_settings() {
         assert!(requests.try_recv().is_none());
 
         // Naming the field's own provider and model is accepted, and an
-        // endpoint naming the field's own differently keeps the API key.
+        // trailing slash does not make the collection endpoint trusted.
         let restated = request
             .clone()
             .with_embedding_provider("openai")
@@ -315,10 +315,7 @@ fn a_dense_query_embeds_with_its_vector_fields_settings() {
         db::hybrid_search_dense(&runner, &config, Some(&field), &restated)
             .await
             .unwrap();
-        assert_eq!(
-            requests.try_recv().unwrap().header("authorization"),
-            Some("Bearer node-secret")
-        );
+        assert_eq!(requests.try_recv().unwrap().header("authorization"), None);
 
         // An endpoint other than the field's gets the field's provider and
         // model, but not the node's API key.

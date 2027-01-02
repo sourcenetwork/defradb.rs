@@ -1042,12 +1042,7 @@ impl<'a> SdlParser<'a> {
             },
             "DateTime" => match value {
                 graphql_parser::schema::Value::String(s) => {
-                    // Normalize to RFC3339 format to match Go's time.Time serialization.
-                    // Go parses the datetime string into time.Time then formats it back,
-                    // which drops trailing zeros in the fractional seconds.
-                    // Parse as DateTime and re-format, or pass through if it's a special value.
-                    let normalized = normalize_datetime_string(s);
-                    Ok(serde_json::Value::String(normalized))
+                    Ok(serde_json::Value::String(normalize_datetime_string(s)))
                 }
                 // Accept Enum for special values like UTC_NOW
                 graphql_parser::schema::Value::Enum(s) => Ok(serde_json::Value::String(s.clone())),

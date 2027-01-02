@@ -306,11 +306,23 @@ fn a_conflicting_merge_is_counted_as_a_conflict_and_any_other_as_failed() {
 
     let before = telemetry::vector_merge_error_count();
     let conflict = db::Error::from(query::txn::OwnerChanged);
-    assert_eq!(report_merge_failure("Item", "idx", &conflict), "conflict");
+    assert_eq!(
+        report_merge_failure("Item", "idx", &conflict, false),
+        "conflict"
+    );
     assert_eq!(telemetry::vector_merge_error_count() - before, 1);
     let failure = db::Error::Other("the write is too large".into());
-    assert_eq!(report_merge_failure("Item", "idx", &failure), "failed");
+    assert_eq!(
+        report_merge_failure("Item", "idx", &failure, false),
+        "failed"
+    );
     assert_eq!(telemetry::vector_merge_error_count() - before, 2);
+    // The same error from a merge a drop or a reindex overtook is a conflict.
+    assert_eq!(
+        report_merge_failure("Item", "idx", &failure, true),
+        "conflict"
+    );
+    assert_eq!(telemetry::vector_merge_error_count() - before, 3);
 }
 
 /// A plan reads at most what the merge budget lets its merge truncate, so a

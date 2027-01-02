@@ -42,6 +42,15 @@ fn refuse_foreign_key(foreign_key: &ParsedForeignKey) -> Result<(), PgCompatErro
 pub(super) fn translate_create_table(
     ct: &sqlparser::ast::CreateTable,
 ) -> Result<SqlStatement, PgCompatError> {
+    // A row query selects the final identifier as a GraphQL root field.
+    if let Some(name) = ct.name.0.last().and_then(|part| part.as_ident()) {
+        if matches!(name.value.as_str(), "__schema" | "__type" | "__typename") {
+            return Err(PgCompatError::UnsupportedSql(
+                "table name is reserved for GraphQL introspection".into(),
+            ));
+        }
+    }
+
     if ct.query.is_some() {
         return Err(PgCompatError::UnsupportedSql(
             "CREATE TABLE AS is not supported".into(),
