@@ -19,6 +19,11 @@ are zero). Mutation responses use it since c41d3bf82; the tests are
 crates/building-blocks/document/tests/integration/encoding_tests.rs and the mutation DateTime scenarios.
 The model works on the fraction digits as a list of characters: it proves the
 trim, not how the Rust code finds the dot and the zone in the string.
+
+For SDL defaults, crates/engine/query/src/sdl_parse/helpers.rs
+`normalize_datetime_string` converts the parsed time to UTC before using
+this formatter. We count whole seconds from a common origin so crossing
+midnight needs no special case. Chrono handles calendar parsing and printing.
 -/
 
 namespace Rfc3339Nano
@@ -56,6 +61,22 @@ theorem trim_restores (digits : List Char) :
   -- Reversed, this is `takeWhile ++ dropWhile`, which is the whole list.
   unfold trim removed
   rw [← List.reverse_append, List.takeWhile_append_dropWhile, List.reverse_reverse]
+
+-- A clock in a zone east of UTC reads ahead by the signed offset in seconds.
+def localClock (instant offset : Int) : Int := instant + offset
+
+-- Printing Z means subtracting the zone offset and trimming only the fraction.
+def utcDefault (clock offset : Int) (digits : List Char) : Int × List Char :=
+  (clock - offset, trim digits)
+
+-- Reading the UTC seconds and padding the fraction restores the exact instant.
+theorem default_round_trip (instant offset : Int) (digits : List Char) :
+    -- Start with the clock reading the author supplied in their zone.
+    let printed := utcDefault (localClock instant offset) offset digits
+    -- The restored parts must agree down to the last digit.
+    (printed.1, printed.2 ++ (removed digits).reverse) = (instant, digits) := by
+  -- Subtraction cancels the offset and the earlier trim proof restores the digits.
+  simp [utcDefault, localClock, trim_restores]
 
 -- Dropping zeros from a list of only zeros leaves nothing.
 theorem drop_zeros_of_all_zero (l : List Char) (h : ∀ c ∈ l, c = '0') :

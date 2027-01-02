@@ -93,6 +93,7 @@ mod remove_indexed_field;
 mod resume_after_open;
 mod status;
 mod unique_batch_rollback;
+mod unique_composite_update;
 mod unique_refusal_code;
 mod unique_writer;
 mod update_filter;
