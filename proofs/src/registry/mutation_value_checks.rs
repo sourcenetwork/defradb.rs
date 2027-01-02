@@ -6,6 +6,24 @@ pub(super) const CRATES: &str = "document, defra-core, query";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Mutation value checks",
+        name: "Rfc3339Nano.default_round_trip",
+        axis: Lean,
+        anchor: "crates/engine/query/src/sdl_parse/helpers.rs normalize_datetime_string; crates/building-blocks/document/src/encoding.rs format_time_rfc3339_nano",
+        model_ref: "Rfc3339Nano (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Mutation value checks",
+        name: "INV_SameInstant / INV_ShortestFraction",
+        axis: Tla,
+        anchor: "crates/engine/query/src/sdl_parse/helpers.rs normalize_datetime_string; crates/building-blocks/document/src/encoding.rs format_time_rfc3339_nano",
+        model_ref: "MC_DateTimeDefault_{Green,Red_LocalClock,Red_Untrimmed}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Mutation value checks",
         name: "Rfc3339Nano.no_trailing_zero / trim_restores / all_zero_trims_to_nothing / nonzero_keeps_a_digit",
         axis: Lean,
         anchor: "crates/building-blocks/document/src/encoding.rs trim_rfc3339_trailing_zeros, format_time_rfc3339_nano",

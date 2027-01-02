@@ -2,16 +2,21 @@
 
 mod diskann_back_edges;
 mod diskann_clusters;
+mod diskann_code_release;
 mod diskann_engine;
 mod diskann_memory_budget;
 mod diskann_merge_budget;
+mod diskann_merge_clear;
+mod diskann_merge_codes;
 mod diskann_merge_meter;
 mod diskann_pending_cache;
 mod diskann_recall_gate;
 mod diskann_reclamation;
 mod diskann_resident;
 mod diskann_resident_back_edges;
+mod diskann_retrain;
 mod diskann_shared_quantizer;
+mod diskann_stored_l_build;
 mod diskann_streaming;
 mod diskann_write_cost;
 mod edge_selection;

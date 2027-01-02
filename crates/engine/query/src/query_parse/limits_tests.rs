@@ -68,3 +68,30 @@ fn zero_query_limits_disable_shape_checks() {
 
     assert!(matches!(parsed, ParsedOperation::Query { .. }));
 }
+
+#[test]
+fn a_configured_blob_response_cap_reaches_the_blob_selection() {
+    let parsed = parse_request_with_limits(
+        "{ Recording { audio { hash bytes } } }",
+        None,
+        None,
+        QueryLimits {
+            max_blob_response_bytes: 4096,
+            ..QueryLimits::default()
+        },
+    )
+    .unwrap();
+
+    let ParsedOperation::Query { selects, .. } = parsed else {
+        panic!("expected a query");
+    };
+    let audio = selects[0]
+        .fields
+        .iter()
+        .find_map(|requestable| match requestable {
+            crate::mapper::Requestable::Blob(blob) => Some(blob),
+            _ => None,
+        })
+        .expect("audio is a Blob selection");
+    assert_eq!(audio.cap, 4096);
+}

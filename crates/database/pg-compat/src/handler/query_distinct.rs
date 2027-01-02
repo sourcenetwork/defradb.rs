@@ -70,43 +70,46 @@ impl DefraQueryHandler {
         };
 
         let table_name = super::extract_table_name_from_graphql(&graphql);
-        let response = self
-            .execute_graphql(&graphql, txn_id.as_deref(), caller.as_ref())
+        let collection = self
+            .collections
+            .get_collection(&table_name)
+            .await
+            .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
+        let blobs = collection
+            .as_ref()
+            .map(|c| crate::blob::blob_fields(c))
+            .unwrap_or_default();
+        let query = crate::blob::select_bytes(&graphql, &blobs);
+        let mut response = self
+            .execute_graphql(query.as_ref(), txn_id.as_deref(), caller.as_ref())
             .await?;
 
         if response.has_errors() {
             return Err(pg_error("XX000", super::format_errors(&response.errors)));
         }
 
-        let data = match &response.data {
+        let data = match &mut response.data {
             Some(d) => d,
             None => return Ok(encode::encode_empty_response("SELECT 0")),
         };
 
-        let docs = match data.get(&table_name) {
+        let docs = match data.get_mut(&table_name) {
             Some(serde_json::Value::Array(arr)) => arr,
             _ => return Ok(encode::encode_empty_response("SELECT 0")),
         };
-
-        let collection = self
-            .collections
-            .get_collection(&table_name)
-            .await
-            .map_err(|e| PgWireError::ApiError(Box::new(e)))?;
-
-        match collection {
-            Some(col) => {
-                let fields_str = super::extract_fields_from_graphql(&graphql);
-                let requested = encode::extract_requested_fields(&fields_str);
-                let fields = encode::resolve_fields(&col, &requested);
-                let rows = distinct_rows(docs, &fields)?;
-                encode::encode_rows(rows.into_iter(), &fields)
-            }
-            None => Err(pg_error(
+        crate::blob::rows_to_bytea(docs, &blobs);
+        let Some(col) = collection else {
+            return Err(pg_error(
                 "42P01",
                 format!("relation \"{}\" does not exist", table_name),
-            )),
-        }
+            ));
+        };
+
+        let fields_str = super::extract_fields_from_graphql(&graphql);
+        let requested = encode::extract_requested_fields(&fields_str);
+        let fields = encode::resolve_fields(&col, &requested);
+        let rows = distinct_rows(docs, &fields)?;
+        encode::encode_rows(rows.into_iter(), &fields)
     }
 }
 

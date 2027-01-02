@@ -38,7 +38,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/foundation/events/src/channel_bus.rs ChannelBus::publish_raw; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/engine/query/src/executor.rs QueryResponseError::from_query_error",
         model_ref: "SseDelivery (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/foundation/events/tests/unit/channel_bus.rs overflow_wakes_reader_that_drained_before_loss_was_recorded, ordinary_raw_subscription_remains_open_after_overflow; crates/surfaces/http/tests/integration/graphql_sse_recovery.rs typed_permission_refusal_keeps_its_code_in_the_graphql_stream",
+        bound_by: "crates/foundation/events/tests/unit/channel_bus.rs overflow_wakes_reader_that_drained_before_close, ordinary_raw_subscription_remains_open_after_overflow; crates/surfaces/http/tests/integration/graphql_sse_recovery.rs typed_permission_refusal_keeps_its_code_in_the_graphql_stream",
     },
     Property {
         // A subscription is subscribed first and checked once through the

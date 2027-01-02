@@ -42,7 +42,39 @@ pub(super) fn check_operation(
     check_version_id(kind, &tokens, op.get("value"), versions)?;
     check_added_field_name(kind, raw, &tokens, op.get("value"))?;
     check_append_target(kind, &tokens, versions)?;
+    check_view_settings(kind, &tokens, op.get("value"))?;
     check_field_kinds(kind, &tokens, op.get("value"))
+}
+
+/// A value set on `ViewStorage`, `ViewHeadMerge` or `ViewSourceRetention`
+/// must be one of its names (`defra.view.settings.patch_refusals`).
+fn check_view_settings(kind: &str, tokens: &[String], value: Option<&Value>) -> Result<()> {
+    use schema::{ViewHeadMerge, ViewSetting, ViewSourceRetention, ViewStorage};
+
+    let (true, [_, field], Some(value)) = (matches!(kind, "add" | "replace"), tokens, value) else {
+        return Ok(());
+    };
+    let name = match value {
+        Value::String(name) => name.clone(),
+        other => other.to_string(),
+    };
+    let refusal = match field.as_str() {
+        ViewStorage::FIELD => setting_refusal::<ViewStorage>(&name),
+        ViewHeadMerge::FIELD => setting_refusal::<ViewHeadMerge>(&name),
+        ViewSourceRetention::FIELD => setting_refusal::<ViewSourceRetention>(&name),
+        _ => None,
+    };
+    match refusal {
+        Some(refusal) => Err(invalid(refusal)),
+        None => Ok(()),
+    }
+}
+
+fn setting_refusal<T>(name: &str) -> Option<String>
+where
+    T: schema::ViewSetting,
+{
+    T::parse(name).is_none().then(|| T::patch_refusal(name))
 }
 
 /// Go's `validateVersionID` and `validateCollectionID`: a version's IDs

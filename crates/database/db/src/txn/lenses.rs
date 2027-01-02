@@ -126,6 +126,10 @@ impl TransformStore for TxnLensStore {
         self.holder(id).transform_doc(id, doc, inverse).await
     }
 
+    async fn module_scopes(&self, id: &TransformId) -> lens::Result<Arc<[lens::ModuleScope]>> {
+        self.holder(id).module_scopes(id).await
+    }
+
     fn has_transform(&self, id: &TransformId) -> bool {
         self.initialized_local()
             .is_some_and(|local| self.visible.load_clone().contains(id) && local.has_transform(id))
