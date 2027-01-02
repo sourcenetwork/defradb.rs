@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value as JsonValue};
 
-use super::eval::eval_op;
+use super::eval::{blob_identity, eval_op};
 use super::op::FilterOp;
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
@@ -98,6 +98,17 @@ impl Filter {
                 .cloned()
                 .unwrap_or(JsonValue::Null);
 
+            // The marking is keyed by field name, so an alias resolves to the
+            // field its render key points at.
+            let blob = mapping
+                .try_find_name_from_index(field_index)
+                .is_some_and(|name| mapping.is_blob_field(name));
+            let field_value = if blob {
+                blob_identity(&field_value)
+            } else {
+                field_value
+            };
+
             let ops = value.as_object().ok_or_else(|| {
                 QueryError::invalid_filter("alias field condition must be object")
             })?;
@@ -137,7 +148,12 @@ impl Filter {
                 // Scalar-style alias: {_alias: {myAge: {_gt: 20}}}
                 for (op_key, op_value) in ops {
                     if let Some(op) = FilterOp::parse(op_key) {
-                        if !eval_op(&field_value, op, op_value)? {
+                        let matched = if blob {
+                            eval_op(&field_value, op, &blob_identity(op_value))?
+                        } else {
+                            eval_op(&field_value, op, op_value)?
+                        };
+                        if !matched {
                             return Ok(false);
                         }
                     } else {

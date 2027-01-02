@@ -50,25 +50,53 @@ pub trait ReceiveGate: defra_core::thread_bounds::MaybeSendSync {
     }
 }
 
-/// Why a pushed head is refused for good when it arrives.
+/// Why a pushed head, or a pushed view version, is refused for good when it
+/// arrives. The view refusals are named as `defra.view.sync.push.refusal`
+/// names them, which is also the `reason` label of the sender's counter
+/// `defradb.view.push.refused`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArrivalRefusal {
     /// An unsigned document of a collection under a policy, on a node in
     /// Vera mode.
     UnsignedUnderPolicy,
+    /// The view is not eligible for sync on the receiver.
+    ViewNotSyncable,
+    /// The receiver maintains the view, and takes no other node's versions
+    /// of it yet.
+    ViewMaintainedHere,
+    /// The receiver holds no definition of the view, or does not serve or
+    /// build the pushed one.
+    ViewDefinitionNotServed,
+    /// The version's header, or an item the push carries, is invalid.
+    ViewBlockInvalid,
 }
 
 impl ArrivalRefusal {
+    /// Every refusal.
+    const ALL: [Self; 5] = [
+        Self::UnsignedUnderPolicy,
+        Self::ViewNotSyncable,
+        Self::ViewMaintainedHere,
+        Self::ViewDefinitionNotServed,
+        Self::ViewBlockInvalid,
+    ];
+
     /// The words the sender is answered with.
     pub fn message(self) -> &'static str {
         match self {
             Self::UnsignedUnderPolicy => MergeOutcome::UNSIGNED_UNDER_POLICY,
+            Self::ViewNotSyncable => "ViewNotSyncable",
+            Self::ViewMaintainedHere => "ViewMaintainedHere",
+            Self::ViewDefinitionNotServed => "ViewDefinitionNotServed",
+            Self::ViewBlockInvalid => "ViewBlockInvalid",
         }
     }
 
     /// The refusal a reply's error text names, if it names one.
     pub fn from_reply(message: &str) -> Option<Self> {
-        (message == MergeOutcome::UNSIGNED_UNDER_POLICY).then_some(Self::UnsignedUnderPolicy)
+        Self::ALL
+            .into_iter()
+            .find(|refusal| refusal.message() == message)
     }
 }
 

@@ -83,7 +83,7 @@ fn sync_col_version_with_patch_version_of_known_collection() {
                     "collections": [
                         m::object(json!({
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -110,7 +110,7 @@ fn sync_col_version_with_patch_version_of_known_collection() {
                         })),
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": m::object(json!({
@@ -224,7 +224,7 @@ fn sync_col_version_with_patch_version_of_unknown_collection() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -251,7 +251,7 @@ fn sync_col_version_with_patch_version_of_unknown_collection() {
                         })),
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": m::object(json!({

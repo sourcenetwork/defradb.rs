@@ -421,7 +421,7 @@ fn mutation_add_with_default_values_nil_values_provided_sets_nil_value() {
                         points32: Float32 @default(value: 11)
                         points64: Float64 @default(value: 12)
                         metadata: JSON @default(value: "{\"one\":1}")
-                        image: Blob @default(value: "ff0099")
+                        image: Blob @default(value: "/wCZ")
                     }
                 "#
                 .into(),
@@ -460,7 +460,7 @@ fn mutation_add_with_default_values_nil_values_provided_sets_nil_value() {
                                             points64
                                             created
                                             metadata
-                                            image
+                                            image { hash size bytes }
                                         }
                                     }
                 "#
@@ -510,7 +510,7 @@ fn mutation_add_with_default_values_no_values_provided_sets_default_value() {
                         points32: Float32 @default(value: 11)
                         points64: Float64 @default(value: 12)
                         metadata: JSON @default(value: "{\"one\":1}")
-                        image: Blob @default(value: "ff0099")
+                        image: Blob @default(value: "/wCZ")
                     }
                 "#
                 .into(),
@@ -539,7 +539,7 @@ fn mutation_add_with_default_values_no_values_provided_sets_default_value() {
                                             points64
                                             created
                                             metadata
-                                            image
+                                            image { hash size bytes }
                                         }
                                     }
                 "#
@@ -550,7 +550,7 @@ fn mutation_add_with_default_values_no_values_provided_sets_default_value() {
                             "active": true,
                             "age": 40,
                             "created": "2000-07-23T03:00:00Z",
-                            "image": "ff0099",
+                            "image": { "hash": "bafkr4ia236ubxr4joudwo5vjyc6pzlpe37zqqhhfei43j6ded2mfalkq7q", "size": 3, "bytes": "/wCZ" },
                             "metadata": r#"{"one":1}"#,
                             "name": "Bob",
                             "points": 10.0,
@@ -632,7 +632,7 @@ fn mutation_add_with_default_values_values_provided_sets_value() {
                         points32: Float @default(value: 11)
                         points64: Float @default(value: 12)
                         metadata: JSON @default(value: "{\"one\":1}")
-                        image: Blob @default(value: "ff0099")
+                        image: Blob @default(value: "/wCZ")
                     }
                 "#
                 .into(),
@@ -645,7 +645,7 @@ fn mutation_add_with_default_values_values_provided_sets_value() {
                     "active": false,
                     "age": 50,
                     "created": "2024-06-18T01:00:00Z",
-                    "image": "aabb33",
+                    "image": "qrsz",
                     "metadata": r#"{"two":2}"#,
                     "name": "Alice",
                     "points": 5.0,
@@ -671,7 +671,7 @@ fn mutation_add_with_default_values_values_provided_sets_value() {
                                             points64
                                             created
                                             metadata
-                                            image
+                                            image { hash size bytes }
                                         }
                                     }
                 "#
@@ -682,7 +682,7 @@ fn mutation_add_with_default_values_values_provided_sets_value() {
                             "active": false,
                             "age": 50,
                             "created": "2024-06-18T01:00:00Z",
-                            "image": "aabb33",
+                            "image": { "hash": "bafkr4ihqle3ug5jwb6tji7vbulpial2uemx57u7dwt33n4hxqw7v2tlpgm", "size": 3, "bytes": "qrsz" },
                             "metadata": r#"{"two":2}"#,
                             "name": "Alice",
                             "points": 5.0,
