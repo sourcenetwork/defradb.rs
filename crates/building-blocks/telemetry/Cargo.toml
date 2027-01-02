@@ -75,5 +75,11 @@ tracing-opentelemetry = { version = "0.34", optional = true }
 workers = { path = "../../foundation/workers" }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["experimental_metrics_custom_reader"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+axum.workspace = true
+edge = { path = "../../foundation/edge", features = ["testing"] }
+net = { path = "../net", default-features = false, features = ["server"] }
+nuclei.workspace = true
+
 [lints]
 workspace = true
