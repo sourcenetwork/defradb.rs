@@ -43,7 +43,12 @@ pub(crate) fn describe_target(sql: &str) -> crate::Result<DescribeTarget> {
         | Statement::Update {
             returning: Some(_), ..
         } => {}
-        Statement::Insert(insert) if insert.returning.is_some() => {}
+        Statement::Insert(insert) => {
+            validate_insert_targets(insert)?;
+            if insert.returning.is_none() {
+                return Ok(DescribeTarget::NoData);
+            }
+        }
         Statement::Delete(delete) if delete.returning.is_some() => {}
         _ => return Ok(DescribeTarget::NoData),
     }
@@ -228,6 +233,23 @@ pub(crate) fn translate_query(
     Ok(stmt)
 }
 
+/// A GraphQL input object has only one value per field. Check the names
+/// before building any row or choosing a conflict path.
+fn validate_insert_targets(insert: &sqlparser::ast::Insert) -> crate::Result<()> {
+    use rapidhash::{HashSetExt, RapidHashSet};
+
+    if insert.columns.len() < 2 {
+        return Ok(());
+    }
+    let mut seen = RapidHashSet::with_capacity(insert.columns.len());
+    for column in &insert.columns {
+        if !seen.insert(column.value.as_str()) {
+            return Err(PgCompatError::DuplicateColumn(column.value.clone()));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn translate_insert(
     insert: &sqlparser::ast::Insert,
     field_types: Option<&FieldTypeMap>,
@@ -246,6 +268,7 @@ pub(super) fn translate_insert(
             "INSERT requires explicit column list".into(),
         ));
     }
+    validate_insert_targets(insert)?;
 
     let col_names = insert
         .columns

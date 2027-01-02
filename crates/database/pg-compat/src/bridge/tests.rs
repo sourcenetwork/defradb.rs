@@ -329,6 +329,24 @@ fn upsert_validates_every_row_before_execution() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.insert_targets")]
+fn repeated_targets_fail_on_describe_and_execute() {
+    for sql in [
+        "INSERT INTO item (qty, qty) VALUES (1, 2)",
+        r#"INSERT INTO item (qty, sku, "qty") VALUES (1, 2, 3), (4, 5, 6)"#,
+        "INSERT INTO item (qty, qty) VALUES (1, 2) ON CONFLICT DO NOTHING",
+        "INSERT INTO item (sku, qty, qty) VALUES (1, 2, 3) ON CONFLICT (sku) DO UPDATE SET qty = 4 RETURNING qty",
+    ] {
+        let expected = r#"column "qty" specified more than once"#;
+        assert_eq!(sql_to_graphql(sql).unwrap_err().to_string(), expected, "{sql}");
+        let Err(error) = dml::describe_target(sql) else {
+            panic!("Describe accepted repeated targets: {sql}");
+        };
+        assert_eq!(error.to_string(), expected, "{sql}");
+    }
+}
+
+#[test]
 #[mantra_macros::req_test("defra.pg_compat.upsert.conflict_target")]
 fn upsert_rejects_conflict_column_missing_from_insert() {
     for sql in [

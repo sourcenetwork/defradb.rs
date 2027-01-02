@@ -30,6 +30,11 @@ const BAD_SIGN: BatchExpected = Error(
     Some("unsupported SQL: unary sign requires a numeric literal"),
 );
 
+const REPEATED_QUANTITY: BatchExpected = Error(
+    "42701",
+    Some(r#"column "quantity" specified more than once"#),
+);
+
 const BATCH: &[(&str, BatchExpected)] = &[
     (
         "INSERT INTO Stores (city, label) VALUES ('York', 'partial'), ('Bath') \
@@ -230,6 +235,28 @@ const BATCH: &[(&str, BatchExpected)] = &[
         BAD_SIGN,
     ),
     ("SELECT item FROM Stock", Rows(&["existing"])),
+    (
+        "INSERT INTO Stock (quantity, quantity) VALUES (1, 2)",
+        REPEATED_QUANTITY,
+    ),
+    (
+        r#"INSERT INTO Stock (quantity, item, "quantity") VALUES (1, 'a', 2), (3, 'b', 4)"#,
+        REPEATED_QUANTITY,
+    ),
+    (
+        "INSERT INTO Stock (quantity, quantity) VALUES (1, 2) ON CONFLICT DO NOTHING",
+        REPEATED_QUANTITY,
+    ),
+    (
+        "INSERT INTO Stock (item, quantity, quantity) VALUES ('existing', 3, 4) \
+         ON CONFLICT (item) DO UPDATE SET quantity = 5 RETURNING quantity",
+        REPEATED_QUANTITY,
+    ),
+    ("SELECT quantity FROM Stock", Rows(&["2"])),
+    (
+        "INSERT INTO Stores (city, label) VALUES ('same', 'same') RETURNING label",
+        Complete(b"INSERT 0 1\0", &["same"]),
+    ),
 ];
 
 impl Action for ValuesBatch {
@@ -322,6 +349,7 @@ impl Session for ValuesBatch {
 #[test]
 #[mantra_macros::req_test("defra.pg_compat.upsert.values_batch")]
 #[mantra_macros::req_test("defra.pg_compat.signed_literals")]
+#[mantra_macros::req_test("defra.pg_compat.insert_targets")]
 fn upsert_values_batch_is_atomic() {
     testo::action::execute::<State, ValuesBatch, ValuesBatch>(
         State::default(),
