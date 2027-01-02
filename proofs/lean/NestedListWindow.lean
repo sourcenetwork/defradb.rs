@@ -85,3 +85,13 @@ theorem reordered (a b : Nat × Nat) (rest : List (Nat × Nat)) : -- two targets
   · rfl -- execution uses the untouched first list
 
 end NestedListWindow
+
+#print axioms NestedListWindow.perRow
+#print axioms NestedListWindow.throughObject
+#print axioms NestedListWindow.once
+#print axioms NestedListWindow.unbounded
+#print axioms NestedListWindow.pastEnd
+#print axioms NestedListWindow.bare
+#print axioms NestedListWindow.shared
+#print axioms NestedListWindow.conflict
+#print axioms NestedListWindow.reordered
