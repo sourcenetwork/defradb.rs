@@ -284,6 +284,11 @@ uses no axioms.
 Disconnect isolation (`PincRevocationIsolation`): both `*_stays_barred`
 theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
 
+Storage open errors (`StoreOpenCause`): `device`, `latched`, `backend`,
+`action` and `mismatch` use no axioms. Ordinary I/O and latched log failures
+keep their distinct tags and device evidence. Other engine failures and
+mismatched copy tallies are backend errors.
+
 Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
 uses `[propext]`; the other two theorems use no axioms.
 

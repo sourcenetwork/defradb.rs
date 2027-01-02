@@ -44,6 +44,14 @@ A request with a step that runs past the limit fails, and its error says what to
 
 An embedder may give a node a `query::access_hooks::WriteValidator` (`AccessHooks::with_write_validator`), asked `validate_write` for every local `add`, `update`, `upsert` and `delete` mutation a client sends, before ACP checks and before any block is built. `Err(message)` refuses the mutation with that message; `Ok(())` lets it run. An `upsert` is asked with both its `add` and its `update` input, whether its filter matches a document (the update arm) or not (the add arm), so a refusal blocks either arm and nothing is written. `truncate` collects no document inputs; it is asked with its effective filter instead (`defra.write_validator.truncate`). This embedding hook is Rust-specific; it changes no Go wire format.
 
+# `defra.node_options.store_open_io`: Store open and rewrite errors retain the I/O cause
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["backends::regolith::rewrite::copy::tests::open_and_copy_keep_the_action_and_io_cause", "backends::regolith::rewrite::copy::tests::a_mismatched_copy_is_not_an_io_failure"]
+- **Scope:** "Native test in crates/engine/storage/src/backends/regolith/rewrite/copy.rs: Testo cannot inject typed failures into an engine open or the final write of a native store rewrite."
+
+During native store open or rewrite, an I/O failure keeps the action, error kind and any operating-system code. Its diagnostic is `I/O error: <action>: <cause>`. If the write-ahead log has already latched a failure, the rewrite reports the latch with the action and original cause. Only a full device reports `STORAGE_FULL`; a copy that fails verification is not an I/O failure.
+
 # `defra.write_validator.once`: The validator is asked once per mutation
 
 - **Parents:** ["defra.write_validator"]

@@ -71,3 +71,16 @@ pub use tuning::{MemoryBudget, StoreProfile, StoreTuning, MIN_STORE_MEMORY_BUDGE
 #[cfg(not(target_arch = "wasm32"))]
 pub use worker_io::start_pool;
 pub use worker_io::{with_worker_io, WorkerIo};
+
+/// Retain the engine operation without flattening an I/O cause into text.
+fn engine_failure(action: impl std::fmt::Display, error: regolith::Error) -> crate::corekv::Error {
+    use crate::corekv::{Error, IoFailure};
+
+    match error {
+        regolith::Error::Io(cause) => Error::Io(IoFailure::from(cause).with_context(action)),
+        regolith::Error::WalLatched { source } => {
+            Error::WalLatched(IoFailure::from(source).with_context(action))
+        }
+        other => Error::Backend(format!("{action}: {other}")),
+    }
+}
