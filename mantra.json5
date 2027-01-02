@@ -46,6 +46,8 @@
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
             // Which document a stored piece belongs to is not visible to a client.
             { path: "crates/database/db/tests/write/", source: "content", pattern: "*/piece_owner.rs" },
+            // A scenario cannot put the commit it captured into an expected error.
+            { path: "crates/database/db/tests/write/", source: "content", pattern: "*/blob_fetch.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
             // The compiled-query close refused while a job writes the cache's files.
@@ -75,6 +77,12 @@
             // The Blob streams of the embedded Rust API and the C API: no
             // testo client calls either.
             { path: "crates/database/db/tests/write/", source: "content", pattern: "*/blob_*.rs" },
+            // A peer's or a client's piece settings that no testo client can send,
+            // and the filter checks of the query engine on its own.
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/blob_pieces.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/blob_pieces.rs" },
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_validation.rs" },
+            { path: "crates/engine/query/tests/", source: "content", pattern: "*.rs" },
             { path: "crates/entry-points/ffi/", source: "content", pattern: "*.rs" },
             // The node's shutdown closes the event bus an embedder's
             // Node::subscribe holds; no testo client can hold a subscription
@@ -120,6 +128,8 @@
             { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_stored_l_build.rs" },
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/if_missing.rs" },
             { path: "crates/database/db/tests/database/", source: "content", pattern: "*/legacy_diskann_l_build.rs" },
+            // The refused installs name no testo client call, so the crate test holds them.
+            { path: "crates/database/db/tests/database/", source: "content", pattern: "*/db.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
             // Testo cannot inspect the raw CRDT byte before collection validation.

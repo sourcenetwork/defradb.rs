@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use acp::Identity;
 use p2p::access::{
-    BlockAcpMeta, BlockClass, BlockClassifier, LateBoundServeAcp, ReplicatorRegistry,
+    BlockAcpMeta, BlockClass, BlockClassifier, LateBoundServeAcp, PeerReadGate, PeerReadVerdict,
+    ReplicatorRegistry, ReplyBudget,
 };
 use p2p::transport::PeerId;
 use query::fetcher::{BlobHeld, BlobMissing};
@@ -15,12 +16,16 @@ use storage::stores::piece_range::ValueRange;
 
 use super::message::{PieceReply, PieceRequest, Want};
 
+/// The app's check once the peer has read whether one is installed.
+pub(crate) type LatePeerReads = Arc<OnceCell<Option<Arc<dyn PeerReadGate>>>>;
+
 pub(crate) struct PieceServer {
     db: Arc<db::DB>,
     classifier: Arc<dyn BlockClassifier>,
     serve: Arc<LateBoundServeAcp>,
     replicators: Arc<OnceCell<Arc<ReplicatorRegistry>>>,
     merges: Arc<OnceCell<Arc<db::merge::DbMergeHandler>>>,
+    peer_reads: LatePeerReads,
 }
 
 impl PieceServer {
@@ -30,6 +35,7 @@ impl PieceServer {
         serve: Arc<LateBoundServeAcp>,
         replicators: Arc<OnceCell<Arc<ReplicatorRegistry>>>,
         merges: Arc<OnceCell<Arc<db::merge::DbMergeHandler>>>,
+        peer_reads: LatePeerReads,
     ) -> Self {
         Self {
             db,
@@ -37,10 +43,12 @@ impl PieceServer {
             serve,
             replicators,
             merges,
+            peer_reads,
         }
     }
 
     pub(crate) async fn answer(&self, peer: &PeerId, request: PieceRequest) -> PieceReply {
+        let budget = ReplyBudget::start();
         let PieceRequest {
             doc_id,
             block,
@@ -48,9 +56,12 @@ impl PieceServer {
             want,
         } = request;
         // The node is still starting and cannot decide access yet, so this is no refusal.
-        let (Some(merges), Some(_), Some(_)) =
-            (self.merges.get(), self.serve.get(), self.replicators.get())
-        else {
+        let (Some(merges), Some(_), Some(_), Some(_)) = (
+            self.merges.get(),
+            self.serve.get(),
+            self.replicators.get(),
+            self.peer_reads.get(),
+        ) else {
             return PieceReply::Missing;
         };
         let classifier = Arc::clone(&self.classifier);
@@ -106,6 +117,10 @@ impl PieceServer {
         if allowed.as_ref() != Some(&meta) && !self.allows(peer, &doc_id, &meta).await {
             return refused(&doc_id);
         }
+        // Asked last, and for a full replicator too: the app may refuse what the node allows.
+        if !self.app_allows(peer, &doc_id, &meta, &budget).await {
+            return refused(&doc_id);
+        }
         let pool_db = Arc::clone(&self.db);
         let merges = Arc::clone(merges);
         let served = workers::run_on(
@@ -146,6 +161,24 @@ impl PieceServer {
             ..meta.clone()
         };
         serve.gate.may_read(&identity, &narrowed).await
+    }
+
+    /// Asked for every answer, so a peer that loses access gets no further piece.
+    async fn app_allows(
+        &self,
+        peer: &PeerId,
+        doc_id: &str,
+        meta: &BlockAcpMeta,
+        budget: &ReplyBudget,
+    ) -> bool {
+        let gate = match self.peer_reads.get() {
+            Some(Some(gate)) => gate,
+            Some(None) => return true,
+            None => return false,
+        };
+        gate.decide(peer.as_str(), &meta.collection_id, Some(doc_id), budget)
+            .await
+            != PeerReadVerdict::Refused
     }
 }
 

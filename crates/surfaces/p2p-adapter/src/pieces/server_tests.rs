@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use acp::Identity;
@@ -8,8 +8,8 @@ use defra_core::encryption::EncryptionConfig;
 use defra_core::{BlobValue, CrdtDelta, ListRoot, RequestContext};
 use document::{Document, NormalValue};
 use p2p::access::{
-    BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate, LateBoundServeAcp,
-    ReplicatorRegistry, ServeAcp,
+    BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate, LateBoundServeAcp, PeerReadGate,
+    PeerReadVerdict, ReplicatorRegistry, ReplyBudget, ServeAcp,
 };
 use p2p::peer_identity::PeerIdentityResolver;
 use p2p::transport::PeerId;
@@ -21,6 +21,7 @@ use storage::stores::piece_layout::CAP;
 use storage::stores::sealed_range::{sealed_len, BLOCK};
 use storage::RegolithStore;
 
+use super::server::LatePeerReads;
 use super::{PieceReply, PieceRequest, PieceServer, Want};
 use crate::read_gate::DbBlockClassifier;
 
@@ -167,6 +168,49 @@ impl BlockReadGate for RecordingGate {
     }
 }
 
+/// The app's check: refuses while told to, and records every question.
+#[derive(Default)]
+struct AppGate {
+    refuses: AtomicBool,
+    asked: Mutex<Vec<(String, String, Option<String>)>>,
+}
+
+impl AppGate {
+    fn refuse(&self, refuses: bool) {
+        self.refuses.store(refuses, Ordering::Relaxed);
+    }
+
+    async fn asked(&self) -> Vec<(String, String, Option<String>)> {
+        self.asked.lock().await.clone()
+    }
+}
+
+#[async_trait]
+impl PeerReadGate for AppGate {
+    async fn governs(&self, _collection_id: &str) -> bool {
+        true
+    }
+
+    async fn decide(
+        &self,
+        peer_id: &str,
+        collection_id: &str,
+        doc_id: Option<&str>,
+        _budget: &ReplyBudget,
+    ) -> PeerReadVerdict {
+        self.asked.lock().await.push((
+            peer_id.to_string(),
+            collection_id.to_string(),
+            doc_id.map(str::to_owned),
+        ));
+        if self.refuses.load(Ordering::Relaxed) {
+            PeerReadVerdict::Refused
+        } else {
+            PeerReadVerdict::Allowed
+        }
+    }
+}
+
 struct FixedResolver {
     did: Option<String>,
 }
@@ -215,6 +259,26 @@ pub(crate) async fn harness_with(
     resolver: Option<&str>,
     replicator: Option<ReplicatorInfo>,
 ) -> Harness {
+    harness_asking(sdl, resolver, replicator, None).await
+}
+
+async fn harness_asking(
+    sdl: &str,
+    resolver: Option<&str>,
+    replicator: Option<ReplicatorInfo>,
+    peer_reads: Option<Arc<dyn PeerReadGate>>,
+) -> Harness {
+    let late = Arc::new(OnceCell::new());
+    assert!(late.set(peer_reads).is_ok());
+    harness_late(sdl, resolver, replicator, late).await
+}
+
+async fn harness_late(
+    sdl: &str,
+    resolver: Option<&str>,
+    replicator: Option<ReplicatorInfo>,
+    peer_reads: LatePeerReads,
+) -> Harness {
     let (db, blocks) = node(sdl).await;
     let blocks_read = Arc::new(AtomicUsize::new(0));
     let classifier = Arc::new(CountingClassifier {
@@ -239,7 +303,14 @@ pub(crate) async fn harness_with(
     assert!(merges
         .set(Arc::new(db::merge::DbMergeHandler::new(db.clone(), blocks)))
         .is_ok());
-    let server = PieceServer::new(db.clone(), classifier, serve, replicators, merges);
+    let server = PieceServer::new(
+        db.clone(),
+        classifier,
+        serve,
+        replicators,
+        merges,
+        peer_reads,
+    );
     Harness {
         db,
         gate,
@@ -526,6 +597,7 @@ async fn a_node_that_is_still_starting_does_not_refuse() {
         Arc::new(LateBoundServeAcp::new()),
         Arc::new(OnceCell::new()),
         Arc::new(OnceCell::new()),
+        Arc::new(OnceCell::new()),
     );
 
     let reply = server
@@ -535,6 +607,29 @@ async fn a_node_that_is_still_starting_does_not_refuse() {
         )
         .await;
     assert_eq!(reply, PieceReply::Missing);
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.peer_read_validator.piece")]
+async fn nothing_is_served_before_the_node_knows_the_apps_check() {
+    let check: LatePeerReads = Arc::new(OnceCell::new());
+    let h = harness_late(SDL, Some(OWNER), None, Arc::clone(&check)).await;
+    let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+
+    let early = h
+        .server
+        .answer(&peer(), request(doc_id, &created, Want::List))
+        .await;
+    assert_eq!(early, PieceReply::Missing);
+
+    assert!(check.set(None).is_ok());
+    let served = h
+        .server
+        .answer(&peer(), request(doc_id, &created, Want::List))
+        .await;
+    assert!(matches!(served, PieceReply::Bytes(_)), "got {served:?}");
 }
 
 #[nuclei::test]
@@ -587,6 +682,73 @@ async fn a_full_replicator_is_served_without_an_identity_and_a_filtered_one_is_n
         .answer(&peer(), request(doc_id, &created, Want::List))
         .await;
     assert!(matches!(allowed, PieceReply::Bytes(_)), "got {allowed:?}");
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.peer_read_validator.piece")]
+async fn the_app_may_refuse_a_full_replicator() {
+    let probe = node(SDL).await.0;
+    let collection = collection_id(&probe).await;
+    let app = Arc::new(AppGate::default());
+    let full = harness_asking(
+        SDL,
+        None,
+        Some(ReplicatorInfo::new(PEER, vec![collection.clone()]).unwrap()),
+        Some(app.clone()),
+    )
+    .await;
+    let created = create_recording(&full.db, "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+
+    app.refuse(true);
+    let reply = full
+        .server
+        .answer(&peer(), request(doc_id, &created, Want::List))
+        .await;
+    assert_eq!(reply, refused_text(doc_id));
+
+    app.refuse(false);
+    let reply = full
+        .server
+        .answer(&peer(), request(doc_id, &created, Want::List))
+        .await;
+    assert!(matches!(reply, PieceReply::Bytes(_)), "got {reply:?}");
+
+    app.refuse(true);
+    let reply = full
+        .server
+        .answer(
+            &peer(),
+            request(
+                doc_id,
+                &created,
+                Want::Stored {
+                    start: 0,
+                    end: 1024,
+                },
+            ),
+        )
+        .await;
+    assert_eq!(reply, refused_text(doc_id));
+
+    let asked = (PEER.to_string(), collection, Some(doc_id.to_string()));
+    assert_eq!(app.asked().await, vec![asked.clone(), asked.clone(), asked]);
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.peer_read_validator.piece")]
+async fn the_app_grants_nothing_the_node_refuses() {
+    let app = Arc::new(AppGate::default());
+    let h = harness_asking(SDL, Some(OWNER), None, Some(app.clone())).await;
+    let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+
+    let reply = h
+        .server
+        .answer(&peer(), request(doc_id, &created, Want::List))
+        .await;
+    assert_eq!(reply, refused_text(doc_id));
+    assert!(app.asked().await.is_empty(), "the app was asked");
 }
 
 #[nuclei::test]

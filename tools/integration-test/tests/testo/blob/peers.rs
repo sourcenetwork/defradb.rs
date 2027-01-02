@@ -7,7 +7,8 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use integration_test::actions::shared::{EventType, Lens, LensModule, Topic};
 use integration_test::actions::{
     Actions, AddCollection, AddCollectionSubscription, AddDoc, AddLens, AddView, ConnectPeers,
-    DisconnectPeers, GetCollections, NewNode, RefreshViews, Request, Restart, WaitForPeersEvents,
+    DisconnectPeers, GetCollections, NewNode, PeerReadSpec, RefreshViews, Request, Restart,
+    SetPeerReadValues, WaitForPeersEvents,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -236,6 +237,64 @@ fn a_range_read_fetches_only_its_pieces() {
     ));
     actions.push(reader_sees_local(&value, true));
     TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.peer_read_validator.piece")]
+fn a_value_the_app_refuses_does_not_arrive() {
+    let value = bytes_of(LARGE);
+    let encoded = STANDARD.encode(&value);
+    let head = STANDARD.encode(&value[..1024]);
+    let lets = |titles: &[&str]| -> Actions {
+        SetPeerReadValues {
+            values: titles.iter().map(|title| (*title).to_owned()).collect(),
+            common: on(WRITER),
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut actions: Vec<Actions> = Vec::new();
+    for mut action in subscribed_peers(Some((4, 4, 4)), false) {
+        if let Actions::NewNode(node) = &mut action {
+            if node.common.node() == WRITER {
+                node.peer_read = Some(Box::new(PeerReadSpec {
+                    collection: "Recording".into(),
+                    field: "title".into(),
+                }));
+            }
+        }
+        actions.push(action);
+    }
+    actions.push(lets(&["talk"]));
+    actions.push(added_by_writer(&value));
+    actions.push(reader_sees_hash(&value));
+    actions.push(reader_reads(
+        "query { Recording { audio { bytes(offset: 0, length: 1024) } } }",
+        json!({ "Recording": [{ "audio": { "bytes": head } }] }),
+        None,
+    ));
+    actions.push(lets(&[]));
+    actions.push(reader_reads(
+        "query { Recording { title audio { bytes } } }",
+        Value::Null,
+        Some("not available offline. Field: Recording.audio, Version: "),
+    ));
+    actions.push(reader_reads(
+        "query { Recording { audio { bytes(offset: 0, length: 1024) } } }",
+        json!({ "Recording": [{ "audio": { "bytes": head } }] }),
+        None,
+    ));
+    actions.push(lets(&["talk"]));
+    actions.push(reader_reads(
+        "query { Recording { audio { bytes } } }",
+        json!({ "Recording": [{ "audio": { "bytes": encoded } }] }),
+        None,
+    ));
+    TestCase {
+        client_types: Some(&[ClientType::InProcess]),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }
 
 #[test]

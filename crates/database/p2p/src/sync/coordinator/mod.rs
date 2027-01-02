@@ -63,6 +63,7 @@ mod merge_state;
 mod network_tests;
 pub(crate) mod parked_hints;
 mod peer_details;
+mod peer_read;
 pub(crate) mod provider_health;
 mod push_worker;
 mod receive_gate;
@@ -1315,6 +1316,16 @@ pub struct SyncCoordinator {
     /// Late-bound ACP resolver/gate for the CAR serve path.
     pub(super) serve_acp: Arc<crate::access::LateBoundServeAcp>,
 
+    /// The app's say over which documents a peer may receive, asked on
+    /// document sync, block requests and collection history; `None` when no
+    /// app validator is installed.
+    pub(super) peer_read: Option<Arc<dyn crate::access::PeerReadGate>>,
+
+    /// The budget one reply spends on the gate's questions, when a test
+    /// shortens it; `None` spends the whole budget.
+    #[cfg(test)]
+    pub(super) peer_read_reply_limit: Option<std::time::Duration>,
+
     /// Resumable progress for rooted CAR authorization walks that exhausted a
     /// budget, so a retried request continues the traversal (#1727).
     pub(super) rooted_authorization:
@@ -1340,6 +1351,9 @@ impl Clone for SyncCoordinator {
             authorizer: Arc::clone(&self.authorizer),
             classifier: Arc::clone(&self.classifier),
             serve_acp: Arc::clone(&self.serve_acp),
+            peer_read: self.peer_read.clone(),
+            #[cfg(test)]
+            peer_read_reply_limit: self.peer_read_reply_limit,
             rooted_authorization: Arc::clone(&self.rooted_authorization),
             document_acp: Arc::clone(&self.document_acp),
             #[cfg(feature = "kms")]

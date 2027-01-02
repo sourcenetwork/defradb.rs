@@ -32,4 +32,5 @@ pub use sweep::start_governance_sweep;
 pub use sweep::{SWEEP_BUDGET, SWEEP_INTERVAL};
 pub use validator::{MergeCandidate, MergeGovernance, MergeValidator};
 pub use verdict::MergeVerdict;
+pub(crate) use view::DbMergeView;
 pub use view::{FieldValue, MergeView};

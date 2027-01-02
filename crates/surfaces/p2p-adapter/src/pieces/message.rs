@@ -1,16 +1,27 @@
 //! Wire messages of the pinc pieces stream protocol.
 
+use std::time::Duration;
+
 use cid::Cid;
 use defra_pinc::{Priority, StreamProtocol, STREAM_PIECES};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// How long either side waits for one step of a reply.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
+
+pub(crate) const STEP: usize = 64 * 1024;
+
+/// How many times the patience a whole reply may take. Without an end, a peer that
+/// sends just fast enough holds a fetch for hours.
+pub(crate) const LONGEST_REPLY: u32 = 40;
 
 /// The pinc stream tag a peer asks for part of a large Blob value on.
 pub const PROTOCOL: StreamProtocol = StreamProtocol::new(
     STREAM_PIECES,
     Priority::Bulk,
     4 * 1024,
-    std::time::Duration::from_secs(30),
+    Duration::from_secs(PATIENCE.as_secs() * LONGEST_REPLY as u64),
 )
 .with_end_on_newer_connection();
 

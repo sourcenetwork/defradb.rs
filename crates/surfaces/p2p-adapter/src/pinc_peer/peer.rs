@@ -14,8 +14,8 @@ use super::shutdown::{Consumers, PincPeerShutdown};
 use crate::manage::hooks::ManageHooksCell;
 use crate::pieces;
 use crate::{
-    DbBlockClassifier, DbBlockReadGate, DbTransportDocPusher, DbTransportVersionSyncer,
-    P2POperations, PincP2PAdapter, TransportDocPusher,
+    DbBlockClassifier, DbBlockReadGate, DbPeerReadGate, DbTransportDocPusher,
+    DbTransportVersionSyncer, P2POperations, PincP2PAdapter, TransportDocPusher,
 };
 
 pub type PincBlockstore = blockstore::DefraBlockstore;
@@ -106,12 +106,14 @@ impl PincPeer {
         let classifier = DbBlockClassifier::new_arc(Arc::clone(&database));
         let piece_replicators = Arc::new(regolith::sync::OnceCell::new());
         let piece_merges = Arc::new(regolith::sync::OnceCell::new());
+        let piece_peer_reads = Arc::new(regolith::sync::OnceCell::new());
         let piece_server = pieces::PieceServer::new(
             Arc::clone(&database),
             Arc::clone(&classifier),
             Arc::clone(&serve_acp),
             Arc::clone(&piece_replicators),
             Arc::clone(&piece_merges),
+            Arc::clone(&piece_peer_reads),
         );
         endpoint
             .stream_protocols
@@ -157,34 +159,38 @@ impl PincPeer {
                 .with_max_txn_retries(database.options().max_txn_retries())
                 .placed_on(database.pool()),
         );
-        let (mut coordinator, sync_events) =
-            match p2p::sync::SyncCoordinator::with_head_provider_and_serve_gate(
-                dyn_transport.clone(),
-                Arc::clone(&blockstore),
-                p2p::network::Network::on(edge.clone()),
-                sync,
-                access_mode,
-                replicators,
-                p2p::sync::pooled_collection_store(
-                    Arc::new(
-                        p2p::sync::P2PCollectionStore::new(Arc::clone(&store))
-                            .with_max_txn_retries(database.options().max_txn_retries()),
-                    ),
-                    database.pool(),
+        // Before the gate reads the validator, and after the checks a caller can correct and retry.
+        database.mark_peer_started();
+        let peer_reads = DbPeerReadGate::new_arc(Arc::clone(&database));
+        let _ = piece_peer_reads.set(peer_reads.clone());
+        let (mut coordinator, sync_events) = match p2p::sync::SyncCoordinator::with_peer_read_gate(
+            dyn_transport.clone(),
+            Arc::clone(&blockstore),
+            p2p::network::Network::on(edge.clone()),
+            sync,
+            access_mode,
+            replicators,
+            p2p::sync::pooled_collection_store(
+                Arc::new(
+                    p2p::sync::P2PCollectionStore::new(Arc::clone(&store))
+                        .with_max_txn_retries(database.options().max_txn_retries()),
                 ),
-                Arc::new(db::merge::create_head_provider(Arc::clone(&database))),
-                Arc::new(replication_filter::QueryReplicationFilterMatcher::new()),
-                Arc::clone(&classifier),
-                Arc::clone(&serve_acp),
-            )
-            .await
-            {
-                Ok(coordinator) => coordinator,
-                Err(error) => {
-                    stop_endpoint(&transport, endpoint_task).await;
-                    return Err(error.into());
-                }
-            };
+                database.pool(),
+            ),
+            Arc::new(db::merge::create_head_provider(Arc::clone(&database))),
+            Arc::new(replication_filter::QueryReplicationFilterMatcher::new()),
+            Arc::clone(&classifier),
+            Arc::clone(&serve_acp),
+            peer_reads,
+        )
+        .await
+        {
+            Ok(coordinator) => coordinator,
+            Err(error) => {
+                stop_endpoint(&transport, endpoint_task).await;
+                return Err(error.into());
+            }
+        };
 
         let failure_rx = db::merge::attach_failure_channel(&mut coordinator, 1024);
         let coordinator = Arc::new(coordinator);
@@ -258,7 +264,7 @@ impl PincPeer {
             Arc::new(pieces::PincLink(transport.clone())),
             &database,
             &replication.merge_handler_inner,
-            std::time::Duration::from_secs(30),
+            pieces::PATIENCE,
         );
         database.set_blob_supply(piece_supply);
         let piece_task = edge.spawn_service(piece_fetches);

@@ -296,6 +296,7 @@ client_actions! {
         ExpectHeldCompiledQueryRan,
         ExpectHeldMergesEnded,
         ReleaseMerges,
+        SetPeerReadValues,
         SaveDocs,
         Restart,
         Start,

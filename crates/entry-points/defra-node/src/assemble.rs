@@ -297,7 +297,7 @@ where
     }
     #[cfg(feature = "p2p")]
     if let Some(hooks) = &extras.access_hooks {
-        hooks.install(&database);
+        hooks.install(&database)?;
     }
     if let Some(registration) = extras.replica_registration.clone() {
         database.set_replica_registration(registration);

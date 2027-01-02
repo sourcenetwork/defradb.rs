@@ -71,6 +71,7 @@ pub mod document_projection;
 pub mod merge;
 pub mod nac;
 pub mod owed;
+pub mod peer_read;
 pub mod read;
 #[cfg(feature = "p2p")]
 pub mod receive_gate;
