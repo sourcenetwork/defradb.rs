@@ -5,7 +5,7 @@
 
 use integration_test::actions::shared::{Lens, LensModule};
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddDoc, AddLens, AddView, AddViewToSync,
+    Actions, AddCollection, AddDACPolicy, AddDoc, AddLens, AddReplicator, AddView, AddViewToSync,
     DeleteCollection, ExpectHeldViewPushes, ExpectLog, HoldViewPushes, ListP2PCollections,
     ListReplicators, NewNode, OpenViewPull, PatchCollection, ReadViewPull, RefreshViews, Request,
     SyncView, Truncate, ViewGrouping, ViewSyncRefusal,
@@ -1095,16 +1095,83 @@ fn local_views_and_views_of_local_sources_refuse_replication() {
             "type Titles @local @storage(mode: Materialized) { title: String }",
         ),
     ];
+    actions.push(
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({"name":"Private"})),
+            common: Common {
+                capture: captures([("private", "/docID")]),
+                ..on("db0")
+            },
+            ..Default::default()
+        }
+        .into(),
+    );
     for (name, local) in [("UserView", "User"), ("Titles", "Titles")] {
         let refusal = ViewSyncRefusal::Local {
             collection: local.into(),
         };
         actions.extend([
+            SyncView {
+                view: name.into(),
+                doc_ids: vec![Text::reference("private")],
+                expected_refusal: Some(ViewSyncRefusal::SyncedWhole),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
             add("db0", name, Some(refusal.clone())),
             add_to_replicator("db0", "db1", name, Some(refusal.clone())),
             sync("db0", name, refusal),
         ]);
     }
     actions.extend([p2p_collections("db0", 0), no_replicators("db0")]);
+    actions.extend([
+        collection("db1", "type User @local { name: String }"),
+        user_view("db1"),
+        collection("db1", "type Book { title: String }"),
+        AddReplicator {
+            target: "db1".into(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        RefreshViews {
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { UserView { name } }".into(),
+            expected_data: json!({"UserView":[{"name":"Private"}]}),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({"title":"Shared"})),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Book { title } }".into(),
+            expected_data: json!({"Book":[{"title":"Shared"}]}),
+            common: Common {
+                eventually: Some(Eventually::default()),
+                ..on("db1")
+            },
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { UserView { name } }".into(),
+            expected_data: json!({"UserView":[]}),
+            common: on("db1"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
     run(integration_test::scenario_id!(), actions);
 }

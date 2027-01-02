@@ -103,7 +103,7 @@ Rust this stands for:
   `ViewBlockInvalid`, mapped from the verdict by
   `crates/surfaces/p2p-adapter/src/view_push/receiver.rs` `refusal_of`;
 - `crates/database/views/src/eligibility/mod.rs` `view_sync_eligibility`: the eligibility
-  check (`refusal` here), with `first_source_under_policy` (`policyRefusal`, through `pickLeast`),
+  check (`definitionRefusal` here), with `source_refusal` (`policyRefusal`, through `pickLeast`),
   over the collections `crates/database/views/src/reach.rs` `Reach::of` finds (`reach` here): those
   read through a relation, a filter, an aggregate, or the ID of a relation on the side that does not
   store the link; called by
@@ -145,6 +145,8 @@ structure Defs (C : Type) where
 -- active definition is not Single scope, or its query reads another view or a `@dagless`
 -- collection.
 inductive Reason (C : Type) where
+  -- The view itself or the first local source reached.
+  | localOnly (c : C)
   -- The source with a policy that is named.
   | sourcePolicy (c : C)
   -- The view's scope, whose sync is not built yet.
@@ -325,7 +327,7 @@ def policyRefusal (d : Defs C) (v : C) : Option (Reason C) :=
   -- Among the reached sources with a policy, the first by name.
   (pickLeast d.name ((d.reach v).filter d.policy)).map .sourcePolicy
 
--- The refusal reason for view `v` on a node, or none when the view is eligible: a source
+-- After the local check, the refusal reason for view `v` on a node, or none when the view is eligible: a source
 -- with a policy first, then a scope that is not Single, then a source that is a view.
 def refusal (d : Defs C) (v : C) : Option (Reason C) :=
   -- What the policies say.
@@ -337,6 +339,30 @@ def refusal (d : Defs C) (v : C) : Option (Reason C) :=
     if d.single v then
       (if d.overView v then some .viewSource else if d.overDagless v then some .daglessSource else none)
     else some .scope
+
+-- The view comes first, then sources in traversal order. Only public
+-- definitions reach the policy and scope rules below.
+def definitionRefusal (d : Defs C) (isLocal : C → Bool) (v : C) : Option (Reason C) :=
+  match (v :: d.reach v).find? isLocal with
+  | some c => some (.localOnly c)
+  | none => refusal d v
+
+-- A local view wins even if a source also has a policy.
+theorem local_view_first (d : Defs C) (isLocal : C → Bool) (v : C)
+    (h : isLocal v = true) : definitionRefusal d isLocal v = some (.localOnly v) := by
+  simp [definitionRefusal, h]
+
+-- The first local source wins over every policy on a nonlocal view.
+theorem local_source_first (d : Defs C) (isLocal : C → Bool) (v c : C)
+    (h : isLocal v = false) (hs : (d.reach v).find? isLocal = some c) :
+    definitionRefusal d isLocal v = some (.localOnly c) := by
+  simp [definitionRefusal, h, hs]
+
+-- With no local definition the existing policy, scope and storage order applies.
+theorem no_local_refusal (d : Defs C) (isLocal : C → Bool) (v : C)
+    (h : (v :: d.reach v).find? isLocal = none) :
+    definitionRefusal d isLocal v = refusal d v := by
+  simp [definitionRefusal, h]
 
 -- A view is eligible when no reason refuses it.
 def eligible (d : Defs C) (v : C) : Bool := (refusal d v).isNone

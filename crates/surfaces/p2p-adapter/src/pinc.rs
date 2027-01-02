@@ -1370,8 +1370,6 @@ impl P2POperations for PincP2PAdapter {
     ) -> P2PResult<()> {
         self.check_nac(acp::nac::NodePermission::P2pSyncDocuments)
             .await?;
-        let names = [collection_name.to_string()];
-        crate::reject_explicit_local_collections(self.doc_pusher.as_ref(), &names)?;
         if let Some(puller) = self.view_puller.as_ref() {
             if let Some(view) = puller.view(collection_name).await? {
                 crate::view_pull::refuse_doc_ids(collection_name, &doc_ids)?;
@@ -1399,6 +1397,8 @@ impl P2POperations for PincP2PAdapter {
                     .await;
             }
         }
+        let names = [collection_name.to_string()];
+        crate::reject_explicit_local_collections(self.doc_pusher.as_ref(), &names)?;
         let pusher = self
             .doc_pusher
             .as_ref()

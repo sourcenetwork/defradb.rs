@@ -1,7 +1,7 @@
 //! Which views sync on this node (`defra.view.sync.eligibility`, modelled in
 //! `proofs/tla/ViewEligibility.tla` and `proofs/lean/ViewEligibilityRule.lean`).
 //!
-//! A view syncs when, by this node's own definitions, no source its query
+//! A view syncs when, neither it nor any reached source is local, no source its query
 //! reads has a policy, its active definition is Single scope and reads no
 //! other view and no `@dagless` collection, it is stored `Materialized`, and it is not truncated. The first cause that applies, in that order, is
 //! the one a refused call and the listing's `Sync` give.
@@ -93,7 +93,8 @@ fn select_of(view: &CollectionVersion) -> Result<&serde_json::Value> {
 }
 
 /// The causes the view definition `definition` gives by this node's own
-/// definitions, before the view's storage here: a source under a policy
+/// definitions, before storage: the local view, the first local source reached,
+/// then a source under a policy
 /// (`defra.view.sync.eligibility.policy_refusal`), then a scope that does not
 /// sync yet (`.scope_refusal`), then a source that is itself a view
 /// (`.view_source_refusal`) or is `@dagless` (`.dagless_source_refusal`).

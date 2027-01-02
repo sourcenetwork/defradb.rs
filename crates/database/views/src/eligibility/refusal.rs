@@ -101,7 +101,8 @@ impl SyncRefusal {
     pub fn from_definitions(&self) -> bool {
         matches!(
             self,
-            Self::Policy { .. }
+            Self::Local { .. }
+                | Self::Policy { .. }
                 | Self::Scope { .. }
                 | Self::ViewSource { .. }
                 | Self::DaglessSource { .. }
