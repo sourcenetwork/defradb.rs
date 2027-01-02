@@ -39,11 +39,12 @@ async fn hubless_node(identity: PeerSeeds) -> TestNode {
 }
 
 /// A hubless node that retries a receiver's busy refusal after a pause too
-/// short to wait on.
+/// short to wait on, and whose outbound topic budget one publish fills.
 async fn quick_retry_node() -> TestNode {
     let mut config = PincEndpointConfig::new(seeds(), loopback());
     config.max_connections = 8;
     config.direct_send_retry_base = std::time::Duration::from_millis(10);
+    config.outbound_topic_bytes = 1;
     TestNode::with_config(config).await
 }
 
@@ -57,6 +58,24 @@ async fn failures_counted(transport: &crate::PincTransport, count: u64) {
     })
     .await
     .expect("the failed direct publish was never counted");
+}
+
+/// Publish on `topic` once the outbound budget has room for it. While a peer is
+/// connected and one publish fills the budget, that is once the publish before
+/// it has ended, its failure counted if it had one: the endpoint's one thread
+/// counts it before it takes the next publish.
+async fn publish_once_room_is_back(transport: &crate::PincTransport, topic: &str) {
+    p2p::rt::time::timeout(IO_TIMEOUT, async {
+        while transport
+            .publish(DefraTopic::document(topic), broadcast(vec![9]))
+            .await
+            .is_err()
+        {
+            p2p::rt::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the room of the finished send was never given back");
 }
 
 async fn joined(node: &mut TestNode, topic: &str) -> PeerId {
@@ -360,10 +379,14 @@ fn a_direct_connection_carries_raw_kms_messages_without_a_hub() {
 fn a_hubless_publish_retries_a_receiver_busy_refusal() {
     run(async {
         let a = quick_retry_node().await;
-        let (_hold_tx, hold_rx) = oneshot::channel();
+        let (hold_tx, hold_rx) = oneshot::channel();
         let (_peer, bare, mut seen) = gossip_peer(
             &a.transport,
-            vec![GossipAction::ResetBusy, GossipAction::Finish],
+            vec![
+                GossipAction::ResetBusy,
+                GossipAction::Finish,
+                GossipAction::Hold,
+            ],
             hold_rx,
         )
         .await;
@@ -385,10 +408,22 @@ fn a_hubless_publish_retries_a_receiver_busy_refusal() {
                 .unwrap(),
             2
         );
-        bare.await.unwrap();
+        // The receiver is held open until the counts are read: one that closes
+        // right after it takes the message can cut its confirmation off, which
+        // counts as a failed send.
+        publish_once_room_is_back(&a.transport, "doc-2").await;
         let stats = a.transport.publish_stats();
         assert_eq!(stats.failed_after_reply, 0);
         assert_eq!(stats.busy_retried, 1);
+        assert_eq!(
+            p2p::rt::time::timeout(IO_TIMEOUT, seen.recv())
+                .await
+                .expect("the publish after the retried one never came")
+                .unwrap(),
+            3
+        );
+        let _ = hold_tx.send(());
+        bare.await.unwrap();
         a.shutdown().await;
     });
 }
@@ -400,8 +435,19 @@ fn a_hubless_publish_a_receiver_keeps_refusing_busy_counts_as_failed() {
     run(async {
         let a = quick_retry_node().await;
         let (_hold_tx, hold_rx) = oneshot::channel();
-        let (_peer, bare, mut seen) =
-            gossip_peer(&a.transport, vec![GossipAction::ResetBusy; 3], hold_rx).await;
+        // The receiver waits for a fourth stream that never comes: one that
+        // closes right after the third refusal can cut that refusal off.
+        let (_peer, bare, mut seen) = gossip_peer(
+            &a.transport,
+            vec![
+                GossipAction::ResetBusy,
+                GossipAction::ResetBusy,
+                GossipAction::ResetBusy,
+                GossipAction::Finish,
+            ],
+            hold_rx,
+        )
+        .await;
         a.transport
             .publish(DefraTopic::document("doc-1"), broadcast(vec![7]))
             .await
@@ -415,12 +461,12 @@ fn a_hubless_publish_a_receiver_keeps_refusing_busy_counts_as_failed() {
                 attempt
             );
         }
-        bare.await.unwrap();
         failures_counted(&a.transport, 1).await;
         let stats = a.transport.publish_stats();
         assert_eq!(stats.failed_after_reply, 1);
         assert_eq!(stats.busy_retried, 2);
         a.shutdown().await;
+        drop(bare);
     });
 }
 
@@ -463,18 +509,7 @@ fn a_hubless_publish_with_a_full_outbound_budget_is_refused() {
         assert_eq!(a.transport.publish_stats().budget_refused, 1);
         // Once the held send ends, its room is back: a publish gets through.
         let _ = hold_tx.send(());
-        p2p::rt::time::timeout(IO_TIMEOUT, async {
-            while a
-                .transport
-                .publish(DefraTopic::document("doc-3"), broadcast(vec![9]))
-                .await
-                .is_err()
-            {
-                p2p::rt::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the room of the finished send was never given back");
+        publish_once_room_is_back(&a.transport, "doc-3").await;
         assert_eq!(
             p2p::rt::time::timeout(IO_TIMEOUT, seen.recv())
                 .await
@@ -1435,5 +1470,22 @@ fn collection_only_publishes_well_past_topic_limit_deliver_every_document() {
 
         subscriber.shutdown().await;
         publisher.shutdown().await;
+    });
+}
+
+/// A publish is sent to a hub whoever is on the topic, and without one only to
+/// connected peers.
+#[test]
+fn a_publish_reaches_a_hub_or_a_connected_peer() {
+    run(async {
+        let hub = hub().await;
+        let on_hub = node_on(&hub).await;
+        assert!(on_hub.transport.publish_reaches().await.unwrap());
+
+        let a = hubless_node(seeds()).await;
+        let b = hubless_node(seeds()).await;
+        assert!(!a.transport.publish_reaches().await.unwrap());
+        connect(&a.transport, &b.transport).await;
+        assert!(a.transport.publish_reaches().await.unwrap());
     });
 }

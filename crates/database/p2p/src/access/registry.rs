@@ -368,6 +368,19 @@ impl ReplicatorRegistry {
             .unwrap_or(false)
     }
 
+    /// Whether a peer replicates all of a collection. One load answers both
+    /// halves: between two, a removed filter would pass for no filter.
+    pub fn is_full_replicator(&self, collection_id: &str, peer_id: &str) -> bool {
+        self.replicators
+            .load()
+            .peers
+            .get(peer_id)
+            .is_some_and(|stored| {
+                stored.info.collections.iter().any(|id| id == collection_id)
+                    && !stored.info.is_filtered_for_collection(collection_id)
+            })
+    }
+
     /// Check if a peer is a replicator for any collection. A peer kept with
     /// no collections is not.
     pub fn is_any_replicator(&self, peer_id: &str) -> bool {
@@ -698,6 +711,10 @@ mod tests {
         registry.add_replicator("users", &peer);
         registry.add_replicator("posts", &peer);
 
+        assert!(registry.is_full_replicator("users", &peer));
+        assert!(!registry.is_full_replicator("comments", &peer));
+        assert!(!registry.is_full_replicator("users", &random_peer_id()));
+
         let info = registry.get_replicator_info(&peer).unwrap();
         assert_eq!(info.peer_id_str(), peer);
         assert_eq!(info.collections.len(), 2);
@@ -725,6 +742,7 @@ mod tests {
         assert!(registry.is_replicator("users", &peer));
         assert!(registry.is_filtered_replicator("users", &peer));
         assert!(!registry.is_filtered_replicator("posts", &peer));
+        assert!(!registry.is_full_replicator("users", &peer));
 
         let info = registry.get_replicator_info(&peer).unwrap();
         assert_eq!(info.filters, filters);

@@ -80,6 +80,7 @@ mod mix {
 }
 mod purge;
 mod save_many;
+mod save_migrated;
 mod special {
     mod invalid_operation;
 }
@@ -96,6 +97,7 @@ mod update {
         mod size_constraint;
     }
     mod crdt {
+        mod counter_return;
         mod pcounter;
         mod pncounter;
     }
@@ -120,6 +122,7 @@ mod update {
         mod int;
         mod json;
         mod one_to_many {
+            mod graphql_alias;
             mod simple;
             mod with_alias;
         }
@@ -144,6 +147,7 @@ mod update {
     mod with_null_input;
 }
 mod upsert {
+    mod after_soft_delete;
     mod counter_replication;
     mod date_time;
     mod simple;

@@ -5,4 +5,4 @@
 
 mod operators;
 
-pub use operators::{eval_op, like_pattern_match, values_equal};
+pub use operators::{blob_identity, eval_op, like_pattern_match, values_equal};

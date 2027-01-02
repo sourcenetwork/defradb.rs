@@ -8,6 +8,14 @@ Requirements that start in defradb.rs rather than in a Go integration test.
 
 How operators size the persistent store without selecting engine-specific names.
 
+# `defra.storage.rewrite.recovery`: Recover an interrupted store rewrite on node startup
+
+- **Parents:** ["defra.storage"]
+- **Scenarios:** ["node::rewrite_recovery::a_missing_root_restores_the_original_store_before_cleanup", "node::rewrite_recovery::a_lone_rewrite_is_refused_and_preserved"]
+- **Scope:** "On-disk node startup with a missing store directory."
+
+If a rewrite stops after moving `P` to `P.legacy`, starting a node at `P` restores the original store before removing any `P.rewrite`. If only `P.rewrite` exists, startup fails with `found an unfinished rewrite` and `restore the store and open it again`, leaving the copy intact and `P` absent. With no store or rewrite files, a fresh nested data path still opens normally.
+
 # `defra.storage.tuning`: Store tuning surface
 
 - **Parents:** ["defra.storage"]
@@ -21,6 +29,41 @@ How operators size the persistent store without selecting engine-specific names.
 - **Scenarios:** ["node::storage_tuning::a_store_sizing_the_store_cannot_hold_is_refused", "node::storage_tuning::a_start_flag_replaces_an_invalid_config_value", "node::storage_tuning::an_invalid_config_value_is_refused_when_the_store_opens", "node::storage_tuning::a_node_builder_refuses_tuning_over_explicit_regolith_options"]
 
 A sizing the store cannot hold is refused before the store opens. It is checked when a command opens the store, after `defradb start` has applied its own flags, so a valid flag replaces an invalid value in `config.yaml`, and a command that opens no store is not refused for it. A budget below 16 MiB is refused with `invalid config: store memory budget <bytes> bytes is below the minimum of 16777216 bytes`. A zero write buffer is refused with `invalid config: store write buffer size must be greater than 0 bytes`. A budget whose block cache and memtable bound exceed it, as explicit sizes can make it, is refused with `invalid config: store memory budget <budget> bytes cannot hold a <cache>-byte block cache and the <bound> bytes of memtables 2 <write>-byte write buffers with <chunk>-byte arena chunks may take`. A budget whose arena chunks take the whole memtable half, which explicit regolith options with large arena chunks can make, is refused with `store memory budget <budget> bytes leaves no room for a write buffer beside 2 write buffers' <chunk>-byte arena chunks`. A profile other than `server` with `--store memory` is refused with `invalid config: store profile <profile> sizes an on-disk store; a memory store keeps the memory preset, so leave datastore.store_profile (--store-profile) at server`, and an unknown profile with `invalid config: invalid store profile '<name>': expected 'server', 'embedded', or 'wasm'`. A `NodeBuilder` given non-default tuning or a profile other than `server` together with explicit `with_regolith_options` fails to build with `store tuning and a store profile do not apply over explicit regolith options; size the regolith options themselves`, with a data path or without one.
+
+# `defra.storage.compaction`: The store is compacted when the node is idle and as it closes
+
+- **Parents:** ["defra.storage"]
+
+The engine reclaims superseded data only when a level fills, so a node that has written and rewritten keeps dead bytes on disk. A compaction of the whole store frees them without changing any document, version or signed block. A node runs one when it has been quiet, and as it closes.
+
+# `defra.storage.compaction.idle`: A node that stops writing compacts its store
+
+- **Parents:** ["defra.storage.compaction"]
+- **Scenarios:** ["node::store_compaction::an_idle_node_compacts_its_store_and_reads_the_same_data", "node::store_compaction::an_in_memory_node_is_never_compacted"]
+
+After a node has committed no write for `datastore.compact_idle_secs` (default 60 seconds) and either has not compacted since it opened or has written, since its last compaction started, at least a quarter of the store's size in tables (every kind of write counts, the ones still in memory too), it compacts the store. A store that is already compact compacts in microseconds. The files on disk shrink, and every document, every version and every signed block reads exactly as it did before: the same `_docID`s, field values, `_commits` (cids, heights, heads, links and signatures) and signature checks. A node on an in-memory store, or one whose store has not been written enough since its last compaction, compacts nothing; a completed compaction's baseline is the writes at its start, so writes that land while it runs are not counted in it and another compaction is due after another idle period once a quarter of the store's table bytes has been written since it began, while an interrupted compaction leaves the store due.
+
+# `defra.storage.compaction.writes`: A node that keeps writing is not compacted
+
+- **Parents:** ["defra.storage.compaction"]
+- **Scenarios:** ["node::store_compaction::a_node_that_keeps_writing_is_not_compacted", "node::store_compaction::only_a_committed_transaction_counts_as_a_write"]
+
+A node that commits a write at least once per idle period never starts a compaction, however long it runs and however much it has written. A write that lands while a compaction runs stops it before its next slice; the slices already compacted stay compacted, and an interrupted compaction leaves the store due. A completed compaction's baseline is the writes at its start, so writes during it are not counted and another is due after another idle period once a quarter of the store's table bytes has been written since it began. Only one compaction of a store runs at a time.
+
+# `defra.storage.compaction.close`: A clean close compacts the store until a soft deadline
+
+- **Parents:** ["defra.storage.compaction"]
+- **Scenarios:** ["node::store_compaction::a_clean_close_compacts_the_store_within_its_budget", "node::store_compaction::a_close_leaves_a_compact_store_alone", "node::store_compaction::a_close_whose_budget_runs_out_reports_an_interrupted_compaction", "node::store_compaction::a_node_shut_down_to_wipe_its_store_does_not_compact_it"]
+- **Scope:** "the shutdown-during-idle, held-claim and concurrent-close clauses are covered by unit tests in `crates/database/db/src/database/close_tests.rs`, and the reopen clause by unit tests in `crates/engine/storage/src/backends/regolith/compaction/mod.rs`"
+
+When a node is shut down cleanly, after its requests have drained and its workers have stopped, it compacts a store that has not compacted since it opened or that the engine has written a quarter of its size in tables to since the last compaction, until `datastore.compact_on_close_secs` seconds (default 10) have passed: it checks the soft deadline before starting each slice, so the planning pass and a slice already running when the deadline passes may overrun it and finish before the close continues. If another compaction, or a slice a dropped one left running, still holds the store's claim, the close waits for it within the budget and then compacts the store if it is still due. The slices it finishes stay compacted when the budget ends it, a shutdown that arrives while an idle compaction runs stops it before its next slice instead of waiting for the rest of the store, and the data reads the same after a restart. A node that sets the budget to 0 closes without compacting, and so does one whose store is already compacted, one that is closed a second time, and one that is shut down to purge its data. A close that comes while another close compacts waits for it, so the store is never closed under the compaction. A failed close can be retried by a later close. Once the store has closed, no compaction keeps its directory locked, so dropping the store lets it be opened again unless a store backup is still copying it.
+
+# `defra.storage.compaction.config`: The compaction periods are configuration
+
+- **Parents:** ["defra.storage.compaction"]
+- **Scenarios:** ["node::store_compaction::the_compaction_flags_reach_the_node_options", "node::store_compaction::a_node_started_with_the_compaction_flags_keeps_its_documents_across_a_restart"]
+
+`defradb start` takes `--compact-idle-secs` and `--compact-on-close-secs` (or `DEFRA_COMPACT_IDLE_SECS` and `DEFRA_COMPACT_ON_CLOSE_SECS`) over `datastore.compact_idle_secs` and `datastore.compact_on_close_secs` in `config.yaml`; the flags and their environment variables apply to `defradb start`, and commands that open the store themselves, like `backup import --local`, use the `config.yaml` values. `NodeBuilder::with_compact_idle_after` and `with_compact_on_close_budget` set the same for an embedder. Unset, they are 60 and 10 seconds. A value of 0 turns that trigger off. The compaction counts as `defradb.storage.events` with the event `store_compaction_started`, `store_compaction_completed` (its bytes are the table bytes it freed) and `store_compaction_interrupted`.
 
 # `defra.index`: Secondary indexes
 
@@ -38,9 +81,14 @@ Secondary index entries occupy a keyspace disjoint from document and schema-vers
 # `defra.index.unique_writer`: Unique-index errors name only the writer
 
 - **Parents:** ["defra.index"]
-- **Scenarios:** ["index::unique_writer::a_unique_index_error_names_the_writer_and_its_value"]
+- **Scenarios:** ["index::unique_writer::a_unique_index_error_names_the_writer_and_its_value", "index::unique_composite_update::a_refused_composite_update_names_the_writer_and_preserves_both_tuples"]
 
 With a unique index on `User.name` and a stored `{"name":"alice","age":1}`, adding `{"name":"alice","age":2}` fails with `can not index a doc's field(s) that violates unique index. DocID: <new document's DocID>, name: alice`. Updating another document's `name` to `alice` fails with `failed to update index: can not index a doc's field(s) that violates unique index. DocID: <updated document's DocID>, name: alice. IndexName: User_name_ASC`. The error never contains the DocID of the document already holding the value, which the writer may not be allowed to read. Go develop builds the same text (`NewErrCanNotIndexNonUniqueFields`, `NewErrUpdateIndex`).
+
+For a composite unique index, a refused update names the writer, the attempted
+values in index order (`name: alice, age: 10`) and the index (`by_name_age`).
+Both documents keep their original entries. A later successful change frees
+the old combination for another document.
 
 # `defra.index.merged_field`: An index on a merged field follows the merged value
 
@@ -179,6 +227,13 @@ The guarantee does not cover creates, deletes, peer merges, or updates that crea
 - **Scenarios:** ["mutation::save_many::save_many_updates_a_stored_document_and_adds_a_new_one"]
 
 With `User { name: String, age: Int }` holding Alice (`age: 40`), saving `[{_docID: <alice>, age: 41}, {name: "Bob", age: 50}]` leaves Alice at `age: 41` with her name unchanged and adds Bob. The call returns the saved documents' DocIDs in the order given.
+
+# `defra.save_many.migration`: Update the migrated document when saving by ID
+
+- **Parents:** ["defra.save_many.create_or_update"]
+- **Scenarios:** ["mutation::save_migrated::a_named_save_keeps_an_omitted_lens_value", "mutation::save_migrated::a_committed_named_save_keeps_an_omitted_lens_value", "mutation::save_migrated::a_supplied_false_wins_over_the_lens", "mutation::save_migrated::a_committed_false_wins_over_the_lens", "mutation::save_migrated::discarding_a_named_save_keeps_the_original_document"]
+
+If a migration gives John `verified: true`, saving only his ID and a new name keeps `verified: true`. Supplying `verified: false` overrides the migration. The returned ID and the ID read after commit are unchanged. Discarding the transaction leaves John and his migrated value intact.
 
 # `defra.save_many.atomic`: One document that fails saves none
 
