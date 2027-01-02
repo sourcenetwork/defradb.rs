@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ViewSyncRefusal {
+    /// The view or a collection it reads is local to this node.
+    Local { collection: String },
     /// The view reads `collection`, which has a policy on this node.
     Policy { collection: String },
     /// The view's scope is not Single.
@@ -60,6 +62,7 @@ impl ViewSyncRefusal {
     /// The refusal's text for view `view`.
     pub fn text(&self, view: &str) -> String {
         match self {
+            Self::Local { collection } => format!("collection is local-only. Name: {collection}"),
             Self::Policy { collection } => format!(
                 "view {view} cannot be synced yet: it reads {collection}, which has a policy; \
                  syncing views over sources under a policy needs #3856"

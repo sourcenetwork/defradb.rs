@@ -1079,3 +1079,32 @@ fn output_of_a_source_replaced_by_one_without_a_policy_is_not_sent() {
         ],
     );
 }
+
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn local_views_and_views_of_local_sources_refuse_replication() {
+    let mut actions = vec![
+        node("db0"),
+        node("db1"),
+        collection("db0", "type User @local { name: String }"),
+        collection("db0", "type Book { title: String }"),
+        user_view("db0"),
+        view(
+            "db0",
+            "Book { title }",
+            "type Titles @local @storage(mode: Materialized) { title: String }",
+        ),
+    ];
+    for (name, local) in [("UserView", "User"), ("Titles", "Titles")] {
+        let refusal = ViewSyncRefusal::Local {
+            collection: local.into(),
+        };
+        actions.extend([
+            add("db0", name, Some(refusal.clone())),
+            add_to_replicator("db0", "db1", name, Some(refusal.clone())),
+            sync("db0", name, refusal),
+        ]);
+    }
+    actions.extend([p2p_collections("db0", 0), no_replicators("db0")]);
+    run(integration_test::scenario_id!(), actions);
+}

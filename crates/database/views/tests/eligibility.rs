@@ -443,3 +443,26 @@ fn an_abandoned_build_names_the_storage_only_when_it_changed() {
     assert!(why(&version, ViewStorage::Dagless).ends_with(&activated));
     assert!(why("another", ViewStorage::Materialized).ends_with(&activated));
 }
+
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn local_views_and_local_sources_refuse_sync() {
+    for local_view in [true, false] {
+        let mut users = user();
+        users.is_local = !local_view;
+        let mut names = view("Names", "User { name }");
+        names.is_local = local_view;
+        let refusal = block_on(definition_refusal(
+            &names,
+            &[users],
+            &UnsupportedTransformStore,
+        ))
+        .unwrap();
+        assert_eq!(
+            refusal,
+            Some(SyncRefusal::Local {
+                collection: if local_view { "Names" } else { "User" }.into(),
+            })
+        );
+    }
+}

@@ -5496,3 +5496,37 @@ async fn branchable_sync_reports_a_catalog_failure() {
         Some("collection catalog unavailable")
     );
 }
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.net.local_only")]
+async fn branchable_sync_replies_when_heads_are_unavailable() {
+    struct FailedHeads;
+
+    #[async_trait]
+    impl DocumentHeadProvider for FailedHeads {
+        async fn get_document_heads(&self, _: &str) -> crate::Result<Vec<Cid>> {
+            Ok(Vec::new())
+        }
+
+        async fn get_collection_heads(&self, _: &str) -> crate::Result<Vec<Cid>> {
+            Err(Error::ReceiveGateUnavailable("heads offline".into()))
+        }
+    }
+
+    let (mut coordinator, _events) = create_test_coordinator(
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(PeerStateTracker::new()),
+    );
+    coordinator.subscriptions.head_provider = Arc::new(FailedHeads);
+    let result = coordinator
+        .handle_transport_event(branchable_sync_event(random_peer_id(), "collection1"))
+        .await;
+    assert!(matches!(result, Err(Error::ReceiveGateUnavailable(_))));
+    let replies = test_transport(&coordinator).branchable_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0].err_message.as_deref(),
+        Some("collection heads unavailable")
+    );
+}

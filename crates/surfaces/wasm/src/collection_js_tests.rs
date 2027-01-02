@@ -243,8 +243,9 @@ fn only_a_dagless_collection_says_it_is_dagless() {
 
     let mut dagless = user();
     dagless.is_dagless = true;
-    assert!(js_json(&dagless)
-        .contains(r#""IsBranchable":false,"IsDagless":true,"IsEmbeddedOnly":false"#));
+    assert!(js_json(&dagless).contains(
+        r#""IsBranchable":false,"IsLocal":false,"IsDagless":true,"IsEmbeddedOnly":false"#
+    ));
 }
 
 #[test]

@@ -24,7 +24,7 @@ async fn check(local: bool, mode: AccessMode) {
     assert!(!encryption.is_empty());
     let source = peer(db, mode, Arc::new(events::NoOpBus::new())).await;
     let config = defra_pinc::PincEndpointConfig::new(
-        defra_pinc::generate_seed().unwrap(),
+        defra_pinc::PeerSeeds::generate().unwrap(),
         "127.0.0.1:0".parse().unwrap(),
     );
     let (requester, mut responses, _, task) =
@@ -119,7 +119,7 @@ fn a_deactivated_local_collection_answers_a_peer_with_no_heads() {
             .unwrap();
             let source = peer(db, AccessMode::Open, Arc::new(events::NoOpBus::new())).await;
             let config = defra_pinc::PincEndpointConfig::new(
-                defra_pinc::generate_seed().unwrap(),
+                defra_pinc::PeerSeeds::generate().unwrap(),
                 "127.0.0.1:0".parse().unwrap(),
             );
             let (requester, _responses, _, task) =
@@ -181,7 +181,7 @@ fn doc_sync_hides_local_chunks_and_uncached_heads() {
             };
             let source = peer(db, AccessMode::Open, Arc::new(events::NoOpBus::new())).await;
             let config = defra_pinc::PincEndpointConfig::new(
-                defra_pinc::generate_seed().unwrap(),
+                defra_pinc::PeerSeeds::generate().unwrap(),
                 "127.0.0.1:0".parse().unwrap(),
             );
             let (requester, mut responses, _, task) =

@@ -730,6 +730,10 @@ mod tests {
             .expect("properties")
             .remove("IsMaterialized")
             .is_some());
+        assert_eq!(
+            served.as_object_mut().unwrap().remove("IsLocal"),
+            Some(json!({"type": "boolean"}))
+        );
         for (field, values, default) in [
             (
                 "ViewStorage",

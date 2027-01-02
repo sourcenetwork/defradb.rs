@@ -22,7 +22,7 @@ async fn held(db: &Arc<DB>) -> Vec<(Cid, Vec<u8>)> {
 async fn fetch(db: Arc<DB>, mode: AccessMode, cids: &[Cid], expected: bool) {
     let source = peer(db, mode, Arc::new(events::NoOpBus::new())).await;
     let config = defra_pinc::PincEndpointConfig::new(
-        defra_pinc::generate_seed().unwrap(),
+        defra_pinc::PeerSeeds::generate().unwrap(),
         "127.0.0.1:0".parse().unwrap(),
     );
     let (requester, mut responses, _, task) =

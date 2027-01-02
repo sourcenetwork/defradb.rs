@@ -1370,6 +1370,8 @@ impl P2POperations for PincP2PAdapter {
     ) -> P2PResult<()> {
         self.check_nac(acp::nac::NodePermission::P2pSyncDocuments)
             .await?;
+        let names = [collection_name.to_string()];
+        crate::reject_explicit_local_collections(self.doc_pusher.as_ref(), &names)?;
         if let Some(puller) = self.view_puller.as_ref() {
             if let Some(view) = puller.view(collection_name).await? {
                 crate::view_pull::refuse_doc_ids(collection_name, &doc_ids)?;
@@ -1402,8 +1404,6 @@ impl P2POperations for PincP2PAdapter {
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("no database context for sync"))?;
         pusher.validate_collection_exists(collection_name)?;
-        let names = [collection_name.to_string()];
-        crate::reject_explicit_local_collections(Some(pusher), &names)?;
         pusher.require_history(collection_name, "a document sync")?;
         pusher.refuse_unsyncable_view_pull(collection_name).await?;
 

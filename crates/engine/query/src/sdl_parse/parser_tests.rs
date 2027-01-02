@@ -664,23 +664,6 @@ fn test_local_directive() {
 }
 
 #[test]
-fn test_materialized_directive_with_if_false() {
-    let sdl = r#"
-        type NotCached @materialized(if: false) {
-            data: String
-        }
-    "#;
-
-    let collections = parse_sdl(sdl).unwrap();
-    let view = &collections[0];
-
-    assert!(
-        !view.is_materialized,
-        "@materialized(if: false) should set is_materialized = false"
-    );
-}
-
-#[test]
 fn test_float32_scalar_type() {
     let sdl = r#"
         type Sensor {

@@ -81,7 +81,7 @@ async fn document(db: &Arc<DB>, encrypted: bool) -> query::mutator::CreateResult
 
 async fn peer(db: Arc<DB>, mode: AccessMode, bus: Arc<dyn events::Bus>) -> PincPeer {
     let endpoint = defra_pinc::PincEndpointConfig::new(
-        defra_pinc::generate_seed().unwrap(),
+        defra_pinc::PeerSeeds::generate().unwrap(),
         "127.0.0.1:0".parse().unwrap(),
     );
     let acp = Arc::new(acp::LocalDocumentACP::new(Arc::new(

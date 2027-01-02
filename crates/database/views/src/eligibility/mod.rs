@@ -109,11 +109,13 @@ pub async fn definition_refusal(
     held: &[CollectionVersion],
     lenses: &dyn TransformStore,
 ) -> Result<Option<SyncRefusal>> {
-    if let Some(collection) = first_source_under_policy(definition, held)? {
-        return Ok(Some(SyncRefusal::Policy {
-            view: definition.name.clone(),
-            collection,
+    if definition.is_local {
+        return Ok(Some(SyncRefusal::Local {
+            collection: definition.name.clone(),
         }));
+    }
+    if let Some(refusal) = source_refusal(definition, held)? {
+        return Ok(Some(refusal));
     }
     let scope = view_scope(definition, lenses).await?;
     if !scope.is_single() {
@@ -137,16 +139,16 @@ pub async fn definition_refusal(
     )
 }
 
-/// The first source in name order that `view` reads and that has a policy
+/// Refuse local sources first, then the first source in name order with a policy
 /// here (`ViewEligibilityRule.policyRefusal`): through the query's
 /// relations, filters and aggregates, and through the query of a source that
 /// is itself a view. A source is read at its active version, whose policy
 /// every version of the collection shares, so documents a migration brings
 /// up from an older version are under the same policy.
-fn first_source_under_policy(
+fn source_refusal(
     view: &CollectionVersion,
     held: &[CollectionVersion],
-) -> Result<Option<String>> {
+) -> Result<Option<SyncRefusal>> {
     let select = select_of(view)?;
     let mut pending = vec![select];
     let mut walked: Vec<&str> = vec![view.version_id.as_str()];
@@ -157,6 +159,11 @@ fn first_source_under_policy(
                 continue;
             }
             walked.push(&source.version_id);
+            if source.is_local {
+                return Ok(Some(SyncRefusal::Local {
+                    collection: source.name.clone(),
+                }));
+            }
             if source.policy.is_some() && first.is_none_or(|first| source.name.as_str() < first) {
                 first = Some(&source.name);
             }
@@ -165,7 +172,10 @@ fn first_source_under_policy(
             }
         }
     }
-    Ok(first.map(str::to_owned))
+    Ok(first.map(|collection| SyncRefusal::Policy {
+        view: view.name.clone(),
+        collection: collection.to_owned(),
+    }))
 }
 
 /// The view listing's `Sync` (`defra.view.status.listing.fields`): whether
