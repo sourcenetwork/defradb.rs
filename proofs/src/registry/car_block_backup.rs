@@ -37,10 +37,10 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "CAR block backup",
-        name: "INV_RecordAfterBackfill / INV_AbortedUnrecorded / INV_CompletedSettled: an import awaits every unfinished active-version index backfill before recording completion, and an aborted upload settles completed pending spans without recording the archive",
+        name: "INV_RecordAfterBackfill / INV_AbortedUnrecorded / INV_CompletedSettled / INV_ViewsBuilt: an import awaits every unfinished active-version index backfill before recording completion, and an aborted upload settles completed pending spans without recording the archive, and however it ends it builds the views it activated from every settled document before it answers",
         axis: Tla,
-        anchor: "crates/database/db/src/backup/car_import/state.rs activate, built; crates/database/db/src/index/backfill.rs await_index_backfills, check_backfill_settled; crates/database/db/src/backup/car_import/restore.rs Restore::abort, Restore::settle_pending; crates/database/db/src/backup/car_import/upload.rs BackupUpload::abort; crates/database/db/src/backup/car_import/run.rs feed_upload",
-        model_ref: "MC_BackupRestoreFinish_{Green,Red_BackfillNotAwaited,Red_AbortSkipsSettle,Red_AbortRecords}.cfg",
+        anchor: "crates/database/db/src/backup/car_import/state.rs activate, built; crates/database/db/src/index/backfill.rs await_index_backfills, check_backfill_settled; crates/database/db/src/backup/car_import/restore.rs Restore::abort, Restore::settle_pending; crates/database/db/src/backup/car_import/upload.rs BackupUpload::abort; crates/database/db/src/backup/car_import/run.rs feed_upload, import",
+        model_ref: "MC_BackupRestoreFinish_{Green,Red_BackfillNotAwaited,Red_AbortSkipsSettle,Red_AbortRecords,Red_NoViewBuild,Red_ViewBuiltEarly}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/database/backup_import.rs an_import_awaits_an_unfinished_index_backfill_before_recording_completion, an_aborted_import_settles_completed_spans_and_leaves_the_archive_unrecorded",
     },
@@ -223,5 +223,27 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "BackupVersionState (lake build)",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/backup/relations.rs a_circular_pair_is_described_the_same_after_an_empty_node_import, a_one_to_many_is_described_the_same_after_an_empty_node_import, a_patched_one_to_many_is_described_the_same_after_an_empty_node_import, a_patched_self_reference_is_described_the_same_after_an_empty_node_import, a_primary_array_relation_round_trips_as_a_list, an_import_into_a_node_that_declared_the_sdl_leaves_it_as_it_served; crates/building-blocks/car/tests/version.rs a_collection_set_and_a_versions_relations_round_trip_and_read_absent, a_targets_and_uncarried_fields_inner_keys_are_lower_camel_case; crates/database/db/src/backup/car_import/state.rs a_relation_field_no_block_carries_is_refused_by_name, a_carried_field_is_restored_in_the_stated_order",
+    },
+    Property {
+        // An import merges a document in one write and marks its blocks
+        // merged in a later one: when it stopped between the two, the node
+        // holds that document.
+        family: "CAR block backup",
+        name: "INV_HeldKeepsAccess / INV_OwnFinishes: when an import stopped after it merged a document and before it marked the document's blocks merged, the node holds that document, so another backup's relationships are never stored on it, and the import that merged it knows it for its own by the mark under its genesis, so run again it writes the mark under its DocID and ends with its own relationships",
+        axis: Tla,
+        anchor: "crates/database/db/src/backup/car_import/restore.rs Restore::created, Restore::settle, Restore::flush_relationships; crates/database/db/src/backup/car_import/restore/batch.rs Restore::publish_created; crates/database/db/src/backup/car_import/record.rs owned, genesis_mark, has_genesis_mark, doc_mark; crates/database/db/src/backup/car_import/state.rs created",
+        model_ref: "MC_BackupHeldDocument_{Green,Red_ByMergedMark,Red_NoClaim}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/car_import.rs a_document_an_import_merged_and_never_marked_is_one_the_node_holds, a_nodes_own_document_not_marked_merged_is_one_the_node_holds, an_import_cut_off_before_it_marked_a_document_finishes_when_run_again",
+    },
+    Property {
+        // A view's settings are in no block, so its record carries them.
+        family: "CAR block backup",
+        name: "settings_round_trip / old_record_is_on_demand / served_view_keeps_its_own / unknown_name_is_refused: an imported view is held as it was exported, a view of a file without settings is held OnDemand, and a view the node serves keeps its own settings",
+        axis: Lean,
+        anchor: "crates/building-blocks/car/src/record/state.rs ViewState, VersionState::with_view; crates/database/db/src/backup/car_export/state.rs versions; crates/database/db/src/backup/car_import/state.rs hold_views, view_settings",
+        model_ref: "BackupViewSettings (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/backup/views.rs an_imported_view_keeps_its_storage; crates/building-blocks/car/tests/version.rs a_views_settings_round_trip_and_an_absent_key_reads_as_none",
     },
 ];

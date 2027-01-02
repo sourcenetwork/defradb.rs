@@ -10,7 +10,7 @@
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{
     CType, CollectionBuilder, CollectionVersion, EncryptedIndexDescription, FieldDescription,
-    FieldKind, PolicyDescription, SchemaError,
+    FieldKind, PolicyDescription, SchemaError, ViewStorage,
 };
 
 // ============================================================================
@@ -40,7 +40,7 @@ fn test_new_collection() {
     assert_eq!(coll.name, "users");
     assert_eq!(coll.version_id, "v1");
     assert!(coll.is_active);
-    assert!(coll.is_materialized);
+    assert_eq!(coll.view_storage, ViewStorage::Materialized);
     assert_eq!(coll.fields.len(), 3);
 }
 
@@ -188,7 +188,7 @@ fn test_validate_valid_collection() {
 #[test]
 fn test_validate_non_view_collection_is_materialized() {
     let mut coll = CollectionVersion::new("users", "v1", "coll-1", sample_fields());
-    coll.is_materialized = false;
+    coll.view_storage = ViewStorage::OnDemand;
 
     assert!(matches!(
         coll.validate().unwrap_err(),

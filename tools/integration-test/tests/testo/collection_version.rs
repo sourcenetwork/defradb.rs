@@ -6,6 +6,7 @@ mod aggregates {
     mod top_level;
 }
 mod branchable_directive;
+mod builtin_type_names;
 mod client;
 mod introspection_golden;
 mod client_introspection {
@@ -13,7 +14,10 @@ mod client_introspection {
     mod simple;
 }
 mod comment;
+mod counter_patch;
+mod crdt_byte;
 mod crdt_type;
+mod datetime_default;
 mod describe_string_kind;
 mod duplicate_relation_name;
 mod field_type_forms;
@@ -49,6 +53,7 @@ mod migrations {
     mod simple;
     mod with_txn;
 }
+mod names;
 mod nan_canonical;
 mod nil_type;
 mod one_many;

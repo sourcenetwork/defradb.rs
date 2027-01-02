@@ -625,8 +625,9 @@ fn nested_acp_relations_keep_public_join_targets() {
             }
             "#,
         )
-        .await
-        .unwrap();
+        .await;
+    assert!(!result.has_errors(), "{:?}", result.errors);
+    let result = result.data.unwrap();
 
     let JsonValue::Object(obj) = result else {
         panic!("expected object result");

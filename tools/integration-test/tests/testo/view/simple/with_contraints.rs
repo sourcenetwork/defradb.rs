@@ -35,7 +35,7 @@ fn view_simple_with_size_constraint_cache_less_view_does_not_error_on_size_viola
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                         pointsListInt: [Int!] @constraints(size: 2)
                         pointsListFloat32: [Float32!] @constraints(size: 2)
@@ -118,7 +118,7 @@ fn view_simple_with_size_constraint_materialized_view_does_not_error_on_size_vio
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                         pointsListInt: [Int!] @constraints(size: 2)
                         pointsListFloat32: [Float32!] @constraints(size: 2)

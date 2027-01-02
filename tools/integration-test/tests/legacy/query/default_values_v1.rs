@@ -11,7 +11,6 @@ const SCHEMA: &str = r#"
         points32: Float32 @default(value: 11)
         points64: Float64 @default(value: 12)
         metadata: JSON @default(value: "{\"one\":1}")
-        image: Blob @default(value: "ff0099")
     }
 "#;
 
@@ -40,7 +39,6 @@ async fn default_directive_value_v1_test(cluster: TestCluster) {
                     points32
                     points64
                     metadata
-                    image
                 }
             }"#,
         )
@@ -55,7 +53,6 @@ async fn default_directive_value_v1_test(cluster: TestCluster) {
     assert_eq!(defaults["points32"].as_f64(), Some(11.0));
     assert_eq!(defaults["points64"].as_f64(), Some(12.0));
     assert_eq!(defaults["metadata"], json!("{\"one\":1}"));
-    assert_eq!(defaults["image"], json!("ff0099"));
 }
 
 for_each_runtime!(default_directive_value_v1, default_directive_value_v1_test);

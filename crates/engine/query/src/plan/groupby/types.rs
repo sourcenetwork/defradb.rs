@@ -15,6 +15,8 @@ pub struct InnerAggregateDef {
     pub field_index: usize,
     /// Whether the stored numeric field is declared Float, even for whole inputs.
     pub float: bool,
+    /// Predicate on this target only, evaluated against the original member.
+    pub filter: Option<Filter>,
 }
 
 /// Definition of a _group alias with its specific rendering arguments.

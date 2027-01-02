@@ -233,6 +233,11 @@ pub struct BlockMetadata<'a> {
     /// Schema blocks are governed by node-level access control (NAC) rather than
     /// document-level ACP. Doc-level permission checks must be skipped for schema blocks.
     pub is_schema_block: bool,
+    /// Whether the block is a definition of a type a view's output embeds,
+    /// fetched with the view (`defra.view.sync.view_only.embedded_types`):
+    /// the definition is held embedded only, as on the node that added the
+    /// view. A definition block does not say so itself.
+    pub is_embedded_type: bool,
     /// Whether the block comes from a backup the node is restoring
     /// (`defra.backup.car.import.local`): it stays on this node. The
     /// replication filter does not judge it, no replica is registered for
@@ -260,6 +265,7 @@ impl<'a> BlockMetadata<'a> {
             verified_creator: None,
             is_recovery: false,
             is_schema_block: false,
+            is_embedded_type: false,
             is_restore: false,
         }
     }
@@ -280,7 +286,17 @@ impl<'a> BlockMetadata<'a> {
             verified_creator: None,
             is_recovery: false,
             is_schema_block: true,
+            is_embedded_type: false,
             is_restore: false,
+        }
+    }
+
+    /// Create metadata for the definition of a type a view's output embeds,
+    /// synced with the view: a schema block held embedded only.
+    pub fn embedded_type_sync() -> Self {
+        Self {
+            is_embedded_type: true,
+            ..Self::schema_sync()
         }
     }
 
@@ -300,6 +316,7 @@ impl<'a> BlockMetadata<'a> {
             verified_creator: None,
             is_recovery: true,
             is_schema_block: false,
+            is_embedded_type: false,
             is_restore: false,
         }
     }
@@ -324,6 +341,7 @@ impl<'a> BlockMetadata<'a> {
             verified_creator,
             is_recovery: true,
             is_schema_block: false,
+            is_embedded_type: false,
             is_restore: false,
         }
     }

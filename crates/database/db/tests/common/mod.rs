@@ -13,6 +13,7 @@ pub mod gated_lens_store;
 pub mod guard_events;
 pub mod http;
 pub mod owned;
+pub mod race_store;
 pub mod refusing_lens_store;
 pub mod schema;
 pub mod status_read_failure;
