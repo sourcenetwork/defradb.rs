@@ -102,7 +102,7 @@ fn blob_members(source: Option<&Value>) -> String {
         .and_then(Value::as_array)
         .filter(|members| !members.is_empty())
         .map_or_else(
-            || "hash size".to_owned(),
+            || "hash size local".to_owned(),
             |members| members.iter().map(as_given).collect::<Vec<_>>().join(" "),
         )
 }
@@ -180,7 +180,7 @@ mod tests {
     fn a_lens_added_blob_selects_its_identity_members() {
         let selection = selection_of("Recording", RECORDING_SDL, "query { Recording { title } }");
 
-        assert_eq!(selection, "audio { hash size } title");
+        assert_eq!(selection, "audio { hash size local } title");
     }
 
     #[test]

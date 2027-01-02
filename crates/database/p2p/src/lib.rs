@@ -13,6 +13,7 @@
 //! - [`sync`] - The sync coordinator and manager
 //! - [`topics`] - Topic definitions
 //! - [`error`] - Error types
+//! - [`piece_fetch`] - Which peer to ask for which piece of a large value
 
 pub mod access;
 pub mod ack_scope;
@@ -26,6 +27,7 @@ pub mod message;
 pub mod model_trace;
 pub mod network;
 pub mod peer_identity;
+pub mod piece_fetch;
 pub mod protocol;
 #[cfg(feature = "kms")]
 pub mod pubsub_rpc;

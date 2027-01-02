@@ -117,6 +117,9 @@ pub enum PreparedInputKind {
     /// preparation chose the write's documents under the other one. Never
     /// held in the memo: the request is prepared again under it.
     DacBypass,
+    /// The missing pieces of a large Blob value, brought from a peer and
+    /// stored. The answer says whether they are here.
+    BlobPieces,
 }
 
 /// Exact-request memo shared by all attempts of one logical request.

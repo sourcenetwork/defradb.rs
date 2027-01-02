@@ -458,6 +458,16 @@ pub(crate) async fn resolve_input(
             };
             Ok(std::sync::Arc::from(allocated.to_be_bytes().as_slice()))
         }
+        query::prepared::PreparedInputKind::BlobPieces => {
+            let wanted = query::fetcher::BlobFetch::from_request(request)?;
+            let fetched = match db.blob_supply() {
+                Some(supply) => supply.bring(&wanted).await,
+                None => query::fetcher::BlobFetched::Unavailable { version: None },
+            };
+            let answer = serde_json::to_vec(&fetched)
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+            Ok(Arc::from(answer))
+        }
         kind => Err(query::error::QueryError::execution(format!(
             "prepared {kind:?} input resolution is not available"
         ))),
@@ -773,7 +783,7 @@ impl crate::AutoCommitMutator {
             // The blocks signed after this must name the pieces, not carry the bytes.
             let sealed = crate::write::blob_cut::sealed_on_create(collection, &doc, context);
             let seals = crate::write::blob_cut::Seals::of(None, 0);
-            crate::write::blob_cut::cut_blobs(&self.db, collection, &mut doc, &sealed, seals)
+            crate::write::blob_cut::cut_blobs(&self.db, collection, &mut doc, &sealed, seals, None)
                 .await?;
         }
         let prepare_create = modified_fields.is_none()

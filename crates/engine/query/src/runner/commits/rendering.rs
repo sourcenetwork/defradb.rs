@@ -45,7 +45,11 @@ impl QueryRunner {
                     Some(value) => crate::json_convert::normal_value_to_json(value)?,
                     None => JsonValue::Null,
                 };
-                let (projected, refusal) = project_blob_partial(&value, &blob.read(collection));
+                let (projected, refusal) = project_blob_partial(
+                    &value,
+                    &blob.read(collection),
+                    doc.id().map(|id| id.to_string()).as_deref(),
+                );
                 refusals.extend(refusal.map(QueryError::from));
                 obj.insert(blob.field.output_name().to_string(), projected);
             }

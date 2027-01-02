@@ -282,7 +282,9 @@ impl QueryRunner {
                 };
                 let value = match &render_key.blob {
                     Some(read) => {
-                        let (projected, refusal) = project_blob_partial(&value, read);
+                        let doc_id = document.id().map(|id| id.to_string());
+                        let (projected, refusal) =
+                            project_blob_partial(&value, read, doc_id.as_deref());
                         refusals.extend(refusal.map(QueryError::from));
                         projected
                     }
@@ -336,7 +338,7 @@ impl QueryRunner {
             }
 
             let mut row = JsonValue::Object(obj);
-            crate::document::fill(&mut row, fetcher, refusals).await;
+            crate::document::fill(&mut row, fetcher, self.piece_inputs(), refusals).await;
             result_array.push(row)?;
         }
 

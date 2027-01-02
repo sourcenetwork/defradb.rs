@@ -1,15 +1,27 @@
 //! Wire messages of the pinc pieces stream protocol.
 
+use std::time::Duration;
+
 use cid::Cid;
 use defra_pinc::{Priority, StreamProtocol, STREAM_PIECES};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// How long either side waits for one step of a reply.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
+
+pub(crate) const STEP: usize = 64 * 1024;
+
+/// How many times the patience a whole reply may take. Without an end, a peer that
+/// sends just fast enough holds a fetch for hours.
+pub(crate) const LONGEST_REPLY: u32 = 40;
 
 /// The pinc stream tag a peer asks for part of a large Blob value on.
 pub const PROTOCOL: StreamProtocol = StreamProtocol::new(
     STREAM_PIECES,
     Priority::Bulk,
     4 * 1024,
-    std::time::Duration::from_secs(30),
+    Duration::from_secs(PATIENCE.as_secs() * LONGEST_REPLY as u64),
 );
 
 /// Which part of a field value's stored pieces a peer wants.
@@ -37,6 +49,22 @@ pub enum PieceReply {
     Refused(String),
     Missing,
     BadRange { size: u64 },
+}
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error(transparent)]
+    Message(#[from] crate::Error),
+    #[error("pieces stream: {0}")]
+    Stream(#[source] defra_pinc::Error),
+    #[error("connected peers: {0}")]
+    Peers(#[source] p2p::Error),
+    #[error("the peer went silent")]
+    Silent,
+    #[error("the peer sent its reply too slowly")]
+    TooSlow,
+    #[error("a reply of {len} bytes, the limit is {limit}")]
+    TooLong { len: usize, limit: usize },
 }
 
 impl PieceRequest {

@@ -145,7 +145,7 @@ fn select_fields(value: &mut JsonValue, fields: &[Asked<'_>], refusals: &mut Vec
                     select_fields(&mut value, nested, refusals);
                 }
                 if let Some(read) = &asked.blob {
-                    let (projected, refusal) = project_blob_partial(&value, read);
+                    let (projected, refusal) = project_blob_partial(&value, read, None);
                     value = projected;
                     refusals.extend(refusal.map(QueryError::from));
                 }

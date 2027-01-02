@@ -122,7 +122,16 @@ impl RestOperationsImpl {
     /// executor that makes the node access checks over every collection the
     /// query selects, in the snapshot its rows are read from.
     async fn execute(&self, query: &str, identity: Option<&Did>) -> RestResult<JsonValue> {
-        let request = QueryRequest::new(query)
+        self.execute_request(QueryRequest::new(query), identity)
+            .await
+    }
+
+    async fn execute_request(
+        &self,
+        request: QueryRequest,
+        identity: Option<&Did>,
+    ) -> RestResult<JsonValue> {
+        let request = request
             .with_identity(identity.cloned())
             .with_context(self.runner.context().into_owned());
         let response = match &self.transaction {
@@ -210,7 +219,10 @@ impl RestOperationsImpl {
             .collect();
         let query = gql::build_document_query(collection, doc_id, &fields)?;
 
-        let result = self.execute(&query, identity).await?;
+        // A request may fetch a value's missing pieces from peers.
+        let result = self
+            .execute_request(QueryRequest::new(query), identity)
+            .await?;
 
         let doc = result
             .get(collection)

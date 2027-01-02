@@ -95,6 +95,8 @@ pub(super) const BLOB_SCALAR: &str =
     "The `Blob` type represents a binary large object by its identity and bytes.";
 pub(super) const BLOB_HASH: &str = "The value's BLAKE3 identity as a CID.";
 pub(super) const BLOB_SIZE: &str = "The value's length in bytes.";
+pub(super) const BLOB_LOCAL: &str =
+    "Whether every piece of the value is on this node for this document.";
 pub(super) const BLOB_BYTES: &str =
     "The value's bytes as standard base64, whole or the `bytes(offset:, length:)` range.";
 pub(super) const FLOAT32_SCALAR: &str = "The `Float32` scalar type represents signed single-precision fractional values as specified by [IEEE 754](http://en.wikipedia.org/wiki/IEEE_floating_point). ";

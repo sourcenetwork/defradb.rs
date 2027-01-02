@@ -508,7 +508,8 @@ impl DocMutator for BatchMutator {
             self.prepared_inputs.as_ref(),
             ordinal.unwrap_or_default(),
         );
-        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals).await?;
+        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals, None)
+            .await?;
         let chunk_plans = crate::chunk::sync::plan_chunks(
             collection.schema(),
             &doc,
@@ -687,6 +688,7 @@ impl DocMutator for BatchMutator {
             && collection
                 .retain_changed_fields(
                     &datastore,
+                    &systemstore,
                     doc_short_id,
                     &mut doc,
                     &mut modified_fields,
@@ -725,7 +727,15 @@ impl DocMutator for BatchMutator {
         )
         .await?;
         let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), 0);
-        crate::write::blob_cut::cut_blobs(&self.db, &collection, &mut doc, &sealed, seals).await?;
+        crate::write::blob_cut::cut_blobs(
+            &self.db,
+            &collection,
+            &mut doc,
+            &sealed,
+            seals,
+            Some(&systemstore),
+        )
+        .await?;
         let doc_id_text = canonical_doc_id.to_string();
         let target = update_pipeline::Target {
             collection_name,

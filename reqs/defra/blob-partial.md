@@ -8,23 +8,23 @@ A device that cannot hold a whole library keeps a value's `{hash, size}` and its
 # `defra.blob.partial.visible`: A version is visible once its hash and list are local
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::peers::a_synced_value_shows_its_hash_before_its_pieces"]
 
 A value whose hash and piece list are local reads back in GraphQL before any of its pieces are local: `query { Recording { audio { hash size local } } }` answers `{"hash": "<hash>", "size": 307200, "local": false}`, and the query asks no peer for a piece.
 
 # `defra.blob.partial.read`: A read fetches the pieces it is missing
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::peers::a_read_fetches_the_pieces_it_lacks", "blob::peers::a_range_read_fetches_only_its_pieces", "blob::peers::a_view_that_renames_a_value_brings_its_pieces", "blob::peers::a_view_through_a_lens_brings_the_pieces_of_the_document_it_read"]
 
-A range read of a value whose pieces are not local fetches the missing pieces and returns the range's bytes. A `Range: bytes=0-1023` request over a value whose list is local and whose pieces are not answers 206 with the value's first 1024 bytes, and the pieces it needed are local afterwards.
+A range read of a value whose pieces are not local fetches the missing pieces and returns the range's bytes. A `Range: bytes=0-1023` request over a value whose list is local and whose pieces are not answers 206 with the value's first 1024 bytes, and the pieces it needed are local afterwards. A read through a view fetches as the source document, whatever name the view or its lens gives the field: a row a lens makes reads the pieces of the document the lens read last. A caller in the same process that stops waiting frees its fetches at once. A GraphQL request over HTTP runs to its end even when its client has left, so its fetches end with it.
 
 # `defra.blob.partial.outside_txn`: A partial read runs outside a transaction
 
 - **Parents:** ["defra.blob.partial"]
 - **Scenarios:** []
 
-A read that fetches missing pieces begins no transaction at all: it pins the version's view for the length of the read and validates nothing at commit, so it holds no transaction slot while it waits on a peer and no write waits on it. While a `Range: bytes=0-1023` request waits a second for a slow peer, `mutation { update_Recording(docID: "bae-<id>", input: {title: "talk", audio: {hash: "<B>", size: 409600}}) { _docID } }` answers 200 with the document's ID, and the range read still answers 206 with the 1024 bytes of the version it began on, the one that named `<A>`, so the reader sees the version it began on and never a mix of two; the query after it answers `{"audio": {"hash": "<B>", "size": 409600}}`. No write is refused while the read waits, and a read that pins a version and then finds its pieces unreachable fails as `defra.blob.partial.offline` says without leaving a transaction behind.
+A read that fetches missing pieces holds no transaction while it waits on a peer: it finds the commit that names the value in a short read-only transaction, which ends before the first peer is asked, and it pins the version's view for the length of the read and validates nothing at commit, so no write waits on it. While a `Range: bytes=0-1023` request waits a second for a slow peer, `mutation { update_Recording(docID: "bae-<id>", input: {title: "talk", audio: {hash: "<B>", size: 409600}}) { _docID } }` answers 200 with the document's ID, and the range read still answers 206 with the 1024 bytes of the version it began on, the one that named `<A>`, so the reader sees the version it began on and never a mix of two; the query after it answers `{"audio": {"hash": "<B>", "size": 409600}}`. No write is refused while the read waits, and a read that pins a version and then finds its pieces unreachable fails as `defra.blob.partial.offline` says without leaving a transaction behind.
 
 # `defra.blob.partial.read_ahead`: An open reader fetches four pieces ahead by default
 
@@ -50,13 +50,13 @@ A node keeps all pieces of a value, or its list plus the pieces it has read, as 
 # `defra.blob.partial.offline`: A miss with no reachable holder is a typed offline error
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::peers::a_value_nobody_reachable_holds_is_an_offline_error", "blob_fetch::a_node_without_peers_names_the_version"]
 
 A read with any of the pieces it needs first (`defra.blob.range.mid_stream`) not local, with no peer that holds it reachable, fails before any byte of the answer is sent, with an error containing `not available offline. Field: Recording.audio, Version: <commit CID>`, rather than hanging. The HTTP answer is 503 with `{"error": "not available offline. Field: Recording.audio, Version: <commit CID>"}`, and `local` stays `false`. A GraphQL `bytes(offset:, length:)` read with any piece it needs unreachable fails with this same error and returns no partial value. Once the response has begun, a later piece that turns out to be unavailable cannot be answered this way, and the stream ends as `defra.blob.range.mid_stream` says.
 
 # `defra.blob.partial.local`: GraphQL reports whether the value is complete here
 
 - **Parents:** ["defra.blob.partial"]
-- **Scenarios:** []
+- **Scenarios:** ["blob::peers::an_uploaded_value_and_a_short_one_are_local", "blob::peers::a_synced_short_value_is_local", "blob::peers::a_materialized_view_answers_the_local_it_was_refreshed_with", "blob::peers::a_view_answers_the_local_its_source_selects"]
 
-A Blob field selected as `audio { hash size local }` reports `local: true` when every piece the value names is this document's on the node (`defra.piece.access.possession`) and `local: false` when some are not: after an upload to the node itself the query answers `{"hash": "<hash>", "size": 307200, "local": true}`, and on a node that synced only the document and its list it answers the same hash and size with `"local": false`. Bytes the node holds for another document do not make this document's value local, so a document whose value arrived without its pieces reports `local: false` even where the same bytes sit for another document, and a read of it fetches them (`defra.blob.partial.read`). A value short enough to be stored inline is always local where its block is: its bytes travel inside its field's block (`defra.blob.inline`), so a node that synced the document holds them and reports `local: true`, and there is nothing to fetch for it.
+A Blob field selected as `audio { hash size local }` reports `local: true` when every piece the value names is this document's on the node (`defra.piece.access.possession`) and `local: false` when some are not: after an upload to the node itself the query answers `{"hash": "<hash>", "size": 307200, "local": true}`, and on a node that synced only the document and its list it answers the same hash and size with `"local": false`. Bytes the node holds for another document do not make this document's value local, so a document whose value arrived without its pieces reports `local: false` even where the same bytes sit for another document, and a read of it fetches them (`defra.blob.partial.read`). A value short enough to be stored inline is always local where its block is: its bytes travel inside its field's block (`defra.blob.inline`), so a node that synced the document holds them and reports `local: true`, and there is nothing to fetch for it. A materialized view answers the `local` its last refresh stored. A view whose source query selects members of the Blob and not `local` answers null for it, as it does for a `hash` or `size` its source does not select, unless its row holds the value's `size` and all its bytes: then the whole value is here and it answers true. A slice of the bytes, an empty one included, proves nothing about the rest; one whose source names no Blob, because a lens adds it, keeps the hash, the size and `local`.

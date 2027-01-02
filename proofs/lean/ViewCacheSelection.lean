@@ -24,8 +24,8 @@ because a cached item gets an ID of its own. A related document keeps those
 the source asks for.
 
 A `Blob` field is always given an inner list, because a bare `Blob` select is
-refused: the members the source selects, or `{ hash size }` when it selects
-none, which is the identity a value can answer without reading its bytes. What
+refused: the members the source selects, or `{ hash size local }` when it
+selects none, which is what a value can answer without reading its bytes. What
 counts is the field the source reads under that name, so a `Blob` given the name
 of a relation is a `Blob` here.
 
@@ -67,9 +67,9 @@ def internal (name : String) : Bool :=
 def everyType : List String :=
   ["_docID", "_deleted", "__typename", "_version"]
 
--- The identity a Blob answers with when its source selects no member of it.
+-- What a Blob answers with when its source selects no member of it.
 def blobIdentity : List Entry :=
-  [.plain "hash", .plain "size"]
+  [.plain "hash", .plain "size", .plain "local"]
 
 -- The members asked of a Blob: those the source selects, or else the identity.
 def members (inner : List Entry) : List Entry :=
@@ -137,7 +137,7 @@ theorem blob_field_selects_an_inner (given : List String) (innerOf : String → 
 
 -- The members asked of a Blob are never none, so it is never asked for bare.
 theorem members_not_empty (inner : List Entry) : members inner ≠ [] := by
-  -- The source selects none, and the identity has two, or it selects some.
+  -- The source selects none, and the identity has three, or it selects some.
   cases inner <;> simp [members, blobIdentity]
 
 -- So the view's own list holds every plain field the view declares.

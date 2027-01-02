@@ -207,7 +207,8 @@ impl AutoCommitMutator {
         for (ordinal, doc) in (first..).zip(&mut prepared) {
             let sealed = crate::write::blob_cut::sealed_on_create(&collection, doc, context);
             let seals = crate::write::blob_cut::Seals::of(self.prepared_inputs.as_ref(), ordinal);
-            crate::write::blob_cut::cut_blobs(&self.db, &collection, doc, &sealed, seals).await?;
+            crate::write::blob_cut::cut_blobs(&self.db, &collection, doc, &sealed, seals, None)
+                .await?;
         }
 
         // No per-doc write guards for creates: identities are derived inside

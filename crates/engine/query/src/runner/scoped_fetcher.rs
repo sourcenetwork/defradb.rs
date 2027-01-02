@@ -49,10 +49,10 @@ use identity::Did;
 use crate::doc_stream::DocStream;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{
-    AnchoredDocument, BlobSource, CommitsQueryOptions, DocFetcher, DocumentArrivalOptions,
-    DocumentArrivalPage, DocumentReader, DocumentUpdateOptions, DocumentUpdatePage,
-    FetchByIdsResult, HistoricalAnchor, IndexEntryValues, IndexScanEntry, IndexScanResult,
-    JsonConflict, JsonConflictOptions, RawDocStream, VectorCandidates,
+    AnchoredDocument, CommitsQueryOptions, DocFetcher, DocumentArrivalOptions, DocumentArrivalPage,
+    DocumentReader, DocumentUpdateOptions, DocumentUpdatePage, FetchByIdsResult, HistoricalAnchor,
+    IndexEntryValues, IndexScanEntry, IndexScanResult, JsonConflict, JsonConflictOptions,
+    RawDocStream, VectorCandidates,
 };
 use crate::planner::index_selection::IndexScanParams;
 
@@ -169,8 +169,15 @@ pub(crate) const ACCESS_REFUSED: &str =
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl DocFetcher for ScopedFetcher {
-    async fn blob_bytes(&self, source: BlobSource, offset: u64, len: u64) -> Result<Vec<u8>> {
-        self.inner.blob_bytes(source, offset, len).await
+    async fn blob_bytes(
+        &self,
+        request: &crate::fetcher::BlobRequest,
+    ) -> Result<crate::fetcher::BlobHeld<Vec<u8>>> {
+        self.inner.blob_bytes(request).await
+    }
+
+    async fn blob_local(&self, doc_id: &str, source: &crate::fetcher::BlobSource) -> Result<bool> {
+        self.inner.blob_local(doc_id, source).await
     }
 
     async fn change_node_admin_relationship(

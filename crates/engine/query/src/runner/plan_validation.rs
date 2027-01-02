@@ -9,7 +9,7 @@ use crate::view_source::{selected_from, Documents, SourceCollections};
 
 use super::plan_formatting::format_graphql_conditions;
 
-const BLOB_MEMBERS: [&str; 3] = ["hash", "size", "bytes"];
+const BLOB_MEMBERS: [&str; 4] = ["hash", "size", "local", "bytes"];
 
 /// The checks a root-level select passes before it runs or is explained:
 /// the collection is root-queryable and [`validate_select_in`] accepts it.

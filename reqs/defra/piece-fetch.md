@@ -15,28 +15,28 @@ A read of a value spread over several peers keeps more than one piece fetch in f
 # `defra.piece.fetch.holders`: The node records which peer holds which piece
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** []
+- **Scenarios:** ["piece_fetch::tests::the_peer_that_delivered_a_piece_of_the_value_is_asked_first"]
 
 A fetched piece is recorded against the peer it came from, and a later fetch for that piece asks a peer that is known to hold it. After one fetch through peer `B`, a `Range: bytes=0-1023` request for a piece the node no longer holds is sent to `B` first, and a peer known not to hold a piece is not asked for it: with peers `A` and `B` both connected, only `B` receives the request.
 
 # `defra.piece.fetch.cancel`: A seek drops the fetches it no longer needs
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** []
+- **Scenarios:** ["piece_fetch::tests::a_read_sends_no_more_than_its_share", "piece_fetch::tests::the_node_limit_holds_over_all_reads_and_the_oldest_goes_first", "piece_fetch::tests::a_cancelled_read_drops_only_what_nobody_else_needs", "pieces::client::tests::a_caller_that_gave_up_stops_its_fetch_though_nothing_else_happens"]
 
 A read that seeks to another position drops the piece fetches for the position it left, and those fetches stop holding their slots; each read starts at most four fetches at a time for itself, covering the fetches it starts for its range and, for an open reader, its read-ahead as well, and beside it the node keeps a ceiling of 64 piece fetches in flight at once. The node's 64 slots serve range fetches before read-ahead fetches, first come first served within each class, so a read-ahead fetch never takes a slot a range fetch is waiting for; a slot a read-ahead fetch already holds is not taken back, so with all 64 slots held by read-ahead fetches a range fetch waits until one of them ends. A read that finds no node slot waits for one, holds no node slot and asks no peer for the piece while it waits, and a read that waits past its fetch deadline fails as any fetch past its deadline does: the fetch is asked of another holder (`defra.piece.fetch.retry`), and with no holder that answers the read fails with `not available offline. Field: Recording.audio, Version: <commit CID>` before any byte is sent (`defra.blob.partial.offline`, as `defra.piece.fetch.verify` says), or ends the stream as `defra.blob.range.mid_stream` says once a byte has been sent. Once a read holds a slot it fetches the piece as any read does. Read-ahead is for an open reader only — the embedded or FFI reader of `defra.blob.range.reader` — and an HTTP range request or a GraphQL `bytes(offset:, length:)` call does none, since each is a read of its own whose fetches end with it. Each read holds only the slots of its own fetches, so a second read of the same value keeps the fetches it started, and a piece both reads need is fetched once and delivered to both: the fetch belongs to the read that started it and holds that read's slot, the second read waits on it without taking a slot of its own, and if the first read ends while the second still needs the fetch, the fetch goes on and its slot passes to the second read and counts toward that read's four: a read starts no new fetch while it holds four or more, so a hand-off can leave it holding five for a moment, and it never starts a fifth. Over HTTP every request is a read of its own: the request carries no session or reader name, so two range requests for the same document and version are two reads and not one reader seeking, and a request's fetches end with that request, never with another request's start: a client that sends `Range: bytes=0-131071` and keeps that request open while it sends a second one for another range leaves the first request's fetches running for the first, and only the first request closing drops the fetches it alone needed — unfilled ones are dropped, any piece it verified stays stored, and a fetch another open request still needs goes on for that request. Seeking is therefore the embedded and FFI caller holding one read open (`defra.blob.range.reader`), or a client reconnecting with a range that asks for a different position. A player that reads at offset 0 and seeks to the last piece asks for the pieces at the new position, and the fetches for offset 0 stop arriving and leave the in-flight count: over the 32-piece value of `defra.blob.partial.read_ahead`, whose last piece is the 4096 bytes from offset 126976, with four fetches in flight for offset 0 and a read at offset 126976, the four offset-0 fetches end unfilled and the count drops to the one fetch the new position needs, and the read starts no more than four. A read that reaches the value's last piece has no later piece to read ahead, so there the count is the pieces still to fetch and may sit below four: a read at offset 126976 of 4096 bytes over that value fetches one piece.
 
 # `defra.piece.fetch.verify`: A piece is verified before it is stored
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** []
+- **Scenarios:** ["pieces::client::tests::bad_bytes_are_not_stored_and_that_peer_is_not_asked_again", "pieces::client::tests::corrupt_piece_bytes_are_not_stored_and_another_peer_is_asked"]
 
 A node fetching a piece asks the peer for that piece's stored bytes, naming the document, field, version and the bytes the piece covers, under the same check a value read passes (`defra.piece.access.check`), and verifies the answer against the piece name before storing any of them; the caller's own slice is cut out of the verified piece. The request says it asks for stored bytes rather than plain bytes: `GET /api/v0/collections/Recording/document/bae-<id>/blob/audio?version=<commit CID>&bytes=stored` with `Range` over the stored offsets, where a value read carries `version` alone (`defra.piece.access.request`), so a peer always knows which answer to send and never has to guess from the range. For an unencrypted value those stored bytes are the value's bytes, and the answer to a `bytes=stored` request over an unencrypted field is the same 206 the value read gives. For an encrypted field they are the ciphertext the piece is named over, so a fetching node verifies them without any key and the value is decrypted only where it is read (`defra.piece.access.encrypted`); the piece-level fetch returns those stored bytes and the value-level read still returns plain bytes. A piece whose bytes do not hash to the name it was asked for is refused with `piece bytes do not hash to the piece name. Name: <name>`, and none of its bytes are stored: treating a `Range: bytes=0-1023` request answered by peer `A` with corrupted bytes, the node records that refusal, stores nothing under that name, and fetches the piece from peer `B` instead, which answers 206 with the value's first 1024 bytes. When no other holder has the piece, the read fails as an unreachable piece does (`defra.blob.partial.offline`, or `defra.blob.range.mid_stream` once a byte has been sent), and the store still holds nothing under the corrupted name.
 
 # `defra.piece.fetch.liar`: A peer that sends bad bytes is dropped
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** []
+- **Scenarios:** ["piece_fetch::tests::a_peer_that_sent_bad_bytes_is_asked_for_nothing_again"]
 
 After a peer sends a piece that fails its hash, the node stops asking that peer for pieces, and the pieces it sent that did verify stay. The read goes on with the other holders and answers its 206: peer `A` sends one piece that fails its hash, the value completes from peer `B`, the `Range: bytes=0-1023` request answers 206 with those bytes, and a later read of the same value sends `A` no piece request.
 
@@ -57,9 +57,11 @@ A node that holds some of a value's pieces fetches the missing ones and reads th
 # `defra.piece.fetch.retry`: A retry goes to another holder
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** []
+- **Scenarios:** ["piece_fetch::tests::a_failed_piece_goes_to_another_peer_and_ends_when_none_is_left", "pieces::client::tests::the_next_peer_is_asked_when_one_refuses", "pieces::client::link::tests::a_reply_that_takes_longer_than_the_patience_still_arrives", "pieces::client::link::tests::a_peer_that_sends_just_fast_enough_is_given_up_in_the_end", "pieces::client::link::tests::a_peer_that_stops_half_way_is_given_up", "pieces::handler::tests::a_slow_reader_that_keeps_reading_gets_the_whole_reply", "pieces::handler::tests::a_reader_that_stops_reading_loses_its_stream"]
 
 A piece fetch that fails at one peer is retried at another peer that holds the piece, not at the one that failed: a piece peer `A` does not answer for is asked of peer `B`, and the read returns its bytes. A `Range: bytes=0-1023` request over a value held by `A` and `B` answers 206 with those bytes when `A` drops the connection and `B` does not.
+
+A slow reply is not a failed one. Both sides wait up to 30 s for each 64 KiB of a reply and up to 20 minutes for all of it, so a large piece list still arrives over a slow link, and a side that stops moving for 30 s is given up.
 
 # `defra.piece.fetch.slow`: One slow peer does not hold the others back
 

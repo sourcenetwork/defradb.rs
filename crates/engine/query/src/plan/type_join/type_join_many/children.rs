@@ -394,7 +394,8 @@ impl TypeJoinMany {
                     });
                     let mut is_blob = false;
                     for (key, read) in reads {
-                        let (projected, refusal) = project_blob_partial(value, read);
+                        let (projected, refusal) =
+                            project_blob_partial(value, read, first_doc.doc_id());
                         refusals.extend(refusal);
                         obj.insert(key.clone(), projected);
                         is_blob = true;
@@ -502,7 +503,7 @@ impl TypeJoinMany {
                 refusals.extend(doc.refusals_of(rk.index).cloned());
                 let value = match &rk.blob {
                     Some(read) => {
-                        let (projected, refusal) = project_blob_partial(value, read);
+                        let (projected, refusal) = project_blob_partial(value, read, doc.doc_id());
                         refusals.extend(refusal);
                         projected
                     }

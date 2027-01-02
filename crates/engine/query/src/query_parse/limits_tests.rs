@@ -95,3 +95,22 @@ fn a_configured_blob_response_cap_reaches_the_blob_selection() {
         .expect("audio is a Blob selection");
     assert_eq!(audio.cap, 4096);
 }
+
+#[test]
+fn a_blob_locality_question_parses_on_its_own() {
+    let parsed = crate::parse_request("{ Recording { audio { local } } }").unwrap();
+
+    let ParsedOperation::Query { selects, .. } = parsed else {
+        panic!("expected a query");
+    };
+    let audio = selects[0]
+        .fields
+        .iter()
+        .find_map(|requestable| match requestable {
+            crate::mapper::Requestable::Blob(blob) => Some(blob),
+            _ => None,
+        })
+        .expect("audio is a Blob selection");
+    assert!(audio.local);
+    assert!(!audio.hash && !audio.size && !audio.bytes && audio.slice.is_none());
+}

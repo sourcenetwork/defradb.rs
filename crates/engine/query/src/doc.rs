@@ -34,6 +34,8 @@ pub struct Doc {
     pub(crate) unrenderable_json: bool,
     /// Refusals to report in the query's errors, each with the field whose value met it.
     refusals: Vec<(usize, BlobRefusal)>,
+    /// The document a view row's Blobs belong to, when the row names none.
+    blob_source: Option<String>,
     /// What orders a view's row among the rows a view above it reads.
     row_key: Option<Box<RowKey>>,
 }
@@ -49,6 +51,7 @@ impl Doc {
             stored_field_count: 0,
             unrenderable_json: false,
             refusals: Vec::new(),
+            blob_source: None,
             row_key: None,
         }
     }
@@ -63,6 +66,7 @@ impl Doc {
             stored_field_count: 0,
             unrenderable_json: false,
             refusals: Vec::new(),
+            blob_source: None,
             row_key: None,
         }
     }
@@ -73,6 +77,15 @@ impl Doc {
             .first()
             .and_then(|f| f.as_ref())
             .and_then(|v| v.as_str())
+    }
+
+    /// The document whose pieces this row's Blobs are read as.
+    pub(crate) fn blob_doc_id(&self) -> Option<&str> {
+        self.doc_id().or(self.blob_source.as_deref())
+    }
+
+    pub(crate) fn set_blob_source(&mut self, doc_id: Option<&str>) {
+        self.blob_source = doc_id.map(str::to_owned);
     }
 
     /// Set the document ID (field at index 0)

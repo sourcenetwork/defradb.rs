@@ -90,6 +90,7 @@ impl Node {
     }
 
     fn p2p_disabled(database: Arc<db::DB>) -> P2PSetup {
+        database.set_blob_supply(db::read::blob_version::VersionOnly::new(&database));
         P2PSetup {
             p2p_tasks: None,
             mutator: Arc::new(db::AutoCommitMutator::new(database)),

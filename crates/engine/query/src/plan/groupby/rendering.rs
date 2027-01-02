@@ -46,7 +46,7 @@ fn render_blob(render_key: &RenderKey, doc: &Doc, refusals: &mut GroupRefusals) 
         .unwrap_or(JsonValue::Null);
     match &render_key.blob {
         Some(read) => {
-            let (projected, refusal) = project_blob_partial(&value, read);
+            let (projected, refusal) = project_blob_partial(&value, read, doc.doc_id());
             refusals.extend(refusal);
             projected
         }
@@ -683,7 +683,7 @@ impl GroupByNode {
                 };
                 *value_slot = match &field.blob {
                     Some(read) => {
-                        let (projected, refusal) = project_blob_partial(&value, read);
+                        let (projected, refusal) = project_blob_partial(&value, read, doc.doc_id());
                         refusals.extend(refusal);
                         projected
                     }

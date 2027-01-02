@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use defra_core::{KeyId, PieceKey, SealRef};
 use pieces::{ListRoot, Piece, PieceHash, PieceList};
+use rapidhash::RapidHashSet;
 use thiserror::Error;
 
 use crate::corekv::{
@@ -21,6 +22,7 @@ use crate::corekv::{
     RetryTxn, Store, Txn,
 };
 use crate::dyn_store::DynStore;
+use crate::keys::PieceHeldKey;
 use crate::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, decode_whole, encode_whole, place, LayoutError, Placement, CAP,
@@ -224,10 +226,10 @@ impl PieceStore {
                 held = 0;
             }
             held += bytes.len();
-            cut.pieces.push(PutPiece::new(&piece.hash(), bytes));
+            cut.pieces.push(PutPiece::new(&piece.hash(), bytes, None));
         }
         // The list goes last: a stored list never names a piece that is not stored.
-        let list = PutList::new(list);
+        let list = PutList::new(list, None);
         if held > 0 && held + list.bytes.len() > COMMIT_BYTES {
             self.commit(std::mem::take(&mut cut)).await?;
         }
@@ -248,8 +250,22 @@ impl PieceStore {
     /// skipped, and the root pins the list's bytes, so an existing value names
     /// the same list.
     pub async fn put_list(&self, list: &PieceList) -> crate::Result<ListRoot> {
+        self.write_list(list, None).await
+    }
+
+    /// [`Self::put_list`] for a list fetched for `doc_id`, recorded as that document's.
+    pub async fn put_list_for(&self, doc_id: &str, list: &PieceList) -> crate::Result<ListRoot> {
+        let record = held_key(PieceHeldKey::list(&list.root_cid().to_string(), doc_id));
+        self.write_list(list, Some(record)).await
+    }
+
+    async fn write_list(
+        &self,
+        list: &PieceList,
+        record: Option<Vec<u8>>,
+    ) -> crate::Result<ListRoot> {
         let root = list.root();
-        let attempt = Box::new(PutList::new(list));
+        let attempt = Box::new(PutList::new(list, record));
         transact::<_, ()>(&self.store, self.retry, None, attempt)
             .await
             .map_err(|error| PieceError::Store(error.into_storage()))?;
@@ -341,7 +357,7 @@ impl PieceStore {
     pub async fn put(&self, bytes: &[u8]) -> crate::Result<PieceHash> {
         bound(bytes.len())?;
         let hash = PieceHash::of(bytes);
-        self.write(hash, bytes).await?;
+        self.write(hash, bytes, None).await?;
         Ok(hash)
     }
 
@@ -350,17 +366,46 @@ impl PieceStore {
     /// Like [`Self::put`], a key the store already holds is skipped and a part
     /// it lacks is written, so a damaged value is left as it is.
     pub async fn put_verified(&self, hash: PieceHash, bytes: &[u8]) -> crate::Result<()> {
-        bound(bytes.len())?;
-        let actual = PieceHash::of(bytes);
-        if actual != hash {
-            return Err(PieceError::HashMismatch {
-                expected: hash,
-                actual,
-            }
-            .into());
-        }
-        self.write(hash, bytes).await?;
+        named(hash, bytes)?;
+        self.write(hash, bytes, None).await?;
         Ok(())
+    }
+
+    /// [`Self::put_verified`] for a piece of `root` fetched for `doc_id`, recorded as that document's.
+    pub async fn put_piece_for(
+        &self,
+        doc_id: &str,
+        root: ListRoot,
+        hash: PieceHash,
+        bytes: &[u8],
+    ) -> crate::Result<()> {
+        named(hash, bytes)?;
+        let record = piece_record(doc_id, root, hash);
+        self.write(hash, bytes, Some(record)).await?;
+        Ok(())
+    }
+
+    /// Whether the list `root` was fetched for `doc_id`.
+    pub async fn fetched_list(&self, doc_id: &str, root: ListRoot) -> crate::Result<bool> {
+        let key = held_key(PieceHeldKey::list(&root.to_cid().to_string(), doc_id));
+        let txn = self.store.new_txn(true).await?;
+        let has = txn.has(&key).await;
+        txn.discard();
+        has
+    }
+
+    /// The places in `list` of the pieces under `ranges` that were never fetched for
+    /// `doc_id`, each piece once.
+    pub async fn unfetched(
+        &self,
+        doc_id: &str,
+        list: &PieceList,
+        ranges: &[Range<u64>],
+    ) -> crate::Result<Vec<usize>> {
+        let txn = self.store.new_txn(true).await?;
+        let missing = unfetched_in(&*txn, doc_id, list, ranges).await;
+        txn.discard();
+        missing
     }
 
     /// Whether the piece `hash` names is stored.
@@ -404,8 +449,13 @@ impl PieceStore {
             .map_err(crate::Error::from)
     }
 
-    async fn write(&self, hash: PieceHash, bytes: &[u8]) -> PieceResult<()> {
-        let attempt = Box::new(PutPiece::new(&hash, bytes));
+    async fn write(
+        &self,
+        hash: PieceHash,
+        bytes: &[u8],
+        record: Option<Vec<u8>>,
+    ) -> PieceResult<()> {
+        let attempt = Box::new(PutPiece::new(&hash, bytes, record));
         transact::<_, ()>(&self.store, self.retry, None, attempt)
             .await
             .map_err(|error| PieceError::Store(error.into_storage()))
@@ -498,6 +548,67 @@ fn bound(len: usize) -> PieceResult<()> {
     Ok(())
 }
 
+/// The raw store key of a systemstore record.
+fn held_key(key: Vec<u8>) -> Vec<u8> {
+    crate::namespace::Namespace::Systemstore.prefix_key(&key)
+}
+
+/// The raw store key recording that `doc_id` has the piece `hash` of `root`.
+fn piece_record(doc_id: &str, root: ListRoot, hash: PieceHash) -> Vec<u8> {
+    held_key(PieceHeldKey::piece(
+        &root.to_cid().to_string(),
+        doc_id,
+        &hash.to_cid().to_string(),
+    ))
+}
+
+/// Refuses `bytes` a caller hands over as the piece `hash` when they are not.
+fn named(hash: PieceHash, bytes: &[u8]) -> PieceResult<()> {
+    bound(bytes.len())?;
+    let actual = PieceHash::of(bytes);
+    if actual != hash {
+        return Err(PieceError::HashMismatch {
+            expected: hash,
+            actual,
+        });
+    }
+    Ok(())
+}
+
+/// The places in `list` of the pieces under `ranges`, each piece once.
+pub fn places_under(list: &PieceList, ranges: &[Range<u64>]) -> Vec<usize> {
+    let mut seen = RapidHashSet::default();
+    ranges
+        .iter()
+        .filter(|range| range.start < range.end)
+        .filter_map(|range| list.range(range.start, range.end - range.start))
+        .flat_map(|region| region.from..=region.to)
+        .filter(|&place| {
+            list.entries()
+                .get(place)
+                .is_some_and(|entry| seen.insert(entry.hash()))
+        })
+        .collect()
+}
+
+/// [`PieceStore::unfetched`] on `txn`, so the caller discards it on every path.
+async fn unfetched_in(
+    txn: &dyn Txn,
+    doc_id: &str,
+    list: &PieceList,
+    ranges: &[Range<u64>],
+) -> crate::Result<Vec<usize>> {
+    let root = list.root();
+    let mut missing = Vec::new();
+    for place in places_under(list, ranges) {
+        let record = piece_record(doc_id, root, list.entries()[place].hash());
+        if !txn.has(&record).await? {
+            missing.push(place);
+        }
+    }
+    Ok(missing)
+}
+
 /// Refuses `bytes` that are not the piece `hash` names.
 fn verify(hash: PieceHash, bytes: &[u8]) -> PieceResult<()> {
     let actual = PieceHash::of(bytes);
@@ -532,13 +643,16 @@ impl RetryAttemptFn for PutCut {
 struct PutList {
     key: Vec<u8>,
     bytes: Vec<u8>,
+    /// The raw key recording the list as fetched for a document, if any.
+    record: Option<Vec<u8>>,
 }
 
 impl PutList {
-    fn new(list: &PieceList) -> Self {
+    fn new(list: &PieceList, record: Option<Vec<u8>>) -> Self {
         Self {
             key: list_key(&list.root_cid().to_bytes()),
             bytes: list.encode(),
+            record,
         }
     }
 }
@@ -548,6 +662,9 @@ impl RetryAttemptFn for PutList {
         Box::pin(async move {
             if !txn.has(&self.key).await? {
                 txn.set(&self.key, &self.bytes).await?;
+            }
+            if let Some(record) = &self.record {
+                txn.set(record, &[]).await?;
             }
             Ok(Box::new(()) as RetryAttemptValue)
         })
@@ -576,14 +693,17 @@ struct PutPiece {
     cid: Vec<u8>,
     bytes: Vec<u8>,
     placement: Placement,
+    /// The raw key recording the piece as fetched for a document, if any.
+    record: Option<Vec<u8>>,
 }
 
 impl PutPiece {
-    fn new(hash: &PieceHash, bytes: &[u8]) -> Self {
+    fn new(hash: &PieceHash, bytes: &[u8], record: Option<Vec<u8>>) -> Self {
         Self {
             cid: cid_bytes(hash),
             bytes: bytes.to_vec(),
             placement: place(bytes.len()),
+            record,
         }
     }
 }
@@ -615,6 +735,9 @@ impl RetryAttemptFn for PutPiece {
                         txn.set(&key, &self.bytes[part]).await?;
                     }
                 }
+            }
+            if let Some(record) = &self.record {
+                txn.set(record, &[]).await?;
             }
             Ok(Box::new(()) as RetryAttemptValue)
         })

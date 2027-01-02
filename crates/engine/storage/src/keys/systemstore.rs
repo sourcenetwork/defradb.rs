@@ -805,6 +805,24 @@ impl PieceOwnerKey {
     }
 }
 
+/// PieceHeldKey: Records a piece, or the piece list, fetched for one document.
+/// Written in the commit that stores the bytes.
+///
+/// Structure: `/blob/part/[ListRootCID]/[DocID]/[PieceCID | "list"]`  →  (empty)
+pub struct PieceHeldKey;
+
+impl PieceHeldKey {
+    /// The key recording that `doc_id` has the piece list of `root`.
+    pub fn list(root: &str, doc_id: &str) -> Vec<u8> {
+        format!("/blob/part/{root}/{doc_id}/list").into_bytes()
+    }
+
+    /// The key recording that `doc_id` has the piece `piece` of `root`.
+    pub fn piece(root: &str, doc_id: &str, piece: &str) -> Vec<u8> {
+        format!("/blob/part/{root}/{doc_id}/{piece}").into_bytes()
+    }
+}
+
 impl Key for PieceOwnerKey {
     fn bytes(&self) -> Vec<u8> {
         Self::bytes_for(&self.root, &self.doc_id)
@@ -1063,6 +1081,18 @@ mod tests {
         assert_eq!(key.bytes(), b"/blob/owner/bafyx/bae-x");
         assert_eq!(PieceOwnerKey::bytes_for("bafyx", "bae-x"), key.bytes());
         assert_eq!(PieceOwnerKey::prefix_for("bafyx"), b"/blob/owner/bafyx/");
+    }
+
+    #[test]
+    fn test_piece_held_key() {
+        assert_eq!(
+            PieceHeldKey::list("bafyx", "bae-x"),
+            b"/blob/part/bafyx/bae-x/list"
+        );
+        assert_eq!(
+            PieceHeldKey::piece("bafyx", "bae-x", "bafk-piece"),
+            b"/blob/part/bafyx/bae-x/bafk-piece"
+        );
     }
 
     #[test]

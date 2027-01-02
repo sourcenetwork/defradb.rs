@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
-use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
+use query::runner::{DocFetcher, FetchByIdsResult};
 use std::sync::Arc;
 use tracing::warn;
 
@@ -85,11 +85,17 @@ impl DbDocFetcher {
 impl DocFetcher for DbDocFetcher {
     async fn blob_bytes(
         &self,
-        source: BlobSource,
-        offset: u64,
-        len: u64,
-    ) -> query::error::Result<Vec<u8>> {
-        self.shared_txn()?.blob_bytes(source, offset, len).await
+        request: &query::fetcher::BlobRequest,
+    ) -> query::error::Result<query::fetcher::BlobHeld<Vec<u8>>> {
+        self.shared_txn()?.blob_bytes(request).await
+    }
+
+    async fn blob_local(
+        &self,
+        doc_id: &str,
+        source: &query::fetcher::BlobSource,
+    ) -> query::error::Result<bool> {
+        self.shared_txn()?.blob_local(doc_id, source).await
     }
 
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {

@@ -507,6 +507,8 @@ pub struct DB {
     /// Set once at node startup via [`DB::set_kms`].
     document_acp: regolith::sync::OnceCell<Arc<dyn acp::DocumentACP>>,
     kms: regolith::sync::OnceCell<std::sync::Arc<dyn kms::KmsService>>,
+    /// Brings missing Blob pieces from a peer. Set once at node startup.
+    blob_supply: regolith::sync::OnceCell<Arc<dyn crate::read::blob::BlobSupply>>,
     /// Remote signatures and embeddings, each behind its own service.
     remote_inputs: crate::remote_inputs::RemoteInputs,
     /// Where the database's P2P work (pushes, replays, retries) runs its
@@ -754,6 +756,7 @@ impl DB {
             binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
+            blob_supply: regolith::sync::OnceCell::new(),
             remote_inputs: Default::default(),
             #[cfg(feature = "p2p")]
             network: regolith::sync::OnceCell::new(),
@@ -1005,6 +1008,19 @@ impl DB {
         self.kms.get().cloned()
     }
 
+    /// Set the service that brings missing Blob pieces from a peer. First call
+    /// wins.
+    pub fn set_blob_supply(&self, supply: Arc<dyn crate::read::blob::BlobSupply>) {
+        if self.blob_supply.set(supply).is_err() {
+            tracing::warn!("the database's blob supply was already set; keeping the first");
+        }
+    }
+
+    /// The service that brings missing Blob pieces, if one has been installed.
+    pub fn blob_supply(&self) -> Option<Arc<dyn crate::read::blob::BlobSupply>> {
+        self.blob_supply.get().cloned()
+    }
+
     /// Runs the database's remote inputs (signatures, embeddings) and the
     /// network waits of its P2P work on the node's network runtime. Set once
     /// at startup, before the first write that needs one; without it
@@ -1173,7 +1189,7 @@ impl DB {
         let basic_txn = BasicTxn::new(&*self.store, id, readonly)
             .await
             .map_err(Error::from)?;
-        Ok(self.new_db_txn(basic_txn).on_store(Arc::clone(&self.store)))
+        Ok(self.new_db_txn(basic_txn))
     }
 
     /// Wait until what begins now may begin.
@@ -1250,6 +1266,7 @@ impl DB {
     pub(crate) fn new_db_txn(&self, mut basic_txn: BasicTxn) -> DbTxn {
         self.txn_bindings().install(&mut basic_txn);
         DbTxn::of_database(basic_txn, self.vector_codes.clone())
+            .on_store(Arc::clone(&self.store))
             .with_shared_collections(Arc::clone(&self.collections))
             .with_owed_requests(self.owed.requests.clone())
     }
