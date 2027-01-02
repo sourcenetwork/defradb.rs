@@ -23,7 +23,7 @@ type Run = {
 type Pr = {
   number: number;
   base: { ref: string };
-  head: { ref: string; sha: string; repo: { full_name: string; fork: boolean } | null };
+  head: { ref: string; repo: { full_name: string; fork: boolean } | null };
   updated_at: string;
   closed_at?: string | null;
   merged: boolean;
@@ -96,7 +96,7 @@ async function cancel(
   const cancelled: number[] = [];
   const logs: string[] = [];
   await runCancel(
-    { eventName: "pull_request_target", payload: { action, pull_request: pr, reason: opts.reason }, repo: { owner: "o", repo: "r" }, runId: opts.runId ?? 99 },
+    { eventName: "pull_request", payload: { action, pull_request: pr, reason: opts.reason }, repo: { owner: "o", repo: "r" }, runId: opts.runId ?? 99 },
     api(runs, opts.finished ?? [], cancelled, opts.failWith, opts.liveHead ?? null),
     { info: (line: string) => logs.push(line) },
   );
@@ -121,7 +121,7 @@ function run(id: number, fields: Partial<Run>): Run {
 const pr = (base = "main", number = 42, repo: string | null = "o/r", fields: Partial<Pr> = {}): Pr => ({
   number,
   base: { ref: base },
-  head: { ref: "fredcarle/feat/a-change", sha: "head", repo: repo ? { full_name: repo, fork: repo !== "o/r" } : null },
+  head: { ref: "fredcarle/feat/a-change", repo: repo ? { full_name: repo, fork: repo !== "o/r" } : null },
   updated_at: eventAt,
   closed_at: null,
   merged: false,
@@ -212,49 +212,29 @@ test("closed cancels unfinished CI and perf runs of the PR's own head", async ()
     // A same-named branch's nightly, or a fork's same-named branch, is someone else's.
     run(17, { event: "schedule", head_branch: branch }),
     run(18, { event: "pull_request", head_branch: branch, head_repository: { full_name: "someone/fork" } }),
+    // A deleted fork's run has no head repository.
+    run(19, { event: "pull_request", head_branch: branch, head_repository: null }),
   ]);
   expect(cancelled.sort((a, b) => a - b)).toEqual([11, 12, 13]);
   expect(logs.length).toBe(3);
 });
 
-test("closing a fork's PR cancels its runs, not this repository's same-named branch", async () => {
-  const { cancelled } = await cancel("closed", pr("main", 42, "someone/fork"), [
-    run(31, { event: "pull_request", head_branch: "fredcarle/feat/a-change", head_repository: { full_name: "someone/fork" } }),
-    run(32, { event: "pull_request", head_branch: "fredcarle/feat/a-change" }),
-  ]);
-  expect(cancelled).toEqual([31]);
-});
-
-test("closing a same-repository PR does not match a run with no head repository", async () => {
-  // The deleted-fork fallback is for fork PRs only: a same-repository PR's
-  // branch with the same commit as an unrelated gone-repository run leaves it.
-  const branch = "fredcarle/feat/a-change";
-  const { cancelled } = await cancel("closed", pr(), [
-    run(35, { event: "pull_request", head_branch: branch, head_repository: null, head_sha: "head" }),
-    run(36, { event: "pull_request", head_branch: branch }),
-  ]);
-  expect(cancelled).toEqual([36]);
-});
-
-test("closing a deleted fork's PR cancels only the runs of its gone repository at its head commit", async () => {
-  const branch = "fredcarle/feat/a-change";
-  const { cancelled } = await cancel("closed", pr("main", 42, null), [
-    run(51, { event: "pull_request", head_branch: branch, head_repository: null }),
-    run(52, { event: "pull_request", head_branch: branch, head_repository: null, head_sha: "other" }),
-    // A live repository's branch with the same name and the same public commit.
-    run(53, { event: "pull_request", head_branch: branch }),
-  ]);
-  expect(cancelled).toEqual([51]);
-});
-
-test("closing a fork's PR cancels its runs when the fork is deleted before the job runs", async () => {
-  const branch = "fredcarle/feat/a-change";
-  const { cancelled } = await cancel("closed", pr("main", 42, "someone/fork"), [
-    run(54, { event: "pull_request", head_branch: branch, head_repository: null }),
-    run(55, { event: "pull_request", head_branch: branch, head_repository: null, head_sha: "other" }),
-    run(56, { event: "pull_request", head_branch: branch }),
-  ]);
-  expect(cancelled).toEqual([54]);
+test("a fork's PR is skipped: its read-only token could only fail with 403", async () => {
+  // null: the fork was deleted.
+  for (const repo of ["someone/fork", null]) {
+    for (const action of ["closed", "dequeued"]) {
+      const { cancelled, logs } = await cancel(action, pr("main", 42, repo), [
+        run(31, {
+          event: "pull_request",
+          head_branch: "fredcarle/feat/a-change",
+          head_repository: repo ? { full_name: repo } : null,
+        }),
+        run(32, {}),
+      ], { failWith: { status: 403, message: "Resource not accessible by integration" } });
+      expect(cancelled).toEqual([]);
+      expect(logs).toEqual([expect.stringContaining("is from a fork")]);
+    }
+  }
 });
 
 test("closing leaves the runs of a reopen from the same second or later", async () => {
