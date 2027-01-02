@@ -15,6 +15,7 @@ mod client_introspection {
 mod comment;
 mod crdt_byte;
 mod crdt_type;
+mod datetime_default;
 mod describe_string_kind;
 mod duplicate_relation_name;
 mod field_type_forms;
