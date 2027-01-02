@@ -256,6 +256,7 @@ impl DocMutator for AutoCommitMutator {
     fn requires_write_preparation_as(&self, context: &RequestContext) -> bool {
         let embedding = self.db.options().embedding_config();
         self.db.kms().is_some()
+            || !embedding.provider.is_empty()
             || !embedding.url.is_empty()
             || !embedding.model.is_empty()
             || context.signing().is_some()
@@ -319,7 +320,7 @@ impl DocMutator for AutoCommitMutator {
         crate::search::embedding::prepared_embedding_request(
             embedding,
             doc,
-            &self.db.options().embedding_config(),
+            &self.db.options().embedding_config_for(collection.schema()),
         )
         .map(Some)
         .map_err(query::error::QueryError::execution)
@@ -372,7 +373,7 @@ impl DocMutator for AutoCommitMutator {
             self.db.remote_inputs().embeddings(),
             &collection.schema().vector_embeddings,
             &docs,
-            &self.db.options().embedding_config(),
+            &self.db.options().embedding_config_for(collection.schema()),
         )
         .await;
         if context

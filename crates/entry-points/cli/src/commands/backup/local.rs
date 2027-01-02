@@ -150,6 +150,7 @@ async fn open(
         .with_max_merge_depth(config.datastore.max_merge_depth)
         .with_pool(pool.clone())
         .with_development(config.development)
+        .with_embedding_provider(config.embedding.provider.clone())
         .with_embedding_url(config.embedding.url.clone())
         .with_embedding_model(config.embedding.model.clone())
         .with_embedding_api_key(embedding_api_key(config));

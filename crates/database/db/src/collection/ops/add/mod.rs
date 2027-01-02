@@ -73,7 +73,14 @@ impl crate::database::DB {
                 }
                 other => AddCollectionError::Parse(other.to_string()),
             })?;
-        schema::definition_validation::validate_new_collections_beside(&collections, &kept)
+        // Stored as written; validated as a write would resolve it, so a
+        // field this node's defaults complete is accepted.
+        let node_defaults = self.options().embedding_defaults();
+        let resolved: Vec<CollectionVersion> = collections
+            .iter()
+            .map(|collection| schema::with_resolved_embeddings(collection, &node_defaults))
+            .collect();
+        schema::definition_validation::validate_new_collections_beside(&resolved, &kept)
             .map_err(AddCollectionError::Validation)?;
         self.check_policies(&collections).await?;
         self.check_policy_bindings(&collections).await?;

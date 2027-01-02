@@ -4,7 +4,8 @@ use crate::{
     ChunkSource, ChunkedField, CollectionSetDescription, CollectionSource,
     EncryptedIndexDescription, FieldDescription, FieldKind, FullTextIndexDescription,
     IndexDescription, IndexKind, PolicyDescription, QuerySource, Result, SchemaError,
-    VectorEmbeddingDescription, ViewHeadMerge, ViewSourceRetention, ViewStorage,
+    VectorEmbeddingDefaults, VectorEmbeddingDescription, ViewHeadMerge, ViewSourceRetention,
+    ViewStorage,
 };
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -246,6 +247,14 @@ pub struct CollectionVersion {
     )]
     pub vector_embeddings: Vec<VectorEmbeddingDescription>,
 
+    /// Settings shared by this collection's embedding fields.
+    #[serde(
+        rename = "VectorEmbeddingDefaults",
+        default,
+        skip_serializing_if = "VectorEmbeddingDefaults::is_empty"
+    )]
+    pub vector_embedding_defaults: VectorEmbeddingDefaults,
+
     /// The `@chunk` fields of this collection and their settings.
     #[serde(
         rename = "ChunkedFields",
@@ -350,6 +359,7 @@ impl CollectionVersion {
             is_embedded_only: false,
             is_placeholder: false,
             vector_embeddings: Vec::new(),
+            vector_embedding_defaults: VectorEmbeddingDefaults::default(),
             chunked_fields: Vec::new(),
             chunk_of: None,
             embedding_generation: None,

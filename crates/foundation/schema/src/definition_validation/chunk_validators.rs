@@ -114,7 +114,9 @@ pub(super) fn validate_chunk_settings(
 /// Structural check shared by single-step and multi-hop chunk embedding switches:
 /// both versions are generated, keep identical fields, keep the same embedding
 /// target fields/templates, and only change dimensions of existing vector indexes
-/// on those embedding fields.
+/// on those embedding fields. A switch never clears a provider, model or URL
+/// the old version names: the cleared value would resolve through each node's
+/// own defaults, so the stored chunk embedding would no longer say what it is.
 fn chunk_embedding_switch_compatible(old: &CollectionVersion, new: &CollectionVersion) -> bool {
     if !old.is_generated()
         || !new.is_generated()
@@ -129,9 +131,13 @@ fn chunk_embedding_switch_compatible(old: &CollectionVersion, new: &CollectionVe
         .iter()
         .zip(&new.vector_embeddings)
         .all(|(before, after)| {
+            let clears = |before: &str, after: &str| !before.is_empty() && after.is_empty();
             before.field_name == after.field_name
                 && before.fields == after.fields
                 && before.template == after.template
+                && !clears(&before.provider, &after.provider)
+                && !clears(&before.model, &after.model)
+                && !clears(&before.url, &after.url)
         })
         && old.indexes.iter().zip(&new.indexes).all(|(before, after)| {
             if before == after {

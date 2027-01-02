@@ -7,8 +7,6 @@ use crate::Node;
 
 const DEFAULT_LIMIT: usize = 10;
 const DEFAULT_CANDIDATE_LIMIT: usize = 0;
-const MESSAGE_EMBEDDING_MODEL: &str = "coding-message-model";
-const ACTION_EMBEDDING_MODEL: &str = "coding-action-model";
 
 /// Coding-corpus search target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,13 +17,6 @@ pub enum CodingSearchTarget {
 }
 
 impl CodingSearchTarget {
-    fn default_embedding_model(self) -> &'static str {
-        match self {
-            Self::Messages => MESSAGE_EMBEDDING_MODEL,
-            Self::Actions => ACTION_EMBEDDING_MODEL,
-        }
-    }
-
     fn dense_request(
         self,
         query_text: &str,
@@ -66,9 +57,8 @@ impl CodingSearchTarget {
                 "_sessionID": { "_eq": session_doc_id }
             }));
         }
-        request =
-            request.with_embedding_model(embedding_model.unwrap_or(self.default_embedding_model()));
-
+        // Unnamed, the query embeds with the vector field's own model.
+        request.embedding_model = embedding_model.map(str::to_owned);
         request
     }
 }

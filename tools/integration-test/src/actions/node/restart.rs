@@ -14,6 +14,12 @@ pub struct Restart {
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error: Option<String>,
+    /// The node starts again with no node embedding defaults, as one
+    /// restarted without its `embedding.*` settings. Only a Rust node the
+    /// harness hosts, on a store that outlives the restart or stopped, can:
+    /// any other node is refused as unsupported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_embedding_defaults: bool,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -38,7 +44,12 @@ impl Op for Restart {
                 state.node(self.common.node())?;
                 state.stop_node(self.common.node(), true);
             }
-            false => state.restart_node(self.common.node())?,
+            false => {
+                if self.without_embedding_defaults {
+                    state.drop_embedding_defaults(self.common.node())?;
+                }
+                state.restart_node(self.common.node())?
+            }
         }
         Ok(json!({}))
     }

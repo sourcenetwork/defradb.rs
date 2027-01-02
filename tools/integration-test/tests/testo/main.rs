@@ -15,6 +15,7 @@ mod collection_version;
 mod cursor;
 mod dagless;
 mod downsample_windows;
+mod embedding;
 mod encryption;
 mod explain;
 mod export;

@@ -70,6 +70,7 @@ pub(super) struct ParsedTypeDirectives {
     pub(super) governance_root: Option<String>,
     pub(super) chunked_fields: Vec<schema::ChunkedField>,
     pub(super) chunk_of: Option<schema::ChunkSource>,
+    pub(super) embedding_defaults: schema::VectorEmbeddingDefaults,
 }
 
 /// Policy configuration from @policy directive

@@ -27,6 +27,7 @@ pub const KNOWN_FIELD_DIRECTIVES: &[&str] = &[
 /// Known type-level directives
 pub const KNOWN_TYPE_DIRECTIVES: &[&str] = &[
     "index",
+    "embedding",
     "storage",
     "headMerge",
     "sourceRetention",
